@@ -1,0 +1,15 @@
+// PUBLIC BARREL — the ONLY entry point other modules/app/store may import. // Never import this
+module's internal files from outside (ESLint-enforced). import { defineModule } from '@core/module';
+import {
+{{pascalCase name}}Navigator } from './routes'; import {
+{{camelCase name}}Reducer } from './store/slice'; const
+{{camelCase name}}Module = defineModule({ id: '{{kebabCase name}}', navEntry: { name: '{{kebabCase
+  name
+}}', navigator:
+{{pascalCase name}}Navigator, protected: true, // requires an authenticated session; set false for
+public modules }, slice: { name: '{{camelCase name}}', reducer:
+{{camelCase name}}Reducer }, }); export default
+{{camelCase name}}Module; // Public types/selectors other layers are allowed to use: export type {
+{{pascalCase name}}StackParamList,
+{{pascalCase name}}Item } from './types'; export { select{{pascalCase name}}State } from
+'./store/slice';

@@ -1,0 +1,28 @@
+// Module CLIENT state only (UI selections, local flags). Server data stays in
+// TanStack Query. The slice name MUST be unique across modules.
+import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
+
+import type { RootState } from '@store/hooks';
+
+export interface {{pascalCase name}}State {
+  selectedId: string | null;
+}
+
+const initialState: {{pascalCase name}}State = { selectedId: null };
+
+const slice = createSlice({
+  name: '{{camelCase name}}',
+  initialState,
+  reducers: {
+    select: (state, action: PayloadAction<string | null>) => {
+      state.selectedId = action.payload;
+    },
+  },
+});
+
+export const { select } = slice.actions;
+export const {{camelCase name}}Reducer = slice.reducer;
+
+// Localized typed selector: this module's slice is present whenever it is mounted.
+export const select{{pascalCase name}}State = (state: RootState): {{pascalCase name}}State =>
+  (state as unknown as { {{camelCase name}}: {{pascalCase name}}State }).{{camelCase name}};

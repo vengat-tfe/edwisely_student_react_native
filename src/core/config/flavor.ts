@@ -1,0 +1,49 @@
+import type { BrandThemeTokens } from '@core/theme/types';
+import type { ModuleId } from '@core/module/types';
+
+/**
+ * RUNTIME flavor configuration (hot-reloadable JS, no native rebuild).
+ * Build-time native values (app name, bundle id, icons, splash) are NOT here —
+ * they live in app.config.ts driven by the brand folder.
+ *
+ * Hard rules:
+ *  - NO stringOverrides (copy lives in @core/i18n, shared by all brands).
+ *  - The brand app NAME is a native value, not a field here.
+ *  - NO apiBaseUrl here — the base URL is ENVIRONMENT-driven (see
+ *    @core/config/environments), not brand-driven.
+ */
+export interface FeatureFlags {
+  /** Allow biometric unlock on the login screen. */
+  biometricLogin: boolean;
+  /** Show the offline banner from useNetwork. */
+  offlineBanner: boolean;
+  /** Open module ids gate further flags as the product grows. */
+  [flag: string]: boolean;
+}
+
+/** Per-brand login-screen display config (set when authoring a brand). */
+export interface LoginBranding {
+  /** Short app name shown UPPERCASE on the login header; its first letter fills
+   *  the logo box. NOT the native app name — purely the login display label. */
+  displayName: string;
+  /** Domain shown after the static "Secure sign-in · " text (e.g. 'edwisely.com'). */
+  domain: string;
+}
+
+export interface FlavorConfig {
+  /** Stable brand identity, e.g. 'edwisely'. Matches brands/<brandId>/. */
+  brandId: string;
+  /** College ids this brand serves (a brand may cover multiple colleges). */
+  collegeIds: number[];
+  /** Runtime theme tokens (light + dark). Drives @core/theme. */
+  theme: BrandThemeTokens;
+  /** Login-screen branding (display name + secure-sign-in domain). */
+  login: LoginBranding;
+  /** Which modules this flavor ships. Drives navigation + store composition. */
+  enabledModules: ModuleId[];
+  /** Runtime feature gates. */
+  featureFlags: FeatureFlags;
+}
+
+/** Helper for brands to author a config with full type-checking + inference. */
+export const defineFlavor = (config: FlavorConfig): FlavorConfig => config;

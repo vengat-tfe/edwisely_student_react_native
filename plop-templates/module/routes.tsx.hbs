@@ -1,0 +1,13 @@
+// The module owns its routes. Mounted by the RootNavigator as a nested stack.
+import { createNativeStackNavigator } from '@react-navigation/native-stack';
+
+import { {{pascalCase name}}ListScreen } from './screens/{{pascalCase name}}ListScreen';
+import type { {{pascalCase name}}StackParamList } from './types';
+
+const Stack = createNativeStackNavigator<{{pascalCase name}}StackParamList>();
+
+export const {{pascalCase name}}Navigator = (): JSX.Element => (
+  <Stack.Navigator>
+    <Stack.Screen name="{{pascalCase name}}List" component={ {{pascalCase name}}ListScreen } />
+  </Stack.Navigator>
+);

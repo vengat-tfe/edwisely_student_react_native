@@ -1,0 +1,15 @@
+# Run lint-staged, resolving Node even from GUI git clients (GitHub Desktop),
+# which launch hooks in a minimal shell where PATH lookup for `npx` is flaky.
+NODE_DIR="/c/Program Files/nodejs"
+[ -d "$NODE_DIR" ] && export PATH="$NODE_DIR:$PATH"
+
+if [ -x "$NODE_DIR/npx" ]; then
+  # Absolute path — avoids GitHub Desktop's broken PATH search (exit 127).
+  "$NODE_DIR/npx" lint-staged
+elif command -v npx >/dev/null 2>&1; then
+  # CLI / macOS / Linux — npx is on PATH normally.
+  npx lint-staged
+else
+  echo "husky: Node/npx not found — skipping lint-staged (commit allowed)."
+  exit 0
+fi

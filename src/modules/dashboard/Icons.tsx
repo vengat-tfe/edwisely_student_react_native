@@ -1,0 +1,43 @@
+// Dashboard icons — react-native-svg with exact prototype path data.
+/* eslint-disable react/display-name -- icon factory returns small stateless SVG components */
+import type { StyleProp, ViewStyle } from 'react-native';
+import Svg, { Circle, Path } from 'react-native-svg';
+
+export interface IconProps {
+  size?: number;
+  color?: string;
+  strokeWidth?: number;
+  style?: StyleProp<ViewStyle>;
+}
+
+const make =
+  (d: string) =>
+  ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      <Path
+        d={d}
+        stroke={color}
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+
+const stroke = (d: string, c: string, sw: number): JSX.Element => (
+  <Path d={d} stroke={c} strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round" />
+);
+
+export const Icon = {
+  flame: make('M12 3s5 4 5 9a5 5 0 01-10 0c0-2 1-3 1-3s0 2 2 2c0-3 2-5 2-8z'),
+  zap: make('M13 2L4 14h7l-1 8 9-12h-7z'),
+  logOut: make('M16 17l5-5-5-5M21 12H9M9 4H6a2 2 0 00-2 2v12a2 2 0 002 2h3'),
+  chevronRight: make('M9 6l6 6-6 6'),
+  users: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      <Circle cx={9} cy={8} r={3.4} stroke={color} strokeWidth={strokeWidth} />
+      {stroke('M2.5 20c0-3.3 3-5 6.5-5s6.5 1.7 6.5 5', color, strokeWidth)}
+      {stroke('M17 5.2a3.4 3.4 0 010 6.4M22 20c0-2.6-1.6-4.2-4-4.8', color, strokeWidth)}
+    </Svg>
+  ),
+};

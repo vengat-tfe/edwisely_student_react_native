@@ -1,0 +1,15 @@
+{
+  "appName": "White Label App",
+  "slug": "white-label-app",
+  "scheme": "whitelabel",
+  "version": "1.0.0",
+  "ios": { "bundleIdentifier": "com.example.whitelabel", "buildNumber": "1" },
+  "android": { "package": "com.example.whitelabel", "versionCode": 1 },
+  "assets": {
+    "icon": "./assets/icon.png",
+    "splashImage": "./assets/splash.png",
+    "splashBackgroundColor": "#FFFFFF",
+    "adaptiveIconForeground": "./assets/adaptive-icon.png",
+    "adaptiveIconBackgroundColor": "#FFFFFF"
+  }
+}

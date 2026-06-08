@@ -1,0 +1,49 @@
+// List screen pattern: Screen wrapper + Loading / Empty states.
+// Errors are GLOBAL (auto popup) — no inline error UI here. See CONVENTIONS.md.
+import { FlatList, Pressable, Text } from 'react-native';
+
+import { EmptyState, Loader, Screen } from '@core/components';
+import { useTranslation } from '@core/i18n';
+import { useTheme } from '@core/theme';
+
+import { use{{pascalCase name}}List } from '../hooks/use{{pascalCase name}}';
+import type { {{pascalCase name}}Item } from '../types';
+
+export const {{pascalCase name}}ListScreen = (): JSX.Element => {
+  const { data, isLoading } = use{{pascalCase name}}List();
+  const theme = useTheme();
+  const { t } = useTranslation();
+
+  if (isLoading) {
+    return (
+      <Screen scroll={false}>
+        <Loader />
+      </Screen>
+    );
+  }
+  // No data covers both "empty result" and "request failed" (error already popped up).
+  if (!data || data.length === 0) {
+    return (
+      <Screen scroll={false}>
+        <EmptyState title={t('states.emptyTitle')} body={t('states.emptyBody')} />
+      </Screen>
+    );
+  }
+
+  return (
+    <Screen scroll={false} padded={false}>
+      <FlatList<{{pascalCase name}}Item>
+        data={data}
+        keyExtractor={(item) => item.id}
+        contentContainerStyle=\{{ padding: theme.spacing.md }}
+        renderItem={({ item }) => (
+          <Pressable style=\{{ paddingVertical: theme.spacing.md }}>
+            <Text style={[{ color: theme.colors.text, fontSize: theme.typography.sizes.md }]}>
+              {item.name}
+            </Text>
+          </Pressable>
+        )}
+      />
+    </Screen>
+  );
+};

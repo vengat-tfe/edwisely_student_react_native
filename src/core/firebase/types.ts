@@ -1,0 +1,75 @@
+/**
+ * FIREBASE SEAM — typed wrapper contracts.
+ *
+ * Modules call these interfaces via `@core/firebase`, NEVER an SDK. Today the
+ * implementations are no-op stubs (Phase C). Later, real @react-native-firebase
+ * implementations are dropped in behind these SAME interfaces — a swap in
+ * src/core/firebase/index.ts, not a refactor of callers.
+ */
+
+export interface FirebaseUser {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+}
+
+export interface AuthWrapper {
+  getCurrentUser(): FirebaseUser | null;
+  signInWithEmail(email: string, password: string): Promise<FirebaseUser>;
+  signOut(): Promise<void>;
+  /** Returns an unsubscribe function. */
+  onAuthStateChanged(listener: (user: FirebaseUser | null) => void): () => void;
+}
+
+export interface FirestoreQueryConstraint {
+  field: string;
+  op: '==' | '!=' | '<' | '<=' | '>' | '>=' | 'in' | 'array-contains';
+  value: unknown;
+}
+
+export interface FirestoreWrapper {
+  getDoc<T>(path: string): Promise<T | null>;
+  setDoc<T>(path: string, data: T): Promise<void>;
+  deleteDoc(path: string): Promise<void>;
+  queryCollection<T>(path: string, constraints?: FirestoreQueryConstraint[]): Promise<T[]>;
+}
+
+export interface MessagingWrapper {
+  requestPermission(): Promise<boolean>;
+  getToken(): Promise<string | null>;
+  /** Returns an unsubscribe function. */
+  onMessage(listener: (payload: Record<string, unknown>) => void): () => void;
+}
+
+export type AnalyticsParams = Record<string, string | number | boolean | undefined>;
+
+export interface AnalyticsWrapper {
+  logEvent(name: string, params?: AnalyticsParams): Promise<void>;
+  setUserId(id: string | null): Promise<void>;
+  setUserProperty(name: string, value: string | null): Promise<void>;
+  logScreenView(screenName: string): Promise<void>;
+}
+
+export interface CrashlyticsWrapper {
+  recordError(error: Error, context?: Record<string, unknown>): void;
+  log(message: string): void;
+  setUserId(id: string | null): void;
+}
+
+export interface RemoteConfigWrapper {
+  setDefaults(defaults: Record<string, string | number | boolean>): Promise<void>;
+  fetchAndActivate(): Promise<boolean>;
+  getBoolean(key: string): boolean;
+  getString(key: string): string;
+  getNumber(key: string): number;
+}
+
+/** The aggregate surface modules consume via `firebase` from @core/firebase. */
+export interface FirebaseServices {
+  auth: AuthWrapper;
+  firestore: FirestoreWrapper;
+  messaging: MessagingWrapper;
+  analytics: AnalyticsWrapper;
+  crashlytics: CrashlyticsWrapper;
+  remoteConfig: RemoteConfigWrapper;
+}

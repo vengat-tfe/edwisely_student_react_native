@@ -1,0 +1,15 @@
+{
+  "appName": "Edwisely Student",
+  "slug": "edwisely-student-v2",
+  "scheme": "edwiselystudent",
+  "version": "1.0.0",
+  "ios": { "bundleIdentifier": "com.edwisely.student", "buildNumber": "1" },
+  "android": { "package": "com.edwisely.student", "versionCode": 1 },
+  "assets": {
+    "icon": "./assets/icon.png",
+    "splashImage": "./assets/splash.png",
+    "splashBackgroundColor": "#F6F3EC",
+    "adaptiveIconForeground": "./assets/adaptive-icon.png",
+    "adaptiveIconBackgroundColor": "#FFFFFF"
+  }
+}

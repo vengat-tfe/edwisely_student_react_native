@@ -1,0 +1,23 @@
+/**
+ * MASTER MODULE REGISTRY — the ONE place a new module is registered.
+ * Both @app (navigation) and @store (reducers) read from this list and then
+ * filter by the active flavor's enabledModules. CODEOWNERS-protected.
+ *
+ * To add a module: `npm run module <name>` scaffolds it, then add two lines here.
+ */
+import type { ModuleDefinition } from '@core/module';
+
+import authModule from '@modules/auth';
+import caseStudyModule from '@modules/casestudy';
+import dashboardModule from '@modules/dashboard';
+import sampleModule from '@modules/sample';
+
+// `sample` stays registered as the CRUD reference but is NOT shipped (not in any
+// brand's enabledModules). auth + dashboard + casestudy are the live modules;
+// student feature modules get added here as they are built.
+export const ALL_MODULES: ModuleDefinition[] = [
+  authModule,
+  dashboardModule,
+  caseStudyModule,
+  sampleModule,
+];

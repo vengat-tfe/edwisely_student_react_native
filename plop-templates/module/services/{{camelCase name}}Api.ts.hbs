@@ -1,0 +1,15 @@
+// API surface for {{kebabCase name}}. Uses the core typed request helper ONLY —
+// never raw axios/fetch (ESLint-enforced).
+import { api } from '@core/api';
+
+import type { {{pascalCase name}}Item } from '../types';
+
+const BASE = '/{{kebabCase name}}';
+
+export const {{camelCase name}}Api = {
+  list: (): Promise<{{pascalCase name}}Item[]> => api.get<{{pascalCase name}}Item[]>(BASE),
+  detail: (id: string): Promise<{{pascalCase name}}Item> =>
+    api.get<{{pascalCase name}}Item>(`${BASE}/${id}`),
+  create: (input: Omit<{{pascalCase name}}Item, 'id'>): Promise<{{pascalCase name}}Item> =>
+    api.post<{{pascalCase name}}Item>(BASE, input),
+};

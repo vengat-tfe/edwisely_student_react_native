@@ -1,0 +1,11 @@
+# .easignore overrides .gitignore for EAS uploads.
+# current-brand/ is gitignored, but EAS MUST receive it (it holds the active
+# brand's flavor config + native assets). Re-include it by NOT ignoring it here
+# while still excluding the per-brand source folder set.
+
+node_modules/
+.expo/
+coverage/
+
+# Upload only the resolved active brand, not every brand's source.
+brands/

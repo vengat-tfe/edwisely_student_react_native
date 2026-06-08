@@ -1,0 +1,29 @@
+/**
+ * Typed navigation params. Each top-level route is a module mounted as a nested
+ * navigator; its own param list comes from the module's routes.tsx. Add one line
+ * per module here (route name -> module's ParamList).
+ */
+import type { NavigatorScreenParams } from '@react-navigation/native';
+
+import type { AuthStackParamList } from '@modules/auth';
+import type { CaseStudyStackParamList } from '@modules/casestudy';
+import type { DashboardStackParamList } from '@modules/dashboard';
+import type { SampleStackParamList } from '@modules/sample';
+
+export type RootStackParamList = {
+  auth: NavigatorScreenParams<AuthStackParamList>;
+  dashboard: NavigatorScreenParams<DashboardStackParamList>;
+  casestudy: NavigatorScreenParams<CaseStudyStackParamList>;
+  sample: NavigatorScreenParams<SampleStackParamList>;
+  // Always-present shared route: generic in-app browser (Terms/Privacy/…).
+  WebView: { title?: string; url: string };
+};
+
+// Make useNavigation()/useRoute() typed everywhere without explicit generics.
+declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
+  namespace ReactNavigation {
+    // eslint-disable-next-line @typescript-eslint/no-empty-object-type
+    interface RootParamList extends RootStackParamList {}
+  }
+}

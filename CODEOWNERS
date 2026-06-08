@@ -1,0 +1,28 @@
+# Owner-reviewed surfaces. Modules are single-owner; the shared spine below
+# requires a core maintainer review so 4 devs working in parallel can't drift
+# the architecture. Replace @core-team / @lead with real GitHub handles.
+
+# Shared foundation — read-mostly, must stay stable.
+/src/core/                 @core-team
+/src/app/navigation/       @core-team
+/src/store/                @core-team
+/src/store/rootReducer.ts  @core-team
+/src/modules/index.ts      @core-team
+
+# White-label spine.
+/brands/                   @core-team @lead
+/app.config.ts             @core-team @lead
+/eas.json                  @core-team @lead
+
+# Tooling that enforces the architecture.
+/.eslintrc.js              @core-team
+/babel.config.js           @core-team
+/tsconfig.json             @core-team
+/plopfile.js               @core-team
+/plop-templates/           @core-team
+/CONVENTIONS.md            @core-team
+/MODULE_PROMPT.md          @core-team
+
+# Module owners self-assign here, e.g.:
+# /src/modules/auth/       @dev-alice
+# /src/modules/sample/     @dev-bob

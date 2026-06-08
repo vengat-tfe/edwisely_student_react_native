@@ -1,0 +1,227 @@
+// Dashboard = the prototype Launcher hero (greeting + streak/level) with a Logout
+// action. The feature list is intentionally dropped until student modules exist.
+// Greeting name comes from the session; program/streak/level are placeholders
+// (no API yet). Logout clears the session → RootNavigator returns to Login.
+import { useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
+
+import { env } from '@core/config/env';
+import { Loader, Screen, Touchable } from '@core/components';
+import { selectAuthProfile, useLogout } from '@modules/auth';
+import { useAppSelector } from '@store/hooks';
+
+import { Icon } from '../Icons';
+import { FONTS, HERO_GRADIENT, T, TONE2 } from '../theme';
+
+// Placeholder student meta until a real profile API is wired.
+const PLACEHOLDER = {
+  program: 'B.Tech · Computer Science',
+  meta: 'Semester 5 · Section A',
+  streak: 12,
+  level: 14,
+};
+
+const hexPoints = (bx: number, by: number, w: number, h: number): string =>
+  [
+    [bx + 0.25 * w, by + 0.04 * h],
+    [bx + 0.75 * w, by + 0.04 * h],
+    [bx + 1.0 * w, by + 0.5 * h],
+    [bx + 0.75 * w, by + 0.96 * h],
+    [bx + 0.25 * w, by + 0.96 * h],
+    [bx, by + 0.5 * h],
+  ]
+    .map(([x, y]) => `${x},${y}`)
+    .join(' ');
+
+// Measured-pixel gradient (percentage sizes don't resolve on Android) + the two
+// decorative hexagons from the prototype Launcher.
+const HeroBg = ({ width, height }: { width: number; height: number }): JSX.Element | null => {
+  if (width <= 0 || height <= 0) return null;
+  return (
+    <Svg style={StyleSheet.absoluteFill} width={width} height={height}>
+      <Defs>
+        <LinearGradient
+          id="dash-hero"
+          x1="0"
+          y1="0"
+          x2={width}
+          y2={height}
+          gradientUnits="userSpaceOnUse"
+        >
+          <Stop offset="0" stopColor={HERO_GRADIENT[0]} />
+          <Stop offset="0.5" stopColor={HERO_GRADIENT[1]} />
+          <Stop offset="1" stopColor={HERO_GRADIENT[2]} />
+        </LinearGradient>
+      </Defs>
+      <Rect x="0" y="0" width={width} height={height} fill="url(#dash-hero)" />
+      <Polygon points={hexPoints(width - 126, -30, 150, 150)} fill="rgba(255,255,255,0.09)" />
+      <Polygon points={hexPoints(-30, height - 90, 110, 110)} fill="rgba(255,255,255,0.07)" />
+    </Svg>
+  );
+};
+
+export const DashboardScreen = (): JSX.Element => {
+  const insets = useSafeAreaInsets();
+  const navigation = useNavigation();
+  const profile = useAppSelector(selectAuthProfile);
+  const logout = useLogout();
+  const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
+
+  const openModule = (name: string): void => {
+    // Sibling root route — reach it through the parent navigator.
+    (navigation.getParent() as { navigate: (n: string) => void } | undefined)?.navigate(name);
+  };
+
+  const appName = env.flavor.login.displayName.toUpperCase();
+  const logoLetter = env.flavor.login.displayName.charAt(0).toUpperCase();
+
+  if (!profile) {
+    return (
+      <Screen scroll={false}>
+        <Loader />
+      </Screen>
+    );
+  }
+
+  const first = profile.name?.trim().split(' ')[0] || 'there';
+
+  return (
+    <View style={styles.root}>
+      <View
+        style={[styles.hero, { paddingTop: insets.top + 18 }]}
+        onLayout={(e) => {
+          const { width, height } = e.nativeEvent.layout;
+          setHeroSize((p) => (p.w === width && p.h === height ? p : { w: width, h: height }));
+        }}
+      >
+        <HeroBg width={heroSize.w} height={heroSize.h} />
+        <View style={styles.topRow}>
+          <View style={styles.logoBox}>
+            <Text style={styles.logoLetter}>{logoLetter}</Text>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.appName}>{appName}</Text>
+            <Text style={styles.poweredBy}>Powered by Edwisely</Text>
+          </View>
+          <Touchable
+            accessibilityLabel="Log out"
+            onPress={() => void logout()}
+            style={styles.logoutBtn}
+          >
+            <Icon.logOut size={16} color="#fff" />
+            <Text style={styles.logoutText}>Log out</Text>
+          </Touchable>
+        </View>
+
+        <Text style={styles.greeting}>Hello, {first}.</Text>
+        <Text style={styles.meta}>
+          {PLACEHOLDER.program} · {PLACEHOLDER.meta}
+        </Text>
+        <View style={styles.pills}>
+          <View style={styles.pill}>
+            <Icon.flame size={13} color="#fff" />
+            <Text style={styles.pillText}>{PLACEHOLDER.streak}-day streak</Text>
+          </View>
+          <View style={styles.pill}>
+            <Icon.zap size={13} color="#fff" />
+            <Text style={styles.pillText}>Level {PLACEHOLDER.level}</Text>
+          </View>
+        </View>
+      </View>
+
+      <View style={styles.body}>
+        <Text style={styles.toolsLabel}>TOOLS</Text>
+        <Touchable
+          accessibilityLabel="Case studies"
+          onPress={() => openModule('casestudy')}
+          style={styles.tile}
+          pressedStyle={{ backgroundColor: T.surfaceAlt }}
+        >
+          <View style={styles.tileIcon}>
+            <Icon.users size={20} color="#fff" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.tileTitle}>Case studies</Text>
+            <Text style={styles.tileDesc}>Role-based case labs with AI</Text>
+          </View>
+          <Icon.chevronRight size={18} color={T.mutedSoft} />
+        </Touchable>
+      </View>
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: T.bg },
+  hero: { paddingHorizontal: 20, paddingBottom: 30, overflow: 'hidden' },
+  topRow: { flexDirection: 'row', alignItems: 'center', gap: 11, marginBottom: 18 },
+  logoBox: {
+    width: 40,
+    height: 40,
+    borderRadius: 11,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.25)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  logoLetter: { fontFamily: FONTS.serif, fontSize: 20, color: '#fff' },
+  appName: { fontFamily: FONTS.sansSemibold, fontSize: 17, color: '#fff', letterSpacing: -0.3 },
+  poweredBy: { fontFamily: FONTS.mono, fontSize: 10, color: 'rgba(255,255,255,0.72)' },
+  logoutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 7,
+    paddingHorizontal: 11,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+  },
+  logoutText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: '#fff' },
+  greeting: { fontFamily: FONTS.serif, fontSize: 27, color: '#fff', lineHeight: 30 },
+  meta: { fontFamily: FONTS.sans, fontSize: 12.5, color: 'rgba(255,255,255,0.85)', marginTop: 5 },
+  pills: { flexDirection: 'row', gap: 8, marginTop: 16 },
+  pill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+  },
+  pillText: { fontFamily: FONTS.monoBold, fontSize: 11.5, color: '#fff' },
+  body: { flex: 1, paddingHorizontal: 16, paddingTop: 18 },
+  toolsLabel: {
+    fontFamily: FONTS.monoBold,
+    fontSize: 10.5,
+    color: T.mutedSoft,
+    letterSpacing: 0.5,
+    marginBottom: 12,
+  },
+  tile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 16,
+    padding: 14,
+  },
+  tileIcon: {
+    width: 46,
+    height: 46,
+    borderRadius: 13,
+    backgroundColor: TONE2.solid,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tileTitle: { fontFamily: FONTS.serif, fontSize: 16, color: T.ink },
+  tileDesc: { fontFamily: FONTS.sans, fontSize: 12, color: T.muted, marginTop: 2 },
+});
