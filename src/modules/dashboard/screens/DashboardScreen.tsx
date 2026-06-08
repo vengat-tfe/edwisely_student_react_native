@@ -14,7 +14,7 @@ import { selectAuthProfile, useLogout } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 
 import { Icon } from '../Icons';
-import { FONTS, HERO_GRADIENT, T, TONE2 } from '../theme';
+import { FONTS, HERO_GRADIENT, T, TONE, TONE2 } from '../theme';
 
 // Placeholder student meta until a real profile API is wired.
 const PLACEHOLDER = {
@@ -134,21 +134,38 @@ export const DashboardScreen = (): JSX.Element => {
 
       <View style={styles.body}>
         <Text style={styles.toolsLabel}>TOOLS</Text>
-        <Touchable
-          accessibilityLabel="Case studies"
-          onPress={() => openModule('casestudy')}
-          style={styles.tile}
-          pressedStyle={{ backgroundColor: T.surfaceAlt }}
-        >
-          <View style={styles.tileIcon}>
-            <Icon.users size={20} color="#fff" />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.tileTitle}>Case studies</Text>
-            <Text style={styles.tileDesc}>Role-based case labs with AI</Text>
-          </View>
-          <Icon.chevronRight size={18} color={T.mutedSoft} />
-        </Touchable>
+        <View style={{ gap: 11 }}>
+          <Touchable
+            accessibilityLabel="Case studies"
+            onPress={() => openModule('casestudy')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE2.solid }]}>
+              <Icon.users size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>Case studies</Text>
+              <Text style={styles.tileDesc}>Role-based case labs with AI</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
+          <Touchable
+            accessibilityLabel="Subjective tests"
+            onPress={() => openModule('subjective')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE.solid }]}>
+              <Icon.docs size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>Subjective tests</Text>
+              <Text style={styles.tileDesc}>Descriptive answers, monitored</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
+        </View>
       </View>
     </View>
   );

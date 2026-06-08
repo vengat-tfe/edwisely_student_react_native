@@ -37,6 +37,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     android: {
       package: native.android.package,
       versionCode: native.android.versionCode,
+      // CAMERA is needed so expo-image-picker's requestCameraPermissionsAsync
+      // resolves correctly for the subjective-test "Take a photo" attach.
+      permissions: ['android.permission.CAMERA'],
       adaptiveIcon: {
         foregroundImage: asset(native.assets.adaptiveIconForeground),
         backgroundColor: native.assets.adaptiveIconBackgroundColor,
@@ -67,6 +70,15 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         },
       ],
       '@react-native-community/datetimepicker',
+      [
+        'expo-image-picker',
+        {
+          // Permission strings shown when the student attaches/captures an answer scan.
+          photosPermission: 'Allow $(PRODUCT_NAME) to access your photos to attach answer scans.',
+          cameraPermission:
+            'Allow $(PRODUCT_NAME) to use the camera to photograph handwritten answers.',
+        },
+      ],
       // Re-applies Android release signing on every prebuild (creds come from
       // Gradle properties; safe/no-op for debug builds). See LOCAL_BUILD.md.
       './plugins/withReleaseSigning',

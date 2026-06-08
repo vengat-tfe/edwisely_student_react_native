@@ -9,11 +9,13 @@ import type { AuthStackParamList } from '@modules/auth';
 import type { CaseStudyStackParamList } from '@modules/casestudy';
 import type { DashboardStackParamList } from '@modules/dashboard';
 import type { SampleStackParamList } from '@modules/sample';
+import type { SubjectiveStackParamList } from '@modules/subjective';
 
 export type RootStackParamList = {
   auth: NavigatorScreenParams<AuthStackParamList>;
   dashboard: NavigatorScreenParams<DashboardStackParamList>;
   casestudy: NavigatorScreenParams<CaseStudyStackParamList>;
+  subjective: NavigatorScreenParams<SubjectiveStackParamList>;
   sample: NavigatorScreenParams<SampleStackParamList>;
   // Always-present shared route: generic in-app browser (Terms/Privacy/…).
   WebView: { title?: string; url: string };

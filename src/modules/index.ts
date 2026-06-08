@@ -11,13 +11,15 @@ import authModule from '@modules/auth';
 import caseStudyModule from '@modules/casestudy';
 import dashboardModule from '@modules/dashboard';
 import sampleModule from '@modules/sample';
+import subjectiveModule from '@modules/subjective';
 
 // `sample` stays registered as the CRUD reference but is NOT shipped (not in any
-// brand's enabledModules). auth + dashboard + casestudy are the live modules;
-// student feature modules get added here as they are built.
+// brand's enabledModules). auth + dashboard + casestudy + subjective are the live
+// modules; student feature modules get added here as they are built.
 export const ALL_MODULES: ModuleDefinition[] = [
   authModule,
   dashboardModule,
   caseStudyModule,
+  subjectiveModule,
   sampleModule,
 ];
