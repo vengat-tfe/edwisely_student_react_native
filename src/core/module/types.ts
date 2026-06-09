@@ -6,7 +6,14 @@ import type { Reducer } from '@reduxjs/toolkit';
  * `(string & {})` keeps autocomplete for known ids while staying open so a new
  * flavor referencing a not-yet-registered module still typechecks.
  */
-export type ModuleId = 'auth' | 'dashboard' | 'casestudy' | 'subjective' | 'sample' | (string & {});
+export type ModuleId =
+  | 'auth'
+  | 'dashboard'
+  | 'casestudy'
+  | 'subjective'
+  | 'challenges'
+  | 'sample'
+  | (string & {});
 
 /** A module's contribution to navigation: a self-contained navigator (its routes.tsx). */
 export interface ModuleNavEntry {
