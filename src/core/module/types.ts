@@ -12,6 +12,7 @@ export type ModuleId =
   | 'casestudy'
   | 'subjective'
   | 'challenges'
+  | 'projects'
   | 'sample'
   | (string & {});
 

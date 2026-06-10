@@ -133,6 +133,23 @@ export const DashboardScreen = (): JSX.Element => {
       </View>
 
       <View style={styles.body}>
+        {/* Projects — primary entry card (1:1 with the prototype's Projects card). */}
+        <Touchable
+          accessibilityLabel="Projects"
+          onPress={() => openModule('projects')}
+          style={styles.projectsCard}
+          pressedStyle={{ opacity: 0.92 }}
+        >
+          <View style={styles.projectsIcon}>
+            <Icon.layers size={22} color="#fff" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.projectsTitle}>Projects</Text>
+            <Text style={styles.projectsDesc}>Multi-step projects from your faculty</Text>
+          </View>
+          <Icon.arrowRight size={18} color="#9A6AA8" />
+        </Touchable>
+
         <Text style={styles.toolsLabel}>TOOLS</Text>
         <View style={{ gap: 11 }}>
           <Touchable
@@ -229,6 +246,27 @@ const styles = StyleSheet.create({
   },
   pillText: { fontFamily: FONTS.monoBold, fontSize: 11.5, color: '#fff' },
   body: { flex: 1, paddingHorizontal: 16, paddingTop: 18 },
+  projectsCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 13,
+    backgroundColor: '#F1E8F4',
+    borderWidth: 1,
+    borderColor: 'rgba(154,106,168,0.27)',
+    borderRadius: 18,
+    padding: 18,
+    marginBottom: 20,
+  },
+  projectsIcon: {
+    width: 46,
+    height: 46,
+    borderRadius: 13,
+    backgroundColor: '#9A6AA8',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  projectsTitle: { fontFamily: FONTS.sansBold, fontSize: 17, color: T.ink, letterSpacing: -0.2 },
+  projectsDesc: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted, marginTop: 2 },
   toolsLabel: {
     fontFamily: FONTS.monoBold,
     fontSize: 10.5,

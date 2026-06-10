@@ -15,11 +15,11 @@ export const flavorConfig = defineFlavor({
   },
   login: {
     // Short name shown UPPERCASE on the login header; first letter fills the logo box.
-    displayName: 'Edwisely Student',
+    displayName: 'Edwisely',
     // Shown after the static "Secure sign-in · " text on the login screen.
     domain: 'edwisely.com',
   },
-  enabledModules: ['auth', 'dashboard', 'casestudy', 'subjective', 'challenges'],
+  enabledModules: ['auth', 'dashboard', 'casestudy', 'subjective', 'challenges', 'projects'],
   // NOTE: base URL is environment-driven (see @core/config/environments), not here.
   featureFlags: { biometricLogin: true, offlineBanner: true },
 });

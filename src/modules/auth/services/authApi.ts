@@ -1,7 +1,13 @@
 // Student auth endpoints (studenthackathon.edwisely.com/auth). Every call returns
 // HTTP 200; the caller reads envelope.message + envelope.data. otp/password are
-// RSA-OAEP-SHA256 encrypted here. Bodies are form-urlencoded — the doc says
-// multipart, but Flask's request.form reads both and urlencoded is reliable in RN.
+// RSA-OAEP-SHA256 encrypted here.
+//
+// Bodies are multipart/form-data (the documented contract). This matters for the
+// RSA fields: the server does NOT URL-decode the body, so the base64 ciphertext
+// (which contains +, /, =) MUST be sent RAW. Sending it form-urlencoded turned
+// those into %2B/%2F/%3D, which the server read literally → base64 decode failed →
+// "decryption failed". A fixed boundary is safe: our values are alphanumeric or
+// base64 and never contain it.
 import { api } from '@core/api';
 import { encryptRSA } from '@core/security';
 
@@ -14,12 +20,13 @@ import type {
   StudentLoginInput,
 } from '../types';
 
-const FORM_HEADERS = { 'Content-Type': 'application/x-www-form-urlencoded' };
+const BOUNDARY = '----EdwiselyFormBoundary7MA4YWxkTrZu0gW';
+const FORM_HEADERS = { 'Content-Type': `multipart/form-data; boundary=${BOUNDARY}` };
 
 const form = (fields: Record<string, string>): string =>
-  Object.entries(fields)
-    .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
-    .join('&');
+  `${Object.entries(fields)
+    .map(([k, v]) => `--${BOUNDARY}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`)
+    .join('')}--${BOUNDARY}--\r\n`;
 
 export const authApi = {
   /** Send a login (op_type=1) or password-reset (op_type=2) OTP. */

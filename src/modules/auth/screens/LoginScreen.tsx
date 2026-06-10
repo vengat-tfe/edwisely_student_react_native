@@ -7,14 +7,14 @@
 // (button disabled until it ends); everything else → "Alert" popup with the server
 // message. The hero has NO back button (shifted up); name/logo/domain from the brand.
 import { useEffect, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, type TextInput, View } from 'react-native';
+import { Keyboard, ScrollView, StyleSheet, Text, type TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
 import { appConfig } from '@core/config/appConfig';
 import { env } from '@core/config/env';
-import { secondsUntilIST, showAlert } from '@core/utils';
+import { secondsUntilIST, showAlert, showToast } from '@core/utils';
 
 import { Icon } from '../Icons';
 import { useEstablishSession, useFakeLogin } from '../hooks/useLogin';
@@ -47,11 +47,17 @@ export const LoginScreen = (): JSX.Element => {
   const fakeLogin = useFakeLogin();
 
   const brand = env.flavor.login;
-  const appName = brand.displayName.toUpperCase();
-  const logoLetter = brand.displayName.charAt(0).toUpperCase();
+  // Brand name from flavor; the ".ai" suffix is rendered statically in the UI.
+  // Strip a trailing ".ai" in the flavor value so it never doubles up.
+  const baseName = brand.displayName.replace(/\.ai$/i, '');
+  const appName = baseName.toUpperCase();
+  const logoLetter = baseName.charAt(0).toUpperCase();
 
   const [mode, setMode] = useState<Mode>('password');
   const [resetCtx, setResetCtx] = useState<ResetCtx | null>(null);
+  // One-time success banner on the password sign-in screen (e.g. after a password
+  // reset where the server asked the user to re-login).
+  const [notice, setNotice] = useState<string | null>(null);
   const [roll, setRoll] = useState('');
   const [pwd, setPwd] = useState('');
   const [showPwd, setShowPwd] = useState(false);
@@ -68,6 +74,7 @@ export const LoginScreen = (): JSX.Element => {
   const [resends, setResends] = useState(0);
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
   const otpRefs = useRef<(TextInput | null)[]>([]);
+  const pwdRef = useRef<TextInput | null>(null);
 
   useEffect(() => {
     if (lockLeft <= 0) return;
@@ -139,6 +146,7 @@ export const LoginScreen = (): JSX.Element => {
       showAlert('Enter your roll number and password.');
       return;
     }
+    setNotice(null); // clear the post-reset banner once the user signs in
     setBusy(true);
     try {
       const res = await authApi.studentLogin({
@@ -182,11 +190,14 @@ export const LoginScreen = (): JSX.Element => {
         opType: 1,
         deviceType: otpChannel === 'sms' ? 'mobile' : 'email',
       });
-      if (res.data?.next === 'otp_verify') {
+      // Server signals success via data.next (e.g. 'otp_verification'); accept the
+      // short form too. On success: toast + move to the OTP entry screen (no popup).
+      if (res.data?.next === 'otp_verification' || res.data?.next === 'otp_verify') {
         setOtpSent(true);
         setOtp(['', '', '', '', '', '']);
         setOtpLeft(30);
         setResends((r) => r + 1);
+        showToast(res.message || 'OTP sent');
         setTimeout(() => otpRefs.current[0]?.focus(), 50);
       } else {
         showAlert(res.message);
@@ -248,7 +259,10 @@ export const LoginScreen = (): JSX.Element => {
             <Text style={styles.logoLetter}>{logoLetter}</Text>
           </View>
           <View>
-            <Text style={styles.appName}>{appName}</Text>
+            <Text style={styles.appName}>
+              {appName}
+              <Text style={styles.appNameSuffix}>.ai</Text>
+            </Text>
             <Text style={styles.poweredBy}>Powered by Edwisely</Text>
           </View>
         </View>
@@ -280,11 +294,28 @@ export const LoginScreen = (): JSX.Element => {
             }
             onBack={() => setResetCtx(null)}
             onDone={() => setResetCtx(null)}
+            onRelogin={(id, message) => {
+              // Re-login for security: land on the password sign-in screen with
+              // the roll prefilled + an inline success banner; the user signs in
+              // again with the new password.
+              setResetCtx(null);
+              setMode('password');
+              setOtpSent(false);
+              if (id?.userNameType === 'roll_number') setRoll(id.userName.toUpperCase());
+              setPwd('');
+              setNotice(message ?? 'Password updated. Please sign in with your new password.');
+            }}
           />
         ) : (
           <>
             <Text style={styles.h2}>Sign in</Text>
             <Text style={styles.sub}>Welcome back. Choose how you&apos;d like to sign in.</Text>
+
+            {notice && mode === 'password' ? (
+              <View style={{ marginTop: 14 }}>
+                <AlertRow kind="success">{notice}</AlertRow>
+              </View>
+            ) : null}
 
             {mode !== 'password' ? (
               <Touchable
@@ -306,7 +337,9 @@ export const LoginScreen = (): JSX.Element => {
                     editable={!locked}
                     autoCapitalize="characters"
                     placeholder="e.g. 21CSE042"
-                    onSubmitEditing={submitPassword}
+                    returnKeyType="next"
+                    blurOnSubmit={false}
+                    onSubmitEditing={() => pwdRef.current?.focus()}
                   />
                 </Field>
                 <Field
@@ -322,6 +355,7 @@ export const LoginScreen = (): JSX.Element => {
                 >
                   <View>
                     <TextField
+                      ref={pwdRef}
                       value={pwd}
                       onChangeText={setPwd}
                       editable={!locked}
@@ -330,7 +364,8 @@ export const LoginScreen = (): JSX.Element => {
                       autoCorrect={false}
                       placeholder="Your password"
                       style={{ paddingRight: 44 }}
-                      onSubmitEditing={submitPassword}
+                      returnKeyType="done"
+                      onSubmitEditing={() => Keyboard.dismiss()}
                     />
                     <Touchable
                       accessibilityLabel={showPwd ? 'Hide password' : 'Show password'}
@@ -404,16 +439,18 @@ export const LoginScreen = (): JSX.Element => {
                 <View style={styles.altRow}>
                   <Touchable
                     accessibilityLabel="Mobile or email OTP"
+                    disabled={locked}
                     onPress={() => setMode('otp')}
-                    style={styles.altBtn}
+                    style={[styles.altBtn, locked ? styles.altBtnDisabled : null]}
                   >
                     <Icon.phone size={15} color={TONE.solid} />
                     <Text style={styles.altText}>Mobile / Email OTP</Text>
                   </Touchable>
                   <Touchable
                     accessibilityLabel="College SSO"
+                    disabled={locked}
                     onPress={() => setMode('sso')}
-                    style={styles.altBtn}
+                    style={[styles.altBtn, locked ? styles.altBtnDisabled : null]}
                   >
                     <Icon.shield size={15} color={TONE.solid} />
                     <Text style={styles.altText}>College SSO</Text>
@@ -598,6 +635,7 @@ const styles = StyleSheet.create({
   },
   logoLetter: { fontFamily: FONTS.serif, fontSize: 21, color: '#fff' },
   appName: { fontFamily: FONTS.sansSemibold, fontSize: 18, color: '#fff', letterSpacing: -0.3 },
+  appNameSuffix: { fontFamily: FONTS.sans, color: 'rgba(255,255,255,0.82)' },
   poweredBy: { fontFamily: FONTS.mono, fontSize: 10, color: 'rgba(255,255,255,0.72)' },
   tagBadge: {
     flexDirection: 'row',
@@ -698,6 +736,7 @@ const styles = StyleSheet.create({
     backgroundColor: T.surface,
     borderRadius: 11,
   },
+  altBtnDisabled: { opacity: 0.5 },
   altText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: T.ink },
   segment: {
     flexDirection: 'row',

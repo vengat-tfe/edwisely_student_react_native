@@ -5,7 +5,7 @@ export type UserNameType = 'roll_number' | 'mobile_number' | 'email';
 
 /** Loose union of every `data` field the auth endpoints can return. */
 export interface AuthData {
-  next?: 'dashboard' | 'password_setup' | 'otp_verify' | string;
+  next?: 'dashboard' | 'password_setup' | 'otp_verification' | 'otp_verify' | 'login' | string;
   token?: string;
   csrf_token?: string;
   user_id?: number;

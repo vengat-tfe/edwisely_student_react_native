@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, type TextInput, View } from 'react-native';
 
 import { Touchable } from '@core/components';
-import { secondsUntilIST, showAlert } from '@core/utils';
+import { secondsUntilIST, showAlert, showToast } from '@core/utils';
 
 import { Icon } from '../Icons';
 import { useEstablishSession } from '../hooks/useLogin';
@@ -29,11 +29,15 @@ export const PasswordReset = ({
   identifier,
   onBack,
   onDone,
+  onRelogin,
 }: {
   variant: 'set' | 'reset';
   identifier?: Identifier;
   onBack: () => void;
   onDone: () => void;
+  /** Called when the server returns next='login' — send the user back to the
+   *  password sign-in screen (with a success banner) to re-authenticate. */
+  onRelogin?: (identifier?: Identifier, message?: string) => void;
 }): JSX.Element => {
   const establish = useEstablishSession();
   const isSet = variant === 'set';
@@ -76,11 +80,12 @@ export const PasswordReset = ({
     setBusy(true);
     try {
       const res = await authApi.sendOtp({ ...id, opType: 2, deviceType });
-      if (res.data?.next === 'otp_verify') {
+      if (res.data?.next === 'otp_verification' || res.data?.next === 'otp_verify') {
         setOtp(['', '', '', '', '', '']);
         setOtpLeft(30);
         setResends((r) => r + 1);
         setStep(2);
+        showToast(res.message || 'OTP sent');
         setTimeout(() => otpRefs.current[0]?.focus(), 50);
       } else {
         showAlert(res.message);
@@ -188,6 +193,16 @@ export const PasswordReset = ({
           },
         });
         onDone();
+        return;
+      }
+      // Server asks the user to re-login with the new password (security). No
+      // session is established — bounce back to the password sign-in screen, where
+      // an inline success banner is shown (not a toast).
+      if (data?.next === 'login') {
+        (onRelogin ?? onDone)(
+          id,
+          message || 'Password updated. Please sign in with your new password.',
+        );
         return;
       }
       showAlert(message);
