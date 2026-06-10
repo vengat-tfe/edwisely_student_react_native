@@ -10,6 +10,7 @@ import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg
 
 import { env } from '@core/config/env';
 import { Loader, Screen, Touchable } from '@core/components';
+import { showConfirm } from '@core/utils';
 import { selectAuthProfile, useLogout } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 
@@ -108,7 +109,16 @@ export const DashboardScreen = (): JSX.Element => {
           </View>
           <Touchable
             accessibilityLabel="Log out"
-            onPress={() => void logout()}
+            onPress={() =>
+              showConfirm({
+                title: 'Log out',
+                message: 'Do you want to logout?',
+                confirmText: 'Logout',
+                cancelText: 'Close',
+                destructive: true,
+                onConfirm: () => void logout(),
+              })
+            }
             style={styles.logoutBtn}
           >
             <Icon.logOut size={16} color="#fff" />

@@ -41,16 +41,13 @@ export const WebViewScreen = (): JSX.Element => {
   const { title, url } = (useRoute().params ?? { url: 'about:blank' }) as WebViewParams;
   const [loading, setLoading] = useState(true);
 
-  // Light header → dark icons + white status bar while focused; revert to the app
-  // default (white icons + plum status bar) when leaving.
+  // Match the rest of the app: plum status bar + white icons (same as App.tsx and
+  // every feature module). ⚠️ PLATFORM: setStatusBarBackgroundColor is Android-only
+  // (no-op on iOS); the `light` style gives white icons on both platforms.
   useFocusEffect(
     useCallback(() => {
-      setStatusBarStyle('dark');
-      setStatusBarBackgroundColor('#FFFFFF', false);
-      return () => {
-        setStatusBarStyle('light');
-        setStatusBarBackgroundColor('#5A3066', false);
-      };
+      setStatusBarStyle('light');
+      setStatusBarBackgroundColor('#5A3066', false);
     }, []),
   );
 
@@ -60,7 +57,7 @@ export const WebViewScreen = (): JSX.Element => {
         style={[
           styles.header,
           {
-            paddingTop: insets.top + 6,
+            paddingTop: insets.top + 12,
             backgroundColor: theme.colors.surface,
             borderBottomColor: theme.colors.border,
           },
@@ -70,15 +67,19 @@ export const WebViewScreen = (): JSX.Element => {
           accessibilityLabel="Back"
           onPress={() => navigation.goBack()}
           hitSlop={8}
-          style={styles.back}
+          style={[styles.back, { borderColor: theme.colors.border, borderRadius: theme.radii.md }]}
         >
-          <BackIcon color={theme.colors.text} />
+          <BackIcon color={theme.colors.textMuted} />
         </Touchable>
-        <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={1}>
+        <Text
+          style={[
+            styles.title,
+            { color: theme.colors.text, fontFamily: theme.typography.fontFamilySerif },
+          ]}
+          numberOfLines={1}
+        >
           {title ?? ''}
         </Text>
-        {/* Spacer to keep the title visually centered against the back button. */}
-        <View style={styles.back} />
       </View>
 
       <View style={styles.body}>
@@ -103,12 +104,13 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingBottom: 10,
-    paddingHorizontal: 8,
+    gap: 12,
+    paddingBottom: 12,
+    paddingHorizontal: 16,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  back: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
-  title: { flex: 1, textAlign: 'center', fontSize: 16, fontWeight: '600' },
+  back: { width: 36, height: 36, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  title: { flex: 1, textAlign: 'left', fontSize: 23, lineHeight: 26 },
   body: { flex: 1 },
   web: { flex: 1 },
   spinner: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },

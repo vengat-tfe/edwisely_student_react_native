@@ -1,11 +1,11 @@
-// Registers the api error-popup seam and shows the global error alert. Mounted
-// once by AppProviders (inside i18n). Uses RN's native Alert — reliable on all
-// platforms. Keeps core/api UI-free (it just calls the seam).
+// Registers the api error-popup seam and shows the global error alert via the
+// shared cross-platform dialog (<DialogHost/>), so API errors use the same themed,
+// app-font popup as the rest of the app. Keeps core/api UI-free (it calls the seam).
 import { useEffect } from 'react';
-import { Alert } from 'react-native';
 
 import { setApiErrorHandler } from '@core/api';
 import { useTranslation } from '@core/i18n';
+import { showAlert } from '@core/utils';
 
 export const GlobalErrorHost = (): null => {
   const { t } = useTranslation();
@@ -15,7 +15,7 @@ export const GlobalErrorHost = (): null => {
     setApiErrorHandler((error) => {
       const message =
         typeof error.details === 'string' ? error.details : translate(error.messageKey);
-      Alert.alert(translate('errors.boundaryTitle'), message, [{ text: translate('common.ok') }]);
+      showAlert(message, undefined, translate('errors.boundaryTitle'));
     });
     return () => setApiErrorHandler(null);
   }, [t]);

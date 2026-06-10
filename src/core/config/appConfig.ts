@@ -15,7 +15,7 @@ export interface AppConfig {
 export const appConfig: AppConfig = {
   legal: {
     // TODO: replace with the real Terms & Privacy Policy URLs.
-    termsUrl: 'https://edwisely.com/terms',
-    privacyUrl: 'https://edwisely.com/privacy',
+    termsUrl: 'https://www.edwisely.com/terms-and-conditions',
+    privacyUrl: 'https://www.edwisely.com/privacy-policy',
   },
 };

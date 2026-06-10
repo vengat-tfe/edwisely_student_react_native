@@ -14,4 +14,5 @@ export { OfflineBanner } from './OfflineBanner';
 export { ErrorAlert } from './ErrorAlert';
 export { GlobalErrorHost } from './GlobalErrorHost';
 export { ToastHost } from './ToastHost';
+export { DialogHost } from './DialogHost';
 export { WebViewScreen } from './WebViewScreen';
