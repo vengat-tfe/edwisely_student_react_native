@@ -7,7 +7,8 @@
 // (button disabled until it ends); everything else → "Alert" popup with the server
 // message. The hero has NO back button (shifted up); name/logo/domain from the brand.
 import { useEffect, useRef, useState } from 'react';
-import { Keyboard, ScrollView, StyleSheet, Text, type TextInput, View } from 'react-native';
+import { Keyboard, StyleSheet, Text, type TextInput, View } from 'react-native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -38,7 +39,14 @@ const maskEmail = (e: string): string => {
 };
 
 type Mode = 'password' | 'otp' | 'sso';
-type ResetCtx = { variant: 'set' | 'reset'; userName?: string; userNameType?: UserNameType };
+type ResetCtx = {
+  variant: 'set' | 'reset';
+  userName?: string;
+  userNameType?: UserNameType;
+  // True when the OTP was already verified (e.g. password_setup arrived right
+  // after an OTP login) — the SET flow then opens directly at "New password".
+  preVerified?: boolean;
+};
 
 export const LoginScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
@@ -106,6 +114,7 @@ export const LoginScreen = (): JSX.Element => {
   const handleLoginResult = async (
     res: AuthEnvelope,
     ctx: { userName: string; userNameType: UserNameType },
+    opts?: { otpVerified?: boolean },
   ): Promise<void> => {
     const { message, data } = res;
     if (data?.next === 'dashboard' && data.token) {
@@ -121,11 +130,19 @@ export const LoginScreen = (): JSX.Element => {
       return;
     }
     if (data?.next === 'password_setup') {
-      // Force password change → open the SET-password flow.
-      setResetCtx({ variant: 'set', userName: ctx.userName, userNameType: ctx.userNameType });
+      // Open the SET-password flow. If we got here straight after an OTP login,
+      // the OTP is already verified → open directly at "New password" (skip the
+      // OTP step). Otherwise (e.g. via password login) the SET flow re-verifies.
+      setResetCtx({
+        variant: 'set',
+        userName: ctx.userName,
+        userNameType: ctx.userNameType,
+        preVerified: opts?.otpVerified === true,
+      });
       return;
     }
-    if (message === 'New users must log in using OTP only.') {
+    if (data?.next === 'send_otp' || message === 'New users must log in using OTP only.') {
+      // New user must use OTP first → switch to the OTP sign-in mode.
       showAlert(message, () => {
         setMode('otp');
         setOtpSent(false);
@@ -220,7 +237,9 @@ export const LoginScreen = (): JSX.Element => {
     setBusy(true);
     try {
       const res = await authApi.studentLogin({ ...id, loginType: 1, otp: otp.join('') });
-      await handleLoginResult(res, id);
+      // OTP just verified here → if the server asks for password_setup, open it
+      // directly at the New-password step (no second OTP round-trip).
+      await handleLoginResult(res, id, { otpVerified: true });
       if (res.data?.next !== 'dashboard' && res.data?.next !== 'password_setup') {
         setOtp(['', '', '', '', '', '']);
       }
@@ -244,7 +263,11 @@ export const LoginScreen = (): JSX.Element => {
   ) : null;
 
   return (
-    <ScrollView style={styles.root} keyboardShouldPersistTaps="handled">
+    <KeyboardAwareScrollView
+      style={styles.root}
+      keyboardShouldPersistTaps="handled"
+      bottomOffset={24}
+    >
       {/* Hero — no back button, shifted up */}
       <View
         style={[styles.hero, { paddingTop: insets.top + 18 }]}
@@ -287,6 +310,7 @@ export const LoginScreen = (): JSX.Element => {
         {resetCtx ? (
           <PasswordReset
             variant={resetCtx.variant}
+            preVerified={resetCtx.preVerified}
             identifier={
               resetCtx.userName && resetCtx.userNameType
                 ? { userName: resetCtx.userName, userNameType: resetCtx.userNameType }
@@ -496,7 +520,8 @@ export const LoginScreen = (): JSX.Element => {
                             keyboardType="number-pad"
                             placeholder="10-digit number"
                             style={{ flex: 1 }}
-                            onSubmitEditing={sendOtp}
+                            returnKeyType="done"
+                            onSubmitEditing={() => Keyboard.dismiss()}
                           />
                         </View>
                       </Field>
@@ -508,7 +533,8 @@ export const LoginScreen = (): JSX.Element => {
                           keyboardType="email-address"
                           autoCapitalize="none"
                           placeholder="you@college.edu"
-                          onSubmitEditing={sendOtp}
+                          returnKeyType="done"
+                          onSubmitEditing={() => Keyboard.dismiss()}
                         />
                       </Field>
                     )}
@@ -615,7 +641,7 @@ export const LoginScreen = (): JSX.Element => {
           </Text>
         </View>
       </View>
-    </ScrollView>
+    </KeyboardAwareScrollView>
   );
 };
 
