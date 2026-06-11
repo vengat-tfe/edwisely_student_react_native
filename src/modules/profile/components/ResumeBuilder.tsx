@@ -1,0 +1,1015 @@
+// Résumé builder (1:1 with the prototype): list → template → sections → preview.
+// "Download PDF" generates a real PDF via expo-print and shares it (expo-sharing),
+// replacing the prototype's mocked download.
+import { useState, type ReactNode } from 'react';
+import { Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import * as Print from 'expo-print';
+import * as Sharing from 'expo-sharing';
+
+import { Touchable } from '@core/components';
+import { showToast } from '@core/utils';
+
+import { Icon } from '../Icons';
+import { FONTS, inkOn, ORANGE, ST, T, TEAL, type Tone } from '../theme';
+import type { ResumeEntry, StudentProfile } from '../types';
+import { SolidButton } from './form';
+
+type Step = 'list' | 'template' | 'sections' | 'preview';
+
+interface Template {
+  k: string;
+  label: string;
+  accent: Tone;
+  serif: boolean;
+}
+
+const TEMPLATES: Template[] = [
+  { k: 'classic', label: 'Classic', accent: ORANGE, serif: true },
+  { k: 'modern', label: 'Modern', accent: TEAL, serif: true },
+  { k: 'compact', label: 'Compact', accent: ORANGE, serif: false },
+  {
+    k: 'minimal',
+    label: 'Minimal',
+    accent: { solid: '#3A3742', soft: '#ECEAF0', ink: '#2A2733' },
+    serif: false,
+  },
+  { k: 'twocol', label: 'Two-column', accent: TEAL, serif: true },
+  {
+    k: 'academic',
+    label: 'Academic',
+    accent: { solid: '#1A6E5A', soft: '#E0F0EB', ink: '#155A49' },
+    serif: true,
+  },
+];
+
+interface Section {
+  k: string;
+  label: string;
+  items: string[] | null;
+}
+
+export const ResumeBuilder = ({
+  profile,
+  resumes,
+  setResumes,
+  onClose,
+}: {
+  profile: StudentProfile;
+  resumes: ResumeEntry[];
+  setResumes: (fn: (rs: ResumeEntry[]) => ResumeEntry[]) => void;
+  onClose: () => void;
+}): JSX.Element => {
+  const P = profile;
+  const flatSkills = P.skillGroups.flatMap((g) => g.items);
+  const SECTIONS: Section[] = [
+    { k: 'summary', label: 'Summary', items: null },
+    { k: 'skills', label: 'Skills', items: flatSkills.map((s) => s.name) },
+    {
+      k: 'experience',
+      label: 'Experience',
+      items: P.experience.map((e) => `${e.role} · ${e.org}`),
+    },
+    { k: 'projects', label: 'Projects', items: P.projects.map((p) => p.name) },
+    { k: 'education', label: 'Education', items: P.education.map((e) => e.institution) },
+    {
+      k: 'certs',
+      label: 'Certifications',
+      items: P.achievements.certifications.map((c) => c.name),
+    },
+    { k: 'achievements', label: 'Achievements', items: P.achievements.awards.map((a) => a.title) },
+  ];
+
+  const [tpl, setTpl] = useState('classic');
+  const [on, setOn] = useState<Set<string>>(() => new Set(SECTIONS.map((s) => s.k)));
+  const [pick, setPick] = useState<Record<string, boolean[]>>(() => {
+    const o: Record<string, boolean[]> = {};
+    SECTIONS.forEach((s) => {
+      if (s.items) o[s.k] = s.items.map(() => true);
+    });
+    return o;
+  });
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [step, setStep] = useState<Step>(resumes.length ? 'list' : 'template');
+  const [done, setDone] = useState(false);
+  const [name, setName] = useState('');
+  const [editId, setEditId] = useState<string | null>(null);
+  const [savedMsg, setSavedMsg] = useState('');
+
+  const T2 = TEMPLATES.find((t) => t.k === tpl) ?? TEMPLATES[0]!;
+  const AC = T2.accent;
+  const has = (k: string): boolean => on.has(k);
+  const toggleSection = (k: string): void =>
+    setOn((s) => {
+      const n = new Set(s);
+      if (n.has(k)) n.delete(k);
+      else n.add(k);
+      return n;
+    });
+  const toggleItem = (k: string, i: number): void =>
+    setPick((prev) => {
+      const arr = [...(prev[k] ?? [])];
+      arr[i] = !arr[i];
+      return { ...prev, [k]: arr };
+    });
+  const setAll = (k: string, v: boolean): void =>
+    setPick((prev) => ({ ...prev, [k]: (prev[k] ?? []).map(() => v) }));
+  const selCount = (k: string): number => {
+    const a = pick[k];
+    return a ? a.filter(Boolean).length : 0;
+  };
+  const keep = <X,>(k: string, arr: X[]): X[] => {
+    const a = pick[k];
+    return arr.filter((_, i) => !a || !!a[i]);
+  };
+
+  const startNew = (): void => {
+    setEditId(null);
+    setName('');
+    setTpl('classic');
+    setOn(new Set(SECTIONS.map((s) => s.k)));
+    setStep('template');
+  };
+  const openExisting = (r: ResumeEntry): void => {
+    setEditId(r.id);
+    setName(r.name);
+    const t = TEMPLATES.find((x) => x.label === r.template);
+    if (t) setTpl(t.k);
+    setStep('preview');
+  };
+  const removeResume = (id: string): void => setResumes((rs) => rs.filter((r) => r.id !== id));
+  const persist = (status: 'saved' | 'draft'): void => {
+    const nm = name.trim() || 'Untitled résumé';
+    if (editId) {
+      setResumes((rs) =>
+        rs.map((r) =>
+          r.id === editId ? { ...r, name: nm, template: T2.label, status, updated: 'just now' } : r,
+        ),
+      );
+    } else {
+      const id = 'r' + Date.now();
+      setResumes((rs) => [
+        { id, name: nm, template: T2.label, status, updated: 'just now' },
+        ...rs,
+      ]);
+      setEditId(id);
+    }
+    setSavedMsg(status === 'draft' ? 'Saved to drafts' : 'Résumé saved');
+    setTimeout(() => setSavedMsg(''), 2200);
+  };
+
+  const download = async (): Promise<void> => {
+    try {
+      const { uri } = await Print.printToFileAsync({
+        html: buildHtml(P, T2, has, keep, selCount),
+      });
+      setDone(true);
+      if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri);
+    } catch {
+      showToast('Could not generate the PDF');
+    }
+  };
+
+  const back = (): void =>
+    setStep(step === 'preview' ? 'sections' : step === 'sections' ? 'template' : 'template');
+  const headSub =
+    step === 'list'
+      ? 'Your résumés'
+      : step === 'template'
+        ? 'Step 1 · pick a template'
+        : step === 'sections'
+          ? 'Step 2 · choose what to include'
+          : 'Step 3 · preview · ' + T2.label;
+
+  const dots = ['template', 'sections', 'preview'];
+
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+      <View style={styles.backdrop}>
+        <View style={styles.sheet}>
+          {/* header */}
+          <View style={styles.head}>
+            {step !== 'template' && step !== 'list' ? (
+              <Touchable accessibilityLabel="Back" onPress={back} style={styles.hBtn}>
+                <Icon.chevronLeft size={15} color={T.muted} />
+              </Touchable>
+            ) : null}
+            {step === 'template' && resumes.length > 0 ? (
+              <Touchable
+                accessibilityLabel="Back"
+                onPress={() => setStep('list')}
+                style={styles.hBtn}
+              >
+                <Icon.chevronLeft size={15} color={T.muted} />
+              </Touchable>
+            ) : null}
+            <View style={{ flex: 1 }}>
+              <Text style={styles.hTitle}>{step === 'list' ? 'My résumés' : 'Build résumé'}</Text>
+              <Text style={styles.hSub}>{headSub}</Text>
+            </View>
+            <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.hBtn}>
+              <Icon.x size={15} color={T.muted} />
+            </Touchable>
+          </View>
+
+          {/* step dots */}
+          {step !== 'list' ? (
+            <View style={styles.dots}>
+              {dots.map((sName, i) => {
+                const active = dots.indexOf(step) >= i;
+                return (
+                  <View
+                    key={sName}
+                    style={[styles.dot, { backgroundColor: active ? AC.solid : T.surfaceAlt }]}
+                  />
+                );
+              })}
+            </View>
+          ) : null}
+
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={styles.bodyPad}
+            keyboardShouldPersistTaps="handled"
+          >
+            {step === 'list' ? (
+              <View style={{ gap: 12 }}>
+                <Touchable
+                  accessibilityLabel="Create a new résumé"
+                  onPress={startNew}
+                  style={styles.bigDashed}
+                >
+                  <Icon.plus size={15} color={ORANGE.solid} />
+                  <Text style={styles.bigDashedText}>Create a new résumé</Text>
+                </Touchable>
+                {(['saved', 'draft'] as const).map((group) => {
+                  const items = resumes.filter((r) => r.status === group);
+                  if (!items.length) return null;
+                  return (
+                    <View key={group}>
+                      <Text style={styles.groupLabel}>
+                        {group === 'saved' ? 'Saved résumés' : 'Drafts'}
+                      </Text>
+                      <View style={{ gap: 9 }}>
+                        {items.map((r) => (
+                          <View key={r.id} style={styles.resumeRow}>
+                            <View
+                              style={[
+                                styles.resumeIcon,
+                                { backgroundColor: group === 'saved' ? TEAL.soft : T.surfaceAlt },
+                              ]}
+                            >
+                              <Icon.docs
+                                size={17}
+                                color={group === 'saved' ? TEAL.solid : T.mutedSoft}
+                              />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.resumeName} numberOfLines={1}>
+                                {r.name}
+                              </Text>
+                              <Text style={styles.resumeMeta}>
+                                {r.template} · {r.updated}
+                                {r.status === 'draft' ? ' · draft' : ''}
+                              </Text>
+                            </View>
+                            <Touchable
+                              accessibilityLabel="Open"
+                              onPress={() => openExisting(r)}
+                              style={styles.rowBtn}
+                            >
+                              <Icon.edit size={14} color={T.muted} />
+                            </Touchable>
+                            <Touchable
+                              accessibilityLabel="Delete"
+                              onPress={() => removeResume(r.id)}
+                              style={styles.rowBtn}
+                            >
+                              <Icon.x size={14} color={ST.danger} />
+                            </Touchable>
+                          </View>
+                        ))}
+                      </View>
+                    </View>
+                  );
+                })}
+                {resumes.length === 0 ? (
+                  <Text style={styles.emptyText}>No résumés yet. Create your first one above.</Text>
+                ) : null}
+              </View>
+            ) : null}
+
+            {step === 'template' ? (
+              <>
+                <Text style={styles.help}>
+                  Swipe through templates — your résumé re-styles to match. You can change this
+                  anytime.
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 12 }}
+                >
+                  {TEMPLATES.map((t) => {
+                    const sel = tpl === t.k;
+                    return (
+                      <Touchable
+                        key={t.k}
+                        accessibilityLabel={t.label}
+                        onPress={() => setTpl(t.k)}
+                        style={[styles.tplCard, { borderColor: sel ? t.accent.solid : T.line }]}
+                      >
+                        <View style={styles.tplThumb}>
+                          <View
+                            style={[
+                              styles.tplBar,
+                              { backgroundColor: t.accent.solid, width: '55%' },
+                            ]}
+                          />
+                          <View style={[styles.tplLine, { width: '80%' }]} />
+                          {[1, 2, 3, 4, 5, 6].map((n) => (
+                            <View
+                              key={n}
+                              style={[
+                                styles.tplLine,
+                                {
+                                  width: `${95 - (n % 3) * 12}%`,
+                                  backgroundColor: n % 3 === 1 ? t.accent.soft : T.surfaceAlt,
+                                },
+                              ]}
+                            />
+                          ))}
+                        </View>
+                        <View style={styles.tplFoot}>
+                          <View
+                            style={[
+                              styles.tplRadio,
+                              sel
+                                ? { backgroundColor: t.accent.solid, borderColor: t.accent.solid }
+                                : null,
+                            ]}
+                          >
+                            {sel ? <Icon.check size={10} color={inkOn(t.accent.solid)} /> : null}
+                          </View>
+                          <Text style={[styles.tplLabel, sel ? { color: t.accent.ink } : null]}>
+                            {t.label}
+                          </Text>
+                        </View>
+                      </Touchable>
+                    );
+                  })}
+                </ScrollView>
+                <Text style={styles.tplCount}>
+                  {TEMPLATES.length} templates · more added regularly
+                </Text>
+              </>
+            ) : null}
+
+            {step === 'sections' ? (
+              <View style={{ gap: 10 }}>
+                <Text style={styles.help}>
+                  Toggle whole sections, or expand one to pick exactly which items appear.
+                </Text>
+                {SECTIONS.map((sec) => {
+                  const son = has(sec.k);
+                  const exp = open[sec.k];
+                  return (
+                    <View
+                      key={sec.k}
+                      style={[styles.secCard, { borderColor: son ? `${AC.solid}55` : T.line }]}
+                    >
+                      <View style={styles.secRow}>
+                        <Touchable
+                          accessibilityLabel={`Toggle ${sec.label}`}
+                          onPress={() => toggleSection(sec.k)}
+                          style={[
+                            styles.secCheck,
+                            son ? { backgroundColor: AC.solid, borderColor: AC.solid } : null,
+                          ]}
+                        >
+                          {son ? <Icon.check size={13} color={inkOn(AC.solid)} /> : null}
+                        </Touchable>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.secTitle}>{sec.label}</Text>
+                          {sec.items ? (
+                            <Text style={styles.secMeta}>
+                              {son
+                                ? `${selCount(sec.k)} of ${sec.items.length} included`
+                                : 'Hidden'}
+                            </Text>
+                          ) : null}
+                        </View>
+                        {sec.items && son ? (
+                          <Touchable
+                            accessibilityLabel="Customize"
+                            onPress={() => setOpen((o) => ({ ...o, [sec.k]: !exp }))}
+                            style={styles.customBtn}
+                          >
+                            <Text style={[styles.customText, { color: AC.ink }]}>
+                              {exp ? 'Done' : 'Customize'}
+                            </Text>
+                            <Icon.chevronDown size={13} color={AC.solid} />
+                          </Touchable>
+                        ) : null}
+                      </View>
+                      {sec.items && son && exp ? (
+                        <View style={styles.secExpand}>
+                          <View style={styles.allNoneRow}>
+                            <Touchable
+                              accessibilityLabel="Select all"
+                              onPress={() => setAll(sec.k, true)}
+                              style={styles.allNoneBtn}
+                            >
+                              <Text style={[styles.allNoneText, { color: AC.ink }]}>All</Text>
+                            </Touchable>
+                            <Touchable
+                              accessibilityLabel="Select none"
+                              onPress={() => setAll(sec.k, false)}
+                              style={styles.allNoneBtn}
+                            >
+                              <Text style={[styles.allNoneText, { color: T.muted }]}>None</Text>
+                            </Touchable>
+                          </View>
+                          <View style={{ gap: 7 }}>
+                            {sec.items.map((it, i) => {
+                              const ion = pick[sec.k]?.[i];
+                              return (
+                                <Touchable
+                                  key={`${it}-${i}`}
+                                  accessibilityLabel={it}
+                                  onPress={() => toggleItem(sec.k, i)}
+                                  style={[
+                                    styles.itemRow,
+                                    {
+                                      borderColor: ion ? AC.solid : T.line,
+                                      opacity: ion ? 1 : 0.55,
+                                    },
+                                  ]}
+                                >
+                                  <View
+                                    style={[
+                                      styles.itemCheck,
+                                      ion
+                                        ? { backgroundColor: AC.solid, borderColor: AC.solid }
+                                        : null,
+                                    ]}
+                                  >
+                                    {ion ? <Icon.check size={11} color={inkOn(AC.solid)} /> : null}
+                                  </View>
+                                  <Text style={styles.itemText}>{it}</Text>
+                                </Touchable>
+                              );
+                            })}
+                          </View>
+                        </View>
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
+
+            {step === 'preview' ? (
+              <View style={styles.preview}>
+                <View style={[styles.pvHead, { borderBottomColor: AC.solid }]}>
+                  <Text style={[styles.pvName, T2.serif ? { fontFamily: FONTS.serif } : null]}>
+                    {P.identity.name}
+                  </Text>
+                  <Text style={styles.pvContact}>
+                    {P.contact.collegeEmail} · {P.contact.phone}
+                  </Text>
+                  <Text style={[styles.pvLinks, { color: AC.ink }]}>
+                    {P.links.github} · {P.links.linkedin}
+                  </Text>
+                </View>
+                {has('summary') ? (
+                  <PvBlock title="Summary" ink={AC.ink}>
+                    <Text style={styles.pvBody}>{P.summary}</Text>
+                  </PvBlock>
+                ) : null}
+                {has('skills') && selCount('skills') > 0 ? (
+                  <PvBlock title="Skills" ink={AC.ink}>
+                    <View style={styles.pvChips}>
+                      {keep('skills', flatSkills).map((s, i) => (
+                        <Text key={i} style={[styles.pvChip, { backgroundColor: AC.soft }]}>
+                          {s.name}
+                        </Text>
+                      ))}
+                    </View>
+                  </PvBlock>
+                ) : null}
+                {has('experience') && selCount('experience') > 0 ? (
+                  <PvBlock title="Experience" ink={AC.ink}>
+                    {keep('experience', P.experience).map((e, i) => (
+                      <View key={i} style={{ marginBottom: 6 }}>
+                        <Text style={styles.pvItemTitle}>
+                          {e.role} · {e.org}
+                        </Text>
+                        <Text style={styles.pvItemMeta}>
+                          {e.from} – {e.to} · {e.location}
+                        </Text>
+                        {e.bullets.map((b, bi) => (
+                          <Text key={bi} style={styles.pvBullet}>
+                            • {b}
+                          </Text>
+                        ))}
+                      </View>
+                    ))}
+                  </PvBlock>
+                ) : null}
+                {has('projects') && selCount('projects') > 0 ? (
+                  <PvBlock title="Projects" ink={AC.ink}>
+                    {keep('projects', P.projects).map((pr, i) => (
+                      <View key={i} style={{ marginBottom: 6 }}>
+                        <Text style={styles.pvItemTitle}>
+                          {pr.name} <Text style={styles.pvItemMeta}>· {pr.tech}</Text>
+                        </Text>
+                        {pr.bullets.map((b, bi) => (
+                          <Text key={bi} style={styles.pvBullet}>
+                            • {b}
+                          </Text>
+                        ))}
+                      </View>
+                    ))}
+                  </PvBlock>
+                ) : null}
+                {has('education') && selCount('education') > 0 ? (
+                  <PvBlock title="Education" ink={AC.ink}>
+                    {keep('education', P.education).map((e, i) => (
+                      <View key={i} style={{ marginBottom: 4 }}>
+                        <Text style={styles.pvItemTitle}>{e.institution}</Text>
+                        <Text style={styles.pvItemMeta}>
+                          {e.detail} · {e.meta} · {e.period}
+                        </Text>
+                      </View>
+                    ))}
+                  </PvBlock>
+                ) : null}
+                {has('certs') && selCount('certs') > 0 ? (
+                  <PvBlock title="Certifications" ink={AC.ink}>
+                    {keep('certs', P.achievements.certifications).map((c, i) => (
+                      <Text key={i} style={styles.pvBullet}>
+                        • {c.name} — {c.score} ({c.when})
+                      </Text>
+                    ))}
+                  </PvBlock>
+                ) : null}
+                {has('achievements') && selCount('achievements') > 0 ? (
+                  <PvBlock title="Achievements" ink={AC.ink}>
+                    {keep('achievements', P.achievements.awards).map((a, i) => (
+                      <Text key={i} style={styles.pvBullet}>
+                        • {a.title} — {a.org} ({a.year})
+                      </Text>
+                    ))}
+                  </PvBlock>
+                ) : null}
+              </View>
+            ) : null}
+          </ScrollView>
+
+          {/* footer */}
+          <View style={styles.footer}>
+            {step === 'list' ? (
+              <SolidButton
+                label="New résumé"
+                onPress={startNew}
+                leadingIcon={Icon.plus}
+                height={46}
+                fontSize={14.5}
+              />
+            ) : null}
+            {step === 'template' ? (
+              <SolidButton
+                label="Choose what to include"
+                tone={AC}
+                onPress={() => setStep('sections')}
+                trailingIcon={Icon.arrowRight}
+                height={46}
+                fontSize={14.5}
+              />
+            ) : null}
+            {step === 'sections' ? (
+              <SolidButton
+                label="Preview résumé"
+                tone={AC}
+                disabled={on.size === 0}
+                onPress={() => setStep('preview')}
+                trailingIcon={Icon.arrowRight}
+                height={46}
+                fontSize={14.5}
+              />
+            ) : null}
+            {step === 'preview' ? (
+              <View style={{ gap: 9 }}>
+                {savedMsg ? (
+                  <View style={styles.savedMsg}>
+                    <Icon.check size={13} color={ST.success} />
+                    <Text style={styles.savedText}>{savedMsg}</Text>
+                  </View>
+                ) : null}
+                <View style={styles.saveRowBox}>
+                  <TextInput
+                    value={name}
+                    onChangeText={setName}
+                    placeholder="Name this résumé (e.g. SDE Internship)"
+                    placeholderTextColor={T.mutedSoft}
+                    style={styles.nameInput}
+                  />
+                  <Touchable
+                    accessibilityLabel="Save draft"
+                    onPress={() => persist('draft')}
+                    style={styles.draftBtnSm}
+                  >
+                    <Text style={styles.draftText}>Save draft</Text>
+                  </Touchable>
+                  <Touchable
+                    accessibilityLabel="Save"
+                    onPress={() => persist('saved')}
+                    style={[styles.saveBtnSm, { backgroundColor: AC.solid }]}
+                  >
+                    <Icon.check size={13} color={inkOn(AC.solid)} />
+                    <Text style={[styles.saveBtnSmText, { color: inkOn(AC.solid) }]}>Save</Text>
+                  </Touchable>
+                </View>
+                <SolidButton
+                  label={done ? 'Downloaded ✓' : 'Download PDF'}
+                  tone={AC}
+                  onPress={() => void download()}
+                  leadingIcon={Icon.arrowDown}
+                  height={46}
+                  fontSize={14.5}
+                />
+              </View>
+            ) : null}
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+};
+
+const PvBlock = ({
+  title,
+  ink,
+  children,
+}: {
+  title: string;
+  ink: string;
+  children: ReactNode;
+}): JSX.Element => (
+  <View style={{ marginTop: 4 }}>
+    <Text style={[styles.pvBlockTitle, { color: ink }]}>{title}</Text>
+    {children}
+  </View>
+);
+
+// Minimal HTML for the printed PDF — selected sections only.
+const buildHtml = (
+  P: StudentProfile,
+  tpl: Template,
+  has: (k: string) => boolean,
+  keep: <X>(k: string, arr: X[]) => X[],
+  selCount: (k: string) => number,
+): string => {
+  const flatSkills = P.skillGroups.flatMap((g) => g.items);
+  const esc = (s: string): string =>
+    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const ac = tpl.accent.solid;
+  const parts: string[] = [];
+  parts.push(
+    `<h1 style="margin:0;color:#1A1622;font-family:${tpl.serif ? 'Georgia,serif' : 'Arial,sans-serif'}">${esc(P.identity.name)}</h1>`,
+  );
+  parts.push(
+    `<div style="font-size:12px;color:#6B6478">${esc(P.contact.collegeEmail)} · ${esc(P.contact.phone)}</div>`,
+  );
+  parts.push(
+    `<div style="font-size:11px;color:${ac}">${esc(P.links.github)} · ${esc(P.links.linkedin)}</div><hr/>`,
+  );
+  const head = (t: string): string =>
+    `<h3 style="color:${ac};text-transform:uppercase;font-size:12px;margin:12px 0 4px">${t}</h3>`;
+  if (has('summary'))
+    parts.push(head('Summary') + `<p style="font-size:12px">${esc(P.summary)}</p>`);
+  if (has('skills') && selCount('skills') > 0)
+    parts.push(
+      head('Skills') +
+        `<p style="font-size:12px">${keep('skills', flatSkills)
+          .map((s) => esc(s.name))
+          .join(', ')}</p>`,
+    );
+  if (has('experience') && selCount('experience') > 0)
+    parts.push(
+      head('Experience') +
+        keep('experience', P.experience)
+          .map(
+            (e) =>
+              `<div style="margin-bottom:6px"><b>${esc(e.role)} · ${esc(e.org)}</b><br/><span style="font-size:11px;color:#6B6478">${esc(e.from)} – ${esc(e.to)} · ${esc(e.location)}</span>${e.bullets.map((b) => `<div style="font-size:12px">• ${esc(b)}</div>`).join('')}</div>`,
+          )
+          .join(''),
+    );
+  if (has('projects') && selCount('projects') > 0)
+    parts.push(
+      head('Projects') +
+        keep('projects', P.projects)
+          .map(
+            (p) =>
+              `<div style="margin-bottom:6px"><b>${esc(p.name)}</b> <span style="font-size:11px;color:#6B6478">· ${esc(p.tech)}</span>${p.bullets.map((b) => `<div style="font-size:12px">• ${esc(b)}</div>`).join('')}</div>`,
+          )
+          .join(''),
+    );
+  if (has('education') && selCount('education') > 0)
+    parts.push(
+      head('Education') +
+        keep('education', P.education)
+          .map(
+            (e) =>
+              `<div style="margin-bottom:4px"><b>${esc(e.institution)}</b><br/><span style="font-size:11px;color:#6B6478">${esc(e.detail)} · ${esc(e.meta)} · ${esc(e.period)}</span></div>`,
+          )
+          .join(''),
+    );
+  if (has('certs') && selCount('certs') > 0)
+    parts.push(
+      head('Certifications') +
+        keep('certs', P.achievements.certifications)
+          .map(
+            (c) =>
+              `<div style="font-size:12px">• ${esc(c.name)} — ${esc(c.score)} (${esc(c.when)})</div>`,
+          )
+          .join(''),
+    );
+  if (has('achievements') && selCount('achievements') > 0)
+    parts.push(
+      head('Achievements') +
+        keep('achievements', P.achievements.awards)
+          .map(
+            (a) =>
+              `<div style="font-size:12px">• ${esc(a.title)} — ${esc(a.org)} (${esc(a.year)})</div>`,
+          )
+          .join(''),
+    );
+  return `<html><head><meta name="viewport" content="width=device-width"/></head><body style="font-family:Arial,sans-serif;padding:28px;color:#33303B">${parts.join('')}</body></html>`;
+};
+
+const styles = StyleSheet.create({
+  backdrop: { flex: 1, backgroundColor: 'rgba(18,16,14,0.45)', justifyContent: 'flex-end' },
+  sheet: {
+    height: '90%',
+    backgroundColor: T.bg,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    overflow: 'hidden',
+  },
+  head: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 15,
+    borderBottomWidth: 1,
+    borderBottomColor: T.line,
+    backgroundColor: T.surface,
+  },
+  hBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hTitle: { fontSize: 16, fontFamily: FONTS.serif, color: T.ink },
+  hSub: { fontSize: 12, color: T.muted, marginTop: 1 },
+  dots: { flexDirection: 'row', gap: 6, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 4 },
+  dot: { flex: 1, height: 4, borderRadius: 2 },
+  bodyPad: { padding: 16, paddingBottom: 24 },
+  help: { fontSize: 12.5, color: T.muted, lineHeight: 18, marginBottom: 13 },
+  bigDashed: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: `${ORANGE.solid}66`,
+    backgroundColor: ORANGE.soft,
+    borderRadius: 13,
+    paddingVertical: 13,
+  },
+  bigDashedText: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: ORANGE.ink },
+  groupLabel: {
+    fontSize: 10,
+    fontFamily: FONTS.monoBold,
+    color: T.mutedSoft,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 8,
+    marginTop: 4,
+  },
+  resumeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 13,
+    padding: 12,
+  },
+  resumeIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  resumeName: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
+  resumeMeta: { fontSize: 11, color: T.mutedSoft, fontFamily: FONTS.mono, marginTop: 2 },
+  rowBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyText: { fontSize: 12.5, color: T.mutedSoft, textAlign: 'center', paddingVertical: 10 },
+  tplCard: {
+    width: 150,
+    borderWidth: 2,
+    borderRadius: 14,
+    padding: 10,
+    backgroundColor: T.surface,
+  },
+  tplThumb: {
+    height: 150,
+    borderRadius: 9,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: T.line,
+    padding: 10,
+    gap: 5,
+  },
+  tplBar: { height: 8, borderRadius: 3 },
+  tplLine: { height: 3, borderRadius: 2, backgroundColor: T.surfaceAlt },
+  tplFoot: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 9 },
+  tplRadio: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    borderColor: T.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tplLabel: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: T.ink },
+  tplCount: {
+    fontSize: 11,
+    color: T.mutedSoft,
+    fontFamily: FONTS.mono,
+    textAlign: 'center',
+    marginTop: 10,
+  },
+  secCard: { backgroundColor: T.surface, borderWidth: 1, borderRadius: 13, overflow: 'hidden' },
+  secRow: { flexDirection: 'row', alignItems: 'center', gap: 11, padding: 12 },
+  secCheck: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    borderWidth: 1.5,
+    borderColor: T.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secTitle: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink },
+  secMeta: { fontSize: 11, color: T.mutedSoft, fontFamily: FONTS.mono },
+  customBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  customText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold },
+  secExpand: {
+    borderTopWidth: 1,
+    borderTopColor: T.lineSoft,
+    padding: 12,
+    backgroundColor: T.surfaceAlt,
+  },
+  allNoneRow: { flexDirection: 'row', gap: 8, marginBottom: 9 },
+  allNoneBtn: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  allNoneText: { fontSize: 11, fontFamily: FONTS.sansSemibold },
+  itemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 11,
+    borderRadius: 9,
+    borderWidth: 1,
+    backgroundColor: T.surface,
+  },
+  itemCheck: {
+    width: 19,
+    height: 19,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    borderColor: T.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  itemText: { fontSize: 13, fontFamily: FONTS.sansMedium, color: T.ink },
+  preview: {
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 12,
+    padding: 18,
+    gap: 13,
+  },
+  pvHead: { borderBottomWidth: 2, paddingBottom: 10 },
+  pvName: { fontSize: 20, fontFamily: FONTS.sansBold, color: '#1A1622' },
+  pvContact: { fontSize: 11.5, color: '#6B6478', fontFamily: FONTS.mono, marginTop: 3 },
+  pvLinks: { fontSize: 11, fontFamily: FONTS.mono, marginTop: 2 },
+  pvBlockTitle: {
+    fontSize: 10,
+    fontFamily: FONTS.monoBold,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 4,
+  },
+  pvBody: { fontSize: 12, color: '#33303B', lineHeight: 18 },
+  pvChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 5 },
+  pvChip: {
+    fontSize: 10.5,
+    color: '#33303B',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 5,
+  },
+  pvItemTitle: { fontSize: 13, fontFamily: FONTS.sansBold, color: '#1A1622' },
+  pvItemMeta: { fontSize: 10.5, color: '#6B6478', fontFamily: FONTS.mono },
+  pvBullet: { fontSize: 11.5, color: '#33303B', lineHeight: 17 },
+  footer: {
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderTopWidth: 1,
+    borderTopColor: T.line,
+    backgroundColor: T.surface,
+  },
+  savedMsg: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    backgroundColor: ST.successSoft,
+    borderRadius: 9,
+    paddingVertical: 7,
+  },
+  savedText: { fontSize: 12, fontFamily: FONTS.sansBold, color: ST.success },
+  saveRowBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 10,
+    paddingLeft: 11,
+    paddingRight: 4,
+    paddingVertical: 4,
+    backgroundColor: T.surface,
+  },
+  nameInput: { flex: 1, fontSize: 13, fontFamily: FONTS.sans, color: T.ink, padding: 0 },
+  draftBtnSm: {
+    height: 36,
+    paddingHorizontal: 11,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  saveBtnSm: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 36,
+    paddingHorizontal: 13,
+    borderRadius: 8,
+  },
+  saveBtnSmText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold },
+  draftText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: T.muted },
+});

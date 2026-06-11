@@ -9,6 +9,7 @@ import type { AuthStackParamList } from '@modules/auth';
 import type { CaseStudyStackParamList } from '@modules/casestudy';
 import type { ChallengesStackParamList } from '@modules/challenges';
 import type { DashboardStackParamList } from '@modules/dashboard';
+import type { ProfileStackParamList } from '@modules/profile';
 import type { ProjectsStackParamList } from '@modules/projects';
 import type { SampleStackParamList } from '@modules/sample';
 import type { SubjectiveStackParamList } from '@modules/subjective';
@@ -20,6 +21,7 @@ export type RootStackParamList = {
   subjective: NavigatorScreenParams<SubjectiveStackParamList>;
   challenges: NavigatorScreenParams<ChallengesStackParamList>;
   projects: NavigatorScreenParams<ProjectsStackParamList>;
+  profile: NavigatorScreenParams<ProfileStackParamList>;
   sample: NavigatorScreenParams<SampleStackParamList>;
   // Always-present shared route: generic in-app browser (Terms/Privacy/…).
   WebView: { title?: string; url: string };
