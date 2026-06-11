@@ -148,7 +148,7 @@ export const Dropdown = ({
         >
           {value || placeholder}
         </Text>
-        <Icon.chevronDown size={15} color={T.muted} />
+        <Icon.chevronDown size={13} color={T.muted} />
       </Touchable>
       <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
         <Pressable style={styles.sheetBackdrop} onPress={() => setOpen(false)}>
@@ -195,15 +195,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 6,
+    gap: 3,
     borderWidth: 1,
     borderColor: T.line,
     borderRadius: 8,
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     height: 38,
     backgroundColor: T.surface,
   },
-  selectText: { flex: 1, fontFamily: FONTS.sans, fontSize: 13 },
+  selectText: { flex: 1, fontFamily: FONTS.sans, fontSize: 12.5 },
   sheetBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(18,16,14,0.45)',

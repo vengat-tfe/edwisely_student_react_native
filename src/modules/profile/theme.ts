@@ -60,3 +60,13 @@ export const lvlColor = (lv: string): string =>
   lv === 'Advanced' ? ST.success : lv === 'Intermediate' ? '#7E4A8E' : T.muted;
 
 export const inr = (n: number): string => '₹' + n.toLocaleString('en-IN');
+
+// Faux-bold for Instrument Serif headings: the family has no bold cut, so we thicken
+// the strokes with a same-color text shadow (how the HTML/browser renders weight 700).
+// Pass the text's own color. Tuned for ~16–20px headings.
+export const serifBold = (color: string) =>
+  ({
+    textShadowColor: color,
+    textShadowOffset: { width: 0.5, height: 0 },
+    textShadowRadius: 0.7,
+  }) as const;

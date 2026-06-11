@@ -529,11 +529,12 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     borderWidth: 1.5,
     borderColor: T.line,
+    backgroundColor: T.surface,
     alignItems: 'center',
     justifyContent: 'center',
   },
   checkBoxOn: { backgroundColor: ORANGE.solid, borderColor: ORANGE.solid },
-  checkLabel: { fontSize: 11.5, color: T.muted, fontFamily: FONTS.sans },
+  checkLabel: { flex: 1, fontSize: 11.5, color: T.muted, fontFamily: FONTS.sans, lineHeight: 15 },
   addBtn: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -10,7 +10,7 @@ import { Touchable } from '@core/components';
 import { showToast } from '@core/utils';
 
 import { Icon } from '../Icons';
-import { FONTS, inkOn, ORANGE, ST, T, TEAL, type Tone } from '../theme';
+import { FONTS, inkOn, ORANGE, serifBold, ST, T, TEAL, type Tone } from '../theme';
 import type { ResumeEntry, StudentProfile } from '../types';
 import { SolidButton } from './form';
 
@@ -203,7 +203,9 @@ export const ResumeBuilder = ({
               </Touchable>
             ) : null}
             <View style={{ flex: 1 }}>
-              <Text style={styles.hTitle}>{step === 'list' ? 'My résumés' : 'Build résumé'}</Text>
+              <Text style={[styles.hTitle, serifBold(T.ink)]}>
+                {step === 'list' ? 'My résumés' : 'Build résumé'}
+              </Text>
               <Text style={styles.hSub}>{headSub}</Text>
             </View>
             <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.hBtn}>
@@ -471,7 +473,12 @@ export const ResumeBuilder = ({
             {step === 'preview' ? (
               <View style={styles.preview}>
                 <View style={[styles.pvHead, { borderBottomColor: AC.solid }]}>
-                  <Text style={[styles.pvName, T2.serif ? { fontFamily: FONTS.serif } : null]}>
+                  <Text
+                    style={[
+                      styles.pvName,
+                      T2.serif ? [{ fontFamily: FONTS.serif }, serifBold('#1A1622')] : null,
+                    ]}
+                  >
                     {P.identity.name}
                   </Text>
                   <Text style={styles.pvContact}>

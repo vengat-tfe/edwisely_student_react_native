@@ -590,21 +590,21 @@ const BasicTab = ({
       <PRow label="Gender" value={P.personal.gender} />
       {editing ? (
         <>
-          <Field label="Blood group">
+          <InlineField label="Blood group">
             <MSelect
               value={D.personal.bloodGroup}
               onChange={(v) => set('personal.bloodGroup', v)}
               options={['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-']}
             />
-          </Field>
-          <Field label="Nationality">
+          </InlineField>
+          <InlineField label="Nationality">
             <EInput
               value={D.personal.nationality}
               onChange={(v) => set('personal.nationality', v)}
               error={eShow('personal.nationality')}
               placeholder="Nationality"
             />
-          </Field>
+          </InlineField>
         </>
       ) : (
         <>
@@ -710,7 +710,7 @@ const BasicTab = ({
       <PRow label="College email" value={P.contact.collegeEmail} />
       {editing ? (
         <>
-          <Field label="Personal email">
+          <InlineField label="Personal email" top>
             <EInput
               value={D.contact.personalEmail}
               onChange={(v) => set('contact.personalEmail', v)}
@@ -724,8 +724,8 @@ const BasicTab = ({
             P.contact.personalEmail ? (
               <ReVerify />
             ) : null}
-          </Field>
-          <Field label="Phone">
+          </InlineField>
+          <InlineField label="Phone" top>
             <EInput
               value={D.contact.phone}
               onChange={(v) => set('contact.phone', v)}
@@ -740,7 +740,7 @@ const BasicTab = ({
             P.contact.phone ? (
               <ReVerify />
             ) : null}
-          </Field>
+          </InlineField>
         </>
       ) : (
         <>
@@ -1774,6 +1774,23 @@ const Field = ({
     {children}
   </View>
 );
+// Inline edit row: label on the LEFT, control on the RIGHT (1:1 with the HTML's
+// blood-group / nationality / personal-email / phone edit rows). `top` aligns the
+// label to the first line for controls that have a trailing badge (re-verify).
+const InlineField = ({
+  label,
+  children,
+  top,
+}: {
+  label: string;
+  children: ReactNode;
+  top?: boolean;
+}): JSX.Element => (
+  <View style={[styles.inlineField, top ? { alignItems: 'flex-start' } : null]}>
+    <Text style={[styles.inlineFieldLabel, top ? { paddingTop: 9 } : null]}>{label}</Text>
+    <View style={{ flex: 1, minWidth: 0 }}>{children}</View>
+  </View>
+);
 const LabeledInput = ({
   label,
   value,
@@ -1988,6 +2005,22 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   field: { paddingVertical: 8, gap: 0, borderBottomWidth: 0 },
+  inlineField: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: T.lineSoft,
+  },
+  inlineFieldLabel: {
+    width: 104,
+    fontSize: 11.5,
+    color: T.mutedSoft,
+    fontFamily: FONTS.mono,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+  },
   inlineRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 7 },
   chipsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   softChip: {
