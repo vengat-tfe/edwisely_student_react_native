@@ -1,0 +1,646 @@
+// Form + row controls for the Profile module (1:1 with the prototype's PRow,
+// PCard, EInput, MSelect, MMonthYear, AddBtn, RmBtn, EditItem, MFile, DocChip,
+// MVerifyPill). Native pickers replace web inputs.
+import type { ComponentType, ReactNode } from 'react';
+import {
+  ActivityIndicator,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type KeyboardTypeOptions,
+} from 'react-native';
+import * as DocumentPicker from 'expo-document-picker';
+
+import { Touchable } from '@core/components';
+import { showToast } from '@core/utils';
+
+import { Icon, type IconProps } from '../Icons';
+import { FONTS, inkOn, ORANGE, ST, T, type Tone } from '../theme';
+import { MONTHS_M } from '../validation';
+import { Dropdown } from './atoms';
+
+export const ELabel = ({ children }: { children: ReactNode }): JSX.Element => (
+  <Text style={styles.eLabel}>{children}</Text>
+);
+
+const kbFor = (mode?: string): KeyboardTypeOptions | undefined =>
+  mode === 'numeric'
+    ? 'number-pad'
+    : mode === 'email'
+      ? 'email-address'
+      : mode === 'url'
+        ? 'url'
+        : undefined;
+
+export const EInput = ({
+  value,
+  onChange,
+  placeholder,
+  mono,
+  area,
+  rows,
+  error,
+  inputMode,
+  prefix,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  mono?: boolean;
+  area?: boolean;
+  rows?: number;
+  error?: string | null;
+  inputMode?: 'numeric' | 'email' | 'url';
+  prefix?: string;
+}): JSX.Element => {
+  const bad = !!error;
+  const font = mono ? FONTS.mono : FONTS.sans;
+  const body = (
+    <TextInput
+      value={value}
+      onChangeText={onChange}
+      placeholder={placeholder}
+      placeholderTextColor={T.mutedSoft}
+      keyboardType={kbFor(inputMode)}
+      autoCapitalize={inputMode === 'email' || inputMode === 'url' ? 'none' : 'sentences'}
+      multiline={area}
+      numberOfLines={area ? (rows ?? 3) : undefined}
+      style={[
+        styles.input,
+        { fontFamily: font, borderColor: bad ? ST.danger : T.line },
+        area ? { height: (rows ?? 3) * 20 + 16, textAlignVertical: 'top' } : null,
+        prefix ? styles.inputNoBorder : null,
+      ]}
+    />
+  );
+  return (
+    <View>
+      {prefix ? (
+        <View style={[styles.prefixWrap, { borderColor: bad ? ST.danger : T.line }]}>
+          <Text style={styles.prefix}>{prefix}</Text>
+          {body}
+        </View>
+      ) : (
+        body
+      )}
+      {bad ? <Text style={styles.errText}>{error}</Text> : null}
+    </View>
+  );
+};
+
+export const PRow = ({
+  label,
+  value,
+  mono,
+  pending,
+}: {
+  label: string;
+  value: ReactNode;
+  mono?: boolean;
+  pending?: boolean;
+}): JSX.Element => (
+  <View style={styles.pRow}>
+    <Text style={styles.pRowLabel}>{label}</Text>
+    <Text style={[styles.pRowValue, mono ? { fontFamily: FONTS.mono } : null]}>{value}</Text>
+    {pending ? (
+      <View style={styles.pendingPill}>
+        <Text style={styles.pendingText}>Pending</Text>
+      </View>
+    ) : null}
+  </View>
+);
+
+export const PCard = ({
+  title,
+  icon: Ic,
+  locked,
+  children,
+}: {
+  title?: string;
+  icon?: ComponentType<IconProps>;
+  locked?: boolean;
+  children: ReactNode;
+}): JSX.Element => (
+  <View style={styles.card}>
+    {title || Ic || locked ? (
+      <View style={styles.cardHead}>
+        {Ic ? (
+          <View style={styles.cardIcon}>
+            <Ic size={14} color={ORANGE.solid} />
+          </View>
+        ) : null}
+        {title ? <Text style={styles.cardTitle}>{title}</Text> : <View style={{ flex: 1 }} />}
+        {locked ? (
+          <View style={styles.lockPill}>
+            <Icon.shield size={9} color={T.mutedSoft} />
+            <Text style={styles.lockText}>Institution</Text>
+          </View>
+        ) : null}
+      </View>
+    ) : null}
+    {children}
+  </View>
+);
+
+export const MSelect = ({
+  value,
+  onChange,
+  options,
+  error,
+  valueColor,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  options: string[];
+  error?: string | null;
+  valueColor?: string;
+}): JSX.Element => (
+  <Dropdown
+    value={value}
+    options={options}
+    onChange={onChange}
+    error={!!error}
+    valueColor={valueColor}
+  />
+);
+
+const YEARS_MY = (() => {
+  const ys: string[] = [''];
+  const cy = new Date().getFullYear() + 1;
+  for (let y = cy; y >= 1985; y--) ys.push(String(y));
+  return ys;
+})();
+
+// Month + Year dropdowns → "Mon YYYY" / "YYYY" / "Present" (parity with prototype).
+export const MMonthYear = ({
+  value,
+  onChange,
+  allowPresent,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  allowPresent?: boolean;
+}): JSX.Element => {
+  const isPresent = value === 'Present';
+  const parts = !value || isPresent ? [] : String(value).trim().split(/\s+/);
+  const mo = parts.length === 2 ? parts[0] : '';
+  const yr = parts.length === 2 ? parts[1] : parts.length === 1 ? parts[0] : '';
+  const compose = (m: string, y: string): string => (y ? (m ? `${m} ${y}` : y) : '');
+  const cy = String(new Date().getFullYear());
+  return (
+    <View style={{ gap: 6 }}>
+      <View style={{ flexDirection: 'row', gap: 6 }}>
+        <View style={{ flex: 1 }}>
+          <Dropdown
+            value={isPresent ? '' : (mo ?? '')}
+            placeholder="Month"
+            disabled={isPresent}
+            options={['', ...MONTHS_M]}
+            onChange={(m) => onChange(compose(m, yr || cy))}
+          />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Dropdown
+            value={isPresent ? '' : (yr ?? '')}
+            placeholder="Year"
+            disabled={isPresent}
+            options={YEARS_MY}
+            onChange={(y) => onChange(compose(mo ?? '', y))}
+          />
+        </View>
+      </View>
+      {allowPresent ? (
+        <Touchable
+          accessibilityLabel="Currently ongoing"
+          onPress={() => onChange(isPresent ? '' : 'Present')}
+          style={styles.checkRow}
+        >
+          <View style={[styles.checkBox, isPresent ? styles.checkBoxOn : null]}>
+            {isPresent ? <Icon.check size={11} color="#fff" /> : null}
+          </View>
+          <Text style={styles.checkLabel}>Currently ongoing (Present)</Text>
+        </Touchable>
+      ) : null}
+    </View>
+  );
+};
+
+export const AddBtn = ({
+  label,
+  onPress,
+  tone = ORANGE,
+}: {
+  label: string;
+  onPress: () => void;
+  tone?: Tone;
+}): JSX.Element => (
+  <Touchable
+    accessibilityLabel={label}
+    onPress={onPress}
+    style={[styles.addBtn, { borderColor: `${tone.solid}66`, backgroundColor: tone.soft }]}
+  >
+    <Icon.plus size={13} color={tone.solid} />
+    <Text style={[styles.addText, { color: tone.ink }]}>{label}</Text>
+  </Touchable>
+);
+
+export const RmBtn = ({ onPress }: { onPress: () => void }): JSX.Element => (
+  <Touchable accessibilityLabel="Remove" onPress={onPress} style={styles.rmBtn}>
+    <Icon.x size={13} color={ST.danger} />
+  </Touchable>
+);
+
+export const EditItem = ({
+  children,
+  onRemove,
+}: {
+  children: ReactNode;
+  onRemove?: () => void;
+}): JSX.Element => (
+  <View style={styles.editItem}>
+    {onRemove ? (
+      <View style={styles.editItemRm}>
+        <RmBtn onPress={onRemove} />
+      </View>
+    ) : null}
+    {children}
+  </View>
+);
+
+// Real native file attach (expo-document-picker) — replaces the prototype's mock.
+export const MFile = ({
+  file,
+  onChange,
+  label,
+}: {
+  file: string | null;
+  onChange: (v: string | null) => void;
+  label?: string;
+}): JSX.Element => {
+  const pick = async (): Promise<void> => {
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: 'application/pdf',
+        copyToCacheDirectory: true,
+      });
+      if (!res.canceled && res.assets[0]) onChange(res.assets[0].name);
+    } catch {
+      showToast('Could not open the file picker');
+    }
+  };
+  return (
+    <View>
+      <ELabel>{label ?? 'Supporting document'}</ELabel>
+      {file ? (
+        <View style={styles.fileChip}>
+          <View style={styles.pdfBadge}>
+            <Text style={styles.pdfBadgeText}>PDF</Text>
+          </View>
+          <Text style={styles.fileName} numberOfLines={1}>
+            {file}
+          </Text>
+          <Touchable accessibilityLabel="Remove file" onPress={() => onChange(null)}>
+            <Icon.x size={15} color={ST.danger} />
+          </Touchable>
+        </View>
+      ) : (
+        <Touchable
+          accessibilityLabel="Attach document"
+          onPress={() => void pick()}
+          style={styles.attachBtn}
+        >
+          <Icon.plus size={12} color={T.muted} />
+          <Text style={styles.attachText}>Attach document</Text>
+        </Touchable>
+      )}
+    </View>
+  );
+};
+
+// Compact tappable attachment shown in view mode.
+export const DocChip = ({
+  file,
+  onOpen,
+}: {
+  file: string | null;
+  onOpen: (f: string) => void;
+}): JSX.Element | null => {
+  if (!file) return null;
+  return (
+    <Touchable
+      accessibilityLabel={`Open ${file}`}
+      onPress={() => onOpen(file)}
+      style={styles.docChip}
+    >
+      <Icon.docs size={12} color={TEAL_SOLID} />
+      <Text style={styles.docChipText} numberOfLines={1}>
+        {file}
+      </Text>
+      <Icon.chevronRight size={11} color={TEAL_SOLID} />
+    </Touchable>
+  );
+};
+const TEAL_SOLID = '#9A6AA8';
+const TEAL_INK = '#6B3E78';
+const TEAL_SOFT = '#F1E8F4';
+
+export const MVerifyPill = ({
+  verified,
+  onVerify,
+}: {
+  verified: boolean;
+  onVerify: () => void;
+}): JSX.Element =>
+  verified ? (
+    <View style={styles.verifiedPill}>
+      <Icon.check size={10} color={ST.success} />
+      <Text style={styles.verifiedText}>Verified</Text>
+    </View>
+  ) : (
+    <Touchable accessibilityLabel="Verify now" onPress={onVerify} style={styles.verifyBtn}>
+      <Icon.shield size={10} color={ORANGE.solid} />
+      <Text style={styles.verifyText}>Verify now</Text>
+    </Touchable>
+  );
+
+/** Solid CTA matching the prototype `primaryBtn`. */
+export const SolidButton = ({
+  label,
+  onPress,
+  tone = ORANGE,
+  disabled,
+  loading,
+  leadingIcon: Lead,
+  trailingIcon: Trail,
+  height = 44,
+  fontSize = 14,
+}: {
+  label: string;
+  onPress: () => void;
+  tone?: Tone;
+  disabled?: boolean;
+  loading?: boolean;
+  leadingIcon?: ComponentType<IconProps>;
+  trailingIcon?: ComponentType<IconProps>;
+  height?: number;
+  fontSize?: number;
+}): JSX.Element => {
+  const fg = inkOn(tone.solid);
+  return (
+    <Touchable
+      accessibilityLabel={label}
+      disabled={disabled || loading}
+      onPress={onPress}
+      style={[
+        styles.solidBtn,
+        { backgroundColor: tone.solid, height, opacity: disabled || loading ? 0.5 : 1 },
+      ]}
+    >
+      {loading ? (
+        <ActivityIndicator color={fg} />
+      ) : (
+        <View style={styles.solidRow}>
+          {Lead ? <Lead size={15} color={fg} /> : null}
+          <Text style={[styles.solidLabel, { color: fg, fontSize }]}>{label}</Text>
+          {Trail ? <Trail size={15} color={fg} /> : null}
+        </View>
+      )}
+    </Touchable>
+  );
+};
+
+const styles = StyleSheet.create({
+  eLabel: {
+    fontFamily: FONTS.mono,
+    fontSize: 9.5,
+    color: T.mutedSoft,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+    marginBottom: 4,
+  },
+  input: {
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 13,
+    color: T.ink,
+    backgroundColor: T.surface,
+  },
+  inputNoBorder: { borderWidth: 0, flex: 1, backgroundColor: 'transparent', borderRadius: 0 },
+  prefixWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 8,
+    backgroundColor: T.surface,
+    overflow: 'hidden',
+  },
+  prefix: {
+    paddingHorizontal: 9,
+    height: 38,
+    lineHeight: 38,
+    fontFamily: FONTS.mono,
+    fontSize: 12.5,
+    color: T.muted,
+    backgroundColor: T.surfaceAlt,
+    borderRightWidth: 1,
+    borderRightColor: T.line,
+  },
+  errText: { fontSize: 10.5, color: ST.danger, marginTop: 3 },
+  pRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: T.lineSoft,
+  },
+  pRowLabel: {
+    fontSize: 11.5,
+    color: T.mutedSoft,
+    width: 104,
+    fontFamily: FONTS.mono,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+  },
+  pRowValue: {
+    flex: 1,
+    fontSize: 13.5,
+    color: T.ink,
+    fontFamily: FONTS.sansMedium,
+    textAlign: 'right',
+  },
+  pendingPill: {
+    backgroundColor: ST.warningSoft,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 5,
+  },
+  pendingText: {
+    fontSize: 8.5,
+    fontFamily: FONTS.monoBold,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+    color: ST.warning,
+  },
+  card: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 15,
+  },
+  cardHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 11 },
+  cardIcon: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    backgroundColor: ORANGE.soft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardTitle: { flex: 1, fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
+  lockPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: T.surfaceAlt,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  lockText: {
+    fontSize: 9,
+    fontFamily: FONTS.monoBold,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+    color: T.mutedSoft,
+  },
+  checkRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  checkBox: {
+    width: 18,
+    height: 18,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkBoxOn: { backgroundColor: ORANGE.solid, borderColor: ORANGE.solid },
+  checkLabel: { flex: 1, fontSize: 11.5, color: T.muted, fontFamily: FONTS.sans, lineHeight: 15 },
+  addBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderRadius: 11,
+    paddingVertical: 10,
+  },
+  addText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold },
+  rmBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 7,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  editItem: {
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 11,
+    padding: 12,
+    backgroundColor: T.surfaceAlt,
+    gap: 8,
+  },
+  editItemRm: { position: 'absolute', top: 9, right: 9, zIndex: 2 },
+  fileChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 9,
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+    backgroundColor: T.surface,
+  },
+  pdfBadge: {
+    width: 26,
+    height: 26,
+    borderRadius: 7,
+    backgroundColor: ST.dangerSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pdfBadgeText: { fontSize: 7, fontFamily: FONTS.monoBold, color: ST.danger },
+  fileName: { flex: 1, fontSize: 12, fontFamily: FONTS.sansSemibold, color: T.ink },
+  attachBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: T.line,
+    borderRadius: 9,
+    paddingVertical: 9,
+    backgroundColor: T.surface,
+  },
+  attachText: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: T.muted },
+  docChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    backgroundColor: TEAL_SOFT,
+    borderWidth: 1,
+    borderColor: `${TEAL_SOLID}33`,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  docChipText: { fontSize: 11, fontFamily: FONTS.monoBold, color: TEAL_INK, maxWidth: 200 },
+  verifiedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: ST.successSoft,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  verifiedText: { fontSize: 9.5, fontFamily: FONTS.monoBold, color: ST.success },
+  verifyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: ORANGE.soft,
+    borderWidth: 1,
+    borderColor: `${ORANGE.solid}40`,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  verifyText: { fontSize: 9.5, fontFamily: FONTS.monoBold, color: ORANGE.ink },
+  solidBtn: {
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+  },
+  solidRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  solidLabel: { fontFamily: FONTS.sansSemibold },
+});

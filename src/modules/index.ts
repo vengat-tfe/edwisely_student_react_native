@@ -12,6 +12,7 @@ import caseStudyModule from '@modules/casestudy';
 import challengesModule from '@modules/challenges';
 import dashboardModule from '@modules/dashboard';
 import personalityModule from '@modules/personality';
+import profileModule from '@modules/profile';
 import projectsModule from '@modules/projects';
 import sampleModule from '@modules/sample';
 import subjectiveModule from '@modules/subjective';
@@ -27,5 +28,6 @@ export const ALL_MODULES: ModuleDefinition[] = [
   challengesModule,
   projectsModule,
   personalityModule,
+  profileModule,
   sampleModule,
 ];

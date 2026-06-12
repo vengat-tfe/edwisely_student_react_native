@@ -3,7 +3,7 @@
 // Greeting name comes from the session; program/streak/level are placeholders
 // (no API yet). Logout clears the session → RootNavigator returns to Login.
 import { useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
@@ -146,7 +146,11 @@ export const DashboardScreen = (): JSX.Element => {
         </View>
       </View>
 
-      <View style={styles.body}>
+      <ScrollView
+        style={styles.body}
+        contentContainerStyle={[styles.bodyContent, { paddingBottom: insets.bottom + 24 }]}
+        showsVerticalScrollIndicator={false}
+      >
         {/* Projects — primary entry card (1:1 with the prototype's Projects card). */}
         <Touchable
           accessibilityLabel="Projects"
@@ -212,6 +216,21 @@ export const DashboardScreen = (): JSX.Element => {
             <Icon.chevronRight size={18} color={T.mutedSoft} />
           </Touchable>
           <Touchable
+            accessibilityLabel="Profile"
+            onPress={() => openModule('profile')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE2.solid }]}>
+              <Icon.user size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>Profile</Text>
+              <Text style={styles.tileDesc}>Your details, documents &amp; résumé</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
+          <Touchable
             accessibilityLabel="Personality"
             onPress={() => openModule('personality')}
             style={styles.tile}
@@ -227,7 +246,7 @@ export const DashboardScreen = (): JSX.Element => {
             <Icon.chevronRight size={18} color={T.mutedSoft} />
           </Touchable>
         </View>
-      </View>
+      </ScrollView>
     </View>
   );
 };
@@ -274,7 +293,8 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   pillText: { fontFamily: FONTS.monoBold, fontSize: 11.5, color: '#fff' },
-  body: { flex: 1, paddingHorizontal: 16, paddingTop: 18 },
+  body: { flex: 1 },
+  bodyContent: { paddingHorizontal: 16, paddingTop: 18 },
   projectsCard: {
     flexDirection: 'row',
     alignItems: 'center',
