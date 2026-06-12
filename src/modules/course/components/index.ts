@@ -1,0 +1,17 @@
+// Barrel for the Course module's internal components.
+export {
+  Bar,
+  Ring,
+  Avatar,
+  SubHead,
+  GradientBg,
+  ScreenGradient,
+  SolidButton,
+  GhostButton,
+  Icon,
+} from './atoms';
+export { MaterialViewer } from './MaterialViewer';
+export { DeckViewer } from './DeckViewer';
+export { LeaderboardSheet } from './LeaderboardSheet';
+export { SyllabusDrawer } from './SyllabusDrawer';
+export { DeadlineChooser } from './DeadlineChooser';

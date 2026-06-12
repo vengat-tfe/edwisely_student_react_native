@@ -10,6 +10,7 @@ import type { ModuleDefinition } from '@core/module';
 import authModule from '@modules/auth';
 import caseStudyModule from '@modules/casestudy';
 import challengesModule from '@modules/challenges';
+import courseModule from '@modules/course';
 import dashboardModule from '@modules/dashboard';
 import personalityModule from '@modules/personality';
 import profileModule from '@modules/profile';
@@ -29,5 +30,6 @@ export const ALL_MODULES: ModuleDefinition[] = [
   projectsModule,
   personalityModule,
   profileModule,
+  courseModule,
   sampleModule,
 ];

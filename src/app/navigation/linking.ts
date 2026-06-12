@@ -18,6 +18,7 @@ export const linking: LinkingOptions<RootStackParamList> = {
       auth: 'auth',
       sample: 'sample',
       profile: 'profile',
+      course: 'course',
     },
   },
 };

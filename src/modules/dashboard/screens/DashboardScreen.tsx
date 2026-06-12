@@ -171,6 +171,21 @@ export const DashboardScreen = (): JSX.Element => {
         <Text style={styles.toolsLabel}>TOOLS</Text>
         <View style={{ gap: 11 }}>
           <Touchable
+            accessibilityLabel="Courses"
+            onPress={() => openModule('course')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE.solid }]}>
+              <Icon.book size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>Courses</Text>
+              <Text style={styles.tileDesc}>Your subjects, study decks &amp; analytics</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
+          <Touchable
             accessibilityLabel="Case studies"
             onPress={() => openModule('casestudy')}
             style={styles.tile}

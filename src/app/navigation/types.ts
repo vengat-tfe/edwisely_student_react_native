@@ -8,6 +8,7 @@ import type { NavigatorScreenParams } from '@react-navigation/native';
 import type { AuthStackParamList } from '@modules/auth';
 import type { CaseStudyStackParamList } from '@modules/casestudy';
 import type { ChallengesStackParamList } from '@modules/challenges';
+import type { CourseStackParamList } from '@modules/course';
 import type { DashboardStackParamList } from '@modules/dashboard';
 import type { PersonalityStackParamList } from '@modules/personality';
 import type { ProfileStackParamList } from '@modules/profile';
@@ -21,6 +22,7 @@ export type RootStackParamList = {
   casestudy: NavigatorScreenParams<CaseStudyStackParamList>;
   subjective: NavigatorScreenParams<SubjectiveStackParamList>;
   challenges: NavigatorScreenParams<ChallengesStackParamList>;
+  course: NavigatorScreenParams<CourseStackParamList>;
   projects: NavigatorScreenParams<ProjectsStackParamList>;
   personality: NavigatorScreenParams<PersonalityStackParamList>;
   profile: NavigatorScreenParams<ProfileStackParamList>;
