@@ -29,6 +29,7 @@ export const flavorConfig = defineFlavor({
     'personality',
     'profile',
     'course',
+    'assignment',
   ],
   // NOTE: base URL is environment-driven (see @core/config/environments), not here.
   featureFlags: { biometricLogin: true, offlineBanner: true },

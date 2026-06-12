@@ -5,6 +5,7 @@
  */
 import type { NavigatorScreenParams } from '@react-navigation/native';
 
+import type { AssignmentStackParamList } from '@modules/assignment';
 import type { AuthStackParamList } from '@modules/auth';
 import type { CaseStudyStackParamList } from '@modules/casestudy';
 import type { ChallengesStackParamList } from '@modules/challenges';
@@ -23,6 +24,7 @@ export type RootStackParamList = {
   subjective: NavigatorScreenParams<SubjectiveStackParamList>;
   challenges: NavigatorScreenParams<ChallengesStackParamList>;
   course: NavigatorScreenParams<CourseStackParamList>;
+  assignment: NavigatorScreenParams<AssignmentStackParamList>;
   projects: NavigatorScreenParams<ProjectsStackParamList>;
   personality: NavigatorScreenParams<PersonalityStackParamList>;
   profile: NavigatorScreenParams<ProfileStackParamList>;
