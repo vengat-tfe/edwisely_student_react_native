@@ -72,6 +72,20 @@ The token-mapping rule above is for building **without** a pixel-exact prototype
 When you're given a **complete HTML/design prototype to match 1:1** (the common
 case here), fidelity wins — replicate it exactly:
 
+> **⛔ THE METHOD — transcribe the CSS, do NOT eyeball.** The prototype's HTML/CSS is
+> the literal spec. Build each screen **element by element**: find the element's exact
+> CSS rule, then transcribe **every** property into the RN `StyleSheet` with the exact
+> number — don't round, guess, or skip. A screen has hundreds of exact values
+> (≈30 elements × ~10 props); eyeballing a render approximates them and silently leaves
+> dozens wrong. Screenshots are for **final confirmation only**, never for deriving
+> values. **Conversion traps:** unitless `line-height` → absolute px
+> (`fontSize * 1.55`); `font-weight: 600` → the font FILE (`Inter_600SemiBold`), never
+> `fontWeight`; `font-style: italic` → the italic font file; `padding: a b c` → explicit
+> `paddingTop/Right/Bottom/Left`; RN `<Text>` has no default margin/line-height (set
+> them); RN `flexDirection` defaults to **column**; `color-mix()` → precompute in
+> `theme.ts`. **Done = every property traces back to a prototype CSS value; "looks
+> close" is not done.** Full table in `CLAUDE.md` → "Building UI from a prototype".
+
 - **Module-local `theme.ts`** holding the prototype's exact colors, font families,
   and radii (copied from its CSS `:root`) — see `src/modules/notify/theme.ts`. Use
   these instead of `useTheme()` for that module. (Trade-off accepted: a pixel-exact
@@ -95,6 +109,40 @@ case here), fidelity wins — replicate it exactly:
 > i18n note: shipped feature copy still goes through `useTranslation()` (rule 8).
 > Prototype microcopy may start inline while iterating, but migrate to i18n before
 > the feature is considered done.
+
+## Components — reuse core first; promote only true generics
+
+`@core/components` is a small, trusted set of shared PRIMITIVES, not a dumping
+ground. Keep it lean so it stays trustworthy.
+
+1. **Reuse before you build.** Before creating ANY component, search what already
+   exists: run **`npm run components:list [term]`** (inventories `@core/components`
+   AND every module's `components/`). If a core component fits, reuse it. Non-negotiable
+   reuse: `Screen`, `Touchable`, `Button`, `Input`, `Modal`, `Loader`/`Skeleton`,
+   `EmptyState`/`ErrorState`, `showToast`/`showAlert`/`showConfirm`, plus `@core/api`,
+   `@core/storage`, theme tokens, and i18n.
+2. **Not in core → build it LOCAL** in `modules/<feature>/components/`. Single-owner,
+   isolated, fast to change. **This is the default.**
+3. **Promote to `@core/components` only when** a SECOND module actually needs it, **or**
+   it's an unmistakable module-agnostic primitive (Button/Input/Modal/Avatar/Badge/
+   Spinner). Anticipation alone isn't enough: promoting later is cheap (move + export +
+   review); promoting too early is expensive — you guess the shared API wrong → core
+   churn + cross-module coupling.
+4. **A core component must be module-agnostic** — no feature business logic, no
+   module-specific types/props; styled via theme tokens. `@core` may NOT import from
+   `@modules` (ESLint enforces it). If a component carries module logic, keep it local,
+   or split: a generic shell in core + the module-specific wiring stays in the module.
+5. **Promotion is additive + owner-reviewed** (`core/` is CODEOWNERS). You promote with
+   TWO real use cases in hand, so design the shared props to fit both (or split) — and
+   propose the move; don't unilaterally edit core.
+
+> Discovery in a team: you can't import another module's internal component (boundaries
+> block it), so reuse always goes through a reviewed core promotion — never silent
+> coupling. `components:list` is what makes step 1's "search first" reliable; code review
+> on `core/` (CODEOWNERS) is the backstop. Why not "put every new component in core"?
+> Core bloats with one-module components, every change needs core-owner review (killing
+> single-owner speed), and module types leak into the shared layer (a boundary
+> violation). Lean core = trustworthy core.
 
 ## Other resources (images, icons, animations, strings, fonts)
 

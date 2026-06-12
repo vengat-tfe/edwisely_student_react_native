@@ -10,6 +10,7 @@ import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg
 
 import { env } from '@core/config/env';
 import { Loader, Screen, Touchable } from '@core/components';
+import { useDoubleBackExit } from '@core/hooks';
 import { showConfirm } from '@core/utils';
 import { selectAuthProfile, useLogout } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
@@ -70,6 +71,9 @@ export const DashboardScreen = (): JSX.Element => {
   const profile = useAppSelector(selectAuthProfile);
   const logout = useLogout();
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
+
+  // Android: "press back again to exit" on the home screen (no-op on iOS).
+  useDoubleBackExit();
 
   const openModule = (name: string): void => {
     // Sibling root route — reach it through the parent navigator.
@@ -204,6 +208,21 @@ export const DashboardScreen = (): JSX.Element => {
             <View style={{ flex: 1 }}>
               <Text style={styles.tileTitle}>Challenges</Text>
               <Text style={styles.tileDesc}>Daily &amp; weekly · streaks</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
+          <Touchable
+            accessibilityLabel="Personality"
+            onPress={() => openModule('personality')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE2.solid }]}>
+              <Icon.sparkles size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>Personality</Text>
+              <Text style={styles.tileDesc}>Big Five assessment &amp; report</Text>
             </View>
             <Icon.chevronRight size={18} color={T.mutedSoft} />
           </Touchable>

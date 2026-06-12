@@ -40,6 +40,12 @@ export const Icon = {
       {stroke('M2 17l10 5 10-5M2 12l10 5 10-5', color, strokeWidth)}
     </Svg>
   ),
+  sparkles: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      {stroke('M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6z', color, strokeWidth)}
+      {stroke('M18 15l.8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8z', color, strokeWidth)}
+    </Svg>
+  ),
   users: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
       <Circle cx={9} cy={8} r={3.4} stroke={color} strokeWidth={strokeWidth} />

@@ -1,0 +1,12 @@
+{
+  "//": "Pragmatic config for dev/CLI scripts (proto-extract etc.). The app's strict",
+  "//2": "noUncheckedIndexedAccess is overkill for a one-off string parser. ts-node uses this.",
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": false,
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "types": ["node"]
+  },
+  "include": ["./**/*.ts"]
+}
