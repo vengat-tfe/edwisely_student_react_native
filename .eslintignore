@@ -5,3 +5,4 @@ ios/
 current-brand/
 coverage/
 plop-templates/
+*.json

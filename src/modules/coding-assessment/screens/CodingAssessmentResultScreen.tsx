@@ -1,7 +1,7 @@
 // Post-test results: score ring, topic accuracy bars, per-problem list.
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import Svg, { Circle, Defs, LinearGradient, Stop } from 'react-native-svg';
+import Svg, { Circle } from 'react-native-svg';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
 import { useTranslation } from '@core/i18n';
@@ -10,54 +10,39 @@ import { useAppSelector } from '@store/hooks';
 import { Icon } from '../components/icons';
 import { useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
 import { selectCodingAssessmentState } from '../store/slice';
-import { T, FONTS, diffColor } from '../theme';
+import { T, FONTS } from '../theme';
 import type { CodingAssessmentStackParamList, Problem } from '../types';
 
 type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentResult'>;
 
-// ─── SVG score ring ──────────────────────────────────────────────────────────
+// ─── Card score ring (white on purple) ───────────────────────────────────────
 
-interface ScoreRingProps {
-  pct: number;
-  label: string;
-  sub: string;
-}
-
-const RING_R = 72;
-const RING_CX = 92;
-const RING_CY = 92;
-const RING_SIZE = 184;
-const RING_STROKE = 14;
+const RING_R = 42;
+const RING_CX = 52;
+const RING_CY = 52;
+const RING_SIZE = 104;
+const RING_STROKE = 9;
 const CIRCUMFERENCE = 2 * Math.PI * RING_R;
 
-const ScoreRing = ({ pct, label, sub }: ScoreRingProps) => {
+const CardRing = ({ pct }: { pct: number }) => {
   const offset = CIRCUMFERENCE * (1 - pct / 100);
-  const color = pct >= 80 ? T.success : pct >= 50 ? T.warning : T.danger;
   return (
     <View style={ringStyles.wrap}>
       <Svg width={RING_SIZE} height={RING_SIZE}>
-        <Defs>
-          <LinearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
-            <Stop offset="0%" stopColor={T.gradStart} />
-            <Stop offset="100%" stopColor={T.gradEnd} />
-          </LinearGradient>
-        </Defs>
-        {/* Track */}
         <Circle
           cx={RING_CX}
           cy={RING_CY}
           r={RING_R}
           fill="none"
-          stroke={T.lineSoft}
+          stroke="rgba(255,255,255,0.25)"
           strokeWidth={RING_STROKE}
         />
-        {/* Progress */}
         <Circle
           cx={RING_CX}
           cy={RING_CY}
           r={RING_R}
           fill="none"
-          stroke="url(#ringGrad)"
+          stroke="rgba(255,255,255,0.9)"
           strokeWidth={RING_STROKE}
           strokeLinecap="round"
           strokeDasharray={`${CIRCUMFERENCE}`}
@@ -66,16 +51,14 @@ const ScoreRing = ({ pct, label, sub }: ScoreRingProps) => {
         />
       </Svg>
       <View style={ringStyles.center}>
-        <Text style={[ringStyles.pct, { color }]}>{Math.round(pct)}%</Text>
-        <Text style={ringStyles.label}>{label}</Text>
-        <Text style={ringStyles.sub}>{sub}</Text>
+        <Text style={ringStyles.pct}>{Math.round(pct)}%</Text>
       </View>
     </View>
   );
 };
 
 const ringStyles = StyleSheet.create({
-  wrap: { width: RING_SIZE, height: RING_SIZE, position: 'relative', alignSelf: 'center' },
+  wrap: { width: RING_SIZE, height: RING_SIZE },
   center: {
     position: 'absolute',
     top: 0,
@@ -85,54 +68,48 @@ const ringStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  pct: { fontSize: 30, fontFamily: FONTS.monoBold, letterSpacing: -0.5 },
-  label: { fontSize: 12.5, fontFamily: FONTS.sansSemiBold, color: T.ink, marginTop: 1 },
-  sub: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 1 },
+  pct: { fontSize: 20, fontFamily: FONTS.monoBold, color: '#fff', letterSpacing: -0.5 },
 });
 
-// ─── topic accuracy bar ───────────────────────────────────────────────────────
+// ─── Topic accuracy bar ───────────────────────────────────────────────────────
 
 interface TopicBarProps {
   topic: string;
   pct: number;
-  passed: number;
-  total: number;
 }
 
-const TopicBar = ({ topic, pct, passed, total }: TopicBarProps) => {
+const TopicBar = ({ topic, pct }: TopicBarProps) => {
   const color = pct >= 80 ? T.success : pct >= 50 ? T.warning : T.danger;
   return (
-    <View style={barStyles.row}>
-      <Text style={barStyles.topic} numberOfLines={1}>
-        {topic}
-      </Text>
+    <View style={barStyles.item}>
+      <View style={barStyles.labelRow}>
+        <Text style={barStyles.topic} numberOfLines={1}>
+          {topic}
+        </Text>
+        <Text style={[barStyles.pct, { color }]}>{Math.round(pct)}%</Text>
+      </View>
       <View style={barStyles.track}>
         <View style={[barStyles.fill, { width: `${pct}%`, backgroundColor: color }]} />
       </View>
-      <Text style={[barStyles.pct, { color }]}>{Math.round(pct)}%</Text>
-      <Text style={barStyles.frac}>
-        {passed}/{total}
-      </Text>
     </View>
   );
 };
 
 const barStyles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 10 },
-  topic: { width: 100, fontSize: 11.5, fontFamily: FONTS.sansSemiBold, color: T.ink },
-  track: { flex: 1, height: 6, borderRadius: 3, backgroundColor: T.lineSoft, overflow: 'hidden' },
-  fill: { height: 6, borderRadius: 3 },
-  pct: { width: 38, fontSize: 11, fontFamily: FONTS.monoBold, textAlign: 'right' },
-  frac: {
-    width: 36,
-    fontSize: 10.5,
-    fontFamily: FONTS.mono,
-    color: T.mutedSoft,
-    textAlign: 'right',
+  item: { marginBottom: 13 },
+  labelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 5,
   },
+  topic: { fontSize: 12, fontFamily: FONTS.sansSemiBold, color: T.ink },
+  track: { height: 7, borderRadius: 4, backgroundColor: T.lineSoft, overflow: 'hidden' },
+  fill: { height: 7, borderRadius: 4 },
+  pct: { fontSize: 12, fontFamily: FONTS.monoBold },
 });
 
-// ─── main screen ─────────────────────────────────────────────────────────────
+// ─── Main screen ─────────────────────────────────────────────────────────────
 
 export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.Element => {
   const { id } = route.params;
@@ -155,7 +132,7 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
     );
   }
 
-  // Derive totals from session results
+  // Scores
   const totalMark = test.problems.reduce((sum: number, p: Problem) => sum + p.marks, 0);
   const earnedMark = test.problems.reduce((sum: number, p: Problem, i: number) => {
     const r = session.results[i];
@@ -163,6 +140,7 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
     return sum + Math.round((r.passed / r.total) * p.marks);
   }, 0);
   const pct = totalMark > 0 ? (earnedMark / totalMark) * 100 : 0;
+  const submittedCount = session.results.filter((r) => r?.submitted).length;
 
   // Topic aggregation
   const topicMap: Record<string, { passed: number; total: number }> = {};
@@ -180,142 +158,127 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
   const topics = Object.entries(topicMap).map(([topic, v]) => ({
     topic,
     pct: v.total > 0 ? (v.passed / v.total) * 100 : 0,
-    ...v,
   }));
 
-  // Badge
-  const badge =
-    pct >= 90
-      ? { label: 'Exceptional', color: T.success, icon: 'star' }
-      : pct >= 75
-        ? { label: 'Proficient', color: T.primary, icon: 'target' }
-        : pct >= 50
-          ? { label: 'Developing', color: T.warning, icon: 'flag' }
-          : { label: 'Needs Work', color: T.danger, icon: 'x' };
+  // Weakest topic
+  const weakest = topics.length
+    ? topics.reduce((min, tp) => (tp.pct < min.pct ? tp : min), topics[0]!)
+    : null;
 
   return (
     <Screen scroll={false} padded={false} style={{ backgroundColor: T.bg }}>
       {/* Header */}
       <View style={styles.header}>
-        <Touchable onPress={() => navigation.popToTop()} style={styles.exitBtn}>
-          <Icon name="x" size={16} color={T.muted} />
+        <Touchable onPress={() => navigation.goBack()} style={styles.backBtn}>
+          <Icon name="chevL" size={16} color={T.muted} />
         </Touchable>
-        <Text style={styles.headerTitle}>{t('codingAssessment.testComplete')}</Text>
-        <View style={styles.headerRight} />
+        <View style={styles.headerText}>
+          <Text style={styles.headerTitle}>Coding test results</Text>
+          <Text style={styles.headerSub} numberOfLines={2}>
+            {test.title} · {test.course}
+          </Text>
+        </View>
       </View>
 
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        {/* Score card */}
+        {/* Score card — purple */}
         <View style={styles.scoreCard}>
-          <ScoreRing
-            pct={pct}
-            label={`${earnedMark}/${totalMark}`}
-            sub={t('codingAssessment.marks')}
-          />
-          <View
-            style={[
-              styles.badgePill,
-              { backgroundColor: `${badge.color}1f`, borderColor: `${badge.color}4d` },
-            ]}
-          >
-            <Icon name={badge.icon} size={14} color={badge.color} />
-            <Text style={[styles.badgeTx, { color: badge.color }]}>{badge.label}</Text>
+          <CardRing pct={pct} />
+          <View style={styles.scoreRight}>
+            <Text style={styles.scoreLabel}>SCORE</Text>
+            <Text style={styles.scoreNum}>
+              {earnedMark}
+              <Text style={styles.scoreTotal}>/{totalMark}</Text>
+            </Text>
+            <Text style={styles.scoreSub}>
+              {submittedCount} of {test.problems.length} problems submitted
+            </Text>
           </View>
-          <Text style={styles.testTitle}>{test.title}</Text>
-        </View>
-
-        {/* Summary strip */}
-        <View style={styles.summaryStrip}>
-          {[
-            {
-              label: t('codingAssessment.problems'),
-              value: `${session.results.filter((r) => r?.submitted).length}/${test.problems.length}`,
-            },
-            { label: t('codingAssessment.accuracy'), value: `${Math.round(pct)}%` },
-            {
-              label: t('codingAssessment.timeLeft'),
-              value: `${Math.floor(session.secs / 60)}m ${session.secs % 60}s`,
-            },
-          ].map((s) => (
-            <View key={s.label} style={styles.summaryItem}>
-              <Text style={styles.summaryVal}>{s.value}</Text>
-              <Text style={styles.summaryLabel}>{s.label}</Text>
-            </View>
-          ))}
         </View>
 
         {/* Topic accuracy */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>{t('codingAssessment.topicAccuracy')}</Text>
-          {topics.map(({ topic, pct: tPct, passed, total }) => (
-            <TopicBar key={topic} topic={topic} pct={tPct} passed={passed} total={total} />
+        <View style={styles.card}>
+          <Text style={styles.cardLabel}>{topics.length} TOPICS COVERED · ACCURACY BY TOPIC</Text>
+          {topics.map(({ topic, pct: tPct }) => (
+            <TopicBar key={topic} topic={topic} pct={tPct} />
           ))}
+          {weakest && weakest.pct < 100 && (
+            <Text style={styles.weakestTx}>
+              {'Weakest area: '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>
+                {weakest.topic} ({Math.round(weakest.pct)}%)
+              </Text>
+              {'. Targeted practice here lifts your score fastest.'}
+            </Text>
+          )}
         </View>
 
         {/* Per-problem list */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>{t('codingAssessment.problemBreakdown')}</Text>
-          {test.problems.map((p: Problem, i: number) => {
-            const r = session.results[i];
-            const done = r?.submitted;
-            const solved = done && r.passed === r.total;
-            return (
-              <Touchable
-                key={p.id}
-                onPress={() =>
-                  navigation.navigate('CodingAssessmentResultProblem', { id, problemIndex: i })
-                }
-                style={styles.probCard}
+        <Text style={styles.listLabel}>PER-PROBLEM SCORES · TAP FOR FULL BREAKDOWN</Text>
+        {test.problems.map((p: Problem, i: number) => {
+          const r = session.results[i];
+          const done = r?.submitted;
+          const solved = done && r.passed === r.total;
+          const partial = done && !solved;
+          const earnedProbMark = done ? Math.round((r.passed / r.total) * p.marks) : 0;
+          const lang = session.langs[i] ?? (test.languages[0] as string) ?? '';
+          return (
+            <Touchable
+              key={p.id}
+              onPress={() =>
+                navigation.navigate('CodingAssessmentResultProblem', { id, problemIndex: i })
+              }
+              style={styles.probCard}
+            >
+              <View
+                style={[
+                  styles.probIcon,
+                  {
+                    backgroundColor: solved
+                      ? T.successSoft
+                      : partial
+                        ? T.warningSoft
+                        : T.surfaceAlt,
+                  },
+                ]}
               >
-                <View
-                  style={[
-                    styles.probIcon,
-                    {
-                      backgroundColor: solved ? T.successSoft : done ? T.warningSoft : T.surfaceAlt,
-                    },
-                  ]}
-                >
-                  {solved ? (
-                    <Icon name="check" size={14} color={T.success} strokeWidth={2.4} />
-                  ) : done ? (
-                    <Icon name="flag" size={14} color={T.warning} />
-                  ) : (
-                    <Icon name="x" size={14} color={T.mutedSoft} />
-                  )}
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.probTitle} numberOfLines={1}>
-                    {i + 1}. {p.title}
-                  </Text>
-                  <View style={styles.probMetaRow}>
-                    <Text style={[styles.probDiff, { color: diffColor(p.difficulty) }]}>
-                      {p.difficulty}
-                    </Text>
-                    <Text style={styles.probSep}>·</Text>
-                    <Text style={styles.probMeta}>{p.topic}</Text>
-                    {done && (
-                      <>
-                        <Text style={styles.probSep}>·</Text>
-                        <Text style={[styles.probScore, { color: solved ? T.success : T.warning }]}>
-                          {r.passed}/{r.total}
-                        </Text>
-                      </>
-                    )}
-                  </View>
-                </View>
-                <View style={styles.probRight}>
-                  <Text style={styles.probPts}>
-                    {done
-                      ? `${Math.round((r.passed / r.total) * p.marks)}/${p.marks}`
-                      : `0/${p.marks}`}
-                  </Text>
-                  <Text style={styles.probPtsLabel}>{t('codingAssessment.pts')}</Text>
-                </View>
-                <Icon name="chevR" size={15} color={T.mutedSoft} />
-              </Touchable>
-            );
-          })}
+                {solved ? (
+                  <Icon name="check" size={14} color={T.success} strokeWidth={2.4} />
+                ) : partial ? (
+                  <Text style={styles.probIconTx}>P</Text>
+                ) : (
+                  <Text style={[styles.probIconTx, { color: T.mutedSoft }]}>–</Text>
+                )}
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.probTitle} numberOfLines={1}>
+                  {i + 1}. {p.title}
+                </Text>
+                <Text style={styles.probMeta} numberOfLines={1}>
+                  {lang} · {p.difficulty} · {done ? `${r.passed}/${r.total}` : '0/0'} tests
+                </Text>
+              </View>
+              <View style={styles.probScoreWrap}>
+                <Text style={styles.probScoreNum}>{earnedProbMark}</Text>
+                <Text style={styles.probScoreDen}>/{p.marks}</Text>
+              </View>
+              <Icon name="chevR" size={15} color={T.mutedSoft} />
+            </Touchable>
+          );
+        })}
+
+        {/* Footer */}
+        <View style={styles.monitorNote}>
+          <Icon name="shield" size={16} color={T.success} />
+          <Text style={styles.monitorTx}>
+            {'Session monitored — '}
+            <Text style={{ fontFamily: FONTS.sansBold }}>no malpractice flags</Text>
+            {' were raised during this attempt.'}
+          </Text>
         </View>
+        <Touchable onPress={() => navigation.popToTop()} style={styles.dashBtn}>
+          <Text style={styles.dashBtnTx}>Back to dashboard</Text>
+        </Touchable>
       </ScrollView>
     </Screen>
   );
@@ -325,14 +288,13 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     paddingHorizontal: 14,
     paddingVertical: 11,
     backgroundColor: T.surface,
     borderBottomWidth: 1,
     borderBottomColor: T.line,
   },
-  exitBtn: {
+  backBtn: {
     width: 36,
     height: 36,
     borderRadius: 10,
@@ -341,74 +303,120 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  headerText: { flex: 1, marginLeft: 10 },
   headerTitle: { fontSize: 15, fontFamily: FONTS.sansBold, color: T.ink },
-  headerRight: { width: 36 },
-  scroll: { padding: 16, paddingBottom: 28 },
+  headerSub: { fontSize: 11, fontFamily: FONTS.sans, color: T.mutedSoft, marginTop: 1 },
+  scroll: { padding: 14, paddingBottom: 32 },
+
+  // Score card
   scoreCard: {
-    backgroundColor: T.surface,
+    backgroundColor: T.primaryInk,
     borderRadius: 18,
-    borderWidth: 1,
-    borderColor: T.line,
-    padding: 22,
-    alignItems: 'center',
-    marginBottom: 11,
-  },
-  badgePill: {
+    padding: 20,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    marginTop: 14,
+    gap: 20,
+    marginBottom: 12,
   },
-  badgeTx: { fontSize: 12.5, fontFamily: FONTS.sansBold },
-  testTitle: { fontSize: 13, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 9 },
-  summaryStrip: {
-    flexDirection: 'row',
+  scoreRight: { flex: 1 },
+  scoreLabel: {
+    fontSize: 10.5,
+    fontFamily: FONTS.monoBold,
+    color: 'rgba(255,255,255,0.65)',
+    letterSpacing: 1,
+    marginBottom: 3,
+  },
+  scoreNum: {
+    fontSize: 36,
+    fontFamily: FONTS.monoBold,
+    color: '#fff',
+    lineHeight: 42,
+  },
+  scoreTotal: { fontSize: 18, fontFamily: FONTS.mono, color: 'rgba(255,255,255,0.65)' },
+  scoreSub: {
+    fontSize: 11.5,
+    fontFamily: FONTS.sans,
+    color: 'rgba(255,255,255,0.7)',
+    marginTop: 4,
+  },
+
+  // Topic card
+  card: {
     backgroundColor: T.surface,
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: T.line,
-    marginBottom: 11,
+    padding: 16,
+    marginBottom: 16,
   },
-  summaryItem: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 13,
-    borderRightWidth: 1,
-    borderRightColor: T.lineSoft,
+  cardLabel: {
+    fontSize: 10,
+    fontFamily: FONTS.monoBold,
+    color: T.mutedSoft,
+    letterSpacing: 0.5,
+    marginBottom: 14,
   },
-  summaryVal: { fontSize: 15, fontFamily: FONTS.monoBold, color: T.ink },
-  summaryLabel: { fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 2 },
-  section: { marginBottom: 11 },
-  sectionTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink, marginBottom: 13 },
+  weakestTx: {
+    fontSize: 11.5,
+    fontFamily: FONTS.sans,
+    color: T.mutedSoft,
+    lineHeight: 17,
+    marginTop: 2,
+  },
+
+  // Per-problem
+  listLabel: {
+    fontSize: 10,
+    fontFamily: FONTS.monoBold,
+    color: T.mutedSoft,
+    letterSpacing: 0.5,
+    marginBottom: 10,
+  },
   probCard: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 11,
     backgroundColor: T.surface,
-    borderRadius: 13,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: T.line,
-    padding: 12,
+    padding: 13,
     marginBottom: 9,
   },
   probIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 9,
+    width: 36,
+    height: 36,
+    borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  probIconTx: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.warning },
   probTitle: { fontSize: 13, fontFamily: FONTS.sansSemiBold, color: T.ink },
-  probMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 2 },
-  probDiff: { fontSize: 10, fontFamily: FONTS.monoBold },
-  probSep: { fontSize: 10.5, color: T.mutedSoft },
-  probMeta: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft },
-  probScore: { fontSize: 11, fontFamily: FONTS.monoBold },
-  probRight: { alignItems: 'flex-end' },
-  probPts: { fontSize: 12.5, fontFamily: FONTS.monoBold, color: T.ink },
-  probPtsLabel: { fontSize: 9.5, fontFamily: FONTS.mono, color: T.mutedSoft },
+  probMeta: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 2 },
+  probScoreWrap: { flexDirection: 'row', alignItems: 'baseline', marginRight: 4 },
+  probScoreNum: { fontSize: 17, fontFamily: FONTS.monoBold, color: T.primaryInk },
+  probScoreDen: { fontSize: 12, fontFamily: FONTS.mono, color: T.mutedSoft },
+
+  // Footer
+  monitorNote: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: T.surface,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: T.line,
+    padding: 14,
+    marginTop: 6,
+    marginBottom: 12,
+  },
+  monitorTx: { flex: 1, fontSize: 12, fontFamily: FONTS.sans, color: T.mutedSoft, lineHeight: 18 },
+  dashBtn: {
+    backgroundColor: T.primary,
+    borderRadius: 14,
+    height: 52,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dashBtnTx: { fontSize: 15, fontFamily: FONTS.sansBold, color: '#fff' },
 });

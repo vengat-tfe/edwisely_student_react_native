@@ -1,7 +1,7 @@
 // The in-app coding test: timed editor, run/submit, problem navigation.
 // All mutable test state (codes, results, langs, timer) lives in Redux.
 import { useEffect, useRef, useState } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
@@ -188,6 +188,7 @@ const CodePane = ({
   onRun,
   onSubmit,
 }: CodePaneProps) => {
+  const [showResetTip, setShowResetTip] = useState(false);
   const lineCount = Math.max(code.split('\n').length, 12);
   return (
     <View style={codeStyles.pane}>
@@ -241,9 +242,21 @@ const CodePane = ({
         />
       </View>
       <View style={codeStyles.acts}>
-        <Touchable onPress={onReset} style={codeStyles.iconBtn}>
-          <Icon name="refresh" size={15} color={T.muted} />
-        </Touchable>
+        <View>
+          <Pressable
+            onPress={onReset}
+            onLongPress={() => setShowResetTip(true)}
+            onPressOut={() => setShowResetTip(false)}
+            style={({ pressed }) => [codeStyles.iconBtn, pressed && { opacity: 0.6 }]}
+          >
+            <Icon name="refresh" size={15} color={T.muted} />
+          </Pressable>
+          {showResetTip && (
+            <View style={codeStyles.tooltip} pointerEvents="none">
+              <Text style={codeStyles.tooltipTx}>Reset</Text>
+            </View>
+          )}
+        </View>
         <Touchable
           onPress={onRun}
           disabled={running}
@@ -1296,6 +1309,19 @@ const codeStyles = StyleSheet.create({
   },
   primaryBtnTx: { fontSize: 13.5, fontFamily: FONTS.sansSemiBold, color: '#fff' },
   btnDim: { opacity: 0.6 },
+  tooltip: {
+    position: 'absolute',
+    bottom: 44,
+    left: -4,
+    width: 58,
+    backgroundColor: '#1C1A22',
+    borderRadius: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    zIndex: 100,
+    alignItems: 'center',
+  },
+  tooltipTx: { fontSize: 11, fontFamily: FONTS.sans, color: '#fff' },
 });
 
 const resStyles = StyleSheet.create({
