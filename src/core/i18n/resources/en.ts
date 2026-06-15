@@ -83,9 +83,8 @@ export const en = {
     howItWorks: 'How it works',
     readBefore: 'Read before you start',
     warningMonitored:
-      'This test is timed and monitored. Once started you have {{duration}} minutes to complete it. Your submission will be recorded.',
-    agree:
-      'I understand the test rules, agree to work independently, and confirm I am ready to begin.',
+      'This is a timed, monitored test. The 30-minute clock starts when you begin and auto-submits at 0:00. Tab switches and outside copy/paste are flagged.',
+    agree: "I've read the instructions and agree to take this test in a timed, monitored session.",
     startCodingTest: 'Start Coding Test',
     testComplete: 'Test Complete',
     accuracy: 'Accuracy',

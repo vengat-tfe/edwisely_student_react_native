@@ -149,7 +149,11 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
         <View style={styles.warnBanner}>
           <Icon name="shield" size={18} color={T.warning} />
           <Text style={styles.warnTx}>
-            {t('codingAssessment.warningMonitored', { duration: test.durationMin })}
+            {'This is a '}
+            <Text style={{ fontFamily: FONTS.sansBold }}>timed</Text>
+            {', '}
+            <Text style={{ fontFamily: FONTS.sansBold }}>monitored</Text>
+            {` test. The ${test.durationMin}-minute clock starts when you begin and auto-submits at 0:00. Tab switches and outside copy/paste are flagged.`}
           </Text>
         </View>
 

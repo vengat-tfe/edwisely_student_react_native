@@ -192,18 +192,25 @@ const CodePane = ({
   return (
     <View style={codeStyles.pane}>
       <View style={codeStyles.langRow}>
-        {langs.map((l) => (
-          <Touchable
-            key={l}
-            onPress={() => onChangeLang(l)}
-            style={[codeStyles.langChip, selectedLang === l && codeStyles.langChipOn]}
-          >
-            <Text style={[codeStyles.langChipTx, selectedLang === l && codeStyles.langChipTxOn]}>
-              {l}
-            </Text>
-          </Touchable>
-        ))}
-        <Text style={codeStyles.hiddenNote}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={codeStyles.langScroll}
+          contentContainerStyle={codeStyles.langScrollContent}
+        >
+          {langs.map((l) => (
+            <Touchable
+              key={l}
+              onPress={() => onChangeLang(l)}
+              style={[codeStyles.langChip, selectedLang === l && codeStyles.langChipOn]}
+            >
+              <Text style={[codeStyles.langChipTx, selectedLang === l && codeStyles.langChipTxOn]}>
+                {l}
+              </Text>
+            </Touchable>
+          ))}
+        </ScrollView>
+        <Text style={codeStyles.hiddenNote} numberOfLines={1}>
           {totalTests} tests · {hiddenCount} hidden
         </Text>
       </View>
@@ -1194,13 +1201,15 @@ const codeStyles = StyleSheet.create({
   langRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 13,
+    paddingLeft: 13,
+    paddingRight: 13,
     paddingVertical: 9,
     backgroundColor: T.surface,
     borderBottomWidth: 1,
     borderBottomColor: T.line,
   },
+  langScroll: { flex: 1 },
+  langScrollContent: { gap: 7, alignItems: 'center' as const, paddingRight: 4 },
   langChip: {
     borderWidth: 1,
     borderColor: T.line,
@@ -1212,7 +1221,13 @@ const codeStyles = StyleSheet.create({
   langChipOn: { backgroundColor: T.primaryInk, borderColor: T.primaryInk },
   langChipTx: { fontFamily: FONTS.mono, fontSize: 11.5, color: T.muted, fontWeight: '600' },
   langChipTxOn: { color: '#fff' },
-  hiddenNote: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginLeft: 'auto' },
+  hiddenNote: {
+    fontSize: 10.5,
+    fontFamily: FONTS.mono,
+    color: T.mutedSoft,
+    marginLeft: 8,
+    flexShrink: 0,
+  },
   edWrap: { flex: 1, flexDirection: 'row', backgroundColor: T.editorBg, overflow: 'hidden' },
   gutter: {
     paddingVertical: 12,
