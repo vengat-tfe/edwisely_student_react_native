@@ -14,6 +14,8 @@ export type ModuleId =
   | 'challenges'
   | 'projects'
   | 'personality'
+  | 'profile'
+  | 'attendance'
   | 'sample'
   | (string & {});
 

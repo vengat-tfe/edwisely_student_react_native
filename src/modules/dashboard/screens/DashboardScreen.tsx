@@ -245,6 +245,21 @@ export const DashboardScreen = (): JSX.Element => {
             </View>
             <Icon.chevronRight size={18} color={T.mutedSoft} />
           </Touchable>
+          <Touchable
+            accessibilityLabel="Attendance"
+            onPress={() => openModule('attendance')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE.solid }]}>
+              <Icon.trend size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>Attendance</Text>
+              <Text style={styles.tileDesc}>By course, mode &amp; class log</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
         </View>
       </ScrollView>
     </View>

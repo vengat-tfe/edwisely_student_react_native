@@ -5,6 +5,7 @@
  */
 import type { NavigatorScreenParams } from '@react-navigation/native';
 
+import type { AttendanceStackParamList } from '@modules/attendance';
 import type { AuthStackParamList } from '@modules/auth';
 import type { CaseStudyStackParamList } from '@modules/casestudy';
 import type { ChallengesStackParamList } from '@modules/challenges';
@@ -24,6 +25,7 @@ export type RootStackParamList = {
   projects: NavigatorScreenParams<ProjectsStackParamList>;
   personality: NavigatorScreenParams<PersonalityStackParamList>;
   profile: NavigatorScreenParams<ProfileStackParamList>;
+  attendance: NavigatorScreenParams<AttendanceStackParamList>;
   sample: NavigatorScreenParams<SampleStackParamList>;
   // Always-present shared route: generic in-app browser (Terms/Privacy/…).
   WebView: { title?: string; url: string };

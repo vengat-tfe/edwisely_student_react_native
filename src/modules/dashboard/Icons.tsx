@@ -66,4 +66,10 @@ export const Icon = {
       {stroke('M4 21c0-4 4-6 8-6s8 2 8 6', color, strokeWidth)}
     </Svg>
   ),
+  trend: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      {stroke('M3 17l6-6 4 4 8-9', color, strokeWidth)}
+      {stroke('M16 6h5v5', color, strokeWidth)}
+    </Svg>
+  ),
 };
