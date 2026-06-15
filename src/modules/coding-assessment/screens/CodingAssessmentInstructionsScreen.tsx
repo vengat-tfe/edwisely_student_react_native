@@ -188,7 +188,7 @@ const styles = StyleSheet.create({
   screen: { backgroundColor: T.bg, flex: 1 },
   gradHead: {
     backgroundColor: T.gradStart,
-    paddingTop: 52,
+    paddingTop: 22,
     paddingHorizontal: 18,
     paddingBottom: 22,
     overflow: 'hidden',
