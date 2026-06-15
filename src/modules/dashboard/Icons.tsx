@@ -72,4 +72,10 @@ export const Icon = {
       {stroke('M16 6h5v5', color, strokeWidth)}
     </Svg>
   ),
+  book: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      {stroke('M4 4h7a4 4 0 014 4v13H8a4 4 0 01-4-4V4z', color, strokeWidth)}
+      {stroke('M20 4h-5v17h5z', color, strokeWidth)}
+    </Svg>
+  ),
 };
