@@ -33,6 +33,7 @@ export const Icon = {
   zap: make('M13 2L4 14h7l-1 8 9-12h-7z'),
   logOut: make('M16 17l5-5-5-5M21 12H9M9 4H6a2 2 0 00-2 2v12a2 2 0 002 2h3'),
   chevronRight: make('M9 6l6 6-6 6'),
+  code: make('M16 18l6-6-6-6M8 6l-6 6 6 6'),
   users: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
       <Circle cx={9} cy={8} r={3.4} stroke={color} strokeWidth={strokeWidth} />

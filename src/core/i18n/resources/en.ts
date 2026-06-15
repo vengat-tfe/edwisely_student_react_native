@@ -67,6 +67,36 @@ export const en = {
     logout: 'Sign out',
     comingSoon: 'This module is coming soon.',
   },
+  codingAssessment: {
+    listTitle: 'Coding Tests',
+    listEmpty: 'No coding tests are available right now.',
+    loading: 'Loading…',
+    codingTest: 'Coding Test',
+    instructionsSubtitle: 'ASSESSMENT OVERVIEW',
+    problems: 'Problems',
+    totalMarks: 'Total Marks',
+    duration: 'Duration',
+    languages: 'Languages',
+    min: 'min',
+    pts: 'pts',
+    marks: 'marks',
+    howItWorks: 'How it works',
+    readBefore: 'Read before you start',
+    warningMonitored:
+      'This test is timed and monitored. Once started you have {{duration}} minutes to complete it. Your submission will be recorded.',
+    agree:
+      'I understand the test rules, agree to work independently, and confirm I am ready to begin.',
+    startCodingTest: 'Start Coding Test',
+    testComplete: 'Test Complete',
+    accuracy: 'Accuracy',
+    timeLeft: 'Time Left',
+    topicAccuracy: 'Topic Accuracy',
+    problemBreakdown: 'Problem Breakdown',
+    rubric: 'Rubric',
+    strengths: 'Strengths',
+    improvements: 'Areas to Improve',
+    submissions: 'Submissions',
+  },
 } as const;
 
 export type AppResources = typeof en;

@@ -7,6 +7,7 @@ import type { NavigatorScreenParams } from '@react-navigation/native';
 
 import type { AuthStackParamList } from '@modules/auth';
 import type { CaseStudyStackParamList } from '@modules/casestudy';
+import type { CodingAssessmentStackParamList } from '@modules/coding-assessment';
 import type { DashboardStackParamList } from '@modules/dashboard';
 import type { SampleStackParamList } from '@modules/sample';
 
@@ -14,6 +15,7 @@ export type RootStackParamList = {
   auth: NavigatorScreenParams<AuthStackParamList>;
   dashboard: NavigatorScreenParams<DashboardStackParamList>;
   casestudy: NavigatorScreenParams<CaseStudyStackParamList>;
+  'coding-assessment': NavigatorScreenParams<CodingAssessmentStackParamList>;
   sample: NavigatorScreenParams<SampleStackParamList>;
   // Always-present shared route: generic in-app browser (Terms/Privacy/…).
   WebView: { title?: string; url: string };

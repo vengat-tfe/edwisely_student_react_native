@@ -1,0 +1,1524 @@
+// The in-app coding test: timed editor, run/submit, problem navigation.
+// All mutable test state (codes, results, langs, timer) lives in Redux.
+import { useEffect, useRef, useState } from 'react';
+import { Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+
+import { EmptyState, Loader, Screen, Touchable } from '@core/components';
+import { useTranslation } from '@core/i18n';
+import { useAppDispatch, useAppSelector } from '@store/hooks';
+
+import { Icon } from '../components/icons';
+import { useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
+import {
+  addSubmission,
+  clearSession,
+  selectCodingAssessmentState,
+  setCode,
+  setCustomInput,
+  setLang,
+  setResult,
+  setRunning,
+  tick,
+} from '../store/slice';
+import { T, FONTS, diffColor, diffBg, formatTime } from '../theme';
+import type {
+  CodingAssessmentStackParamList,
+  Example,
+  Language,
+  Problem,
+  ResultSubTab,
+  TestCase,
+  TestTab,
+} from '../types';
+
+type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentTest'>;
+
+// ─── helpers ────────────────────────────────────────────────────────────────
+
+const isEdited = (code: string, starter: string): boolean =>
+  code !== starter && code.length > starter.length + 8;
+
+// ─── sub-components (defined outside to avoid remounting on parent re-render) ─
+
+interface ProblemPaneProps {
+  pi: number;
+  problem: {
+    title: string;
+    difficulty: string;
+    topic: string;
+    acceptance: string;
+    marks: number;
+    statement: string;
+    examples: { in: string; out: string; note?: string }[];
+    constraints: string[];
+    hint: string;
+  };
+  hintOpen: boolean;
+  onToggleHint: () => void;
+}
+
+const RichInline = ({ text }: { text: string }) => {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return (
+    <>
+      {parts.map((part, i) => {
+        if (part.startsWith('**') && part.endsWith('**')) {
+          return (
+            <Text key={i} style={{ fontFamily: FONTS.sansBold }}>
+              {part.slice(2, -2)}
+            </Text>
+          );
+        }
+        if (part.startsWith('`') && part.endsWith('`')) {
+          return (
+            <Text
+              key={i}
+              style={{
+                fontFamily: FONTS.mono,
+                backgroundColor: T.surfaceAlt,
+                color: T.primaryInk,
+                fontSize: 12.5,
+              }}
+            >
+              {part.slice(1, -1)}
+            </Text>
+          );
+        }
+        return <Text key={i}>{part}</Text>;
+      })}
+    </>
+  );
+};
+
+const ProblemPane = ({ pi, problem, hintOpen, onToggleHint }: ProblemPaneProps) => {
+  const paragraphs = problem.statement.split('\n\n');
+  return (
+    <ScrollView contentContainerStyle={paneStyles.scroll} showsVerticalScrollIndicator={false}>
+      <Text style={paneStyles.probTitle}>
+        {pi + 1}. {problem.title}
+      </Text>
+      <View style={paneStyles.tagRow}>
+        <View style={[paneStyles.diffPill, { backgroundColor: diffBg(problem.difficulty) }]}>
+          <Text style={[paneStyles.diffTx, { color: diffColor(problem.difficulty) }]}>
+            {problem.difficulty}
+          </Text>
+        </View>
+        <Text style={paneStyles.topicTx}>{problem.topic}</Text>
+        <Text style={paneStyles.topicTx}>· Acc. {problem.acceptance}</Text>
+        <Text style={paneStyles.ptsTx}>{problem.marks} pts</Text>
+      </View>
+      <View style={{ marginBottom: 4 }}>
+        {paragraphs.map((para, i) => (
+          <View key={i} style={{ marginBottom: 9 }}>
+            <Text style={paneStyles.stmtTx}>
+              <RichInline text={para} />
+            </Text>
+          </View>
+        ))}
+      </View>
+      <Text style={paneStyles.sectionLabel}>EXAMPLES</Text>
+      {problem.examples.map((ex, i) => (
+        <View key={i} style={paneStyles.exRow}>
+          <Text style={paneStyles.exKey}>Example {i + 1}</Text>
+          <Text style={paneStyles.exLine}>
+            <Text style={paneStyles.exK}>Input: </Text>
+            {ex.in}
+          </Text>
+          <Text style={paneStyles.exLine}>
+            <Text style={paneStyles.exK}>Output: </Text>
+            {ex.out}
+          </Text>
+          {ex.note ? (
+            <Text style={paneStyles.exNote}>
+              <RichInline text={ex.note} />
+            </Text>
+          ) : null}
+        </View>
+      ))}
+      <Text style={[paneStyles.sectionLabel, { marginTop: 14 }]}>CONSTRAINTS</Text>
+      <View style={{ gap: 6, marginBottom: 16 }}>
+        {problem.constraints.map((c, i) => (
+          <View key={i} style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start' }}>
+            <View style={paneStyles.bullet} />
+            <Text style={paneStyles.constraintTx}>
+              <RichInline text={c} />
+            </Text>
+          </View>
+        ))}
+      </View>
+      <Touchable onPress={onToggleHint} style={paneStyles.hintBtn}>
+        <Icon name="bulb" size={15} color={T.warning} />
+        <Text style={paneStyles.hintBtnTx}>{hintOpen ? 'Hide hint' : 'Show hint'}</Text>
+        <Icon name={hintOpen ? 'chevD' : 'chevR'} size={15} color={T.mutedSoft} />
+      </Touchable>
+      {hintOpen && (
+        <View style={paneStyles.hintBox}>
+          <Text style={paneStyles.hintTx}>{problem.hint}</Text>
+        </View>
+      )}
+    </ScrollView>
+  );
+};
+
+interface CodePaneProps {
+  code: string;
+  langs: Language[];
+  selectedLang: Language;
+  totalTests: number;
+  hiddenCount: number;
+  running: boolean;
+  onChangeCode: (code: string) => void;
+  onChangeLang: (lang: Language) => void;
+  onReset: () => void;
+  onRun: () => void;
+  onSubmit: () => void;
+}
+
+const CodePane = ({
+  code,
+  langs,
+  selectedLang,
+  totalTests,
+  hiddenCount,
+  running,
+  onChangeCode,
+  onChangeLang,
+  onReset,
+  onRun,
+  onSubmit,
+}: CodePaneProps) => {
+  const lineCount = Math.max(code.split('\n').length, 12);
+  return (
+    <View style={codeStyles.pane}>
+      <View style={codeStyles.langRow}>
+        {langs.map((l) => (
+          <Touchable
+            key={l}
+            onPress={() => onChangeLang(l)}
+            style={[codeStyles.langChip, selectedLang === l && codeStyles.langChipOn]}
+          >
+            <Text style={[codeStyles.langChipTx, selectedLang === l && codeStyles.langChipTxOn]}>
+              {l}
+            </Text>
+          </Touchable>
+        ))}
+        <Text style={codeStyles.hiddenNote}>
+          {totalTests} tests · {hiddenCount} hidden
+        </Text>
+      </View>
+      <View style={codeStyles.edWrap}>
+        {/* Line numbers */}
+        <View style={codeStyles.gutter}>
+          {Array.from({ length: lineCount }).map((_, i) => (
+            <Text key={i} style={codeStyles.lineNum}>
+              {i + 1}
+            </Text>
+          ))}
+        </View>
+        {/* Editor */}
+        <TextInput
+          value={code}
+          onChangeText={onChangeCode}
+          multiline
+          scrollEnabled
+          style={codeStyles.editor}
+          textAlignVertical="top"
+          spellCheck={false}
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="default"
+          returnKeyType="default"
+          placeholder=""
+          placeholderTextColor="transparent"
+        />
+      </View>
+      <View style={codeStyles.acts}>
+        <Touchable onPress={onReset} style={codeStyles.iconBtn}>
+          <Icon name="refresh" size={15} color={T.muted} />
+        </Touchable>
+        <Touchable
+          onPress={onRun}
+          disabled={running}
+          style={[codeStyles.ghostBtn, running && codeStyles.btnDim]}
+        >
+          <Icon name="play" size={14} color={T.ink} />
+          <Text style={codeStyles.ghostBtnTx}>Run</Text>
+        </Touchable>
+        <Touchable
+          onPress={onSubmit}
+          disabled={running}
+          style={[codeStyles.primaryBtn, running && codeStyles.btnDim]}
+        >
+          <Icon name="check" size={14} color="#fff" />
+          <Text style={codeStyles.primaryBtnTx}>Submit</Text>
+        </Touchable>
+      </View>
+    </View>
+  );
+};
+
+interface ResultPaneProps {
+  pi: number;
+  problem: {
+    tests: { in: string; exp: string }[];
+    hiddenCount: number;
+    examples: { in: string; out: string }[];
+  };
+  session: {
+    results: (import('../types').ProblemResult | null)[];
+    submissions: import('../types').SubmissionRecord[][];
+    customInputs: string[];
+    running: boolean;
+  };
+  caseTab: ResultSubTab;
+  openSubId: string | null;
+  onChangeCaseTab: (t: ResultSubTab) => void;
+  onChangeCustomInput: (v: string) => void;
+  onRunCustom: () => void;
+  onUseExample: () => void;
+  onToggleSub: (id: string) => void;
+}
+
+const TestResultSection = ({
+  pi,
+  problem,
+  session,
+}: {
+  pi: number;
+  problem: ResultPaneProps['problem'];
+  session: ResultPaneProps['session'];
+}) => {
+  const r = session.results[pi];
+  if (session.running) {
+    return <Text style={resStyles.runningTx}>Running {problem.tests.length}…</Text>;
+  }
+  if (!r || (!r.ran && !r.submitted)) {
+    return (
+      <Text style={resStyles.emptyTx}>
+        Run your code against the {problem.tests.length} sample tests, or Submit to run all{' '}
+        {problem.tests.length + problem.hiddenCount}. Results show here.
+      </Text>
+    );
+  }
+  const total = r.submitted ? r.total : (r.ran?.length ?? 0);
+  const passed = r.submitted ? r.passed : (r.ran?.filter((x) => x.pass).length ?? 0);
+  const ok = passed === total;
+  const statusColor = ok ? T.success : r.submitted ? T.warning : T.danger;
+  return (
+    <View>
+      <Text style={[resStyles.resultHeading, { color: statusColor }]}>
+        {r.submitted ? (ok ? 'Accepted' : 'Partially correct') : ''} {passed}/{total} tests passed
+      </Text>
+      <View style={resStyles.tGrid}>
+        {Array.from({ length: total }).map((_, i) => (
+          <View
+            key={i}
+            style={[
+              resStyles.tCell,
+              { backgroundColor: i < passed ? T.successSoft : T.dangerSoft },
+            ]}
+          >
+            <Icon
+              name={i < passed ? 'check' : 'x'}
+              size={i < passed ? 10 : 9}
+              color={i < passed ? T.success : T.danger}
+              strokeWidth={2.6}
+            />
+          </View>
+        ))}
+      </View>
+      <Text style={resStyles.passedNote}>
+        {passed} passed · {total - passed} failed
+      </Text>
+      {r.submitted && r.runtimeMs != null && (
+        <View style={resStyles.metaRow}>
+          <View>
+            <Text style={resStyles.metaLabel}>RUNTIME</Text>
+            <Text style={resStyles.metaValue}>{r.runtimeMs} ms</Text>
+          </View>
+          <View>
+            <Text style={resStyles.metaLabel}>MEMORY</Text>
+            <Text style={resStyles.metaValue}>{r.memMb} MB</Text>
+          </View>
+        </View>
+      )}
+      {!r.submitted && (
+        <Text style={resStyles.hiddenNote}>
+          These are the sample tests only. Tap Submit to run the full hidden suite (
+          {problem.hiddenCount} more).
+        </Text>
+      )}
+    </View>
+  );
+};
+
+const ResultPane = ({
+  pi,
+  problem,
+  session,
+  caseTab,
+  openSubId,
+  onChangeCaseTab,
+  onChangeCustomInput,
+  onRunCustom,
+  onUseExample,
+  onToggleSub,
+}: ResultPaneProps) => {
+  const subs = session.submissions[pi] ?? [];
+  const customInput = session.customInputs[pi] ?? '';
+  const r = session.results[pi];
+  const cu = r?.custom;
+
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={resStyles.subTabs}>
+        {(['result', 'custom', 'subs'] as ResultSubTab[]).map((k) => {
+          const label =
+            k === 'result'
+              ? 'Test Result'
+              : k === 'custom'
+                ? 'Custom'
+                : `Submissions${subs.length ? ` (${subs.length})` : ''}`;
+          const hasDot = k === 'result' && r?.submitted;
+          return (
+            <Touchable
+              key={k}
+              onPress={() => onChangeCaseTab(k)}
+              style={[resStyles.subTab, caseTab === k && resStyles.subTabOn]}
+            >
+              <Text style={[resStyles.subTabTx, caseTab === k && resStyles.subTabTxOn]}>
+                {label}
+              </Text>
+              {hasDot && (
+                <View
+                  style={[
+                    resStyles.dot,
+                    { backgroundColor: r?.passed === r?.total ? T.success : T.warning },
+                  ]}
+                />
+              )}
+            </Touchable>
+          );
+        })}
+      </View>
+      <ScrollView contentContainerStyle={{ padding: 13 }} showsVerticalScrollIndicator={false}>
+        {caseTab === 'result' && <TestResultSection pi={pi} problem={problem} session={session} />}
+        {caseTab === 'custom' && (
+          <View>
+            <View style={resStyles.customLabelRow}>
+              <Text style={resStyles.sectionLabel}>CUSTOM INPUT</Text>
+              <Touchable onPress={onUseExample}>
+                <Text style={resStyles.useExTx}>Use example</Text>
+              </Touchable>
+            </View>
+            <TextInput
+              value={customInput}
+              onChangeText={onChangeCustomInput}
+              multiline
+              style={resStyles.customTA}
+              placeholder={`e.g. ${problem.examples[0]?.in ?? 'your input'}`}
+              placeholderTextColor={T.mutedSoft}
+              spellCheck={false}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <Touchable
+              onPress={onRunCustom}
+              disabled={session.running || !customInput.trim()}
+              style={[
+                resStyles.runCustomBtn,
+                (session.running || !customInput.trim()) && resStyles.btnDim,
+              ]}
+            >
+              <Icon name="play" size={13} color="#fff" />
+              <Text style={resStyles.runCustomTx}>Run with this input</Text>
+            </Touchable>
+            <Text style={resStyles.customNote}>
+              Test your code on your own input — the evaluation test cases stay hidden.
+            </Text>
+            {cu && (
+              <View style={{ marginTop: 14 }}>
+                <Text style={resStyles.sectionLabel}>INPUT</Text>
+                <View style={resStyles.outBox}>
+                  <Text style={resStyles.outTx}>{cu.input}</Text>
+                </View>
+                <Text style={[resStyles.sectionLabel, { marginTop: 11 }]}>OUTPUT</Text>
+                {cu.needsCode ? (
+                  <Text style={{ fontSize: 12.5, color: T.warning, fontFamily: FONTS.mono }}>
+                    Write your solution in the editor first, then run.
+                  </Text>
+                ) : (
+                  <View style={resStyles.outBox}>
+                    <Text style={resStyles.outTx}>{cu.output ?? ''}</Text>
+                  </View>
+                )}
+              </View>
+            )}
+          </View>
+        )}
+        {caseTab === 'subs' && (
+          <View>
+            {subs.length === 0 ? (
+              <View style={resStyles.noSubsCenter}>
+                <View style={resStyles.noSubsIcon}>
+                  <Icon name="doc" size={20} color={T.mutedSoft} />
+                </View>
+                <Text style={resStyles.noSubsTitle}>No submissions yet</Text>
+                <Text style={resStyles.noSubsBody}>
+                  Use Submit to run the full suite. Every attempt is recorded here.
+                </Text>
+              </View>
+            ) : (
+              subs.map((sub, i) => {
+                const ok = sub.passed === sub.total;
+                const open = openSubId === sub.id;
+                return (
+                  <View key={sub.id} style={[resStyles.subCard, open && resStyles.subCardOpen]}>
+                    <Touchable onPress={() => onToggleSub(sub.id)} style={resStyles.subRow}>
+                      <View
+                        style={[
+                          resStyles.subIcon,
+                          { backgroundColor: ok ? T.successSoft : T.warningSoft },
+                        ]}
+                      >
+                        <Icon
+                          name={ok ? 'check' : 'flag'}
+                          size={ok ? 15 : 13}
+                          color={ok ? T.success : T.warning}
+                        />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[resStyles.subStatus, { color: ok ? T.success : T.warning }]}>
+                          {ok ? 'Accepted' : 'Partially correct'}
+                        </Text>
+                        <Text style={resStyles.subMeta}>
+                          Attempt {subs.length - i} · {sub.lang} · {sub.runtimeMs} ms · {sub.memMb}{' '}
+                          MB
+                        </Text>
+                      </View>
+                      <Text style={resStyles.subScore}>
+                        {sub.passed}/{sub.total}
+                      </Text>
+                      <Icon name={open ? 'chevD' : 'chevR'} size={15} color={T.muted} />
+                    </Touchable>
+                    {open && (
+                      <View style={resStyles.subExpanded}>
+                        <View style={resStyles.tGrid}>
+                          {Array.from({ length: sub.total }).map((_, k) => (
+                            <View
+                              key={k}
+                              style={[
+                                resStyles.tCellSm,
+                                { backgroundColor: k < sub.passed ? T.successSoft : T.dangerSoft },
+                              ]}
+                            >
+                              <Icon
+                                name={k < sub.passed ? 'check' : 'x'}
+                                size={9}
+                                color={k < sub.passed ? T.success : T.danger}
+                                strokeWidth={2.6}
+                              />
+                            </View>
+                          ))}
+                        </View>
+                        <Text style={[resStyles.passedNote, { marginTop: 6 }]}>
+                          {sub.passed} passed · {sub.total - sub.passed} failed
+                        </Text>
+                        <Text style={[resStyles.sectionLabel, { marginTop: 10, marginBottom: 6 }]}>
+                          SUBMITTED CODE
+                        </Text>
+                        <ScrollView
+                          horizontal
+                          style={resStyles.codeBlock}
+                          contentContainerStyle={{ paddingHorizontal: 12 }}
+                        >
+                          <Text style={resStyles.codeBlockTx}>{sub.code}</Text>
+                        </ScrollView>
+                      </View>
+                    )}
+                  </View>
+                );
+              })
+            )}
+          </View>
+        )}
+      </ScrollView>
+    </View>
+  );
+};
+
+// ─── main screen ─────────────────────────────────────────────────────────────
+
+export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.Element => {
+  const { id } = route.params;
+  const { data: test, isLoading } = useCodingAssessmentDetail(id);
+  const dispatch = useAppDispatch();
+  const { session } = useAppSelector(selectCodingAssessmentState);
+  const { t } = useTranslation();
+
+  const [pi, setPi] = useState(0);
+  const [tab, setTab] = useState<TestTab>('problem');
+  const [caseTab, setCaseTab] = useState<ResultSubTab>('result');
+  const [hintOpen, setHintOpen] = useState(false);
+  const [probSheetOpen, setProbSheetOpen] = useState(false);
+  const [endSheetOpen, setEndSheetOpen] = useState(false);
+  const [submitSheetOpen, setSubmitSheetOpen] = useState(false);
+  const [openSubId, setOpenSubId] = useState<string | null>(null);
+
+  // Timer
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  useEffect(() => {
+    timerRef.current = setInterval(() => dispatch(tick()), 1000);
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+    };
+  }, [dispatch]);
+
+  // Auto-navigate when timer hits 0
+  useEffect(() => {
+    if (session?.autoSubmitted) {
+      if (timerRef.current) clearInterval(timerRef.current);
+      navigation.replace('CodingAssessmentResult', { id });
+    }
+  }, [session?.autoSubmitted, navigation, id]);
+
+  if (isLoading || !session) {
+    return (
+      <Screen scroll={false} style={{ backgroundColor: T.bg }}>
+        <Loader label={t('codingAssessment.loading')} color={T.primary} />
+      </Screen>
+    );
+  }
+  if (!test) {
+    return (
+      <Screen scroll={false} style={{ backgroundColor: T.bg }}>
+        <EmptyState title={t('states.emptyTitle')} body={t('states.emptyBody')} />
+      </Screen>
+    );
+  }
+
+  const prob = test.problems[pi];
+  if (!prob)
+    return (
+      <Screen scroll={false} style={{ backgroundColor: T.bg }}>
+        <EmptyState title="Not found" body="" />
+      </Screen>
+    );
+
+  const secs = session.secs;
+  const low = secs <= 60;
+  const code = session.codes[pi] ?? '';
+  const selectedLang = (session.langs[pi] ?? test.languages[0]) as Language;
+
+  const handleSwitchLang = (lang: Language) => {
+    const currentStarter = prob.starter[selectedLang] ?? '';
+    const wasStarter = code === currentStarter || code === '';
+    dispatch(setLang({ pi, lang }));
+    if (wasStarter) dispatch(setCode({ pi, code: prob.starter[lang] ?? '' }));
+  };
+
+  const handleReset = () => dispatch(setCode({ pi, code: prob.starter[selectedLang] ?? '' }));
+
+  const handleRun = () => {
+    if (session.running) return;
+    dispatch(setRunning(true));
+    setTab('result');
+    setCaseTab('result');
+    setTimeout(() => {
+      const starter = prob.starter[selectedLang] ?? '';
+      const edited = isEdited(code, starter);
+      const ran = prob.tests.map((tc: TestCase) => ({ ...tc, pass: edited }));
+      dispatch(
+        setResult({
+          pi,
+          result: {
+            submitted: false,
+            passed: ran.filter((r: { pass: boolean }) => r.pass).length,
+            total: ran.length,
+            mode: 'run',
+            ran,
+          },
+        }),
+      );
+      dispatch(setRunning(false));
+    }, 650);
+  };
+
+  const handleSubmit = () => {
+    if (session.running) return;
+    dispatch(setRunning(true));
+    setTab('result');
+    setCaseTab('result');
+    setTimeout(() => {
+      const starter = prob.starter[selectedLang] ?? '';
+      const edited = isEdited(code, starter);
+      const total = prob.tests.length + prob.hiddenCount;
+      const passed = edited ? total : Math.round(total * 0.4);
+      const len = code.length;
+      const runtimeMs = 36 + (len % 90);
+      const memMb = parseFloat((10 + (len % 7) + (len % 10) / 10).toFixed(1));
+      dispatch(
+        setResult({
+          pi,
+          result: { submitted: true, passed, total, runtimeMs, memMb, mode: 'submit' },
+        }),
+      );
+      dispatch(
+        addSubmission({
+          pi,
+          sub: {
+            id: `sub-${Date.now()}-${pi}`,
+            lang: selectedLang,
+            passed,
+            total,
+            runtimeMs,
+            memMb,
+            code,
+          },
+        }),
+      );
+      dispatch(setRunning(false));
+    }, 850);
+  };
+
+  const handleRunCustom = () => {
+    if (session.running) return;
+    const input = session.customInputs[pi]?.trim() ?? '';
+    if (!input) return;
+    dispatch(setRunning(true));
+    setTab('result');
+    setCaseTab('custom');
+    setTimeout(() => {
+      const starter = prob.starter[selectedLang] ?? '';
+      const edited = isEdited(code, starter);
+      const norm = (s: string) => s.replace(/\s+/g, '');
+      const match =
+        prob.tests.find((tc: TestCase) => norm(tc.in) === norm(input)) ??
+        prob.examples.find((ex: Example) => norm(ex.in) === norm(input));
+      const output = !edited
+        ? null
+        : match
+          ? (('exp' in match ? match.exp : match.out) ?? null)
+          : (prob.examples[0]?.out ?? '[ ]');
+      const existing = session.results[pi];
+      dispatch(
+        setResult({
+          pi,
+          result: {
+            ...(existing ?? { submitted: false, passed: 0, total: 0, mode: 'custom' }),
+            custom: { input, output, simulated: !match, needsCode: !edited },
+          },
+        }),
+      );
+      dispatch(setRunning(false));
+    }, 600);
+  };
+
+  const handleFinish = () => {
+    if (timerRef.current) clearInterval(timerRef.current);
+    navigation.replace('CodingAssessmentResult', { id });
+  };
+
+  const submittedCount = session.results.filter((r) => r?.submitted).length;
+
+  const resultDot = (() => {
+    const r = session.results[pi];
+    if (!r?.submitted) return null;
+    return (
+      <View
+        style={[
+          testStyles.tabDot,
+          { backgroundColor: r.passed === r.total ? T.success : T.warning },
+        ]}
+      />
+    );
+  })();
+
+  return (
+    <View style={testStyles.root}>
+      {/* Exam top bar */}
+      <View style={testStyles.examTop}>
+        <Touchable onPress={() => setEndSheetOpen(true)} style={testStyles.exitBtn}>
+          <Icon name="x" size={16} color={T.danger} />
+        </Touchable>
+        <Touchable onPress={() => setProbSheetOpen(true)} style={testStyles.navBtn}>
+          <View style={testStyles.navPill}>
+            <Text style={testStyles.navPillTx}>
+              {pi + 1}/{test.problems.length}
+            </Text>
+          </View>
+          <Text style={testStyles.navTitle} numberOfLines={1}>
+            {prob.title}
+          </Text>
+          <Icon name="chevD" size={14} color={T.muted} />
+        </Touchable>
+        <View style={[testStyles.timer, low && testStyles.timerLow]}>
+          <Icon name="clock" size={12} color={low ? T.danger : T.muted} />
+          <Text style={[testStyles.timerTx, low && testStyles.timerTxLow]}>{formatTime(secs)}</Text>
+        </View>
+      </View>
+
+      {low && (
+        <View style={testStyles.lowBar}>
+          <Icon name="clock" size={14} color="#9A2A1E" />
+          <Text style={testStyles.lowBarTx}>
+            Less than a minute left — the test auto-submits at 0:00.
+          </Text>
+        </View>
+      )}
+
+      {/* Tabs */}
+      <View style={testStyles.tabs}>
+        {(['problem', 'code', 'result'] as TestTab[]).map((t_) => {
+          const label = t_ === 'problem' ? 'Problem' : t_ === 'code' ? 'Code' : 'Result';
+          const icon = t_ === 'problem' ? 'doc' : t_ === 'code' ? 'code' : 'terminal';
+          return (
+            <Touchable
+              key={t_}
+              onPress={() => setTab(t_)}
+              style={[testStyles.tabBtn, tab === t_ && testStyles.tabBtnOn]}
+            >
+              <Icon name={icon} size={14} color={tab === t_ ? T.ink : T.muted} />
+              <Text style={[testStyles.tabTx, tab === t_ && testStyles.tabTxOn]}>{label}</Text>
+              {t_ === 'result' && resultDot}
+            </Touchable>
+          );
+        })}
+      </View>
+
+      {/* Tab content */}
+      <View style={{ flex: 1, overflow: 'hidden' }}>
+        {tab === 'problem' && (
+          <ProblemPane
+            pi={pi}
+            problem={prob}
+            hintOpen={hintOpen}
+            onToggleHint={() => setHintOpen((v) => !v)}
+          />
+        )}
+        {tab === 'code' && (
+          <CodePane
+            code={code}
+            langs={test.languages as Language[]}
+            selectedLang={selectedLang}
+            totalTests={prob.tests.length + prob.hiddenCount}
+            hiddenCount={prob.hiddenCount}
+            running={session.running}
+            onChangeCode={(c) => dispatch(setCode({ pi, code: c }))}
+            onChangeLang={handleSwitchLang}
+            onReset={handleReset}
+            onRun={handleRun}
+            onSubmit={handleSubmit}
+          />
+        )}
+        {tab === 'result' && (
+          <ResultPane
+            pi={pi}
+            problem={prob}
+            session={session}
+            caseTab={caseTab}
+            openSubId={openSubId}
+            onChangeCaseTab={setCaseTab}
+            onChangeCustomInput={(v) => dispatch(setCustomInput({ pi, input: v }))}
+            onRunCustom={handleRunCustom}
+            onUseExample={() => {
+              const ex = prob.examples[0];
+              if (ex) dispatch(setCustomInput({ pi, input: ex.in }));
+            }}
+            onToggleSub={(sid) => setOpenSubId((prev) => (prev === sid ? null : sid))}
+          />
+        )}
+      </View>
+
+      {/* Problem sheet overlay */}
+      <Modal
+        visible={probSheetOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setProbSheetOpen(false)}
+      >
+        <Touchable style={sheetStyles.overlay} onPress={() => setProbSheetOpen(false)}>
+          <View style={sheetStyles.sheet} onStartShouldSetResponder={() => true}>
+            <View style={sheetStyles.grab} />
+            <View style={sheetStyles.sheetHeader}>
+              <Text style={sheetStyles.sheetTitle}>All problems</Text>
+              <Touchable onPress={() => setProbSheetOpen(false)} style={sheetStyles.closeBtn}>
+                <Icon name="x" size={15} color={T.muted} />
+              </Touchable>
+            </View>
+            <View style={{ gap: 8 }}>
+              {test.problems.map((p: Problem, i: number) => {
+                const r = session.results[i];
+                const done = r?.submitted;
+                const solved = done && r.passed === r.total;
+                const cur = i === pi;
+                return (
+                  <Touchable
+                    key={p.id}
+                    onPress={() => {
+                      setPi(i);
+                      setTab('problem');
+                      setHintOpen(false);
+                      setProbSheetOpen(false);
+                    }}
+                    style={[sheetStyles.probRow, cur && sheetStyles.probRowOn]}
+                  >
+                    <View
+                      style={[
+                        sheetStyles.probNum,
+                        {
+                          backgroundColor: solved
+                            ? T.success
+                            : done
+                              ? T.warning
+                              : cur
+                                ? T.primary
+                                : T.surfaceAlt,
+                        },
+                      ]}
+                    >
+                      {solved ? (
+                        <Icon name="check" size={13} color="#fff" strokeWidth={2.4} />
+                      ) : (
+                        <Text
+                          style={[
+                            sheetStyles.probNumTx,
+                            { color: solved || done || cur ? '#fff' : T.muted },
+                          ]}
+                        >
+                          {i + 1}
+                        </Text>
+                      )}
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={sheetStyles.probTitle} numberOfLines={1}>
+                        {p.title}
+                      </Text>
+                      <Text style={sheetStyles.probMeta}>
+                        {p.difficulty} · {p.marks} pts{done ? ` · ${r.passed}/${r.total}` : ''}
+                      </Text>
+                    </View>
+                    {done && (
+                      <Text
+                        style={[
+                          sheetStyles.probDoneLabel,
+                          { color: solved ? T.success : T.warning },
+                        ]}
+                      >
+                        {solved ? 'Solved' : 'Partial'}
+                      </Text>
+                    )}
+                    {!done && !cur && <Icon name="chevR" size={15} color={T.mutedSoft} />}
+                  </Touchable>
+                );
+              })}
+            </View>
+            <Touchable
+              onPress={() => {
+                setProbSheetOpen(false);
+                setSubmitSheetOpen(true);
+              }}
+              style={sheetStyles.finishBtn}
+            >
+              <Icon name="arrowR" size={14} color="#fff" />
+              <Text style={sheetStyles.finishBtnTx}>Finish &amp; submit</Text>
+            </Touchable>
+          </View>
+        </Touchable>
+      </Modal>
+
+      {/* End test sheet */}
+      <Modal
+        visible={endSheetOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEndSheetOpen(false)}
+      >
+        <Touchable style={sheetStyles.overlay} onPress={() => setEndSheetOpen(false)}>
+          <View style={sheetStyles.sheet} onStartShouldSetResponder={() => true}>
+            <View style={sheetStyles.grab} />
+            <Text style={sheetStyles.sheetTitle}>End the test?</Text>
+            <Text style={sheetStyles.sheetBody}>
+              {"You've submitted"}{' '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>
+                {submittedCount} of {test.problems.length}
+              </Text>{' '}
+              problems.
+              {submittedCount < test.problems.length && (
+                <Text style={{ color: T.warning }}>
+                  {' '}
+                  {test.problems.length - submittedCount} not yet submitted.
+                </Text>
+              )}
+            </Text>
+            <View style={{ gap: 9, marginTop: 16 }}>
+              <Touchable
+                onPress={() => {
+                  setEndSheetOpen(false);
+                  setSubmitSheetOpen(true);
+                }}
+                style={sheetStyles.primaryBtn}
+              >
+                <Icon name="check" size={15} color="#fff" />
+                <Text style={sheetStyles.primaryBtnTx}>Submit &amp; end</Text>
+              </Touchable>
+              <Touchable
+                onPress={() => {
+                  setEndSheetOpen(false);
+                  dispatch(clearSession());
+                  navigation.goBack();
+                }}
+                style={[sheetStyles.ghostBtn, { borderColor: 'rgba(216,58,42,0.35)' }]}
+              >
+                <Text style={[sheetStyles.ghostBtnTx, { color: T.danger }]}>
+                  Leave without submitting
+                </Text>
+              </Touchable>
+              <Touchable onPress={() => setEndSheetOpen(false)} style={sheetStyles.ghostBtn}>
+                <Text style={sheetStyles.ghostBtnTx}>Keep coding</Text>
+              </Touchable>
+            </View>
+          </View>
+        </Touchable>
+      </Modal>
+
+      {/* Submit sheet */}
+      <Modal
+        visible={submitSheetOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSubmitSheetOpen(false)}
+      >
+        <Touchable style={sheetStyles.overlay} onPress={() => setSubmitSheetOpen(false)}>
+          <View style={sheetStyles.sheet} onStartShouldSetResponder={() => true}>
+            <View style={sheetStyles.grab} />
+            <Text style={sheetStyles.sheetTitle}>Submit the whole test?</Text>
+            <Text style={sheetStyles.sheetBody}>
+              {submittedCount} of {test.problems.length} problems submitted.
+            </Text>
+            <View style={{ gap: 7, marginVertical: 14 }}>
+              {test.problems.map((p: Problem, i: number) => {
+                const r = session.results[i];
+                const done = r?.submitted;
+                return (
+                  <View key={p.id} style={sheetStyles.submitProbRow}>
+                    <View
+                      style={[
+                        sheetStyles.submitProbIcon,
+                        { backgroundColor: done ? T.successSoft : T.warningSoft },
+                      ]}
+                    >
+                      <Icon
+                        name={done ? 'check' : 'x'}
+                        size={done ? 11 : 10}
+                        color={done ? T.success : T.warning}
+                        strokeWidth={2.6}
+                      />
+                    </View>
+                    <Text style={sheetStyles.submitProbTitle} numberOfLines={1}>
+                      {p.title}
+                    </Text>
+                    <Text style={sheetStyles.submitProbMeta}>
+                      {done ? `${r.passed}/${r.total}` : 'not submitted'}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+            <View style={{ flexDirection: 'row', gap: 9 }}>
+              <Touchable
+                onPress={() => setSubmitSheetOpen(false)}
+                style={[sheetStyles.ghostBtn, { flex: 1 }]}
+              >
+                <Text style={sheetStyles.ghostBtnTx}>Keep coding</Text>
+              </Touchable>
+              <Touchable onPress={handleFinish} style={[sheetStyles.primaryBtn, { flex: 1 }]}>
+                <Text style={sheetStyles.primaryBtnTx}>Submit now</Text>
+              </Touchable>
+            </View>
+          </View>
+        </Touchable>
+      </Modal>
+    </View>
+  );
+};
+
+// ─── styles ──────────────────────────────────────────────────────────────────
+
+const testStyles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: T.bg },
+  examTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    backgroundColor: T.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: T.line,
+  },
+  exitBtn: {
+    width: 38,
+    height: 36,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(216,58,42,0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  navBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    height: 36,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  navPill: {
+    backgroundColor: T.primarySoft,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 5,
+  },
+  navPillTx: { fontSize: 11, fontFamily: FONTS.monoBold, color: T.primaryInk },
+  navTitle: { flex: 1, fontSize: 12.5, fontFamily: FONTS.sansBold, color: T.ink },
+  timer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: T.surfaceAlt,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 9,
+  },
+  timerLow: { backgroundColor: T.dangerSoft },
+  timerTx: { fontFamily: FONTS.monoBold, fontSize: 13, color: T.ink },
+  timerTxLow: { color: T.danger },
+  lowBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: T.dangerSoft,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  lowBarTx: { fontSize: 12, fontFamily: FONTS.sansSemiBold, color: '#9A2A1E', flex: 1 },
+  tabs: {
+    flexDirection: 'row',
+    backgroundColor: T.surfaceAlt,
+    borderBottomWidth: 1,
+    borderBottomColor: T.line,
+  },
+  tabBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 11,
+    borderBottomWidth: 2,
+    borderBottomColor: 'transparent',
+  },
+  tabBtnOn: { backgroundColor: T.surface, borderBottomColor: T.primary },
+  tabTx: { fontSize: 12.5, fontFamily: FONTS.sansSemiBold, color: T.muted },
+  tabTxOn: { color: T.ink },
+  tabDot: { width: 7, height: 7, borderRadius: 4 },
+});
+
+const paneStyles = StyleSheet.create({
+  scroll: { padding: 16, paddingBottom: 24 },
+  probTitle: {
+    fontSize: 17,
+    fontFamily: FONTS.serif,
+    color: T.ink,
+    letterSpacing: -0.3,
+    marginBottom: 9,
+  },
+  tagRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+    marginBottom: 15,
+  },
+  diffPill: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 6 },
+  diffTx: { fontSize: 10.5, fontFamily: FONTS.monoBold },
+  topicTx: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
+  ptsTx: { fontSize: 11, fontFamily: FONTS.monoBold, color: T.primaryInk, marginLeft: 'auto' },
+  stmtTx: { fontSize: 14, color: T.ink, lineHeight: 22.4 },
+  sectionLabel: {
+    fontSize: 10.5,
+    fontFamily: FONTS.monoBold,
+    color: T.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 9,
+  },
+  exRow: {
+    backgroundColor: T.surfaceAlt,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: T.lineSoft,
+    padding: 11,
+    marginBottom: 9,
+  },
+  exKey: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: T.mutedSoft, marginBottom: 6 },
+  exLine: { fontSize: 12.5, fontFamily: FONTS.mono, color: T.ink, lineHeight: 20 },
+  exK: { color: T.mutedSoft },
+  exNote: { fontSize: 12, color: T.muted, marginTop: 6, lineHeight: 18 },
+  bullet: { width: 5, height: 5, borderRadius: 3, backgroundColor: T.mutedSoft, marginTop: 8 },
+  constraintTx: { flex: 1, fontSize: 12.5, color: T.muted, lineHeight: 19 },
+  hintBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: T.surfaceAlt,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: T.line,
+    padding: 11,
+    marginBottom: 0,
+  },
+  hintBtnTx: { flex: 1, fontSize: 12.5, fontFamily: FONTS.sansSemiBold, color: T.ink },
+  hintBox: { marginTop: 9, backgroundColor: T.warningSoft, borderRadius: 11, padding: 12 },
+  hintTx: { fontSize: 12.5, color: '#6B3F08', lineHeight: 19 },
+});
+
+const codeStyles = StyleSheet.create({
+  pane: { flex: 1, backgroundColor: T.bg },
+  langRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    backgroundColor: T.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: T.line,
+  },
+  langChip: {
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  langChipOn: { backgroundColor: T.primaryInk, borderColor: T.primaryInk },
+  langChipTx: { fontFamily: FONTS.mono, fontSize: 11.5, color: T.muted, fontWeight: '600' },
+  langChipTxOn: { color: '#fff' },
+  hiddenNote: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginLeft: 'auto' },
+  edWrap: { flex: 1, flexDirection: 'row', backgroundColor: T.editorBg, overflow: 'hidden' },
+  gutter: {
+    paddingVertical: 12,
+    paddingHorizontal: 9,
+    backgroundColor: 'rgba(255,255,255,0.03)',
+    minWidth: 34,
+  },
+  lineNum: {
+    fontSize: 12,
+    fontFamily: FONTS.mono,
+    color: '#5d5870',
+    lineHeight: 19.375,
+    textAlign: 'right',
+  },
+  editor: {
+    flex: 1,
+    color: T.editorInk,
+    fontFamily: FONTS.mono,
+    fontSize: 12.5,
+    lineHeight: 19.375,
+    paddingTop: 12,
+    paddingBottom: 16,
+    paddingHorizontal: 12,
+  },
+  acts: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    backgroundColor: T.surface,
+    borderTopWidth: 1,
+    borderTopColor: T.line,
+  },
+  iconBtn: {
+    width: 38,
+    height: 42,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: T.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ghostBtn: {
+    flex: 1,
+    height: 42,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+  },
+  ghostBtnTx: { fontSize: 13.5, fontFamily: FONTS.sansSemiBold, color: T.ink },
+  primaryBtn: {
+    flex: 1,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: T.primary,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+  },
+  primaryBtnTx: { fontSize: 13.5, fontFamily: FONTS.sansSemiBold, color: '#fff' },
+  btnDim: { opacity: 0.6 },
+});
+
+const resStyles = StyleSheet.create({
+  subTabs: { flexDirection: 'row', gap: 7, paddingHorizontal: 13, paddingTop: 11 },
+  subTab: {
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  subTabOn: { backgroundColor: T.primarySoft, borderColor: 'transparent' },
+  subTabTx: { fontSize: 11.5, fontFamily: FONTS.sansSemiBold, color: T.muted },
+  subTabTxOn: { color: T.primaryInk },
+  dot: { width: 7, height: 7, borderRadius: 4 },
+  runningTx: { fontSize: 12.5, fontFamily: FONTS.mono, color: T.primaryInk },
+  emptyTx: { fontSize: 12.5, fontFamily: FONTS.mono, color: T.mutedSoft, lineHeight: 19 },
+  resultHeading: { fontSize: 13.5, fontFamily: FONTS.sansBold, marginBottom: 11 },
+  tGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginBottom: 9 },
+  tCell: { width: 18, height: 18, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
+  tCellSm: {
+    width: 15,
+    height: 15,
+    borderRadius: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  passedNote: { fontSize: 11.5, fontFamily: FONTS.mono, color: T.mutedSoft },
+  metaRow: { flexDirection: 'row', gap: 26, marginTop: 14 },
+  metaLabel: {
+    fontSize: 10.5,
+    fontFamily: FONTS.monoBold,
+    color: T.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  metaValue: { fontSize: 15, fontFamily: FONTS.monoBold, color: T.ink, marginTop: 3 },
+  hiddenNote: { fontSize: 11, color: T.mutedSoft, marginTop: 12, lineHeight: 16 },
+  sectionLabel: {
+    fontSize: 10.5,
+    fontFamily: FONTS.monoBold,
+    color: T.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  customLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 7,
+  },
+  useExTx: { fontSize: 11, fontFamily: FONTS.sansBold, color: T.primaryInk },
+  customTA: {
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 10,
+    padding: 10,
+    minHeight: 70,
+    fontFamily: FONTS.mono,
+    fontSize: 12.5,
+    color: T.ink,
+    backgroundColor: T.surface,
+    textAlignVertical: 'top',
+  },
+  runCustomBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: T.primary,
+    marginTop: 10,
+  },
+  runCustomTx: { fontSize: 13, fontFamily: FONTS.sansSemiBold, color: '#fff' },
+  btnDim: { opacity: 0.5 },
+  customNote: { fontSize: 11, color: T.mutedSoft, marginTop: 8, lineHeight: 16 },
+  outBox: {
+    fontFamily: FONTS.mono,
+    backgroundColor: T.surfaceAlt,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: T.lineSoft,
+    padding: 9,
+    marginTop: 5,
+    marginBottom: 5,
+  },
+  outTx: { fontFamily: FONTS.mono, fontSize: 12.5, color: T.ink },
+  noSubsCenter: { alignItems: 'center', paddingVertical: 34, paddingHorizontal: 10 },
+  noSubsIcon: {
+    width: 46,
+    height: 46,
+    borderRadius: 13,
+    backgroundColor: T.surfaceAlt,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 11,
+  },
+  noSubsTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink, marginBottom: 3 },
+  noSubsBody: { fontSize: 12, color: T.muted, textAlign: 'center', lineHeight: 18 },
+  subCard: {
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 12,
+    overflow: 'hidden',
+    marginBottom: 9,
+    backgroundColor: T.surface,
+  },
+  subCardOpen: { borderColor: T.primary },
+  subRow: { flexDirection: 'row', alignItems: 'center', gap: 11, padding: 11 },
+  subIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  subStatus: { fontSize: 13, fontFamily: FONTS.sansBold },
+  subMeta: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft },
+  subScore: { fontFamily: FONTS.monoBold, fontSize: 12.5, color: T.ink },
+  subExpanded: {
+    borderTopWidth: 1,
+    borderTopColor: T.lineSoft,
+    backgroundColor: T.surfaceAlt,
+    padding: 12,
+  },
+  codeBlock: { backgroundColor: T.editorBg, borderRadius: 9, marginTop: 0, maxHeight: 200 },
+  codeBlockTx: {
+    fontFamily: FONTS.mono,
+    fontSize: 11,
+    color: T.editorInk,
+    lineHeight: 17,
+    paddingVertical: 11,
+  },
+});
+
+const sheetStyles = StyleSheet.create({
+  overlay: { flex: 1, backgroundColor: 'rgba(18,16,14,0.5)', justifyContent: 'flex-end' },
+  sheet: {
+    backgroundColor: T.surface,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 18,
+    paddingBottom: 28,
+    maxHeight: '82%',
+  },
+  grab: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: T.line,
+    alignSelf: 'center',
+    marginBottom: 12,
+  },
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  sheetTitle: { fontSize: 18, fontFamily: FONTS.serif, color: T.ink },
+  sheetBody: { fontSize: 12.5, color: T.muted, marginTop: 5, lineHeight: 19 },
+  closeBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: T.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  probRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+  },
+  probRowOn: { borderColor: T.primary, backgroundColor: T.primarySoft },
+  probNum: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  probNumTx: { fontFamily: FONTS.monoBold, fontSize: 12 },
+  probTitle: { fontSize: 13, fontFamily: FONTS.sansSemiBold, color: T.ink },
+  probMeta: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 1 },
+  probDoneLabel: { fontSize: 10.5, fontFamily: FONTS.monoBold },
+  finishBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    height: 46,
+    backgroundColor: T.primary,
+    borderRadius: 12,
+    marginTop: 14,
+  },
+  finishBtnTx: { fontSize: 14, fontFamily: FONTS.sansSemiBold, color: '#fff' },
+  primaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: T.primary,
+  },
+  primaryBtnTx: { fontSize: 14, fontFamily: FONTS.sansSemiBold, color: '#fff' },
+  ghostBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: 46,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  ghostBtnTx: { fontSize: 14, fontFamily: FONTS.sansSemiBold, color: T.ink },
+  submitProbRow: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  submitProbIcon: {
+    width: 18,
+    height: 18,
+    borderRadius: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  submitProbTitle: { flex: 1, fontSize: 12.5, color: T.ink },
+  submitProbMeta: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
+});
