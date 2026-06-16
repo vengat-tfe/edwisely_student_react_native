@@ -5,13 +5,19 @@
  */
 import type { NavigatorScreenParams } from '@react-navigation/native';
 
+import type { AttendanceStackParamList } from '@modules/attendance';
+import type { AssignmentStackParamList } from '@modules/assignment';
 import type { AuthStackParamList } from '@modules/auth';
 import type { CaseStudyStackParamList } from '@modules/casestudy';
 import type { ChallengesStackParamList } from '@modules/challenges';
+import type { CourseStackParamList } from '@modules/course';
 import type { DashboardStackParamList } from '@modules/dashboard';
+import type { PersonalityStackParamList } from '@modules/personality';
+import type { ProfileStackParamList } from '@modules/profile';
 import type { ProjectsStackParamList } from '@modules/projects';
 import type { SampleStackParamList } from '@modules/sample';
 import type { SubjectiveStackParamList } from '@modules/subjective';
+import type { GoCodeStackParamList } from '@modules/gocode';
 
 export type RootStackParamList = {
   auth: NavigatorScreenParams<AuthStackParamList>;
@@ -19,7 +25,13 @@ export type RootStackParamList = {
   casestudy: NavigatorScreenParams<CaseStudyStackParamList>;
   subjective: NavigatorScreenParams<SubjectiveStackParamList>;
   challenges: NavigatorScreenParams<ChallengesStackParamList>;
+  course: NavigatorScreenParams<CourseStackParamList>;
+  assignment: NavigatorScreenParams<AssignmentStackParamList>;
   projects: NavigatorScreenParams<ProjectsStackParamList>;
+  personality: NavigatorScreenParams<PersonalityStackParamList>;
+  profile: NavigatorScreenParams<ProfileStackParamList>;
+  attendance: NavigatorScreenParams<AttendanceStackParamList>;
+  gocode: NavigatorScreenParams<GoCodeStackParamList>;
   sample: NavigatorScreenParams<SampleStackParamList>;
   // Always-present shared route: generic in-app browser (Terms/Privacy/…).
   WebView: { title?: string; url: string };

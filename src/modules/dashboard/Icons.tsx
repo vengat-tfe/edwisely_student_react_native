@@ -31,6 +31,7 @@ const stroke = (d: string, c: string, sw: number): JSX.Element => (
 export const Icon = {
   flame: make('M12 3s5 4 5 9a5 5 0 01-10 0c0-2 1-3 1-3s0 2 2 2c0-3 2-5 2-8z'),
   zap: make('M13 2L4 14h7l-1 8 9-12h-7z'),
+  code: make('M8 8l-4 4 4 4M16 8l4 4-4 4M13 5l-2 14'),
   logOut: make('M16 17l5-5-5-5M21 12H9M9 4H6a2 2 0 00-2 2v12a2 2 0 002 2h3'),
   chevronRight: make('M9 6l6 6-6 6'),
   arrowRight: make('M5 12h14M13 6l6 6-6 6'),
@@ -38,6 +39,12 @@ export const Icon = {
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
       {stroke('M12 2L2 7l10 5 10-5-10-5z', color, strokeWidth)}
       {stroke('M2 17l10 5 10-5M2 12l10 5 10-5', color, strokeWidth)}
+    </Svg>
+  ),
+  sparkles: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      {stroke('M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6z', color, strokeWidth)}
+      {stroke('M18 15l.8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8z', color, strokeWidth)}
     </Svg>
   ),
   users: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
@@ -52,6 +59,24 @@ export const Icon = {
       {stroke('M5 3h11l4 4v14H5z', color, strokeWidth)}
       {stroke('M15 3v5h5', color, strokeWidth)}
       {stroke('M9 13h7M9 17h7M9 9h3', color, strokeWidth)}
+    </Svg>
+  ),
+  user: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      <Circle cx={12} cy={8} r={4} stroke={color} strokeWidth={strokeWidth} />
+      {stroke('M4 21c0-4 4-6 8-6s8 2 8 6', color, strokeWidth)}
+    </Svg>
+  ),
+  trend: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      {stroke('M3 17l6-6 4 4 8-9', color, strokeWidth)}
+      {stroke('M16 6h5v5', color, strokeWidth)}
+    </Svg>
+  ),
+  book: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      {stroke('M4 4h7a4 4 0 014 4v13H8a4 4 0 01-4-4V4z', color, strokeWidth)}
+      {stroke('M20 4h-5v17h5z', color, strokeWidth)}
     </Svg>
   ),
 };

@@ -7,17 +7,23 @@
  */
 import type { ModuleDefinition } from '@core/module';
 
+import attendanceModule from '@modules/attendance';
+import assignmentModule from '@modules/assignment';
 import authModule from '@modules/auth';
 import caseStudyModule from '@modules/casestudy';
 import challengesModule from '@modules/challenges';
+import courseModule from '@modules/course';
 import dashboardModule from '@modules/dashboard';
+import gocodeModule from '@modules/gocode';
+import personalityModule from '@modules/personality';
+import profileModule from '@modules/profile';
 import projectsModule from '@modules/projects';
 import sampleModule from '@modules/sample';
 import subjectiveModule from '@modules/subjective';
 
 // `sample` stays registered as the CRUD reference but is NOT shipped (not in any
 // brand's enabledModules). auth + dashboard + casestudy + subjective + challenges
-// + projects are the live modules; student feature modules get added here as built.
+// + projects + personality are the live modules; more get added here as built.
 export const ALL_MODULES: ModuleDefinition[] = [
   authModule,
   dashboardModule,
@@ -25,5 +31,11 @@ export const ALL_MODULES: ModuleDefinition[] = [
   subjectiveModule,
   challengesModule,
   projectsModule,
+  personalityModule,
+  profileModule,
+  attendanceModule,
+  courseModule,
+  gocodeModule,
+  assignmentModule,
   sampleModule,
 ];

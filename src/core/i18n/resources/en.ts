@@ -67,6 +67,12 @@ export const en = {
     logout: 'Sign out',
     comingSoon: 'This module is coming soon.',
   },
+  gocode: {
+    title: 'GoCode',
+    loading: 'Loading GoCode…',
+    emptyTracks: 'Nothing to explore yet',
+    emptySubmissions: 'No submissions yet — start coding to see them here.',
+  },
 } as const;
 
 export type AppResources = typeof en;

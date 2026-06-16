@@ -17,7 +17,13 @@ import { QueryClientProvider } from '@tanstack/react-query';
 
 import '@core/i18n'; // side-effect: initialize i18next once
 import { queryClient } from '@core/api';
-import { ErrorBoundary, GlobalErrorHost, OfflineBanner, ToastHost } from '@core/components';
+import {
+  DialogHost,
+  ErrorBoundary,
+  GlobalErrorHost,
+  OfflineBanner,
+  ToastHost,
+} from '@core/components';
 import { ThemeProvider } from '@core/theme';
 import { store } from '@store';
 
@@ -53,6 +59,7 @@ export const AppProviders = ({ children }: AppProvidersProps): JSX.Element => (
                 {children}
                 <GlobalErrorHost />
                 <ToastHost />
+                <DialogHost />
               </ErrorBoundary>
             </ThemeProvider>
           </QueryClientProvider>

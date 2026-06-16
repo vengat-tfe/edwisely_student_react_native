@@ -66,10 +66,28 @@ my platform" as **not done**.
   Never silently ship a one-platform behaviour. Surfacing it up front is what keeps
   multiple devs from re-discovering the gap later.
 
-- **Toasts** → use `showToast` from `@core/utils` (backed by `<ToastHost/>`, a pure-JS
-  Animated overlay). It works identically on iOS + Android. Do **not** use
-  `ToastAndroid` directly. (Caveat, same on both: JS overlays render below native
-  `Modal`s — fire toasts after a modal closes.)
+- **Use the shared global overlays — never roll your own (or native) per module.**
+  These are the ONE cross-platform implementation; every module (current and future)
+  reuses them. Building a new module that needs a toast/alert/confirm? Import these,
+  don't reinvent.
+  - **Toasts (general, non-blocking)** → `showToast(message)` from `@core/utils`
+    (backed by `<ToastHost/>`, a pure-JS Animated overlay). Do **not** use
+    `ToastAndroid` (Android-only) or a module-local toast.
+  - **Alert (OK popup)** → `showAlert(message, onOk?, title?)` from `@core/utils`.
+  - **Confirmation (two buttons)** → `showConfirm({ message, title?, confirmText?,
+cancelText?, destructive?, onConfirm?, onCancel? })` from `@core/utils`.
+    Alert/confirm are rendered by `<DialogHost/>` — a themed, app-font popup. Do
+    **not** call native `Alert.alert` in screens; route through these so every popup
+    looks the same on iOS + Android.
+  - Implementation gotchas already solved in the shared host (don't reintroduce them
+    in a copy): it's a **plain absolute-fill overlay, NOT a root RN `Modal`** (a root
+    `Modal` renders inconsistently above `react-native-screens`), uses **no
+    `elevation`** (dims unevenly over SVG/gradient headers), and **dismisses the
+    keyboard on show**. Caveat (same on both platforms): JS overlays render below
+    native `Modal`s — fire a toast/alert _after_ a native modal closes.
+- **"Press back again to exit"** on a root/home screen → `useDoubleBackExit()` from
+  `@core/hooks` (Android-only by design; no-op on iOS). Attach it on the home screen
+  only; it's scoped via `useFocusEffect` so deeper screens keep normal back nav.
 - When in doubt, state the platform support explicitly ("verified on Android only —
   needs an iOS check") rather than implying it works everywhere.
 
@@ -81,6 +99,55 @@ When given a complete HTML/design prototype for a module, **replicate it exactly
 This is the governing rule for prototype-driven modules and it overrides the
 "map colors to theme tokens" guidance in `CONVENTIONS.md` (that's for building
 _without_ a pixel-exact prototype). See `CONVENTIONS.md` → "Prototype-driven modules".
+
+### ⛔ THE METHOD — transcribe the prototype's CSS; do NOT eyeball screenshots
+
+The prototype HTML/CSS is the **literal spec.** Pixel-exactness lives in the
+hundreds of exact values on a screen (≈30 elements × ~10 properties each), and you
+**cannot** get them by looking at a rendered screenshot and approximating —
+eyeballing catches gross/structural diffs but silently misses the long tail of
+exact numbers, which is what produces "still 25+ small issues after many passes."
+**Screenshots/renders are for FINAL confirmation only — never for deriving values.**
+
+**Tooling:** `npm run proto:extract -- <prototype.html> [selector]` parses the
+prototype and prints each element's exact properties (variables resolved,
+`color-mix()` computed, `line-height` → px, `font-weight` → font file, shorthand
+expanded) **plus a paste-ready RN `StyleSheet` stub** — transcribe from that, not
+from a screenshot. The repeatable procedure is the `prototype-port` skill
+(`.claude/skills/prototype-port/`).
+
+Build every screen **element by element**:
+
+1. Find that element's exact CSS rule(s) in the prototype (`.class { … }` + every
+   `:root` token it references) — or just run the extractor for that selector.
+2. Reproduce **every** property in the RN `StyleSheet`, transcribing the exact
+   number — don't round, don't guess, don't skip a property, don't invent one.
+3. Only after the whole screen is transcribed do you screenshot to confirm.
+
+**HTML/CSS → React Native conversion (these traps cause the "many small issues"):**
+
+| CSS                                  | React Native                                                                                                                          |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `line-height: 1.55` (unitless)       | absolute px → `lineHeight: Math.round(fontSize * 1.55)`                                                                               |
+| `font-weight: 500 / 600 / 700`       | the matching font FILE, not `fontWeight` → `Inter_500Medium` / `_600SemiBold` / `_700Bold` (serif & mono have their own weight files) |
+| `font-style: italic`                 | the italic font file (e.g. `InstrumentSerif_400Regular_Italic`), not `fontStyle`                                                      |
+| `padding: 18px 14px 4px`             | explicit `paddingTop/Right/Bottom/Left` — RN has no 3/4-value shorthand                                                               |
+| `letter-spacing: 0.2px`              | `letterSpacing: 0.2`                                                                                                                  |
+| text in a `<div>`                    | RN `<Text>` has **no** default margin and its line-height differs — set both explicitly                                               |
+| flex `gap`                           | RN supports `gap`, but RN `flexDirection` defaults to **column** (CSS = row) — set it                                                 |
+| `border: 1px dashed var(--lineSoft)` | `borderWidth:1, borderStyle:'dashed', borderColor: lineSoft`                                                                          |
+| `background: color-mix(… N% …)`      | precompute the hex/rgba in `theme.ts` (RN has no `color-mix`)                                                                         |
+| `box-shadow`                         | `elevation` (Android) — but this design uses borders, not shadows                                                                     |
+| `:focus-within { border-color }`     | track focus in state, or accept the static border                                                                                     |
+
+**Before building any prototype screen:** confirm the module `theme.ts`
+colors/fonts/radii match the prototype `:root` **1:1** — they're the foundation; if
+one token drifts, every element drifts.
+
+**Definition of done:** every element's every property traces back to a prototype
+CSS value. "Looks close" is NOT done.
+
+### Supplementary prototype rules
 
 - **Colors & fonts** — take the prototype's exact values (from its CSS `:root`) into
   a module-local `theme.ts` (e.g. `src/modules/notify/theme.ts`). Don't approximate
@@ -99,6 +166,16 @@ _without_ a pixel-exact prototype). See `CONVENTIONS.md` → "Prototype-driven m
   file pickers (`expo-document-picker`), not text inputs or mocks.
 - **No API yet** — fake data lives only in `services/` (or a `data/` file); build the
   full flow now and swap the service later.
+
+## Components — reuse core first, don't duplicate
+
+Before building ANY component, run **`npm run components:list [term]`** to search
+`@core/components` and every module's `components/`, and reuse what fits. If it's not
+in core, build it LOCAL in your module by default; promote to `@core/components` ONLY
+when a 2nd module actually needs it OR it's a true module-agnostic primitive
+(Button/Input/Modal/Avatar/Badge/Spinner) — and a core component must carry no module
+logic (`@core` can't import `@modules`). Promotion is additive + owner-reviewed. Full
+rule: `CONVENTIONS.md` → "Components — reuse core first; promote only true generics".
 
 ## Build & repo gotchas (apply on every machine)
 

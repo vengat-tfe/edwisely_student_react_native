@@ -4,7 +4,7 @@
 // Flow: sendOtp(op_type=2) → studentLogin(login_type=2, otp) → resetPassword → session.
 // Failures: "Multiple incorrect attempts" → inline lock timer; else "Alert" popup.
 import { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, type TextInput, View } from 'react-native';
+import { Keyboard, StyleSheet, Text, type TextInput, View } from 'react-native';
 
 import { Touchable } from '@core/components';
 import { secondsUntilIST, showAlert, showToast } from '@core/utils';
@@ -27,12 +27,16 @@ interface Identifier {
 export const PasswordReset = ({
   variant,
   identifier,
+  preVerified,
   onBack,
   onDone,
   onRelogin,
 }: {
   variant: 'set' | 'reset';
   identifier?: Identifier;
+  /** SET flow only: the OTP was already verified (e.g. password_setup right after
+   *  an OTP login) → open directly at "New password", skip the OTP step. */
+  preVerified?: boolean;
   onBack: () => void;
   onDone: () => void;
   /** Called when the server returns next='login' — send the user back to the
@@ -42,7 +46,9 @@ export const PasswordReset = ({
   const establish = useEstablishSession();
   const isSet = variant === 'set';
 
-  const [step, setStep] = useState(isSet ? 2 : 1);
+  // SET flow starts at Verify (2); if the OTP is already verified, jump to New
+  // password (3). Reset flow always starts at Identify (1).
+  const [step, setStep] = useState(isSet ? (preVerified ? 3 : 2) : 1);
   const [roll, setRoll] = useState('');
   const [channel, setChannel] = useState<OtpChannel>('sms');
   const [otp, setOtp] = useState(['', '', '', '', '', '']);
@@ -54,6 +60,7 @@ export const PasswordReset = ({
   const [busy, setBusy] = useState(false);
   const [lockLeft, setLockLeft] = useState(0);
   const otpRefs = useRef<(TextInput | null)[]>([]);
+  const np2Ref = useRef<TextInput | null>(null);
   const autoSent = useRef(false);
 
   useEffect(() => {
@@ -98,8 +105,9 @@ export const PasswordReset = ({
   };
 
   // SET flow: identity already known → auto-request the OTP once on mount.
+  // Skipped when preVerified (OTP already done) — we open at "New password".
   useEffect(() => {
-    if (isSet && identifier && !autoSent.current) {
+    if (isSet && identifier && !preVerified && !autoSent.current) {
       autoSent.current = true;
       void requestCode(identifier, '');
     }
@@ -269,7 +277,8 @@ export const PasswordReset = ({
               onChangeText={(v) => setRoll(v.toUpperCase())}
               autoCapitalize="characters"
               placeholder="e.g. 21CSE042"
-              onSubmitEditing={sendCode}
+              returnKeyType="done"
+              onSubmitEditing={() => Keyboard.dismiss()}
             />
           </Field>
           <Field label="Send verification code to">
@@ -351,6 +360,9 @@ export const PasswordReset = ({
                 autoCorrect={false}
                 placeholder="Create a new password"
                 style={{ paddingRight: 44 }}
+                returnKeyType="next"
+                blurOnSubmit={false}
+                onSubmitEditing={() => np2Ref.current?.focus()}
               />
               <Touchable
                 accessibilityLabel={showNp ? 'Hide password' : 'Show password'}
@@ -399,13 +411,15 @@ export const PasswordReset = ({
           </Field>
           <Field label="Confirm new password">
             <TextField
+              ref={np2Ref}
               value={np2}
               onChangeText={setNp2}
               secureTextEntry={!showNp}
               autoCapitalize="none"
               autoCorrect={false}
               placeholder="Re-enter the new password"
-              onSubmitEditing={submitNew}
+              returnKeyType="done"
+              onSubmitEditing={() => Keyboard.dismiss()}
             />
             {np2 && np !== np2 ? (
               <Text style={styles.mismatch}>Passwords don&apos;t match yet.</Text>

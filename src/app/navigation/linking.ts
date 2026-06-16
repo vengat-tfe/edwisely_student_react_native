@@ -17,6 +17,10 @@ export const linking: LinkingOptions<RootStackParamList> = {
     screens: {
       auth: 'auth',
       sample: 'sample',
+      profile: 'profile',
+      course: 'course',
+      gocode: 'gocode',
+      assignment: 'assignment',
     },
   },
 };

@@ -79,6 +79,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
             'Allow $(PRODUCT_NAME) to use the camera to photograph handwritten answers.',
         },
       ],
+      // Pins Android ABIs to arm64-v8a on every prebuild (smaller/faster builds;
+      // no need to pass -PreactNativeArchitectures by hand). See plugins/withAbiFilter.js.
+      './plugins/withAbiFilter',
       // Re-applies Android release signing on every prebuild (creds come from
       // Gradle properties; safe/no-op for debug builds). See LOCAL_BUILD.md.
       './plugins/withReleaseSigning',

@@ -3,13 +3,15 @@
 // Greeting name comes from the session; program/streak/level are placeholders
 // (no API yet). Logout clears the session → RootNavigator returns to Login.
 import { useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
 import { env } from '@core/config/env';
 import { Loader, Screen, Touchable } from '@core/components';
+import { useDoubleBackExit } from '@core/hooks';
+import { showConfirm } from '@core/utils';
 import { selectAuthProfile, useLogout } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 
@@ -70,6 +72,9 @@ export const DashboardScreen = (): JSX.Element => {
   const logout = useLogout();
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
 
+  // Android: "press back again to exit" on the home screen (no-op on iOS).
+  useDoubleBackExit();
+
   const openModule = (name: string): void => {
     // Sibling root route — reach it through the parent navigator.
     (navigation.getParent() as { navigate: (n: string) => void } | undefined)?.navigate(name);
@@ -108,7 +113,16 @@ export const DashboardScreen = (): JSX.Element => {
           </View>
           <Touchable
             accessibilityLabel="Log out"
-            onPress={() => void logout()}
+            onPress={() =>
+              showConfirm({
+                title: 'Log out',
+                message: 'Do you want to logout?',
+                confirmText: 'Logout',
+                cancelText: 'Close',
+                destructive: true,
+                onConfirm: () => void logout(),
+              })
+            }
             style={styles.logoutBtn}
           >
             <Icon.logOut size={16} color="#fff" />
@@ -132,7 +146,11 @@ export const DashboardScreen = (): JSX.Element => {
         </View>
       </View>
 
-      <View style={styles.body}>
+      <ScrollView
+        style={styles.body}
+        contentContainerStyle={[styles.bodyContent, { paddingBottom: insets.bottom + 24 }]}
+        showsVerticalScrollIndicator={false}
+      >
         {/* Projects — primary entry card (1:1 with the prototype's Projects card). */}
         <Touchable
           accessibilityLabel="Projects"
@@ -152,6 +170,36 @@ export const DashboardScreen = (): JSX.Element => {
 
         <Text style={styles.toolsLabel}>TOOLS</Text>
         <View style={{ gap: 11 }}>
+          <Touchable
+            accessibilityLabel="Assignment & Results"
+            onPress={() => openModule('assignment')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE2.solid }]}>
+              <Icon.docs size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>Assignment &amp; Results</Text>
+              <Text style={styles.tileDesc}>Take-home answers &amp; graded feedback</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
+          <Touchable
+            accessibilityLabel="Courses"
+            onPress={() => openModule('course')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE.solid }]}>
+              <Icon.book size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>Courses</Text>
+              <Text style={styles.tileDesc}>Your subjects, study decks &amp; analytics</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
           <Touchable
             accessibilityLabel="Case studies"
             onPress={() => openModule('casestudy')}
@@ -197,8 +245,68 @@ export const DashboardScreen = (): JSX.Element => {
             </View>
             <Icon.chevronRight size={18} color={T.mutedSoft} />
           </Touchable>
+          <Touchable
+            accessibilityLabel="Profile"
+            onPress={() => openModule('profile')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE2.solid }]}>
+              <Icon.user size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>Profile</Text>
+              <Text style={styles.tileDesc}>Your details, documents &amp; résumé</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
+          <Touchable
+            accessibilityLabel="Personality"
+            onPress={() => openModule('personality')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE2.solid }]}>
+              <Icon.sparkles size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>Personality</Text>
+              <Text style={styles.tileDesc}>Big Five assessment &amp; report</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
+          <Touchable
+            accessibilityLabel="Attendance"
+            onPress={() => openModule('attendance')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE.solid }]}>
+              <Icon.trend size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>Attendance</Text>
+              <Text style={styles.tileDesc}>By course, mode &amp; class log</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
+          <Touchable
+            accessibilityLabel="GoCode"
+            onPress={() => openModule('gocode')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE2.solid }]}>
+              <Icon.code size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>GoCode</Text>
+              <Text style={styles.tileDesc}>Practice coding · run &amp; submit</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
         </View>
-      </View>
+      </ScrollView>
     </View>
   );
 };
@@ -245,7 +353,8 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   pillText: { fontFamily: FONTS.monoBold, fontSize: 11.5, color: '#fff' },
-  body: { flex: 1, paddingHorizontal: 16, paddingTop: 18 },
+  body: { flex: 1 },
+  bodyContent: { paddingHorizontal: 16, paddingTop: 18 },
   projectsCard: {
     flexDirection: 'row',
     alignItems: 'center',
