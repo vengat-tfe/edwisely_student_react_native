@@ -14,7 +14,9 @@ const isDev = typeof __DEV__ !== 'undefined' ? __DEV__ : process.env.NODE_ENV !=
  * indentation; very large payloads are truncated so a single response can't flood
  * the log. Non-serializable values fall back to their raw form.
  */
-const MAX_BODY_CHARS = 8000;
+// Generous cap so full API request/response bodies print in dev; still guards
+// against a pathological multi-MB payload flooding the console.
+const MAX_BODY_CHARS = 100_000;
 const formatBody = (value: unknown): string => {
   if (value === undefined) return '(none)';
   if (typeof value === 'string') {
@@ -47,21 +49,19 @@ export const logger = {
   /**
    * Dev-only API channel. `title` is the one-line headline (method + url + status);
    * `fields` are labelled blocks (headers, params, body) pretty-printed below it.
-   * Grouped so each request/response is collapsible and easy to scan in Metro.
+   * Printed EXPANDED as a single console entry so request AND response (with their
+   * bodies) are always fully visible in Metro — never collapsed/hidden.
    */
   api: (title: string, fields?: Record<string, unknown>): void => {
     if (!isDev) return;
-    const hasFields = fields && Object.keys(fields).length > 0;
-    if (!hasFields) {
-      console.log(`[api] ${title}`);
-      return;
+    const lines = [`[api] ${title}`];
+    if (fields) {
+      for (const [label, value] of Object.entries(fields)) {
+        if (value === undefined) continue;
+        lines.push(`  ${label}: ${formatBody(value)}`);
+      }
     }
-    const group = (console.groupCollapsed ?? console.log).bind(console);
-    group(`[api] ${title}`);
-    for (const [label, value] of Object.entries(fields)) {
-      console.log(`${label}:`, formatBody(value));
-    }
-    console.groupEnd?.();
+    console.log(lines.join('\n'));
   },
 };
 

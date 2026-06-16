@@ -75,6 +75,12 @@ export interface CaseItem {
   groupScript: GroupScriptLine[];
   report?: CaseReport;
   result?: { individualScore: number; groupScore: number };
+  startAt?: string; // assignment start_date (drives the "Starts in" timer)
+  endAt?: string; // assignment expiry_date (drives the "Closes in" timer)
+  allocationMode?: string; // 'students_choose' → picker; else faculty-allotted
+  selectionStartAt?: string; // selection_deadline_start (picker info banner)
+  selectionEndAt?: string; // selection_deadline_end
+  selected?: boolean; // student_selection.is_selected === 1 (chooser highlight)
 }
 
 export interface CaseStudyData {
@@ -96,5 +102,6 @@ export interface ChatMsg {
 }
 
 export type CaseStudyStackParamList = {
-  CaseStudy: undefined;
+  CaseStudyList: undefined;
+  CaseStudy: { assignmentId: number };
 };

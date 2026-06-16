@@ -1,13 +1,33 @@
 // Case Study lab — the full student flow (1:1 with the prototype's CaseStudyFlow).
 // Phases: select → brief → individual → ireport(gate) → group → ireport(gate) →
-// greport; solo path: individual → soloreport. No API — fake data + simulated
-// teammates/timers. The reward()/confetti from the prototype is intentionally omitted.
-import { useEffect, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+// greport; solo path: individual → soloreport.
+//
+// Fully API-driven (no mock data). The assignment id arrives as a route param from
+// the entry screen; studentViewCaseStudies is called ONCE for the case content.
+// viewGroupDetails (is_solo_mode tells solo vs group) is the source of truth that
+// is polled every 15s during the flow — it decides which screen to show, supplies
+// both chat transcripts, and carries the evaluations/report. socraticDialogue
+// handles every chat action; each send forces an immediate poll. The countdown
+// derives from start_date ("starts in") then expiry_date ("closes in").
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Animated,
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Touchable } from '@core/components';
+import { ErrorState, Loader, Touchable } from '@core/components';
+import { useNetwork } from '@core/hooks';
+import { selectAuthProfile } from '@modules/auth';
+import { useAppSelector } from '@store/hooks';
 
 import {
   Avatar,
@@ -22,17 +42,41 @@ import {
   PrimaryButton,
   RubricRows,
   SecHead,
+  SlideDrawer,
   Stars,
   TimerPill,
+  TypingBubble,
 } from '../components';
-import { CASE_STUDY, CS_DIMS, CS_MAX, CS_PROBES, GROUP_PROBES, PEER_ACKS } from '../data/caseStudy';
+import { adaptGroupReport, adaptIndividualReport, adaptMessages } from '../data/adapters';
+import { CS_DIMS, CS_MAX } from '../data/caseStudy';
+import { useAssignmentDetail, useGroupDetails } from '../hooks/useCaseStudies';
 import { Icon } from '../Icons';
+import { caseStudyApi } from '../services/caseStudyApi';
+import { useDarkStatusBar } from '../useDarkStatusBar';
 import { FONTS, inkOn, ORANGE, ST, T, TONE, type Tone } from '../theme';
-import type { CaseItem, CasePhase, ChatMsg } from '../types';
+import type {
+  CaseItem,
+  CaseMember,
+  CaseReport,
+  CasePhase,
+  CaseRole,
+  CaseStudyStackParamList,
+  ChatMsg,
+} from '../types';
 
-const A = CASE_STUDY;
 const diffMeta = (d: number): string =>
   d >= 5 ? 'Advanced' : d >= 4 ? 'Challenging' : d >= 3 ? 'Intermediate' : 'Foundational';
+// "2026-06-15 11:25:00" → epoch ms (parsed as local time). null when absent.
+const parseDate = (s?: string): number | null => {
+  if (!s) return null;
+  const ms = new Date(s.replace(' ', 'T')).getTime();
+  return Number.isFinite(ms) ? ms : null;
+};
+// "2026-06-16 13:05:00" → "13:05" (24-hour, time only, no timezone conversion).
+const hhmm = (s?: string): string => {
+  const m = (s ?? '').replace('T', ' ').match(/(\d{1,2}):(\d{2})/);
+  return m ? `${(m[1] ?? '').padStart(2, '0')}:${m[2] ?? ''}` : '';
+};
 const initialsOf = (name: string): string =>
   name
     .split(' ')
@@ -43,31 +87,159 @@ const initialsOf = (name: string): string =>
 export const CaseStudyScreen = (): JSX.Element => {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const route = useRoute<RouteProp<CaseStudyStackParamList, 'CaseStudy'>>();
+  const assignmentId = route.params.assignmentId;
   const onBack = (): void => navigation.goBack();
+
+  useDarkStatusBar(); // dark status-bar content across the whole Case Study flow
+  const studentId = useAppSelector(selectAuthProfile)?.user_id; // logged-in student
 
   const [phase, setPhase] = useState<CasePhase>('select');
   const [caseId, setCaseId] = useState<string | null>(null);
-  const c = A.cases.find((x) => x.id === caseId) ?? null;
-  const myRole = c ? (c.roles.find((r) => r.id === c.myRole) ?? null) : null;
-  const isSolo = c?.mode === 'solo';
-  const others = c ? (c.groupMembers || []).filter((g) => !g.me) : [];
-  const rep = c?.report ?? null;
 
-  const [selectSecs, setSelectSecs] = useState(18 * 60);
-  const [caseSecs, setCaseSecs] = useState(A.caseSecs);
+  // Pickable cases come entirely from the API (called once). One for an assigned
+  // case, several for a "student chooses" assignment. No mock data.
+  const detailQ = useAssignmentDetail(assignmentId);
+  const cases: CaseItem[] = useMemo(() => detailQ.data ?? [], [detailQ.data]);
+  const headCase = cases[0] ?? null; // assignment-level info (subject, dates) is shared
+  const c = cases.find((x) => x.id === caseId) ?? null;
+  // allocation_mode routes the entry:
+  //  • 'students_choose'            → the picker (Initial 1)
+  //  • 'faculty_allots' | 'random'  → skip the picker, open the assigned case's brief
+  //  • (any other / missing value)  → treated as allotted (direct), unless multiple
+  //    cases were returned with no mode, which we treat as a chooser.
+  const studentsChoose =
+    headCase?.allocationMode === 'students_choose' ||
+    (!headCase?.allocationMode && cases.length > 1);
+
+  // ── viewGroupDetails: the polled source of truth that drives the whole flow ──
+  // Fetched once we leave the picker; the 15s interval starts at "Start individual
+  // phase" (polling) and stops when the group evaluation lands.
+  const [polling, setPolling] = useState(false);
+  // True after "Confirm this case" (selectCaseStudy) until viewGroupDetails reports a
+  // formed group — we stay on the picker and poll meanwhile.
+  const [confirming, setConfirming] = useState(false);
+  // Poll on the picker too while a selection is being processed.
+  const gdQ = useGroupDetails(assignmentId, phase !== 'select' || confirming, polling);
+  const gd = gdQ.data ?? null;
+  // Network state: gate sends + re-pull the transcript when the connection returns.
+  const net = useNetwork();
+  const online = net.isConnected && net.isInternetReachable;
+  const members = gd?.members ?? [];
+  const me = members.find((m) => m.is_current_user) ?? null;
+  const myName = me?.name ?? '';
+  // "Groups are being formed" — 202 marker, or any response without a group yet.
+  const forming = phase !== 'select' && !!gd && (gd.forming === true || !gd.group_id);
+  const allRubric = members.length > 0 && members.every((m) => m.your_rubric_exists);
+  const mySubmitted = !!me?.your_rubric_exists;
+  // Solo vs group is decided by viewGroupDetails; fall back to the picked case's mode
+  // before the poll resolves.
+  const isSolo = gd?.is_solo_mode ?? c?.mode === 'solo';
+  const groupEval = gd?.group_evaluation ?? null;
+  const iCredit = me?.credits?.individual;
+  const gCredit = me?.credits?.group;
+
+  // Your role: prefer the live viewGroupDetails member role; fall back to the picked
+  // case; for solo (no role) use an empty placeholder so the flow can proceed.
+  const myRole: CaseRole | null = me?.role
+    ? {
+        id: String(me.role.id),
+        name: me.role.title,
+        persona: me.role.description,
+        tasks: me.role.tasks ?? [],
+      }
+    : (c?.roles.find((r) => r.id === c.myRole) ??
+      (c || gd ? (isSolo ? { id: '', name: '', persona: '', tasks: [] } : null) : null));
+  // Teammates: prefer live members, else the picked case's group members.
+  const others: CaseMember[] = members.length
+    ? members
+        .filter((m) => !m.is_current_user)
+        .map((m) => ({ name: m.name, roleId: String(m.role?.id ?? ''), av: initialsOf(m.name) }))
+    : (c?.groupMembers ?? []).filter((g) => !g.me);
+
+  // The screen the server state implies once the flow is entered. null → the launch
+  // (brief) screen. Used both to auto-resume and to hold a loader until it's known.
+  const resumeTarget = (): CasePhase | null => {
+    if (!gd?.group_id) return null;
+    if (isSolo) {
+      if (mySubmitted || gd.is_case_study_completed) return 'soloreport';
+      if (me?.individual_conversation?.exists) return 'individual';
+      return null;
+    }
+    if (groupEval) return 'greport';
+    if (gd.is_group_phase) return 'group';
+    if (me?.your_rubric_exists) return 'ireport';
+    if (me?.individual_conversation?.exists) return 'individual';
+    return null;
+  };
+
+  // Per-member completion (keyed by name to match c.groupMembers in the gate UI).
+  const groupDone = (m: { assignment_status: string }): boolean =>
+    !!groupEval || /group/i.test(m.assignment_status);
+  const iDone: Record<string, boolean> = {};
+  const gDone: Record<string, boolean> = {};
+  members.forEach((m) => {
+    iDone[m.name] = m.your_rubric_exists;
+    gDone[m.name] = groupDone(m);
+  });
+  const indivDoneCount =
+    members.filter((m) => m.your_rubric_exists).length || (mySubmitted ? 1 : 0);
+  const groupDoneCount = groupEval ? members.length : members.filter((m) => gDone[m.name]).length;
+  const othersIndivDone = allRubric;
+  const othersGroupDone = !!groupEval;
+
+  // Team roster for the "Your team" tile — prefer live viewGroupDetails members.
+  const teamList = members.length
+    ? members.map((m) => ({
+        key: String(m.student_id),
+        me: m.is_current_user,
+        name: m.name,
+        role: m.role?.title ?? '',
+      }))
+    : (c?.groupMembers ?? []).map((g, i) => ({
+        key: String(i),
+        me: !!g.me,
+        name: g.name,
+        role: c?.roles.find((r) => r.id === g.roleId)?.name ?? '',
+      }));
+
+  const [iConvId, setIConvId] = useState<string | null>(null);
+  const [groupSubmitted, setGroupSubmitted] = useState(false);
+  const evalTriggered = useRef(false);
+  const resumed = useRef(false);
+  const autoAdvanced = useRef(false);
+  const preselected = useRef(false);
+  const wasOnline = useRef(online);
+
+  // Reports: individual ← this member's evaluations; group ← group_evaluation.
+  // Null until the evaluation APIs produce data (report views render nothing meanwhile).
+  const rep: CaseReport | null = (() => {
+    const indiv = me?.evaluations?.individual
+      ? adaptIndividualReport(me.evaluations.individual)
+      : null;
+    const grp = groupEval ? adaptGroupReport(groupEval) : null;
+    if (indiv || grp) {
+      return { ...(indiv ?? c?.report ?? ({} as CaseReport)), group: grp ?? undefined };
+    }
+    return c?.report ?? null;
+  })();
+
+  const [now, setNow] = useState(() => Date.now()); // ticks every second for the countdown
 
   const [iMsgs, setIMsgs] = useState<ChatMsg[]>([]);
   const [iInput, setIInput] = useState('');
-  const [iStep, setIStep] = useState(0);
-  const [iUsed, setIUsed] = useState(0);
   const [gMsgs, setGMsgs] = useState<ChatMsg[]>([]);
   const [gInput, setGInput] = useState('');
-  const [gUsed, setGUsed] = useState(0);
   const [gRecipient, setGRecipient] = useState<'group' | 'ai'>('group');
+  // True while a sent message is awaiting the AI reply (next viewGroupDetails poll).
+  const [aiTyping, setAiTyping] = useState(false);
+  // The keyboard covers the home-indicator area, so drop the bottom inset when open.
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  // Blocking loader while a submit→evaluate(→report) sequence runs; also hides the
+  // composer. The current screen stays dimmed behind the loader until it resolves.
+  const [processing, setProcessing] = useState(false);
 
   const [gate, setGate] = useState<null | 'pre-group' | 'pre-final'>(null);
-  const [iDone, setIDone] = useState<Record<string, boolean>>({});
-  const [gDone, setGDone] = useState<Record<string, boolean>>({});
 
   const [briefOpen, setBriefOpen] = useState(false);
   const [transcript, setTranscript] = useState<null | 'individual' | 'group'>(null);
@@ -76,164 +248,333 @@ export const CaseStudyScreen = (): JSX.Element => {
   const iScrollRef = useRef<ScrollView>(null);
   const gScrollRef = useRef<ScrollView>(null);
 
-  const running = phase === 'individual' || phase === 'group';
-  const caseActive = running || (phase === 'ireport' && gate === 'pre-group');
-  const memDelay = (i: number, base: number): number => base + i * 3;
+  const selStartMs = parseDate(headCase?.selectionStartAt);
+  const selEndMs = parseDate(headCase?.selectionEndAt);
 
-  // ── timers ──
+  // Timer source depends on the screen:
+  //  • picker (select): the SELECTION window — selection_deadline_start ("starts in")
+  //    then selection_deadline_end ("closes in").
+  //  • in-flow: assignment start_date ("starts in") then the end time
+  //    (viewGroupDetails time_info.end_time, falling back to expiry_date).
+  const tStart = phase === 'select' ? selStartMs : parseDate((c ?? headCase)?.startAt);
+  const tEnd =
+    phase === 'select' ? selEndMs : parseDate(gd?.time_info?.end_time ?? (c ?? headCase)?.endAt);
+  let timerLabel = 'closes in';
+  let timerSecs = 0;
+  if (tStart !== null && now < tStart) {
+    timerLabel = 'starts in';
+    timerSecs = Math.floor((tStart - now) / 1000);
+  } else if (tEnd !== null) {
+    timerSecs = Math.max(0, Math.floor((tEnd - now) / 1000));
+  }
+
+  // Picker info banner, driven by the same selection window (selection_deadline_*).
+  const selectionBanner: { pre: string; bold: string; post: string } =
+    selStartMs !== null && now < selStartMs
+      ? {
+          pre: 'Selection is not opened yet — you can pick the case study from ',
+          bold: hhmm(headCase?.selectionStartAt),
+          post: '. Your role is revealed when the case begins.',
+        }
+      : selEndMs !== null && now < selEndMs
+        ? {
+            pre: 'Selection is open — you can change your pick until ',
+            bold: hhmm(headCase?.selectionEndAt),
+            post: '. Your role is revealed when the case begins.',
+          }
+        : { pre: 'Your role is revealed when the case begins.', bold: '', post: '' };
+
+  // Phase transition: fade + slide-in whenever the phase changes (a soft "swipe"
+  // instead of an abrupt swap). RN Animated translateX is Fabric-safe here (same as
+  // the SlideDrawer); the swap is hidden because opacity resets to 0 on change.
+  const phaseAnim = useRef(new Animated.Value(1)).current;
   useEffect(() => {
-    if (phase !== 'select' || selectSecs <= 0) return;
-    const t = setTimeout(() => setSelectSecs((s) => s - 1), 1000);
-    return () => clearTimeout(t);
-  }, [phase, selectSecs]);
+    phaseAnim.setValue(0);
+    Animated.timing(phaseAnim, {
+      toValue: 1,
+      duration: 240,
+      useNativeDriver: true,
+    }).start();
+  }, [phase, phaseAnim]);
+
+  // On reconnect, re-pull viewGroupDetails so the latest messages/state load (a send
+  // that happened — or was attempted — while offline is reconciled here).
   useEffect(() => {
-    if (!caseActive || caseSecs <= 0) return;
-    const t = setTimeout(() => setCaseSecs((s) => s - 1), 1000);
-    return () => clearTimeout(t);
-  }, [caseActive, caseSecs]);
+    if (online && !wasOnline.current && phase !== 'select') void gdQ.refetch();
+    wasOnline.current = online;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [online]);
+
+  // Track keyboard visibility to collapse the composer's bottom inset.
+  useEffect(() => {
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const show = Keyboard.addListener(showEvt, () => setKeyboardOpen(true));
+    const hide = Keyboard.addListener(hideEvt, () => setKeyboardOpen(false));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+
+  // ── 1s countdown tick (timer derives from start_date / expiry_date) ──
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
   useEffect(() => {
     iScrollRef.current?.scrollToEnd({ animated: true });
-  }, [iMsgs, phase]);
+  }, [iMsgs, phase, aiTyping]);
   useEffect(() => {
     gScrollRef.current?.scrollToEnd({ animated: true });
-  }, [gMsgs, phase]);
+  }, [gMsgs, phase, aiTyping]);
 
-  // teammates finish individual (pre-group)
+  // ── chat transcripts mirror viewGroupDetails (the canonical message source) ──
+  const iConvMsgs = me?.individual_conversation?.messages;
+  const gConvMsgs = gd?.group_conversation?.messages;
   useEffect(() => {
-    if (phase !== 'ireport' || gate !== 'pre-group' || !c) return;
-    const ts = others.map((o, i) =>
-      setTimeout(() => setIDone((d) => ({ ...d, [o.name]: true })), memDelay(i, 4) * 1000),
-    );
-    return () => ts.forEach(clearTimeout);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, gate, caseId]);
-  const othersIndivDone = others.length > 0 && others.every((o) => iDone[o.name]);
-  const indivDoneCount = others.filter((o) => iDone[o.name]).length + 1;
+    if (iConvMsgs?.length) setIMsgs(adaptMessages(iConvMsgs, myName));
+  }, [iConvMsgs, myName]);
+  useEffect(() => {
+    if (gConvMsgs?.length) setGMsgs(adaptMessages(gConvMsgs, myName));
+  }, [gConvMsgs, myName]);
 
-  // teammates finish group (pre-final) → auto greport
+  // When group AI credits run out, force the composer back to "Message team".
   useEffect(() => {
-    if (phase !== 'ireport' || gate !== 'pre-final' || !c) return;
-    const ts = others.map((o, i) =>
-      setTimeout(() => setGDone((d) => ({ ...d, [o.name]: true })), memDelay(i, 4) * 1000),
-    );
-    return () => ts.forEach(clearTimeout);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, gate, caseId]);
-  const othersGroupDone = others.length > 0 && others.every((o) => gDone[o.name]);
-  const groupDoneCount = others.filter((o) => gDone[o.name]).length + 1;
-  useEffect(() => {
-    if (phase === 'ireport' && gate === 'pre-final' && othersGroupDone) {
-      const t = setTimeout(() => {
-        setGate(null);
-        setRepTab('group');
-        setPhase('greport');
-      }, 900);
-      return () => clearTimeout(t);
+    if (phase === 'group' && (gCredit?.remaining ?? 1) <= 0 && gRecipient === 'ai') {
+      setGRecipient('group');
     }
+  }, [phase, gCredit, gRecipient]);
+
+  // ── pre-select the case the server already marked as selected (is_selected === 1) ──
+  useEffect(() => {
+    if (preselected.current || phase !== 'select') return;
+    const sel = cases.find((x) => x.selected);
+    if (sel) {
+      preselected.current = true;
+      setCaseId(sel.id); // highlights it (SELECTED / "Your pick") + enables Confirm
+    }
+  }, [cases, phase]);
+
+  // ── skip the picker: faculty-allotted, or a students_choose case already selected ──
+  // Once a case is selected (server is_selected === 1), don't show the picker again —
+  // open its brief directly.
+  useEffect(() => {
+    if (autoAdvanced.current || phase !== 'select' || cases.length === 0) return;
+    const selected = cases.find((x) => x.selected);
+    if (studentsChoose && !selected) return; // chooser, nothing selected yet → show picker
+    autoAdvanced.current = true;
+    setCaseId((selected ?? cases[0])?.id ?? null);
+    setPhase('brief');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, gate, othersGroupDone]);
+  }, [phase, cases, studentsChoose]);
+
+  // ── after selectCaseStudy: leave the picker once the group has formed ──
+  useEffect(() => {
+    if (confirming && gd?.group_id) {
+      setConfirming(false);
+      setPhase('brief'); // brief's resume/forming handling takes over
+    }
+  }, [confirming, gd]);
+
+  // ── resume: on entering a case, jump to the screen the server state implies ──
+  // (runs once per case entry; manual back-navigation afterwards is respected).
+  useEffect(() => {
+    if (resumed.current || phase !== 'brief' || !gd?.group_id) return;
+    resumed.current = true;
+    const target = resumeTarget();
+    if (target === 'greport') setRepTab('group');
+    if (target === 'ireport') setGate('pre-group');
+    if (target) {
+      setPolling(true);
+      setPhase(target);
+    }
+    // null → nothing started yet → stay on the launch screen (Start individual phase)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, gd, me, groupEval]);
+
+  // ── flow advance: the group report opens once group_evaluation lands ──
+  useEffect(() => {
+    if (polling && groupEval) {
+      setGate(null);
+      setRepTab('group');
+      setPhase('greport');
+      setPolling(false);
+    }
+  }, [polling, groupEval]);
+
+  // Once every member has submitted the group phase, evaluate + generate the report.
+  useEffect(() => {
+    if (!polling || !gd?.group_id || !groupSubmitted || groupEval || evalTriggered.current) return;
+    const allGroupDone = members.length > 0 && members.every((m) => groupDone(m));
+    if (!allGroupDone) return;
+    evalTriggered.current = true;
+    const gid = gd.group_id;
+    void (async () => {
+      try {
+        await caseStudyApi.generateGroupEvaluation({ group_id: gid });
+        await caseStudyApi.generateReport({ group_id: gid });
+      } finally {
+        await gdQ.refetch();
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [polling, groupSubmitted, groupEval, members]);
 
   const roleColorFor = (name: string): Tone =>
     name === 'Priya R.' ? ORANGE : name === 'Arjun K.' ? TONE : TONE;
-  const roleNameOf = (name: string): string => {
-    if (!c) return '';
-    const g = (c.groupMembers || []).find((x) => x.name === name);
-    const r = g && c.roles.find((rr) => rr.id === g.roleId);
-    return r ? r.name : '';
-  };
 
-  const startIndividual = (): void => {
-    if (!c) return;
-    setPhase('individual');
-    if (iMsgs.length === 0) {
-      const first = c.facilitator[0] ?? 'Let’s begin — what’s your first move in this role?';
-      setIMsgs([{ from: 'ai', text: first }]);
-      setIStep(1);
-      setIUsed(1);
+  // ── individual phase: create_conversation → conversation screen ──
+  // Confirm a chosen case study (students_choose): POST selectCaseStudy, then stay on
+  // the picker and poll viewGroupDetails — the advance effect moves on once a group forms.
+  const doConfirm = async (): Promise<void> => {
+    if (!caseId) return;
+    setConfirming(true);
+    try {
+      await caseStudyApi.selectCaseStudy({
+        assignment_id: assignmentId,
+        case_study_id: Number(caseId),
+        student_id: studentId,
+      });
+      setPolling(true);
+    } catch {
+      setConfirming(false); // allow retry
     }
   };
-  const aiReply = (step: number): string =>
-    (c && step < c.facilitator.length
-      ? c.facilitator[step]
-      : CS_PROBES[(step - (c?.facilitator.length ?? 0)) % CS_PROBES.length]) ?? '';
-  const sendI = (): void => {
-    if (!iInput.trim()) return;
+
+  const startIndividual = async (): Promise<void> => {
+    const groupId = gd?.group_id;
+    const csId = gd?.case_study?.id;
+    const roleId = me?.role?.id;
+    if (!groupId || !csId) return;
+    if (!isSolo && !roleId) return; // group requires a role
+    try {
+      const res = await caseStudyApi.createConversation({
+        group_id: groupId,
+        case_study_id: csId,
+        role_id: isSolo ? -1 : (roleId as number), // solo has no role → sentinel -1
+      });
+      setIConvId(res.conversation_id);
+      if (res.response) setIMsgs([{ from: 'ai', text: res.response }]);
+      setPolling(true); // begin the 15s poll
+      setPhase('individual');
+      await gdQ.refetch();
+    } catch {
+      // surfaced by the polled query's error state; stay on the launch screen
+    }
+  };
+
+  const sendI = async (): Promise<void> => {
     const txt = iInput.trim();
+    const convId = iConvId ?? me?.individual_conversation?.conversation_id ?? null;
+    if (!txt || !convId) return;
     setIInput('');
-    setIMsgs((m) => [...m, { from: 'student', text: txt }]);
-    if (A.aiCredits.individual - iUsed > 0) {
-      setTimeout(() => {
-        setIMsgs((m) => [...m, { from: 'ai', text: aiReply(iStep) }]);
-        setIStep((s) => s + 1);
-        setIUsed((u) => u + 1);
-      }, 500);
+    setIMsgs((m) => [...m, { from: 'student', text: txt }]); // optimistic
+    setAiTyping(true); // show "Typing…" until the poll returns the AI reply
+    try {
+      await caseStudyApi.individualDialogue({ conversation_id: convId, message: txt });
+    } finally {
+      await gdQ.refetch(); // pull the authoritative transcript + reset the 15s timer
+      setAiTyping(false);
     }
   };
 
-  const startGroup = (): void => {
-    if (!c) return;
+  // ── group phase: create_group_conversation → group chat screen ──
+  const startGroup = async (): Promise<void> => {
+    const groupId = gd?.group_id;
+    const csId = gd?.case_study?.id;
+    if (!groupId || !csId) return;
+    try {
+      const res = await caseStudyApi.createGroupConversation({
+        group_id: groupId,
+        case_study_id: csId,
+      });
+      if (res.initial_message) setGMsgs([{ from: 'ai', text: res.initial_message }]);
+    } catch {
+      // ignore — the next poll reflects group state
+    }
     setGate(null);
     setPhase('group');
-    if (gMsgs.length === 0) {
-      (c.groupScript || []).forEach((s, k) =>
-        setTimeout(
-          () =>
-            setGMsgs((m) => [
-              ...m,
-              s.who === 'ai'
-                ? { from: 'ai', text: s.text }
-                : { from: 'member', who: s.who, role: roleNameOf(s.who), text: s.text },
-            ]),
-          600 * (k + 1),
-        ),
-      );
-    }
+    await gdQ.refetch();
   };
-  const sendG = (): void => {
-    if (!gInput.trim()) return;
+
+  const sendG = async (): Promise<void> => {
     const txt = gInput.trim();
+    const groupId = gd?.group_id;
+    if (!txt || !groupId) return;
+    const aiOn = gRecipient === 'ai';
     setGInput('');
-    setGMsgs((m) => [...m, { from: 'student', text: txt }]);
-    if (gRecipient === 'ai' && A.aiCredits.group - gUsed > 0) {
-      setTimeout(() => {
-        setGMsgs((m) => [
-          ...m,
-          { from: 'ai', text: GROUP_PROBES[gUsed % GROUP_PROBES.length] ?? '' },
-        ]);
-        setGUsed((u) => u + 1);
-      }, 550);
-    } else if (others.length) {
-      const o = others[(iUsed + gUsed) % others.length];
-      if (o) {
-        setTimeout(
-          () =>
-            setGMsgs((m) => [
-              ...m,
-              {
-                from: 'member',
-                who: o.name,
-                role: roleNameOf(o.name),
-                text: PEER_ACKS[(gUsed + m.length) % PEER_ACKS.length] ?? '',
-              },
-            ]),
-          1100,
-        );
-      }
+    setGMsgs((m) => [...m, { from: 'student', text: txt }]); // optimistic
+    if (aiOn) setAiTyping(true); // only the AI replies — teammate messages don't
+    try {
+      await caseStudyApi.groupDialogue({ group_id: groupId, message: txt, ai_enabled: aiOn });
+    } finally {
+      await gdQ.refetch();
+      if (aiOn) setAiTyping(false);
     }
   };
 
-  const doSubmitI = (): void => {
+  const doSubmitI = async (): Promise<void> => {
     setConfirmSubmit(null);
-    if (isSolo) setPhase('soloreport');
-    else {
+    setProcessing(true); // blocking loader until the eval (solo: report) responds
+    const convId = iConvId ?? me?.individual_conversation?.conversation_id ?? null;
+    const groupId = gd?.group_id;
+    try {
+      if (convId) await caseStudyApi.submitIndividual({ conversation_id: convId });
+      if (me?.student_id && groupId) {
+        await caseStudyApi.generateIndividualEvaluation({
+          student_id: me.student_id,
+          group_id: groupId,
+        });
+      }
+      // Solo mode: there's no group phase — generate the report straight away.
+      if (isSolo && groupId) {
+        await caseStudyApi.generateReport({ group_id: groupId });
+      }
+    } catch {
+      // ignore; the poll reflects submission state
+    }
+    await gdQ.refetch();
+    if (isSolo) {
+      setPhase('soloreport');
+      setPolling(false); // solo flow ends at the report
+    } else {
       setGate('pre-group');
       setPhase('ireport');
     }
+    setProcessing(false);
   };
-  const doSubmitG = (): void => {
+
+  const doSubmitG = async (): Promise<void> => {
     setConfirmSubmit(null);
-    setGate('pre-final');
-    setPhase('ireport');
+    const groupId = gd?.group_id;
+    if (!groupId) return;
+    setProcessing(true); // blocking loader through submit → evaluate → report
+    setGroupSubmitted(true);
+    let evaluated = false;
+    try {
+      const res = await caseStudyApi.submitGroup({ group_id: groupId });
+      // If everyone has already submitted, evaluate + generate the report now.
+      const allIn = res.can_evaluate || res.group_status?.pending_members?.length === 0;
+      if (allIn && !evalTriggered.current) {
+        evalTriggered.current = true;
+        evaluated = true;
+        await caseStudyApi.generateGroupEvaluation({ group_id: groupId });
+        await caseStudyApi.generateReport({ group_id: groupId });
+      }
+    } catch {
+      // ignore; the poll-driven effect retries the evaluation when all submit
+    }
+    await gdQ.refetch();
+    if (evaluated) {
+      setRepTab('group');
+      setPhase('greport'); // report ready → go straight to the group report
+      setPolling(false);
+    } else {
+      setGate('pre-final'); // others still pending → waiting screen
+      setPhase('ireport');
+    }
+    setProcessing(false);
   };
 
   // ════════════ REPORT SUB-VIEWS ════════════
@@ -245,15 +586,14 @@ export const CaseStudyScreen = (): JSX.Element => {
         <Card>
           <SecHead label="Performance dimensions" />
           {CS_DIMS.map((d, i) => {
-            const v = rep.dimensions[i] ?? 0;
-            const pct = i === 0 ? Math.min(100, v * 3) : v;
+            const v = rep.dimensions[i] ?? 0; // dimension_scores are already 0–100
             return (
               <View key={d} style={{ marginBottom: i < CS_DIMS.length - 1 ? 10 : 0 }}>
                 <View style={styles.rowBetween}>
                   <Text style={styles.dimLabel}>{d}</Text>
-                  <Text style={styles.dimVal}>{i === 0 ? `${v}%` : v}</Text>
+                  <Text style={styles.dimVal}>{v}</Text>
                 </View>
-                <Bar value={pct} color={TONE.solid} />
+                <Bar value={Math.min(100, v)} color={TONE.solid} />
               </View>
             );
           })}
@@ -262,13 +602,17 @@ export const CaseStudyScreen = (): JSX.Element => {
           <SecHead label="Rubric" />
           <RubricRows rows={rep.rubric} />
         </Card>
-        <CardList label="Strengths" items={rep.strengths} color={ST.success} icon="check" />
-        <CardList
-          label="Where to push further"
-          items={rep.improve}
-          color={ORANGE.solid}
-          icon="arrowUp"
-        />
+        {rep.strengths.length ? (
+          <CardList label="Strengths" items={rep.strengths} color={ST.success} icon="check" />
+        ) : null}
+        {rep.improve.length ? (
+          <CardList
+            label="Where to push further"
+            items={rep.improve}
+            color={ORANGE.solid}
+            icon="arrowUp"
+          />
+        ) : null}
         {rep.findings?.map((f, i) => (
           <Card key={i}>
             <SecHead label={f.head} />
@@ -317,13 +661,17 @@ export const CaseStudyScreen = (): JSX.Element => {
             );
           })}
         </Card>
-        <CardList label="Group strengths" items={g.strengths} color={ST.success} icon="check" />
-        <CardList
-          label="As a team, improve"
-          items={g.improve}
-          color={ORANGE.solid}
-          icon="arrowUp"
-        />
+        {g.strengths.length ? (
+          <CardList label="Group strengths" items={g.strengths} color={ST.success} icon="check" />
+        ) : null}
+        {g.improve.length ? (
+          <CardList
+            label="As a team, improve"
+            items={g.improve}
+            color={ORANGE.solid}
+            icon="arrowUp"
+          />
+        ) : null}
         {transcriptBtn('group')}
       </>
     );
@@ -344,25 +692,20 @@ export const CaseStudyScreen = (): JSX.Element => {
   );
 
   // ════════════ OVERLAYS ════════════
-  const briefDrawer =
-    briefOpen && c && myRole ? (
-      <View style={styles.overlay}>
-        <Touchable
-          accessibilityLabel="Close"
-          onPress={() => setBriefOpen(false)}
-          style={StyleSheet.absoluteFill}
-        >
-          <View />
-        </Touchable>
-        <View style={styles.drawer}>
-          <View style={styles.drawerHead}>
+  const briefDrawer = (
+    <SlideDrawer open={!!(briefOpen && c && myRole)} onClose={() => setBriefOpen(false)}>
+      {c && myRole ? (
+        <>
+          <View style={[styles.drawerHead, { paddingTop: insets.top + 14 }]}>
             <View style={styles.drawerIcon}>
               <Icon.docs size={15} color={TONE.solid} />
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={styles.drawerTitle}>Case brief</Text>
               <Text style={styles.drawerSub} numberOfLines={1}>
-                {c.subject} · {c.bloom} · diff {c.difficulty}/5
+                {[c.subject, c.bloom, c.difficulty > 0 ? `diff ${c.difficulty}/5` : '']
+                  .filter(Boolean)
+                  .join(' · ')}
               </Text>
             </View>
             <Touchable
@@ -373,7 +716,9 @@ export const CaseStudyScreen = (): JSX.Element => {
               <Icon.x size={15} color={T.muted} />
             </Touchable>
           </View>
-          <ScrollView contentContainerStyle={{ padding: 16, gap: 15 }}>
+          <ScrollView
+            contentContainerStyle={{ padding: 16, gap: 15, paddingBottom: insets.bottom + 24 }}
+          >
             <Text style={styles.briefTitle}>{c.title}</Text>
             <View>
               <Text style={styles.eyebrow}>THE SCENARIO</Text>
@@ -387,18 +732,20 @@ export const CaseStudyScreen = (): JSX.Element => {
                 </Text>
               </View>
             </View>
-            <View style={styles.roleBox}>
-              <Text style={[styles.eyebrow, { color: TONE.ink }]}>YOUR ROLE</Text>
-              <Text style={styles.roleName}>{myRole.name}</Text>
-              <Text style={styles.bodyMuted}>{myRole.persona}</Text>
-              <Text style={[styles.eyebrow, { color: TONE.ink, marginTop: 9 }]}>YOUR TASKS</Text>
-              {myRole.tasks.map((t, i) => (
-                <View key={i} style={styles.listItem}>
-                  <Text style={{ color: TONE.solid }}>•</Text>
-                  <Text style={styles.bodyInk}>{t}</Text>
-                </View>
-              ))}
-            </View>
+            {myRole.name ? (
+              <View style={styles.roleBox}>
+                <Text style={[styles.eyebrow, { color: TONE.ink }]}>YOUR ROLE</Text>
+                <Text style={styles.roleName}>{myRole.name}</Text>
+                <Text style={styles.bodyMuted}>{myRole.persona}</Text>
+                <Text style={[styles.eyebrow, { color: TONE.ink, marginTop: 9 }]}>YOUR TASKS</Text>
+                {myRole.tasks.map((t, i) => (
+                  <View key={i} style={styles.listItem}>
+                    <Text style={{ color: TONE.solid }}>•</Text>
+                    <Text style={styles.bodyInk}>{t}</Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
             <View>
               <Text style={styles.eyebrow}>OBJECTIVES</Text>
               {c.objectives.map((o, i) => (
@@ -409,23 +756,17 @@ export const CaseStudyScreen = (): JSX.Element => {
               ))}
             </View>
           </ScrollView>
-        </View>
-      </View>
-    ) : null;
+        </>
+      ) : null}
+    </SlideDrawer>
+  );
 
   const tMsgs = transcript === 'individual' ? iMsgs : transcript === 'group' ? gMsgs : [];
-  const transcriptDrawer =
-    transcript && c ? (
-      <View style={styles.overlay}>
-        <Touchable
-          accessibilityLabel="Close"
-          onPress={() => setTranscript(null)}
-          style={StyleSheet.absoluteFill}
-        >
-          <View />
-        </Touchable>
-        <View style={styles.drawer}>
-          <View style={styles.drawerHead}>
+  const transcriptDrawer = (
+    <SlideDrawer open={!!(transcript && c)} onClose={() => setTranscript(null)}>
+      {transcript && c ? (
+        <>
+          <View style={[styles.drawerHead, { paddingTop: insets.top + 14 }]}>
             <View style={styles.drawerIcon}>
               {transcript === 'group' ? (
                 <Icon.users size={15} color={TONE.solid} />
@@ -447,16 +788,19 @@ export const CaseStudyScreen = (): JSX.Element => {
               <Icon.x size={15} color={T.muted} />
             </Touchable>
           </View>
-          <ScrollView contentContainerStyle={{ padding: 16, gap: 11 }}>
+          <ScrollView
+            contentContainerStyle={{ padding: 16, gap: 11, paddingBottom: insets.bottom + 24 }}
+          >
             {tMsgs.length === 0 ? (
               <Text style={styles.emptyMsg}>No messages were exchanged.</Text>
             ) : (
               tMsgs.map((m, i) => <MsgBubble key={i} m={m} roleColorFor={roleColorFor} />)
             )}
           </ScrollView>
-        </View>
-      </View>
-    ) : null;
+        </>
+      ) : null}
+    </SlideDrawer>
+  );
 
   const confirmModal = confirmSubmit ? (
     <View style={styles.modalOverlay}>
@@ -483,7 +827,7 @@ export const CaseStudyScreen = (): JSX.Element => {
                 : 'Submit individual phase'
           }
           height={46}
-          onPress={() => (confirmSubmit === 'group' ? doSubmitG() : doSubmitI())}
+          onPress={() => void (confirmSubmit === 'group' ? doSubmitG() : doSubmitI())}
         />
         <Touchable
           accessibilityLabel="Keep working"
@@ -496,530 +840,678 @@ export const CaseStudyScreen = (): JSX.Element => {
     </View>
   ) : null;
 
-  // ════════════ SELECT ════════════
-  if (phase === 'select') {
-    const available = A.cases.filter((x) => x.status !== 'completed');
-    const completed = A.cases.filter((x) => x.status === 'completed');
-    const renderCard = (x: CaseItem, done: boolean): JSX.Element => {
-      const picked = x.id === caseId;
-      return (
-        <Touchable
-          key={x.id}
-          accessibilityLabel={x.title}
-          disabled={done}
-          onPress={() => !done && setCaseId(x.id)}
-          style={[
-            styles.caseCard,
-            { borderColor: picked ? TONE.solid : T.line, opacity: done ? 0.85 : 1 },
-          ]}
-        >
-          <View style={styles.caseTags}>
-            <Chip
-              mono
-              color={x.mode === 'solo' ? ORANGE.ink : TONE.ink}
-              bg={x.mode === 'solo' ? ORANGE.soft : TONE.soft}
-            >
-              {x.mode === 'solo' ? 'Solo' : 'Group'}
-            </Chip>
-            <Chip mono>{x.bloom}</Chip>
-            {done ? (
-              <View style={[styles.statusPill, { backgroundColor: ST.successSoft }]}>
-                <Icon.check size={10} color={ST.success} />
-                <Text style={[styles.statusText, { color: ST.success }]}>COMPLETED</Text>
-              </View>
-            ) : picked ? (
-              <View style={[styles.statusPill, { backgroundColor: TONE.solid }]}>
-                <Icon.check size={10} color={inkOn(TONE.solid)} />
-                <Text style={[styles.statusText, { color: inkOn(TONE.solid) }]}>SELECTED</Text>
-              </View>
-            ) : (
-              <Text style={styles.availText}>AVAILABLE</Text>
-            )}
-          </View>
-          <Text style={styles.caseTitle}>{x.title}</Text>
-          <Text style={styles.caseSubject}>{x.subject}</Text>
-          <Text style={styles.caseScenario} numberOfLines={2}>
-            {x.scenario}
-          </Text>
-          <View style={styles.caseMeta}>
-            <View style={styles.row2}>
-              <Stars n={x.difficulty} max={5} color={TONE.solid} />
-              <Text style={styles.metaMuted}>{diffMeta(x.difficulty)}</Text>
-            </View>
-            <View style={styles.row2}>
-              <Icon.clock size={12} color={T.mutedSoft} />
-              <Text style={styles.metaMuted}>{x.durationMins}m</Text>
-            </View>
-            {done && x.result ? (
-              <Text style={styles.pickRight}>
-                Indiv {x.result.individualScore} · Grp {x.result.groupScore}
-              </Text>
-            ) : picked ? (
-              <Text style={[styles.pickRight, { color: TONE.ink }]}>Your pick</Text>
-            ) : (
-              <View style={[styles.row2, styles.pickRightWrap]}>
-                <Text style={[styles.pickRight, { color: TONE.ink }]}>Pick this</Text>
-                <Icon.arrowRight size={12} color={TONE.solid} />
-              </View>
-            )}
-          </View>
-        </Touchable>
-      );
-    };
-    return (
-      <View style={[styles.screen, { paddingTop: insets.top }]}>
-        <PageHeader
-          title="Choose your case"
-          subtitle={`${A.title} · ${A.from}`}
-          onBack={onBack}
-          right={<TimerPill secs={selectSecs} label="closes in" />}
-        />
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 120 }}>
-          <View style={styles.infoBanner}>
-            <Icon.clock size={15} color={TONE.solid} />
-            <Text style={styles.infoText}>
-              Selection is open — you can change your pick until{' '}
-              <Text style={{ fontFamily: FONTS.sansBold }}>
-                {A.selectClosesAt.replace('Today · ', '')}
-              </Text>
-              . Your role is revealed when the case begins.
-            </Text>
-          </View>
-          <Text style={styles.groupLabel}>AVAILABLE · {available.length}</Text>
-          <View style={{ gap: 12 }}>{available.map((x) => renderCard(x, false))}</View>
-          {completed.length > 0 ? (
-            <>
-              <Text style={[styles.groupLabel, { marginTop: 20 }]}>
-                COMPLETED · {completed.length}
-              </Text>
-              <View style={{ gap: 12 }}>{completed.map((x) => renderCard(x, true))}</View>
-            </>
-          ) : null}
-        </ScrollView>
-        <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
-          <PrimaryButton
-            label={caseId ? 'Confirm this case' : 'Pick a case to continue'}
-            icon={caseId ? 'check' : null}
-            disabled={!caseId}
-            onPress={() => caseId && setPhase('brief')}
-          />
-        </View>
-      </View>
-    );
-  }
-
-  if (!c || !myRole) return <View style={styles.screen} />;
-
-  // ════════════ BRIEF ════════════
-  if (phase === 'brief') {
-    return (
-      <View style={[styles.screen, { paddingTop: insets.top }]}>
-        <PageHeader
-          title={c.title}
-          subtitle={`${c.subject} · ${A.from}`}
-          onBack={() => setPhase('select')}
-        />
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 120, gap: 13 }}>
-          <View style={styles.chipRow}>
-            <Chip mono color={TONE.ink} bg={TONE.soft}>
-              {c.mode === 'group' ? `Group of ${c.groupMembers.length}` : 'Solo case'}
-            </Chip>
-            <Chip mono>{c.bloom}</Chip>
-            <Chip mono>{c.durationMins} min</Chip>
-          </View>
-          <Card>
-            <SecHead label="Scenario" />
-            <Text style={styles.bodyInk}>{c.scenario}</Text>
-            <Text style={[styles.bodyMuted, styles.contextDivider]}>{c.context}</Text>
-          </Card>
-          <Card>
-            <SecHead label="Objectives" />
-            <View style={{ gap: 7 }}>
-              {c.objectives.map((o, i) => (
-                <View key={i} style={styles.listItem}>
-                  <Icon.target size={14} color={TONE.solid} style={{ marginTop: 1 }} />
-                  <Text style={styles.bodyMuted}>{o}</Text>
-                </View>
-              ))}
-            </View>
-          </Card>
-          <View style={styles.roleBox}>
-            <View style={styles.row2}>
-              <Icon.user size={15} color={TONE.solid} />
-              <Text style={[styles.eyebrow, { color: TONE.ink, marginBottom: 0 }]}>YOUR ROLE</Text>
-            </View>
-            <Text style={[styles.roleName, { marginTop: 8 }]}>{myRole.name}</Text>
-            <Text style={styles.bodyMuted}>{myRole.persona}</Text>
-            <Text style={[styles.eyebrow, { color: TONE.ink, marginTop: 10 }]}>YOUR TASKS</Text>
-            {myRole.tasks.map((t, i) => (
-              <View key={i} style={styles.listItem}>
-                <Text style={{ color: TONE.solid }}>•</Text>
-                <Text style={styles.bodyInk}>{t}</Text>
-              </View>
-            ))}
-          </View>
-          {c.mode === 'group' ? (
-            <Card>
-              <SecHead label="Your team" eyebrow={`${c.roles.length} roles`} />
-              {c.groupMembers.map((g, i) => {
-                const role = c.roles.find((r) => r.id === g.roleId);
-                const col = g.me ? TONE : roleColorFor(g.name);
-                return (
-                  <View
-                    key={i}
-                    style={[
-                      styles.teamRow,
-                      i < c.groupMembers.length - 1 ? styles.teamRowBorder : null,
-                    ]}
-                  >
-                    <Avatar
-                      initials={g.me ? 'AM' : (g.av ?? initialsOf(g.name))}
-                      size={32}
-                      color={col.solid}
-                    />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.teamName}>{g.me ? 'You' : g.name}</Text>
-                      <Text style={styles.teamRole}>{role?.name ?? ''}</Text>
-                    </View>
-                  </View>
-                );
-              })}
-            </Card>
-          ) : null}
-          <View style={styles.aiNote}>
-            <Icon.sparkles size={15} color={TONE.solid} style={{ marginTop: 1 }} />
-            <Text style={styles.bodyMuted}>
-              An AI facilitator plays the scenario in role. You have{' '}
-              <Text style={{ color: T.ink, fontFamily: FONTS.sansSemibold }}>
-                {A.aiCredits.individual} AI replies
-              </Text>{' '}
-              in the individual phase
-              {c.mode === 'group' ? ` and ${A.aiCredits.group} in the group phase` : ''}.
-            </Text>
-          </View>
-        </ScrollView>
-        <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
-          <PrimaryButton label="Start individual phase" icon="play" onPress={startIndividual} />
-        </View>
-      </View>
-    );
-  }
-
-  // ════════════ INDIVIDUAL / GROUP CHAT ════════════
-  if (phase === 'individual' || phase === 'group') {
-    const isI = phase === 'individual';
-    const used = isI ? iUsed : gUsed;
-    const cap = isI ? A.aiCredits.individual : A.aiCredits.group;
-    const left = cap - used;
-    const msgs = isI ? iMsgs : gMsgs;
-    const input = isI ? iInput : gInput;
-    const setInput = isI ? setIInput : setGInput;
-    const send = isI ? sendI : sendG;
-    return (
-      <View style={[styles.screen, { paddingTop: insets.top }]}>
-        <View style={styles.chatHead}>
-          <View style={styles.row2}>
-            <Touchable
-              accessibilityLabel="Back"
-              onPress={() => setPhase(isI ? 'brief' : 'ireport')}
-              style={styles.chatBack}
-            >
-              <Icon.chevronLeft size={16} color={T.muted} />
-            </Touchable>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.chatTitle}>{isI ? 'Individual phase' : 'Group phase'}</Text>
-              <Text style={styles.chatSub} numberOfLines={1}>
-                you are {myRole.name}
-              </Text>
-            </View>
-            <CreditChip left={left} total={cap} />
-            <TimerPill secs={caseSecs} />
-          </View>
+  // Each phase returns its own screen; renderBody() picks one and the wrapper below
+  // animates the transition between them.
+  const renderBody = (): JSX.Element => {
+    // ════════════ SELECT ════════════
+    if (phase === 'select') {
+      const available = cases.filter((x) => x.status !== 'completed');
+      const completed = cases.filter((x) => x.status === 'completed');
+      // Selection can't begin until the selection window opens.
+      const selectionNotOpen = selStartMs !== null && now < selStartMs;
+      const renderCard = (x: CaseItem, done: boolean): JSX.Element => {
+        const picked = x.id === caseId;
+        const locked = done || selectionNotOpen || confirming;
+        return (
           <Touchable
-            accessibilityLabel="View case brief"
-            onPress={() => setBriefOpen(true)}
-            style={styles.briefBtn}
+            key={x.id}
+            accessibilityLabel={x.title}
+            disabled={locked}
+            onPress={() => !locked && setCaseId(x.id)}
+            style={[
+              styles.caseCard,
+              {
+                borderColor: picked ? TONE.solid : T.line,
+                opacity: locked ? (done ? 0.85 : 0.55) : 1,
+              },
+            ]}
           >
-            <Icon.docs size={13} color={TONE.solid} />
-            <Text style={styles.briefBtnText}>View case brief & your role</Text>
+            <View style={styles.caseTags}>
+              <Chip
+                mono
+                color={x.mode === 'solo' ? ORANGE.ink : TONE.ink}
+                bg={x.mode === 'solo' ? ORANGE.soft : TONE.soft}
+              >
+                {x.mode === 'solo' ? 'Solo' : 'Group'}
+              </Chip>
+              {x.bloom ? <Chip mono>{x.bloom}</Chip> : null}
+              {done ? (
+                <View style={[styles.statusPill, { backgroundColor: ST.successSoft }]}>
+                  <Icon.check size={10} color={ST.success} />
+                  <Text style={[styles.statusText, { color: ST.success }]}>COMPLETED</Text>
+                </View>
+              ) : picked ? (
+                <View style={[styles.statusPill, { backgroundColor: TONE.solid }]}>
+                  <Icon.check size={10} color={inkOn(TONE.solid)} />
+                  <Text style={[styles.statusText, { color: inkOn(TONE.solid) }]}>SELECTED</Text>
+                </View>
+              ) : (
+                <Text style={styles.availText}>AVAILABLE</Text>
+              )}
+            </View>
+            <Text style={styles.caseTitle}>{x.title}</Text>
+            <Text style={styles.caseSubject}>{x.subject}</Text>
+            <Text style={styles.caseScenario} numberOfLines={2}>
+              {x.scenario}
+            </Text>
+            <View style={styles.caseMeta}>
+              {x.difficulty > 0 ? (
+                <View style={styles.row2}>
+                  <Stars n={x.difficulty} max={5} color={TONE.solid} />
+                  <Text style={styles.metaMuted}>{diffMeta(x.difficulty)}</Text>
+                </View>
+              ) : null}
+              {x.durationMins > 0 ? (
+                <View style={styles.row2}>
+                  <Icon.clock size={12} color={T.mutedSoft} />
+                  <Text style={styles.metaMuted}>{x.durationMins}m</Text>
+                </View>
+              ) : null}
+              {done ? (
+                x.result ? (
+                  <Text style={styles.pickRight}>
+                    Indiv {x.result.individualScore} · Grp {x.result.groupScore}
+                  </Text>
+                ) : null
+              ) : picked ? (
+                <Text style={[styles.pickRight, { color: TONE.ink }]}>Your pick</Text>
+              ) : (
+                <View style={[styles.row2, styles.pickRightWrap]}>
+                  <Text style={[styles.pickRight, { color: TONE.ink }]}>Pick this</Text>
+                  <Icon.arrowRight size={12} color={TONE.solid} />
+                </View>
+              )}
+            </View>
           </Touchable>
-        </View>
-        <ScrollView
-          ref={isI ? iScrollRef : gScrollRef}
-          contentContainerStyle={{ padding: 16, gap: 12 }}
-        >
-          {msgs.map((m, i) => (
-            <MsgBubble key={i} m={m} roleColorFor={roleColorFor} />
-          ))}
-          {!isI && msgs.length > 0 ? (
-            <Text style={styles.teammatesNote}>
-              Your teammates are in the room · {others.map((o) => o.name.split(' ')[0]).join(', ')}
-            </Text>
-          ) : null}
-        </ScrollView>
-        <View style={[styles.inputArea, { paddingBottom: insets.bottom + 10 }]}>
-          {!isI ? (
-            <View style={styles.recipientRow}>
-              {(
-                [
-                  ['group', 'Message team'],
-                  ['ai', `Ask AI · ${left}`],
-                ] as const
-              ).map(([k, l]) => {
-                const on = gRecipient === k;
-                return (
-                  <Touchable
-                    key={k}
-                    accessibilityLabel={l}
-                    onPress={() => setGRecipient(k)}
-                    style={[
-                      styles.recipientBtn,
-                      {
-                        borderColor: on ? TONE.solid : T.line,
-                        backgroundColor: on ? TONE.soft : T.surface,
-                      },
-                    ]}
-                  >
-                    {k === 'ai' ? (
-                      <Icon.sparkles size={12} color={on ? TONE.solid : T.muted} />
-                    ) : (
-                      <Icon.users size={12} color={on ? TONE.solid : T.muted} />
-                    )}
-                    <Text style={[styles.recipientText, { color: on ? TONE.ink : T.muted }]}>
-                      {l}
-                    </Text>
-                  </Touchable>
-                );
-              })}
-            </View>
-          ) : null}
-          <View style={styles.inputRow}>
-            <TextInput
-              value={input}
-              onChangeText={(v) => setInput(v.slice(0, CS_MAX))}
-              maxLength={CS_MAX}
-              multiline
-              placeholder={
-                isI
-                  ? 'Respond in role…'
-                  : gRecipient === 'ai'
-                    ? 'Ask the facilitator…'
-                    : 'Message your team…'
-              }
-              placeholderTextColor={T.mutedSoft}
-              style={styles.textInput}
+        );
+      };
+      return (
+        <View style={[styles.screen, { paddingTop: insets.top }]}>
+          <PageHeader
+            title="Choose your case"
+            subtitle={headCase?.subject || undefined}
+            onBack={onBack}
+            right={<TimerPill secs={timerSecs} label={timerLabel} />}
+          />
+          {detailQ.isLoading || (!studentsChoose && cases.length > 0) ? (
+            // faculty-allotted shows a loader here while it auto-advances to the brief
+            <Loader />
+          ) : detailQ.isError ? (
+            <ErrorState onRetry={() => void detailQ.refetch()} />
+          ) : (
+            <ScrollView
+              style={styles.flex1}
+              contentContainerStyle={{ padding: 16, paddingBottom: 24 }}
+            >
+              <View style={styles.infoBanner}>
+                <Icon.clock size={15} color={TONE.solid} />
+                <Text style={styles.infoText}>
+                  {selectionBanner.pre}
+                  {selectionBanner.bold ? (
+                    <Text style={{ fontFamily: FONTS.sansBold }}>{selectionBanner.bold}</Text>
+                  ) : null}
+                  {selectionBanner.post}
+                </Text>
+              </View>
+              <Text style={styles.groupLabel}>AVAILABLE · {available.length}</Text>
+              <View style={{ gap: 12 }}>{available.map((x) => renderCard(x, false))}</View>
+              {completed.length > 0 ? (
+                <>
+                  <Text style={[styles.groupLabel, { marginTop: 20 }]}>
+                    COMPLETED · {completed.length}
+                  </Text>
+                  <View style={{ gap: 12 }}>{completed.map((x) => renderCard(x, true))}</View>
+                </>
+              ) : null}
+            </ScrollView>
+          )}
+          <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
+            <PrimaryButton
+              label={caseId ? 'Confirm this case' : 'Pick a case to continue'}
+              icon={caseId ? 'check' : null}
+              disabled={!caseId || confirming}
+              loading={confirming}
+              onPress={() => void doConfirm()}
             />
-            <Touchable
-              accessibilityLabel="Send"
-              disabled={!input.trim()}
-              onPress={send}
-              style={[styles.sendBtn, { opacity: input.trim() ? 1 : 0.5 }]}
-            >
-              <Icon.arrowUp size={17} color={inkOn(TONE.solid)} />
-            </Touchable>
-          </View>
-          <View style={styles.rowBetween}>
-            <Touchable
-              accessibilityLabel={`Submit ${isI ? 'individual' : 'group'}`}
-              onPress={() => setConfirmSubmit(isI ? 'individual' : 'group')}
-              style={styles.submitChip}
-            >
-              <Icon.check size={13} color={TONE.solid} />
-              <Text style={styles.submitChipText}>Submit {isI ? 'individual' : 'group'}</Text>
-            </Touchable>
-            <Text
-              style={[
-                styles.charCount,
-                { color: input.length >= CS_MAX ? ST.danger : T.mutedSoft },
-              ]}
-            >
-              {input.length}/{CS_MAX}
-            </Text>
           </View>
         </View>
-        {briefDrawer}
-        {transcriptDrawer}
-        {confirmModal}
-      </View>
-    );
-  }
+      );
+    }
 
-  // ════════════ SOLO REPORT ════════════
-  if (phase === 'soloreport') {
-    return (
-      <View style={[styles.screen, { paddingTop: insets.top }]}>
-        <PageHeader title="Your report" subtitle={`${c.title} · ${myRole.name}`} onBack={onBack} />
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 13 }}>
-          {renderIndividualReport()}
-        </ScrollView>
-        <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
-          <PrimaryButton label="Done" height={46} onPress={onBack} />
+    // ════════════ BRIEF — pre-content states ════════════
+    // These don't need the picked role/team, so they MUST come before the
+    // (!c || !myRole) guard — the role isn't assigned while the group is forming.
+    if (phase === 'brief') {
+      if (gdQ.isError) {
+        return (
+          <View style={[styles.screen, { paddingTop: insets.top }]}>
+            <PageHeader title="Case study" onBack={onBack} />
+            <ErrorState onRetry={() => void gdQ.refetch()} />
+          </View>
+        );
+      }
+      // Groups still being formed → back arrow + centered "Groups are being formed".
+      if (forming) {
+        return (
+          <View style={[styles.screen, { paddingTop: insets.top }]}>
+            <PageHeader title="Case study" onBack={onBack} />
+            <View style={styles.formingFull}>
+              <View style={styles.formingIcon}>
+                <Icon.refresh size={26} color={TONE.solid} />
+              </View>
+              <Text style={styles.formingTitle}>Groups are being formed</Text>
+            </View>
+          </View>
+        );
+      }
+      // Hold a loader until viewGroupDetails resolves (and any resume jump settles).
+      if (!gd || (!resumed.current && resumeTarget() !== null)) {
+        return (
+          <View style={[styles.screen, { paddingTop: insets.top }]}>
+            <PageHeader title="Case study" onBack={onBack} />
+            <Loader />
+          </View>
+        );
+      }
+    }
+
+    // Unexpected/transient state — never blank: header (back) + loader.
+    if (!c || !myRole) {
+      return (
+        <View style={[styles.screen, { paddingTop: insets.top }]}>
+          <PageHeader title="Case study" onBack={onBack} />
+          <Loader />
         </View>
-        {transcriptDrawer}
-      </View>
-    );
-  }
+      );
+    }
 
-  // ════════════ INDIVIDUAL REPORT + GATE ════════════
-  if (phase === 'ireport') {
-    const preGroup = gate === 'pre-group';
-    const total = c.groupMembers.length;
-    const doneN = preGroup ? indivDoneCount : groupDoneCount;
-    const ready = preGroup ? othersIndivDone : othersGroupDone;
-    const pct = Math.round((doneN / total) * 100);
-    return (
-      <View style={[styles.screen, { paddingTop: insets.top }]}>
-        <PageHeader
-          title="Your individual report"
-          subtitle={`${c.title} · ${myRole.name}`}
-          onBack={onBack}
-          right={preGroup ? <TimerPill secs={caseSecs} /> : undefined}
-        />
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 13 }}>
-          <View style={styles.gateCard}>
-            <View style={styles.gateTop}>
-              <View style={styles.gateIcon}>
-                {ready && preGroup ? (
-                  <Icon.users size={18} color={TONE.solid} />
-                ) : (
-                  <Icon.refresh size={17} color={TONE.solid} />
-                )}
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.gateTitle}>
-                  {preGroup
-                    ? ready
-                      ? 'Your group is ready'
-                      : 'Group phase opens when everyone finishes'
-                    : ready
-                      ? 'Everyone is in — opening group report'
-                      : 'Finalizing your group report'}
-                </Text>
-                <Text style={styles.gateSub}>
-                  {preGroup
-                    ? 'Meanwhile, here is your individual report below.'
-                    : 'Your group report opens automatically once every member submits.'}
-                </Text>
-              </View>
-              <Text style={styles.gateCount}>
-                {doneN}/{total}
-              </Text>
+    // ════════════ BRIEF ════════════
+    if (phase === 'brief') {
+      return (
+        <View style={[styles.screen, { paddingTop: insets.top }]}>
+          <PageHeader title={c.title} subtitle={c.subject || undefined} onBack={onBack} />
+          <ScrollView
+            style={styles.flex1}
+            contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 13 }}
+          >
+            <View style={styles.chipRow}>
+              <Chip mono color={TONE.ink} bg={TONE.soft}>
+                {c.mode === 'group' ? `Group of ${c.groupMembers.length}` : 'Solo case'}
+              </Chip>
+              {c.bloom ? <Chip mono>{c.bloom}</Chip> : null}
+              {c.durationMins > 0 ? <Chip mono>{c.durationMins} min</Chip> : null}
             </View>
-            <View style={{ marginVertical: 12 }}>
-              <Bar value={pct} color={TONE.solid} height={7} />
-            </View>
-            <View style={styles.gateMembers}>
-              {c.groupMembers.map((g, i) => {
-                const me = g.me;
-                const col = me ? TONE : roleColorFor(g.name);
-                const isDone = me || (preGroup ? iDone[g.name] : gDone[g.name]);
-                return (
-                  <View key={i} style={styles.row2}>
-                    <View>
-                      <Avatar
-                        initials={me ? 'AM' : (g.av ?? initialsOf(g.name))}
-                        size={24}
-                        color={col.solid}
-                      />
-                      <View
-                        style={[
-                          styles.memberDot,
-                          { backgroundColor: isDone ? ST.success : ST.warning },
-                        ]}
-                      >
-                        {isDone ? <Icon.check size={7} color="#fff" /> : null}
-                      </View>
-                    </View>
-                    <Text style={styles.memberName}>{me ? 'You' : g.name.split(' ')[0]}</Text>
+            <Card>
+              <SecHead label="Scenario" />
+              <Text style={styles.bodyInk}>{c.scenario}</Text>
+              <Text style={[styles.bodyMuted, styles.contextDivider]}>{c.context}</Text>
+            </Card>
+            <Card>
+              <SecHead label="Objectives" />
+              <View style={{ gap: 7 }}>
+                {c.objectives.map((o, i) => (
+                  <View key={i} style={styles.listItem}>
+                    <Icon.target size={14} color={TONE.solid} style={{ marginTop: 1 }} />
+                    <Text style={styles.bodyMuted}>{o}</Text>
                   </View>
-                );
-              })}
-            </View>
-            {preGroup ? (
-              <View style={{ marginTop: 13 }}>
-                <PrimaryButton
-                  label={ready ? 'Enter group phase' : 'Waiting for teammates…'}
-                  icon={ready ? 'arrowRight' : null}
-                  disabled={!ready}
-                  height={42}
-                  onPress={startGroup}
-                />
+                ))}
+              </View>
+            </Card>
+            {myRole.name ? (
+              <View style={styles.roleBox}>
+                <View style={styles.row2}>
+                  <Icon.user size={15} color={TONE.solid} />
+                  <Text style={[styles.eyebrow, { color: TONE.ink, marginBottom: 0 }]}>
+                    YOUR ROLE
+                  </Text>
+                </View>
+                <Text style={[styles.roleName, { marginTop: 8 }]}>{myRole.name}</Text>
+                <Text style={styles.bodyMuted}>{myRole.persona}</Text>
+                <Text style={[styles.eyebrow, { color: TONE.ink, marginTop: 10 }]}>YOUR TASKS</Text>
+                {myRole.tasks.map((t, i) => (
+                  <View key={i} style={styles.listItem}>
+                    <Text style={{ color: TONE.solid }}>•</Text>
+                    <Text style={styles.bodyInk}>{t}</Text>
+                  </View>
+                ))}
               </View>
             ) : null}
-          </View>
-          {renderIndividualReport()}
-          <View style={styles.facNote}>
-            <Icon.sparkles size={16} color={TONE.solid} style={{ marginTop: 1 }} />
-            <Text style={styles.bodyInk}>
-              <Text style={{ fontFamily: FONTS.sansBold }}>Facilitator summary. </Text>
-              You justified your decisions well, using {iUsed} of {A.aiCredits.individual} AI
-              credits.{' '}
-              {preGroup
-                ? 'The group phase will test whether you can defend this and converge on one recommendation.'
-                : 'Faculty will release final marks shortly.'}
-            </Text>
-          </View>
-        </ScrollView>
-        {transcriptDrawer}
-      </View>
-    );
-  }
-
-  // ════════════ GROUP REPORT (tabs) ════════════
-  if (phase === 'greport') {
-    return (
-      <View style={[styles.screen, { paddingTop: insets.top }]}>
-        <PageHeader title="Case report" subtitle={`${c.title} · ${myRole.name}`} onBack={onBack} />
-        <View style={styles.tabRow}>
-          {(
-            [
-              ['group', 'Group'],
-              ['individual', 'Individual'],
-            ] as const
-          ).map(([k, l]) => {
-            const on = repTab === k;
-            return (
-              <Touchable
-                key={k}
-                accessibilityLabel={l}
-                onPress={() => setRepTab(k)}
-                style={[
-                  styles.tab,
-                  {
-                    borderColor: on ? TONE.solid : T.line,
-                    backgroundColor: on ? TONE.solid : T.surface,
-                  },
-                ]}
-              >
-                <Text
-                  style={{
-                    color: on ? inkOn(TONE.solid) : T.ink,
-                    fontFamily: FONTS.sansSemibold,
-                    fontSize: 13,
-                  }}
-                >
-                  {l}
+            {c.mode === 'group' ? (
+              <Card>
+                <SecHead
+                  label="Your team"
+                  eyebrow={forming ? 'forming' : `${teamList.length} roles`}
+                />
+                {forming ? (
+                  <View style={styles.teamForming}>
+                    <Loader />
+                    <Text style={styles.bodyMuted}>Groups are being formed…</Text>
+                  </View>
+                ) : (
+                  teamList.map((g, i) => {
+                    const col = g.me ? TONE : roleColorFor(g.name);
+                    return (
+                      <View
+                        key={g.key}
+                        style={[
+                          styles.teamRow,
+                          i < teamList.length - 1 ? styles.teamRowBorder : null,
+                        ]}
+                      >
+                        <Avatar initials={g.me ? 'AM' : initialsOf(g.name)} size={32} tone={col} />
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.teamName}>{g.me ? 'You' : g.name}</Text>
+                          <Text style={styles.teamRole}>{g.role}</Text>
+                        </View>
+                      </View>
+                    );
+                  })
+                )}
+              </Card>
+            ) : null}
+            {iCredit ? (
+              <View style={styles.aiNote}>
+                <Icon.sparkles size={15} color={TONE.solid} style={{ marginTop: 1 }} />
+                <Text style={styles.bodyMuted}>
+                  An AI facilitator plays the scenario in role. You have{' '}
+                  <Text style={{ color: T.ink, fontFamily: FONTS.sansSemibold }}>
+                    {iCredit.limit} AI replies
+                  </Text>{' '}
+                  in the individual phase
+                  {c.mode === 'group' && gCredit ? ` and ${gCredit.limit} in the group phase` : ''}.
                 </Text>
-              </Touchable>
-            );
-          })}
+              </View>
+            ) : null}
+          </ScrollView>
+          <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
+            <PrimaryButton
+              label={forming ? 'Groups are being formed…' : 'Start individual phase'}
+              icon={forming ? null : 'play'}
+              disabled={forming || !gd?.group_id}
+              onPress={() => void startIndividual()}
+            />
+          </View>
         </View>
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 13 }}>
-          {repTab === 'group' ? renderGroupReport() : renderIndividualReport()}
-        </ScrollView>
-        <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
-          <PrimaryButton label="Done" height={46} onPress={onBack} />
-        </View>
-        {transcriptDrawer}
-      </View>
-    );
-  }
+      );
+    }
 
-  return <View style={styles.screen} />;
+    // ════════════ INDIVIDUAL / GROUP CHAT ════════════
+    if (phase === 'individual' || phase === 'group') {
+      const isI = phase === 'individual';
+      // AI-reply credits come from the current member's credits block (API).
+      const credit = isI ? iCredit : gCredit;
+      const cap = credit?.limit ?? 0;
+      const left = credit?.remaining ?? cap;
+      const msgs = isI ? iMsgs : gMsgs;
+      const input = isI ? iInput : gInput;
+      const setInput = isI ? setIInput : setGInput;
+      const send = isI ? sendI : sendG;
+      return (
+        <KeyboardAvoidingView
+          style={[styles.screen, { paddingTop: insets.top }]}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          keyboardVerticalOffset={0}
+        >
+          <View style={styles.chatHead}>
+            <View style={styles.row2}>
+              <Touchable accessibilityLabel="Back" onPress={onBack} style={styles.chatBack}>
+                <Icon.chevronLeft size={16} color={T.muted} />
+              </Touchable>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.chatTitle}>{isI ? 'Individual phase' : 'Group phase'}</Text>
+                <Text style={styles.chatSub} numberOfLines={1}>
+                  {myRole.name ? `you are ${myRole.name}` : 'Solo case'}
+                </Text>
+              </View>
+              <CreditChip left={left} total={cap} />
+              <TimerPill secs={timerSecs} />
+            </View>
+            <Touchable
+              accessibilityLabel="View case brief"
+              onPress={() => setBriefOpen(true)}
+              style={styles.briefBtn}
+            >
+              <Icon.docs size={13} color={TONE.solid} />
+              <Text style={styles.briefBtnText}>View case brief & your role</Text>
+            </Touchable>
+          </View>
+          <ScrollView
+            ref={isI ? iScrollRef : gScrollRef}
+            contentContainerStyle={{ padding: 16, gap: 12 }}
+            onContentSizeChange={() =>
+              (isI ? iScrollRef : gScrollRef).current?.scrollToEnd({ animated: true })
+            }
+          >
+            {msgs.map((m, i) => (
+              <MsgBubble key={i} m={m} roleColorFor={roleColorFor} />
+            ))}
+            {aiTyping ? <TypingBubble /> : null}
+            {!isI && msgs.length > 0 ? (
+              <Text style={styles.teammatesNote}>
+                Your teammates are in the room ·{' '}
+                {others.map((o) => o.name.split(' ')[0]).join(', ')}
+              </Text>
+            ) : null}
+          </ScrollView>
+          {processing ? null : (
+            <View
+              style={[styles.inputArea, { paddingBottom: keyboardOpen ? 10 : insets.bottom + 10 }]}
+            >
+              {!isI ? (
+                <View style={styles.recipientRow}>
+                  {(
+                    [
+                      ['group', 'Message team'],
+                      ['ai', `Ask AI · ${left}`],
+                    ] as const
+                  ).map(([k, l]) => {
+                    const on = gRecipient === k;
+                    const aiDisabled = k === 'ai' && left <= 0; // AI credits exhausted
+                    return (
+                      <Touchable
+                        key={k}
+                        accessibilityLabel={l}
+                        disabled={aiDisabled}
+                        onPress={() => setGRecipient(k)}
+                        style={[
+                          styles.recipientBtn,
+                          {
+                            borderColor: on ? TONE.solid : T.line,
+                            backgroundColor: on ? TONE.soft : T.surface,
+                            opacity: aiDisabled ? 0.5 : 1,
+                          },
+                        ]}
+                      >
+                        {k === 'ai' ? (
+                          <Icon.sparkles size={12} color={on ? TONE.solid : T.muted} />
+                        ) : (
+                          <Icon.users size={12} color={on ? TONE.solid : T.muted} />
+                        )}
+                        <Text style={[styles.recipientText, { color: on ? TONE.ink : T.muted }]}>
+                          {l}
+                        </Text>
+                      </Touchable>
+                    );
+                  })}
+                </View>
+              ) : null}
+              <View style={styles.inputRow}>
+                <TextInput
+                  value={input}
+                  onChangeText={(v) => setInput(v.slice(0, CS_MAX))}
+                  maxLength={CS_MAX}
+                  multiline
+                  placeholder={
+                    isI
+                      ? 'Respond in role…'
+                      : gRecipient === 'ai'
+                        ? 'Ask the facilitator…'
+                        : 'Message your team…'
+                  }
+                  placeholderTextColor={T.mutedSoft}
+                  style={styles.textInput}
+                />
+                <Touchable
+                  accessibilityLabel="Send"
+                  disabled={!input.trim() || !online}
+                  onPress={() => void send()}
+                  style={[styles.sendBtn, { opacity: input.trim() && online ? 1 : 0.5 }]}
+                >
+                  <Icon.arrowUp size={17} color={inkOn(TONE.solid)} />
+                </Touchable>
+              </View>
+              <View style={styles.rowBetween}>
+                <Touchable
+                  accessibilityLabel={`Submit ${isI ? 'individual' : 'group'}`}
+                  onPress={() => setConfirmSubmit(isI ? 'individual' : 'group')}
+                  style={styles.submitChip}
+                >
+                  <Icon.check size={13} color={TONE.solid} />
+                  <Text style={styles.submitChipText}>Submit {isI ? 'individual' : 'group'}</Text>
+                </Touchable>
+                <Text
+                  style={[
+                    styles.charCount,
+                    { color: input.length >= CS_MAX ? ST.danger : T.mutedSoft },
+                  ]}
+                >
+                  {input.length}/{CS_MAX}
+                </Text>
+              </View>
+            </View>
+          )}
+          {briefDrawer}
+          {transcriptDrawer}
+          {confirmModal}
+        </KeyboardAvoidingView>
+      );
+    }
+
+    // ════════════ SOLO REPORT ════════════
+    if (phase === 'soloreport') {
+      return (
+        <View style={[styles.screen, { paddingTop: insets.top }]}>
+          <PageHeader
+            title="Your report"
+            subtitle={myRole.name ? `${c.title} · ${myRole.name}` : c.title}
+            onBack={onBack}
+          />
+          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 13 }}>
+            {renderIndividualReport()}
+          </ScrollView>
+          <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
+            <PrimaryButton label="Done" height={46} onPress={onBack} />
+          </View>
+          {transcriptDrawer}
+        </View>
+      );
+    }
+
+    // ════════════ INDIVIDUAL REPORT + GATE ════════════
+    if (phase === 'ireport') {
+      const preGroup = gate === 'pre-group';
+      const total = c.groupMembers.length;
+      const doneN = preGroup ? indivDoneCount : groupDoneCount;
+      const ready = preGroup ? othersIndivDone : othersGroupDone;
+      const pct = Math.round((doneN / total) * 100);
+      return (
+        <View style={[styles.screen, { paddingTop: insets.top }]}>
+          <PageHeader
+            title="Your individual report"
+            subtitle={myRole.name ? `${c.title} · ${myRole.name}` : c.title}
+            onBack={onBack}
+            right={preGroup ? <TimerPill secs={timerSecs} label={timerLabel} /> : undefined}
+          />
+          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 13 }}>
+            <View style={styles.gateCard}>
+              <View style={styles.gateTop}>
+                <View style={styles.gateIcon}>
+                  {ready && preGroup ? (
+                    <Icon.users size={18} color={TONE.solid} />
+                  ) : (
+                    <Icon.refresh size={17} color={TONE.solid} />
+                  )}
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.gateTitle}>
+                    {preGroup
+                      ? ready
+                        ? 'Your group is ready'
+                        : 'Group phase opens when everyone finishes'
+                      : ready
+                        ? 'Everyone is in — opening group report'
+                        : 'Finalizing your group report'}
+                  </Text>
+                  <Text style={styles.gateSub}>
+                    {preGroup
+                      ? 'Meanwhile, here is your individual report below.'
+                      : 'Your group report opens automatically once every member submits.'}
+                  </Text>
+                </View>
+                <Text style={styles.gateCount}>
+                  {doneN}/{total}
+                </Text>
+              </View>
+              <View style={{ marginVertical: 12 }}>
+                <Bar value={pct} color={TONE.solid} height={7} />
+              </View>
+              <View style={styles.gateMembers}>
+                {c.groupMembers.map((g, i) => {
+                  const me = g.me;
+                  const col = me ? TONE : roleColorFor(g.name);
+                  const isDone = me || (preGroup ? iDone[g.name] : gDone[g.name]);
+                  return (
+                    <View key={i} style={styles.row2}>
+                      <View>
+                        <Avatar
+                          initials={me ? 'AM' : (g.av ?? initialsOf(g.name))}
+                          size={24}
+                          tone={col}
+                        />
+                        <View
+                          style={[
+                            styles.memberDot,
+                            { backgroundColor: isDone ? ST.success : ST.warning },
+                          ]}
+                        >
+                          {isDone ? <Icon.check size={7} color="#fff" /> : null}
+                        </View>
+                      </View>
+                      <Text style={styles.memberName}>{me ? 'You' : g.name.split(' ')[0]}</Text>
+                    </View>
+                  );
+                })}
+              </View>
+              {preGroup ? (
+                <View style={{ marginTop: 13 }}>
+                  <PrimaryButton
+                    label={ready ? 'Enter group phase' : 'Waiting for teammates…'}
+                    icon={ready ? 'arrowRight' : null}
+                    disabled={!ready}
+                    height={42}
+                    onPress={() => void startGroup()}
+                  />
+                </View>
+              ) : null}
+            </View>
+            {renderIndividualReport()}
+            <View style={styles.facNote}>
+              <Icon.sparkles size={16} color={TONE.solid} style={{ marginTop: 1 }} />
+              <Text style={styles.bodyInk}>
+                <Text style={{ fontFamily: FONTS.sansBold }}>Facilitator summary. </Text>
+                You justified your decisions well, using {iCredit?.used ?? 0} of{' '}
+                {iCredit?.limit ?? 0} AI credits.{' '}
+                {preGroup
+                  ? 'The group phase will test whether you can defend this and converge on one recommendation.'
+                  : 'Faculty will release final marks shortly.'}
+              </Text>
+            </View>
+          </ScrollView>
+          {transcriptDrawer}
+        </View>
+      );
+    }
+
+    // ════════════ GROUP REPORT (tabs) ════════════
+    if (phase === 'greport') {
+      return (
+        <View style={[styles.screen, { paddingTop: insets.top }]}>
+          <PageHeader
+            title="Case report"
+            subtitle={myRole.name ? `${c.title} · ${myRole.name}` : c.title}
+            onBack={onBack}
+          />
+          <View style={styles.tabRow}>
+            {(
+              [
+                ['group', 'Group'],
+                ['individual', 'Individual'],
+              ] as const
+            ).map(([k, l]) => {
+              const on = repTab === k;
+              return (
+                <Touchable
+                  key={k}
+                  accessibilityLabel={l}
+                  onPress={() => setRepTab(k)}
+                  style={[
+                    styles.tab,
+                    {
+                      borderColor: on ? TONE.solid : T.line,
+                      backgroundColor: on ? TONE.solid : T.surface,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      color: on ? inkOn(TONE.solid) : T.ink,
+                      fontFamily: FONTS.sansSemibold,
+                      fontSize: 13,
+                    }}
+                  >
+                    {l}
+                  </Text>
+                </Touchable>
+              );
+            })}
+          </View>
+          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 13 }}>
+            {repTab === 'group' ? renderGroupReport() : renderIndividualReport()}
+          </ScrollView>
+          <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
+            <PrimaryButton label="Done" height={46} onPress={onBack} />
+          </View>
+          {transcriptDrawer}
+        </View>
+      );
+    }
+
+    return <View style={styles.screen} />;
+  };
+
+  return (
+    <Animated.View
+      style={[
+        styles.flex1,
+        {
+          opacity: phaseAnim,
+          transform: [
+            { translateX: phaseAnim.interpolate({ inputRange: [0, 1], outputRange: [24, 0] }) },
+          ],
+        },
+      ]}
+    >
+      {renderBody()}
+      {processing ? (
+        <View style={styles.processingOverlay}>
+          <Loader />
+        </View>
+      ) : null}
+    </Animated.View>
+  );
 };
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: T.bg },
+  flex1: { flex: 1 },
+  processingOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 200,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(250,248,244,0.6)', // dim scrim — content stays visible behind
+  },
+  teamForming: { alignItems: 'center', justifyContent: 'center', paddingVertical: 18, gap: 8 },
+  formingFull: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24 },
+  formingIcon: {
+    width: 64,
+    height: 64,
+    borderRadius: 18,
+    backgroundColor: TONE.soft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  formingTitle: { fontFamily: FONTS.sansSemibold, fontSize: 15, color: T.muted },
   row2: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   footer: {
@@ -1277,15 +1769,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  // overlays
-  overlay: {
-    ...StyleSheet.absoluteFillObject,
-    zIndex: 130,
-    backgroundColor: 'rgba(18,16,14,0.5)',
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-  },
-  drawer: { width: '92%', maxWidth: 380, height: '100%', backgroundColor: T.bg },
+  // overlays (drawer panel/backdrop now live in SlideDrawer)
   drawerHead: {
     flexDirection: 'row',
     alignItems: 'center',
