@@ -5,10 +5,9 @@
  * Header = back button + dynamic title; a centered spinner shows until the page
  * finishes loading.
  */
-import { useCallback, useState } from 'react';
+import { useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
-import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
-import { setStatusBarBackgroundColor, setStatusBarStyle } from 'expo-status-bar';
+import { useNavigation, useRoute } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { WebView } from 'react-native-webview';
@@ -40,16 +39,7 @@ export const WebViewScreen = (): JSX.Element => {
   const navigation = useNavigation();
   const { title, url } = (useRoute().params ?? { url: 'about:blank' }) as WebViewParams;
   const [loading, setLoading] = useState(true);
-
-  // Match the rest of the app: plum status bar + white icons (same as App.tsx and
-  // every feature module). ⚠️ PLATFORM: setStatusBarBackgroundColor is Android-only
-  // (no-op on iOS); the `light` style gives white icons on both platforms.
-  useFocusEffect(
-    useCallback(() => {
-      setStatusBarStyle('light');
-      setStatusBarBackgroundColor('#5A3066', false);
-    }, []),
-  );
+  // Status bar is managed centrally in RootNavigator (the 'WebView' route → white).
 
   return (
     <View style={[styles.root, { backgroundColor: theme.colors.background }]}>

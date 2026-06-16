@@ -1,20 +1,26 @@
-// Aptitude solve flow — 1:1 with the prototype's AptitudeSolve. Single MCQ with
-// figure, submit → grade + explanation, Celebration on a correct answer, and a
-// compact "your progress" panel. No API (fake APTITUDE data).
-import { useState } from 'react';
+// Aptitude solve flow — 1:1 with the prototype's AptitudeSolve, wired to the API
+// (getQODDetailData + submitQOD). Single MCQ with optional figure/math, submit →
+// re-fetch detail → grade + solution reveal, Celebration on a correct answer, and
+// the "your progress" panel. Math/options render via MathText (KaTeX).
+//
+// ⚠️ Reveal depends on the backend populating qod.answer / qod.solution AFTER the
+// answer is submitted (empty before). If a device test shows they stay empty, we
+// fall back to reading submitQOD's own response body.
+import { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Touchable } from '@core/components';
+import { Loader, Touchable } from '@core/components';
+import { showToast } from '@core/utils';
 
-import { Celebration, Chip, PageHeader, PrimaryButton, QuestionFigure } from '../components';
-import { APTITUDE, APTITUDE_STATS } from '../data/challenges';
+import { Celebration, Chip, PageHeader, PrimaryButton } from '../components';
+import { useQODDetail, useSubmitQOD } from '../hooks/useChallenges';
 import { Icon } from '../Icons';
+import { MathText, SolutionWebView } from '../MathText';
 import { FONTS, inkOn, ORANGE, ST, T } from '../theme';
+import type { MathContent } from '../types';
 
-const d = APTITUDE;
-const Sx = APTITUDE_STATS;
 const tone = ORANGE;
 
 export const AptitudeSolveScreen = (): JSX.Element => {
@@ -22,15 +28,64 @@ export const AptitudeSolveScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const onBack = (): void => navigation.goBack();
 
+  const { data, isLoading, isError, refetch } = useQODDetail();
+  const submitM = useSubmitQOD();
+
   const [sel, setSel] = useState<number | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [celebrate, setCelebrate] = useState(false);
-  const correct = sel === d.answer;
+  const startedAt = useRef(Date.now());
 
-  const submit = (): void => {
+  // If the day's QOD is already answered, open straight into the revealed state.
+  useEffect(() => {
+    if (data?.isAnswered) {
+      setSubmitted(true);
+      setSel((prev) => (prev == null ? data.selectedIndex : prev));
+    }
+  }, [data?.isAnswered, data?.selectedIndex]);
+
+  if (isLoading || !data) {
+    return (
+      <View style={styles.screen}>
+        <View style={{ paddingTop: insets.top }}>
+          <PageHeader title="Question of the day" onBack={onBack} />
+        </View>
+        {isError ? (
+          <View style={styles.center}>
+            <Text style={styles.errText}>Couldn&apos;t load today&apos;s question.</Text>
+            <Touchable
+              accessibilityLabel="Retry"
+              onPress={() => void refetch()}
+              style={styles.retry}
+            >
+              <Text style={styles.retryText}>Retry</Text>
+            </Touchable>
+          </View>
+        ) : (
+          <Loader />
+        )}
+      </View>
+    );
+  }
+
+  const correctIdx = data.correctIndex;
+  const correct =
+    submitted && (data.correctlyAnswered || (correctIdx != null && sel === correctIdx));
+  const Sx = data.stats;
+
+  const submit = async (): Promise<void> => {
     if (sel == null) return;
-    setSubmitted(true);
-    if (sel === d.answer) setCelebrate(true);
+    const timespent = Math.max(0, Math.round((Date.now() - startedAt.current) / 1000));
+    try {
+      await submitM.mutateAsync({ id: data.id, answer: `option${sel + 1}`, timespent });
+      const r = await refetch();
+      setSubmitted(true);
+      const ok =
+        r.data?.correctlyAnswered || (r.data?.correctIndex != null && r.data.correctIndex === sel);
+      if (ok) setCelebrate(true);
+    } catch {
+      showToast("Couldn't submit your answer. Please try again.");
+    }
   };
 
   return (
@@ -38,7 +93,7 @@ export const AptitudeSolveScreen = (): JSX.Element => {
       <View style={{ paddingTop: insets.top }}>
         <PageHeader
           title="Question of the day"
-          subtitle={`Daily · +${d.xp} XP · ${Sx.streak}-day streak`}
+          subtitle={`Daily · +${data.xp} XP · ${Sx.streak}-day streak`}
           onBack={onBack}
         />
       </View>
@@ -49,10 +104,10 @@ export const AptitudeSolveScreen = (): JSX.Element => {
         {/* meta chips */}
         <View style={styles.chipRow}>
           <Chip bg={tone.soft} color={tone.ink} mono>
-            {d.topic}
+            {data.topic}
           </Chip>
           <Chip bg={T.surfaceAlt} color={T.muted} mono>
-            {d.difficulty}
+            {data.difficulty}
           </Chip>
           <Chip
             bg={ORANGE.soft}
@@ -60,7 +115,7 @@ export const AptitudeSolveScreen = (): JSX.Element => {
             mono
             icon={<Icon.zap size={10} color={ORANGE.ink} />}
           >
-            +{d.xp} XP
+            +{data.xp} XP
           </Chip>
         </View>
 
@@ -78,21 +133,20 @@ export const AptitudeSolveScreen = (): JSX.Element => {
             <Text style={[styles.qHeadText, { color: tone.ink }]}>TODAY&apos;S QUESTION</Text>
           </View>
           <View style={{ padding: 16 }}>
-            <Text style={styles.qText}>{d.q}</Text>
-            {d.fig ? (
-              <View style={styles.figBox}>
-                <QuestionFigure kind={d.fig} tone={tone} />
-                <Text style={styles.figCaption}>Fig 1 · not to scale</Text>
-              </View>
-            ) : null}
+            <MathText
+              value={data.question.value}
+              image={data.question.image}
+              fontSize={17}
+              pointerless={false}
+            />
           </View>
         </View>
 
         {/* options */}
         <View style={{ gap: 9 }}>
-          {d.options.map((opt, i) => {
+          {data.options.map((opt: MathContent, i: number) => {
             const chosen = sel === i;
-            const isAns = i === d.answer;
+            const isAns = correctIdx != null && i === correctIdx;
             let bg: string = T.surface;
             let bd: string = T.line;
             if (submitted) {
@@ -111,7 +165,7 @@ export const AptitudeSolveScreen = (): JSX.Element => {
             return (
               <Touchable
                 key={i}
-                accessibilityLabel={opt}
+                accessibilityLabel={`Option ${String.fromCharCode(65 + i)}`}
                 disabled={submitted}
                 onPress={() => setSel(i)}
                 style={[styles.opt, { backgroundColor: bg, borderColor: bd }]}
@@ -134,7 +188,9 @@ export const AptitudeSolveScreen = (): JSX.Element => {
                     </Text>
                   )}
                 </View>
-                <Text style={styles.optText}>{opt}</Text>
+                <View style={{ flex: 1 }}>
+                  <MathText value={opt.value} image={opt.image} fontSize={14.5} />
+                </View>
               </Touchable>
             );
           })}
@@ -155,7 +211,7 @@ export const AptitudeSolveScreen = (): JSX.Element => {
                 <>
                   <Icon.check size={15} color={ST.success} />
                   <Text style={[styles.explainTitle, { color: ST.success }]}>
-                    Correct! Streak now {Sx.streak + 1} days
+                    Correct! Streak now {Sx.streak} days
                   </Text>
                 </>
               ) : (
@@ -165,7 +221,17 @@ export const AptitudeSolveScreen = (): JSX.Element => {
                 </>
               )}
             </View>
-            <Text style={styles.explainText}>{d.explanation}</Text>
+            {data.solution ? (
+              /^https?:\/\//i.test(data.solution) ? (
+                <SolutionWebView url={data.solution} />
+              ) : (
+                <Text style={styles.explainText}>{data.solution}</Text>
+              )
+            ) : (
+              <Text style={styles.explainText}>
+                {correct ? 'Nice work.' : 'Review this topic and try tomorrow’s question.'}
+              </Text>
+            )}
           </View>
         ) : null}
 
@@ -174,10 +240,10 @@ export const AptitudeSolveScreen = (): JSX.Element => {
           <View style={{ flex: 1 }}>
             {!submitted ? (
               <PrimaryButton
-                label="Submit answer"
+                label={submitM.isPending ? 'Submitting…' : 'Submit answer'}
                 tone={tone}
-                disabled={sel == null}
-                onPress={submit}
+                disabled={sel == null || submitM.isPending}
+                onPress={() => void submit()}
                 height={44}
               />
             ) : (
@@ -205,12 +271,12 @@ export const AptitudeSolveScreen = (): JSX.Element => {
             <View style={[styles.rankPill, { backgroundColor: tone.soft }]}>
               <Icon.trophy size={11} color={tone.solid} />
               <Text style={[styles.rankText, { color: tone.ink }]}>
-                #{Sx.rankToday} of {Sx.rankTotal}
+                #{data.rankToday} of {data.rankTotal}
               </Text>
             </View>
           </View>
           <View style={styles.weekRow}>
-            {Sx.week.map((on, i) => (
+            {data.week.map((on: boolean, i: number) => (
               <View key={i} style={styles.weekCol}>
                 <View
                   style={[
@@ -231,7 +297,7 @@ export const AptitudeSolveScreen = (): JSX.Element => {
             {[
               { v: String(Sx.streak), l: 'streak' },
               { v: `${Sx.accuracy}%`, l: 'accuracy' },
-              { v: String(Sx.solvedTotal), l: 'solved' },
+              { v: String(Sx.solved), l: 'solved' },
               { v: Sx.avgTime, l: 'avg' },
             ].map((s, i) => (
               <View key={i} style={{ flex: 1 }}>
@@ -246,11 +312,11 @@ export const AptitudeSolveScreen = (): JSX.Element => {
       <Celebration
         show={celebrate}
         onClose={() => setCelebrate(false)}
-        xp={d.xp}
+        xp={data.xp}
         accent={tone}
         title="Spot on!"
-        subtitle={`${d.topic} — nailed it.`}
-        streak={Sx.streak + 1}
+        subtitle={`${data.topic} — nailed it.`}
+        streak={Sx.streak}
       />
     </View>
   );
@@ -258,6 +324,16 @@ export const AptitudeSolveScreen = (): JSX.Element => {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: T.bg },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
+  errText: { fontFamily: FONTS.sansMedium, fontSize: 14, color: T.muted, textAlign: 'center' },
+  retry: {
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 20,
+  },
+  retryText: { fontFamily: FONTS.sansSemibold, fontSize: 13, color: ORANGE.solid },
   chipRow: { flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' },
   qCard: {
     backgroundColor: T.surface,
@@ -282,24 +358,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   qHeadText: { fontFamily: FONTS.monoBold, fontSize: 11, letterSpacing: 0.5 },
-  qText: { fontSize: 17, color: T.ink, lineHeight: 27, fontFamily: FONTS.sansMedium },
-  figBox: {
-    marginTop: 14,
-    paddingTop: 14,
-    paddingHorizontal: 14,
-    paddingBottom: 10,
-    backgroundColor: T.surfaceAlt,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: T.line,
-  },
-  figCaption: {
-    fontFamily: FONTS.mono,
-    fontSize: 10.5,
-    color: T.mutedSoft,
-    textAlign: 'center',
-    marginTop: 8,
-  },
   opt: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -318,11 +376,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   optMarkText: { fontFamily: FONTS.monoBold, fontSize: 12.5 },
-  optText: { flex: 1, fontSize: 14.5, color: T.ink, fontFamily: FONTS.sansMedium },
   explain: { borderWidth: 1, borderRadius: 12, padding: 13 },
   explainHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
   explainTitle: { fontFamily: FONTS.sansBold, fontSize: 13.5 },
-  explainText: { fontSize: 13, color: T.ink, lineHeight: 20 },
+  explainText: { fontFamily: FONTS.sans, fontSize: 13, color: T.ink, lineHeight: 20 },
   actions: { flexDirection: 'row', gap: 9 },
   skipBtn: {
     borderWidth: 1,

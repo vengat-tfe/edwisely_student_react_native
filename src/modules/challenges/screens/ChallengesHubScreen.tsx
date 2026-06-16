@@ -1,77 +1,131 @@
-// Challenges hub — 1:1 with the prototype's ChallengesScreen. Today's two
-// challenges (aptitude/coding), lifetime stats, 4-week heatmap, accuracy-by-topic,
-// leaderboard (preview + full board sheet) and searchable past questions.
-import { useMemo, useState } from 'react';
+// Challenges hub — 1:1 with the prototype's ChallengesScreen, wired to the API
+// (getChallengesHomeData + getPastQuestions + getChallengesLeaderboard). Today's
+// two challenges (aptitude/coding), lifetime stats, 4-week heatmap, accuracy-by-
+// topic, leaderboard (preview + paginated full board) and searchable past
+// questions. Coding solve still uses the existing screen (coding API deferred).
+import { useEffect, useMemo, useState } from 'react';
 import { Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Touchable } from '@core/components';
+import { Loader, Touchable } from '@core/components';
 
 import { Bar, LbRow, PageHeader, PrimaryButton, SecHead } from '../components';
-import {
-  APTITUDE,
-  CODING,
-  DAILY_HEATMAP,
-  DAILY_HEATMAP_WEEKS,
-  DAILY_LEADERBOARD,
-  DAILY_PAST,
-  DAILY_STATS,
-  DAILY_TOPICS,
-} from '../data/challenges';
+import { useHomeData, useLeaderboard, usePastQuestions } from '../hooks/useChallenges';
 import { Icon, type IconProps } from '../Icons';
+import { MathText, SolutionWebView, stripMath } from '../MathText';
 import { FONTS, gradeColor, ORANGE, PRIMARY, ST, T, TEAL, type Tone } from '../theme';
-import type { ChallengeKind, PastQuestion } from '../types';
+import type { ChallengeKind, LeaderRowVM, PastQuestionVM } from '../types';
 import type { ComponentType } from 'react';
 
 const TOPIC_CAP = 5;
+const HEAT_WEEKS = 4;
 
-type Today = {
-  kind: ChallengeKind;
-  label: string;
-  sub: string;
-  xp: number;
-  tone: Tone;
-  streak: number;
-  cad: string;
-  icon: ComponentType<IconProps>;
-};
+type PastFilter = 'all' | ChallengeKind;
 
 export const ChallengesHubScreen = (): JSX.Element => {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const S = DAILY_STATS;
+
+  const { data: home, isLoading, isError, refetch } = useHomeData();
 
   const [openReview, setOpenReview] = useState<string | null>(null);
-  const [pastFilter, setPastFilter] = useState<'all' | ChallengeKind>('all');
+  const [pastFilter, setPastFilter] = useState<PastFilter>('all');
   const [pastQuery, setPastQuery] = useState('');
-  const [pastLimit, setPastLimit] = useState(8);
+  const [pastSearch, setPastSearch] = useState(''); // debounced
   const [fullBoard, setFullBoard] = useState(false);
   const [topicQuery, setTopicQuery] = useState('');
   const [topicsExpanded, setTopicsExpanded] = useState(false);
 
-  const today: Today[] = [
-    {
+  // Debounce the past-questions search → server query.
+  useEffect(() => {
+    const t = setTimeout(() => setPastSearch(pastQuery.trim()), 400);
+    return () => clearTimeout(t);
+  }, [pastQuery]);
+
+  const past = usePastQuestions(pastFilter, pastSearch);
+  const board = useLeaderboard(fullBoard);
+
+  const pastItems = useMemo(() => (past.data?.pages ?? []).flatMap((p) => p.items), [past.data]);
+  const boardItems = useMemo(() => (board.data?.pages ?? []).flatMap((p) => p.items), [board.data]);
+
+  const tq = topicQuery.trim().toLowerCase();
+  const topicsSorted = useMemo(() => {
+    const topics = home?.topics ?? [];
+    return [...topics]
+      .filter((t) => !tq || t.name.toLowerCase().includes(tq))
+      .sort((a, b) => a.acc - b.acc);
+  }, [home?.topics, tq]);
+  const topicsShown = topicsExpanded ? topicsSorted : topicsSorted.slice(0, TOPIC_CAP);
+
+  if (isLoading || !home) {
+    return (
+      <View style={styles.screen}>
+        <View style={{ paddingTop: insets.top }}>
+          <PageHeader
+            title="Challenges"
+            subtitle="Daily aptitude & weekly coding — streaks, stats and the leaderboard"
+            onBack={() => navigation.goBack()}
+          />
+        </View>
+        {isError ? (
+          <View style={styles.center}>
+            <Text style={styles.errText}>Couldn&apos;t load your challenges.</Text>
+            <Touchable
+              accessibilityLabel="Retry"
+              onPress={() => void refetch()}
+              style={styles.retry}
+            >
+              <Text style={styles.retryText}>Retry</Text>
+            </Touchable>
+          </View>
+        ) : (
+          <Loader />
+        )}
+      </View>
+    );
+  }
+
+  const S = home.stats;
+  type Today = {
+    kind: ChallengeKind;
+    label: string;
+    sub: string;
+    xp: number;
+    tone: Tone;
+    streak: number;
+    cad: string;
+    icon: ComponentType<IconProps>;
+    action: string;
+  };
+  // Each card only renders if its source object exists (qod/coding can be null).
+  const today: Today[] = [];
+  if (home.qod) {
+    today.push({
       kind: 'aptitude',
       label: 'Question of the day',
-      sub: APTITUDE.topic,
-      xp: APTITUDE.xp,
+      sub: home.qod.topic,
+      xp: home.qod.xp,
       tone: ORANGE,
-      streak: S.aptStreak,
+      streak: home.qod.streak,
       cad: 'Daily',
       icon: Icon.target,
-    },
-    {
+      action: home.qod.isAnswered ? 'View submission' : 'Solve now',
+    });
+  }
+  if (home.coding) {
+    today.push({
       kind: 'coding',
       label: "This week's problem",
-      sub: CODING.topic,
-      xp: CODING.xp,
+      sub: home.coding.topic,
+      xp: home.coding.xp,
       tone: TEAL,
-      streak: S.codeStreak,
+      streak: home.coding.streak,
       cad: 'Weekly',
       icon: Icon.code,
-    },
-  ];
+      action: 'Solve now',
+    });
+  }
 
   const stats = [
     { v: String(S.aptStreak), l: 'apt streak', i: Icon.flame, c: ORANGE.solid },
@@ -82,32 +136,12 @@ export const ChallengesHubScreen = (): JSX.Element => {
     { v: String(S.bestStreak), l: 'best streak', i: Icon.trend, c: ORANGE.solid },
   ];
 
-  const ql = pastQuery.trim().toLowerCase();
-  const pastAll = useMemo(
-    () =>
-      DAILY_PAST.filter(
-        (p) =>
-          (pastFilter === 'all' || p.kind === pastFilter) &&
-          (!ql || p.q.toLowerCase().includes(ql) || (p.topic || '').toLowerCase().includes(ql)),
-      ),
-    [pastFilter, ql],
-  );
-  const pastShown = pastAll.slice(0, pastLimit);
-
-  const tq = topicQuery.trim().toLowerCase();
-  const topicsSorted = useMemo(
-    () =>
-      [...DAILY_TOPICS]
-        .filter((t) => !tq || t.name.toLowerCase().includes(tq))
-        .sort((a, b) => a.acc - b.acc),
-    [tq],
-  );
-  const topicsShown = topicsExpanded ? topicsSorted : topicsSorted.slice(0, TOPIC_CAP);
-
-  const activeDays = DAILY_HEATMAP.filter((x) => x > 0).length;
-  const me = DAILY_LEADERBOARD.find((r) => r.self);
-  const top8 = DAILY_LEADERBOARD.slice(0, 8);
-  const meInTop8 = top8.some((r) => r.self);
+  const top8 = home.leaderPreview.slice(0, 8);
+  const meInTop8 = top8.some((r: LeaderRowVM) => r.self);
+  // Self row: either present in the preview (rank ≤ 10) or synthesized from
+  // your_rank when the student is outside the top-N (xp/streak are placeholders).
+  const meRow: LeaderRowVM | null =
+    home.leaderPreview.find((r: LeaderRowVM) => r.self) ?? home.leaderSelfRow;
 
   const solve = (kind: ChallengeKind): void =>
     navigation.navigate(kind === 'coding' ? ('CodingSolve' as never) : ('AptitudeSolve' as never));
@@ -151,7 +185,7 @@ export const ChallengesHubScreen = (): JSX.Element => {
                   </View>
                   <Text style={styles.todaySub}>{q.sub}</Text>
                   <PrimaryButton
-                    label="Solve now"
+                    label={q.action}
                     icon="play"
                     tone={q.tone}
                     height={40}
@@ -201,8 +235,8 @@ export const ChallengesHubScreen = (): JSX.Element => {
             <View style={{ gap: 4 }}>
               {Array.from({ length: 7 }).map((_, day) => (
                 <View key={day} style={{ flexDirection: 'row', gap: 4 }}>
-                  {Array.from({ length: DAILY_HEATMAP_WEEKS }).map((__, w) => {
-                    const v = DAILY_HEATMAP[w * 7 + day] ?? 0;
+                  {Array.from({ length: HEAT_WEEKS }).map((__, w) => {
+                    const v = home.heatmap[w * 7 + day] ?? 0;
                     const bg = v === 0 ? T.surfaceAlt : v === 1 ? `${TEAL.solid}55` : TEAL.solid;
                     return (
                       <View
@@ -223,10 +257,10 @@ export const ChallengesHubScreen = (): JSX.Element => {
             </View>
             <View style={styles.heatSummary}>
               <Text style={styles.heatBig}>
-                {activeDays}
-                <Text style={styles.heatBigSub}>/{DAILY_HEATMAP.length}</Text>
+                {home.heatActiveDays}
+                <Text style={styles.heatBigSub}>/{home.heatmap.length}</Text>
               </Text>
-              <Text style={styles.heatNote}>active days · best run {S.bestStreak}</Text>
+              <Text style={styles.heatNote}>active days · best run {home.heatBestRun}</Text>
             </View>
           </View>
         </View>
@@ -235,7 +269,9 @@ export const ChallengesHubScreen = (): JSX.Element => {
         <View style={styles.card}>
           <View style={styles.heatTop}>
             <Text style={styles.cardEyebrow}>ACCURACY BY TOPIC</Text>
-            <Text style={styles.legendText}>weakest first · {DAILY_TOPICS.length} topics</Text>
+            <Text style={styles.legendText}>
+              weakest first · {(home.topics ?? []).length} topics
+            </Text>
           </View>
           <View style={styles.searchBoxSm}>
             <Icon.search size={14} color={T.muted} />
@@ -266,7 +302,9 @@ export const ChallengesHubScreen = (): JSX.Element => {
               </View>
             ))}
             {topicsShown.length === 0 ? (
-              <Text style={styles.emptyText}>No topics match &quot;{topicQuery}&quot;.</Text>
+              <Text style={styles.emptyText}>
+                {tq ? `No topics match "${topicQuery}".` : 'No topic data yet.'}
+              </Text>
             ) : null}
           </View>
           {!tq && topicsSorted.length > TOPIC_CAP ? (
@@ -291,16 +329,16 @@ export const ChallengesHubScreen = (): JSX.Element => {
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.lbHeadTitle}>Leaderboard</Text>
-              <Text style={styles.lbHeadSub}>your section · this month</Text>
+              <Text style={styles.lbHeadSub}>your section · {home.totalStudents} ranked</Text>
             </View>
           </View>
-          {top8.map((r, i) => (
-            <LbRow key={i} r={r} last={i === 7} />
+          {top8.map((r: LeaderRowVM, i: number) => (
+            <LbRow key={i} r={r} last={i === top8.length - 1 && (meInTop8 || !meRow)} />
           ))}
-          {!meInTop8 && me ? (
+          {!meInTop8 && meRow ? (
             <>
               <Text style={styles.lbEllipsis}>···</Text>
-              <LbRow r={me} last />
+              <LbRow r={meRow} last />
             </>
           ) : null}
           <Touchable
@@ -315,16 +353,13 @@ export const ChallengesHubScreen = (): JSX.Element => {
 
         {/* PAST QUESTIONS */}
         <View>
-          <SecHead label="Past questions" eyebrow={`${DAILY_PAST.length} answered · search any`} />
+          <SecHead label="Past questions" eyebrow="your history · search any" />
           <View style={{ gap: 9, marginBottom: 11 }}>
             <View style={styles.searchBox}>
               <Icon.search size={15} color={T.muted} />
               <TextInput
                 value={pastQuery}
-                onChangeText={(v) => {
-                  setPastQuery(v);
-                  setPastLimit(8);
-                }}
+                onChangeText={setPastQuery}
                 placeholder="Search by question or topic…"
                 placeholderTextColor={T.mutedSoft}
                 style={styles.searchInput}
@@ -348,10 +383,7 @@ export const ChallengesHubScreen = (): JSX.Element => {
                   <Touchable
                     key={f.k}
                     accessibilityLabel={f.label}
-                    onPress={() => {
-                      setPastFilter(f.k);
-                      setPastLimit(8);
-                    }}
+                    onPress={() => setPastFilter(f.k)}
                     style={[styles.segBtn, on ? styles.segBtnOn : null]}
                   >
                     <Text style={[styles.segText, on ? styles.segTextOn : null]}>{f.label}</Text>
@@ -361,28 +393,34 @@ export const ChallengesHubScreen = (): JSX.Element => {
             </View>
           </View>
           <View style={{ gap: 9 }}>
-            {pastShown.map((p) => (
-              <PastRow
-                key={p.id}
-                p={p}
-                open={openReview === p.id}
-                onToggle={() => setOpenReview(openReview === p.id ? null : p.id)}
-              />
-            ))}
-            {pastShown.length === 0 ? (
+            {past.isLoading ? (
+              <View style={{ paddingVertical: 24 }}>
+                <Loader />
+              </View>
+            ) : (
+              pastItems.map((p) => (
+                <PastRow
+                  key={p.id}
+                  p={p}
+                  open={openReview === p.id}
+                  onToggle={() => setOpenReview(openReview === p.id ? null : p.id)}
+                />
+              ))
+            )}
+            {!past.isLoading && pastItems.length === 0 ? (
               <Text style={[styles.emptyText, { padding: 24 }]}>
-                No questions match &quot;{pastQuery}&quot;.
+                {pastSearch ? `No questions match "${pastSearch}".` : 'No past questions yet.'}
               </Text>
             ) : null}
           </View>
-          {pastShown.length < pastAll.length ? (
+          {past.hasNextPage ? (
             <Touchable
               accessibilityLabel="Show more"
-              onPress={() => setPastLimit((n) => n + 8)}
+              onPress={() => void past.fetchNextPage()}
               style={styles.showMore}
             >
               <Text style={styles.showMoreText}>
-                Show more ({pastAll.length - pastShown.length} older)
+                {past.isFetchingNextPage ? 'Loading…' : 'Show more'}
               </Text>
             </Touchable>
           ) : null}
@@ -412,9 +450,9 @@ export const ChallengesHubScreen = (): JSX.Element => {
                 <Icon.trophy size={17} color={ORANGE.solid} />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.sheetTitle}>Daily leaderboard</Text>
+                <Text style={styles.sheetTitle}>Leaderboard</Text>
                 <Text style={styles.lbHeadSub}>
-                  Your section · {DAILY_LEADERBOARD.length} ranked this month
+                  Your section · {home.totalStudents} ranked · you #{home.yourRank}
                 </Text>
               </View>
               <Touchable
@@ -425,11 +463,32 @@ export const ChallengesHubScreen = (): JSX.Element => {
                 <Icon.x size={15} color={T.muted} />
               </Touchable>
             </View>
-            <ScrollView>
-              {DAILY_LEADERBOARD.map((r, i) => (
-                <LbRow key={i} r={r} last={i === DAILY_LEADERBOARD.length - 1} />
-              ))}
-            </ScrollView>
+            {board.isLoading ? (
+              <View style={{ paddingVertical: 40 }}>
+                <Loader />
+              </View>
+            ) : (
+              <ScrollView
+                onScroll={({ nativeEvent }) => {
+                  const { layoutMeasurement, contentOffset, contentSize } = nativeEvent;
+                  const nearEnd =
+                    layoutMeasurement.height + contentOffset.y >= contentSize.height - 240;
+                  if (nearEnd && board.hasNextPage && !board.isFetchingNextPage) {
+                    void board.fetchNextPage();
+                  }
+                }}
+                scrollEventThrottle={16}
+              >
+                {boardItems.map((r: LeaderRowVM, i: number) => (
+                  <LbRow key={i} r={r} last={i === boardItems.length - 1} />
+                ))}
+                {board.isFetchingNextPage ? (
+                  <View style={{ paddingVertical: 16 }}>
+                    <Loader />
+                  </View>
+                ) : null}
+              </ScrollView>
+            )}
           </View>
         </View>
       </Modal>
@@ -442,15 +501,19 @@ const PastRow = ({
   open,
   onToggle,
 }: {
-  p: PastQuestion;
+  p: PastQuestionVM;
   open: boolean;
   onToggle: () => void;
 }): JSX.Element => {
-  const got = p.solved ? true : p.yourAns === p.correct;
+  const got = p.solved ? true : p.isCorrect;
   const tone = p.kind === 'coding' ? TEAL : ORANGE;
   return (
     <View style={[styles.pastCard, { borderColor: open ? `${tone.solid}55` : T.line }]}>
-      <Touchable accessibilityLabel={p.q} onPress={onToggle} style={styles.pastBtn}>
+      <Touchable
+        accessibilityLabel={stripMath(p.question.value)}
+        onPress={onToggle}
+        style={styles.pastBtn}
+      >
         <View
           style={[styles.pastStatus, { backgroundColor: got ? ST.successSoft : `${ST.danger}1A` }]}
         >
@@ -462,7 +525,7 @@ const PastRow = ({
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.pastQ} numberOfLines={1}>
-            {p.q}
+            {stripMath(p.question.value)}
           </Text>
           <View style={styles.pastMeta}>
             <View style={[styles.pastKind, { backgroundColor: tone.soft }]}>
@@ -479,7 +542,7 @@ const PastRow = ({
       </Touchable>
       {open ? (
         <View style={styles.pastBody}>
-          <Text style={styles.pastBodyQ}>{p.q}</Text>
+          <MathText value={p.question.value} image={p.question.image} fontSize={13} />
           {p.options ? (
             <View style={{ gap: 6 }}>
               {p.options.map((opt, k) => {
@@ -521,7 +584,9 @@ const PastRow = ({
                         {String.fromCharCode(65 + k)}
                       </Text>
                     </View>
-                    <Text style={styles.optText}>{opt}</Text>
+                    <View style={{ flex: 1 }}>
+                      <MathText value={opt.value} image={opt.image} fontSize={12.5} />
+                    </View>
                     {label ? (
                       <Text
                         style={[styles.optLabel, { color: isCorrect ? ST.success : ST.danger }]}
@@ -543,7 +608,13 @@ const PastRow = ({
             style={[styles.solBox, { backgroundColor: tone.soft, borderColor: `${tone.solid}33` }]}
           >
             <Text style={[styles.solLabel, { color: tone.ink }]}>SOLUTION</Text>
-            <Text style={styles.solText}>{p.solution}</Text>
+            {p.solutionUrl ? (
+              <SolutionWebView url={p.solutionUrl} />
+            ) : p.solutionText ? (
+              <Text style={styles.solText}>{p.solutionText}</Text>
+            ) : (
+              <Text style={styles.solText}>No solution available.</Text>
+            )}
           </View>
         </View>
       ) : null}
@@ -553,6 +624,16 @@ const PastRow = ({
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: T.bg },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
+  errText: { fontFamily: FONTS.sansMedium, fontSize: 14, color: T.muted, textAlign: 'center' },
+  retry: {
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 20,
+  },
+  retryText: { fontFamily: FONTS.sansSemibold, fontSize: 13, color: ORANGE.solid },
   row1: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   rowBetween: {
     flexDirection: 'row',
@@ -583,7 +664,7 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
   },
   todayLabel: { fontFamily: FONTS.sansBold, fontSize: 15, color: T.ink },
-  todaySub: { fontSize: 12.5, color: T.muted, marginBottom: 13 },
+  todaySub: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted, marginBottom: 13 },
   streakNum: { fontFamily: FONTS.monoBold, fontSize: 11.5, color: ORANGE.ink },
   // stats
   statGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
@@ -639,8 +720,8 @@ const styles = StyleSheet.create({
   heatDayLabel: { fontFamily: FONTS.mono, fontSize: 8.5, color: T.mutedSoft, height: 13 },
   heatSummary: { flex: 1, justifyContent: 'center', paddingLeft: 6 },
   heatBig: { fontFamily: FONTS.monoBold, fontSize: 22, color: T.ink },
-  heatBigSub: { fontSize: 13, color: T.mutedSoft },
-  heatNote: { fontSize: 11, color: T.muted, lineHeight: 15 },
+  heatBigSub: { fontFamily: FONTS.mono, fontSize: 13, color: T.mutedSoft },
+  heatNote: { fontFamily: FONTS.sans, fontSize: 11, color: T.muted, lineHeight: 15 },
   // topics
   searchBoxSm: {
     flexDirection: 'row',
@@ -655,7 +736,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   searchInput: { flex: 1, fontFamily: FONTS.sans, fontSize: 12.5, color: T.ink, padding: 0 },
-  topicName: { fontSize: 12, color: T.muted },
+  topicName: { fontFamily: FONTS.sans, fontSize: 12, color: T.muted },
   topicAcc: { fontFamily: FONTS.monoBold, fontSize: 11.5 },
   expandBtn: {
     flexDirection: 'row',
@@ -669,7 +750,13 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
   },
   expandText: { fontFamily: FONTS.sansSemibold, fontSize: 12, color: T.muted },
-  emptyText: { textAlign: 'center', fontSize: 12.5, color: T.mutedSoft, padding: 8 },
+  emptyText: {
+    fontFamily: FONTS.sans,
+    textAlign: 'center',
+    fontSize: 12.5,
+    color: T.mutedSoft,
+    padding: 8,
+  },
   // leaderboard
   lbHead: {
     flexDirection: 'row',
@@ -750,7 +837,6 @@ const styles = StyleSheet.create({
   },
   pastDate: { fontFamily: FONTS.mono, fontSize: 10, color: T.mutedSoft },
   pastBody: { borderTopWidth: 1, borderTopColor: T.lineSoft, padding: 13, gap: 10 },
-  pastBodyQ: { fontSize: 13, color: T.ink, lineHeight: 20, fontFamily: FONTS.sansMedium },
   optRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -767,17 +853,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  optText: { flex: 1, fontSize: 12.5, color: T.ink },
   optLabel: {
     fontFamily: FONTS.monoBold,
     fontSize: 9,
     textTransform: 'uppercase',
     letterSpacing: 0.3,
   },
-  solvedText: { fontSize: 12.5, color: T.muted },
+  solvedText: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted },
   solBox: { borderWidth: 1, borderRadius: 10, padding: 11 },
   solLabel: { fontFamily: FONTS.monoBold, fontSize: 9.5, letterSpacing: 0.4, marginBottom: 4 },
-  solText: { fontSize: 12.5, color: T.ink, lineHeight: 19 },
+  solText: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.ink, lineHeight: 19 },
   showMore: {
     marginTop: 9,
     borderWidth: 1,

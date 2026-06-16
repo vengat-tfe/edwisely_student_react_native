@@ -420,7 +420,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   pageTitle: { fontFamily: FONTS.serif, fontSize: 23, color: T.ink, lineHeight: 26 },
-  pageSub: { fontSize: 11.5, color: T.muted, marginTop: 2 },
+  pageSub: { fontFamily: FONTS.sans, fontSize: 11.5, color: T.muted, marginTop: 2 },
   secHead: { flexDirection: 'row', alignItems: 'baseline', gap: 7, marginBottom: 10 },
   secLabel: { fontFamily: FONTS.sansBold, fontSize: 14, color: T.ink },
   secEyebrow: { fontFamily: FONTS.mono, fontSize: 10.5, color: T.mutedSoft, letterSpacing: 0.4 },
@@ -440,7 +440,7 @@ const styles = StyleSheet.create({
     borderBottomColor: T.lineSoft,
   },
   lbRank: { width: 26, fontFamily: FONTS.monoBold, fontSize: 13 },
-  lbName: { flex: 1, fontSize: 13.5, color: T.ink },
+  lbName: { flex: 1, fontFamily: FONTS.sans, fontSize: 13.5, color: T.ink },
   lbStreak: { fontFamily: FONTS.mono, fontSize: 11.5, color: ORANGE.ink, fontWeight: '600' },
   lbXp: {
     fontFamily: FONTS.monoBold,
@@ -478,6 +478,7 @@ const styles = StyleSheet.create({
   },
   celTitle: { fontFamily: FONTS.serif, fontSize: 21, color: T.ink, textAlign: 'center' },
   celSub: {
+    fontFamily: FONTS.sans,
     fontSize: 13,
     color: T.muted,
     marginTop: 5,

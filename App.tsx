@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
+import { Text as RNText, TextInput as RNTextInput } from 'react-native';
 import { useFonts } from 'expo-font';
-import { StatusBar } from 'expo-status-bar';
 import * as NativeSplash from 'expo-splash-screen';
 
 import { RootNavigator } from '@app/navigation';
@@ -8,6 +8,19 @@ import { AppProviders } from '@app/providers/AppProviders';
 import { FONT_MAP } from '@core/theme';
 
 void NativeSplash.preventAutoHideAsync();
+
+// GLOBAL default font: any <Text>/<TextInput> WITHOUT an explicit fontFamily now
+// uses the app's Inter instead of the device's system font. A per-style
+// fontFamily still wins (serif/mono etc.). This is the ONE place that fixes the
+// "device font" fallback app-wide — no need to set fontFamily on every style.
+// (defaultProps isn't in RN's TS types, so we cast to set it.)
+type WithDefaults = { defaultProps?: { style?: unknown } };
+const setDefaultFont = (Comp: WithDefaults): void => {
+  Comp.defaultProps = Comp.defaultProps ?? {};
+  Comp.defaultProps.style = [{ fontFamily: 'Inter_400Regular' }, Comp.defaultProps.style];
+};
+setDefaultFont(RNText as unknown as WithDefaults);
+setDefaultFont(RNTextInput as unknown as WithDefaults);
 
 export default function App(): JSX.Element | null {
   // Preload all custom fonts ONCE, before any screen renders. The native splash
@@ -31,10 +44,8 @@ export default function App(): JSX.Element | null {
 
   return (
     <AppProviders>
-      {/* Prototype: login + dashboard use a SOLID dark-plum status bar (C.orange.ink
-          = #5A3066) with white icons — not the diagonal hero gradient. Painting it
-          opaque keeps it uniform. Light-bg screens (WebView) flip this on focus. */}
-      <StatusBar style="light" backgroundColor="#5A3066" translucent={false} />
+      {/* Status bar is managed centrally in RootNavigator (plum on login/dashboard/
+          assignment/subjective/profile/projects, white everywhere else). */}
       <RootNavigator />
     </AppProviders>
   );

@@ -735,14 +735,14 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
     marginBottom: 8,
   },
-  problemText: { fontSize: 15, color: T.ink, lineHeight: 25 },
+  problemText: { fontFamily: FONTS.sans, fontSize: 15, color: T.ink, lineHeight: 25 },
   exampleBox: { backgroundColor: T.surfaceAlt, borderRadius: 9, padding: 11 },
   exampleLine: { fontFamily: FONTS.mono, fontSize: 12, color: T.ink, lineHeight: 19 },
   hintWrap: { borderTopWidth: 1, borderTopColor: T.lineSoft, paddingTop: 13 },
   hintBtn: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   hintBtnText: { fontFamily: FONTS.sansSemibold, fontSize: 13 },
   hintBox: { marginTop: 9, borderWidth: 1, borderRadius: 10, padding: 12 },
-  hintText: { fontSize: 13, color: T.muted, lineHeight: 21 },
+  hintText: { fontFamily: FONTS.sans, fontSize: 13, color: T.muted, lineHeight: 21 },
   footer: {
     paddingTop: 12,
     paddingHorizontal: 16,
@@ -916,7 +916,7 @@ const styles = StyleSheet.create({
     padding: 11,
     marginTop: 4,
   },
-  submitNoteText: { flex: 1, fontSize: 12.5, color: T.ink, lineHeight: 18 },
+  submitNoteText: { flex: 1, fontFamily: FONTS.sans, fontSize: 12.5, color: T.ink, lineHeight: 18 },
   // test rows
   testRow: {
     flexDirection: 'row',
@@ -959,7 +959,13 @@ const styles = StyleSheet.create({
   },
   histTabText: { fontFamily: FONTS.sansBold, fontSize: 12 },
   histTabCount: { fontFamily: FONTS.mono, fontSize: 12, color: T.mutedSoft },
-  histEmpty: { paddingVertical: 30, textAlign: 'center', fontSize: 13, color: T.muted },
+  histEmpty: {
+    fontFamily: FONTS.sans,
+    paddingVertical: 30,
+    textAlign: 'center',
+    fontSize: 13,
+    color: T.muted,
+  },
   histCard: { borderRadius: 12, borderWidth: 1, backgroundColor: T.surface, overflow: 'hidden' },
   histCardBtn: { flexDirection: 'row', alignItems: 'center', gap: 11, padding: 11 },
   histIcon: {
@@ -988,7 +994,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     marginBottom: 10,
   },
-  subVerdictText: { flex: 1, fontSize: 12, color: T.ink, lineHeight: 18 },
+  subVerdictText: { flex: 1, fontFamily: FONTS.sans, fontSize: 12, color: T.ink, lineHeight: 18 },
   snapshot: {
     borderRadius: 10,
     overflow: 'hidden',
