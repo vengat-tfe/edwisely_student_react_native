@@ -1,7 +1,7 @@
 // Shared presentational pieces for the Case Study module (1:1 with the prototype).
-import type { ReactNode } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
-import Svg, { Circle, G } from 'react-native-svg';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ActivityIndicator, Animated, Dimensions, StyleSheet, Text, View } from 'react-native';
+import Svg, { Circle, Defs, G, LinearGradient, Rect, Stop } from 'react-native-svg';
 
 import { Touchable } from '@core/components';
 
@@ -33,30 +33,37 @@ export const Chip = ({
   </View>
 );
 
+// Diagonal solid→ink gradient (1:1 with the prototype's Avatar). Per-color id is
+// deterministic and safe with many avatars on screen.
 export const Avatar = ({
   initials,
   size = 34,
-  color = ORANGE.solid,
+  tone = ORANGE,
 }: {
   initials: string;
   size?: number;
-  color?: string;
-}): JSX.Element => (
-  <View
-    style={{
-      width: size,
-      height: size,
-      borderRadius: size,
-      backgroundColor: color,
-      alignItems: 'center',
-      justifyContent: 'center',
-    }}
-  >
-    <Text style={{ color: '#fff', fontSize: size * 0.38, fontFamily: FONTS.sansBold }}>
-      {initials}
-    </Text>
-  </View>
-);
+  tone?: Tone;
+}): JSX.Element => {
+  const gid = `csav-${tone.solid.replace('#', '')}-${tone.ink.replace('#', '')}`;
+  return (
+    <View style={{ width: size, height: size }}>
+      <Svg width={size} height={size}>
+        <Defs>
+          <LinearGradient id={gid} x1="0" y1="0" x2={size} y2={size} gradientUnits="userSpaceOnUse">
+            <Stop offset="0" stopColor={tone.solid} />
+            <Stop offset="1" stopColor={tone.ink} />
+          </LinearGradient>
+        </Defs>
+        <Circle cx={size / 2} cy={size / 2} r={size / 2} fill={`url(#${gid})`} />
+      </Svg>
+      <View style={[StyleSheet.absoluteFill, styles.center]}>
+        <Text style={{ color: '#fff', fontSize: size * 0.38, fontFamily: FONTS.sansBold }}>
+          {initials}
+        </Text>
+      </View>
+    </View>
+  );
+};
 
 export const Bar = ({
   value,
@@ -298,7 +305,7 @@ export const MsgBubble = ({
             <Icon.sparkles size={14} color={TONE.solid} />
           </View>
         ) : (
-          <Avatar initials={initials} size={30} color={col.solid} />
+          <Avatar initials={initials} size={30} tone={col} />
         )
       ) : null}
       <View style={{ maxWidth: '82%' }}>
@@ -344,17 +351,164 @@ export const MsgBubble = ({
   );
 };
 
-export const PerfHero = ({ score, label }: { score: number; label: string }): JSX.Element => (
-  <View style={[styles.perfHero, { backgroundColor: TONE.solid }]}>
-    <Ring value={score} size={62} stroke={7} color="#fff" track="rgba(255,255,255,0.25)">
-      <Text style={styles.perfRingText}>{score}</Text>
-    </Ring>
-    <View>
-      <Text style={styles.perfLabel}>{label.toUpperCase()}</Text>
-      <Text style={styles.perfScore}>{score} / 100</Text>
+// One pulsing dot for the typing indicator. Plain View + opacity/translateY (native
+// driver), so it's Fabric-safe (no transform wrapping an SVG).
+const TypingDot = ({ delay }: { delay: number }): JSX.Element => {
+  const v = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(v, { toValue: 1, duration: 400, useNativeDriver: true }),
+        Animated.timing(v, { toValue: 0, duration: 400, useNativeDriver: true }),
+      ]),
+    );
+    const t = setTimeout(() => loop.start(), delay);
+    return () => {
+      clearTimeout(t);
+      loop.stop();
+    };
+  }, [delay, v]);
+  return (
+    <Animated.View
+      style={[
+        styles.typingDot,
+        {
+          opacity: v.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }),
+          transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [0, -3] }) }],
+        },
+      ]}
+    />
+  );
+};
+
+// Animated "Facilitator is typing" bubble — used in both individual and group chat.
+export const TypingBubble = (): JSX.Element => (
+  <View style={styles.msgRow}>
+    <View style={[styles.aiAvatar, { backgroundColor: TONE.soft }]}>
+      <Icon.sparkles size={14} color={TONE.solid} />
+    </View>
+    <View style={{ maxWidth: '82%' }}>
+      <Text style={[styles.msgName, { color: TONE.ink }]}>Facilitator</Text>
+      <View
+        style={[
+          styles.bubble,
+          {
+            backgroundColor: TONE.soft,
+            borderColor: `${TONE.solid}33`,
+            borderWidth: 1,
+            borderTopLeftRadius: 4,
+          },
+        ]}
+      >
+        <View style={styles.typingDots}>
+          <TypingDot delay={0} />
+          <TypingDot delay={150} />
+          <TypingDot delay={300} />
+        </View>
+      </View>
     </View>
   </View>
 );
+
+// Right-side drawer that slides in (right→left) on open and out (left→right) on
+// close. Stays mounted through the exit animation, then unmounts.
+const SCREEN_W = Dimensions.get('window').width;
+export const SlideDrawer = ({
+  open,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}): JSX.Element | null => {
+  const [mounted, setMounted] = useState(open);
+  const tx = useRef(new Animated.Value(SCREEN_W)).current;
+  const backdrop = useRef(new Animated.Value(0)).current;
+  // Keep the last content so it stays visible while sliding out (the parent may
+  // clear its children — e.g. transcript=null — the moment close is requested).
+  const retained = useRef<ReactNode>(null);
+  if (open) retained.current = children;
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      Animated.parallel([
+        Animated.timing(tx, { toValue: 0, duration: 260, useNativeDriver: true }),
+        Animated.timing(backdrop, { toValue: 1, duration: 260, useNativeDriver: true }),
+      ]).start();
+    } else {
+      Animated.parallel([
+        Animated.timing(tx, { toValue: SCREEN_W, duration: 220, useNativeDriver: true }),
+        Animated.timing(backdrop, { toValue: 0, duration: 220, useNativeDriver: true }),
+      ]).start(({ finished }) => {
+        if (finished) setMounted(false);
+      });
+    }
+  }, [open, tx, backdrop]);
+  if (!mounted) return null;
+  return (
+    <View style={styles.drawerOverlay}>
+      <Animated.View
+        style={[StyleSheet.absoluteFill, styles.drawerBackdrop, { opacity: backdrop }]}
+      >
+        <Touchable accessibilityLabel="Close" onPress={onClose} style={StyleSheet.absoluteFill}>
+          <View style={StyleSheet.absoluteFill} />
+        </Touchable>
+      </Animated.View>
+      <Animated.View style={[styles.drawerPanel, { transform: [{ translateX: tx }] }]}>
+        {open ? children : retained.current}
+      </Animated.View>
+    </View>
+  );
+};
+
+export const PerfHero = ({
+  score,
+  label,
+  tone = TONE,
+}: {
+  score: number;
+  label: string;
+  tone?: Tone;
+}): JSX.Element => {
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  const gid = `csperf-${tone.solid.replace('#', '')}`;
+  return (
+    <View
+      style={[styles.perfHero, { backgroundColor: tone.solid }]}
+      onLayout={(e) => {
+        const { width, height } = e.nativeEvent.layout;
+        setSize((s) => (s.w === width && s.h === height ? s : { w: width, h: height }));
+      }}
+    >
+      {size.w > 0 ? (
+        <Svg style={StyleSheet.absoluteFill} width={size.w} height={size.h}>
+          <Defs>
+            <LinearGradient
+              id={gid}
+              x1="0"
+              y1="0"
+              x2={size.w}
+              y2={size.h}
+              gradientUnits="userSpaceOnUse"
+            >
+              <Stop offset="0" stopColor={tone.solid} />
+              <Stop offset="1" stopColor={tone.ink} />
+            </LinearGradient>
+          </Defs>
+          <Rect x="0" y="0" width={size.w} height={size.h} fill={`url(#${gid})`} />
+        </Svg>
+      ) : null}
+      <Ring value={score} size={62} stroke={7} color="#fff" track="rgba(255,255,255,0.25)">
+        <Text style={styles.perfRingText}>{score}</Text>
+      </Ring>
+      <View>
+        <Text style={styles.perfLabel}>{label.toUpperCase()}</Text>
+        <Text style={styles.perfScore}>{score} / 100</Text>
+      </View>
+    </View>
+  );
+};
 
 export const RubricRows = ({ rows }: { rows: RubricRow[] }): JSX.Element => (
   <View style={{ gap: 9 }}>
@@ -473,7 +627,24 @@ const styles = StyleSheet.create({
   },
   msgName: { fontFamily: FONTS.monoBold, fontSize: 10, marginBottom: 3 },
   bubble: { paddingVertical: 10, paddingHorizontal: 13, borderRadius: 14 },
-  perfHero: { flexDirection: 'row', alignItems: 'center', gap: 15, borderRadius: 16, padding: 16 },
+  typingDots: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 3 },
+  typingDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: TONE.solid },
+  drawerOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 130,
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+  },
+  drawerBackdrop: { backgroundColor: 'rgba(18,16,14,0.5)' },
+  drawerPanel: { width: '92%', maxWidth: 380, height: '100%', backgroundColor: T.bg },
+  perfHero: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 15,
+    borderRadius: 16,
+    padding: 16,
+    overflow: 'hidden',
+  },
   perfRingText: { fontFamily: FONTS.monoBold, fontSize: 16, color: '#fff' },
   perfLabel: {
     fontFamily: FONTS.mono,

@@ -35,14 +35,15 @@ const fullUrl = (config: InternalAxiosRequestConfig): string => {
   return `${base}${path.startsWith('/') ? '' : '/'}${path}`;
 };
 
-/** Snapshot headers for logging with the bearer token redacted. */
+/** Snapshot request headers for the dev-only API trace. The full Authorization
+ *  (Bearer) token IS printed — this logging never runs in production (__DEV__). */
 const safeHeaders = (config: InternalAxiosRequestConfig): Record<string, unknown> => {
   const merged: Record<string, unknown> = {};
   const raw = config.headers as unknown as Record<string, unknown> | undefined;
   if (raw) {
     for (const [key, value] of Object.entries(raw)) {
       if (typeof value === 'function' || value === undefined) continue;
-      merged[key] = /^authorization$/i.test(key) ? '<redacted>' : value;
+      merged[key] = value;
     }
   }
   return merged;
@@ -135,21 +136,11 @@ apiClient.interceptors.request.use(async (config) => {
   if (tokens?.csrfToken) {
     config.headers['X-CSRF-Token'] = tokens.csrfToken;
   }
-  // ── API TRACE (dev only) — request + auth header. Response is logged only on
-  // error (status ≠ 200) below.
-  const h = config.headers as unknown as Record<string, unknown>;
-  logger.debug(
-    '▶ API REQUEST',
-    `${(config.method ?? 'GET').toUpperCase()} ${config.baseURL ?? ''}${config.url ?? ''}`,
-    {
-      headers: { Authorization: h.Authorization, Origin: h.Origin },
-      params: config.params,
-      body: config.data,
-    },
-  );
+  // ── API TRACE (dev only): one readable line per request. The matching response
+  // is logged in the response interceptor below.
   (config as TimedConfig).metadata = { startTime: Date.now() };
   const method = (config.method ?? 'GET').toUpperCase();
-  logger.api(`→ ${method} ${fullUrl(config)}`, {
+  logger.api(`▶ REQUEST  ${method} ${fullUrl(config)}`, {
     params: config.params ?? undefined,
     body: config.data ?? undefined,
     headers: safeHeaders(config),
@@ -166,17 +157,12 @@ apiClient.interceptors.response.use(
     const tag = ms !== undefined ? ` (${ms}ms)` : '';
     const status = bodyErrorStatus(response.data);
     if (status !== null) {
-      logger.warn(
-        '✖ API RESPONSE (error)',
-        `${(response.config.method ?? 'GET').toUpperCase()} ${response.config.url ?? ''}`,
-        { bodyStatus: status, body: response.data },
-      );
       const serverMessage =
         typeof (response.data as { message?: unknown })?.message === 'string'
           ? (response.data as { message: string }).message
           : undefined;
       // In-body failure (HTTP was 200 but body carries the real status).
-      logger.api(`✗ ${status} ${method} ${fullUrl(config)}${tag} (in-body error)`, {
+      logger.api(`✗ RESPONSE ${status} ${method} ${fullUrl(config)}${tag} (in-body error)`, {
         message: serverMessage,
         body: response.data,
       });
@@ -204,24 +190,19 @@ apiClient.interceptors.response.use(
       }
       throw apiErrorFromStatus(status, serverMessage);
     }
-    logger.api(`← ${response.status} ${method} ${fullUrl(config)}${tag}`, {
+    logger.api(`◀ RESPONSE ${response.status} ${method} ${fullUrl(config)}${tag}`, {
       body: response.data,
     });
     return response;
   },
   // Genuine HTTP errors (network, real 4xx/5xx). Refresh path is dormant for now.
   async (error: AxiosError) => {
-    logger.warn(
-      '✖ API ERROR (transport)',
-      `${(error.config?.method ?? 'GET').toUpperCase()} ${error.config?.url ?? ''}`,
-      { code: error.code, message: error.message, httpStatus: error.response?.status },
-    );
     const original = error.config as RetriableConfig | undefined;
     const method = (original?.method ?? 'GET').toUpperCase();
     const ms = elapsedMs(original);
     const tag = ms !== undefined ? ` (${ms}ms)` : '';
     const url = original ? fullUrl(original) : (error.config?.url ?? '?');
-    logger.api(`✗ ${error.response?.status ?? error.code ?? 'ERR'} ${method} ${url}${tag}`, {
+    logger.api(`✗ ERROR ${error.response?.status ?? error.code ?? 'ERR'} ${method} ${url}${tag}`, {
       code: error.code,
       message: error.message,
       responseBody: error.response?.data,

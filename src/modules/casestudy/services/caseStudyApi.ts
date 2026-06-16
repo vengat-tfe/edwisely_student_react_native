@@ -1,0 +1,386 @@
+// Case Study backend lives on a different host than the common app API, so we
+// bind scoped clients with apiFor() — token injection + error handling still
+// apply. viewGroupDetails is the source of truth that drives the whole flow;
+// socraticDialogue handles every chat interaction; the evaluation/report calls
+// finalize each phase.
+// TODO: move this host into env/flavor config instead of hardcoding it here.
+import { ApiError, apiFor } from '@core/api';
+
+const ROOT = 'https://dmj2bmy0id.execute-api.ap-south-1.amazonaws.com/test';
+const v3 = apiFor(`${ROOT}/v3`);
+const base = apiFor(ROOT); // generateReport lives at /test/generateReport (no /v3)
+// Activity wall (case-study list) lives on a different gateway.
+const wall = apiFor('https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com/test');
+
+// ─────────────────────────── shared ───────────────────────────
+export interface RawTopic {
+  code: string;
+  name: string;
+}
+
+export interface RawContentSection {
+  section_title: string;
+  content: string[];
+  section_order: number;
+}
+
+export interface RawCaseStudy {
+  id: number;
+  title: string;
+  topics_covered?: RawTopic[];
+  content: RawContentSection[];
+}
+
+export interface RawMessage {
+  id: number | null;
+  speaker_type: string; // 'ai' | 'student'
+  speaker_name?: string;
+  content: string;
+  continue_chat?: boolean;
+  created_at: string;
+}
+
+export interface RawConversation {
+  exists: boolean;
+  conversation_id: string | null;
+  message_counts?: Record<string, unknown>;
+  messages: RawMessage[];
+}
+
+// ─────────────────────── studentViewCaseStudies ───────────────────────
+// (used by the launch screen to render the pickable tile)
+export interface RawAssignment {
+  id: number;
+  title: string;
+  subject_name: string;
+  unit_name: string;
+  group_size: number;
+  allocation_mode?: string; // 'students_choose' → picker; 'faculty_allots' → direct
+  start_date: string | null;
+  expiry_date: string | null;
+  selection_deadline_start?: string | null; // window the student may pick a case study
+  selection_deadline_end?: string | null;
+}
+
+export interface RawRole {
+  role_title: string | null; // null in solo mode (no role)
+  role_description: string | null;
+  role_tasks: string[];
+  assignment_status?: string;
+}
+
+export interface RawMember extends RawRole {
+  student_id: number;
+  name: string;
+  individual_conversation: RawConversation;
+}
+
+export interface RawAssignmentDetail {
+  group_id: number;
+  assignment: RawAssignment;
+  case_study?: RawCaseStudy | null;
+  student_role: RawRole;
+  members: RawMember[];
+  individual_conversation: RawConversation;
+  group_conversation: RawConversation;
+  assignment_status: string;
+}
+
+// "student chooses" shape: one of several case studies the student picks from.
+export interface RawChoiceCaseStudy extends RawCaseStudy {
+  difficulty_level?: number;
+  description?: string;
+  selection_info?: { available_slots?: number };
+  student_selection?: { is_selected?: number };
+}
+
+/** studentViewCaseStudies returns TWO shapes: a single assigned case (the
+ * RawAssignmentDetail fields) OR a "student chooses" list (case_studies[]). This
+ * superset covers both; the adapter branches on `case_studies`. */
+export interface RawStudentView {
+  assignment: RawAssignment;
+  assignment_status: string;
+  assignment_id?: number;
+  case_studies?: RawChoiceCaseStudy[];
+  group_id?: number;
+  case_study?: RawCaseStudy | null;
+  student_role?: RawRole;
+  members?: RawMember[];
+  individual_conversation?: RawConversation;
+  group_conversation?: RawConversation;
+}
+
+// ─────────────────────────── viewGroupDetails ───────────────────────────
+export interface RawRoleObj {
+  id: number;
+  title: string;
+  description: string;
+  tasks: string[];
+}
+
+export interface RawCredits {
+  individual: { used: number; remaining: number; limit: number };
+  group: { used: number; remaining: number; limit: number };
+  total_used: number;
+  total_remaining: number;
+}
+
+/** Populated only once an evaluation exists. Individual and group payloads share
+ * criteria_breakdown + performance_summary; individual adds dimension_scores +
+ * completion_analysis, group adds key_findings + key_contributions. */
+export interface RawEvaluation {
+  blooms_level?: string;
+  dimension_scores?: number[];
+  criteria_breakdown?: { name: string; level: number; status: string; pos?: string }[];
+  completion_analysis?: { title: string; content: string[] }[];
+  performance_summary?: { title: string; content: string[] }[];
+  key_findings?: { title: string; content: string[] }[];
+  key_contributions?: { categories: string[]; seriesData: { data: number[]; name: string }[] };
+}
+
+export interface RawMemberEvaluations {
+  individual: RawEvaluation | null;
+  completion_percentage: number | null;
+  individual_evaluated_at: string | null;
+}
+
+export interface RawGroupMember {
+  student_id: number;
+  name: string;
+  roll_number?: string;
+  avatar?: string;
+  role: RawRoleObj;
+  assignment_status: string;
+  credits?: RawCredits;
+  evaluations?: RawMemberEvaluations;
+  individual_conversation: RawConversation;
+  is_current_user: boolean;
+  your_rubric_exists: boolean;
+}
+
+export interface RawGroupDetails {
+  forming?: boolean; // synthesized client-side from the 202 "Groups are being formed" response
+  group_id?: number | null;
+  group_name?: string;
+  assignment_id: number;
+  case_study?: RawCaseStudy | null;
+  group_size?: number;
+  assignment_group_size?: number;
+  created_at?: string;
+  members?: RawGroupMember[];
+  group_conversation?: RawConversation;
+  report?: {
+    report_exists: boolean;
+    report_url: string | null;
+    report_title: string | null;
+  };
+  group_evaluation?: RawEvaluation | null;
+  group_rubric_exists?: boolean;
+  group_overall_score?: number | null;
+  ai_avatar?: string;
+  time_info?: {
+    start_time: string | null;
+    end_time: string | null;
+  };
+  is_group_phase?: boolean;
+  is_case_study_completed?: boolean;
+  is_solo_mode?: boolean;
+  mode?: string;
+}
+
+// ─────────────────────── socraticDialogue responses ───────────────────────
+export interface RawConversationCreated {
+  conversation_id: string;
+  response: string;
+  is_new: boolean;
+}
+
+export interface RawDialogueReply {
+  conversation_id: string;
+  response: string | null;
+  remaining_credits?: number;
+  is_conclusion?: boolean;
+  id?: number | null;
+}
+
+export interface RawSubmitIndividual {
+  conversation_id: string;
+  student_id: number;
+  conclusion: string;
+  status: string;
+  submission_status: string;
+  group_id: number;
+}
+
+export interface RawGroupConversationCreated {
+  conversation_id: string;
+  initial_message: string;
+  is_new: boolean;
+}
+
+export interface RawGroupDialogueReply {
+  group_id: number;
+  response: string | null;
+  conversation_id: string;
+  ai_involved: boolean;
+  id: number | null;
+  credits?: Record<string, string>;
+}
+
+export interface RawSubmitGroup {
+  student_id: number;
+  group_id: number;
+  submission_status: string;
+  can_evaluate: boolean;
+  group_status: { total_members: number; submitted_count: number; pending_members: number[] };
+  conclusion: string;
+}
+
+interface Envelope<T> {
+  status: number;
+  message: string;
+  data: T;
+}
+
+// Activity-wall item — one case-study assignment in the list.
+export interface RawActivity {
+  activity_id: number;
+  display_name: string;
+  activity_name: string;
+  subject_name: string;
+  activity_phase?: string;
+  start_time?: string | null;
+  end_time?: string | null;
+  date_field?: string | null;
+  is_solo_mode?: boolean;
+  college_account_details?: { faculty_name?: string | null } | null;
+}
+
+export const caseStudyApi = {
+  // ── case-study list (activity wall, type 34) ──
+  listCaseStudies: async (): Promise<RawActivity[]> => {
+    const res = await wall.get<Envelope<RawActivity[]>>('/getActivityWallDataByType', {
+      params: { retrieval_type: -1, view_count: 1, activity_type_filter: 34, search_text: '' },
+    });
+    return res.data;
+  },
+
+  // ── launch tile ──
+  assignmentDetail: async (assignmentId: number): Promise<RawStudentView> => {
+    const res = await v3.get<Envelope<RawStudentView>>('/studentViewCaseStudies', {
+      params: { assignment_id: assignmentId },
+    });
+    return res.data;
+  },
+
+  // ── student picks one of several case studies (students_choose) ──
+  selectCaseStudy: async (body: {
+    assignment_id: number;
+    case_study_id: number;
+    student_id?: number;
+  }): Promise<unknown> => {
+    // Params go in the JSON body (undefined student_id is omitted by serialization).
+    const res = await v3.post<Envelope<unknown>>('/selectCaseStudy', {
+      assignment_id: body.assignment_id,
+      case_study_id: body.case_study_id,
+      student_id: body.student_id,
+    });
+    return res.data;
+  },
+
+  // ── flow source of truth (polled) ──
+  viewGroupDetails: async (assignmentId: number): Promise<RawGroupDetails> => {
+    try {
+      const res = await v3.get<Envelope<RawGroupDetails>>('/viewGroupDetails', {
+        params: { assignment_id: assignmentId },
+      });
+      return res.data;
+    } catch (e) {
+      // 202 "Groups are being formed" (data: null) — the client throws on any
+      // non-200 in-body status, so map it to a forming marker instead.
+      if (e instanceof ApiError && e.status === 202) {
+        return { assignment_id: assignmentId, forming: true };
+      }
+      throw e;
+    }
+  },
+
+  // ── individual phase ──
+  createConversation: async (body: {
+    group_id: number;
+    case_study_id: number;
+    role_id: number; // group = the member's role id; solo = sentinel -1
+  }): Promise<RawConversationCreated> => {
+    const res = await v3.post<Envelope<RawConversationCreated>>('/socraticDialogue', {
+      interaction_type: 'create_conversation',
+      ...body,
+    });
+    return res.data;
+  },
+  individualDialogue: async (body: {
+    conversation_id: string;
+    message: string;
+  }): Promise<RawDialogueReply> => {
+    const res = await v3.post<Envelope<RawDialogueReply>>('/socraticDialogue', {
+      interaction_type: 'individual_dialogue',
+      ...body,
+    });
+    return res.data;
+  },
+  submitIndividual: async (body: { conversation_id: string }): Promise<RawSubmitIndividual> => {
+    const res = await v3.post<Envelope<RawSubmitIndividual>>('/socraticDialogue', {
+      interaction_type: 'submit_individual_dialogue',
+      ...body,
+    });
+    return res.data;
+  },
+  generateIndividualEvaluation: async (body: {
+    student_id: number;
+    group_id: number;
+  }): Promise<unknown> => {
+    const res = await v3.post<Envelope<unknown>>('/generateIndividualEvaluation', body);
+    return res.data;
+  },
+
+  // ── group phase ──
+  createGroupConversation: async (body: {
+    group_id: number;
+    case_study_id: number;
+  }): Promise<RawGroupConversationCreated> => {
+    const res = await v3.post<Envelope<RawGroupConversationCreated>>('/socraticDialogue', {
+      interaction_type: 'create_group_conversation',
+      ...body,
+    });
+    return res.data;
+  },
+  groupDialogue: async (body: {
+    group_id: number;
+    message: string;
+    ai_enabled: boolean;
+  }): Promise<RawGroupDialogueReply> => {
+    const res = await v3.post<Envelope<RawGroupDialogueReply>>('/socraticDialogue', {
+      interaction_type: 'group_dialogue',
+      ...body,
+    });
+    return res.data;
+  },
+  submitGroup: async (body: { group_id: number }): Promise<RawSubmitGroup> => {
+    const res = await v3.post<Envelope<RawSubmitGroup>>('/socraticDialogue', {
+      interaction_type: 'submit_group_dialogue',
+      ...body,
+    });
+    return res.data;
+  },
+  generateGroupEvaluation: async (body: { group_id: number }): Promise<unknown> => {
+    const res = await v3.post<Envelope<unknown>>('/generateGroupEvaluation', body);
+    return res.data;
+  },
+  generateReport: async (body: {
+    group_id?: number;
+    student_id?: number;
+    assignment_id?: number;
+  }): Promise<unknown> => {
+    const res = await base.post<Envelope<unknown>>('/generateReport', body);
+    return res.data;
+  },
+};

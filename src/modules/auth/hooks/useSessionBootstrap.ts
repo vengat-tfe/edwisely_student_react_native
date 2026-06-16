@@ -32,9 +32,13 @@ export const useSessionBootstrap = (): { isRestoring: boolean } => {
       }
       try {
         logger.info('[bootstrap] calling getProfile');
-        const profile = await authApi.getProfile();
+        const fetched = await authApi.getProfile();
         if (!active) return;
         const meta = persistedSession.getMeta();
+        // getProfile may omit user_id — keep the one captured at login so it isn't
+        // clobbered to 0 on restart (used e.g. as student_id in case-study selection).
+        const cachedUid = persistedSession.getProfile()?.user_id ?? 0;
+        const profile = { ...fetched, user_id: fetched.user_id || cachedUid };
         persistedSession.set(profile, meta);
         dispatch(authLoggedIn({ profile, meta }));
         logger.info('[bootstrap] getProfile ok -> authenticated');

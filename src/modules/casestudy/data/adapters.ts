@@ -1,0 +1,224 @@
+// Maps the studentViewCaseStudies?assignment_id detail payload onto the existing
+// CaseItem domain type so the screen renders unchanged. The screen is API-only:
+// fields the API doesn't provide (difficulty, duration, bloom, the simulated
+// facilitator/group script, the report) are left empty and hidden in the UI.
+import type {
+  RawAssignment,
+  RawCaseStudy,
+  RawChoiceCaseStudy,
+  RawEvaluation,
+  RawMessage,
+  RawStudentView,
+} from '../services/caseStudyApi';
+import type { CaseReport, CaseItem, CaseMember, CaseRole, ChatMsg, RubricRow } from '../types';
+
+const slug = (s?: string | null): string =>
+  (s ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+
+const initials = (name: string): string =>
+  name
+    .trim()
+    .split(/\s+/)
+    .map((w) => w[0] ?? '')
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+const meaningful = (s?: string | null): string =>
+  s && s.trim() && !/unknown/i.test(s) ? s.trim() : '';
+
+const sectionOf = (study: RawCaseStudy | null | undefined, keyword: string): RawContentMatch => {
+  const sec = study?.content?.find((c) => c.section_title.toLowerCase().includes(keyword));
+  return { text: sec ? sec.content.join('\n\n') : '', items: sec?.content ?? [] };
+};
+interface RawContentMatch {
+  text: string;
+  items: string[];
+}
+
+// assignment_status "completed" → read-only completed UI; else available/pickable.
+const completedStatus = (s?: string): boolean => (s ?? '').toLowerCase().includes('completed');
+const subjectOf = (a: RawAssignment): string => a.subject_name?.trim() || a.unit_name?.trim() || '';
+
+// Shape A — a single ASSIGNED case (has student_role / members / case_study).
+const adaptAssignedCase = (d: RawStudentView): CaseItem => {
+  const study = d.case_study;
+  const myRoleTitle = d.student_role?.role_title ?? ''; // null/'' in solo mode
+  const myRoleId = slug(myRoleTitle);
+  const roles: CaseRole[] = (d.members ?? []).map((m) => ({
+    id: slug(m.role_title),
+    name: m.role_title ?? '',
+    persona: m.role_description ?? '',
+    tasks: m.role_tasks ?? [],
+  }));
+  if (myRoleTitle && !roles.some((r) => r.id === myRoleId)) {
+    roles.push({
+      id: myRoleId,
+      name: myRoleTitle,
+      persona: d.student_role?.role_description ?? '',
+      tasks: d.student_role?.role_tasks ?? [],
+    });
+  }
+  const isGroup = d.assignment.group_size > 1;
+  const groupMembers: CaseMember[] = isGroup
+    ? (d.members ?? []).map((m) => ({
+        name: m.name,
+        roleId: slug(m.role_title),
+        me: !!myRoleTitle && m.role_title === myRoleTitle,
+        av: initials(m.name),
+      }))
+    : [];
+  return {
+    id: String(d.assignment.id),
+    status: completedStatus(d.assignment_status) ? 'completed' : 'available',
+    mode: isGroup ? 'group' : 'solo',
+    title: meaningful(study?.title) || d.assignment.title || 'Case study',
+    subject: subjectOf(d.assignment),
+    difficulty: 0, // not provided by this shape
+    durationMins: 0,
+    bloom: '',
+    tags: study?.topics_covered?.map((t) => t.name) ?? [],
+    scenario: sectionOf(study, 'problem statement').text,
+    context: sectionOf(study, 'context').text,
+    objectives: sectionOf(study, 'discussion').items,
+    myRole: myRoleId,
+    roles,
+    groupMembers,
+    facilitator: [],
+    groupScript: [],
+    startAt: d.assignment.start_date ?? undefined,
+    endAt: d.assignment.expiry_date ?? undefined,
+    allocationMode: d.assignment.allocation_mode,
+    selectionStartAt: d.assignment.selection_deadline_start ?? undefined,
+    selectionEndAt: d.assignment.selection_deadline_end ?? undefined,
+  };
+};
+
+// Shape B — one of several case studies the student CHOOSES from (no role/team yet).
+const adaptChoiceCase = (cs: RawChoiceCaseStudy, a: RawAssignment, status: string): CaseItem => ({
+  id: String(cs.id),
+  status: completedStatus(status) ? 'completed' : 'available',
+  mode: a.group_size > 1 ? 'group' : 'solo',
+  title: cs.title?.trim() || 'Case study',
+  subject: subjectOf(a),
+  difficulty: cs.difficulty_level ?? 0,
+  durationMins: 0,
+  bloom: '',
+  tags: cs.topics_covered?.map((t) => t.name) ?? [],
+  scenario: sectionOf(cs, 'problem statement').text,
+  context: sectionOf(cs, 'context').text,
+  objectives: sectionOf(cs, 'discussion').items,
+  myRole: '',
+  roles: [],
+  groupMembers: [],
+  facilitator: [],
+  groupScript: [],
+  startAt: a.start_date ?? undefined,
+  endAt: a.expiry_date ?? undefined,
+  allocationMode: a.allocation_mode,
+  selectionStartAt: a.selection_deadline_start ?? undefined,
+  selectionEndAt: a.selection_deadline_end ?? undefined,
+  selected: cs.student_selection?.is_selected === 1,
+});
+
+/** studentViewCaseStudies → list of pickable cases (one for an assigned case,
+ * many for a "student chooses" assignment). */
+export const adaptStudentView = (d: RawStudentView): CaseItem[] =>
+  Array.isArray(d.case_studies)
+    ? d.case_studies.map((cs) => adaptChoiceCase(cs, d.assignment, d.assignment_status))
+    : [adaptAssignedCase(d)];
+
+// ─────────────────────── live chat messages ───────────────────────
+// viewGroupDetails messages are the source of truth for both chats. A student
+// message authored by the logged-in user renders as 'student' (right-aligned);
+// any other student is a 'member'.
+export const adaptMessages = (
+  messages: RawMessage[] | undefined,
+  currentUserName: string,
+): ChatMsg[] =>
+  (messages ?? []).map((m) => {
+    if (m.speaker_type === 'ai') return { from: 'ai', text: m.content };
+    const isMe = (m.speaker_name ?? '') === currentUserName;
+    return isMe
+      ? { from: 'student', text: m.content }
+      : { from: 'member', who: m.speaker_name ?? 'Teammate', text: m.content };
+  });
+
+// ─────────────────────── evaluation → report ───────────────────────
+const prettify = (s: string): string =>
+  s.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+// Titles vary between payloads ("Overall Score" vs "overall_score") — match loosely.
+const norm = (s: string): string =>
+  s
+    .toLowerCase()
+    .replace(/[\s_]+/g, ' ')
+    .trim();
+
+// Drop placeholder "None" entries so empty tiles can be hidden entirely.
+const isNone = (s: string): boolean => s.trim().toLowerCase() === 'none';
+const clean = (items: string[]): string[] => items.filter((it) => !isNone(it));
+
+const perf = (ev: RawEvaluation, title: string): string[] =>
+  clean(ev.performance_summary?.find((p) => norm(p.title) === norm(title))?.content ?? []);
+
+const perfNum = (ev: RawEvaluation, title: string): number => {
+  const raw = perf(ev, title)[0];
+  const n = raw ? Math.round(parseFloat(raw)) : 0;
+  return Number.isFinite(n) ? n : 0;
+};
+
+const mapStatus = (s: string): RubricRow['status'] =>
+  s === 'Exceeded' ? 'Exceeded' : s === 'Below' || s === 'Not met' ? 'Not met' : 'Met';
+
+const mapRubric = (ev: RawEvaluation): RubricRow[] =>
+  (ev.criteria_breakdown ?? []).map((c) => ({
+    criterion: prettify(c.name),
+    level: Math.min(3, Math.max(1, c.level || 1)),
+    status: mapStatus(c.status),
+  }));
+
+// Per-category contribution series → { name: [s0, s1, s2, s3] }.
+const contributions = (ev: RawEvaluation): Record<string, number[]> => {
+  const kc = ev.key_contributions;
+  const out: Record<string, number[]> = {};
+  (kc?.categories ?? []).forEach((name, i) => {
+    out[name] = (kc?.seriesData ?? []).map((s) => Math.round(s.data[i] ?? 0));
+  });
+  return out;
+};
+
+/** Individual report from a member's evaluations.individual block. */
+export const adaptIndividualReport = (ev: RawEvaluation): CaseReport => {
+  // Performance dimensions come straight from dimension_scores [P, R, RoleFidelity, Cov].
+  const dims = ev.dimension_scores?.length
+    ? ev.dimension_scores
+    : (ev.key_contributions?.seriesData ?? []).map((s) => Math.round(s.data[0] ?? 0));
+  // Findings = the completion analysis (Addressed / Missed points) when present.
+  // Drop blocks that are entirely "None" (e.g. an empty Addressed Points tile).
+  const findings = (
+    ev.completion_analysis?.length
+      ? ev.completion_analysis.map((f) => ({ head: f.title, items: clean(f.content) }))
+      : (ev.key_findings ?? []).map((f) => ({ head: prettify(f.title), items: clean(f.content) }))
+  ).filter((f) => f.items.length > 0);
+  return {
+    individualScore: perfNum(ev, 'overall_score'),
+    dimensions: dims.length ? dims.slice(0, 4) : [0, 0, 0, 0],
+    strengths: perf(ev, 'strengths'),
+    improve: perf(ev, 'areas_to_improve'),
+    rubric: mapRubric(ev),
+    findings,
+  };
+};
+
+/** Group report from the group_evaluation block. */
+export const adaptGroupReport = (ev: RawEvaluation): NonNullable<CaseReport['group']> => ({
+  overall: perfNum(ev, 'overall_score'),
+  strengths: perf(ev, 'strengths'),
+  improve: perf(ev, 'areas_to_improve'),
+  rubric: mapRubric(ev),
+  contributions: contributions(ev),
+});
