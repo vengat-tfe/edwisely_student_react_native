@@ -29,6 +29,7 @@ export const flavorConfig = defineFlavor({
     'personality',
     'profile',
     'attendance',
+    'gocode',
     'course',
     'assignment',
   ],

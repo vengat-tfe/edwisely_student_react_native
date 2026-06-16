@@ -17,6 +17,7 @@ import type { ProfileStackParamList } from '@modules/profile';
 import type { ProjectsStackParamList } from '@modules/projects';
 import type { SampleStackParamList } from '@modules/sample';
 import type { SubjectiveStackParamList } from '@modules/subjective';
+import type { GoCodeStackParamList } from '@modules/gocode';
 
 export type RootStackParamList = {
   auth: NavigatorScreenParams<AuthStackParamList>;
@@ -30,6 +31,7 @@ export type RootStackParamList = {
   personality: NavigatorScreenParams<PersonalityStackParamList>;
   profile: NavigatorScreenParams<ProfileStackParamList>;
   attendance: NavigatorScreenParams<AttendanceStackParamList>;
+  gocode: NavigatorScreenParams<GoCodeStackParamList>;
   sample: NavigatorScreenParams<SampleStackParamList>;
   // Always-present shared route: generic in-app browser (Terms/Privacy/…).
   WebView: { title?: string; url: string };

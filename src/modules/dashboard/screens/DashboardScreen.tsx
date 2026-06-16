@@ -290,6 +290,21 @@ export const DashboardScreen = (): JSX.Element => {
             </View>
             <Icon.chevronRight size={18} color={T.mutedSoft} />
           </Touchable>
+          <Touchable
+            accessibilityLabel="GoCode"
+            onPress={() => openModule('gocode')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE2.solid }]}>
+              <Icon.code size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>GoCode</Text>
+              <Text style={styles.tileDesc}>Practice coding · run &amp; submit</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
         </View>
       </ScrollView>
     </View>

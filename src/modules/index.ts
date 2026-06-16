@@ -14,6 +14,7 @@ import caseStudyModule from '@modules/casestudy';
 import challengesModule from '@modules/challenges';
 import courseModule from '@modules/course';
 import dashboardModule from '@modules/dashboard';
+import gocodeModule from '@modules/gocode';
 import personalityModule from '@modules/personality';
 import profileModule from '@modules/profile';
 import projectsModule from '@modules/projects';
@@ -34,6 +35,7 @@ export const ALL_MODULES: ModuleDefinition[] = [
   profileModule,
   attendanceModule,
   courseModule,
+  gocodeModule,
   assignmentModule,
   sampleModule,
 ];
