@@ -1,6 +1,6 @@
 // The in-app coding test: timed editor, run/submit, problem navigation.
 // All mutable test state (codes, results, langs, timer) lives in Redux.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 
@@ -161,12 +161,373 @@ const ProblemPane = ({ pi, problem, hintOpen, onToggleHint }: ProblemPaneProps) 
   );
 };
 
+// ─── Syntax highlighting (VS Code dark palette) ───────────────────────────────
+type Tok = { t: string; c: string };
+
+const SH_KW: Record<string, Set<string>> = {
+  JavaScript: new Set([
+    'break',
+    'case',
+    'catch',
+    'class',
+    'const',
+    'continue',
+    'debugger',
+    'default',
+    'delete',
+    'do',
+    'else',
+    'export',
+    'extends',
+    'finally',
+    'for',
+    'from',
+    'function',
+    'if',
+    'import',
+    'in',
+    'instanceof',
+    'let',
+    'new',
+    'null',
+    'of',
+    'return',
+    'static',
+    'super',
+    'switch',
+    'this',
+    'throw',
+    'try',
+    'typeof',
+    'undefined',
+    'var',
+    'void',
+    'while',
+    'yield',
+    'async',
+    'await',
+    'true',
+    'false',
+  ]),
+  Python: new Set([
+    'and',
+    'as',
+    'assert',
+    'async',
+    'await',
+    'break',
+    'class',
+    'continue',
+    'def',
+    'del',
+    'elif',
+    'else',
+    'except',
+    'False',
+    'finally',
+    'for',
+    'from',
+    'global',
+    'if',
+    'import',
+    'in',
+    'is',
+    'lambda',
+    'None',
+    'nonlocal',
+    'not',
+    'or',
+    'pass',
+    'raise',
+    'return',
+    'True',
+    'try',
+    'while',
+    'with',
+    'yield',
+  ]),
+  Java: new Set([
+    'abstract',
+    'assert',
+    'boolean',
+    'break',
+    'byte',
+    'case',
+    'catch',
+    'char',
+    'class',
+    'const',
+    'continue',
+    'default',
+    'do',
+    'double',
+    'else',
+    'enum',
+    'extends',
+    'final',
+    'finally',
+    'float',
+    'for',
+    'goto',
+    'if',
+    'implements',
+    'import',
+    'instanceof',
+    'int',
+    'interface',
+    'long',
+    'native',
+    'new',
+    'null',
+    'package',
+    'private',
+    'protected',
+    'public',
+    'return',
+    'short',
+    'static',
+    'strictfp',
+    'super',
+    'switch',
+    'synchronized',
+    'this',
+    'throw',
+    'throws',
+    'transient',
+    'try',
+    'void',
+    'volatile',
+    'while',
+    'true',
+    'false',
+  ]),
+  'C++': new Set([
+    'alignas',
+    'alignof',
+    'auto',
+    'bool',
+    'break',
+    'case',
+    'catch',
+    'char',
+    'class',
+    'const',
+    'constexpr',
+    'continue',
+    'decltype',
+    'default',
+    'delete',
+    'do',
+    'double',
+    'else',
+    'enum',
+    'explicit',
+    'extern',
+    'false',
+    'float',
+    'for',
+    'friend',
+    'goto',
+    'if',
+    'inline',
+    'int',
+    'long',
+    'mutable',
+    'namespace',
+    'new',
+    'noexcept',
+    'nullptr',
+    'operator',
+    'private',
+    'protected',
+    'public',
+    'return',
+    'short',
+    'sizeof',
+    'static',
+    'struct',
+    'switch',
+    'template',
+    'this',
+    'throw',
+    'true',
+    'try',
+    'typedef',
+    'typename',
+    'union',
+    'unsigned',
+    'using',
+    'virtual',
+    'void',
+    'volatile',
+    'while',
+  ]),
+};
+
+const SH_TY: Record<string, Set<string>> = {
+  JavaScript: new Set([
+    'Array',
+    'Object',
+    'Map',
+    'Set',
+    'WeakMap',
+    'WeakSet',
+    'Promise',
+    'Error',
+    'Date',
+    'RegExp',
+    'Math',
+    'JSON',
+    'console',
+    'Number',
+    'String',
+    'Boolean',
+    'Symbol',
+    'BigInt',
+    'Function',
+    'parseInt',
+    'parseFloat',
+    'isNaN',
+    'isFinite',
+  ]),
+  Python: new Set([
+    'int',
+    'float',
+    'str',
+    'bool',
+    'list',
+    'dict',
+    'set',
+    'tuple',
+    'bytes',
+    'range',
+    'print',
+    'len',
+    'type',
+    'input',
+    'enumerate',
+    'zip',
+    'map',
+    'filter',
+    'sorted',
+    'sum',
+    'min',
+    'max',
+    'abs',
+    'round',
+    'isinstance',
+    'super',
+    'object',
+    'Exception',
+    'ValueError',
+    'TypeError',
+    'KeyError',
+    'IndexError',
+  ]),
+  Java: new Set([
+    'String',
+    'Integer',
+    'Double',
+    'Float',
+    'Long',
+    'Short',
+    'Byte',
+    'Character',
+    'Boolean',
+    'Object',
+    'System',
+    'Math',
+    'Arrays',
+    'List',
+    'ArrayList',
+    'Map',
+    'HashMap',
+    'Set',
+    'HashSet',
+    'Optional',
+    'Stream',
+    'StringBuilder',
+    'Exception',
+    'RuntimeException',
+    'NullPointerException',
+  ]),
+  'C++': new Set([
+    'string',
+    'vector',
+    'map',
+    'set',
+    'unordered_map',
+    'unordered_set',
+    'list',
+    'deque',
+    'stack',
+    'queue',
+    'pair',
+    'cout',
+    'cin',
+    'endl',
+    'size_t',
+  ]),
+};
+
+const SHC = {
+  kw: '#569CD6',
+  ty: '#4EC9B0',
+  str: '#CE9178',
+  cmt: '#6A9955',
+  num: '#B5CEA8',
+  fn: '#DCDCAA',
+  plain: '#D4D4D4',
+};
+
+function shTokenize(code: string, lang: string): Tok[] {
+  const kw = SH_KW[lang] ?? SH_KW['JavaScript']!;
+  const ty = SH_TY[lang] ?? SH_TY['JavaScript']!;
+  const parts = [
+    '/\\*[\\s\\S]*?\\*/',
+    ...(lang !== 'Python' ? ['//[^\\n]*'] : []),
+    ...(lang === 'Python' ? ['#[^\\n]*', '"""[\\s\\S]*?"""', "'''[\\s\\S]*?'''"] : []),
+    '"(?:[^"\\\\]|\\\\.)*"',
+    "'(?:[^'\\\\]|\\\\.)*'",
+    ...(lang === 'JavaScript' || lang === 'TypeScript' ? ['`(?:[^`\\\\]|\\\\.)*`'] : []),
+    '\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b',
+    '[A-Za-z_$][\\w$]*',
+  ];
+  const re = new RegExp(parts.join('|'), 'g');
+  const tokens: Tok[] = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(code)) !== null) {
+    const idx = m.index ?? 0;
+    if (idx > last) tokens.push({ t: code.slice(last, idx), c: SHC.plain });
+    const text = m[0]!;
+    const ch0 = text[0] ?? '';
+    let c = SHC.plain;
+    if (text.startsWith('//') || text.startsWith('/*') || ch0 === '#') {
+      c = SHC.cmt;
+    } else if (ch0 === '"' || ch0 === "'" || ch0 === '`') {
+      c = SHC.str;
+    } else if (ch0 >= '0' && ch0 <= '9') {
+      c = SHC.num;
+    } else if (kw.has(text)) {
+      c = SHC.kw;
+    } else if (ty.has(text)) {
+      c = SHC.ty;
+    } else if (/^\s*\(/.test(code.slice(idx + text.length, idx + text.length + 3))) {
+      c = SHC.fn;
+    }
+    tokens.push({ t: text, c });
+    last = idx + text.length;
+  }
+  if (last < code.length) tokens.push({ t: code.slice(last), c: SHC.plain });
+  return tokens;
+}
+// ─────────────────────────────────────────────────────────────────────────────
+
 interface CodePaneProps {
   code: string;
   langs: Language[];
   selectedLang: Language;
-  totalTests: number;
-  hiddenCount: number;
   running: boolean;
   onChangeCode: (code: string) => void;
   onChangeLang: (lang: Language) => void;
@@ -179,8 +540,6 @@ const CodePane = ({
   code,
   langs,
   selectedLang,
-  totalTests,
-  hiddenCount,
   running,
   onChangeCode,
   onChangeLang,
@@ -190,6 +549,7 @@ const CodePane = ({
 }: CodePaneProps) => {
   const [showResetTip, setShowResetTip] = useState(false);
   const lineCount = Math.max(code.split('\n').length, 12);
+  const tokens = useMemo(() => shTokenize(code, selectedLang), [code, selectedLang]);
   return (
     <View style={codeStyles.pane}>
       <View style={codeStyles.langRow}>
@@ -211,36 +571,49 @@ const CodePane = ({
             </Touchable>
           ))}
         </ScrollView>
-        <Text style={codeStyles.hiddenNote} numberOfLines={1}>
-          {totalTests} tests · {hiddenCount} hidden
-        </Text>
       </View>
-      <View style={codeStyles.edWrap}>
-        {/* Line numbers */}
-        <View style={codeStyles.gutter}>
-          {Array.from({ length: lineCount }).map((_, i) => (
-            <Text key={i} style={codeStyles.lineNum}>
-              {i + 1}
+      <ScrollView
+        style={codeStyles.edWrap}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={{ flexDirection: 'row' }}>
+          {/* Line numbers */}
+          <View style={codeStyles.gutter}>
+            {Array.from({ length: lineCount }).map((_, i) => (
+              <Text key={i} style={codeStyles.lineNum}>
+                {i + 1}
+              </Text>
+            ))}
+          </View>
+          {/* Editor: highlighted text + transparent input overlay */}
+          <View style={{ flex: 1 }}>
+            <Text style={codeStyles.editor} selectable={false}>
+              {tokens.map((tok, i) => (
+                <Text key={i} style={{ color: tok.c }}>
+                  {tok.t}
+                </Text>
+              ))}
             </Text>
-          ))}
+            <TextInput
+              value={code}
+              onChangeText={onChangeCode}
+              multiline
+              scrollEnabled={false}
+              style={codeStyles.editorOverlay}
+              textAlignVertical="top"
+              spellCheck={false}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="default"
+              returnKeyType="default"
+              selectionColor={T.primary}
+              placeholder=""
+              placeholderTextColor="transparent"
+            />
+          </View>
         </View>
-        {/* Editor */}
-        <TextInput
-          value={code}
-          onChangeText={onChangeCode}
-          multiline
-          scrollEnabled
-          style={codeStyles.editor}
-          textAlignVertical="top"
-          spellCheck={false}
-          autoCapitalize="none"
-          autoCorrect={false}
-          keyboardType="default"
-          returnKeyType="default"
-          placeholder=""
-          placeholderTextColor="transparent"
-        />
-      </View>
+      </ScrollView>
       <View style={codeStyles.acts}>
         <View>
           <Pressable
@@ -822,8 +1195,6 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
             code={code}
             langs={test.languages as Language[]}
             selectedLang={selectedLang}
-            totalTests={prob.tests.length + prob.hiddenCount}
-            hiddenCount={prob.hiddenCount}
             running={session.running}
             onChangeCode={(c) => dispatch(setCode({ pi, code: c }))}
             onChangeLang={handleSwitchLang}
@@ -1241,7 +1612,7 @@ const codeStyles = StyleSheet.create({
     marginLeft: 8,
     flexShrink: 0,
   },
-  edWrap: { flex: 1, flexDirection: 'row', backgroundColor: T.editorBg, overflow: 'hidden' },
+  edWrap: { flex: 1, backgroundColor: T.editorBg, overflow: 'hidden' },
   gutter: {
     paddingVertical: 12,
     paddingHorizontal: 9,
@@ -1256,8 +1627,22 @@ const codeStyles = StyleSheet.create({
     textAlign: 'right',
   },
   editor: {
-    flex: 1,
     color: T.editorInk,
+    fontFamily: FONTS.mono,
+    fontSize: 12.5,
+    lineHeight: 19.375,
+    paddingTop: 12,
+    paddingBottom: 16,
+    paddingHorizontal: 12,
+  },
+  editorOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    color: 'transparent',
+    backgroundColor: 'transparent',
     fontFamily: FONTS.mono,
     fontSize: 12.5,
     lineHeight: 19.375,

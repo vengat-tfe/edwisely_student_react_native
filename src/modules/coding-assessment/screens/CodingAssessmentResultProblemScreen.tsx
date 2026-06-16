@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import Svg, { Circle } from 'react-native-svg';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
 import { useTranslation } from '@core/i18n';
@@ -23,7 +24,67 @@ type Props = NativeStackScreenProps<
   'CodingAssessmentResultProblem'
 >;
 
-const LEVEL_COLORS = [T.danger, T.warning, T.success] as const;
+// ─── Small score circle ───────────────────────────────────────────────────────
+
+const CIRC_R = 28;
+const CIRC_CX = 34;
+const CIRC_CY = 34;
+const CIRC_SIZE = 68;
+const CIRC_STROKE = 5;
+const CIRC_PERIM = 2 * Math.PI * CIRC_R;
+
+const ScoreCircle = ({ earned, total }: { earned: number; total: number }) => {
+  const pct = total > 0 ? earned / total : 0;
+  const offset = CIRC_PERIM * (1 - pct);
+  return (
+    <View style={{ width: CIRC_SIZE, height: CIRC_SIZE }}>
+      <Svg width={CIRC_SIZE} height={CIRC_SIZE}>
+        <Circle
+          cx={CIRC_CX}
+          cy={CIRC_CY}
+          r={CIRC_R}
+          fill="none"
+          stroke={T.lineSoft}
+          strokeWidth={CIRC_STROKE}
+        />
+        <Circle
+          cx={CIRC_CX}
+          cy={CIRC_CY}
+          r={CIRC_R}
+          fill="none"
+          stroke={T.primary}
+          strokeWidth={CIRC_STROKE}
+          strokeLinecap="round"
+          strokeDasharray={`${CIRC_PERIM}`}
+          strokeDashoffset={offset}
+          transform={`rotate(-90, ${CIRC_CX}, ${CIRC_CY})`}
+        />
+      </Svg>
+      <View style={circStyles.center}>
+        <Text style={circStyles.num}>
+          {earned}
+          <Text style={circStyles.den}>/{total}</Text>
+        </Text>
+      </View>
+    </View>
+  );
+};
+
+const circStyles = StyleSheet.create({
+  center: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  num: { fontSize: 14, fontFamily: FONTS.monoBold, color: T.primaryInk },
+  den: { fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft },
+});
+
+// ─── Main screen ─────────────────────────────────────────────────────────────
 
 export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props): JSX.Element => {
   const { id, problemIndex: pi } = route.params;
@@ -61,10 +122,9 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
   const r = session.results[pi];
   const subs = session.submissions[pi] ?? [];
   const code = session.codes[pi] ?? '';
-  const lang = session.langs[pi] ?? 'Python';
+  const lang = session.langs[pi] ?? (test.languages[0] as string) ?? 'Python';
   const graded = prob.graded;
 
-  // Rubric score: 0-2 index based on whether submitted + pass rate
   const rubricLevel = !r?.submitted
     ? 0
     : r.passed === r.total
@@ -73,174 +133,182 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
         ? 1
         : 0;
   const earnedMark = r?.submitted ? Math.round((r.passed / r.total) * prob.marks) : 0;
+  const rubricBarColor = rubricLevel === 2 ? T.success : rubricLevel === 1 ? T.warning : T.lineSoft;
+  const rubricTotal = graded.rubric.reduce(
+    (s: number, c: RubricCriterion) =>
+      s + (rubricLevel === 2 ? c.m : rubricLevel === 1 ? Math.round(c.m * 0.6) : 0),
+    0,
+  );
+  const rubricMax = graded.rubric.reduce((s: number, c: RubricCriterion) => s + c.m, 0);
+
+  const feedbackText =
+    r?.submitted && r.passed === r.total
+      ? `Your solution cleared the full suite — all ${r.total} tests passed.`
+      : r?.submitted
+        ? `${r.passed} of ${r.total} tests passed. Review the areas to improve below.`
+        : 'This problem was not submitted during the test.';
+
+  const TABS: { id: ResultProblemTab; label: string; icon: string }[] = [
+    { id: 'problem', label: 'Problem', icon: 'doc' },
+    { id: 'code', label: 'Code', icon: 'code' },
+    { id: 'result', label: 'Result', icon: 'target' },
+  ];
 
   return (
     <Screen scroll={false} padded={false} style={{ backgroundColor: T.bg }}>
       {/* Header */}
       <View style={styles.header}>
         <Touchable onPress={() => navigation.goBack()} style={styles.backBtn}>
-          <Icon name="back" size={18} color={T.ink} />
+          <Icon name="chevL" size={16} color={T.muted} />
         </Touchable>
-        <View style={{ flex: 1 }}>
+        <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.headerTitle} numberOfLines={1}>
-            {prob.title}
+            {pi + 1}. {prob.title}
           </Text>
-          <View style={styles.headerMeta}>
-            <Text style={[styles.diffTx, { color: diffColor(prob.difficulty) }]}>
-              {prob.difficulty}
-            </Text>
-            <Text style={styles.headerSep}>·</Text>
-            <Text style={styles.headerSubTx}>{prob.topic}</Text>
-          </View>
+          <Text style={styles.headerSub}>
+            Problem {pi + 1} of {test.problems.length} · {lang}
+          </Text>
         </View>
-        <View style={styles.ptsBox}>
-          <Text style={styles.ptsVal}>
-            {earnedMark}/{prob.marks}
-          </Text>
-          <Text style={styles.ptsLabel}>{t('codingAssessment.pts')}</Text>
+        <View style={styles.scoreWrap}>
+          <Text style={styles.scoreNum}>{earnedMark}</Text>
+          <Text style={styles.scoreDen}>/ {prob.marks}</Text>
         </View>
       </View>
 
       {/* Tabs */}
       <View style={styles.tabs}>
-        {(['result', 'code', 'problem'] as ResultProblemTab[]).map((tb) => {
-          const label = tb === 'result' ? 'Result' : tb === 'code' ? 'My Code' : 'Problem';
-          return (
-            <Touchable
-              key={tb}
-              onPress={() => setTab(tb)}
-              style={[styles.tabBtn, tab === tb && styles.tabBtnOn]}
-            >
-              <Text style={[styles.tabTx, tab === tb && styles.tabTxOn]}>{label}</Text>
-            </Touchable>
-          );
-        })}
+        {TABS.map((tb) => (
+          <Touchable
+            key={tb.id}
+            onPress={() => setTab(tb.id)}
+            style={[styles.tabBtn, tab === tb.id && styles.tabBtnOn]}
+          >
+            <Icon name={tb.icon} size={13} color={tab === tb.id ? T.primary : T.mutedSoft} />
+            <Text style={[styles.tabTx, tab === tb.id && styles.tabTxOn]}>{tb.label}</Text>
+          </Touchable>
+        ))}
       </View>
 
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
         {/* ── RESULT TAB ── */}
         {tab === 'result' && (
           <>
-            {/* Test pass grid */}
-            {r?.submitted ? (
-              <View style={styles.card}>
-                <View style={styles.cardRow}>
-                  <Text style={styles.cardTitle}>Test Cases</Text>
+            {/* Score summary */}
+            <View style={styles.card}>
+              <View style={styles.scoreCard}>
+                <ScoreCircle
+                  earned={r?.submitted ? r.passed : 0}
+                  total={r?.submitted ? r.total : prob.tests.length}
+                />
+                <View style={{ flex: 1 }}>
                   <Text
                     style={[
-                      styles.passStatus,
-                      { color: r.passed === r.total ? T.success : T.warning },
+                      styles.acceptedTx,
+                      { color: r?.submitted && r.passed === r.total ? T.success : T.warning },
                     ]}
                   >
-                    {r.passed}/{r.total} passed
+                    {r?.submitted
+                      ? r.passed === r.total
+                        ? 'Accepted'
+                        : 'Partially correct'
+                      : 'Not submitted'}
                   </Text>
+                  <Text style={styles.testPassTx}>
+                    {r?.submitted ? `${r.passed}/${r.total}` : '0/0'} tests passed
+                  </Text>
+                  {r?.runtimeMs != null && (
+                    <View style={styles.metricsRow}>
+                      <Icon name="clock" size={12} color={T.mutedSoft} />
+                      <Text style={styles.metricTx}>{r.runtimeMs} ms</Text>
+                      <Icon name="layers" size={12} color={T.mutedSoft} />
+                      <Text style={styles.metricTx}>{r.memMb} MB</Text>
+                    </View>
+                  )}
                 </View>
-                <View style={styles.tGrid}>
-                  {Array.from({ length: r.total }).map((_, k) => (
-                    <View
-                      key={k}
-                      style={[
-                        styles.tCell,
-                        { backgroundColor: k < r.passed ? T.successSoft : T.dangerSoft },
-                      ]}
-                    >
-                      <Icon
-                        name={k < r.passed ? 'check' : 'x'}
-                        size={10}
-                        color={k < r.passed ? T.success : T.danger}
-                        strokeWidth={2.6}
-                      />
-                    </View>
-                  ))}
-                </View>
-                {r.runtimeMs != null && (
-                  <View style={styles.metaRow}>
-                    <View>
-                      <Text style={styles.metaLabel}>RUNTIME</Text>
-                      <Text style={styles.metaValue}>{r.runtimeMs} ms</Text>
-                    </View>
-                    <View>
-                      <Text style={styles.metaLabel}>MEMORY</Text>
-                      <Text style={styles.metaValue}>{r.memMb} MB</Text>
-                    </View>
-                  </View>
-                )}
               </View>
-            ) : (
-              <View style={styles.card}>
-                <View style={styles.noSubmitRow}>
-                  <Icon name="x" size={16} color={T.danger} />
-                  <Text style={styles.noSubmitTx}>Not submitted</Text>
-                </View>
-                <Text style={styles.noSubmitBody}>
-                  This problem was not submitted during the test.
-                </Text>
-              </View>
-            )}
+            </View>
 
             {/* Rubric */}
-            <Text style={styles.sectionTitle}>{t('codingAssessment.rubric')}</Text>
-            {graded.rubric.map((crit: RubricCriterion, ci: number) => (
-              <View key={ci} style={styles.rubricCard}>
-                <View style={styles.rubricTop}>
-                  <Text style={styles.rubricCrit}>{crit.c}</Text>
-                  <Text style={styles.rubricPts}>
-                    {rubricLevel === 2 ? crit.m : rubricLevel === 1 ? Math.round(crit.m * 0.6) : 0}/
-                    {crit.m} pts
+            <View style={styles.rubricHeader}>
+              <Icon name="target" size={14} color={T.mutedSoft} />
+              <Text style={styles.rubricHeaderTx}>MARKING RUBRIC</Text>
+            </View>
+            {graded.rubric.map((crit: RubricCriterion, ci: number) => {
+              const critEarned =
+                rubricLevel === 2 ? crit.m : rubricLevel === 1 ? Math.round(crit.m * 0.6) : 0;
+              const filledSegs = rubricLevel === 2 ? 3 : rubricLevel === 1 ? 1 : 0;
+              return (
+                <View key={ci} style={styles.rubricCard}>
+                  <View style={styles.rubricTop}>
+                    <Text style={styles.rubricCrit}>{crit.c}</Text>
+                    <Text style={styles.rubricScore}>
+                      {critEarned}
+                      <Text style={styles.rubricScoreDen}>/{crit.m}</Text>
+                    </Text>
+                  </View>
+                  <View style={styles.segBar}>
+                    {Array.from({ length: 3 }).map((_, si) => (
+                      <View
+                        key={si}
+                        style={[
+                          styles.seg,
+                          si < filledSegs
+                            ? { backgroundColor: rubricBarColor }
+                            : { backgroundColor: T.lineSoft },
+                        ]}
+                      />
+                    ))}
+                  </View>
+                  <Text style={styles.levelTx}>
+                    <Text style={styles.levelLabel}>LEVEL: </Text>
+                    {crit.lv[rubricLevel]}
                   </Text>
                 </View>
-                <View style={styles.levelsRow}>
-                  {crit.lv.map((lv: string, li: number) => (
-                    <View
-                      key={li}
-                      style={[
-                        styles.levelPill,
-                        li === rubricLevel && {
-                          backgroundColor: `${LEVEL_COLORS[li]}1f`,
-                          borderColor: `${LEVEL_COLORS[li]}66`,
-                        },
-                      ]}
-                    >
-                      <View style={[styles.levelDot, { backgroundColor: LEVEL_COLORS[li] }]} />
-                      <Text
-                        style={[
-                          styles.levelTx,
-                          li === rubricLevel && {
-                            color: LEVEL_COLORS[li],
-                            fontFamily: FONTS.sansBold,
-                          },
-                        ]}
-                      >
-                        {lv}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              </View>
-            ))}
+              );
+            })}
+            <Text style={styles.rubricTotal}>
+              Rubric total:{' '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>
+                {rubricTotal} / {rubricMax}
+              </Text>
+              {' — auto-marked from the test outcome.'}
+            </Text>
+
+            {/* Feedback */}
+            <View style={styles.feedbackHeader}>
+              <Icon name="bulb" size={15} color={T.warning} />
+              <Text style={styles.feedbackTitle}>Feedback</Text>
+            </View>
+            <View style={styles.feedbackCard}>
+              <Text style={styles.feedbackTx}>{feedbackText}</Text>
+            </View>
 
             {/* Strengths */}
-            <Text style={styles.sectionTitle}>{t('codingAssessment.strengths')}</Text>
-            <View style={styles.feedCard}>
+            <View style={styles.strengthsCard}>
+              <View style={styles.colorCardHeader}>
+                <Icon name="check" size={12} color={T.success} strokeWidth={2.5} />
+                <Text style={[styles.colorCardTitle, { color: T.success }]}>STRENGTHS</Text>
+              </View>
               {graded.strengths.map((s: string, i: number) => (
-                <View key={i} style={styles.feedRow}>
-                  <View style={[styles.feedIcon, { backgroundColor: T.successSoft }]}>
-                    <Icon name="check" size={12} color={T.success} strokeWidth={2.4} />
-                  </View>
-                  <Text style={styles.feedTx}>{s}</Text>
+                <View key={i} style={styles.bulletRow}>
+                  <Text style={[styles.bullet, { color: T.success }]}>•</Text>
+                  <Text style={[styles.bulletTx, { color: T.success }]}>{s}</Text>
                 </View>
               ))}
             </View>
 
             {/* Improvements */}
-            <Text style={styles.sectionTitle}>{t('codingAssessment.improvements')}</Text>
-            <View style={styles.feedCard}>
+            <View style={styles.improveCard}>
+              <View style={styles.colorCardHeader}>
+                <Icon name="target" size={12} color={T.warning} />
+                <Text style={[styles.colorCardTitle, { color: T.warning }]}>
+                  AREAS FOR IMPROVEMENT
+                </Text>
+              </View>
               {graded.improve.map((s: string, i: number) => (
-                <View key={i} style={styles.feedRow}>
-                  <View style={[styles.feedIcon, { backgroundColor: T.warningSoft }]}>
-                    <Icon name="flag" size={12} color={T.warning} />
-                  </View>
-                  <Text style={styles.feedTx}>{s}</Text>
+                <View key={i} style={styles.bulletRow}>
+                  <Text style={[styles.bullet, { color: T.warning }]}>•</Text>
+                  <Text style={[styles.bulletTx, { color: T.warning }]}>{s}</Text>
                 </View>
               ))}
             </View>
@@ -269,7 +337,6 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
               </Text>
             </View>
 
-            {/* Submission history */}
             <Text style={[styles.sectionTitle, { marginTop: 18 }]}>
               {t('codingAssessment.submissions')} ({subs.length})
             </Text>
@@ -383,13 +450,41 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
             <Text style={[styles.sectionLabel, { marginTop: 14 }]}>CONSTRAINTS</Text>
             {prob.constraints.map((c: string, i: number) => (
               <View key={i} style={styles.constraintRow}>
-                <View style={styles.bullet} />
+                <View style={styles.constraintBullet} />
                 <Text style={styles.constraintTx}>{c}</Text>
               </View>
             ))}
           </>
         )}
       </ScrollView>
+
+      {/* Bottom nav */}
+      <View style={styles.bottomNav}>
+        <Touchable
+          onPress={() =>
+            navigation.replace('CodingAssessmentResultProblem', { id, problemIndex: pi - 1 })
+          }
+          disabled={pi === 0}
+          style={[styles.prevBtn, pi === 0 && styles.navBtnDim]}
+        >
+          <Icon name="chevL" size={14} color={pi === 0 ? T.mutedSoft : T.ink} />
+          <Text style={[styles.prevBtnTx, pi === 0 && { color: T.mutedSoft }]}>Previous</Text>
+        </Touchable>
+        <Touchable
+          onPress={() =>
+            navigation.replace('CodingAssessmentResultProblem', { id, problemIndex: pi + 1 })
+          }
+          disabled={pi === test.problems.length - 1}
+          style={[styles.nextBtn, pi === test.problems.length - 1 && styles.navBtnDim]}
+        >
+          <Text style={styles.nextBtnTx}>Next</Text>
+          <Icon
+            name="chevR"
+            size={14}
+            color={pi === test.problems.length - 1 ? 'rgba(255,255,255,0.5)' : '#fff'}
+          />
+        </Touchable>
+      </View>
     </Screen>
   );
 };
@@ -414,14 +509,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  headerTitle: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink },
-  headerMeta: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 1 },
-  diffTx: { fontSize: 10, fontFamily: FONTS.monoBold },
-  headerSep: { fontSize: 10, color: T.mutedSoft },
-  headerSubTx: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft },
-  ptsBox: { alignItems: 'flex-end' },
-  ptsVal: { fontSize: 13.5, fontFamily: FONTS.monoBold, color: T.ink },
-  ptsLabel: { fontSize: 9, fontFamily: FONTS.mono, color: T.mutedSoft },
+  headerTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
+  headerSub: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 1 },
+  scoreWrap: { flexDirection: 'row', alignItems: 'baseline', gap: 1 },
+  scoreNum: { fontSize: 20, fontFamily: FONTS.monoBold, color: T.primaryInk },
+  scoreDen: { fontSize: 12, fontFamily: FONTS.mono, color: T.mutedSoft },
+
   tabs: {
     flexDirection: 'row',
     backgroundColor: T.surfaceAlt,
@@ -430,53 +523,53 @@ const styles = StyleSheet.create({
   },
   tabBtn: {
     flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
     paddingVertical: 11,
     borderBottomWidth: 2,
     borderBottomColor: 'transparent',
   },
   tabBtnOn: { backgroundColor: T.surface, borderBottomColor: T.primary },
-  tabTx: { fontSize: 12.5, fontFamily: FONTS.sansSemiBold, color: T.muted },
+  tabTx: { fontSize: 12, fontFamily: FONTS.sansSemiBold, color: T.muted },
   tabTxOn: { color: T.ink },
-  scroll: { padding: 16, paddingBottom: 28 },
+
+  scroll: { padding: 14, paddingBottom: 16 },
+
   card: {
     backgroundColor: T.surface,
     borderRadius: 13,
     borderWidth: 1,
     borderColor: T.line,
     padding: 14,
-    marginBottom: 11,
+    marginBottom: 14,
   },
-  cardRow: {
+  scoreCard: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+  acceptedTx: { fontSize: 15, fontFamily: FONTS.sansBold },
+  testPassTx: { fontSize: 12, fontFamily: FONTS.mono, color: T.muted, marginTop: 3 },
+  metricsRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6 },
+  metricTx: { fontSize: 11.5, fontFamily: FONTS.mono, color: T.mutedSoft },
+
+  rubricHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 6,
     marginBottom: 10,
   },
-  cardTitle: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink },
-  passStatus: { fontSize: 13, fontFamily: FONTS.monoBold },
-  tGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginBottom: 10 },
-  tCell: { width: 18, height: 18, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
-  metaRow: { flexDirection: 'row', gap: 26, marginTop: 4 },
-  metaLabel: {
-    fontSize: 10,
+  rubricHeaderTx: {
+    fontSize: 10.5,
     fontFamily: FONTS.monoBold,
-    color: T.muted,
-    textTransform: 'uppercase',
+    color: T.mutedSoft,
     letterSpacing: 0.5,
   },
-  metaValue: { fontSize: 15, fontFamily: FONTS.monoBold, color: T.ink, marginTop: 3 },
-  noSubmitRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 5 },
-  noSubmitTx: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.danger },
-  noSubmitBody: { fontSize: 12, color: T.muted, lineHeight: 18 },
-  sectionTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink, marginBottom: 10 },
   rubricCard: {
     backgroundColor: T.surface,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: T.line,
     padding: 13,
-    marginBottom: 9,
+    marginBottom: 8,
   },
   rubricTop: {
     flexDirection: 'row',
@@ -491,39 +584,55 @@ const styles = StyleSheet.create({
     color: T.ink,
     marginRight: 10,
   },
-  rubricPts: { fontSize: 12, fontFamily: FONTS.monoBold, color: T.ink },
-  levelsRow: { flexDirection: 'row', gap: 7, flexWrap: 'wrap' },
-  levelPill: {
+  rubricScore: { fontSize: 13, fontFamily: FONTS.monoBold, color: T.ink },
+  rubricScoreDen: { fontSize: 13, fontFamily: FONTS.mono, color: T.mutedSoft },
+  segBar: { flexDirection: 'row', gap: 3, marginBottom: 8 },
+  seg: { flex: 1, height: 7, borderRadius: 4 },
+  levelTx: { fontSize: 11, fontFamily: FONTS.mono, color: T.muted },
+  levelLabel: { fontFamily: FONTS.monoBold, color: T.mutedSoft },
+  rubricTotal: {
+    fontSize: 11.5,
+    fontFamily: FONTS.sans,
+    color: T.mutedSoft,
+    marginBottom: 16,
+    lineHeight: 17,
+  },
+
+  feedbackHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    borderWidth: 1,
-    borderColor: T.lineSoft,
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    gap: 7,
+    marginBottom: 8,
   },
-  levelDot: { width: 6, height: 6, borderRadius: 3 },
-  levelTx: { fontSize: 11, fontFamily: FONTS.sansSemiBold, color: T.muted },
-  feedCard: {
+  feedbackTitle: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink },
+  feedbackCard: {
     backgroundColor: T.surface,
-    borderRadius: 13,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: T.line,
-    padding: 13,
-    marginBottom: 11,
+    padding: 14,
+    marginBottom: 12,
   },
-  feedRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginBottom: 9 },
-  feedIcon: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-    marginTop: 1,
+  feedbackTx: { fontSize: 13, fontFamily: FONTS.sans, color: T.ink, lineHeight: 20 },
+
+  strengthsCard: {
+    backgroundColor: T.successSoft,
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 10,
   },
-  feedTx: { flex: 1, fontSize: 12.5, color: T.ink, lineHeight: 19 },
+  improveCard: {
+    backgroundColor: T.warningSoft,
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 10,
+  },
+  colorCardHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 10 },
+  colorCardTitle: { fontSize: 10.5, fontFamily: FONTS.monoBold, letterSpacing: 0.5 },
+  bulletRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginBottom: 6 },
+  bullet: { fontSize: 14, lineHeight: 20, fontFamily: FONTS.sansBold },
+  bulletTx: { flex: 1, fontSize: 12.5, lineHeight: 19 },
+
   codeMeta: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 9 },
   langChip: {
     backgroundColor: T.primarySoft,
@@ -557,6 +666,7 @@ const styles = StyleSheet.create({
     paddingBottom: 12,
     paddingRight: 12,
   },
+  sectionTitle: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink, marginBottom: 9 },
   noSubsTx: { fontSize: 12, fontFamily: FONTS.mono, color: T.mutedSoft },
   subCard: {
     borderWidth: 1,
@@ -584,6 +694,8 @@ const styles = StyleSheet.create({
     backgroundColor: T.surfaceAlt,
     padding: 12,
   },
+  tGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginBottom: 10 },
+  tCell: { width: 18, height: 18, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
   codeBlock: { backgroundColor: T.editorBg, borderRadius: 9, marginTop: 9, maxHeight: 200 },
   codeBlockTx: {
     fontFamily: FONTS.mono,
@@ -592,6 +704,7 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     paddingVertical: 10,
   },
+
   tagRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -624,6 +737,47 @@ const styles = StyleSheet.create({
   exK: { color: T.mutedSoft },
   exNote: { fontSize: 12, color: T.muted, marginTop: 5 },
   constraintRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', marginBottom: 6 },
-  bullet: { width: 5, height: 5, borderRadius: 3, backgroundColor: T.mutedSoft, marginTop: 8 },
+  constraintBullet: {
+    width: 5,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: T.mutedSoft,
+    marginTop: 8,
+  },
   constraintTx: { flex: 1, fontSize: 12.5, color: T.muted, lineHeight: 19 },
+
+  bottomNav: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    backgroundColor: T.surface,
+    borderTopWidth: 1,
+    borderTopColor: T.line,
+  },
+  prevBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 46,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  prevBtnTx: { fontSize: 14, fontFamily: FONTS.sansSemiBold, color: T.ink },
+  nextBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: T.primary,
+  },
+  nextBtnTx: { fontSize: 14, fontFamily: FONTS.sansSemiBold, color: '#fff' },
+  navBtnDim: { opacity: 0.45 },
 });
