@@ -1,7 +1,7 @@
 // Dashboard icons — react-native-svg with exact prototype path data.
 /* eslint-disable react/display-name -- icon factory returns small stateless SVG components */
 import type { StyleProp, ViewStyle } from 'react-native';
-import Svg, { Circle, Path } from 'react-native-svg';
+import Svg, { Circle, Path, Rect } from 'react-native-svg';
 
 export interface IconProps {
   size?: number;
@@ -71,6 +71,13 @@ export const Icon = {
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
       {stroke('M3 17l6-6 4 4 8-9', color, strokeWidth)}
       {stroke('M16 6h5v5', color, strokeWidth)}
+    </Svg>
+  ),
+  list: make('M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01'),
+  calendar: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      <Rect x={3} y={5} width={18} height={16} rx={2} stroke={color} strokeWidth={strokeWidth} />
+      {stroke('M3 9h18M8 3v4M16 3v4', color, strokeWidth)}
     </Svg>
   ),
   book: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (

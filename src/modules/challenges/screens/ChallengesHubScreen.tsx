@@ -6,11 +6,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
 
-import { Bar, LbRow, PageHeader, PrimaryButton, SecHead } from '../components';
+import {
+  Bar,
+  ChallengesHubSkeleton,
+  LbRow,
+  PageHeader,
+  PrimaryButton,
+  SecHead,
+} from '../components';
 import { useHomeData, useLeaderboard, usePastQuestions } from '../hooks/useChallenges';
 import { Icon, type IconProps } from '../Icons';
 import { MathText, SolutionWebView, stripMath } from '../MathText';
@@ -80,7 +88,9 @@ export const ChallengesHubScreen = (): JSX.Element => {
             </Touchable>
           </View>
         ) : (
-          <Loader />
+          <ScrollView showsVerticalScrollIndicator={false}>
+            <ChallengesHubSkeleton />
+          </ScrollView>
         )}
       </View>
     );
@@ -156,9 +166,10 @@ export const ChallengesHubScreen = (): JSX.Element => {
         />
       </View>
 
-      <ScrollView
+      <KeyboardAwareScrollView
         contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 30, gap: 16 }}
         keyboardShouldPersistTaps="handled"
+        bottomOffset={24}
       >
         {/* TODAY'S CHALLENGES */}
         <View style={{ gap: 11 }}>
@@ -425,7 +436,7 @@ export const ChallengesHubScreen = (): JSX.Element => {
             </Touchable>
           ) : null}
         </View>
-      </ScrollView>
+      </KeyboardAwareScrollView>
 
       {/* FULL LEADERBOARD SHEET */}
       <Modal

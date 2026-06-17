@@ -2,7 +2,16 @@
 // mentor select, mentor log, file preview. All pure-JS Modals — iOS + Android.
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
@@ -40,7 +49,10 @@ const Sheet = ({
   const insets = useSafeAreaInsets();
   return (
     <Modal transparent animationType="fade" onRequestClose={onClose}>
-      <View style={styles.overlay}>
+      <KeyboardAvoidingView
+        style={styles.overlay}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
         <Touchable accessibilityLabel="Close" onPress={onClose} style={StyleSheet.absoluteFill}>
           <View />
         </Touchable>
@@ -50,7 +62,7 @@ const Sheet = ({
           <View style={styles.handle} />
           {children}
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };

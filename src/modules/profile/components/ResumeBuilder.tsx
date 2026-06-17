@@ -2,7 +2,16 @@
 // "Download PDF" generates a real PDF via expo-print and shares it (expo-sharing),
 // replacing the prototype's mocked download.
 import { useState, type ReactNode } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 
@@ -184,472 +193,481 @@ export const ResumeBuilder = ({
 
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View style={styles.sheet}>
-          {/* header */}
-          <View style={styles.head}>
-            {step !== 'template' && step !== 'list' ? (
-              <Touchable accessibilityLabel="Back" onPress={back} style={styles.hBtn}>
-                <Icon.chevronLeft size={15} color={T.muted} />
-              </Touchable>
-            ) : null}
-            {step === 'template' && resumes.length > 0 ? (
-              <Touchable
-                accessibilityLabel="Back"
-                onPress={() => setStep('list')}
-                style={styles.hBtn}
-              >
-                <Icon.chevronLeft size={15} color={T.muted} />
-              </Touchable>
-            ) : null}
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.hTitle, serifBold(T.ink)]}>
-                {step === 'list' ? 'My résumés' : 'Build résumé'}
-              </Text>
-              <Text style={styles.hSub}>{headSub}</Text>
-            </View>
-            <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.hBtn}>
-              <Icon.x size={15} color={T.muted} />
-            </Touchable>
-          </View>
-
-          {/* step dots */}
-          {step !== 'list' ? (
-            <View style={styles.dots}>
-              {dots.map((sName, i) => {
-                const active = dots.indexOf(step) >= i;
-                return (
-                  <View
-                    key={sName}
-                    style={[styles.dot, { backgroundColor: active ? AC.solid : T.surfaceAlt }]}
-                  />
-                );
-              })}
-            </View>
-          ) : null}
-
-          <ScrollView
-            style={{ flex: 1 }}
-            contentContainerStyle={styles.bodyPad}
-            keyboardShouldPersistTaps="handled"
-          >
-            {step === 'list' ? (
-              <View style={{ gap: 12 }}>
-                <Touchable
-                  accessibilityLabel="Create a new résumé"
-                  onPress={startNew}
-                  style={styles.bigDashed}
-                >
-                  <Icon.plus size={15} color={ORANGE.solid} />
-                  <Text style={styles.bigDashedText}>Create a new résumé</Text>
+      <KeyboardAvoidingView
+        style={styles.fill}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <View style={styles.backdrop}>
+          <View style={styles.sheet}>
+            {/* header */}
+            <View style={styles.head}>
+              {step !== 'template' && step !== 'list' ? (
+                <Touchable accessibilityLabel="Back" onPress={back} style={styles.hBtn}>
+                  <Icon.chevronLeft size={15} color={T.muted} />
                 </Touchable>
-                {(['saved', 'draft'] as const).map((group) => {
-                  const items = resumes.filter((r) => r.status === group);
-                  if (!items.length) return null;
-                  return (
-                    <View key={group}>
-                      <Text style={styles.groupLabel}>
-                        {group === 'saved' ? 'Saved résumés' : 'Drafts'}
-                      </Text>
-                      <View style={{ gap: 9 }}>
-                        {items.map((r) => (
-                          <View key={r.id} style={styles.resumeRow}>
-                            <View
-                              style={[
-                                styles.resumeIcon,
-                                { backgroundColor: group === 'saved' ? TEAL.soft : T.surfaceAlt },
-                              ]}
-                            >
-                              <Icon.docs
-                                size={17}
-                                color={group === 'saved' ? TEAL.solid : T.mutedSoft}
-                              />
-                            </View>
-                            <View style={{ flex: 1 }}>
-                              <Text style={styles.resumeName} numberOfLines={1}>
-                                {r.name}
-                              </Text>
-                              <Text style={styles.resumeMeta}>
-                                {r.template} · {r.updated}
-                                {r.status === 'draft' ? ' · draft' : ''}
-                              </Text>
-                            </View>
-                            <Touchable
-                              accessibilityLabel="Open"
-                              onPress={() => openExisting(r)}
-                              style={styles.rowBtn}
-                            >
-                              <Icon.edit size={14} color={T.muted} />
-                            </Touchable>
-                            <Touchable
-                              accessibilityLabel="Delete"
-                              onPress={() => removeResume(r.id)}
-                              style={styles.rowBtn}
-                            >
-                              <Icon.x size={14} color={ST.danger} />
-                            </Touchable>
-                          </View>
-                        ))}
-                      </View>
-                    </View>
-                  );
-                })}
-                {resumes.length === 0 ? (
-                  <Text style={styles.emptyText}>No résumés yet. Create your first one above.</Text>
-                ) : null}
-              </View>
-            ) : null}
-
-            {step === 'template' ? (
-              <>
-                <Text style={styles.help}>
-                  Swipe through templates — your résumé re-styles to match. You can change this
-                  anytime.
-                </Text>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={{ gap: 12 }}
+              ) : null}
+              {step === 'template' && resumes.length > 0 ? (
+                <Touchable
+                  accessibilityLabel="Back"
+                  onPress={() => setStep('list')}
+                  style={styles.hBtn}
                 >
-                  {TEMPLATES.map((t) => {
-                    const sel = tpl === t.k;
-                    return (
-                      <Touchable
-                        key={t.k}
-                        accessibilityLabel={t.label}
-                        onPress={() => setTpl(t.k)}
-                        style={[styles.tplCard, { borderColor: sel ? t.accent.solid : T.line }]}
-                      >
-                        <View style={styles.tplThumb}>
-                          <View
-                            style={[
-                              styles.tplBar,
-                              { backgroundColor: t.accent.solid, width: '55%' },
-                            ]}
-                          />
-                          <View style={[styles.tplLine, { width: '80%' }]} />
-                          {[1, 2, 3, 4, 5, 6].map((n) => (
-                            <View
-                              key={n}
-                              style={[
-                                styles.tplLine,
-                                {
-                                  width: `${95 - (n % 3) * 12}%`,
-                                  backgroundColor: n % 3 === 1 ? t.accent.soft : T.surfaceAlt,
-                                },
-                              ]}
-                            />
-                          ))}
-                        </View>
-                        <View style={styles.tplFoot}>
-                          <View
-                            style={[
-                              styles.tplRadio,
-                              sel
-                                ? { backgroundColor: t.accent.solid, borderColor: t.accent.solid }
-                                : null,
-                            ]}
-                          >
-                            {sel ? <Icon.check size={10} color={inkOn(t.accent.solid)} /> : null}
-                          </View>
-                          <Text style={[styles.tplLabel, sel ? { color: t.accent.ink } : null]}>
-                            {t.label}
-                          </Text>
-                        </View>
-                      </Touchable>
-                    );
-                  })}
-                </ScrollView>
-                <Text style={styles.tplCount}>
-                  {TEMPLATES.length} templates · more added regularly
+                  <Icon.chevronLeft size={15} color={T.muted} />
+                </Touchable>
+              ) : null}
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.hTitle, serifBold(T.ink)]}>
+                  {step === 'list' ? 'My résumés' : 'Build résumé'}
                 </Text>
-              </>
-            ) : null}
+                <Text style={styles.hSub}>{headSub}</Text>
+              </View>
+              <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.hBtn}>
+                <Icon.x size={15} color={T.muted} />
+              </Touchable>
+            </View>
 
-            {step === 'sections' ? (
-              <View style={{ gap: 10 }}>
-                <Text style={styles.help}>
-                  Toggle whole sections, or expand one to pick exactly which items appear.
-                </Text>
-                {SECTIONS.map((sec) => {
-                  const son = has(sec.k);
-                  const exp = open[sec.k];
+            {/* step dots */}
+            {step !== 'list' ? (
+              <View style={styles.dots}>
+                {dots.map((sName, i) => {
+                  const active = dots.indexOf(step) >= i;
                   return (
                     <View
-                      key={sec.k}
-                      style={[styles.secCard, { borderColor: son ? `${AC.solid}55` : T.line }]}
-                    >
-                      <View style={styles.secRow}>
-                        <Touchable
-                          accessibilityLabel={`Toggle ${sec.label}`}
-                          onPress={() => toggleSection(sec.k)}
-                          style={[
-                            styles.secCheck,
-                            son ? { backgroundColor: AC.solid, borderColor: AC.solid } : null,
-                          ]}
-                        >
-                          {son ? <Icon.check size={13} color={inkOn(AC.solid)} /> : null}
-                        </Touchable>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.secTitle}>{sec.label}</Text>
-                          {sec.items ? (
-                            <Text style={styles.secMeta}>
-                              {son
-                                ? `${selCount(sec.k)} of ${sec.items.length} included`
-                                : 'Hidden'}
-                            </Text>
-                          ) : null}
-                        </View>
-                        {sec.items && son ? (
-                          <Touchable
-                            accessibilityLabel="Customize"
-                            onPress={() => setOpen((o) => ({ ...o, [sec.k]: !exp }))}
-                            style={styles.customBtn}
-                          >
-                            <Text style={[styles.customText, { color: AC.ink }]}>
-                              {exp ? 'Done' : 'Customize'}
-                            </Text>
-                            <Icon.chevronDown size={13} color={AC.solid} />
-                          </Touchable>
-                        ) : null}
-                      </View>
-                      {sec.items && son && exp ? (
-                        <View style={styles.secExpand}>
-                          <View style={styles.allNoneRow}>
-                            <Touchable
-                              accessibilityLabel="Select all"
-                              onPress={() => setAll(sec.k, true)}
-                              style={styles.allNoneBtn}
-                            >
-                              <Text style={[styles.allNoneText, { color: AC.ink }]}>All</Text>
-                            </Touchable>
-                            <Touchable
-                              accessibilityLabel="Select none"
-                              onPress={() => setAll(sec.k, false)}
-                              style={styles.allNoneBtn}
-                            >
-                              <Text style={[styles.allNoneText, { color: T.muted }]}>None</Text>
-                            </Touchable>
-                          </View>
-                          <View style={{ gap: 7 }}>
-                            {sec.items.map((it, i) => {
-                              const ion = pick[sec.k]?.[i];
-                              return (
-                                <Touchable
-                                  key={`${it}-${i}`}
-                                  accessibilityLabel={it}
-                                  onPress={() => toggleItem(sec.k, i)}
-                                  style={[
-                                    styles.itemRow,
-                                    {
-                                      borderColor: ion ? AC.solid : T.line,
-                                      opacity: ion ? 1 : 0.55,
-                                    },
-                                  ]}
-                                >
-                                  <View
-                                    style={[
-                                      styles.itemCheck,
-                                      ion
-                                        ? { backgroundColor: AC.solid, borderColor: AC.solid }
-                                        : null,
-                                    ]}
-                                  >
-                                    {ion ? <Icon.check size={11} color={inkOn(AC.solid)} /> : null}
-                                  </View>
-                                  <Text style={styles.itemText}>{it}</Text>
-                                </Touchable>
-                              );
-                            })}
-                          </View>
-                        </View>
-                      ) : null}
-                    </View>
+                      key={sName}
+                      style={[styles.dot, { backgroundColor: active ? AC.solid : T.surfaceAlt }]}
+                    />
                   );
                 })}
               </View>
             ) : null}
 
-            {step === 'preview' ? (
-              <View style={styles.preview}>
-                <View style={[styles.pvHead, { borderBottomColor: AC.solid }]}>
-                  <Text
-                    style={[
-                      styles.pvName,
-                      T2.serif ? [{ fontFamily: FONTS.serif }, serifBold('#1A1622')] : null,
-                    ]}
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={styles.bodyPad}
+              keyboardShouldPersistTaps="handled"
+            >
+              {step === 'list' ? (
+                <View style={{ gap: 12 }}>
+                  <Touchable
+                    accessibilityLabel="Create a new résumé"
+                    onPress={startNew}
+                    style={styles.bigDashed}
                   >
-                    {P.identity.name}
-                  </Text>
-                  <Text style={styles.pvContact}>
-                    {P.contact.collegeEmail} · {P.contact.phone}
-                  </Text>
-                  <Text style={[styles.pvLinks, { color: AC.ink }]}>
-                    {P.links.github} · {P.links.linkedin}
-                  </Text>
+                    <Icon.plus size={15} color={ORANGE.solid} />
+                    <Text style={styles.bigDashedText}>Create a new résumé</Text>
+                  </Touchable>
+                  {(['saved', 'draft'] as const).map((group) => {
+                    const items = resumes.filter((r) => r.status === group);
+                    if (!items.length) return null;
+                    return (
+                      <View key={group}>
+                        <Text style={styles.groupLabel}>
+                          {group === 'saved' ? 'Saved résumés' : 'Drafts'}
+                        </Text>
+                        <View style={{ gap: 9 }}>
+                          {items.map((r) => (
+                            <View key={r.id} style={styles.resumeRow}>
+                              <View
+                                style={[
+                                  styles.resumeIcon,
+                                  { backgroundColor: group === 'saved' ? TEAL.soft : T.surfaceAlt },
+                                ]}
+                              >
+                                <Icon.docs
+                                  size={17}
+                                  color={group === 'saved' ? TEAL.solid : T.mutedSoft}
+                                />
+                              </View>
+                              <View style={{ flex: 1 }}>
+                                <Text style={styles.resumeName} numberOfLines={1}>
+                                  {r.name}
+                                </Text>
+                                <Text style={styles.resumeMeta}>
+                                  {r.template} · {r.updated}
+                                  {r.status === 'draft' ? ' · draft' : ''}
+                                </Text>
+                              </View>
+                              <Touchable
+                                accessibilityLabel="Open"
+                                onPress={() => openExisting(r)}
+                                style={styles.rowBtn}
+                              >
+                                <Icon.edit size={14} color={T.muted} />
+                              </Touchable>
+                              <Touchable
+                                accessibilityLabel="Delete"
+                                onPress={() => removeResume(r.id)}
+                                style={styles.rowBtn}
+                              >
+                                <Icon.x size={14} color={ST.danger} />
+                              </Touchable>
+                            </View>
+                          ))}
+                        </View>
+                      </View>
+                    );
+                  })}
+                  {resumes.length === 0 ? (
+                    <Text style={styles.emptyText}>
+                      No résumés yet. Create your first one above.
+                    </Text>
+                  ) : null}
                 </View>
-                {has('summary') ? (
-                  <PvBlock title="Summary" ink={AC.ink}>
-                    <Text style={styles.pvBody}>{P.summary}</Text>
-                  </PvBlock>
-                ) : null}
-                {has('skills') && selCount('skills') > 0 ? (
-                  <PvBlock title="Skills" ink={AC.ink}>
-                    <View style={styles.pvChips}>
-                      {keep('skills', flatSkills).map((s, i) => (
-                        <Text key={i} style={[styles.pvChip, { backgroundColor: AC.soft }]}>
-                          {s.name}
+              ) : null}
+
+              {step === 'template' ? (
+                <>
+                  <Text style={styles.help}>
+                    Swipe through templates — your résumé re-styles to match. You can change this
+                    anytime.
+                  </Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={{ gap: 12 }}
+                  >
+                    {TEMPLATES.map((t) => {
+                      const sel = tpl === t.k;
+                      return (
+                        <Touchable
+                          key={t.k}
+                          accessibilityLabel={t.label}
+                          onPress={() => setTpl(t.k)}
+                          style={[styles.tplCard, { borderColor: sel ? t.accent.solid : T.line }]}
+                        >
+                          <View style={styles.tplThumb}>
+                            <View
+                              style={[
+                                styles.tplBar,
+                                { backgroundColor: t.accent.solid, width: '55%' },
+                              ]}
+                            />
+                            <View style={[styles.tplLine, { width: '80%' }]} />
+                            {[1, 2, 3, 4, 5, 6].map((n) => (
+                              <View
+                                key={n}
+                                style={[
+                                  styles.tplLine,
+                                  {
+                                    width: `${95 - (n % 3) * 12}%`,
+                                    backgroundColor: n % 3 === 1 ? t.accent.soft : T.surfaceAlt,
+                                  },
+                                ]}
+                              />
+                            ))}
+                          </View>
+                          <View style={styles.tplFoot}>
+                            <View
+                              style={[
+                                styles.tplRadio,
+                                sel
+                                  ? { backgroundColor: t.accent.solid, borderColor: t.accent.solid }
+                                  : null,
+                              ]}
+                            >
+                              {sel ? <Icon.check size={10} color={inkOn(t.accent.solid)} /> : null}
+                            </View>
+                            <Text style={[styles.tplLabel, sel ? { color: t.accent.ink } : null]}>
+                              {t.label}
+                            </Text>
+                          </View>
+                        </Touchable>
+                      );
+                    })}
+                  </ScrollView>
+                  <Text style={styles.tplCount}>
+                    {TEMPLATES.length} templates · more added regularly
+                  </Text>
+                </>
+              ) : null}
+
+              {step === 'sections' ? (
+                <View style={{ gap: 10 }}>
+                  <Text style={styles.help}>
+                    Toggle whole sections, or expand one to pick exactly which items appear.
+                  </Text>
+                  {SECTIONS.map((sec) => {
+                    const son = has(sec.k);
+                    const exp = open[sec.k];
+                    return (
+                      <View
+                        key={sec.k}
+                        style={[styles.secCard, { borderColor: son ? `${AC.solid}55` : T.line }]}
+                      >
+                        <View style={styles.secRow}>
+                          <Touchable
+                            accessibilityLabel={`Toggle ${sec.label}`}
+                            onPress={() => toggleSection(sec.k)}
+                            style={[
+                              styles.secCheck,
+                              son ? { backgroundColor: AC.solid, borderColor: AC.solid } : null,
+                            ]}
+                          >
+                            {son ? <Icon.check size={13} color={inkOn(AC.solid)} /> : null}
+                          </Touchable>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.secTitle}>{sec.label}</Text>
+                            {sec.items ? (
+                              <Text style={styles.secMeta}>
+                                {son
+                                  ? `${selCount(sec.k)} of ${sec.items.length} included`
+                                  : 'Hidden'}
+                              </Text>
+                            ) : null}
+                          </View>
+                          {sec.items && son ? (
+                            <Touchable
+                              accessibilityLabel="Customize"
+                              onPress={() => setOpen((o) => ({ ...o, [sec.k]: !exp }))}
+                              style={styles.customBtn}
+                            >
+                              <Text style={[styles.customText, { color: AC.ink }]}>
+                                {exp ? 'Done' : 'Customize'}
+                              </Text>
+                              <Icon.chevronDown size={13} color={AC.solid} />
+                            </Touchable>
+                          ) : null}
+                        </View>
+                        {sec.items && son && exp ? (
+                          <View style={styles.secExpand}>
+                            <View style={styles.allNoneRow}>
+                              <Touchable
+                                accessibilityLabel="Select all"
+                                onPress={() => setAll(sec.k, true)}
+                                style={styles.allNoneBtn}
+                              >
+                                <Text style={[styles.allNoneText, { color: AC.ink }]}>All</Text>
+                              </Touchable>
+                              <Touchable
+                                accessibilityLabel="Select none"
+                                onPress={() => setAll(sec.k, false)}
+                                style={styles.allNoneBtn}
+                              >
+                                <Text style={[styles.allNoneText, { color: T.muted }]}>None</Text>
+                              </Touchable>
+                            </View>
+                            <View style={{ gap: 7 }}>
+                              {sec.items.map((it, i) => {
+                                const ion = pick[sec.k]?.[i];
+                                return (
+                                  <Touchable
+                                    key={`${it}-${i}`}
+                                    accessibilityLabel={it}
+                                    onPress={() => toggleItem(sec.k, i)}
+                                    style={[
+                                      styles.itemRow,
+                                      {
+                                        borderColor: ion ? AC.solid : T.line,
+                                        opacity: ion ? 1 : 0.55,
+                                      },
+                                    ]}
+                                  >
+                                    <View
+                                      style={[
+                                        styles.itemCheck,
+                                        ion
+                                          ? { backgroundColor: AC.solid, borderColor: AC.solid }
+                                          : null,
+                                      ]}
+                                    >
+                                      {ion ? (
+                                        <Icon.check size={11} color={inkOn(AC.solid)} />
+                                      ) : null}
+                                    </View>
+                                    <Text style={styles.itemText}>{it}</Text>
+                                  </Touchable>
+                                );
+                              })}
+                            </View>
+                          </View>
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : null}
+
+              {step === 'preview' ? (
+                <View style={styles.preview}>
+                  <View style={[styles.pvHead, { borderBottomColor: AC.solid }]}>
+                    <Text
+                      style={[
+                        styles.pvName,
+                        T2.serif ? [{ fontFamily: FONTS.serif }, serifBold('#1A1622')] : null,
+                      ]}
+                    >
+                      {P.identity.name}
+                    </Text>
+                    <Text style={styles.pvContact}>
+                      {P.contact.collegeEmail} · {P.contact.phone}
+                    </Text>
+                    <Text style={[styles.pvLinks, { color: AC.ink }]}>
+                      {P.links.github} · {P.links.linkedin}
+                    </Text>
+                  </View>
+                  {has('summary') ? (
+                    <PvBlock title="Summary" ink={AC.ink}>
+                      <Text style={styles.pvBody}>{P.summary}</Text>
+                    </PvBlock>
+                  ) : null}
+                  {has('skills') && selCount('skills') > 0 ? (
+                    <PvBlock title="Skills" ink={AC.ink}>
+                      <View style={styles.pvChips}>
+                        {keep('skills', flatSkills).map((s, i) => (
+                          <Text key={i} style={[styles.pvChip, { backgroundColor: AC.soft }]}>
+                            {s.name}
+                          </Text>
+                        ))}
+                      </View>
+                    </PvBlock>
+                  ) : null}
+                  {has('experience') && selCount('experience') > 0 ? (
+                    <PvBlock title="Experience" ink={AC.ink}>
+                      {keep('experience', P.experience).map((e, i) => (
+                        <View key={i} style={{ marginBottom: 6 }}>
+                          <Text style={styles.pvItemTitle}>
+                            {e.role} · {e.org}
+                          </Text>
+                          <Text style={styles.pvItemMeta}>
+                            {e.from} – {e.to} · {e.location}
+                          </Text>
+                          {e.bullets.map((b, bi) => (
+                            <Text key={bi} style={styles.pvBullet}>
+                              • {b}
+                            </Text>
+                          ))}
+                        </View>
+                      ))}
+                    </PvBlock>
+                  ) : null}
+                  {has('projects') && selCount('projects') > 0 ? (
+                    <PvBlock title="Projects" ink={AC.ink}>
+                      {keep('projects', P.projects).map((pr, i) => (
+                        <View key={i} style={{ marginBottom: 6 }}>
+                          <Text style={styles.pvItemTitle}>
+                            {pr.name} <Text style={styles.pvItemMeta}>· {pr.tech}</Text>
+                          </Text>
+                          {pr.bullets.map((b, bi) => (
+                            <Text key={bi} style={styles.pvBullet}>
+                              • {b}
+                            </Text>
+                          ))}
+                        </View>
+                      ))}
+                    </PvBlock>
+                  ) : null}
+                  {has('education') && selCount('education') > 0 ? (
+                    <PvBlock title="Education" ink={AC.ink}>
+                      {keep('education', P.education).map((e, i) => (
+                        <View key={i} style={{ marginBottom: 4 }}>
+                          <Text style={styles.pvItemTitle}>{e.institution}</Text>
+                          <Text style={styles.pvItemMeta}>
+                            {e.detail} · {e.meta} · {e.period}
+                          </Text>
+                        </View>
+                      ))}
+                    </PvBlock>
+                  ) : null}
+                  {has('certs') && selCount('certs') > 0 ? (
+                    <PvBlock title="Certifications" ink={AC.ink}>
+                      {keep('certs', P.achievements.certifications).map((c, i) => (
+                        <Text key={i} style={styles.pvBullet}>
+                          • {c.name} — {c.score} ({c.when})
                         </Text>
                       ))}
-                    </View>
-                  </PvBlock>
-                ) : null}
-                {has('experience') && selCount('experience') > 0 ? (
-                  <PvBlock title="Experience" ink={AC.ink}>
-                    {keep('experience', P.experience).map((e, i) => (
-                      <View key={i} style={{ marginBottom: 6 }}>
-                        <Text style={styles.pvItemTitle}>
-                          {e.role} · {e.org}
+                    </PvBlock>
+                  ) : null}
+                  {has('achievements') && selCount('achievements') > 0 ? (
+                    <PvBlock title="Achievements" ink={AC.ink}>
+                      {keep('achievements', P.achievements.awards).map((a, i) => (
+                        <Text key={i} style={styles.pvBullet}>
+                          • {a.title} — {a.org} ({a.year})
                         </Text>
-                        <Text style={styles.pvItemMeta}>
-                          {e.from} – {e.to} · {e.location}
-                        </Text>
-                        {e.bullets.map((b, bi) => (
-                          <Text key={bi} style={styles.pvBullet}>
-                            • {b}
-                          </Text>
-                        ))}
-                      </View>
-                    ))}
-                  </PvBlock>
-                ) : null}
-                {has('projects') && selCount('projects') > 0 ? (
-                  <PvBlock title="Projects" ink={AC.ink}>
-                    {keep('projects', P.projects).map((pr, i) => (
-                      <View key={i} style={{ marginBottom: 6 }}>
-                        <Text style={styles.pvItemTitle}>
-                          {pr.name} <Text style={styles.pvItemMeta}>· {pr.tech}</Text>
-                        </Text>
-                        {pr.bullets.map((b, bi) => (
-                          <Text key={bi} style={styles.pvBullet}>
-                            • {b}
-                          </Text>
-                        ))}
-                      </View>
-                    ))}
-                  </PvBlock>
-                ) : null}
-                {has('education') && selCount('education') > 0 ? (
-                  <PvBlock title="Education" ink={AC.ink}>
-                    {keep('education', P.education).map((e, i) => (
-                      <View key={i} style={{ marginBottom: 4 }}>
-                        <Text style={styles.pvItemTitle}>{e.institution}</Text>
-                        <Text style={styles.pvItemMeta}>
-                          {e.detail} · {e.meta} · {e.period}
-                        </Text>
-                      </View>
-                    ))}
-                  </PvBlock>
-                ) : null}
-                {has('certs') && selCount('certs') > 0 ? (
-                  <PvBlock title="Certifications" ink={AC.ink}>
-                    {keep('certs', P.achievements.certifications).map((c, i) => (
-                      <Text key={i} style={styles.pvBullet}>
-                        • {c.name} — {c.score} ({c.when})
-                      </Text>
-                    ))}
-                  </PvBlock>
-                ) : null}
-                {has('achievements') && selCount('achievements') > 0 ? (
-                  <PvBlock title="Achievements" ink={AC.ink}>
-                    {keep('achievements', P.achievements.awards).map((a, i) => (
-                      <Text key={i} style={styles.pvBullet}>
-                        • {a.title} — {a.org} ({a.year})
-                      </Text>
-                    ))}
-                  </PvBlock>
-                ) : null}
-              </View>
-            ) : null}
-          </ScrollView>
-
-          {/* footer */}
-          <View style={styles.footer}>
-            {step === 'list' ? (
-              <SolidButton
-                label="New résumé"
-                onPress={startNew}
-                leadingIcon={Icon.plus}
-                height={46}
-                fontSize={14.5}
-              />
-            ) : null}
-            {step === 'template' ? (
-              <SolidButton
-                label="Choose what to include"
-                tone={AC}
-                onPress={() => setStep('sections')}
-                trailingIcon={Icon.arrowRight}
-                height={46}
-                fontSize={14.5}
-              />
-            ) : null}
-            {step === 'sections' ? (
-              <SolidButton
-                label="Preview résumé"
-                tone={AC}
-                disabled={on.size === 0}
-                onPress={() => setStep('preview')}
-                trailingIcon={Icon.arrowRight}
-                height={46}
-                fontSize={14.5}
-              />
-            ) : null}
-            {step === 'preview' ? (
-              <View style={{ gap: 9 }}>
-                {savedMsg ? (
-                  <View style={styles.savedMsg}>
-                    <Icon.check size={13} color={ST.success} />
-                    <Text style={styles.savedText}>{savedMsg}</Text>
-                  </View>
-                ) : null}
-                <View style={styles.saveRowBox}>
-                  <TextInput
-                    value={name}
-                    onChangeText={setName}
-                    placeholder="Name this résumé (e.g. SDE Internship)"
-                    placeholderTextColor={T.mutedSoft}
-                    style={styles.nameInput}
-                  />
-                  <Touchable
-                    accessibilityLabel="Save draft"
-                    onPress={() => persist('draft')}
-                    style={styles.draftBtnSm}
-                  >
-                    <Text style={styles.draftText}>Save draft</Text>
-                  </Touchable>
-                  <Touchable
-                    accessibilityLabel="Save"
-                    onPress={() => persist('saved')}
-                    style={[styles.saveBtnSm, { backgroundColor: AC.solid }]}
-                  >
-                    <Icon.check size={13} color={inkOn(AC.solid)} />
-                    <Text style={[styles.saveBtnSmText, { color: inkOn(AC.solid) }]}>Save</Text>
-                  </Touchable>
+                      ))}
+                    </PvBlock>
+                  ) : null}
                 </View>
+              ) : null}
+            </ScrollView>
+
+            {/* footer */}
+            <View style={styles.footer}>
+              {step === 'list' ? (
                 <SolidButton
-                  label={done ? 'Downloaded ✓' : 'Download PDF'}
-                  tone={AC}
-                  onPress={() => void download()}
-                  leadingIcon={Icon.arrowDown}
+                  label="New résumé"
+                  onPress={startNew}
+                  leadingIcon={Icon.plus}
                   height={46}
                   fontSize={14.5}
                 />
-              </View>
-            ) : null}
+              ) : null}
+              {step === 'template' ? (
+                <SolidButton
+                  label="Choose what to include"
+                  tone={AC}
+                  onPress={() => setStep('sections')}
+                  trailingIcon={Icon.arrowRight}
+                  height={46}
+                  fontSize={14.5}
+                />
+              ) : null}
+              {step === 'sections' ? (
+                <SolidButton
+                  label="Preview résumé"
+                  tone={AC}
+                  disabled={on.size === 0}
+                  onPress={() => setStep('preview')}
+                  trailingIcon={Icon.arrowRight}
+                  height={46}
+                  fontSize={14.5}
+                />
+              ) : null}
+              {step === 'preview' ? (
+                <View style={{ gap: 9 }}>
+                  {savedMsg ? (
+                    <View style={styles.savedMsg}>
+                      <Icon.check size={13} color={ST.success} />
+                      <Text style={styles.savedText}>{savedMsg}</Text>
+                    </View>
+                  ) : null}
+                  <View style={styles.saveRowBox}>
+                    <TextInput
+                      value={name}
+                      onChangeText={setName}
+                      placeholder="Name this résumé (e.g. SDE Internship)"
+                      placeholderTextColor={T.mutedSoft}
+                      style={styles.nameInput}
+                    />
+                    <Touchable
+                      accessibilityLabel="Save draft"
+                      onPress={() => persist('draft')}
+                      style={styles.draftBtnSm}
+                    >
+                      <Text style={styles.draftText}>Save draft</Text>
+                    </Touchable>
+                    <Touchable
+                      accessibilityLabel="Save"
+                      onPress={() => persist('saved')}
+                      style={[styles.saveBtnSm, { backgroundColor: AC.solid }]}
+                    >
+                      <Icon.check size={13} color={inkOn(AC.solid)} />
+                      <Text style={[styles.saveBtnSmText, { color: inkOn(AC.solid) }]}>Save</Text>
+                    </Touchable>
+                  </View>
+                  <SolidButton
+                    label={done ? 'Downloaded ✓' : 'Download PDF'}
+                    tone={AC}
+                    onPress={() => void download()}
+                    leadingIcon={Icon.arrowDown}
+                    height={46}
+                    fontSize={14.5}
+                  />
+                </View>
+              ) : null}
+            </View>
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };
@@ -756,6 +774,7 @@ const buildHtml = (
 };
 
 const styles = StyleSheet.create({
+  fill: { flex: 1 },
   backdrop: { flex: 1, backgroundColor: 'rgba(18,16,14,0.45)', justifyContent: 'flex-end' },
   sheet: {
     height: '90%',

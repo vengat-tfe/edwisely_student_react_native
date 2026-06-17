@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Animated, Dimensions, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Defs, G, LinearGradient, Rect, Stop } from 'react-native-svg';
 
-import { Touchable } from '@core/components';
+import { Skeleton, Touchable } from '@core/components';
 
 import { Icon } from './Icons';
 import { FONTS, inkOn, ORANGE, ST, T, TONE, type Tone } from './theme';
@@ -558,6 +558,40 @@ export const CardList = ({
   );
 };
 
+// One placeholder case card — mirrors `renderTile`'s real layout in
+// CaseStudyListScreen (card container, head row with icon + eyebrow/title + badge,
+// deadline box, foot row with faculty + Start). Shown during the INITIAL list fetch.
+const SkelCard = (): JSX.Element => (
+  <View style={styles.skelCard}>
+    <View style={styles.skelHeadRow}>
+      <Skeleton width={44} height={44} radius={12} color={T.surfaceAlt} />
+      <View style={styles.skelHeadText}>
+        <Skeleton width="42%" height={11} radius={4} color={T.surfaceAlt} />
+        <Skeleton width="78%" height={17} radius={5} color={T.surfaceAlt} />
+      </View>
+      <Skeleton width={66} height={22} radius={999} color={T.surfaceAlt} />
+    </View>
+    <Skeleton width="100%" height={46} radius={12} color={T.surfaceAlt} />
+    <View style={styles.skelFootRow}>
+      <Skeleton width="48%" height={14} radius={5} color={T.surfaceAlt} />
+      <Skeleton width={92} height={38} radius={12} color={T.surfaceAlt} />
+    </View>
+  </View>
+);
+
+/**
+ * Screen-shaped skeleton for the Case Study list. Renders ~6 placeholder cards
+ * that mirror the real card layout so there's no jump when data arrives. Pure RN +
+ * core `<Skeleton>` (cross-platform).
+ */
+export const CaseStudyListSkeleton = (): JSX.Element => (
+  <View style={styles.skelScreen}>
+    {Array.from({ length: 6 }).map((_, i) => (
+      <SkelCard key={i} />
+    ))}
+  </View>
+);
+
 const styles = StyleSheet.create({
   row2: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   row3: { flexDirection: 'row', alignItems: 'center', gap: 3 },
@@ -679,4 +713,19 @@ const styles = StyleSheet.create({
   },
   listItem: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
   listText: { flex: 1, fontSize: 12.5, color: T.muted, lineHeight: 19 },
+  // Skeleton — mirrors the list screen's ScrollView contentContainer + card.
+  skelScreen: { padding: 16, gap: 14 },
+  skelCard: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderLeftWidth: 3,
+    borderLeftColor: T.line,
+    borderRadius: 18,
+    padding: 16,
+    gap: 14,
+  },
+  skelHeadRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 13 },
+  skelHeadText: { flex: 1, minWidth: 0, gap: 8 },
+  skelFootRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
 });

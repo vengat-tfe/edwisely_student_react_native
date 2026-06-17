@@ -7,16 +7,19 @@ import type { NavigatorScreenParams } from '@react-navigation/native';
 
 import type { AttendanceStackParamList } from '@modules/attendance';
 import type { AssignmentStackParamList } from '@modules/assignment';
+import type { AroundStackParamList } from '@modules/around';
 import type { AuthStackParamList } from '@modules/auth';
 import type { CaseStudyStackParamList } from '@modules/casestudy';
 import type { ChallengesStackParamList } from '@modules/challenges';
 import type { CourseStackParamList } from '@modules/course';
 import type { DashboardStackParamList } from '@modules/dashboard';
 import type { PersonalityStackParamList } from '@modules/personality';
+import type { PlannerStackParamList } from '@modules/planner';
 import type { ProfileStackParamList } from '@modules/profile';
 import type { ProjectsStackParamList } from '@modules/projects';
 import type { SampleStackParamList } from '@modules/sample';
 import type { SubjectiveStackParamList } from '@modules/subjective';
+import type { TimetableStackParamList } from '@modules/timetable';
 import type { GoCodeStackParamList } from '@modules/gocode';
 
 export type RootStackParamList = {
@@ -29,6 +32,9 @@ export type RootStackParamList = {
   assignment: NavigatorScreenParams<AssignmentStackParamList>;
   projects: NavigatorScreenParams<ProjectsStackParamList>;
   personality: NavigatorScreenParams<PersonalityStackParamList>;
+  planner: NavigatorScreenParams<PlannerStackParamList>;
+  timetable: NavigatorScreenParams<TimetableStackParamList>;
+  around: NavigatorScreenParams<AroundStackParamList>;
   profile: NavigatorScreenParams<ProfileStackParamList>;
   attendance: NavigatorScreenParams<AttendanceStackParamList>;
   gocode: NavigatorScreenParams<GoCodeStackParamList>;

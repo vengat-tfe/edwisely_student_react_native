@@ -16,5 +16,6 @@ export {
   SolidButton,
 } from './form';
 export { DocPreview } from './DocPreview';
+export { ProfileBodySkeleton } from './ProfileSkeleton';
 export { OtpVerify } from './OtpVerify';
 export { ResumeBuilder } from './ResumeBuilder';

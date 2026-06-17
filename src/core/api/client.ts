@@ -190,9 +190,9 @@ apiClient.interceptors.response.use(
       }
       throw apiErrorFromStatus(status, serverMessage);
     }
-    logger.api(`◀ RESPONSE ${response.status} ${method} ${fullUrl(config)}${tag}`, {
-      body: response.data,
-    });
+    // Success (real 200): log a concise one-line trace only — the response BODY is
+    // printed only for non-200 (in-body errors above, transport errors below).
+    logger.api(`◀ RESPONSE ${response.status} ${method} ${fullUrl(config)}${tag}`);
     return response;
   },
   // Genuine HTTP errors (network, real 4xx/5xx). Refresh path is dormant for now.

@@ -305,6 +305,51 @@ export const DashboardScreen = (): JSX.Element => {
             </View>
             <Icon.chevronRight size={18} color={T.mutedSoft} />
           </Touchable>
+          <Touchable
+            accessibilityLabel="My planner"
+            onPress={() => openModule('planner')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE.solid }]}>
+              <Icon.list size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>My planner</Text>
+              <Text style={styles.tileDesc}>Weekly goals, deadlines &amp; tasks</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
+          <Touchable
+            accessibilityLabel="Weekly timetable"
+            onPress={() => openModule('timetable')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE2.solid }]}>
+              <Icon.calendar size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>Weekly timetable</Text>
+              <Text style={styles.tileDesc}>Your classes across the week</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
+          <Touchable
+            accessibilityLabel="Around you"
+            onPress={() => openModule('around')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE2.solid }]}>
+              <Icon.users size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>Around you</Text>
+              <Text style={styles.tileDesc}>What your classmates are up to</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
         </View>
       </ScrollView>
     </View>

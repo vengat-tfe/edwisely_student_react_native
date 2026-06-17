@@ -6,10 +6,11 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Loader, Touchable } from '@core/components';
+import { Touchable } from '@core/components';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { Bar, Chip, FilterPill, PageHeader, SearchBox, SecHead, cardStyle } from '../components';
+import { GoCodeExploreSkeleton } from '../skeletons';
 import { Icon } from '../Icons';
 import { langMeta } from '../constants';
 import { useCategories } from '../hooks/useGoCode';
@@ -96,6 +97,21 @@ export const GoCodeExploreScreen = (): JSX.Element => {
     (show('company') ? companyCats.length : 0) +
     (show('topic') ? topicMatches.length : 0);
 
+  if (isLoading) {
+    // Initial fetch — keep the header chrome and show a screen-shaped skeleton.
+    return (
+      <View style={styles.fill}>
+        <PageHeader
+          topInset={insets.top}
+          title="Explore"
+          subtitle="Browse tracks by difficulty, language, company & topic"
+          onBack={() => navigation.goBack()}
+        />
+        <GoCodeExploreSkeleton />
+      </View>
+    );
+  }
+
   return (
     <View style={styles.fill}>
       <PageHeader
@@ -133,8 +149,6 @@ export const GoCodeExploreScreen = (): JSX.Element => {
             {total} MATCH{total === 1 ? '' : 'ES'} FOR “{q.toUpperCase()}”
           </Text>
         ) : null}
-
-        {isLoading ? <Loader color={TONE.solid} /> : null}
 
         {/* By difficulty */}
         {!isLoading && show('difficulty') && diffRows.length ? (

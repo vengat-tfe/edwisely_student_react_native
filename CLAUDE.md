@@ -177,6 +177,19 @@ when a 2nd module actually needs it OR it's a true module-agnostic primitive
 logic (`@core` can't import `@modules`). Promotion is additive + owner-reviewed. Full
 rule: `CONVENTIONS.md` → "Components — reuse core first; promote only true generics".
 
+## Loading states — `<Loader>` by default, `Skeleton` for known layouts
+
+Use the shared `@core/components` loaders — never a bare `ActivityIndicator` or a
+per-module spinner. **Default = `<Loader>`** (inline spinner + serif label, below the
+header) for list/initial/detail fetches; **`<LoadingOverlay>`** for blocking actions
+(generate/save); button `loading` prop for buttons; footer spinner for pagination;
+`RefreshControl` for pull-to-refresh. Reach for **`Skeleton`** ONLY for the **first
+paint** of a screen with a **known, content-shaped layout** (profile/cards/lists) —
+compose core `<Skeleton>` blocks into a screen-shaped `…Skeleton` that mirrors the real
+layout (no layout jump); a screen uses skeleton **or** `<Loader>`, not both; refetch /
+pagination / unknown shape / modals always use `<Loader>`. Full rule: `CONVENTIONS.md`
+→ "Loading states" → "Skeleton vs `<Loader>`".
+
 ## Build & repo gotchas (apply on every machine)
 
 - **Brand config is a gitignored copy.** `@brand` → `current-brand/`. After a fresh

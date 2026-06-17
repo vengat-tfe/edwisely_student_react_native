@@ -15,3 +15,4 @@ export { DeckViewer } from './DeckViewer';
 export { LeaderboardSheet } from './LeaderboardSheet';
 export { SyllabusDrawer } from './SyllabusDrawer';
 export { DeadlineChooser } from './DeadlineChooser';
+export { CourseDetailSkeleton } from './CourseDetailSkeleton';

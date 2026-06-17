@@ -5,8 +5,9 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Loader, Touchable } from '@core/components';
+import { Touchable } from '@core/components';
 
+import { GoCodeHomeSkeleton } from '../skeletons';
 import {
   AiPill,
   Bar,
@@ -53,13 +54,19 @@ export const GoCodeHomeScreen = (): JSX.Element => {
   const recent = useRecentActivities();
 
   if (dashboard.isLoading) {
+    // Initial fetch — keep the hero chrome and show a screen-shaped skeleton
+    // (mirrors the returning layout) instead of a centered spinner.
     return (
       <View style={styles.fill}>
-        <Loader
-          label="Loading GoCode…"
-          labelStyle={{ fontFamily: FONTS.serif }}
-          color={TONE.solid}
+        <HeroHeader
+          topPad={insets.top + 14}
+          eyebrow="Daily practice"
+          title={'Code a little, '}
+          titleAccent="every day."
+          sub="Pick up where you left off, or browse an adaptive track tuned to your goals."
+          onBack={() => navigation.getParent()?.goBack()}
         />
+        <GoCodeHomeSkeleton />
       </View>
     );
   }

@@ -1,6 +1,7 @@
 // Submit a step — written response + real file attachments + rubric preview.
 import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
@@ -55,7 +56,11 @@ export const SubmitView = ({
         />
       </View>
 
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 22, gap: 15 }}>
+      <KeyboardAwareScrollView
+        contentContainerStyle={{ padding: 16, paddingBottom: 22, gap: 15 }}
+        bottomOffset={24}
+        keyboardShouldPersistTaps="handled"
+      >
         <View style={styles.card}>
           <Text style={styles.cardBody}>{step.description}</Text>
         </View>
@@ -173,7 +178,7 @@ export const SubmitView = ({
             </View>
           </View>
         ) : null}
-      </ScrollView>
+      </KeyboardAwareScrollView>
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <Touchable accessibilityLabel="Cancel" onPress={onBack} style={styles.cancelBtn}>

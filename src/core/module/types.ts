@@ -17,6 +17,9 @@ export type ModuleId =
   | 'profile'
   | 'gocode'
   | 'attendance'
+  | 'planner'
+  | 'timetable'
+  | 'around'
   | 'sample'
   | (string & {});
 

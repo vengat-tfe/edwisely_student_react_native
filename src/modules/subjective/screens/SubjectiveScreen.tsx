@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Defs, G, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
@@ -401,7 +402,11 @@ export const SubjectiveScreen = (): JSX.Element => {
           <>
             {examTop(`Question ${qi + 1} of ${exam.qCount} · per-question`, true)}
             {networkBanner}
-            <ScrollView contentContainerStyle={styles.pad}>
+            <KeyboardAwareScrollView
+              contentContainerStyle={styles.pad}
+              bottomOffset={24}
+              keyboardShouldPersistTaps="handled"
+            >
               <View style={styles.qmeta}>
                 <View style={styles.num}>
                   <Text style={styles.numText}>{qi + 1}</Text>
@@ -456,7 +461,7 @@ export const SubjectiveScreen = (): JSX.Element => {
                   <Text style={styles.dzSub}>PDF, PNG, JPG · max {exam.upload.maxSizeMB} MB</Text>
                 </Touchable>
               )}
-            </ScrollView>
+            </KeyboardAwareScrollView>
             <View style={[styles.examFoot, { paddingBottom: insets.bottom + 11 }]}>
               <Touchable
                 accessibilityLabel="Submit"

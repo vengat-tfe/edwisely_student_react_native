@@ -117,7 +117,11 @@ const CodeEditor = ({
         <View style={[styles.dot, { backgroundColor: '#4EB36B' }]} />
         <Text style={styles.editorFile}>solution.js</Text>
       </View>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexDirection: 'row' }}>
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ flexDirection: 'row' }}
+        keyboardShouldPersistTaps="handled"
+      >
         <View style={styles.gutter}>
           {Array.from({ length: lines }).map((_, i) => (
             <Text key={i} style={styles.gutterNum}>

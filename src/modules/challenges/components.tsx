@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { ActivityIndicator, Animated, Easing, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Line, Rect, Text as SvgText } from 'react-native-svg';
 
-import { Touchable } from '@core/components';
+import { Skeleton, Touchable } from '@core/components';
 
 import { Icon } from './Icons';
 import { FONTS, inkOn, ORANGE, PRIMARY, ST, T, type Tone } from './theme';
@@ -385,6 +385,211 @@ export const QuestionFigure = ({
     </Svg>
   );
 };
+
+/**
+ * Screen-shaped skeleton for the Challenges hub — mirrors the real layout (two
+ * "today" cards, a 6-tile stat grid, a heatmap card, an accuracy-by-topic card, a
+ * leaderboard card and a past-questions list) so there's no layout jump on the
+ * initial fetch. Lives inside the same ScrollView/padding the real content uses.
+ * Pure RN + the core <Skeleton> primitive (cross-platform).
+ */
+export const ChallengesHubSkeleton = (): JSX.Element => {
+  const base = T.surfaceAlt;
+  return (
+    <View style={sk.root} pointerEvents="none">
+      {/* TODAY'S CHALLENGES — two cards */}
+      <View style={{ gap: 11 }}>
+        {[0, 1].map((i) => (
+          <View key={i} style={sk.todayCard}>
+            <View style={sk.todayStripe} />
+            <View style={{ padding: 15 }}>
+              <View style={sk.todayHead}>
+                <Skeleton width={42} height={42} radius={12} color={base} />
+                <View style={{ flex: 1, gap: 6 }}>
+                  <Skeleton width="40%" height={9} color={base} />
+                  <Skeleton width="65%" height={14} color={base} />
+                </View>
+                <Skeleton width={34} height={13} color={base} />
+              </View>
+              <Skeleton width="55%" height={12} color={base} style={{ marginBottom: 13 }} />
+              <Skeleton width="100%" height={40} radius={10} color={base} />
+            </View>
+          </View>
+        ))}
+      </View>
+
+      {/* STATS GRID — 6 tiles, 3 columns × 2 rows */}
+      <View style={sk.statGrid}>
+        {Array.from({ length: 6 }).map((_, i) => (
+          <View key={i} style={sk.statCard}>
+            <Skeleton width={14} height={14} radius={4} color={base} />
+            <Skeleton width="60%" height={16} color={base} style={{ marginTop: 4 }} />
+            <Skeleton width="80%" height={9} color={base} style={{ marginTop: 6 }} />
+          </View>
+        ))}
+      </View>
+
+      {/* HEATMAP CARD */}
+      <View style={sk.card}>
+        <View style={sk.heatTop}>
+          <Skeleton width={90} height={11} color={base} />
+          <Skeleton width={80} height={9} color={base} />
+        </View>
+        <View style={sk.heatBody}>
+          <View style={{ gap: 4 }}>
+            {Array.from({ length: 7 }).map((_, day) => (
+              <View key={day} style={{ flexDirection: 'row', gap: 4 }}>
+                {Array.from({ length: HEAT_WEEKS_SK }).map((__, w) => (
+                  <Skeleton key={w} width={14} height={14} radius={3} color={base} />
+                ))}
+              </View>
+            ))}
+          </View>
+          <View style={sk.heatSummary}>
+            <Skeleton width={70} height={22} color={base} />
+            <Skeleton width="90%" height={11} color={base} style={{ marginTop: 6 }} />
+          </View>
+        </View>
+      </View>
+
+      {/* ACCURACY BY TOPIC CARD */}
+      <View style={sk.card}>
+        <View style={sk.heatTop}>
+          <Skeleton width={120} height={11} color={base} />
+          <Skeleton width={70} height={9} color={base} />
+        </View>
+        <Skeleton width="100%" height={34} radius={9} color={base} style={{ marginBottom: 12 }} />
+        <View style={{ gap: 11 }}>
+          {Array.from({ length: 5 }).map((_, i) => (
+            <View key={i} style={{ gap: 6 }}>
+              <View style={sk.rowBetween}>
+                <Skeleton width="45%" height={12} color={base} />
+                <Skeleton width={34} height={11} color={base} />
+              </View>
+              <Skeleton width="100%" height={6} radius={6} color={base} />
+            </View>
+          ))}
+        </View>
+      </View>
+
+      {/* LEADERBOARD CARD — header + rows */}
+      <View style={sk.card}>
+        <View style={sk.lbHead}>
+          <Skeleton width={30} height={30} radius={9} color={base} />
+          <View style={{ flex: 1, gap: 6 }}>
+            <Skeleton width="40%" height={13} color={base} />
+            <Skeleton width="55%" height={10} color={base} />
+          </View>
+        </View>
+        {Array.from({ length: 5 }).map((_, i) => (
+          <View key={i} style={sk.lbRow}>
+            <Skeleton width={26} height={13} color={base} />
+            <Skeleton width={30} height={30} radius={15} color={base} />
+            <Skeleton width="40%" height={13} color={base} style={{ flex: 1 }} />
+            <Skeleton width={54} height={13} color={base} />
+          </View>
+        ))}
+      </View>
+
+      {/* PAST QUESTIONS — search + segment + rows */}
+      <View>
+        <Skeleton width={140} height={14} color={base} style={{ marginBottom: 10 }} />
+        <View style={{ gap: 9, marginBottom: 11 }}>
+          <Skeleton width="100%" height={38} radius={10} color={base} />
+          <Skeleton width={210} height={34} radius={9} color={base} />
+        </View>
+        <View style={{ gap: 9 }}>
+          {Array.from({ length: 4 }).map((_, i) => (
+            <View key={i} style={sk.pastCard}>
+              <Skeleton width={30} height={30} radius={8} color={base} />
+              <View style={{ flex: 1, gap: 6 }}>
+                <Skeleton width="80%" height={13} color={base} />
+                <Skeleton width="50%" height={10} color={base} />
+              </View>
+              <Skeleton width={16} height={16} radius={4} color={base} />
+            </View>
+          ))}
+        </View>
+      </View>
+    </View>
+  );
+};
+
+const HEAT_WEEKS_SK = 4;
+
+const sk = StyleSheet.create({
+  // Matches the screen's ScrollView contentContainerStyle: padding 16, gap 16.
+  root: { padding: 16, gap: 16 },
+  rowBetween: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  // today
+  todayCard: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  todayStripe: { height: 5, backgroundColor: T.surfaceAlt },
+  todayHead: { flexDirection: 'row', alignItems: 'center', gap: 11, marginBottom: 11 },
+  // stats
+  statGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
+  statCard: {
+    width: '31.5%',
+    flexGrow: 1,
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 12,
+    padding: 11,
+  },
+  // card
+  card: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 14,
+    padding: 15,
+  },
+  heatTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  heatBody: { flexDirection: 'row', gap: 10 },
+  heatSummary: { flex: 1, justifyContent: 'center', paddingLeft: 6 },
+  // leaderboard
+  lbHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    paddingBottom: 13,
+    marginBottom: 4,
+    borderBottomWidth: 1,
+    borderBottomColor: T.lineSoft,
+  },
+  lbRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    paddingVertical: 11,
+  },
+  // past questions
+  pastCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 13,
+    padding: 13,
+  },
+});
 
 const styles = StyleSheet.create({
   row1: { flexDirection: 'row', alignItems: 'center', gap: 4 },

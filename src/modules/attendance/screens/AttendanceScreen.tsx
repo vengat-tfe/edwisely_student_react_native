@@ -2,7 +2,15 @@
 // three tabs (Overview / Class log / Requests) + a regularization request modal
 // (native date picker + native single-file picker). No API yet (fake data).
 import { useMemo, useState } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -645,7 +653,10 @@ export const AttendanceScreen = (): JSX.Element => {
         animationType="slide"
         onRequestClose={() => setReqOpen(false)}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
           <Touchable
             accessibilityLabel="Close"
             onPress={() => setReqOpen(false)}
@@ -890,7 +901,7 @@ export const AttendanceScreen = (): JSX.Element => {
               </Touchable>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );

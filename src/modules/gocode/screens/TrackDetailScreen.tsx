@@ -6,10 +6,11 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { EmptyState, Loader, Touchable } from '@core/components';
+import { EmptyState, Touchable } from '@core/components';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { BottomSheet } from '../BottomSheet';
+import { TrackDetailSkeleton } from '../skeletons';
 import {
   Bar,
   Chip,
@@ -114,33 +115,47 @@ export const TrackDetailScreen = (): JSX.Element => {
     });
   };
 
-  return (
-    <View style={styles.fill}>
-      <View
-        style={[styles.hero, { paddingTop: insets.top + 12 }]}
-        onLayout={(e) => {
-          const { width, height } = e.nativeEvent.layout;
-          setHeroSize((p) => (p.w === width && p.h === height ? p : { w: width, h: height }));
-        }}
-      >
-        <GradientBg width={heroSize.w} height={heroSize.h} stops={[TONE2.solid, TONE2.ink]} />
-        <View style={styles.heroRow}>
-          <Touchable
-            accessibilityLabel="Back"
-            onPress={() => navigation.goBack()}
-            style={styles.heroBack}
-          >
-            <Icon.chevronLeft size={17} color="#fff" />
-          </Touchable>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.heroEyebrow}>ADAPTIVE TRACK</Text>
-            <Text style={styles.heroTitle} numberOfLines={1}>
-              {headerName}
-              {headerLevel ? ` · ${headerLevel}` : ''}
-            </Text>
-          </View>
+  const hero = (
+    <View
+      style={[styles.hero, { paddingTop: insets.top + 12 }]}
+      onLayout={(e) => {
+        const { width, height } = e.nativeEvent.layout;
+        setHeroSize((p) => (p.w === width && p.h === height ? p : { w: width, h: height }));
+      }}
+    >
+      <GradientBg width={heroSize.w} height={heroSize.h} stops={[TONE2.solid, TONE2.ink]} />
+      <View style={styles.heroRow}>
+        <Touchable
+          accessibilityLabel="Back"
+          onPress={() => navigation.goBack()}
+          style={styles.heroBack}
+        >
+          <Icon.chevronLeft size={17} color="#fff" />
+        </Touchable>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.heroEyebrow}>ADAPTIVE TRACK</Text>
+          <Text style={styles.heroTitle} numberOfLines={1}>
+            {headerName}
+            {headerLevel ? ` · ${headerLevel}` : ''}
+          </Text>
         </View>
       </View>
+    </View>
+  );
+
+  if (isLoading) {
+    // Initial fetch — keep the hero and show a screen-shaped skeleton.
+    return (
+      <View style={styles.fill}>
+        {hero}
+        <TrackDetailSkeleton />
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.fill}>
+      {hero}
 
       <ScrollView
         contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 28, gap: 14 }}
@@ -230,9 +245,7 @@ export const TrackDetailScreen = (): JSX.Element => {
 
         <View>
           <SecHead label={`Problems · ${filtered.length}`} />
-          {isLoading ? (
-            <Loader color={TONE.solid} />
-          ) : filtered.length === 0 ? (
+          {filtered.length === 0 ? (
             <EmptyState title="No problems match." body="Try changing the filters or search." />
           ) : (
             <View style={[cardStyle, { padding: 0, overflow: 'hidden' }]}>

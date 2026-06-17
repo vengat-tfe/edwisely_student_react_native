@@ -1,6 +1,7 @@
 // Question-answering screen — transcribed from the prototype's Work().
 import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import type { EdgeInsets } from 'react-native-safe-area-context';
 import * as DocumentPicker from 'expo-document-picker';
 
@@ -65,10 +66,12 @@ export const WorkView = ({
         </Touchable>
       </View>
 
-      <ScrollView
+      <KeyboardAwareScrollView
         style={styles.flex}
         contentContainerStyle={styles.pad}
         showsVerticalScrollIndicator={false}
+        bottomOffset={24}
+        keyboardShouldPersistTaps="handled"
       >
         <View style={styles.qmeta}>
           <View style={styles.num}>
@@ -131,7 +134,7 @@ export const WorkView = ({
         ) : (
           <Text style={styles.dzFull}>Maximum {A.upload.maxFiles} files reached</Text>
         )}
-      </ScrollView>
+      </KeyboardAwareScrollView>
 
       {/* Footer nav */}
       <View style={[styles.foot, { paddingBottom: 11 + insets.bottom }]}>

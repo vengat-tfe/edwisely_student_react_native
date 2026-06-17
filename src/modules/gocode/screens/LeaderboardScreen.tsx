@@ -5,10 +5,11 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { EmptyState, Loader } from '@core/components';
+import { EmptyState } from '@core/components';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { Avatar, Chip, Eyebrow, PageHeader, Segmented, SecHead, cardStyle } from '../components';
+import { LeaderboardSkeleton } from '../skeletons';
 import { Icon } from '../Icons';
 import { useOverallLeaderboard } from '../hooks/useGoCode';
 import { selectGoCodeState, setLeaderboardScope, type LeaderboardScope } from '../store/slice';
@@ -43,7 +44,7 @@ export const LeaderboardScreen = (): JSX.Element => {
         onBack={() => navigation.goBack()}
       />
       {isLoading ? (
-        <Loader color={TONE.solid} />
+        <LeaderboardSkeleton />
       ) : board.length === 0 ? (
         <EmptyState title="No rankings yet" body="Solve problems to climb the leaderboard." />
       ) : (

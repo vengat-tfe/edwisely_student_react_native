@@ -245,6 +245,39 @@ no separate overlay. **Pagination:** small footer spinner. **Pull-to-refresh:** 
 `RefreshControl` (never an overlay). Spinner/label color = `primary` (navy), set once in
 `@core/theme`.
 
+### Skeleton vs `<Loader>` — which loading affordance
+
+**Default is `<Loader>`.** Reach for `Skeleton` (`@core/components`) ONLY for the **first
+paint** of a screen whose layout is known and content-shaped. A screen uses **either** a
+skeleton **or** a `<Loader>` for its initial load — never both.
+
+**Use `Skeleton` when ALL hold:**
+
+1. It's the **initial fetch** of a screen/section (not a refetch, not pagination).
+2. The result has a **known, stable layout** (profile card, list of cards/rows, dashboard
+   tiles) — so the skeleton mirrors it and there is **no layout shift** when data lands.
+3. The surface is **content-heavy / above-the-fold** — a structured placeholder reads
+   better than a centered spinner.
+
+→ Compose the core `<Skeleton>` blocks into a **screen-shaped** placeholder that mirrors
+real paddings / sizes / row-count (a `…Skeleton` component in the module). Keep the
+header/chrome visible (same as the Loader rule).
+
+**Use `<Loader>` (default) when ANY hold:** refetch / background refresh / pull-to-refresh
+(`RefreshControl` — never swap on-screen content for skeletons); pagination (footer
+spinner); blocking action (`<LoadingOverlay>`); unknown/variable result shape; quick or
+secondary fetches; modals/sheets; or a small inline area where one placeholder block looks
+odd.
+
+**Skeleton usage rules:** mirror the real layout (same paddings, card sizes, ~page-size
+rows) → zero layout jump; put the screen-shaped skeleton **in the module** (compose the
+core `<Skeleton>` primitive — never hand-roll module-local shimmer); the **error** path
+still uses the standard error state + retry (skeleton is success-pending only).
+
+**Decision line:** _known, content-shaped first-load → a skeleton that mirrors the layout;
+everything else (refetch, pagination, blocking, unknown shape, modals) → `<Loader>` /
+`<LoadingOverlay>`._
+
 ## Registering a module
 
 1. `npm run module <name>` (scaffolds the layout above).

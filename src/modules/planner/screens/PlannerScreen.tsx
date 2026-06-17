@@ -1,0 +1,1187 @@
+// My Planner — 1:1 with the prototype's PlannerScreen. Two tabs (Tasks / Weekly
+// goals). Tasks: day buckets, add-task with native date+time pickers, check-off,
+// completed section. Goals: ring cards with log-progress, add/edit (editor box),
+// inline delete-confirm, progress log, goal activity, past goals. No API (fake).
+import { useRef, useState } from 'react';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
+import DateTimePicker from '@react-native-community/datetimepicker';
+import { useNavigation } from '@react-navigation/native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { Touchable } from '@core/components';
+
+import { Bar, OverduePill, PageHeader, PrimaryButton, Ring, Stepper } from '../components';
+import { GOAL_HISTORY, GOAL_PRESETS, SEED_GOALS, SEED_GOAL_LOG, SEED_PLAN } from '../data/planner';
+import { Icon } from '../Icons';
+import { FONTS, inkOn, ORANGE, PRIMARY, ST, T } from '../theme';
+import type { Goal, GoalDraft, GoalLogAction, GoalLogEntry, PlanItem, PlannerTab } from '../types';
+
+const DAYS = ['Today', 'Tomorrow', 'This week', 'Later'] as const;
+const TIME_FILLS = [
+  { label: 'Morning', v: '08:00' },
+  { label: 'Afternoon', v: '14:00' },
+  { label: 'Evening', v: '18:00' },
+  { label: 'Night', v: '21:00' },
+];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+const nowLabel = (): string => {
+  const d = new Date();
+  let h = d.getHours();
+  const ap = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return `${WEEKDAYS[d.getDay()]} · ${h}:${String(d.getMinutes()).padStart(2, '0')} ${ap}`;
+};
+const dateLabel = (iso: string): string => {
+  const d = new Date(iso);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+};
+const isoDate = (d: Date): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const startOfDay = (d: Date): Date => {
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  return x;
+};
+const addDays = (d: Date, n: number): Date => {
+  const x = new Date(d);
+  x.setDate(d.getDate() + n);
+  return x;
+};
+const sameDay = (a: Date, b: Date): boolean =>
+  a.getFullYear() === b.getFullYear() &&
+  a.getMonth() === b.getMonth() &&
+  a.getDate() === b.getDate();
+/** Monday=0 … Sunday=6. */
+const monDow = (d: Date): number => (d.getDay() + 6) % 7;
+const isOverdue = (p: PlanItem): boolean => {
+  if (p.done) return false;
+  if (p.overdue) return true;
+  const s = `${p.target ?? ''} ${p.facultyDue ?? ''}`.toLowerCase();
+  return s.includes('yesterday') || s.includes('overdue') || s.includes('days ago');
+};
+
+export const PlannerScreen = (): JSX.Element => {
+  const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
+  const onBack = (): void => navigation.goBack();
+
+  // ── data state ──
+  const [plan, setPlan] = useState<PlanItem[]>(SEED_PLAN);
+  const [goals, setGoals] = useState<Goal[]>(SEED_GOALS);
+  const [goalLog, setGoalLog] = useState<GoalLogEntry[]>(SEED_GOAL_LOG);
+  const goalSeq = useRef(2);
+
+  const pushGoalLog = (action: GoalLogAction, label: string, detail?: string): void =>
+    setGoalLog((l) =>
+      [{ id: 'gl' + Date.now(), ts: nowLabel(), action, label, detail }, ...l].slice(0, 30),
+    );
+  const addGoal = (label: string, target: number): void => {
+    const id = 'g' + goalSeq.current++;
+    setGoals((gs) => [...gs, { id, label: label.trim(), target, done: 0, history: [] }]);
+    pushGoalLog('added', label.trim(), 'Target ×' + target);
+  };
+  const editGoal = (id: string, label: string, target: number): void =>
+    setGoals((gs) =>
+      gs.map((g) => {
+        if (g.id !== id) return g;
+        const changed = g.label !== label.trim() || g.target !== target;
+        if (changed) {
+          const bits: string[] = [];
+          if (g.label !== label.trim()) bits.push('“' + g.label + '” → “' + label.trim() + '”');
+          if (g.target !== target) bits.push('target ×' + g.target + ' → ×' + target);
+          pushGoalLog('modified', label.trim(), bits.join(' · '));
+        }
+        return { ...g, label: label.trim(), target, done: Math.min(g.done, target) };
+      }),
+    );
+  const deleteGoal = (id: string): void =>
+    setGoals((gs) => {
+      const g = gs.find((x) => x.id === id);
+      if (g) pushGoalLog('deleted', g.label, 'Was ' + g.done + '/' + g.target);
+      return gs.filter((x) => x.id !== id);
+    });
+  const logGoalProgress = (id: string): void =>
+    setGoals((gs) =>
+      gs.map((g) => {
+        if (g.id !== id || g.done >= g.target) return g;
+        const done = g.done + 1;
+        return { ...g, done, history: [...g.history, { ts: nowLabel(), n: done }] };
+      }),
+    );
+  const addManual = (title: string, target: string, dueISO: string | null): void =>
+    setPlan((p) => [
+      ...p,
+      { id: 'm' + Date.now(), title, course: null, facultyDue: null, target, dueISO, done: false },
+    ]);
+  const toggleDone = (id: string): void =>
+    setPlan((p) =>
+      p.map((x) =>
+        x.id === id
+          ? x.done
+            ? { ...x, done: false, doneAt: null }
+            : { ...x, done: true, doneAt: nowLabel().replace(' · ', ' ') }
+          : x,
+      ),
+    );
+  const removeItem = (id: string): void => setPlan((p) => p.filter((x) => x.id !== id));
+
+  // ── ui state ──
+  const [tab, setTab] = useState<PlannerTab>('tasks');
+  const [adding, setAdding] = useState<string | null>(null);
+  const [txt, setTxt] = useState('');
+  const [time, setTime] = useState('');
+  const [date, setDate] = useState('');
+  const [pick, setPick] = useState<'date' | 'time' | null>(null);
+  const [showDone, setShowDone] = useState(false);
+  const [adder, setAdder] = useState<GoalDraft | null>(null);
+  const [gEdit, setGEdit] = useState<GoalDraft | null>(null);
+  const [confirmDel, setConfirmDel] = useState<string | null>(null);
+  const [openLog, setOpenLog] = useState<string | null>(null);
+  const [showPast, setShowPast] = useState(false);
+  const [showAllLog, setShowAllLog] = useState(false);
+
+  // ── real-date anchors (Mon–Sun weeks; "later" = next week onward) ──
+  const today0 = startOfDay(new Date());
+  const tomorrow = addDays(today0, 1);
+  const thisSunday = addDays(today0, 6 - monDow(today0)); // end of this week
+  const nextMonday = addDays(thisSunday, 1);
+
+  const bucket = (p: PlanItem): string => {
+    // Prefer the real deadline date when present; fall back to the label text.
+    if (p.dueISO) {
+      const d = startOfDay(new Date(p.dueISO));
+      if (sameDay(d, today0)) return 'Today';
+      if (sameDay(d, tomorrow)) return 'Tomorrow';
+      return d.getTime() <= thisSunday.getTime() ? 'This week' : 'Later';
+    }
+    const t = (p.target ?? '').toLowerCase();
+    if (t.includes('today')) return 'Today';
+    if (t.includes('tomorrow') || t.includes('tom')) return 'Tomorrow';
+    if (t.includes('no date') || t.includes('later')) return 'Later';
+    return 'This week';
+  };
+  const resetForm = (): void => {
+    setTxt('');
+    setTime('');
+    setDate('');
+    setPick(null);
+  };
+  // Open the add-form for a section. Today/Tomorrow auto-fill the date (no picker);
+  // This week / Later open a date picker with a min/max bound (set on the picker).
+  const openAdd = (sectionDay: string): void => {
+    if (adding === sectionDay) {
+      setAdding(null);
+      resetForm();
+      return;
+    }
+    resetForm();
+    if (sectionDay === 'Today') setDate(isoDate(today0));
+    else if (sectionDay === 'Tomorrow') setDate(isoDate(tomorrow));
+    setAdding(sectionDay);
+  };
+  const submit = (day: string): void => {
+    if (!txt.trim()) return;
+    let when: string;
+    let dueISO: string | null = null;
+    if (date) {
+      when = dateLabel(date) + (time ? ' · ' + time : '');
+      dueISO = date + 'T' + (time || '23:59');
+    } else {
+      when = [day, time ? '· ' + time : ''].filter(Boolean).join(' ');
+    }
+    addManual(txt.trim(), when, dueISO);
+    setAdding(null);
+    resetForm();
+  };
+
+  const active = plan.filter((p) => !p.done);
+  const done = plan.filter((p) => p.done);
+  const taskFlag = (p: PlanItem): 'overdue' | 'pending' | null => {
+    if (p.done) return null;
+    if (isOverdue(p)) return 'overdue';
+    if (p.dueISO) return new Date(p.dueISO).getTime() < Date.now() ? 'overdue' : 'pending';
+    return null;
+  };
+
+  // ── task row ──
+  const renderRow = (p: PlanItem, showDivider: boolean): JSX.Element => {
+    const flag = taskFlag(p);
+    const accent = flag === 'overdue' ? ST.danger : flag === 'pending' ? ST.warning : 'transparent';
+    const clockColor = p.done ? T.mutedSoft : flag === 'overdue' ? ST.danger : PRIMARY;
+    return (
+      <View
+        key={p.id}
+        style={[styles.row, { borderBottomWidth: showDivider ? 1 : 0, borderLeftColor: accent }]}
+      >
+        <Touchable
+          accessibilityLabel={p.done ? 'Mark not done' : 'Mark done'}
+          onPress={() => toggleDone(p.id)}
+          style={[
+            styles.check,
+            p.done
+              ? { backgroundColor: ST.success, borderColor: 'transparent' }
+              : { borderColor: flag === 'overdue' ? ST.danger : T.line },
+          ]}
+        >
+          {p.done ? <Icon.check size={12} color="#fff" /> : null}
+        </Touchable>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text
+            style={[
+              styles.rowTitle,
+              p.done ? { textDecorationLine: 'line-through', color: T.muted } : null,
+            ]}
+          >
+            {p.title}
+          </Text>
+          <View style={styles.rowMeta}>
+            {p.target || p.dueISO ? (
+              <View style={styles.metaItem}>
+                <Icon.clock size={11} color={clockColor} />
+                <Text style={[styles.metaClock, { color: clockColor }]}>{p.target}</Text>
+              </View>
+            ) : null}
+            {flag === 'overdue' ? <OverduePill /> : null}
+            {flag === 'pending' ? (
+              <View style={styles.pendingPill}>
+                <Icon.clock size={10} color={ST.warning} />
+                <Text style={styles.pendingText}>Pending</Text>
+              </View>
+            ) : null}
+            {p.done && p.doneAt ? (
+              <View style={styles.donePill}>
+                <Icon.check size={9} color={ST.success} />
+                <Text style={styles.doneText}>{p.doneAt}</Text>
+              </View>
+            ) : null}
+            <View style={p.facultyDue ? styles.facultyTag : styles.selfTag}>
+              <Text style={p.facultyDue ? styles.facultyTagText : styles.selfTagText}>
+                {p.facultyDue ? 'Faculty' : 'Self-set'}
+              </Text>
+            </View>
+          </View>
+        </View>
+        <Touchable accessibilityLabel="Remove" onPress={() => removeItem(p.id)} style={styles.rowX}>
+          <Icon.x size={13} color={T.mutedSoft} />
+        </Touchable>
+      </View>
+    );
+  };
+
+  // ── add-task form ──
+  const renderAddForm = (day: string): JSX.Element => (
+    <View style={styles.addForm}>
+      <TextInput
+        autoFocus
+        value={txt}
+        onChangeText={setTxt}
+        onSubmitEditing={() => submit(day)}
+        placeholder="What do you want to get done?"
+        placeholderTextColor={T.mutedSoft}
+        style={styles.addInput}
+      />
+      <View style={styles.addRow}>
+        {day === 'Today' || day === 'Tomorrow' ? (
+          // Auto-filled date for these sections — fixed, no picker.
+          <View style={[styles.pickBtn, styles.pickFixed]}>
+            <Icon.clock size={12} color={PRIMARY} />
+            <Text style={[styles.pickText, { color: T.ink }]}>{date ? dateLabel(date) : day}</Text>
+          </View>
+        ) : (
+          <Touchable
+            accessibilityLabel="Pick date"
+            onPress={() => setPick('date')}
+            style={[styles.pickBtn, { borderColor: date ? PRIMARY : T.line }]}
+          >
+            <Icon.clock size={12} color={date ? PRIMARY : T.muted} />
+            <Text style={[styles.pickText, { color: date ? T.ink : T.muted }]}>
+              {date ? dateLabel(date) : 'Date'}
+            </Text>
+          </Touchable>
+        )}
+        <Touchable
+          accessibilityLabel="Pick time"
+          onPress={() => setPick('time')}
+          style={[styles.pickBtn, { borderColor: time ? PRIMARY : T.line }]}
+        >
+          <Icon.clock size={12} color={time ? PRIMARY : T.muted} />
+          <Text style={[styles.pickText, { color: time ? T.ink : T.muted }]}>{time || 'Time'}</Text>
+        </Touchable>
+        <Text style={styles.optionalNote}>deadline optional</Text>
+      </View>
+      <View style={styles.fillRow}>
+        {TIME_FILLS.map((t) => {
+          const on = time === t.v;
+          return (
+            <Touchable
+              key={t.v}
+              accessibilityLabel={t.label}
+              onPress={() => setTime(t.v)}
+              style={[
+                styles.fillChip,
+                {
+                  borderColor: on ? PRIMARY : T.line,
+                  backgroundColor: on ? `${PRIMARY}12` : T.surface,
+                },
+              ]}
+            >
+              <Text style={[styles.fillText, { color: on ? PRIMARY : T.muted }]}>{t.label}</Text>
+            </Touchable>
+          );
+        })}
+      </View>
+      <View style={styles.addActions}>
+        <PrimaryButton label="Add task" onPress={() => submit(day)} height={32} fontSize={12.5} />
+        <Touchable
+          accessibilityLabel="Cancel"
+          onPress={() => {
+            setAdding(null);
+            resetForm();
+          }}
+          style={styles.cancelBtn}
+        >
+          <Text style={styles.cancelText}>Cancel</Text>
+        </Touchable>
+      </View>
+    </View>
+  );
+
+  // ── goal editor box (add + edit) ──
+  const renderGoalEditor = (
+    state: GoalDraft,
+    setState: (d: GoalDraft) => void,
+    onSave: () => void,
+    onCancel: () => void,
+    saveLabel: string,
+  ): JSX.Element => (
+    <View style={styles.goalEditor}>
+      <View>
+        <Text style={styles.editorLabel}>What do you want to achieve?</Text>
+        <TextInput
+          autoFocus
+          value={state.label}
+          onChangeText={(v) => setState({ ...state, label: v })}
+          placeholder="e.g. Revise 2 chapters of DBMS"
+          placeholderTextColor={T.mutedSoft}
+          maxLength={70}
+          style={styles.editorInput}
+        />
+      </View>
+      <View style={styles.editorRow}>
+        <View>
+          <Text style={styles.editorLabel}>Times this week</Text>
+          <Stepper value={state.target} onChange={(v) => setState({ ...state, target: v })} />
+        </View>
+        <PrimaryButton
+          label={saveLabel}
+          onPress={onSave}
+          disabled={!state.label.trim()}
+          height={38}
+          fontSize={13}
+        />
+        <Touchable accessibilityLabel="Cancel" onPress={onCancel} style={styles.editorCancel}>
+          <Text style={styles.cancelText}>Cancel</Text>
+        </Touchable>
+      </View>
+    </View>
+  );
+
+  const logTone = (a: GoalLogAction): string =>
+    a === 'added' ? ST.success : a === 'deleted' ? ST.danger : PRIMARY;
+  const LogIcon = ({ a }: { a: GoalLogAction }): JSX.Element =>
+    a === 'added' ? (
+      <Icon.plus size={12} color={ST.success} />
+    ) : a === 'deleted' ? (
+      <Icon.x size={12} color={ST.danger} />
+    ) : (
+      <Icon.edit size={12} color={PRIMARY} />
+    );
+
+  const pastHit = GOAL_HISTORY.filter((g) => g.hit).length;
+
+  return (
+    <View style={styles.screen}>
+      <View style={{ paddingTop: insets.top }}>
+        <PageHeader
+          title="My planner"
+          subtitle="Your tasks and weekly goals in one place"
+          onBack={onBack}
+        />
+      </View>
+
+      {/* tab switcher */}
+      <View style={styles.tabWrap}>
+        <View style={styles.tabBar}>
+          {(
+            [
+              { k: 'tasks', label: 'Tasks', n: active.length },
+              { k: 'goals', label: 'Weekly goals', n: goals.length },
+            ] as const
+          ).map((t) => {
+            const on = tab === t.k;
+            return (
+              <Touchable
+                key={t.k}
+                accessibilityLabel={t.label}
+                onPress={() => setTab(t.k)}
+                style={[styles.tab, on ? styles.tabOn : null]}
+              >
+                <Text style={[styles.tabText, on ? styles.tabTextOn : null]}>{t.label}</Text>
+                <Text style={[styles.tabCount, { color: on ? PRIMARY : T.mutedSoft }]}>{t.n}</Text>
+              </Touchable>
+            );
+          })}
+        </View>
+      </View>
+
+      <KeyboardAwareScrollView
+        contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 30, gap: 16 }}
+        keyboardShouldPersistTaps="handled"
+        bottomOffset={24}
+      >
+        {/* ════ TASKS ════ */}
+        {tab === 'tasks' ? (
+          <>
+            {DAYS.map((day) => {
+              const items = active.filter((p) => bucket(p) === day);
+              const empty = items.length === 0 && adding !== day;
+              return (
+                <View key={day}>
+                  <View style={styles.dayHead}>
+                    <Text style={styles.dayTitle}>
+                      {day} <Text style={styles.dayCount}>{items.length}</Text>
+                    </Text>
+                    <Touchable
+                      accessibilityLabel={`Add to ${day}`}
+                      onPress={() => openAdd(day)}
+                      style={styles.addLink}
+                    >
+                      <Icon.plus size={13} color={PRIMARY} />
+                      <Text style={styles.addLinkText}>Add</Text>
+                    </Touchable>
+                  </View>
+                  {empty ? (
+                    <View style={styles.emptyCard}>
+                      <Text style={styles.emptyText}>Nothing here yet.</Text>
+                    </View>
+                  ) : (
+                    <View style={styles.listCard}>
+                      {items.map((p, i) => renderRow(p, i < items.length - 1 || adding === day))}
+                      {adding === day ? renderAddForm(day) : null}
+                    </View>
+                  )}
+                </View>
+              );
+            })}
+
+            <View>
+              <Touchable
+                accessibilityLabel="Toggle completed"
+                onPress={() => setShowDone((v) => !v)}
+                style={styles.sectionToggle}
+              >
+                <Text style={styles.dayTitle}>
+                  <Icon.check size={14} color={ST.success} /> Completed{' '}
+                  <Text style={styles.dayCount}>{done.length}</Text>
+                </Text>
+                <Text style={styles.toggleAction}>{showDone ? 'Hide' : 'Show'}</Text>
+              </Touchable>
+              {showDone ? (
+                done.length === 0 ? (
+                  <View style={[styles.emptyCard, { marginTop: 9 }]}>
+                    <Text style={styles.emptyText}>Tick tasks off and they collect here.</Text>
+                  </View>
+                ) : (
+                  <View style={[styles.listCard, { marginTop: 9 }]}>
+                    {done.map((p, i) => renderRow(p, i < done.length - 1))}
+                  </View>
+                )
+              ) : null}
+            </View>
+          </>
+        ) : null}
+
+        {/* ════ WEEKLY GOALS ════ */}
+        {tab === 'goals' ? (
+          <>
+            <View style={styles.goalsHead}>
+              <View style={{ minWidth: 0 }}>
+                <Text style={styles.goalsTitle}>This week</Text>
+                <Text style={styles.goalsSub}>Resets Sunday · 2 days left</Text>
+              </View>
+              {!adder ? (
+                <PrimaryButton
+                  label="Add a goal"
+                  leading={<Icon.plus size={13} color={inkOn(PRIMARY)} />}
+                  onPress={() => {
+                    setAdder({ label: '', target: 5 });
+                    setGEdit(null);
+                  }}
+                  height={34}
+                  fontSize={12.5}
+                />
+              ) : null}
+            </View>
+
+            {goals.length === 0 && !adder ? (
+              <View style={styles.goalsEmpty}>
+                <View style={styles.goalsEmptyIcon}>
+                  <Icon.target size={20} color={T.mutedSoft} />
+                </View>
+                <Text style={styles.goalsEmptyTitle}>No goals set for this week</Text>
+                <Text style={styles.goalsEmptySub}>Add one below or pick a suggestion.</Text>
+              </View>
+            ) : null}
+
+            <View style={{ gap: 12 }}>
+              {goals.map((g) => {
+                const pct = Math.round((g.done / g.target) * 100);
+                const complete = g.done >= g.target;
+                if (gEdit && gEdit.id === g.id) {
+                  return (
+                    <View key={g.id}>
+                      {renderGoalEditor(
+                        gEdit,
+                        setGEdit,
+                        () => {
+                          editGoal(g.id, gEdit.label, gEdit.target);
+                          setGEdit(null);
+                        },
+                        () => setGEdit(null),
+                        'Save changes',
+                      )}
+                    </View>
+                  );
+                }
+                return (
+                  <View
+                    key={g.id}
+                    style={[
+                      styles.goalCard,
+                      complete
+                        ? { backgroundColor: ST.successSoft, borderColor: `${ST.success}66` }
+                        : null,
+                    ]}
+                  >
+                    <View style={styles.goalTop}>
+                      <Ring
+                        value={pct}
+                        size={52}
+                        stroke={6}
+                        color={complete ? ST.success : PRIMARY}
+                        track={T.surfaceAlt}
+                      >
+                        <Text style={styles.ringText}>
+                          {g.done}/{g.target}
+                        </Text>
+                      </Ring>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.goalLabel}>{g.label}</Text>
+                        <View style={{ marginTop: 8 }}>
+                          <Bar
+                            value={pct}
+                            color={complete ? ST.success : pct < 60 ? ST.warning : PRIMARY}
+                            height={6}
+                            track={T.surfaceAlt}
+                          />
+                        </View>
+                      </View>
+                    </View>
+                    <View style={styles.goalActions}>
+                      {complete ? (
+                        <View style={styles.metaItem}>
+                          <Icon.check size={13} color={ST.success} />
+                          <Text style={styles.smashed}>Goal smashed</Text>
+                        </View>
+                      ) : (
+                        <PrimaryButton
+                          label="Log progress"
+                          leading={<Icon.plus size={12} color={inkOn(PRIMARY)} />}
+                          onPress={() => logGoalProgress(g.id)}
+                          height={30}
+                          fontSize={12}
+                        />
+                      )}
+                      <View style={styles.goalBtns}>
+                        <Touchable
+                          accessibilityLabel="Edit goal"
+                          onPress={() => {
+                            setGEdit({ id: g.id, label: g.label, target: g.target });
+                            setAdder(null);
+                          }}
+                          style={styles.ghostBtn}
+                        >
+                          <Icon.edit size={12} color={T.muted} />
+                          <Text style={styles.ghostText}>Edit</Text>
+                        </Touchable>
+                        {confirmDel === g.id ? (
+                          <View style={styles.confirmRow}>
+                            <Touchable
+                              accessibilityLabel="Confirm delete"
+                              onPress={() => {
+                                deleteGoal(g.id);
+                                setConfirmDel(null);
+                              }}
+                              style={styles.confirmBtn}
+                            >
+                              <Text style={styles.confirmText}>Confirm</Text>
+                            </Touchable>
+                            <Touchable
+                              accessibilityLabel="Cancel delete"
+                              onPress={() => setConfirmDel(null)}
+                              style={styles.editorCancel}
+                            >
+                              <Text style={styles.cancelText}>Cancel</Text>
+                            </Touchable>
+                          </View>
+                        ) : (
+                          <Touchable
+                            accessibilityLabel="Delete goal"
+                            onPress={() => setConfirmDel(g.id)}
+                            style={styles.ghostBtn}
+                          >
+                            <Icon.x size={12} color={ST.danger} />
+                            <Text style={[styles.ghostText, { color: ST.danger }]}>Delete</Text>
+                          </Touchable>
+                        )}
+                      </View>
+                    </View>
+                    {g.history.length > 0 ? (
+                      <View style={styles.logWrap}>
+                        <Touchable
+                          accessibilityLabel="Progress log"
+                          onPress={() => setOpenLog(openLog === g.id ? null : g.id)}
+                          style={styles.logToggle}
+                        >
+                          <Icon.clock size={12} color={T.mutedSoft} />
+                          <Text style={styles.logToggleText}>Progress log</Text>
+                          <Text style={styles.logCount}>{g.history.length}</Text>
+                          <Icon.chevronDown
+                            size={12}
+                            color={T.mutedSoft}
+                            style={{
+                              transform: [{ rotate: openLog === g.id ? '180deg' : '0deg' }],
+                            }}
+                          />
+                        </Touchable>
+                        {openLog === g.id ? (
+                          <View style={{ marginTop: 9, gap: 7 }}>
+                            {[...g.history].reverse().map((h, hi) => (
+                              <View key={hi} style={styles.logPoint}>
+                                <View style={styles.logDot} />
+                                <Text style={styles.logN}>
+                                  {h.n}/{g.target}
+                                </Text>
+                                <Text style={styles.logTs}>{h.ts}</Text>
+                              </View>
+                            ))}
+                          </View>
+                        ) : null}
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
+
+            {adder
+              ? renderGoalEditor(
+                  adder,
+                  setAdder,
+                  () => {
+                    addGoal(adder.label, adder.target);
+                    setAdder(null);
+                  },
+                  () => setAdder(null),
+                  'Add goal',
+                )
+              : null}
+
+            {/* suggested goals */}
+            <View>
+              <Text style={styles.eyebrow}>Suggested goals · tap to customise</Text>
+              <View style={{ gap: 9 }}>
+                {GOAL_PRESETS.map((p, i) => (
+                  <Touchable
+                    key={i}
+                    accessibilityLabel={p.label}
+                    onPress={() => {
+                      setAdder({ label: p.label, target: p.target });
+                      setGEdit(null);
+                    }}
+                    style={styles.preset}
+                  >
+                    <Text style={styles.presetLabel}>{p.label}</Text>
+                    <View style={styles.metaItem}>
+                      <Text style={styles.presetX}>×{p.target}</Text>
+                      <Icon.plus size={13} color={PRIMARY} />
+                    </View>
+                  </Touchable>
+                ))}
+              </View>
+            </View>
+
+            {/* goal activity */}
+            <View>
+              <Text style={styles.eyebrow}>Goal activity</Text>
+              <View style={styles.listCard}>
+                {goalLog.length === 0 ? (
+                  <View style={{ padding: 14 }}>
+                    <Text style={[styles.emptyText, { textAlign: 'center' }]}>No changes yet.</Text>
+                  </View>
+                ) : null}
+                {(showAllLog ? goalLog : goalLog.slice(0, 5)).map((e, i) => (
+                  <View
+                    key={e.id}
+                    style={[styles.logEntry, { borderBottomWidth: i < goalLog.length - 1 ? 1 : 0 }]}
+                  >
+                    <View
+                      style={[styles.logEntryIcon, { backgroundColor: `${logTone(e.action)}1A` }]}
+                    >
+                      <LogIcon a={e.action} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.logEntryTitle}>
+                        <Text style={{ fontFamily: FONTS.sansBold, color: logTone(e.action) }}>
+                          {e.action === 'added'
+                            ? 'Added'
+                            : e.action === 'deleted'
+                              ? 'Deleted'
+                              : 'Modified'}
+                        </Text>{' '}
+                        · {e.label}
+                      </Text>
+                      {e.detail ? <Text style={styles.logEntryDetail}>{e.detail}</Text> : null}
+                    </View>
+                    <Text style={styles.logTs}>{e.ts}</Text>
+                  </View>
+                ))}
+              </View>
+              {goalLog.length > 5 ? (
+                <Touchable
+                  accessibilityLabel="Toggle all activity"
+                  onPress={() => setShowAllLog((v) => !v)}
+                  style={{ marginTop: 8 }}
+                >
+                  <Text style={styles.linkText}>
+                    {showAllLog ? 'Show less' : `Show all (${goalLog.length})`}
+                  </Text>
+                </Touchable>
+              ) : null}
+            </View>
+
+            {/* past goals */}
+            <View>
+              <Touchable
+                accessibilityLabel="Toggle past goals"
+                onPress={() => setShowPast((v) => !v)}
+                style={[styles.sectionToggle, { marginBottom: 9 }]}
+              >
+                <Text style={styles.eyebrow}>
+                  Past goals · {pastHit}/{GOAL_HISTORY.length} hit
+                </Text>
+                <Text style={styles.toggleAction}>{showPast ? 'Hide' : 'Show'}</Text>
+              </Touchable>
+              {showPast ? (
+                <View style={styles.listCard}>
+                  {GOAL_HISTORY.map((g, i) => (
+                    <View
+                      key={i}
+                      style={[
+                        styles.pastRow,
+                        { borderBottomWidth: i < GOAL_HISTORY.length - 1 ? 1 : 0 },
+                      ]}
+                    >
+                      <View
+                        style={[
+                          styles.pastIcon,
+                          { backgroundColor: g.hit ? ST.successSoft : `${ST.warning}1A` },
+                        ]}
+                      >
+                        {g.hit ? (
+                          <Icon.check size={14} color={ST.success} />
+                        ) : (
+                          <Icon.clock size={13} color={ST.warning} />
+                        )}
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.pastLabel}>{g.label}</Text>
+                        <Text style={styles.pastWeek}>{g.week}</Text>
+                      </View>
+                      <Text style={[styles.pastScore, { color: g.hit ? ST.success : T.muted }]}>
+                        {g.done}/{g.target}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+            </View>
+          </>
+        ) : null}
+      </KeyboardAwareScrollView>
+
+      {/* native date / time pickers for the add-task form. The DATE picker is only
+          reachable from "This week" (min today → max this Sunday) and "Later"
+          (min next Monday); Today/Tomorrow auto-fill without a picker. */}
+      {pick ? (
+        <DateTimePicker
+          value={
+            pick === 'date'
+              ? date
+                ? new Date(date)
+                : adding === 'Later'
+                  ? nextMonday
+                  : today0
+              : time
+                ? new Date(`2000-01-01T${time}`)
+                : new Date()
+          }
+          mode={pick}
+          minimumDate={
+            pick === 'date'
+              ? adding === 'Later'
+                ? nextMonday
+                : adding === 'This week'
+                  ? today0
+                  : undefined
+              : undefined
+          }
+          maximumDate={pick === 'date' && adding === 'This week' ? thisSunday : undefined}
+          onChange={(e, d) => {
+            setPick(null);
+            if (e.type === 'set' && d) {
+              if (pick === 'date') setDate(isoDate(d));
+              else
+                setTime(
+                  `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+                );
+            }
+          }}
+        />
+      ) : null}
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: T.bg },
+  // tabs
+  tabWrap: { paddingTop: 11, paddingHorizontal: 16, paddingBottom: 6, backgroundColor: T.bg },
+  tabBar: {
+    flexDirection: 'row',
+    gap: 4,
+    backgroundColor: T.surfaceAlt,
+    padding: 4,
+    borderRadius: 10,
+  },
+  tab: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  tabOn: { backgroundColor: T.surface },
+  tabText: { fontFamily: FONTS.sansMedium, fontSize: 13, color: T.muted },
+  tabTextOn: { fontFamily: FONTS.sansSemibold, color: T.ink },
+  tabCount: { fontFamily: FONTS.monoBold, fontSize: 11.5 },
+  // day section
+  dayHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 9,
+  },
+  dayTitle: { fontFamily: FONTS.sansBold, fontSize: 14, color: T.ink },
+  dayCount: { fontFamily: FONTS.monoBold, fontSize: 12, color: T.mutedSoft },
+  addLink: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  addLinkText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: PRIMARY },
+  emptyCard: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 13,
+    padding: 16,
+  },
+  emptyText: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.mutedSoft, textAlign: 'center' },
+  listCard: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 13,
+    overflow: 'hidden',
+  },
+  // task row
+  row: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 11,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderBottomColor: T.lineSoft,
+    borderLeftWidth: 3,
+  },
+  check: {
+    width: 19,
+    height: 19,
+    borderRadius: 6,
+    marginTop: 1,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rowTitle: { fontFamily: FONTS.sansSemibold, fontSize: 13.5, color: T.ink, lineHeight: 18 },
+  rowMeta: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 4, flexWrap: 'wrap' },
+  metaItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  metaClock: { fontFamily: FONTS.mono, fontSize: 11 },
+  pendingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: ST.warningSoft,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderRadius: 5,
+  },
+  pendingText: {
+    fontFamily: FONTS.monoBold,
+    fontSize: 10,
+    color: ST.warning,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  donePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: ST.successSoft,
+    paddingVertical: 1,
+    paddingHorizontal: 7,
+    borderRadius: 5,
+  },
+  doneText: { fontFamily: FONTS.monoBold, fontSize: 10, color: ST.success },
+  facultyTag: {
+    backgroundColor: ORANGE.soft,
+    paddingVertical: 1,
+    paddingHorizontal: 7,
+    borderRadius: 5,
+  },
+  facultyTagText: { fontFamily: FONTS.monoBold, fontSize: 10, color: ORANGE.ink },
+  selfTag: {
+    backgroundColor: T.surfaceAlt,
+    paddingVertical: 1,
+    paddingHorizontal: 7,
+    borderRadius: 5,
+  },
+  selfTagText: { fontFamily: FONTS.mono, fontSize: 10, color: T.mutedSoft },
+  rowX: { padding: 2 },
+  // add form
+  addForm: { padding: 14, backgroundColor: T.surfaceAlt, gap: 8 },
+  addInput: {
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 9,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    fontFamily: FONTS.sans,
+    fontSize: 13,
+    color: T.ink,
+    backgroundColor: T.bg,
+  },
+  addRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  pickBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 9,
+    backgroundColor: T.surface,
+  },
+  pickFixed: { borderColor: PRIMARY, backgroundColor: `${PRIMARY}0E` },
+  pickText: { fontFamily: FONTS.mono, fontSize: 12 },
+  optionalNote: { fontFamily: FONTS.mono, fontSize: 10.5, color: T.mutedSoft },
+  fillRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  fillChip: { borderWidth: 1, borderRadius: 7, paddingVertical: 3, paddingHorizontal: 9 },
+  fillText: { fontFamily: FONTS.sans, fontSize: 11 },
+  addActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  cancelBtn: { marginLeft: 'auto', paddingVertical: 6, paddingHorizontal: 4 },
+  cancelText: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted },
+  // completed / section toggles
+  sectionToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 4,
+  },
+  toggleAction: { fontFamily: FONTS.sansSemibold, fontSize: 12, color: PRIMARY },
+  // goals
+  goalsHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  goalsTitle: { fontFamily: FONTS.sansBold, fontSize: 15, color: T.ink },
+  goalsSub: { fontFamily: FONTS.mono, fontSize: 11.5, color: T.mutedSoft, marginTop: 1 },
+  goalsEmpty: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 14,
+    paddingVertical: 32,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+  },
+  goalsEmptyIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 13,
+    backgroundColor: T.surfaceAlt,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 10,
+  },
+  goalsEmptyTitle: { fontFamily: FONTS.sansSemibold, fontSize: 14, color: T.ink },
+  goalsEmptySub: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted, marginTop: 3 },
+  goalCard: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 14,
+    paddingVertical: 15,
+    paddingHorizontal: 16,
+  },
+  goalTop: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  ringText: { fontFamily: FONTS.monoBold, fontSize: 12, color: T.ink },
+  goalLabel: { fontFamily: FONTS.sansBold, fontSize: 14, color: T.ink },
+  goalActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 12,
+    flexWrap: 'wrap',
+  },
+  smashed: { fontFamily: FONTS.sansSemibold, fontSize: 12, color: ST.success },
+  goalBtns: { marginLeft: 'auto', flexDirection: 'row', gap: 4 },
+  ghostBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    borderRadius: 8,
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+  },
+  ghostText: { fontFamily: FONTS.sansSemibold, fontSize: 11.5, color: T.muted },
+  confirmRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  confirmBtn: {
+    backgroundColor: ST.danger,
+    borderRadius: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 11,
+  },
+  confirmText: { fontFamily: FONTS.sansBold, fontSize: 11.5, color: '#fff' },
+  // goal editor
+  goalEditor: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: `${PRIMARY}66`,
+    borderRadius: 13,
+    paddingVertical: 15,
+    paddingHorizontal: 16,
+    gap: 11,
+  },
+  editorLabel: { fontFamily: FONTS.sans, fontSize: 11, color: T.mutedSoft, marginBottom: 5 },
+  editorInput: {
+    height: 40,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    fontFamily: FONTS.sans,
+    fontSize: 13.5,
+    color: T.ink,
+    backgroundColor: T.bg,
+  },
+  editorRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 12, flexWrap: 'wrap' },
+  editorCancel: { height: 38, justifyContent: 'center', paddingHorizontal: 4 },
+  // progress log
+  logWrap: { marginTop: 12, borderTopWidth: 1, borderTopColor: T.lineSoft, paddingTop: 10 },
+  logToggle: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  logToggleText: { fontFamily: FONTS.sansSemibold, fontSize: 11.5, color: T.muted },
+  logCount: { fontFamily: FONTS.mono, fontSize: 11.5, color: T.mutedSoft },
+  logPoint: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  logDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: PRIMARY },
+  logN: { fontFamily: FONTS.mono, fontSize: 11.5, color: T.ink },
+  logTs: { fontFamily: FONTS.mono, fontSize: 10.5, color: T.mutedSoft, marginLeft: 'auto' },
+  // eyebrow + activity
+  eyebrow: {
+    fontFamily: FONTS.monoBold,
+    fontSize: 10.5,
+    color: T.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 9,
+  },
+  preset: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingVertical: 13,
+    paddingHorizontal: 15,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  presetLabel: { fontFamily: FONTS.sansMedium, fontSize: 13, color: T.ink, flex: 1 },
+  presetX: { fontFamily: FONTS.monoBold, fontSize: 12, color: T.muted },
+  logEntry: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 11,
+    paddingVertical: 11,
+    paddingHorizontal: 15,
+    borderBottomColor: T.lineSoft,
+  },
+  logEntryIcon: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  logEntryTitle: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.ink },
+  logEntryDetail: { fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft, marginTop: 2 },
+  linkText: { fontFamily: FONTS.sansSemibold, fontSize: 12, color: PRIMARY },
+  // past goals
+  pastRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderBottomColor: T.lineSoft,
+  },
+  pastIcon: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pastLabel: { fontFamily: FONTS.sansMedium, fontSize: 13, color: T.ink },
+  pastWeek: { fontFamily: FONTS.mono, fontSize: 10.5, color: T.mutedSoft },
+  pastScore: { fontFamily: FONTS.monoBold, fontSize: 12.5 },
+});

@@ -19,6 +19,7 @@ import {
   Segmented,
   cardStyle,
 } from '../components';
+import { ProblemDetailSkeleton } from '../skeletons';
 import { Icon } from '../Icons';
 import { padHints } from '../services/fakeData';
 import { useCategoryQuestions, useQuestionDetails, useSubmissionHistory } from '../hooks/useGoCode';
@@ -47,7 +48,7 @@ export const ProblemDetailScreen = (): JSX.Element => {
     return (
       <View style={styles.fill}>
         <PageHeader topInset={insets.top} title="Problem" onBack={() => navigation.goBack()} />
-        <Loader color={TONE.solid} />
+        <ProblemDetailSkeleton />
       </View>
     );
   }

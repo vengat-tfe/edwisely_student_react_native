@@ -6,9 +6,9 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { ErrorState, Loader, Touchable } from '@core/components';
+import { ErrorState, Touchable } from '@core/components';
 
-import { PageHeader } from '../components';
+import { CaseStudyListSkeleton, PageHeader } from '../components';
 import { useCaseStudyList } from '../hooks/useCaseStudies';
 import { Icon } from '../Icons';
 import type { RawActivity } from '../services/caseStudyApi';
@@ -112,7 +112,7 @@ export const CaseStudyListScreen = (): JSX.Element => {
     <View style={[styles.screen, { paddingTop: insets.top }]}>
       <PageHeader title="Case studies" onBack={() => navigation.goBack()} />
       {isLoading ? (
-        <Loader />
+        <CaseStudyListSkeleton />
       ) : isError ? (
         <ErrorState onRetry={() => void refetch()} />
       ) : (

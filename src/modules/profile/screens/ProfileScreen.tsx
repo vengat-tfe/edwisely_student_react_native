@@ -7,13 +7,16 @@
 // edge-to-edge hero.
 import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 import * as DocumentPicker from 'expo-document-picker';
 
-import { Loader, Touchable } from '@core/components';
+import { Skeleton, Touchable } from '@core/components';
 import { showToast } from '@core/utils';
+import { selectAuthProfile } from '@modules/auth';
+import { useAppSelector } from '@store/hooks';
 
 import {
   AddBtn,
@@ -30,6 +33,7 @@ import {
   MVerifyPill,
   OtpVerify,
   PCard,
+  ProfileBodySkeleton,
   PRow,
   ResumeBuilder,
   Ring,
@@ -139,6 +143,7 @@ export const ProfileScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const { data } = useProfile();
+  const session = useAppSelector(selectAuthProfile); // name + roll available pre-fetch
   const saveMut = useSaveProfile();
 
   const [P, setP] = useState<StudentProfile | null>(null);
@@ -308,10 +313,122 @@ export const ProfileScreen = (): JSX.Element => {
     APPROVAL.has(path) &&
     JSON.stringify(getPath(P, path)) !== JSON.stringify(getPath(orig, path));
 
+  // INITIAL load: keep the REAL static chrome (back, "Your profile", Résumé/Edit)
+  // and the session-known identity (name + roll) visible; skeleton ONLY the
+  // data-dependent bits (hero pills/stats + body cards). No layout jump when the
+  // profile lands. Error/retry is owned by useProfile.
   if (!P) {
+    const sName = session?.name ?? '';
+    const sRoll = session?.roll_number ?? '';
+    const sInit =
+      sName
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((wd) => wd[0])
+        .join('')
+        .toUpperCase() || '—';
+    const hBlock = 'rgba(255,255,255,0.20)';
+    const hSweep = 'rgba(255,255,255,0.35)';
     return (
-      <View style={[styles.root, styles.center]}>
-        <Loader label="Loading profile…" color={ORANGE.solid} />
+      <View style={styles.root}>
+        <View
+          style={[styles.hero, { paddingTop: insets.top + 14 }]}
+          onLayout={(e) => {
+            const { width, height } = e.nativeEvent.layout;
+            setHeroSize((p) => (p.w === width && p.h === height ? p : { w: width, h: height }));
+          }}
+        >
+          <HeroBg width={heroSize.w} height={heroSize.h} />
+          <View style={styles.heroTop}>
+            <Touchable accessibilityLabel="Back" onPress={onBack} style={styles.heroBtnGhost}>
+              <Icon.chevronLeft size={17} color="#fff" />
+            </Touchable>
+            <Text style={styles.heroTitle}>Your profile</Text>
+            <View style={styles.heroActions}>
+              <View style={[styles.heroBtnSolid, { opacity: 0.55 }]}>
+                <Icon.arrowDown size={13} color={ORANGE.ink} />
+                <Text style={styles.heroBtnSolidText}>Résumé</Text>
+              </View>
+              <View style={[styles.heroBtnGhost, { opacity: 0.55 }]}>
+                <Icon.edit size={15} color="#fff" />
+              </View>
+            </View>
+          </View>
+          <View style={styles.heroIdRow}>
+            <Avatar initials={sInit} size={58} color="rgba(255,255,255,0.22)" />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.heroName}>{sName || '—'}</Text>
+              {sRoll ? (
+                <Text style={styles.heroSub}>{sRoll}</Text>
+              ) : (
+                <Skeleton
+                  width={150}
+                  height={12}
+                  color={hBlock}
+                  highlight={hSweep}
+                  style={{ marginTop: 4 }}
+                />
+              )}
+              <View style={styles.heroPills}>
+                <Skeleton width={120} height={20} radius={999} color={hBlock} highlight={hSweep} />
+                <Skeleton width={68} height={20} radius={999} color={hBlock} highlight={hSweep} />
+              </View>
+            </View>
+          </View>
+          <View style={styles.heroStats}>
+            {Array.from({ length: 4 }).map((_, i) => (
+              <View key={i} style={styles.heroStat}>
+                <Skeleton width={32} height={15} color={hBlock} highlight={hSweep} />
+                <Skeleton
+                  width={28}
+                  height={8}
+                  color={hBlock}
+                  highlight={hSweep}
+                  style={{ marginTop: 5 }}
+                />
+              </View>
+            ))}
+          </View>
+        </View>
+
+        <View style={styles.tabBarWrap}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.tabBar}
+          >
+            {TABS.map((t) => {
+              const on = tab === t.k;
+              const TI = t.icon;
+              return (
+                <Touchable
+                  key={t.k}
+                  accessibilityLabel={t.label}
+                  onPress={() => setTab(t.k)}
+                  style={[
+                    styles.tab,
+                    on ? { backgroundColor: ORANGE.solid, borderColor: ORANGE.solid } : null,
+                  ]}
+                >
+                  <TI size={13} color={on ? inkOn(ORANGE.solid) : T.muted} />
+                  <Text style={[styles.tabText, { color: on ? inkOn(ORANGE.solid) : T.ink }]}>
+                    {t.label}
+                  </Text>
+                </Touchable>
+              );
+            })}
+          </ScrollView>
+        </View>
+
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 30 }}
+          showsVerticalScrollIndicator={false}
+        >
+          <ProfileBodySkeleton />
+        </ScrollView>
       </View>
     );
   }
@@ -444,11 +561,12 @@ export const ProfileScreen = (): JSX.Element => {
         </View>
       ) : null}
 
-      <ScrollView
+      <KeyboardAwareScrollView
         style={styles.flex1}
         contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 30 }]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
+        bottomOffset={24}
       >
         {editing && triedSave && errCount > 0 ? (
           <View style={styles.errBanner}>
@@ -521,7 +639,7 @@ export const ProfileScreen = (): JSX.Element => {
           />
         ) : null}
         {tab === 'admin' ? <AdminTab P={P} /> : null}
-      </ScrollView>
+      </KeyboardAwareScrollView>
 
       {resume ? (
         <ResumeBuilder
@@ -1880,8 +1998,14 @@ const BulletEditor = ({
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: T.bg },
   flex1: { flex: 1 },
-  center: { alignItems: 'center', justifyContent: 'center' },
-  hero: { paddingHorizontal: 16, paddingBottom: 16, overflow: 'hidden' },
+  // Solid fallback = the gradient's top colour, so there's no white flash before
+  // the SVG <HeroBg> paints (it needs an onLayout measurement first).
+  hero: {
+    paddingHorizontal: 16,
+    paddingBottom: 16,
+    overflow: 'hidden',
+    backgroundColor: HERO_GRADIENT[0],
+  },
   heroTop: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 14 },
   // Prototype: Instrument Serif @700. Instrument Serif ships no bold cut anywhere, so
   // for a genuinely BOLD serif we use each platform's built-in serif (iOS Georgia-Bold,

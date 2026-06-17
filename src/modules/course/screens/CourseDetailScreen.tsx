@@ -12,6 +12,7 @@ import { showToast } from '@core/utils';
 import {
   Avatar,
   Bar,
+  CourseDetailSkeleton,
   DeckViewer,
   GradientBg,
   Icon,
@@ -435,12 +436,12 @@ const OverviewTab = ({
         }
       : detail.resume;
 
+  // INITIAL landing fetch → screen-shaped skeleton that mirrors this Overview
+  // layout (no centered spinner, no layout jump). Hero + tab bar stay visible
+  // above the ScrollView. Refetches keep the rest of the UI; the error/retry path
+  // surfaces via the global popup as before.
   if (ovLoading) {
-    return (
-      <View style={[styles.tabPad, styles.tabLoading]}>
-        <Loader label="Loading course…" color={tone.solid} />
-      </View>
-    );
+    return <CourseDetailSkeleton />;
   }
 
   const masteryRow = (t: TopicItem): JSX.Element => (

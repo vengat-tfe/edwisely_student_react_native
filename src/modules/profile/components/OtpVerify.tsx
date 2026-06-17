@@ -1,7 +1,16 @@
 // OTP self-verification for a changed email / phone (demo code 123456).
 // Bottom-sheet modal with 6 single-digit boxes + auto-advance + resend timer.
 import { useEffect, useRef, useState, type ComponentType } from 'react';
-import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 
 import { Touchable } from '@core/components';
 
@@ -64,96 +73,102 @@ export const OtpVerify = ({
 
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.sheet}>
-          <View style={styles.head}>
-            <View style={styles.headIcon}>
-              <Chan size={18} color={ORANGE.solid} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.title}>
-                Verify your {channel === 'sms' ? 'mobile number' : 'email'}
-              </Text>
-              <Text style={styles.sub}>
-                We sent a code to <Text style={styles.subStrong}>{masked}</Text>
-              </Text>
-            </View>
-            <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.closeBtn}>
-              <Icon.x size={14} color={T.muted} />
-            </Touchable>
-          </View>
-
-          <View style={styles.body}>
-            <Text style={styles.boxLabel}>Enter 6-digit code</Text>
-            <View style={styles.boxes}>
-              {[0, 1, 2, 3, 4, 5].map((i) => (
-                <TextInput
-                  key={i}
-                  ref={(r) => {
-                    refs.current[i] = r;
-                  }}
-                  value={code[i] ?? ''}
-                  onChangeText={(ch) => setDigit(i, ch)}
-                  onKeyPress={({ nativeEvent }) => {
-                    if (nativeEvent.key === 'Backspace' && !code[i] && i > 0)
-                      refs.current[i - 1]?.focus();
-                  }}
-                  keyboardType="number-pad"
-                  maxLength={1}
-                  style={[
-                    styles.box,
-                    { borderColor: err ? ST.danger : code[i] ? ORANGE.solid : T.line },
-                  ]}
-                />
-              ))}
-            </View>
-            {err ? (
-              <View style={styles.errRow}>
-                <Icon.x size={11} color={ST.danger} />
-                <Text style={styles.errText}>{err}</Text>
+      <KeyboardAvoidingView
+        style={styles.fill}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <Pressable style={styles.backdrop} onPress={onClose}>
+          <Pressable style={styles.sheet}>
+            <View style={styles.head}>
+              <View style={styles.headIcon}>
+                <Chan size={18} color={ORANGE.solid} />
               </View>
-            ) : null}
+              <View style={{ flex: 1 }}>
+                <Text style={styles.title}>
+                  Verify your {channel === 'sms' ? 'mobile number' : 'email'}
+                </Text>
+                <Text style={styles.sub}>
+                  We sent a code to <Text style={styles.subStrong}>{masked}</Text>
+                </Text>
+              </View>
+              <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.closeBtn}>
+                <Icon.x size={14} color={T.muted} />
+              </Touchable>
+            </View>
 
-            <View style={styles.resendRow}>
-              <Text style={styles.resendMuted}>
-                Didn&apos;t get it?{' '}
-                {left > 0 ? <Text style={styles.resendDim}>Resend in {left}s</Text> : null}
-              </Text>
-              {left <= 0 ? (
-                <Touchable
-                  accessibilityLabel="Resend code"
-                  onPress={resend}
-                  style={styles.resendBtn}
-                >
-                  <Icon.refresh size={12} color={ORANGE.solid} />
-                  <Text style={styles.resendText}>Resend</Text>
-                </Touchable>
+            <View style={styles.body}>
+              <Text style={styles.boxLabel}>Enter 6-digit code</Text>
+              <View style={styles.boxes}>
+                {[0, 1, 2, 3, 4, 5].map((i) => (
+                  <TextInput
+                    key={i}
+                    ref={(r) => {
+                      refs.current[i] = r;
+                    }}
+                    value={code[i] ?? ''}
+                    onChangeText={(ch) => setDigit(i, ch)}
+                    onKeyPress={({ nativeEvent }) => {
+                      if (nativeEvent.key === 'Backspace' && !code[i] && i > 0)
+                        refs.current[i - 1]?.focus();
+                    }}
+                    keyboardType="number-pad"
+                    maxLength={1}
+                    style={[
+                      styles.box,
+                      { borderColor: err ? ST.danger : code[i] ? ORANGE.solid : T.line },
+                    ]}
+                  />
+                ))}
+              </View>
+              {err ? (
+                <View style={styles.errRow}>
+                  <Icon.x size={11} color={ST.danger} />
+                  <Text style={styles.errText}>{err}</Text>
+                </View>
               ) : null}
-              {sent > 1 ? <Text style={styles.sentText}>Sent {sent}×</Text> : null}
-            </View>
 
-            <View style={styles.actions}>
-              <Touchable accessibilityLabel="Verify" onPress={submit} style={styles.verifyBtn}>
-                <Icon.check size={15} color={inkOn(ORANGE.solid)} />
-                <Text style={[styles.verifyText, { color: inkOn(ORANGE.solid) }]}>Verify</Text>
-              </Touchable>
-              <Touchable accessibilityLabel="Later" onPress={onClose} style={styles.laterBtn}>
-                <Text style={styles.laterText}>Later</Text>
-              </Touchable>
+              <View style={styles.resendRow}>
+                <Text style={styles.resendMuted}>
+                  Didn&apos;t get it?{' '}
+                  {left > 0 ? <Text style={styles.resendDim}>Resend in {left}s</Text> : null}
+                </Text>
+                {left <= 0 ? (
+                  <Touchable
+                    accessibilityLabel="Resend code"
+                    onPress={resend}
+                    style={styles.resendBtn}
+                  >
+                    <Icon.refresh size={12} color={ORANGE.solid} />
+                    <Text style={styles.resendText}>Resend</Text>
+                  </Touchable>
+                ) : null}
+                {sent > 1 ? <Text style={styles.sentText}>Sent {sent}×</Text> : null}
+              </View>
+
+              <View style={styles.actions}>
+                <Touchable accessibilityLabel="Verify" onPress={submit} style={styles.verifyBtn}>
+                  <Icon.check size={15} color={inkOn(ORANGE.solid)} />
+                  <Text style={[styles.verifyText, { color: inkOn(ORANGE.solid) }]}>Verify</Text>
+                </Touchable>
+                <Touchable accessibilityLabel="Later" onPress={onClose} style={styles.laterBtn}>
+                  <Text style={styles.laterText}>Later</Text>
+                </Touchable>
+              </View>
+              <View style={styles.demoNote}>
+                <Text style={styles.demoText}>
+                  Demo flow — enter <Text style={styles.demoCode}>123456</Text> to confirm.
+                </Text>
+              </View>
             </View>
-            <View style={styles.demoNote}>
-              <Text style={styles.demoText}>
-                Demo flow — enter <Text style={styles.demoCode}>123456</Text> to confirm.
-              </Text>
-            </View>
-          </View>
+          </Pressable>
         </Pressable>
-      </Pressable>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };
 
 const styles = StyleSheet.create({
+  fill: { flex: 1 },
   backdrop: { flex: 1, backgroundColor: 'rgba(18,16,14,0.55)', justifyContent: 'flex-end' },
   sheet: { backgroundColor: T.surface, borderTopLeftRadius: 18, borderTopRightRadius: 18 },
   head: {
