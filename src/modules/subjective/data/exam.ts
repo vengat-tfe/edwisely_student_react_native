@@ -1,5 +1,13 @@
-// FAKE subjective-exam dataset — transcribed 1:1 from the prototype. No API yet.
-import type { Exam, Question, SubjectiveConfig } from '../types';
+// FAKE subjective-exam dataset — transcribed 1:1 from the prototype, now ALSO the
+// fallback/overlay base for live API data (see mapApiToExam at the bottom).
+import type {
+  AnswerMode,
+  ApiSubjectiveTest,
+  Exam,
+  ExamSection,
+  Question,
+  SubjectiveConfig,
+} from '../types';
 
 type BaseQuestion = Omit<Question, 'score'>;
 
@@ -136,6 +144,10 @@ export const buildExam = (count: 5 | 20): Exam => {
     durationMin: count === 5 ? 90 : 150,
     totalMarks: total,
     scored,
+    mode: 'perq',
+    tabSwitchThreshold: 0,
+    resume: false,
+    remainingSec: (count === 5 ? 90 : 150) * 60,
     upload: { maxFiles: 3, maxSizeMB: 10, formats: ['PDF', 'DOCX', 'PNG', 'JPG'] },
     sections,
     instructions: [
@@ -170,3 +182,136 @@ export const DEFAULT_CONFIG: SubjectiveConfig = { count: 5, feedback: 'detailed'
 
 /** Strip the simple <b> markers the prototype embeds in question text. */
 export const stripTags = (html: string): string => html.replace(/<\/?[^>]+>/g, '');
+
+// ─────────────────────────────────────────────────────────────────────────────
+// API → Exam adapter.
+//
+// ⚠️ THE ONE place that touches the getSubjectiveTest shape — see types.ts →
+// ApiSubjectiveTest (confirmed from test_id 1772). The body is FLAT (no envelope).
+// Strategy: start from buildExam() (so the graded/results screens keep working
+// with fake data the test API doesn't return), then OVERLAY the real fields.
+// Questions are ordered & grouped by the API's section order, and section ranges
+// (Q1–4 / Q5–7) are computed from that order. Anything the API omits (upload
+// rules, graded report) falls back to the prototype so the flow stays usable.
+// ─────────────────────────────────────────────────────────────────────────────
+export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam => {
+  const data = dto ?? {};
+  const apiQs = data.questions ?? [];
+  const apiSecs = data.sections ?? [];
+  // Match the closest fake template (5 vs 20) so the graded/results demo looks sensible.
+  const base = buildExam(apiQs.length >= 20 ? 20 : 5);
+
+  if (apiQs.length === 0) return base; // nothing usable yet → pure fallback
+
+  // A guaranteed template (buildExam always returns ≥5 questions, but keep TS happy).
+  const DEFAULT_Q: Question = {
+    part: 'A',
+    topic: '',
+    marks: 0,
+    q: '',
+    answer: '',
+    feedback: '',
+    strengths: [],
+    improve: [],
+    file: '',
+    fsize: '',
+    score: 0,
+  };
+
+  // Order questions by their section's position (stable within a section, so the
+  // API's intra-section order is preserved). Sections not listed sort last.
+  const secPos = new Map<number, number>();
+  apiSecs.forEach((s, i) => {
+    if (s.id != null) secPos.set(s.id, i);
+  });
+  const ordered = apiQs
+    .map((q, i) => ({ q, i }))
+    .sort((a, b) => {
+      const pa = secPos.get(a.q.section_id ?? -1) ?? apiSecs.length;
+      const pb = secPos.get(b.q.section_id ?? -1) ?? apiSecs.length;
+      return pa - pb || a.i - b.i; // keep original order within the same section
+    })
+    .map((x) => x.q);
+
+  const questions: Question[] = ordered.map((aq, i) => {
+    const tmpl = base.questions[i] ?? base.questions[base.questions.length - 1] ?? DEFAULT_Q;
+    return {
+      ...tmpl,
+      id: aq.id,
+      q: aq.name ?? tmpl.q,
+      marks: aq.marks ?? tmpl.marks,
+      topic: aq.section_name ?? aq.difficulty_level ?? tmpl.topic,
+      part: aq.section_name ?? tmpl.part,
+      savedAnswer: aq.answer ?? undefined,
+      savedFileUrl: aq.answer_url ?? undefined,
+    };
+  });
+
+  // Section rows with ranges computed from the ordered question list.
+  const sections: ExamSection[] =
+    apiSecs.length > 0
+      ? apiSecs.map((s) => {
+          const nums = ordered.reduce<number[]>((acc, q, i) => {
+            if (q.section_id === s.id) acc.push(i + 1);
+            return acc;
+          }, []);
+          const first = nums[0];
+          const last = nums[nums.length - 1];
+          const range = first == null ? '' : first === last ? `Q${first}` : `Q${first}–${last}`;
+          return { n: s.name ?? '', range };
+        })
+      : base.sections;
+
+  const totalMarks = data.total_marks ?? questions.reduce((sum, q) => sum + q.marks, 0);
+  // timelimit / remaining_test_duration are in SECONDS.
+  const durationMin = data.timelimit ? Math.round(data.timelimit / 60) : base.durationMin;
+  const remainingSec = data.remaining_test_duration ?? data.timelimit ?? base.remainingSec;
+  // submission_mode 'one_go' → single combined upload; anything else → per-question.
+  const mode: AnswerMode = data.submission_mode === 'one_go' ? 'bulk' : 'perq';
+  const tabSwitchThreshold = data.proctoring_config?.tab_switch_threshold ?? 0;
+  // Resume when there's prior progress: any question already has a saved text
+  // answer or an uploaded file.
+  const resume = questions.some((q) => Boolean(q.savedAnswer?.trim()) || Boolean(q.savedFileUrl));
+
+  // one_go upload rules (used by the bulk flow; ignored in per-question mode).
+  const upload = {
+    maxFiles: data.max_files_allowed ?? base.upload.maxFiles,
+    maxSizeMB: data.one_go_max_size_mb ?? base.upload.maxSizeMB,
+    formats: data.one_go_formats?.map((f) => f.toUpperCase()) ?? base.upload.formats,
+  };
+
+  // The test API returns no instructions; keep the prototype guidance but fix the
+  // first line (counts) and the upload line (point 4). The upload line is shown
+  // for one_go only, built from the real rules; per-question drops it entirely.
+  const uploadLine =
+    mode === 'bulk'
+      ? `Accepted formats: ${upload.formats.join(', ')}. ${
+          upload.maxFiles === 1 ? '1 file' : `Up to ${upload.maxFiles} files`
+        }, max ${upload.maxSizeMB} MB each.`
+      : undefined;
+  const instructions = [
+    `This is a subjective (descriptive) assessment with ${questions.length} questions totalling ${totalMarks} marks.`,
+    base.instructions[1],
+    base.instructions[2],
+    uploadLine,
+    base.instructions[4],
+  ].filter((line): line is string => Boolean(line));
+
+  return {
+    ...base,
+    title: data.name ?? base.title,
+    course: data.subject_name ?? base.course,
+    code: data.test_id != null ? `Test #${data.test_id}` : base.code,
+    qCount: questions.length,
+    durationMin,
+    totalMarks,
+    sections,
+    questions,
+    instructions,
+    mode,
+    tabSwitchThreshold,
+    resume,
+    remainingSec,
+    upload,
+  };
+};

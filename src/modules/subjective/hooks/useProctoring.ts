@@ -1,5 +1,6 @@
 // Phase-1 proctoring for the subjective test screen (feasible, detect-and-warn):
-//  • Full screen: hides the status bar + Android nav bar (immersive) + keep-awake.
+//  • Test chrome: keeps the STATUS BAR visible (design shows it; the backend's
+//    force_fullscreen is off) and hides the Android nav bar (immersive) + keep-awake.
 //  • Tab switch / focus loss: AppState background/inactive → logs an integrity
 //    event + blurs the screen until the student resumes.
 //  • Network: NetInfo → online/offline banner + logs drops.
@@ -11,7 +12,7 @@ import NetInfo from '@react-native-community/netinfo';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as NavigationBar from 'expo-navigation-bar';
 
-import type { IntegrityEvent, Severity } from '../types';
+import type { IntegrityEvent, ProctorAction, Severity } from '../types';
 
 export interface ProctorState {
   events: IntegrityEvent[];
@@ -25,19 +26,33 @@ export interface ProctorState {
 const TAG = 'subjective-test';
 
 const enterImmersive = (): void => {
-  StatusBar.setHidden(true, 'fade');
+  // Keep the status bar visible so it doesn't overlap the notch / cellular icons —
+  // just ensure dark icons over the light exam header.
+  StatusBar.setHidden(false);
+  StatusBar.setBarStyle('dark-content');
   if (Platform.OS === 'android') {
     void NavigationBar.setVisibilityAsync('hidden');
     void NavigationBar.setBehaviorAsync('overlay-swipe');
   }
 };
 
-export const useProctoring = (active: boolean, startEpoch: number): ProctorState => {
+export const useProctoring = (
+  active: boolean,
+  startEpoch: number,
+  /** Reports a proctoring violation (tab switch / full screen exit) to the backend. */
+  onAction?: (action: ProctorAction) => void,
+): ProctorState => {
   const [events, setEvents] = useState<IntegrityEvent[]>([]);
   const [online, setOnline] = useState(true);
   const [justReconnected, setJustReconnected] = useState(false);
   const [blurred, setBlurred] = useState(false);
   const wasOffline = useRef(false);
+  // Latest onAction without resubscribing the AppState listener each render.
+  const onActionRef = useRef(onAction);
+  onActionRef.current = onAction;
+  // True while the app is in the background/inactive, so one switch-away (which
+  // can emit inactive→background) reports a single tab_switch.
+  const away = useRef(false);
   // True while a TRUSTED in-app interaction (camera / file picker) is running, so
   // the AppState background it causes isn't flagged as a tab switch.
   const trusted = useRef(false);
@@ -52,13 +67,12 @@ export const useProctoring = (active: boolean, startEpoch: number): ProctorState
   const addEvent = (sev: Severity, msg: string): void =>
     setEvents((e) => [...e, { sev, msg, at: stamp() }]);
 
-  // Full screen + keep-awake while the test is active.
+  // Test chrome + keep-awake while the test is active.
   useEffect(() => {
     if (!active) return;
     enterImmersive();
     void activateKeepAwakeAsync(TAG);
     return () => {
-      StatusBar.setHidden(false, 'fade');
       deactivateKeepAwake(TAG);
       if (Platform.OS === 'android') void NavigationBar.setVisibilityAsync('visible');
     };
@@ -74,12 +88,19 @@ export const useProctoring = (active: boolean, startEpoch: number): ProctorState
         return;
       }
       if (state === 'background' || state === 'inactive') {
-        setBlurred(true);
-        addEvent(
-          'warn',
-          state === 'background' ? 'Switched away from the test' : 'Test window lost focus',
-        );
+        // Report once per away period (iOS can emit inactive then background).
+        if (!away.current) {
+          away.current = true;
+          setBlurred(true);
+          addEvent(
+            'warn',
+            state === 'background' ? 'Switched away from the test' : 'Test window lost focus',
+          );
+          // Tab switch / app left / incoming call → record the proctoring event.
+          onActionRef.current?.('tab_switch');
+        }
       } else if (state === 'active') {
+        away.current = false;
         enterImmersive();
       }
     });

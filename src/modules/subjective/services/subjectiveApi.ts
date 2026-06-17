@@ -1,0 +1,211 @@
+// Subjective Assessment endpoints (Edwisely_Student_V2_SubjectiveAssessment).
+//
+// All calls go through @core/api — the ONE axios instance — so the Bearer token,
+// X-CSRF, in-body-error → ApiError conversion, and global error popup all apply
+// (modules never touch raw axios). The main host is the env apiBaseUrl
+// (studenthackathon.edwisely.com); the token endpoint lives on a SEPARATE Lambda,
+// so it's bound with apiFor(pickByEnv(...)) exactly like courseApi.
+//
+// Bodies are multipart/form-data (the documented contract). For plain fields we use
+// a real FormData; for uploads we append RN file objects ({ uri, name, type }). We
+// set Content-Type: multipart/form-data and let the native layer add the boundary
+// (do NOT hardcode a boundary here — that's only for the auth RSA string-builder).
+//
+// Per-endpoint timeouts: telemetry stays short (session 5s, token 10s); file
+// uploads get a generous window since photos/PDFs over mobile data are slow
+// (per-Q submit 60s, bulk upload 120s). Everything else uses the client default (15s).
+import { Platform } from 'react-native';
+import Constants from 'expo-constants';
+
+import { api, apiFor } from '@core/api';
+import { pickByEnv } from '@core/config/env';
+
+import type { PickedFile } from '../pickers';
+import type {
+  ApiSubjectiveResultsData,
+  ApiSubjectiveTest,
+  ProctorAction,
+  ProctorActionResult,
+  SubjectiveEnvelope,
+  SubjectiveTokenData,
+  SubmissionTypeValue,
+} from '../types';
+
+// Lambda host for the WebSocket token (collection: lambda_base_url). Same axios
+// instance via apiFor, so auth + error handling still apply. Not added to
+// environments.ts (per CONVENTIONS — a module's own host stays local).
+const LAMBDA = 'https://2al0myt6re.execute-api.ap-south-1.amazonaws.com';
+const lambda = apiFor(pickByEnv({ staging: `${LAMBDA}/test`, production: `${LAMBDA}/prod` }));
+
+// Separate Lambda host for graded results (the /v2 path is part of the base).
+const RESULTS_LAMBDA = 'https://533031frr1.execute-api.ap-south-1.amazonaws.com';
+const resultsApi = apiFor(
+  pickByEnv({ staging: `${RESULTS_LAMBDA}/test/v2`, production: `${RESULTS_LAMBDA}/prod/v2` }),
+);
+
+// This is the mobile app → send mobile device values (the collection's 'web'/'2'
+// are web-only). device_details stands in for navigator.userAgent.
+const DEVICE = 'mobile';
+const deviceDetails = (): string =>
+  `${Constants.deviceName ?? 'Device'}; ${Platform.OS} ${String(Platform.Version)}; EdwiselyStudent`;
+
+const FORM_HEADERS = { 'Content-Type': 'multipart/form-data' };
+
+/** Guess a MIME type from a filename so the multipart part is well-formed. */
+const mimeOf = (name: string): string => {
+  const ext = name.split('.').pop()?.toLowerCase();
+  switch (ext) {
+    case 'pdf':
+      return 'application/pdf';
+    case 'png':
+      return 'image/png';
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'doc':
+      return 'application/msword';
+    case 'docx':
+      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    default:
+      return 'application/octet-stream';
+  }
+};
+
+type FormFields = Record<string, string | number | undefined>;
+
+/** Build a multipart FormData from plain fields + optional files (RN file objects). */
+const toForm = (fields: FormFields, files: { key: string; file: PickedFile }[] = []): FormData => {
+  const fd = new FormData();
+  Object.entries(fields).forEach(([k, v]) => {
+    if (v !== undefined) fd.append(k, String(v));
+  });
+  files.forEach(({ key, file }) => {
+    // RN FormData file shape — cast since the DOM lib types expect a Blob.
+    fd.append(key, { uri: file.uri, name: file.name, type: mimeOf(file.name) } as unknown as Blob);
+  });
+  return fd;
+};
+
+export interface SubmitQuestionInput {
+  questionnaireId: number;
+  questionId: number;
+  answer: string;
+  files?: PickedFile[];
+}
+
+export interface UploadSheetInput {
+  questionnaireId: number;
+  file: PickedFile;
+}
+
+export const subjectiveApi = {
+  // 1. GET getSubjectiveTest → full test (questions, sections, metadata). The body
+  //    is FLAT (no { data } wrapper) — see ApiSubjectiveTest.
+  getTest: (questionnaireId: number): Promise<ApiSubjectiveTest> =>
+    api.get<ApiSubjectiveTest>('/questionnaireSubjective/getSubjectiveTest', {
+      params: { questionnaire_id: questionnaireId },
+    }),
+
+  // 2. POST updateSeenStatus → mark test opened. Fire-and-forget. type=2 (subjective).
+  updateSeenStatus: (questionnaireId: number): Promise<unknown> =>
+    api.post(
+      '/questionnaire/v3/updateSeenStatus',
+      toForm({ test_id: questionnaireId, type: 2, device: 2 }),
+      {
+        headers: FORM_HEADERS,
+      },
+    ),
+
+  // 3. POST trackStudentSession → once on entering the test. 5s timeout.
+  trackStudentSession: (questionnaireId: number, ip = '0.0.0.0'): Promise<unknown> =>
+    api.post(
+      '/questionnaireSubjective/trackStudentSession',
+      toForm({
+        questionnaire_subjective_id: questionnaireId,
+        device: DEVICE,
+        device_details: deviceDetails(),
+        ip,
+      }),
+      { headers: FORM_HEADERS, timeout: 5000 },
+    ),
+
+  // 4. GET getSubjectiveTestToken (Lambda) → short-lived WebSocket token. 10s timeout.
+  getTestToken: (
+    questionId: number,
+    testId: number,
+  ): Promise<SubjectiveEnvelope<SubjectiveTokenData>> =>
+    lambda.get<SubjectiveEnvelope<SubjectiveTokenData>>('/getSubjectiveTestToken', {
+      params: { question_id: questionId, test_id: testId },
+      timeout: 10000,
+    }),
+
+  // 5. POST updateSubjectiveTimespent → time on a question (seconds). Fire-and-forget.
+  updateTimeSpent: (
+    questionnaireId: number,
+    questionId: number,
+    timetaken: number,
+  ): Promise<unknown> =>
+    api.post(
+      '/questionnaireSubjective/updateSubjectiveTimespent',
+      toForm({ questionnaire_id: questionnaireId, question_id: questionId, timetaken }),
+      { headers: FORM_HEADERS },
+    ),
+
+  // 6. POST submitSubjectiveTestQuestion → per-Q answer + optional files. 60s
+  //    (carries image/PDF uploads). 200 ok · 204 expired · 400 conflict.
+  submitQuestion: ({
+    questionnaireId,
+    questionId,
+    answer,
+    files,
+  }: SubmitQuestionInput): Promise<unknown> =>
+    api.post(
+      '/questionnaireSubjective/submitSubjectiveTestQuestion',
+      toForm(
+        { questionnaire_id: questionnaireId, question_id: questionId, answer },
+        (files ?? []).map((file) => ({ key: 'answer_url', file })),
+      ),
+      { headers: FORM_HEADERS, timeout: 60000 },
+    ),
+
+  // 7. POST uploadSubjectiveAnswerSheet → single combined file (bulk mode). 120s.
+  uploadAnswerSheet: ({ questionnaireId, file }: UploadSheetInput): Promise<unknown> =>
+    api.post(
+      '/questionnaireSubjective/uploadSubjectiveAnswerSheet',
+      toForm({ questionnaire_id: questionnaireId }, [{ key: 'file', file }]),
+      { headers: FORM_HEADERS, timeout: 120000 },
+    ),
+
+  // 8. POST submitSubjectiveTest → final submit. 200 ok · 204 already expired.
+  submitTest: (questionnaireId: number, submissionType: SubmissionTypeValue): Promise<unknown> =>
+    api.post(
+      '/questionnaireSubjective/submitSubjectiveTest',
+      toForm({
+        questionnaire_id: questionnaireId,
+        test_submission_type: submissionType,
+        device: DEVICE,
+        device_details: deviceDetails(),
+      }),
+      { headers: FORM_HEADERS },
+    ),
+
+  // 9. GET getStudentSubjectiveTestResults (results Lambda) → graded/submitted
+  //    answers. Enveloped ({ status, message, data }).
+  getResults: (testId: number): Promise<SubjectiveEnvelope<ApiSubjectiveResultsData>> =>
+    resultsApi.get<SubjectiveEnvelope<ApiSubjectiveResultsData>>(
+      '/getStudentSubjectiveTestResults',
+      { params: { test_id: testId } },
+    ),
+
+  // 10. POST recordProctorAction → log one proctoring event (tab_switch /
+  //     full_screen). The body returns cumulative counts (vs tab_switch_threshold).
+  recordProctorAction: (
+    questionnaireId: number,
+    action: ProctorAction,
+  ): Promise<SubjectiveEnvelope<ProctorActionResult>> =>
+    api.post<SubjectiveEnvelope<ProctorActionResult>>(
+      '/questionnaireSubjective/recordProctorAction',
+      toForm({ questionnaire_id: questionnaireId, action }),
+      { headers: FORM_HEADERS },
+    ),
+};
