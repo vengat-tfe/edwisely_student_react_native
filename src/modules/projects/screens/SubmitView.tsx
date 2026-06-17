@@ -37,11 +37,17 @@ export const SubmitView = ({
     ? Math.max(1, Math.abs(Math.round((new Date(step.dueISO).getTime() - Date.now()) / 864e5)))
     : 0;
   const penalty = late ? Math.min(100, lateDays * (p.timeline.penaltyPctPerDay || 0)) : 0;
+  const withinBuffer = lateDays <= (p.timeline.bufferDays || 0);
   const canSubmit = files.length > 0 || text.trim().length > 0;
+  const charsLeft = TEXT_MAX - text.length;
+  const charsWarn = charsLeft <= 150;
 
   const addFile = (): void => {
     if (files.length >= step.maxFiles) return;
-    promptAttach((f) => setFiles((arr) => (arr.length >= step.maxFiles ? arr : [...arr, f])));
+    promptAttach((f) => setFiles((arr) => (arr.length >= step.maxFiles ? arr : [...arr, f])), {
+      formats: step.formats,
+      maxMB: step.maxMB,
+    });
   };
 
   return (
@@ -62,7 +68,16 @@ export const SubmitView = ({
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.card}>
-          <Text style={styles.cardBody}>{step.description}</Text>
+          {step.description?.trim() ? (
+            <Text style={styles.cardBody}>{step.description}</Text>
+          ) : (
+            <Text style={styles.cardHint}>
+              No description was added for this step. Write a short response and attach your file
+              {step.maxFiles > 1 ? 's' : ''} below
+              {step.formats.length > 0 ? ` (${step.formats.map((f) => '.' + f).join(', ')})` : ''},
+              then submit.
+            </Text>
+          )}
         </View>
 
         {late ? (
@@ -72,9 +87,11 @@ export const SubmitView = ({
               <Text style={{ fontFamily: FONTS.sansBold, color: ST.danger }}>
                 Past its due date.{' '}
               </Text>
-              {p.timeline.bufferDays > 0
-                ? `You're in the ${p.timeline.bufferDays}-day buffer — submitting now applies a −${penalty}% late penalty.`
-                : 'The submission window has closed.'}
+              {penalty <= 0
+                ? `It's ${lateDays} day${lateDays > 1 ? 's' : ''} past the due date — you can still submit.`
+                : p.timeline.bufferDays > 0 && withinBuffer
+                  ? `You're in the ${p.timeline.bufferDays}-day buffer — submitting now applies a −${penalty}% late penalty.`
+                  : `It's ${lateDays} day${lateDays > 1 ? 's' : ''} past the due date — submitting now applies a −${penalty}% late penalty.`}
             </Text>
           </View>
         ) : null}
@@ -100,19 +117,17 @@ export const SubmitView = ({
                 style={{
                   height: '100%',
                   width: `${Math.min(100, (text.length / TEXT_MAX) * 100)}%`,
-                  backgroundColor:
-                    TEXT_MAX - text.length <= 0
-                      ? ST.danger
-                      : TEXT_MAX - text.length <= 150
-                        ? ST.warning
-                        : PT.solid,
+                  backgroundColor: charsLeft <= 0 ? ST.danger : charsWarn ? ST.warning : PT.solid,
                 }}
               />
             </View>
             <Text
               style={[
                 styles.counterText,
-                { color: TEXT_MAX - text.length <= 150 ? ST.warning : T.mutedSoft },
+                {
+                  color: charsLeft <= 0 ? ST.danger : charsWarn ? ST.warning : T.mutedSoft,
+                  fontFamily: charsWarn ? FONTS.monoBold : FONTS.mono,
+                },
               ]}
             >
               {text.length.toLocaleString()} / {TEXT_MAX.toLocaleString()}
@@ -142,7 +157,7 @@ export const SubmitView = ({
                 <Text style={styles.fileName} numberOfLines={1}>
                   {f.name}
                 </Text>
-                <Text style={styles.fileSize}>{f.size}</Text>
+                {f.size ? <Text style={styles.fileSize}>{f.size}</Text> : null}
               </View>
               <Touchable
                 accessibilityLabel={`Remove ${f.name}`}
@@ -192,7 +207,7 @@ export const SubmitView = ({
         >
           <Icon.check size={16} color={inkOn(PT.solid)} />
           <Text style={[styles.submitText, { color: inkOn(PT.solid) }]}>
-            {late ? `Submit late (−${penalty}%)` : 'Submit step'}
+            {late ? (penalty > 0 ? `Submit late (−${penalty}%)` : 'Submit late') : 'Submit step'}
           </Text>
         </Touchable>
       </View>
@@ -210,6 +225,7 @@ const styles = StyleSheet.create({
     padding: 15,
   },
   cardBody: { fontSize: 13.5, color: T.ink, lineHeight: 22 },
+  cardHint: { fontSize: 13, color: T.muted, lineHeight: 20 },
   lateBox: {
     flexDirection: 'row',
     gap: 10,

@@ -10,27 +10,6 @@ import { Icon } from './Icons';
 import { FONTS, inkOn, PT, T, type Tone } from './theme';
 import type { ProjFile } from './types';
 
-export const Chip = ({
-  children,
-  color = 'currentColor',
-  bg = 'transparent',
-  mono,
-  icon,
-}: {
-  children: ReactNode;
-  color?: string;
-  bg?: string;
-  mono?: boolean;
-  icon?: ReactNode;
-}): JSX.Element => (
-  <View style={[styles.chip, { backgroundColor: bg }]}>
-    {icon}
-    <Text style={{ color, fontSize: 11, fontFamily: mono ? FONTS.mono : FONTS.sansSemibold }}>
-      {children}
-    </Text>
-  </View>
-);
-
 export const Eyebrow = ({
   children,
   color = T.muted,
@@ -53,18 +32,21 @@ export const Bar = ({
   color: string;
   height?: number;
   track?: string;
-}): JSX.Element => (
-  <View style={{ height, backgroundColor: track, borderRadius: height, overflow: 'hidden' }}>
-    <View
-      style={{
-        width: `${Math.min(100, (value / max) * 100)}%`,
-        height: '100%',
-        backgroundColor: color,
-        borderRadius: height,
-      }}
-    />
-  </View>
-);
+}): JSX.Element => {
+  const pct = Number.isFinite(value / max) ? Math.max(0, Math.min(100, (value / max) * 100)) : 0;
+  return (
+    <View style={{ height, backgroundColor: track, borderRadius: height, overflow: 'hidden' }}>
+      <View
+        style={{
+          width: `${pct}%`,
+          height: '100%',
+          backgroundColor: color,
+          borderRadius: height,
+        }}
+      />
+    </View>
+  );
+};
 
 export const Ring = ({
   value,
@@ -83,7 +65,8 @@ export const Ring = ({
 }): JSX.Element => {
   const r = (size - stroke) / 2;
   const circ = 2 * Math.PI * r;
-  const off = circ - (Math.min(100, value) / 100) * circ;
+  const safe = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+  const off = circ - (safe / 100) * circ;
   return (
     <View style={{ width: size, height: size }}>
       <Svg width={size} height={size}>
@@ -117,27 +100,34 @@ export const Ring = ({
 export const Avatar = ({
   initials,
   size = 34,
-  color = PT.solid,
+  tone = PT,
 }: {
   initials: string;
   size?: number;
-  color?: string;
-}): JSX.Element => (
-  <View
-    style={{
-      width: size,
-      height: size,
-      borderRadius: size,
-      backgroundColor: color,
-      alignItems: 'center',
-      justifyContent: 'center',
-    }}
-  >
-    <Text style={{ color: '#fff', fontSize: size * 0.38, fontFamily: FONTS.sansBold }}>
-      {initials}
-    </Text>
-  </View>
-);
+  tone?: Tone;
+}): JSX.Element => {
+  // Diagonal solid→ink gradient (1:1 with the prototype). Per-color id is
+  // deterministic and safe when many avatars share the screen (Android included).
+  const gid = `av-${tone.solid.replace('#', '')}-${tone.ink.replace('#', '')}`;
+  return (
+    <View style={{ width: size, height: size }}>
+      <Svg width={size} height={size}>
+        <Defs>
+          <LinearGradient id={gid} x1="0" y1="0" x2={size} y2={size} gradientUnits="userSpaceOnUse">
+            <Stop offset="0" stopColor={tone.solid} />
+            <Stop offset="1" stopColor={tone.ink} />
+          </LinearGradient>
+        </Defs>
+        <Circle cx={size / 2} cy={size / 2} r={size / 2} fill={`url(#${gid})`} />
+      </Svg>
+      <View style={[StyleSheet.absoluteFill, styles.center]}>
+        <Text style={{ color: '#fff', fontSize: size * 0.38, fontFamily: FONTS.sansBold }}>
+          {initials}
+        </Text>
+      </View>
+    </View>
+  );
+};
 
 export const ClampText = ({
   text,
@@ -239,7 +229,8 @@ export const FileRow = ({
           {f.name}
         </Text>
         <Text style={styles.fileMeta}>
-          {(ext || 'file').toUpperCase()} · {f.size}
+          {(ext || 'file').toUpperCase()}
+          {f.size ? ` · ${f.size}` : ''}
         </Text>
       </View>
       <View style={styles.row}>
@@ -320,9 +311,17 @@ export const GradientBg = ({
           y2={height}
           gradientUnits="userSpaceOnUse"
         >
-          <Stop offset="0" stopColor={from} />
-          <Stop offset="0.6" stopColor={to} />
-          <Stop offset="1" stopColor={extra ?? to} />
+          {/* 3 stops (plum→plum→orange) for the list hero; a plain from→to for detail. */}
+          {extra
+            ? [
+                <Stop key="a" offset="0" stopColor={from} />,
+                <Stop key="b" offset="0.6" stopColor={to} />,
+                <Stop key="c" offset="1" stopColor={extra} />,
+              ]
+            : [
+                <Stop key="a" offset="0" stopColor={from} />,
+                <Stop key="b" offset="1" stopColor={to} />,
+              ]}
         </LinearGradient>
       </Defs>
       <Rect x="0" y="0" width={width} height={height} fill="url(#proj-hero)" />
@@ -334,15 +333,6 @@ export const GradientBg = ({
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   center: { alignItems: 'center', justifyContent: 'center' },
-  chip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    alignSelf: 'flex-start',
-    paddingVertical: 2,
-    paddingHorizontal: 9,
-    borderRadius: 999,
-  },
   eyebrow: {
     fontFamily: FONTS.monoBold,
     fontSize: 10.5,

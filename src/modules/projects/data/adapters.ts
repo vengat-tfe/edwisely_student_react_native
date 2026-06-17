@@ -1,0 +1,376 @@
+// Maps raw academicProjectsV2 API shapes → the module's domain types, so the
+// screens keep rendering the existing Project/Step/Group/Mentor models unchanged.
+// Defensive where a shape was only seen null/empty (grade, group.mentor,
+// invitations.received) — those degrade gracefully (guarded sections hide).
+import { mIni } from './projects';
+import type {
+  RawCheckpoint,
+  RawFaculties,
+  RawGroup,
+  RawGroupMember,
+  RawInvitationEntry,
+  RawMentorPoolItem,
+  RawNomination,
+  RawProjectCore,
+  RawProjectDetails,
+  RawProjectListItem,
+  RawRubricLevel,
+  RawStudent,
+} from '../services/rawTypes';
+import type {
+  Classmate,
+  FacultyDir,
+  GroupMember,
+  Mentor,
+  MentorMode,
+  MentorPoolItem,
+  PendingInvite,
+  ProjectMode,
+  Project,
+  ProjFile,
+  RubricItem,
+  Step,
+  StepSub,
+} from '../types';
+
+/** "2026-06-23 09:00:00" → "2026-06-23T09:00:00" (Hermes-safe). Null → ''. */
+const iso = (s: string | null | undefined): string => (s ? s.replace(' ', 'T') : '');
+
+/** Any API string field → safe trimmed string ('' for null/undefined). */
+const str = (s: string | null | undefined): string => (s == null ? '' : String(s));
+const trimName = (s: string | null | undefined): string => str(s).replace(/\s+$/, '');
+
+/** mentoring_type string → MentorMode (or null = no mentor feature). */
+export const toMentorMode = (t: string): MentorMode | null => {
+  const v = (t || '').toLowerCase();
+  if (v.includes('student')) return 'student-sourced'; // "Student-Sourced"
+  if (v.includes('pool')) return 'pool'; // "Pool and Limits"
+  if (
+    v.includes('mapping') ||
+    v.includes('mapped') ||
+    v.includes('assign') ||
+    v.includes('faculty')
+  )
+    return 'mapped'; // "Direct Mapping"
+  return null; // "No Mentors"
+};
+
+const adaptMode = (teamMin: number | null, teamMax: number | null): ProjectMode => {
+  if (teamMax == null || teamMax <= 1) return { kind: 'individual' };
+  const a = teamMin ?? 2;
+  const b = teamMax;
+  return {
+    kind: 'group',
+    formation: 'student-formed', // API has no formation flag; the app supports forming
+    groupSize: { min: Math.max(2, Math.min(a, b)), max: Math.max(a, b) },
+  };
+};
+
+const mentorsField = (mentoringType: string): Project['mentors'] => {
+  const mode = toMentorMode(mentoringType);
+  return mode ? { enabled: true, mode } : undefined;
+};
+
+// ── list ──
+export const adaptListItem = (raw: RawProjectListItem): Project => {
+  const total = raw.total_steps ?? 0;
+  const done = Math.min(raw.steps_completed ?? 0, total);
+  // Synthetic steps so the card's "x/y" + progress bar work (list API has no steps[]).
+  const steps: Step[] = Array.from({ length: total }, (_, i) => ({
+    id: `s${i + 1}`,
+    title: `Step ${i + 1}`,
+    gate: false,
+    description: '',
+    dueISO: iso(raw.end_time),
+    formats: [],
+    maxFiles: 1,
+    maxMB: 25,
+    maxMarks: total ? Math.round((raw.total_marks ?? 0) / total) : 0,
+    rubric: [],
+    sub: i < done ? { state: 'graded', marks: 0 } : undefined,
+  }));
+  return {
+    id: String(raw.id),
+    subject: raw.subject?.trim() || raw.semester || 'Project',
+    from: trimName(raw.faculty),
+    title: str(raw.name),
+    description: str(raw.description),
+    instructions: '',
+    evaluators: [],
+    mode: adaptMode(raw.team_min_size, raw.team_max_size),
+    mentors: mentorsField(raw.mentoring_type),
+    timeline: {
+      startISO: iso(raw.start_time),
+      endISO: iso(raw.end_time),
+      bufferDays: raw.late_buffer ?? 0,
+      penaltyPctPerDay: raw.late_penalty ?? 0,
+    },
+    status: raw.status === 'CLOSED' ? 'closed' : undefined,
+    apiStatus: raw.status,
+    steps,
+  };
+};
+
+// ── detail ──
+/** Written response the student submitted (submit_checkpoint sends `abstract`). */
+const submissionText = (cp: RawCheckpoint): string | undefined =>
+  cp.submission?.abstract ? str(cp.submission.abstract) : undefined;
+
+const adaptStepSub = (cp: RawCheckpoint): StepSub | undefined => {
+  const rubric = adaptRubric(cp);
+  if (cp.grade) {
+    return {
+      state: 'graded',
+      marks: cp.grade.marks ?? 0,
+      feedback: cp.grade.feedback ?? '',
+      files: mapAttachments(cp),
+      text: submissionText(cp),
+      late: cp.submission?.is_late === 1,
+      submittedAt: cp.submission?.submitted_at,
+      rubricScores: adaptRubricScores(cp, rubric),
+    };
+  }
+  if (cp.submission) {
+    return {
+      state: 'submitted',
+      files: mapAttachments(cp),
+      text: submissionText(cp),
+      late: cp.submission.is_late === 1,
+      submittedAt: cp.submission.submitted_at,
+    };
+  }
+  return undefined;
+};
+
+// ── rubric (best-effort: only emits criteria that clearly have a name; otherwise
+//    the "How this is graded" / "Rubric breakdown" sections hide — never wrong data) ──
+const levelText = (d: string | RawRubricLevel): string =>
+  typeof d === 'string'
+    ? d
+    : str(d?.level_name || d?.descriptor || d?.description || d?.label || d?.text);
+
+const levelOrder = (d: string | RawRubricLevel): number =>
+  typeof d === 'string' ? 0 : (d?.level_order ?? d?.level ?? 0);
+
+const adaptRubric = (cp: RawCheckpoint): RubricItem[] =>
+  (cp.rubric ?? [])
+    .map((r, i) => {
+      const criterion = str(r?.criterion_name || r?.criterion || r?.name || r?.title);
+      if (!criterion) return null; // unknown shape → skip (section stays hidden)
+      const levels = [...(r?.levels ?? r?.descriptors ?? [])].sort(
+        (a, b) => levelOrder(a) - levelOrder(b),
+      );
+      return {
+        id: String(r?.id ?? `r${i + 1}`),
+        criterion,
+        weight: r?.weight ?? r?.weightage ?? 0,
+        descriptors: levels.map(levelText).filter(Boolean),
+      };
+    })
+    .filter((r): r is RubricItem => r != null);
+
+const adaptRubricScores = (cp: RawCheckpoint, items: RubricItem[]): Record<string, number> => {
+  const raw = cp.grade?.rubric_scores;
+  if (!raw || items.length === 0) return {};
+  const out: Record<string, number> = {};
+  if (Array.isArray(raw)) {
+    raw.forEach((s) => {
+      const id = s?.criterion_id ?? s?.id;
+      const lvl = s?.selected_level ?? s?.level;
+      if (id != null && lvl != null) out[String(id)] = Number(lvl);
+    });
+  } else {
+    Object.entries(raw).forEach(([k, v]) => {
+      if (v != null) out[k] = Number(v);
+    });
+  }
+  return out;
+};
+
+/** Filename = last path segment of the S3 URL (query/hash stripped, url-decoded). */
+const fileNameFromUrl = (url: string): string => {
+  const path = (url.split('?')[0] ?? url).split('#')[0] ?? url;
+  const last = path.split('/').pop() || 'file';
+  try {
+    return decodeURIComponent(last);
+  } catch {
+    return last;
+  }
+};
+
+/** Attachment size → display string. Backend sends a pre-formatted string
+ *  ("210.65 KB"); older payloads sent raw bytes as a number. Both handled. */
+const attachSize = (raw: string | number | null | undefined): string => {
+  if (raw == null) return '';
+  if (typeof raw === 'string') return raw.trim();
+  if (raw <= 0) return '';
+  if (raw < 1024) return `${raw} B`;
+  if (raw < 1024 * 1024) return `${Math.round(raw / 1024)} KB`;
+  return `${(raw / (1024 * 1024)).toFixed(1)} MB`;
+};
+
+const mapAttachments = (cp: RawCheckpoint): ProjFile[] =>
+  (cp.submission?.attachments ?? []).map((a) => {
+    // Attachments are objects { file_name, file_size, url }; older payloads sent
+    // bare URL strings — handle both.
+    const url = typeof a === 'string' ? a : (a?.url ?? '');
+    const name = typeof a === 'string' ? fileNameFromUrl(a) : a?.file_name || fileNameFromUrl(url);
+    const size = typeof a === 'string' ? '' : attachSize(a?.file_size);
+    return { name, size, uri: url };
+  });
+
+const adaptStep = (cp: RawCheckpoint): Step => ({
+  id: String(cp.id),
+  title: cp.title || `Step ${cp.order}`,
+  gate: cp.gated === 1,
+  description: cp.description || '',
+  dueISO: iso(cp.due_date),
+  formats: cp.submission_formats ?? [],
+  maxFiles: 5, // API has no per-step file cap
+  maxMB: 25, // API has no per-step size cap
+  maxMarks: cp.max_marks ?? 0,
+  rubric: adaptRubric(cp), // best-effort; hides cleanly when absent/unknown shape
+  sub: adaptStepSub(cp),
+});
+
+const adaptMentor = (
+  m: NonNullable<RawGroup['mentor']>,
+  mentorMode: MentorMode | null,
+): Mentor => ({
+  name: m.mentor_name || 'Mentor',
+  role: m.mentor_type || 'Mentor',
+  affiliation: m.affiliation ?? undefined,
+  email: str(m.email),
+  // Source drives the card label + claim/change routing. A pool project's group
+  // mentor is a pool slot; otherwise it was assigned/approved by faculty.
+  source: mentorMode === 'pool' ? 'pool' : 'mapped',
+  poolId: mentorMode === 'pool' && m.mentor_id != null ? String(m.mentor_id) : undefined,
+  status: (m.status || '').toLowerCase() === 'pending' ? 'pending' : 'confirmed',
+});
+
+const adaptGroup = (
+  g: RawGroup,
+  currentUserId: number,
+  mentorMode: MentorMode | null,
+): Project['myGroup'] => {
+  const seen = new Set<number>();
+  const members: GroupMember[] = [];
+  const add = (m: RawGroupMember, pending: boolean): void => {
+    if (m?.student_id != null) {
+      if (seen.has(m.student_id)) return;
+      seen.add(m.student_id);
+    }
+    members.push({
+      name: str(m.name),
+      av: mIni(m.name),
+      you: m.student_id === currentUserId,
+      role: m.student_id === g.creator?.student_id ? 'Creator' : undefined,
+      pending,
+    });
+  };
+  (g.members ?? []).forEach((m) => add(m, false));
+  if (g.creator) add(g.creator, false); // creator may be omitted from members[]
+  (g.pending_invitations ?? []).forEach((m) => add(m, true));
+  return {
+    name: g.team_name,
+    members,
+    mentor: g.mentor ? adaptMentor(g.mentor, mentorMode) : null,
+    mentorLog: [],
+  };
+};
+
+/** The API returns an empty group shell ({team_id:null, members:[], creator:null})
+ *  when you're NOT in a group (e.g. after leaving) — treat that as no group. */
+const hasRealGroup = (g: RawGroup | null): g is RawGroup =>
+  !!g && (g.team_id != null || (g.members?.length ?? 0) > 0 || !!g.creator);
+
+export const adaptDetails = (raw: RawProjectDetails, currentUserId: number): Project => {
+  const p: RawProjectCore = raw.project;
+  return {
+    id: String(p.id),
+    subject: p.subject?.trim() || 'Project',
+    from: trimName(p.faculty),
+    title: str(p.name),
+    description: p.description || '',
+    instructions: p.instructions || '',
+    evaluators: p.evaluators ?? [],
+    mode: adaptMode(p.team_min_size, p.team_max_size),
+    mentors: mentorsField(p.mentoring_type),
+    timeline: {
+      startISO: iso(p.start_time),
+      endISO: iso(p.end_time),
+      bufferDays: p.late_buffer ?? 0,
+      penaltyPctPerDay: p.late_penalty ?? 0,
+    },
+    status: p.status === 'CLOSED' ? 'closed' : undefined,
+    apiStatus: p.status,
+    formationDeadlineISO: p.team_lock_time ? iso(p.team_lock_time) : undefined,
+    steps: (raw.checkpoints ?? [])
+      .slice()
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+      .map(adaptStep),
+    myGroup: hasRealGroup(raw.group)
+      ? adaptGroup(raw.group, currentUserId, toMentorMode(p.mentoring_type))
+      : null,
+  };
+};
+
+// ── mentor pool ──
+export const adaptPoolItem = (m: RawMentorPoolItem): MentorPoolItem => ({
+  id: String(m.mentor_id),
+  name: str(m.mentor_name),
+  role: m.mentor_type || 'Mentor',
+  dept: m.affiliation ?? '',
+  email: '',
+  capacity: m.capacity ?? (m.claimed ?? 0) + (m.available_slots ?? 0),
+  taken: m.claimed ?? 0,
+});
+
+// ── students (Form Group roster) ──
+export const adaptStudents = (rows: RawStudent[]): Classmate[] =>
+  (rows ?? [])
+    .filter((s) => s.status === 'NO_GROUP')
+    .map((s) => ({ id: s.student_id, name: str(s.name), av: mIni(s.name) }));
+
+// ── invitations → pending-invite banner ──
+export const adaptPendingInvite = (received: RawInvitationEntry[]): PendingInvite | null => {
+  const inv = received[0];
+  if (!inv) return null;
+  return {
+    invitationId: inv.invitation_id,
+    from: inv.from_name || 'A classmate',
+    fromAv: mIni(inv.from_name || '?'),
+    members: (inv.members ?? []).map((m) => ({ name: str(m.name), av: mIni(m.name) })),
+  };
+};
+
+// ── get_faculties → College-tab directory (id + name only; dept = group label) ──
+export const adaptFaculties = (raw: RawFaculties): FacultyDir[] => [
+  ...(raw.same_dept ?? []).map((f) => ({
+    id: String(f.id),
+    name: str(f.name),
+    role: 'Faculty',
+    dept: 'Same department',
+    email: '',
+  })),
+  ...(raw.other_dept ?? []).map((f) => ({
+    id: String(f.id),
+    name: str(f.name),
+    role: 'Faculty',
+    dept: 'Other department',
+    email: '',
+  })),
+];
+
+// ── nominations → pending student-sourced mentor (when none confirmed) ──
+export const adaptNominationMentor = (noms: RawNomination[]): Mentor | null => {
+  const pending = noms.find((n) => (n.status || '').toLowerCase() === 'pending') ?? noms[0];
+  if (!pending) return null;
+  return {
+    name: str(pending.mentor_name) || 'Nominated mentor',
+    role: 'Nominated mentor',
+    email: str(pending.mentor_email),
+    source: 'external',
+    status: 'pending',
+  };
+};

@@ -1,16 +1,63 @@
 // Real native file pickers for project submissions — works on iOS + Android.
 // Presents a chooser (camera / gallery / files); resolves a ProjFile. No upload
-// API — the picked file's local uri is just held in state.
+// API — the picked file's local uri is just held in state. Enforces the step's
+// allowed formats + size cap so an invalid file is rejected before it's attached.
 import { Alert } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 
 import type { ProjFile } from './types';
 
-const toSize = (bytes?: number | null): string =>
-  bytes && bytes > 0 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : '—';
+export interface AttachLimits {
+  /** Allowed extensions (no dot), e.g. ['pdf','md']. Empty = any. */
+  formats?: string[];
+  /** Max size in MB. 0/undefined = no cap. */
+  maxMB?: number;
+}
 
-const takePhoto = async (): Promise<ProjFile | null> => {
+const IMG_FORMATS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif'];
+
+const toSize = (bytes?: number | null): string => {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
+const extOf = (name?: string | null): string => ((name ?? '').split('.').pop() || '').toLowerCase();
+
+/** Returns an error message if the picked file violates the step limits, else null. */
+const violation = (
+  name: string,
+  bytes: number | null | undefined,
+  limits?: AttachLimits,
+): string | null => {
+  const formats = (limits?.formats ?? []).map((f) => f.toLowerCase()).filter(Boolean);
+  if (formats.length > 0 && !formats.includes(extOf(name))) {
+    return `This step accepts ${formats.map((f) => '.' + f).join(', ')} only.`;
+  }
+  const maxMB = limits?.maxMB ?? 0;
+  if (maxMB > 0 && bytes && bytes > maxMB * 1024 * 1024) {
+    return `File is too large — the limit for this step is ${maxMB} MB.`;
+  }
+  return null;
+};
+
+const finalize = (
+  name: string,
+  uri: string,
+  bytes: number | null | undefined,
+  limits?: AttachLimits,
+): ProjFile | null => {
+  const err = violation(name, bytes, limits);
+  if (err) {
+    Alert.alert("Can't attach this file", err);
+    return null;
+  }
+  return { name, uri, size: toSize(bytes) };
+};
+
+const takePhoto = async (limits?: AttachLimits): Promise<ProjFile | null> => {
   const perm = await ImagePicker.requestCameraPermissionsAsync();
   if (!perm.granted) {
     Alert.alert('Camera permission needed', 'Enable camera access to capture your submission.');
@@ -19,14 +66,10 @@ const takePhoto = async (): Promise<ProjFile | null> => {
   const res = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.7 });
   const a = res.assets?.[0];
   if (res.canceled || !a) return null;
-  return {
-    name: a.fileName ?? `photo_${a.assetId ?? 'capture'}.jpg`,
-    uri: a.uri,
-    size: toSize(a.fileSize),
-  };
+  return finalize(a.fileName ?? `photo_${a.assetId ?? 'capture'}.jpg`, a.uri, a.fileSize, limits);
 };
 
-const pickImage = async (): Promise<ProjFile | null> => {
+const pickImage = async (limits?: AttachLimits): Promise<ProjFile | null> => {
   const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
   if (!perm.granted) {
     Alert.alert('Photos permission needed', 'Enable photo access to attach an image.');
@@ -35,14 +78,10 @@ const pickImage = async (): Promise<ProjFile | null> => {
   const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7 });
   const a = res.assets?.[0];
   if (res.canceled || !a) return null;
-  return {
-    name: a.fileName ?? `image_${a.assetId ?? 'pick'}.jpg`,
-    uri: a.uri,
-    size: toSize(a.fileSize),
-  };
+  return finalize(a.fileName ?? `image_${a.assetId ?? 'pick'}.jpg`, a.uri, a.fileSize, limits);
 };
 
-const pickDocument = async (): Promise<ProjFile | null> => {
+const pickDocument = async (limits?: AttachLimits): Promise<ProjFile | null> => {
   const res = await DocumentPicker.getDocumentAsync({
     type: '*/*',
     copyToCacheDirectory: true,
@@ -50,18 +89,25 @@ const pickDocument = async (): Promise<ProjFile | null> => {
   });
   const a = res.assets?.[0];
   if (res.canceled || !a) return null;
-  return { name: a.name, uri: a.uri, size: toSize(a.size) };
+  return finalize(a.name, a.uri, a.size, limits);
 };
 
-/** Presents the attach chooser; calls onPicked on a successful pick. */
-export const promptAttach = (onPicked: (file: ProjFile) => void): void => {
+/** Presents the attach chooser; calls onPicked on a successful, valid pick. Camera/
+ *  gallery options are only offered when the step allows an image format. */
+export const promptAttach = (onPicked: (file: ProjFile) => void, limits?: AttachLimits): void => {
   const run = (fn: () => Promise<ProjFile | null>): void => {
     void fn().then((f) => f && onPicked(f));
   };
-  Alert.alert('Attach a file', 'Choose how to add your submission.', [
-    { text: 'Take a photo', onPress: () => run(takePhoto) },
-    { text: 'Choose from gallery', onPress: () => run(pickImage) },
-    { text: 'Browse files', onPress: () => run(pickDocument) },
-    { text: 'Cancel', style: 'cancel' },
-  ]);
+  const formats = (limits?.formats ?? []).map((f) => f.toLowerCase());
+  const allowsImage = formats.length === 0 || formats.some((f) => IMG_FORMATS.includes(f));
+
+  const buttons: { text: string; onPress?: () => void; style?: 'cancel' }[] = [];
+  if (allowsImage) {
+    buttons.push({ text: 'Take a photo', onPress: () => run(() => takePhoto(limits)) });
+    buttons.push({ text: 'Choose from gallery', onPress: () => run(() => pickImage(limits)) });
+  }
+  buttons.push({ text: 'Browse files', onPress: () => run(() => pickDocument(limits)) });
+  buttons.push({ text: 'Cancel', style: 'cancel' });
+
+  Alert.alert('Attach a file', 'Choose how to add your submission.', buttons);
 };

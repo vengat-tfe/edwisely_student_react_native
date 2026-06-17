@@ -28,17 +28,14 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 // solid plum bar (white icons); every other route gets the white bar (dark icons).
 // Driven by the navigator's current route, so there are no per-screen focus/blur
 // ordering races. ⚠️ PLATFORM: setStatusBarBackgroundColor is Android-only.
-const PLUM_ROUTES = new Set([
-  'auth',
-  'dashboard',
-  'assignment',
-  'subjective',
-  'profile',
-  'projects',
-]);
+const PLUM_ROUTES = new Set(['auth', 'dashboard', 'assignment', 'subjective', 'profile']);
 const syncStatusBar = (): void => {
   const root = navigationRef.getRootState();
   const name = root?.routes?.[root.index ?? 0]?.name;
+  // Projects has mixed surfaces (plum List/Detail, light Submit/Feedback) and drives
+  // the bar per-screen itself (useProjectsStatusBar). Leave it alone here — otherwise
+  // this fires on every internal push and would clobber the dark Submit/Feedback bar.
+  if (name === 'projects') return;
   const plum = !!name && PLUM_ROUTES.has(name);
   setStatusBarStyle(plum ? 'light' : 'dark');
   setStatusBarBackgroundColor(plum ? '#5A3066' : '#FFFFFF', false);

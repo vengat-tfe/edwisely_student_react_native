@@ -24,7 +24,7 @@ export const FeedbackView = ({
   const insets = useSafeAreaInsets();
   const sub: Partial<StepSub> = step.sub ?? {};
   const marks = sub.marks ?? 0;
-  const pct = Math.round((marks / step.maxMarks) * 100);
+  const pct = step.maxMarks > 0 ? Math.round((marks / step.maxMarks) * 100) : 0;
 
   return (
     <View style={styles.screen}>

@@ -1,0 +1,218 @@
+// Raw response shapes from academicProjectsV2/* — captured live from the staging
+// backend. Fields marked "UNCONFIRMED" had only null/empty samples available; they
+// are mapped defensively in adapters.ts and should be verified against a real
+// graded / grouped / invited project payload.
+
+export interface RawProjectListItem {
+  id: number;
+  name: string;
+  description: string;
+  subject: string | null;
+  semester: string | null;
+  faculty: string;
+  status: string; // ACTIVE | CLOSED (others possible)
+  start_time: string; // "YYYY-MM-DD HH:mm:ss"
+  end_time: string;
+  late_buffer: number;
+  late_penalty: number;
+  marks_so_far: number;
+  total_marks: number;
+  total_steps: number;
+  steps_completed: number;
+  mentoring_type: string; // "No Mentors" | "Student-Sourced" | (pool/mapped strings TBD)
+  in_group: boolean;
+  team: number;
+  team_min_size: number | null;
+  team_max_size: number | null;
+}
+
+export interface RawAttachment {
+  file_name?: string | null;
+  /** Pre-formatted by the backend, e.g. "210.65 KB". Older payloads sent raw bytes
+   *  as a number; the adapter accepts both (and null). */
+  file_size?: string | number | null;
+  url: string;
+}
+
+export interface RawSubmission {
+  id: number;
+  /** Attachments — objects { file_name, file_size, url }; older payloads sent bare
+   *  URL strings, so the adapter accepts both. */
+  attachments: (RawAttachment | string)[];
+  is_late: number; // 0 | 1
+  submitted_at: string;
+  /** Echo of what submit_checkpoint sent (title + written response). */
+  title?: string | null;
+  abstract?: string | null;
+}
+
+/** Rubric criterion — verified live shape: { criterion_name, id, weight,
+ *  levels:[{ id, level_name, level_order, level_percentage, description }] }.
+ *  Legacy field aliases kept so the adapter tolerates older payloads too. */
+export interface RawRubricLevel {
+  id?: number | string | null;
+  level_name?: string | null;
+  level_order?: number | null;
+  level_percentage?: number | null;
+  description?: string | null;
+  // legacy aliases
+  level?: number | null;
+  descriptor?: string | null;
+  label?: string | null;
+  text?: string | null;
+}
+export interface RawRubricCriterion {
+  id?: number | string | null;
+  criterion_name?: string | null;
+  weight?: number | null;
+  levels?: (string | RawRubricLevel)[] | null;
+  // legacy aliases
+  criterion?: string | null;
+  name?: string | null;
+  title?: string | null;
+  weightage?: number | null;
+  descriptors?: (string | RawRubricLevel)[] | null;
+}
+export interface RawRubricScore {
+  criterion_id?: number | string | null;
+  id?: number | string | null;
+  level?: number | null;
+  selected_level?: number | null;
+}
+
+export interface RawGrade {
+  // UNCONFIRMED — grade was null in every sample. Best-effort fields.
+  marks?: number;
+  feedback?: string;
+  graded_by?: string;
+  rubric_scores?: Record<string, number> | RawRubricScore[] | null;
+}
+
+export interface RawCheckpoint {
+  id: number;
+  title: string;
+  description: string;
+  order: number;
+  due_date: string;
+  gated: number; // 0 | 1
+  max_marks: number;
+  status: string; // OPEN | (LOCKED/SUBMITTED/GRADED TBD)
+  submission_formats: string[];
+  submission: RawSubmission | null;
+  grade: RawGrade | null;
+  rubric?: RawRubricCriterion[] | null;
+}
+
+export interface RawGroupMember {
+  name: string;
+  roll_number: string;
+  student_id: number;
+}
+
+export interface RawGroupMentor {
+  // UNCONFIRMED — mentor was null in every sample. Best-effort.
+  mentor_id?: number;
+  mentor_name?: string;
+  mentor_type?: string;
+  affiliation?: string | null;
+  email?: string;
+  status?: string;
+}
+
+export interface RawGroup {
+  team_id: number;
+  team_name: string | null;
+  creator: RawGroupMember;
+  members: RawGroupMember[];
+  mentor: RawGroupMentor | null;
+  pending_invitations: RawGroupMember[]; // UNCONFIRMED shape (empty samples)
+}
+
+export interface RawProjectCore {
+  id: number;
+  name: string;
+  description: string;
+  instructions: string;
+  subject: string | null;
+  faculty: string;
+  evaluators: string[];
+  status: string;
+  start_time: string;
+  end_time: string;
+  late_buffer: number;
+  late_penalty: number;
+  marks_so_far: number;
+  total_marks: number;
+  total_steps: number;
+  steps_completed: number;
+  mentoring_type: string;
+  team: number;
+  team_min_size: number | null;
+  team_max_size: number | null;
+  /** When the team locks / formation window closes (group projects). */
+  team_lock_time?: string | null;
+}
+
+export interface RawProjectDetails {
+  project: RawProjectCore;
+  checkpoints: RawCheckpoint[];
+  group: RawGroup | null;
+}
+
+export interface RawMentorPoolItem {
+  mentor_id: number;
+  mentor_name: string;
+  mentor_type: string;
+  affiliation: string | null;
+  capacity: number | null;
+  claimed: number;
+  available_slots: number;
+  is_full: boolean;
+}
+
+export interface RawMentorPool {
+  mentors: RawMentorPoolItem[];
+  total_capacity: number;
+  total_claimed: number;
+}
+
+export interface RawStudent {
+  student_id: number;
+  name: string;
+  roll_number: string;
+  status: string; // IN_GROUP | INVITE_PENDING | NO_GROUP
+}
+
+export interface RawInvitationEntry {
+  // UNCONFIRMED — received[]/sent[] were empty. Best-effort.
+  invitation_id?: number;
+  team_id?: number;
+  from_name?: string;
+  from_student_id?: number;
+  members?: RawGroupMember[];
+}
+
+export interface RawInvitations {
+  received: RawInvitationEntry[];
+  sent: RawInvitationEntry[];
+}
+
+export interface RawNomination {
+  nomination_id: number;
+  mentor_name: string;
+  mentor_email: string;
+  context_note: string;
+  nominated_by: string;
+  created_at: string;
+  status: string; // Pending | Approved | Rejected
+}
+
+export interface RawFacultyRef {
+  id: number;
+  name: string;
+}
+
+export interface RawFaculties {
+  same_dept: RawFacultyRef[];
+  other_dept: RawFacultyRef[];
+}

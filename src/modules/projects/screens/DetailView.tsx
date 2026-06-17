@@ -8,7 +8,6 @@ import { Touchable } from '@core/components';
 import { Avatar, ClampText, Eyebrow, GradientBg, Ring } from '../components';
 import {
   canSetMentor,
-  colorForNameSolid,
   isGroupP,
   MENTOR_SCOPE,
   mentorLogOf,
@@ -24,7 +23,7 @@ import {
   STEP_META,
 } from '../data/projects';
 import { Icon } from '../Icons';
-import { FONTS, inkOn, ORANGE, PT, ST, T } from '../theme';
+import { colorForName, FONTS, inkOn, ORANGE, PT, ST, T } from '../theme';
 import type { Project } from '../types';
 
 interface Handlers {
@@ -214,14 +213,20 @@ export const DetailView = ({ p, ...h }: { p: Project } & Handlers): JSX.Element 
             <Icon.chevronLeft size={17} color="#fff" />
           </Touchable>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.heroSubject}>{p.subject}</Text>
-            <Text style={styles.heroFrom}>{p.from}</Text>
+            <Text style={styles.heroSubject} numberOfLines={1}>
+              {p.subject}
+            </Text>
+            <Text style={styles.heroFrom} numberOfLines={1}>
+              {p.from}
+            </Text>
           </View>
           <View style={styles.heroStatus}>
             <Text style={styles.heroStatusText}>{meta.label}</Text>
           </View>
         </View>
-        <Text style={styles.heroTitle}>{p.title}</Text>
+        <Text style={styles.heroTitle} numberOfLines={2}>
+          {p.title}
+        </Text>
       </View>
 
       <ScrollView
@@ -230,7 +235,7 @@ export const DetailView = ({ p, ...h }: { p: Project } & Handlers): JSX.Element 
         {/* progress + grade */}
         <View style={[styles.card, styles.progCard]}>
           <Ring
-            value={Math.round((submittedN / total) * 100)}
+            value={total ? Math.round((submittedN / total) * 100) : 0}
             size={62}
             stroke={7}
             color={st === 'closed' ? ST.success : PT.solid}
@@ -266,19 +271,27 @@ export const DetailView = ({ p, ...h }: { p: Project } & Handlers): JSX.Element 
         {/* brief */}
         <View style={styles.card}>
           <Eyebrow>About this project</Eyebrow>
-          <ClampText text={p.description} lines={3} style={styles.aboutText} />
-          <View style={styles.instructionsBox}>
-            <Icon.flag size={14} color={PT.solid} style={{ marginTop: 2 }} />
-            <Text style={styles.instructionsText}>
-              <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>Instructions — </Text>
-              {p.instructions}
-            </Text>
-          </View>
+          <ClampText
+            text={p.description?.trim() || 'No description provided.'}
+            lines={3}
+            style={styles.aboutText}
+          />
+          {p.instructions?.trim() ? (
+            <View style={styles.instructionsBox}>
+              <Icon.flag size={14} color={PT.solid} style={{ marginTop: 2 }} />
+              <Text style={styles.instructionsText}>
+                <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>Instructions — </Text>
+                {p.instructions}
+              </Text>
+            </View>
+          ) : null}
           <View style={styles.metaRow}>
-            <Text style={styles.metaLine}>
-              <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>Evaluators: </Text>
-              {p.evaluators.join(', ')}
-            </Text>
+            {p.evaluators.length > 0 ? (
+              <Text style={styles.metaLine}>
+                <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>Evaluators: </Text>
+                {p.evaluators.join(', ')}
+              </Text>
+            ) : null}
             {p.timeline.bufferDays > 0 ? (
               <Text style={styles.metaLine}>
                 <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>Late buffer: </Text>
@@ -514,7 +527,7 @@ const GroupSection = ({
         <View style={styles.rosterRow}>
           {roster.map((m, i) => (
             <View key={i} style={styles.rosterMember}>
-              <Avatar initials={m.av} size={30} color={colorForNameSolid(m.name)} />
+              <Avatar initials={m.av} size={30} tone={colorForName(m.name)} />
               <View>
                 <Text style={styles.rosterName}>{m.name}</Text>
                 {m.lead ? <Text style={styles.rosterRole}>Group creator</Text> : null}
@@ -559,7 +572,8 @@ const GroupSection = ({
         </View>
         <Text style={styles.inviteBody}>
           Student-formed teams of {p.mode.groupSize.min}–{p.mode.groupSize.max}. Form your group
-          before submitting the first step. Editable until {prFmtDate(p.formationDeadlineISO)}.
+          before submitting the first step.
+          {p.formationDeadlineISO ? ` Editable until ${prFmtDate(p.formationDeadlineISO)}.` : ''}
         </Text>
         <Touchable
           accessibilityLabel="Form group"
@@ -602,7 +616,7 @@ const GroupSection = ({
               <Avatar
                 initials={m.you ? 'You' : m.av}
                 size={32}
-                color={m.you ? PT.solid : colorForNameSolid(m.name)}
+                tone={m.you ? PT : colorForName(m.name)}
               />
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.memberName}>{m.you ? 'You' : m.name}</Text>
@@ -645,7 +659,9 @@ const GroupSection = ({
                 <View style={styles.row1}>
                   <Icon.clock size={13} color={T.mutedSoft} />
                   <Text style={styles.editableText}>
-                    Editable until {prFmtDate(p.formationDeadlineISO)}
+                    {p.formationDeadlineISO
+                      ? `Editable until ${prFmtDate(p.formationDeadlineISO)}`
+                      : 'Editable'}
                   </Text>
                 </View>
                 <Touchable

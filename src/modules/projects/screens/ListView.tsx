@@ -6,14 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Touchable } from '@core/components';
 
 import { Bar, GradientBg } from '../components';
-import {
-  prDerive,
-  prFmtDate,
-  prRelDue,
-  prStatusMeta,
-  prStepAvail,
-  STUDENT,
-} from '../data/projects';
+import { prDerive, prFmtDate, prRelDue, prStatusMeta, STUDENT } from '../data/projects';
 import { Icon } from '../Icons';
 import { FONTS, ORANGE, PT, ST, T } from '../theme';
 import type { Project } from '../types';
@@ -31,15 +24,19 @@ const ProjectCard = ({ p, onOpen }: { p: Project; onOpen: (id: string) => void }
     (s) => s.sub?.state === 'submitted' || s.sub?.state === 'graded',
   ).length;
   const graded = p.steps.filter((s) => s.sub?.state === 'graded').length;
-  const pct = Math.round((submitted / total) * 100);
-  const next = p.steps.find((_, i) => prStepAvail(p, p.steps, i) === 'open');
+  const pct = total ? Math.round((submitted / total) * 100) : 0;
+  const dueRel = prRelDue(p.timeline.endISO);
+  const overdue = dueRel.includes('ago');
+  const dueLabel = dueRel === 'no deadline' ? 'No deadline' : `Due ${dueRel}`;
   const isGroup = p.mode.kind === 'group';
 
   return (
     <Touchable accessibilityLabel={p.title} onPress={() => onOpen(p.id)} style={styles.card}>
       <View style={styles.cardTop}>
         <View style={styles.subjectChip}>
-          <Text style={styles.subjectChipText}>{p.subject}</Text>
+          <Text style={styles.subjectChipText} numberOfLines={1}>
+            {p.subject}
+          </Text>
         </View>
         <View style={styles.row1}>
           {isGroup ? (
@@ -48,16 +45,18 @@ const ProjectCard = ({ p, onOpen }: { p: Project; onOpen: (id: string) => void }
             <Icon.user size={12} color={T.mutedSoft} />
           )}
           <Text style={styles.metaMono}>
-            {isGroup ? 'Group' : 'Individual'} · {total} step{total > 1 ? 's' : ''}
+            {isGroup ? 'Group' : 'Individual'} · {total} step{total === 1 ? '' : 's'}
           </Text>
         </View>
         <View style={[styles.statusPill, { backgroundColor: meta.s }]}>
           <Text style={[styles.statusPillText, { color: meta.c }]}>{meta.label}</Text>
         </View>
       </View>
-      <Text style={styles.cardTitle}>{p.title}</Text>
+      <Text style={styles.cardTitle} numberOfLines={2}>
+        {p.title}
+      </Text>
       <Text style={styles.cardDesc} numberOfLines={2}>
-        {p.description}
+        {p.description?.trim() || 'No description provided.'}
       </Text>
       <View style={styles.progRow}>
         <View style={{ flex: 1 }}>
@@ -82,26 +81,15 @@ const ProjectCard = ({ p, onOpen }: { p: Project; onOpen: (id: string) => void }
               Starts {prFmtDate(p.timeline.startISO)}
             </Text>
           </View>
-        ) : next ? (
+        ) : (
           <View style={[styles.row1, { flex: 1 }]}>
-            <Icon.clock
-              size={13}
-              color={prRelDue(next.dueISO).includes('ago') ? ST.danger : PT.solid}
-            />
+            <Icon.clock size={13} color={overdue ? ST.danger : PT.solid} />
             <Text
-              style={[
-                styles.footText,
-                { color: prRelDue(next.dueISO).includes('ago') ? ST.danger : PT.ink, flex: 1 },
-              ]}
+              style={[styles.footText, { color: overdue ? ST.danger : PT.ink, flex: 1 }]}
               numberOfLines={1}
             >
-              Next: {next.title} · {prRelDue(next.dueISO)}
+              {dueLabel}
             </Text>
-          </View>
-        ) : (
-          <View style={styles.row1}>
-            <Icon.check size={13} color={T.muted} />
-            <Text style={[styles.footText, { color: T.muted }]}>All steps submitted</Text>
           </View>
         )}
         <View style={[styles.row1, { marginLeft: 'auto' }]}>
@@ -132,9 +120,8 @@ export const ListView = ({
     completed: projects.filter((p) => bucketOf(p) === 'completed').length,
   };
   const shown = projects.filter((p) => filter === 'all' || bucketOf(p) === filter);
-  const actionNeeded = projects.filter(
-    (p) => p.steps.some((_, i) => prStepAvail(p, p.steps, i) === 'open') || !!p.pendingInvite,
-  ).length;
+  // Hero count mirrors the Active filter — every non-closed project.
+  const actionNeeded = projects.filter((p) => prDerive(p) !== 'closed').length;
 
   return (
     <View style={styles.screen}>
@@ -159,7 +146,7 @@ export const ListView = ({
           <View style={styles.heroLogo}>
             <Icon.layers size={18} color="#fff" />
           </View>
-          <View>
+          <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.heroBrand}>Projects</Text>
             <Text style={styles.heroBrandSub}>
               {STUDENT.program} · {STUDENT.meta}
@@ -198,9 +185,20 @@ export const ListView = ({
       <ScrollView
         contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 28, gap: 13 }}
       >
-        {shown.map((p) => (
-          <ProjectCard key={p.id} p={p} onOpen={onOpen} />
-        ))}
+        {shown.length > 0 ? (
+          shown.map((p) => <ProjectCard key={p.id} p={p} onOpen={onOpen} />)
+        ) : (
+          <View style={styles.empty}>
+            <Text style={styles.emptyTitle}>
+              {filter === 'all' ? 'No projects yet' : `No ${filter} projects`}
+            </Text>
+            <Text style={styles.emptyBody}>
+              {filter === 'all'
+                ? 'Projects assigned by your faculty will appear here.'
+                : 'Try a different filter to see your other projects.'}
+            </Text>
+          </View>
+        )}
       </ScrollView>
     </View>
   );
@@ -208,6 +206,9 @@ export const ListView = ({
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: T.bg },
+  empty: { alignItems: 'center', paddingVertical: 48, paddingHorizontal: 24, gap: 6 },
+  emptyTitle: { fontSize: 15, fontFamily: FONTS.sansBold, color: T.ink },
+  emptyBody: { fontSize: 12.5, color: T.muted, textAlign: 'center', lineHeight: 18 },
   row1: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   heroWrap: { paddingHorizontal: 20, paddingBottom: 22, overflow: 'hidden' },
   heroTop: { flexDirection: 'row', alignItems: 'center', gap: 11, marginBottom: 15 },
@@ -240,7 +241,7 @@ const styles = StyleSheet.create({
     letterSpacing: -0.4,
     lineHeight: 27,
   },
-  heroItalic: { fontFamily: FONTS.serif, fontStyle: 'italic' },
+  heroItalic: { fontFamily: FONTS.serifItalic },
   heroSub: { fontSize: 12, color: 'rgba(255,255,255,0.85)', marginTop: 6 },
   filterBar: {
     flexDirection: 'row',

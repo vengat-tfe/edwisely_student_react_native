@@ -13,6 +13,7 @@ import { Loader, Screen, Touchable } from '@core/components';
 import { useDoubleBackExit } from '@core/hooks';
 import { showConfirm } from '@core/utils';
 import { selectAuthProfile, useLogout } from '@modules/auth';
+import { useProjectsNeedCount } from '@modules/projects';
 import { useAppSelector } from '@store/hooks';
 
 import { Icon } from '../Icons';
@@ -65,12 +66,44 @@ const HeroBg = ({ width, height }: { width: number; height: number }): JSX.Eleme
   );
 };
 
+// Diagonal from→to gradient fill (measured pixels — % gradients don't resolve on
+// Android). Fills its parent; the parent must set overflow:'hidden' + borderRadius.
+const TileFill = ({
+  width,
+  height,
+  from,
+  to,
+  id,
+}: {
+  width: number;
+  height: number;
+  from: string;
+  to: string;
+  id: string;
+}): JSX.Element | null => {
+  if (width <= 0 || height <= 0) return null;
+  return (
+    <Svg style={StyleSheet.absoluteFill} width={width} height={height}>
+      <Defs>
+        <LinearGradient id={id} x1="0" y1="0" x2={width} y2={height} gradientUnits="userSpaceOnUse">
+          <Stop offset="0" stopColor={from} />
+          <Stop offset="1" stopColor={to} />
+        </LinearGradient>
+      </Defs>
+      <Rect x="0" y="0" width={width} height={height} fill={`url(#${id})`} />
+    </Svg>
+  );
+};
+
 export const DashboardScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const profile = useAppSelector(selectAuthProfile);
   const logout = useLogout();
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
+  const [cardSize, setCardSize] = useState({ w: 0, h: 0 });
+  // Projects needing action (open step or group project) — drives the tile badge.
+  const need = useProjectsNeedCount();
 
   // Android: "press back again to exit" on the home screen (no-op on iOS).
   useDoubleBackExit();
@@ -158,14 +191,40 @@ export const DashboardScreen = (): JSX.Element => {
           style={styles.projectsCard}
           pressedStyle={{ opacity: 0.92 }}
         >
-          <View style={styles.projectsIcon}>
-            <Icon.layers size={22} color="#fff" />
+          <View
+            style={StyleSheet.absoluteFill}
+            onLayout={(e) => {
+              const { width, height } = e.nativeEvent.layout;
+              setCardSize((s) => (s.w === width && s.h === height ? s : { w: width, h: height }));
+            }}
+          >
+            <TileFill
+              width={cardSize.w}
+              height={cardSize.h}
+              from="#F1E8F4"
+              to="#FFFFFF"
+              id="proj-tile-card"
+            />
           </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.projectsTitle}>Projects</Text>
-            <Text style={styles.projectsDesc}>Multi-step projects from your faculty</Text>
+          <View style={styles.projectsRow}>
+            <View style={styles.projectsIcon}>
+              <TileFill width={46} height={46} from="#9A6AA8" to="#6B3E78" id="proj-tile-icon" />
+              <Icon.layers size={22} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.projectsTitle}>Projects</Text>
+              <Text style={styles.projectsDesc}>Multi-step projects from your faculty</Text>
+            </View>
+            <Icon.arrowRight size={18} color="#9A6AA8" />
           </View>
-          <Icon.arrowRight size={18} color="#9A6AA8" />
+          {need > 0 ? (
+            <View style={styles.needBadge}>
+              <View style={styles.needDot} />
+              <Text style={styles.needText}>
+                {need} project{need !== 1 ? 's' : ''} need you
+              </Text>
+            </View>
+          ) : null}
         </Touchable>
 
         <Text style={styles.toolsLabel}>TOOLS</Text>
@@ -401,23 +460,38 @@ const styles = StyleSheet.create({
   body: { flex: 1 },
   bodyContent: { paddingHorizontal: 16, paddingTop: 18 },
   projectsCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 13,
-    backgroundColor: '#F1E8F4',
+    backgroundColor: '#F1E8F4', // first-frame fallback; TileFill paints the gradient
     borderWidth: 1,
     borderColor: 'rgba(154,106,168,0.27)',
     borderRadius: 18,
     padding: 18,
     marginBottom: 20,
+    overflow: 'hidden',
   },
+  projectsRow: { flexDirection: 'row', alignItems: 'center', gap: 13 },
+  needBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 7,
+    marginTop: 13,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: 'rgba(154,106,168,0.2)',
+  },
+  needDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#C2810C' },
+  needText: { fontFamily: FONTS.sansBold, fontSize: 12, color: '#6B3E78' },
   projectsIcon: {
     width: 46,
     height: 46,
     borderRadius: 13,
-    backgroundColor: '#9A6AA8',
+    backgroundColor: '#9A6AA8', // first-frame fallback; TileFill paints the gradient
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
   },
   projectsTitle: { fontFamily: FONTS.sansBold, fontSize: 17, color: T.ink, letterSpacing: -0.2 },
   projectsDesc: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted, marginTop: 2 },
