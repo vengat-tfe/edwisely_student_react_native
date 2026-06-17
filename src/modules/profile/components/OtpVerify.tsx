@@ -16,16 +16,23 @@ export const OtpVerify = ({
   target,
   onClose,
   onVerified,
+  verify,
+  onResend,
 }: {
   channel: 'sms' | 'email';
   target: string;
   onClose: () => void;
   onVerified: () => void;
+  /** Real backend check; rejects (with an optional .message) on a wrong code. */
+  verify?: (code: string) => Promise<unknown>;
+  /** Re-trigger the backend to send a fresh code. */
+  onResend?: () => Promise<unknown> | void;
 }): JSX.Element => {
   const [code, setCode] = useState('');
   const [err, setErr] = useState('');
   const [left, setLeft] = useState(30);
   const [sent, setSent] = useState(1);
+  const [busy, setBusy] = useState(false);
   const refs = useRef<(TextInput | null)[]>([]);
 
   useEffect(() => {
@@ -46,16 +53,42 @@ export const OtpVerify = ({
     if (d && i < 5) refs.current[i + 1]?.focus();
   };
 
-  const submit = (): void => {
+  const submit = async (): Promise<void> => {
     if (code.length < 6) {
       setErr('Enter the full 6-digit code');
+      return;
+    }
+    // Real backend verification when wired; demo code otherwise.
+    if (verify) {
+      if (busy) return;
+      setBusy(true);
+      setErr('');
+      try {
+        await verify(code);
+        onVerified();
+      } catch (e) {
+        const msg = (e as { message?: unknown })?.message;
+        setErr(typeof msg === 'string' && msg ? msg : 'That code is incorrect. Please try again.');
+      } finally {
+        setBusy(false);
+      }
       return;
     }
     if (code === DEMO) onVerified();
     else setErr('That code is incorrect. Please try again.');
   };
-  const resend = (): void => {
-    if (left > 0) return;
+  const resend = async (): Promise<void> => {
+    if (left > 0 || busy) return;
+    if (onResend) {
+      setBusy(true);
+      try {
+        await onResend();
+      } catch {
+        // a failed resend surfaces via the global error popup; keep the sheet open
+      } finally {
+        setBusy(false);
+      }
+    }
     setSent((n) => n + 1);
     setLeft(30);
     setErr('');
@@ -133,19 +166,28 @@ export const OtpVerify = ({
             </View>
 
             <View style={styles.actions}>
-              <Touchable accessibilityLabel="Verify" onPress={submit} style={styles.verifyBtn}>
+              <Touchable
+                accessibilityLabel="Verify"
+                onPress={submit}
+                disabled={busy}
+                style={[styles.verifyBtn, busy && { opacity: 0.6 }]}
+              >
                 <Icon.check size={15} color={inkOn(ORANGE.solid)} />
-                <Text style={[styles.verifyText, { color: inkOn(ORANGE.solid) }]}>Verify</Text>
+                <Text style={[styles.verifyText, { color: inkOn(ORANGE.solid) }]}>
+                  {busy ? 'Verifying…' : 'Verify'}
+                </Text>
               </Touchable>
               <Touchable accessibilityLabel="Later" onPress={onClose} style={styles.laterBtn}>
                 <Text style={styles.laterText}>Later</Text>
               </Touchable>
             </View>
-            <View style={styles.demoNote}>
-              <Text style={styles.demoText}>
-                Demo flow — enter <Text style={styles.demoCode}>123456</Text> to confirm.
-              </Text>
-            </View>
+            {!verify ? (
+              <View style={styles.demoNote}>
+                <Text style={styles.demoText}>
+                  Demo flow — enter <Text style={styles.demoCode}>123456</Text> to confirm.
+                </Text>
+              </View>
+            ) : null}
           </View>
         </Pressable>
       </Pressable>

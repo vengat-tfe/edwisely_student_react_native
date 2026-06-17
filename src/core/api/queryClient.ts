@@ -23,9 +23,16 @@ const shouldPopup = (error: unknown, meta?: Record<string, unknown>): boolean =>
 
 const present = (error: unknown, meta?: Record<string, unknown>): void => {
   const normalized = normalizeError(error);
+  const ctx = { kind: normalized.kind, status: normalized.status };
+  if (!shouldPopup(normalized, meta)) {
+    // Suppressed (meta.silent or unauthorized) — the caller handles it inline. Log at
+    // debug so it doesn't trip the dev red-box (console.error) for an expected failure.
+    logger.debug('API error (suppressed)', ctx);
+    return;
+  }
   // Visible in the Metro/dev log for debugging (no-op in production builds).
-  logger.error(normalized, { kind: normalized.kind, status: normalized.status });
-  if (shouldPopup(normalized, meta)) reportApiError(normalized);
+  logger.error(normalized, ctx);
+  reportApiError(normalized);
 };
 
 export const queryClient = new QueryClient({

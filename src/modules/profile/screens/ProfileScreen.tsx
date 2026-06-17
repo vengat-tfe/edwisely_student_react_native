@@ -11,9 +11,10 @@ import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
 
 import { Loader, Touchable } from '@core/components';
-import { showToast } from '@core/utils';
+import { showConfirm, showToast } from '@core/utils';
 
 import {
   AddBtn,
@@ -34,8 +35,25 @@ import {
   ResumeBuilder,
   Ring,
 } from '../components';
-import { INITIAL_RESUMES } from '../data/profile';
-import { useProfile, useSaveProfile } from '../hooks/useProfile';
+import {
+  useAddVideoResume,
+  useDeleteDocument,
+  useDeleteResume,
+  useDeleteVideoResume,
+  useGenerateResume,
+  useProfile,
+  useResumes,
+  useResumeTemplates,
+  useSaveDraftResume,
+  useSaveProfile,
+  useSaveSections,
+  useUpdateEmail,
+  useUpdateMobile,
+  useUpdateProfilePic,
+  useUpdateResume,
+  useUploadDocument,
+  useVerifyMobileOtp,
+} from '../hooks/useProfile';
 import { Icon, type IconProps } from '../Icons';
 import {
   FONTS,
@@ -49,7 +67,13 @@ import {
   T,
   TEAL,
 } from '../theme';
-import type { Activity, ResumeEntry, StudentProfile } from '../types';
+import type {
+  Activity,
+  ApiResumeTemplate,
+  ApiStudentResume,
+  ResumeEntry,
+  StudentProfile,
+} from '../types';
 import { MVAL, mDigits10, mFmtPhone } from '../validation';
 
 type TabKey = 'basic' | 'education' | 'work' | 'skills' | 'awards' | 'admin';
@@ -140,6 +164,21 @@ export const ProfileScreen = (): JSX.Element => {
   const navigation = useNavigation();
   const { data } = useProfile();
   const saveMut = useSaveProfile();
+  const mobileMut = useUpdateMobile();
+  const otpMut = useVerifyMobileOtp();
+  const emailMut = useUpdateEmail();
+  const sectionsMut = useSaveSections();
+  const uploadDocMut = useUploadDocument();
+  const addVideoMut = useAddVideoResume();
+  const delVideoMut = useDeleteVideoResume();
+  const picMut = useUpdateProfilePic();
+  const delDocMut = useDeleteDocument();
+  const { data: resumesRaw } = useResumes();
+  const { data: templatesRaw } = useResumeTemplates();
+  const genMut = useGenerateResume();
+  const draftMut = useSaveDraftResume();
+  const updResMut = useUpdateResume();
+  const delResMut = useDeleteResume();
 
   const [P, setP] = useState<StudentProfile | null>(null);
   const [orig, setOrig] = useState<StudentProfile | null>(null);
@@ -161,7 +200,62 @@ export const ProfileScreen = (): JSX.Element => {
     channel: 'sms' | 'email';
     target: string;
   } | null>(null);
-  const [resumes, setResumes] = useState<ResumeEntry[]>(INITIAL_RESUMES);
+  // Résumés + templates come from the backend; the builder writes back via callbacks.
+  const resumeTemplates = useMemo<{ id: number; name: string }[]>(
+    () => ((templatesRaw ?? []) as ApiResumeTemplate[]).map((t) => ({ id: t.id, name: t.name })),
+    [templatesRaw],
+  );
+  const resumes = useMemo<ResumeEntry[]>(
+    () =>
+      ((resumesRaw ?? []) as ApiStudentResume[]).map((r) => ({
+        id: String(r.id),
+        resumeId: r.id,
+        templateId: r.template_id,
+        name: r.title || 'Untitled résumé',
+        template: resumeTemplates.find((t) => t.id === r.template_id)?.name ?? 'Classic',
+        status: r.status === 'draft' ? 'draft' : 'saved',
+        updated: r.updated_at ? 'recently' : 'just now',
+      })),
+    [resumesRaw, resumeTemplates],
+  );
+  const persistResume = async (args: {
+    resumeId?: number;
+    templateId: number;
+    title: string;
+    selection: string;
+    draft: boolean;
+  }): Promise<number | undefined> => {
+    const input = {
+      template_id: String(args.templateId),
+      title: args.title,
+      selection: args.selection,
+    };
+    const ridOf = (res: unknown): number | undefined =>
+      (res as { data?: { resume_id?: number } })?.data?.resume_id;
+    // Server-side PDF generation (generate/update) currently 500s on the backend, so on
+    // failure we still persist the résumé as a draft — the in-app "Download PDF" makes the
+    // real file locally regardless.
+    if (args.resumeId != null) {
+      try {
+        await updResMut.mutateAsync({ id: args.resumeId, ...input });
+      } catch {
+        await draftMut.mutateAsync(input);
+        showToast('Saved (server PDF unavailable — use Download PDF)');
+      }
+      return args.resumeId;
+    }
+    if (args.draft) return ridOf(await draftMut.mutateAsync(input));
+    try {
+      return ridOf(await genMut.mutateAsync(input));
+    } catch {
+      const res = await draftMut.mutateAsync(input);
+      showToast('Saved (server PDF unavailable — use Download PDF)');
+      return ridOf(res);
+    }
+  };
+  const deleteResume = async (rid: number): Promise<void> => {
+    await delResMut.mutateAsync(rid);
+  };
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
 
   const onBack = (): void => {
@@ -189,7 +283,9 @@ export const ProfileScreen = (): JSX.Element => {
 
   const startEdit = (): void => {
     if (!P) return;
-    const d = clone(P);
+    // "—" is the read placeholder for empty API values; clear it so edit inputs are
+    // blank and don't fail validators (e.g. a dash isn't a valid URL).
+    const d = JSON.parse(JSON.stringify(P).replace(/"—"/g, '""')) as StudentProfile;
     d.contact.phone = mDigits10(P.contact.phone);
     d.guardians = d.guardians.map((g) => ({ ...g, phone: g.phone ? mDigits10(g.phone) : '' }));
     d.education = d.education.map((e) => {
@@ -214,44 +310,55 @@ export const ProfileScreen = (): JSX.Element => {
     const add = (k: string, msg: string | null): void => {
       if (msg) e[k] = msg;
     };
-    add('contact.personalEmail', MVAL.emailOpt(draft.contact.personalEmail));
-    add('contact.phone', MVAL.phone(draft.contact.phone));
-    add('personal.nationality', MVAL.required(draft.personal.nationality));
-    (Object.keys(draft.links) as (keyof typeof draft.links)[]).forEach((k) =>
-      add('links.' + k, MVAL.url(draft.links[k])),
-    );
-    draft.guardians.forEach((g, i) => {
-      add(`guardians.${i}.name`, MVAL.required(g.name));
-      add(`guardians.${i}.phone`, MVAL.phoneOpt(g.phone));
-    });
-    draft.education.forEach((ed, i) => {
-      add(`education.${i}.institution`, MVAL.required(ed.institution));
-      add(`education.${i}.detail`, MVAL.required(ed.detail));
-    });
-    draft.experience.forEach((ex, i) => {
-      add(`experience.${i}.role`, MVAL.required(ex.role));
-      add(`experience.${i}.org`, MVAL.required(ex.org));
-    });
-    draft.projects.forEach((p, i) => {
-      add(`projects.${i}.name`, MVAL.required(p.name));
-      add(`projects.${i}.link`, MVAL.url(p.link));
-    });
-    draft.skillGroups.forEach((grp, gi) => {
-      add(`skillGroups.${gi}.category`, MVAL.required(grp.category));
-      grp.items.forEach((sk, si) =>
-        add(`skillGroups.${gi}.items.${si}.name`, MVAL.required(sk.name)),
+    // Per-section editing: only validate the tab being edited so other tabs (which may
+    // be empty after a backend wipe) never block this tab's save.
+    if (tab === 'basic') {
+      add('contact.personalEmail', MVAL.emailOpt(draft.contact.personalEmail));
+      add('contact.phone', MVAL.phone(draft.contact.phone));
+      (Object.keys(draft.links) as (keyof typeof draft.links)[]).forEach((k) =>
+        add('links.' + k, MVAL.url(draft.links[k])),
       );
-    });
-    draft.achievements.awards.forEach((a, i) => {
-      add(`awards.${i}.title`, MVAL.required(a.title));
-      add(`awards.${i}.year`, MVAL.year(a.year));
-    });
-    draft.achievements.certifications.forEach((c, i) =>
-      add(`certs.${i}.name`, MVAL.required(c.name)),
-    );
-    draft.achievements.activities.forEach((a, i) => add(`act.${i}.name`, MVAL.required(a.name)));
+      draft.guardians.forEach((g, i) => {
+        add(`guardians.${i}.name`, MVAL.required(g.name));
+        add(`guardians.${i}.phone`, MVAL.phoneOpt(g.phone));
+      });
+    }
+    if (tab === 'education') {
+      draft.education.forEach((ed, i) => {
+        add(`education.${i}.institution`, MVAL.required(ed.institution));
+        add(`education.${i}.detail`, MVAL.required(ed.detail));
+      });
+    }
+    if (tab === 'work') {
+      draft.experience.forEach((ex, i) => {
+        add(`experience.${i}.role`, MVAL.required(ex.role));
+        add(`experience.${i}.org`, MVAL.required(ex.org));
+      });
+      draft.projects.forEach((p, i) => {
+        add(`projects.${i}.name`, MVAL.required(p.name));
+        add(`projects.${i}.link`, MVAL.url(p.link));
+      });
+    }
+    if (tab === 'skills') {
+      draft.skillGroups.forEach((grp, gi) => {
+        add(`skillGroups.${gi}.category`, MVAL.required(grp.category));
+        grp.items.forEach((sk, si) =>
+          add(`skillGroups.${gi}.items.${si}.name`, MVAL.required(sk.name)),
+        );
+      });
+    }
+    if (tab === 'awards') {
+      draft.achievements.awards.forEach((a, i) => {
+        add(`awards.${i}.title`, MVAL.required(a.title));
+        add(`awards.${i}.year`, MVAL.year(a.year));
+      });
+      draft.achievements.certifications.forEach((c, i) =>
+        add(`certs.${i}.name`, MVAL.required(c.name)),
+      );
+      draft.achievements.activities.forEach((a, i) => add(`act.${i}.name`, MVAL.required(a.name)));
+    }
     return e;
-  }, [editing, draft]);
+  }, [editing, draft, tab]);
   const errCount = Object.keys(errs).length;
   const eShow = (k: string): string | null => (triedSave ? (errs[k] ?? null) : null);
 
@@ -262,10 +369,11 @@ export const ProfileScreen = (): JSX.Element => {
       return;
     }
     const np = clone(draft);
-    if (String(np.contact.personalEmail || '') !== String(P.contact.personalEmail || ''))
-      np.contact.personalEmailVerified = false;
-    if (mDigits10(np.contact.phone) !== mDigits10(P.contact.phone))
-      np.contact.phoneVerified = false;
+    const emailChanged =
+      String(np.contact.personalEmail || '') !== String(P.contact.personalEmail || '');
+    const phoneChanged = mDigits10(np.contact.phone) !== mDigits10(P.contact.phone);
+    if (emailChanged) np.contact.personalEmailVerified = false;
+    if (phoneChanged) np.contact.phoneVerified = false;
     np.contact.phone = mFmtPhone(np.contact.phone) || np.contact.phone;
     np.guardians = np.guardians.map((g) => ({
       ...g,
@@ -284,22 +392,139 @@ export const ProfileScreen = (): JSX.Element => {
     setP(np);
     setEditing(false);
     setTriedSave(false);
-    saveMut.mutate(np);
+    // updateProfile covers the Basic-tab scalars and the Work-tab summary/links.
+    if (tab === 'basic' || tab === 'work') saveMut.mutate(np);
+    // Per-section list writes hit their own endpoints (add/update/delete by diff).
+    // 'basic' carries Languages; 'work' carries Experience + Projects; etc.
+    if (tab !== 'admin') sectionsMut.mutate({ tab, orig: orig ?? P, next: np });
+    // Mobile/email are NOT part of updateProfile — they have their own OTP/link flow.
+    if (phoneChanged) void startMobileVerify(np.contact.phone);
+    if (emailChanged) void startEmailVerify(np.contact.personalEmail);
   };
   const cancel = (): void => {
     setEditing(false);
     setTriedSave(false);
   };
 
+  // Mobile = updateMobile (sends OTP to the number) → OTP sheet → otpVerify.
+  // Email = updateEmail (sends a verification LINK; no in-app OTP step).
+  const startMobileVerify = async (mobile: string): Promise<void> => {
+    const m = mDigits10(mobile);
+    if (m.length < 10) return;
+    try {
+      await mobileMut.mutateAsync(m);
+      setOtp({ field: 'phone', channel: 'sms', target: m });
+    } catch {
+      // failure already surfaced via the global error popup
+    }
+  };
+  const startEmailVerify = async (email: string): Promise<void> => {
+    const e = String(email || '').trim();
+    if (!e) return;
+    try {
+      await emailMut.mutateAsync(e);
+      showToast(`Verification link sent to ${e}`);
+    } catch {
+      // failure already surfaced via the global error popup
+    }
+  };
   const verifyField = (field: 'personalEmail' | 'phone', channel: 'sms' | 'email'): void => {
     if (!P) return;
-    setOtp({ field, channel, target: P.contact[field] });
+    if (channel === 'sms') void startMobileVerify(P.contact.phone);
+    else void startEmailVerify(P.contact.personalEmail);
   };
   const onVerified = (): void => {
     if (!otp) return;
     const f = otp.field;
     setP((p) => (p ? { ...p, contact: { ...p.contact, [`${f}Verified`]: true } } : p));
     setOtp(null);
+    showToast('Mobile number verified');
+  };
+
+  // ── file uploads (separate endpoints; upload immediately, then refetch) ──
+  const pickProfilePic = async (): Promise<void> => {
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        showToast('Enable photo access to change your picture');
+        return;
+      }
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 0.8,
+      });
+      const a = res.canceled ? undefined : res.assets?.[0];
+      if (!a) return;
+      await picMut.mutateAsync({
+        uri: a.uri,
+        name: a.fileName ?? 'profile.jpg',
+        type: a.mimeType ?? 'image/jpeg',
+      });
+      showToast('Profile photo updated');
+    } catch {
+      showToast('Could not update the photo');
+    }
+  };
+  const pickVideoResume = async (): Promise<void> => {
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: 'video/*',
+        copyToCacheDirectory: true,
+      });
+      const a = res.canceled ? undefined : res.assets[0];
+      if (!a) return;
+      set('personal.videoResume', a.name); // optimistic so the edit card reflects it
+      await addVideoMut.mutateAsync({ uri: a.uri, name: a.name, type: a.mimeType ?? 'video/mp4' });
+      showToast('Video résumé uploaded');
+    } catch {
+      showToast('Could not upload the video');
+    }
+  };
+  const removeVideoResume = async (): Promise<void> => {
+    set('personal.videoResume', null);
+    try {
+      await delVideoMut.mutateAsync(undefined);
+      showToast('Video résumé removed');
+    } catch {
+      // failure already surfaced via the global error popup
+    }
+  };
+  const uploadDocument = async (): Promise<void> => {
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: 'application/pdf',
+        copyToCacheDirectory: true,
+      });
+      const a = res.canceled ? undefined : res.assets[0];
+      if (!a) return;
+      await uploadDocMut.mutateAsync({
+        uri: a.uri,
+        name: a.name,
+        type: a.mimeType ?? 'application/pdf',
+      });
+      showToast('Document submitted for review');
+    } catch {
+      showToast('Could not upload the document');
+    }
+  };
+  const deleteDocument = (id: number | undefined, label: string): void => {
+    if (id == null) return;
+    showConfirm({
+      title: 'Delete document',
+      message: `Remove "${label}"? This can't be undone.`,
+      confirmText: 'Delete',
+      destructive: true,
+      onConfirm: () => {
+        void (async () => {
+          try {
+            await delDocMut.mutateAsync(id);
+            showToast('Document deleted');
+          } catch {
+            // failure already surfaced via the global error popup
+          }
+        })();
+      },
+    });
   };
 
   const pendingFor = (path: string): boolean =>
@@ -373,7 +598,30 @@ export const ProfileScreen = (): JSX.Element => {
           )}
         </View>
         <View style={styles.heroIdRow}>
-          <Avatar initials={id.avatar} size={58} color="rgba(255,255,255,0.22)" />
+          {editing ? (
+            <Touchable
+              accessibilityLabel="Change profile photo"
+              onPress={pickProfilePic}
+              style={styles.heroAvatarTap}
+            >
+              <Avatar
+                initials={id.avatar}
+                size={58}
+                color="rgba(255,255,255,0.22)"
+                photo={id.photo}
+              />
+              <View style={styles.heroAvatarBadge}>
+                <Icon.edit size={10} color="#fff" />
+              </View>
+            </Touchable>
+          ) : (
+            <Avatar
+              initials={id.avatar}
+              size={58}
+              color="rgba(255,255,255,0.22)"
+              photo={id.photo}
+            />
+          )}
           <View style={{ flex: 1 }}>
             <Text style={styles.heroName}>{id.name}</Text>
             <Text style={styles.heroSub}>
@@ -471,6 +719,8 @@ export const ProfileScreen = (): JSX.Element => {
             verifyField={verifyField}
             pendingFor={pendingFor}
             setDoc={setDoc}
+            onAddVideo={pickVideoResume}
+            onRemoveVideo={removeVideoResume}
           />
         ) : null}
         {tab === 'education' ? (
@@ -520,14 +770,18 @@ export const ProfileScreen = (): JSX.Element => {
             setDoc={setDoc}
           />
         ) : null}
-        {tab === 'admin' ? <AdminTab P={P} /> : null}
+        {tab === 'admin' ? (
+          <AdminTab P={P} onUploadDocument={uploadDocument} onDeleteDocument={deleteDocument} />
+        ) : null}
       </ScrollView>
 
       {resume ? (
         <ResumeBuilder
           profile={P}
           resumes={resumes}
-          setResumes={setResumes}
+          templates={resumeTemplates}
+          onPersist={persistResume}
+          onDelete={deleteResume}
           onClose={() => setResume(false)}
         />
       ) : null}
@@ -538,6 +792,8 @@ export const ProfileScreen = (): JSX.Element => {
           target={otp.target}
           onClose={() => setOtp(null)}
           onVerified={onVerified}
+          verify={(code) => otpMut.mutateAsync({ mobile: otp.target, otp: code })}
+          onResend={() => mobileMut.mutateAsync(otp.target)}
         />
       ) : null}
     </View>
@@ -571,9 +827,13 @@ const BasicTab = ({
   eShow,
   verifyField,
   pendingFor,
+  onAddVideo,
+  onRemoveVideo,
 }: TabProps & {
   verifyField: (f: 'personalEmail' | 'phone', c: 'sms' | 'email') => void;
   pendingFor: (path: string) => boolean;
+  onAddVideo: () => void;
+  onRemoveVideo: () => void;
 }): JSX.Element => (
   <>
     <PCard title="Identity" icon={Icon.user} locked>
@@ -676,10 +936,7 @@ const BasicTab = ({
             {D.personal.videoResume}
           </Text>
           {editing ? (
-            <Touchable
-              accessibilityLabel="Remove video"
-              onPress={() => set('personal.videoResume', null)}
-            >
+            <Touchable accessibilityLabel="Remove video" onPress={onRemoveVideo}>
               <Icon.x size={15} color={ST.danger} />
             </Touchable>
           ) : (
@@ -695,7 +952,7 @@ const BasicTab = ({
           {editing ? (
             <Touchable
               accessibilityLabel="Add video"
-              onPress={() => set('personal.videoResume', 'video_resume.mp4 · 1:48')}
+              onPress={onAddVideo}
               style={styles.videoAddBtn}
             >
               <Icon.plus size={12} color={inkOn(ORANGE.solid)} />
@@ -1624,7 +1881,15 @@ const AwardsTab = ({
 );
 
 // ─────────────────────────────────── ADMIN ───────────────────────────────────
-const AdminTab = ({ P }: { P: StudentProfile }): JSX.Element => (
+const AdminTab = ({
+  P,
+  onUploadDocument,
+  onDeleteDocument,
+}: {
+  P: StudentProfile;
+  onUploadDocument: () => void;
+  onDeleteDocument: (id: number | undefined, label: string) => void;
+}): JSX.Element => (
   <>
     <PCard title="Fees" icon={Icon.grid} locked>
       <View style={styles.feeHead}>
@@ -1720,23 +1985,18 @@ const AdminTab = ({ P }: { P: StudentProfile }): JSX.Element => (
           ) : (
             <Text style={styles.awaitingPill}>Awaiting</Text>
           )}
+          <Touchable
+            accessibilityLabel={`Delete ${d.name}`}
+            onPress={() => onDeleteDocument(d.id, d.name)}
+            style={styles.docDelBtn}
+          >
+            <Icon.x size={13} color={ST.danger} />
+          </Touchable>
         </View>
       ))}
       <Touchable
         accessibilityLabel="Upload a document"
-        onPress={() => {
-          void (async () => {
-            try {
-              const res = await DocumentPicker.getDocumentAsync({
-                type: 'application/pdf',
-                copyToCacheDirectory: true,
-              });
-              if (!res.canceled && res.assets[0]) showToast('Document submitted for review');
-            } catch {
-              showToast('Could not open the file picker');
-            }
-          })();
-        }}
+        onPress={onUploadDocument}
         style={styles.uploadDocBtn}
       >
         <Icon.plus size={13} color={T.muted} />
@@ -1930,6 +2190,20 @@ const styles = StyleSheet.create({
   },
   heroBtnOutlineText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: '#fff' },
   heroIdRow: { flexDirection: 'row', alignItems: 'center', gap: 13 },
+  heroAvatarTap: { position: 'relative' },
+  heroAvatarBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: ORANGE.solid,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255,255,255,0.92)',
+  },
   heroName: { fontSize: 19, fontFamily: FONTS.sansBold, color: '#fff' },
   heroSub: { fontSize: 12, fontFamily: FONTS.mono, color: 'rgba(255,255,255,0.92)', marginTop: 2 },
   heroPills: { flexDirection: 'row', gap: 6, marginTop: 7, flexWrap: 'wrap' },
@@ -2303,6 +2577,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   docName: { flex: 1, fontSize: 13, color: T.ink },
+  docDelBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: T.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   verifiedPill: {
     flexDirection: 'row',
     alignItems: 'center',

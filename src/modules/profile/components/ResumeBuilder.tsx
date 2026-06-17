@@ -51,12 +51,23 @@ interface Section {
 export const ResumeBuilder = ({
   profile,
   resumes,
-  setResumes,
+  templates,
+  onPersist,
+  onDelete,
   onClose,
 }: {
   profile: StudentProfile;
   resumes: ResumeEntry[];
-  setResumes: (fn: (rs: ResumeEntry[]) => ResumeEntry[]) => void;
+  templates: { id: number; name: string }[];
+  /** Save to backend (generate / draft / update); resolves the backend resume id. */
+  onPersist: (args: {
+    resumeId?: number;
+    templateId: number;
+    title: string;
+    selection: string;
+    draft: boolean;
+  }) => Promise<number | undefined>;
+  onDelete: (resumeId: number) => Promise<void> | void;
   onClose: () => void;
 }): JSX.Element => {
   const P = profile;
@@ -92,7 +103,8 @@ export const ResumeBuilder = ({
   const [step, setStep] = useState<Step>(resumes.length ? 'list' : 'template');
   const [done, setDone] = useState(false);
   const [name, setName] = useState('');
-  const [editId, setEditId] = useState<string | null>(null);
+  const [resumeId, setResumeId] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
 
   const T2 = TEMPLATES.find((t) => t.k === tpl) ?? TEMPLATES[0]!;
@@ -123,38 +135,60 @@ export const ResumeBuilder = ({
   };
 
   const startNew = (): void => {
-    setEditId(null);
+    setResumeId(null);
     setName('');
     setTpl('classic');
     setOn(new Set(SECTIONS.map((s) => s.k)));
     setStep('template');
   };
   const openExisting = (r: ResumeEntry): void => {
-    setEditId(r.id);
+    setResumeId(r.resumeId ?? null);
     setName(r.name);
     const t = TEMPLATES.find((x) => x.label === r.template);
     if (t) setTpl(t.k);
     setStep('preview');
   };
-  const removeResume = (id: string): void => setResumes((rs) => rs.filter((r) => r.id !== id));
-  const persist = (status: 'saved' | 'draft'): void => {
-    const nm = name.trim() || 'Untitled résumé';
-    if (editId) {
-      setResumes((rs) =>
-        rs.map((r) =>
-          r.id === editId ? { ...r, name: nm, template: T2.label, status, updated: 'just now' } : r,
-        ),
-      );
-    } else {
-      const id = 'r' + Date.now();
-      setResumes((rs) => [
-        { id, name: nm, template: T2.label, status, updated: 'just now' },
-        ...rs,
-      ]);
-      setEditId(id);
+  const removeResume = (r: ResumeEntry): void => {
+    if (r.resumeId != null) void onDelete(r.resumeId);
+  };
+
+  // The backend wants a JSON `selection` of which sections/items to include.
+  // ⚠️ The exact schema isn't documented; this is a best-effort shape — confirm
+  // with the backend on first test and adjust if it 404s ("invalid selection").
+  const buildSelection = (): string =>
+    JSON.stringify({
+      sections: SECTIONS.filter((s) => has(s.k)).map((s) => s.k),
+      items: Object.fromEntries(
+        SECTIONS.filter((s) => s.items && has(s.k)).map((s) => [
+          s.k,
+          (s.items as string[]).filter((_, i) => pick[s.k]?.[i]),
+        ]),
+      ),
+    });
+  const resolveTemplateId = (): number =>
+    templates.find((t) => t.name.toLowerCase() === T2.label.toLowerCase())?.id ??
+    templates[0]?.id ??
+    1;
+
+  const persist = async (status: 'saved' | 'draft'): Promise<void> => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const newId = await onPersist({
+        resumeId: resumeId ?? undefined,
+        templateId: resolveTemplateId(),
+        title: name.trim() || 'My Resume',
+        selection: buildSelection(),
+        draft: status === 'draft',
+      });
+      if (newId != null) setResumeId(newId);
+      setSavedMsg(status === 'draft' ? 'Saved to drafts' : 'Résumé saved');
+      setTimeout(() => setSavedMsg(''), 2200);
+    } catch {
+      // failure already surfaced via the global error popup
+    } finally {
+      setSaving(false);
     }
-    setSavedMsg(status === 'draft' ? 'Saved to drafts' : 'Résumé saved');
-    setTimeout(() => setSavedMsg(''), 2200);
   };
 
   const download = async (): Promise<void> => {
@@ -283,7 +317,7 @@ export const ResumeBuilder = ({
                             </Touchable>
                             <Touchable
                               accessibilityLabel="Delete"
-                              onPress={() => removeResume(r.id)}
+                              onPress={() => removeResume(r)}
                               style={styles.rowBtn}
                             >
                               <Icon.x size={14} color={ST.danger} />
@@ -623,18 +657,20 @@ export const ResumeBuilder = ({
                   />
                   <Touchable
                     accessibilityLabel="Save draft"
-                    onPress={() => persist('draft')}
+                    onPress={() => void persist('draft')}
                     style={styles.draftBtnSm}
                   >
                     <Text style={styles.draftText}>Save draft</Text>
                   </Touchable>
                   <Touchable
                     accessibilityLabel="Save"
-                    onPress={() => persist('saved')}
+                    onPress={() => void persist('saved')}
                     style={[styles.saveBtnSm, { backgroundColor: AC.solid }]}
                   >
                     <Icon.check size={13} color={inkOn(AC.solid)} />
-                    <Text style={[styles.saveBtnSmText, { color: inkOn(AC.solid) }]}>Save</Text>
+                    <Text style={[styles.saveBtnSmText, { color: inkOn(AC.solid) }]}>
+                      {saving ? 'Saving…' : 'Save'}
+                    </Text>
                   </Touchable>
                 </View>
                 <SolidButton
