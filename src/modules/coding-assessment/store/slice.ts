@@ -8,6 +8,8 @@ import type { Language, ProblemResult, SubmissionRecord } from '../types';
 
 export interface ActiveSession {
   testId: string;
+  numericTestId: number;
+  collegeSubjectMappingId?: number;
   secs: number;
   running: boolean;
   autoSubmitted: boolean;
@@ -26,6 +28,8 @@ const initialState: CodingAssessmentState = { session: null };
 
 interface InitSessionPayload {
   testId: string;
+  numericTestId: number;
+  collegeSubjectMappingId?: number;
   secs: number;
   langs: Language[];
   codes: string[];
@@ -36,9 +40,11 @@ const slice = createSlice({
   initialState,
   reducers: {
     initSession: (state, action: PayloadAction<InitSessionPayload>) => {
-      const { testId, secs, langs, codes } = action.payload;
+      const { testId, numericTestId, collegeSubjectMappingId, secs, langs, codes } = action.payload;
       state.session = {
         testId,
+        numericTestId,
+        collegeSubjectMappingId,
         secs,
         running: false,
         autoSubmitted: false,

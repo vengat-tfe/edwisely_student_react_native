@@ -1,7 +1,16 @@
 // The in-app coding test: timed editor, run/submit, problem navigation.
 // All mutable test state (codes, results, langs, timer) lives in Redux.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
@@ -10,6 +19,11 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { Icon } from '../components/icons';
 import { useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
+import {
+  COMPILER_IDS,
+  codingAssessmentApi,
+  mapSubmitResult,
+} from '../services/codingAssessmentApi';
 import {
   addSubmission,
   clearSession,
@@ -24,20 +38,15 @@ import {
 import { T, FONTS, diffColor, diffBg, formatTime } from '../theme';
 import type {
   CodingAssessmentStackParamList,
-  Example,
   Language,
   Problem,
   ResultSubTab,
-  TestCase,
   TestTab,
 } from '../types';
 
 type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentTest'>;
 
 // ─── helpers ────────────────────────────────────────────────────────────────
-
-const isEdited = (code: string, starter: string): boolean =>
-  code !== starter && code.length > starter.length + 8;
 
 // ─── sub-components (defined outside to avoid remounting on parent re-render) ─
 
@@ -47,12 +56,12 @@ interface ProblemPaneProps {
     title: string;
     difficulty: string;
     topic: string;
-    acceptance: string;
+    acceptance?: string;
     marks: number;
     statement: string;
-    examples: { in: string; out: string; note?: string }[];
-    constraints: string[];
-    hint: string;
+    examples?: { in: string; out: string; note?: string }[];
+    constraints?: string[];
+    hint?: string;
   };
   hintOpen: boolean;
   onToggleHint: () => void;
@@ -105,7 +114,9 @@ const ProblemPane = ({ pi, problem, hintOpen, onToggleHint }: ProblemPaneProps) 
           </Text>
         </View>
         <Text style={paneStyles.topicTx}>{problem.topic}</Text>
-        <Text style={paneStyles.topicTx}>· Acc. {problem.acceptance}</Text>
+        {problem.acceptance ? (
+          <Text style={paneStyles.topicTx}>· Acc. {problem.acceptance}</Text>
+        ) : null}
         <Text style={paneStyles.ptsTx}>{problem.marks} pts</Text>
       </View>
       <View style={{ marginBottom: 4 }}>
@@ -117,8 +128,8 @@ const ProblemPane = ({ pi, problem, hintOpen, onToggleHint }: ProblemPaneProps) 
           </View>
         ))}
       </View>
-      <Text style={paneStyles.sectionLabel}>EXAMPLES</Text>
-      {problem.examples.map((ex, i) => (
+      {(problem.examples ?? []).length > 0 && <Text style={paneStyles.sectionLabel}>EXAMPLES</Text>}
+      {(problem.examples ?? []).map((ex, i) => (
         <View key={i} style={paneStyles.exRow}>
           <Text style={paneStyles.exKey}>Example {i + 1}</Text>
           <Text style={paneStyles.exLine}>
@@ -136,9 +147,11 @@ const ProblemPane = ({ pi, problem, hintOpen, onToggleHint }: ProblemPaneProps) 
           ) : null}
         </View>
       ))}
-      <Text style={[paneStyles.sectionLabel, { marginTop: 14 }]}>CONSTRAINTS</Text>
+      {(problem.constraints ?? []).length > 0 && (
+        <Text style={[paneStyles.sectionLabel, { marginTop: 14 }]}>CONSTRAINTS</Text>
+      )}
       <View style={{ gap: 6, marginBottom: 16 }}>
-        {problem.constraints.map((c, i) => (
+        {(problem.constraints ?? []).map((c, i) => (
           <View key={i} style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start' }}>
             <View style={paneStyles.bullet} />
             <Text style={paneStyles.constraintTx}>
@@ -147,16 +160,20 @@ const ProblemPane = ({ pi, problem, hintOpen, onToggleHint }: ProblemPaneProps) 
           </View>
         ))}
       </View>
-      <Touchable onPress={onToggleHint} style={paneStyles.hintBtn}>
-        <Icon name="bulb" size={15} color={T.warning} />
-        <Text style={paneStyles.hintBtnTx}>{hintOpen ? 'Hide hint' : 'Show hint'}</Text>
-        <Icon name={hintOpen ? 'chevD' : 'chevR'} size={15} color={T.mutedSoft} />
-      </Touchable>
-      {hintOpen && (
-        <View style={paneStyles.hintBox}>
-          <Text style={paneStyles.hintTx}>{problem.hint}</Text>
-        </View>
-      )}
+      {problem.hint ? (
+        <>
+          <Touchable onPress={onToggleHint} style={paneStyles.hintBtn}>
+            <Icon name="bulb" size={15} color={T.warning} />
+            <Text style={paneStyles.hintBtnTx}>{hintOpen ? 'Hide hint' : 'Show hint'}</Text>
+            <Icon name={hintOpen ? 'chevD' : 'chevR'} size={15} color={T.mutedSoft} />
+          </Touchable>
+          {hintOpen && (
+            <View style={paneStyles.hintBox}>
+              <Text style={paneStyles.hintTx}>{problem.hint}</Text>
+            </View>
+          )}
+        </>
+      ) : null}
     </ScrollView>
   );
 };
@@ -655,7 +672,7 @@ interface ResultPaneProps {
   pi: number;
   problem: {
     tests: { in: string; exp: string }[];
-    hiddenCount: number;
+    hiddenCount?: number;
     examples: { in: string; out: string }[];
   };
   session: {
@@ -689,8 +706,8 @@ const TestResultSection = ({
   if (!r || (!r.ran && !r.submitted)) {
     return (
       <Text style={resStyles.emptyTx}>
-        Run your code against the {problem.tests.length} sample tests, or Submit to run all{' '}
-        {problem.tests.length + problem.hiddenCount}. Results show here.
+        Run your code against the {problem.tests.length} sample tests, or Submit to run the full
+        test suite. Results show here.
       </Text>
     );
   }
@@ -738,8 +755,7 @@ const TestResultSection = ({
       )}
       {!r.submitted && (
         <Text style={resStyles.hiddenNote}>
-          These are the sample tests only. Tap Submit to run the full hidden suite (
-          {problem.hiddenCount} more).
+          These are the sample tests only. Tap Submit to run the full hidden suite.
         </Text>
       )}
     </View>
@@ -961,6 +977,8 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
 
   // Timer
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Tracks when the student started the current problem (for time_spent in API 3)
+  const problemStartTimeRef = useRef<number>(Date.now());
   useEffect(() => {
     timerRef.current = setInterval(() => dispatch(tick()), 1000);
     return () => {
@@ -1005,107 +1023,186 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   const selectedLang = (session.langs[pi] ?? test.languages[0]) as Language;
 
   const handleSwitchLang = (lang: Language) => {
-    const currentStarter = prob.starter[selectedLang] ?? '';
+    const currentStarter = prob.starter?.[selectedLang] ?? '';
     const wasStarter = code === currentStarter || code === '';
     dispatch(setLang({ pi, lang }));
-    if (wasStarter) dispatch(setCode({ pi, code: prob.starter[lang] ?? '' }));
+    if (wasStarter) dispatch(setCode({ pi, code: prob.starter?.[lang] ?? '' }));
   };
 
-  const handleReset = () => dispatch(setCode({ pi, code: prob.starter[selectedLang] ?? '' }));
+  const handleReset = () => dispatch(setCode({ pi, code: prob.starter?.[selectedLang] ?? '' }));
 
-  const handleRun = () => {
+  const getTimeSpent = () => Math.round((Date.now() - problemStartTimeRef.current) / 1000);
+
+  const handleRun = async () => {
     if (session.running) return;
+    if (!code.trim()) {
+      Alert.alert('No Code', 'Write your solution in the editor before running.');
+      return;
+    }
+    const capturedPi = pi;
     dispatch(setRunning(true));
     setTab('result');
     setCaseTab('result');
-    setTimeout(() => {
-      const starter = prob.starter[selectedLang] ?? '';
-      const edited = isEdited(code, starter);
-      const ran = prob.tests.map((tc: TestCase) => ({ ...tc, pass: edited }));
+    const timeSpent = getTimeSpent();
+    // API 3: fire-and-forget activity tracking
+    codingAssessmentApi
+      .trackActivity({
+        testId: session.numericTestId,
+        problemId: parseInt(prob.id, 10),
+        actionType: 5,
+        timeSpent,
+      })
+      .catch(() => {});
+    try {
+      // API 4: run test cases (submission_type=2)
+      const result = await codingAssessmentApi.submitCode({
+        testId: session.numericTestId,
+        problemId: parseInt(prob.id, 10),
+        sphereEngineProblemId: prob.sphereEngineProblemId,
+        sourceCode: code,
+        compilerId: COMPILER_IDS[selectedLang] ?? prob.languageId,
+        submissionType: 2,
+        collegeSubjectMappingId: session.collegeSubjectMappingId,
+      });
+      dispatch(setResult({ pi: capturedPi, result: mapSubmitResult(result, 'run') }));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Run failed. Please try again.';
+      Alert.alert('Run Failed', msg);
       dispatch(
         setResult({
-          pi,
-          result: {
-            submitted: false,
-            passed: ran.filter((r: { pass: boolean }) => r.pass).length,
-            total: ran.length,
-            mode: 'run',
-            ran,
-          },
+          pi: capturedPi,
+          result: { submitted: false, passed: 0, total: 0, mode: 'run' },
         }),
       );
+    } finally {
       dispatch(setRunning(false));
-    }, 650);
+    }
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (session.running) return;
+    if (!code.trim()) {
+      Alert.alert('No Code', 'Write your solution in the editor before submitting.');
+      return;
+    }
+    const capturedPi = pi;
     dispatch(setRunning(true));
     setTab('result');
     setCaseTab('result');
-    setTimeout(() => {
-      const starter = prob.starter[selectedLang] ?? '';
-      const edited = isEdited(code, starter);
-      const total = prob.tests.length + prob.hiddenCount;
-      const passed = edited ? total : Math.round(total * 0.4);
-      const len = code.length;
-      const runtimeMs = 36 + (len % 90);
-      const memMb = parseFloat((10 + (len % 7) + (len % 10) / 10).toFixed(1));
-      dispatch(
-        setResult({
-          pi,
-          result: { submitted: true, passed, total, runtimeMs, memMb, mode: 'submit' },
-        }),
-      );
+    const timeSpent = getTimeSpent();
+    // API 3: fire-and-forget activity tracking
+    codingAssessmentApi
+      .trackActivity({
+        testId: session.numericTestId,
+        problemId: parseInt(prob.id, 10),
+        actionType: 6,
+        timeSpent,
+      })
+      .catch(() => {});
+    try {
+      // API 4: full submit (submission_type=1)
+      const result = await codingAssessmentApi.submitCode({
+        testId: session.numericTestId,
+        problemId: parseInt(prob.id, 10),
+        sphereEngineProblemId: prob.sphereEngineProblemId,
+        sourceCode: code,
+        compilerId: COMPILER_IDS[selectedLang] ?? prob.languageId,
+        submissionType: 1,
+        collegeSubjectMappingId: session.collegeSubjectMappingId,
+      });
+      const mapped = mapSubmitResult(result, 'submit');
+      dispatch(setResult({ pi: capturedPi, result: mapped }));
       dispatch(
         addSubmission({
-          pi,
+          pi: capturedPi,
           sub: {
-            id: `sub-${Date.now()}-${pi}`,
+            id: String(result.submissionId),
             lang: selectedLang,
-            passed,
-            total,
-            runtimeMs,
-            memMb,
+            passed: mapped.passed,
+            total: mapped.total,
+            runtimeMs: result.runtimeMs,
+            memMb: result.memMb,
             code,
           },
         }),
       );
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Submission failed. Please try again.';
+      Alert.alert('Submission Failed', msg);
+      dispatch(
+        setResult({
+          pi: capturedPi,
+          result: { submitted: false, passed: 0, total: 0, mode: 'submit' },
+        }),
+      );
+    } finally {
       dispatch(setRunning(false));
-    }, 850);
+    }
   };
 
-  const handleRunCustom = () => {
+  const handleRunCustom = async () => {
     if (session.running) return;
     const input = session.customInputs[pi]?.trim() ?? '';
-    if (!input) return;
+    if (!input) {
+      Alert.alert('No Input', 'Enter your custom input before running.');
+      return;
+    }
+    if (!code.trim()) {
+      Alert.alert('No Code', 'Write your solution in the editor before running.');
+      return;
+    }
+    const capturedPi = pi;
     dispatch(setRunning(true));
     setTab('result');
     setCaseTab('custom');
-    setTimeout(() => {
-      const starter = prob.starter[selectedLang] ?? '';
-      const edited = isEdited(code, starter);
-      const norm = (s: string) => s.replace(/\s+/g, '');
-      const match =
-        prob.tests.find((tc: TestCase) => norm(tc.in) === norm(input)) ??
-        prob.examples.find((ex: Example) => norm(ex.in) === norm(input));
-      const output = !edited
-        ? null
-        : match
-          ? (('exp' in match ? match.exp : match.out) ?? null)
-          : (prob.examples[0]?.out ?? '[ ]');
-      const existing = session.results[pi];
+    const timeSpent = getTimeSpent();
+    // API 3: fire-and-forget activity tracking
+    codingAssessmentApi
+      .trackActivity({
+        testId: session.numericTestId,
+        problemId: parseInt(prob.id, 10),
+        actionType: 4,
+        timeSpent,
+      })
+      .catch(() => {});
+    try {
+      // API 4: run custom input (submission_type=3)
+      const result = await codingAssessmentApi.submitCode({
+        testId: session.numericTestId,
+        problemId: parseInt(prob.id, 10),
+        sphereEngineProblemId: prob.sphereEngineProblemId,
+        sourceCode: code,
+        compilerId: COMPILER_IDS[selectedLang] ?? prob.languageId,
+        submissionType: 3,
+        inputData: input,
+        collegeSubjectMappingId: session.collegeSubjectMappingId,
+      });
+      const existing = session.results[capturedPi];
       dispatch(
         setResult({
-          pi,
+          pi: capturedPi,
           result: {
             ...(existing ?? { submitted: false, passed: 0, total: 0, mode: 'custom' }),
-            custom: { input, output, simulated: !match, needsCode: !edited },
+            ...mapSubmitResult(result, 'custom', input),
           },
         }),
       );
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Run failed. Please try again.';
+      Alert.alert('Run Failed', msg);
+      const existing = session.results[capturedPi];
+      dispatch(
+        setResult({
+          pi: capturedPi,
+          result: {
+            ...(existing ?? { submitted: false, passed: 0, total: 0, mode: 'custom' }),
+            custom: { input, output: null, simulated: false, needsCode: false },
+          },
+        }),
+      );
+    } finally {
       dispatch(setRunning(false));
-    }, 600);
+    }
   };
 
   const handleFinish = () => {
@@ -1214,7 +1311,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
             onChangeCustomInput={(v) => dispatch(setCustomInput({ pi, input: v }))}
             onRunCustom={handleRunCustom}
             onUseExample={() => {
-              const ex = prob.examples[0];
+              const ex = prob.examples?.[0];
               if (ex) dispatch(setCustomInput({ pi, input: ex.in }));
             }}
             onToggleSub={(sid) => setOpenSubId((prev) => (prev === sid ? null : sid))}
@@ -1249,6 +1346,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
                     key={p.id}
                     onPress={() => {
                       setPi(i);
+                      problemStartTimeRef.current = Date.now();
                       setTab('problem');
                       setHintOpen(false);
                       setProbSheetOpen(false);

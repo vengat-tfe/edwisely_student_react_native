@@ -134,12 +134,16 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
         : 0;
   const earnedMark = r?.submitted ? Math.round((r.passed / r.total) * prob.marks) : 0;
   const rubricBarColor = rubricLevel === 2 ? T.success : rubricLevel === 1 ? T.warning : T.lineSoft;
-  const rubricTotal = graded.rubric.reduce(
-    (s: number, c: RubricCriterion) =>
-      s + (rubricLevel === 2 ? c.m : rubricLevel === 1 ? Math.round(c.m * 0.6) : 0),
-    0,
-  );
-  const rubricMax = graded.rubric.reduce((s: number, c: RubricCriterion) => s + c.m, 0);
+  const rubricTotal = graded
+    ? graded.rubric.reduce(
+        (s: number, c: RubricCriterion) =>
+          s + (rubricLevel === 2 ? c.m : rubricLevel === 1 ? Math.round(c.m * 0.6) : 0),
+        0,
+      )
+    : 0;
+  const rubricMax = graded
+    ? graded.rubric.reduce((s: number, c: RubricCriterion) => s + c.m, 0)
+    : 0;
 
   const feedbackText =
     r?.submitted && r.passed === r.total
@@ -229,11 +233,13 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
             </View>
 
             {/* Rubric */}
-            <View style={styles.rubricHeader}>
-              <Icon name="target" size={14} color={T.mutedSoft} />
-              <Text style={styles.rubricHeaderTx}>MARKING RUBRIC</Text>
-            </View>
-            {graded.rubric.map((crit: RubricCriterion, ci: number) => {
+            {graded && (
+              <View style={styles.rubricHeader}>
+                <Icon name="target" size={14} color={T.mutedSoft} />
+                <Text style={styles.rubricHeaderTx}>MARKING RUBRIC</Text>
+              </View>
+            )}
+            {(graded?.rubric ?? []).map((crit: RubricCriterion, ci: number) => {
               const critEarned =
                 rubricLevel === 2 ? crit.m : rubricLevel === 1 ? Math.round(crit.m * 0.6) : 0;
               const filledSegs = rubricLevel === 2 ? 3 : rubricLevel === 1 ? 1 : 0;
@@ -289,7 +295,7 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
                 <Icon name="check" size={12} color={T.success} strokeWidth={2.5} />
                 <Text style={[styles.colorCardTitle, { color: T.success }]}>STRENGTHS</Text>
               </View>
-              {graded.strengths.map((s: string, i: number) => (
+              {(graded?.strengths ?? []).map((s: string, i: number) => (
                 <View key={i} style={styles.bulletRow}>
                   <Text style={[styles.bullet, { color: T.success }]}>•</Text>
                   <Text style={[styles.bulletTx, { color: T.success }]}>{s}</Text>
@@ -305,7 +311,7 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
                   AREAS FOR IMPROVEMENT
                 </Text>
               </View>
-              {graded.improve.map((s: string, i: number) => (
+              {(graded?.improve ?? []).map((s: string, i: number) => (
                 <View key={i} style={styles.bulletRow}>
                   <Text style={[styles.bullet, { color: T.warning }]}>•</Text>
                   <Text style={[styles.bulletTx, { color: T.warning }]}>{s}</Text>
@@ -429,11 +435,13 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
                 </Text>
               </View>
               <Text style={styles.topicTx}>{prob.topic}</Text>
-              <Text style={styles.topicTx}>· Acc. {prob.acceptance}</Text>
+              {prob.acceptance ? (
+                <Text style={styles.topicTx}>· Acc. {prob.acceptance}</Text>
+              ) : null}
             </View>
             <Text style={styles.stmtTx}>{prob.statement}</Text>
-            <Text style={styles.sectionLabel}>EXAMPLES</Text>
-            {prob.examples.map((ex: Example, i: number) => (
+            {(prob.examples ?? []).length > 0 && <Text style={styles.sectionLabel}>EXAMPLES</Text>}
+            {(prob.examples ?? []).map((ex: Example, i: number) => (
               <View key={i} style={styles.exRow}>
                 <Text style={styles.exKey}>Example {i + 1}</Text>
                 <Text style={styles.exLine}>
@@ -447,8 +455,10 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
                 {ex.note ? <Text style={styles.exNote}>{ex.note}</Text> : null}
               </View>
             ))}
-            <Text style={[styles.sectionLabel, { marginTop: 14 }]}>CONSTRAINTS</Text>
-            {prob.constraints.map((c: string, i: number) => (
+            {(prob.constraints ?? []).length > 0 && (
+              <Text style={[styles.sectionLabel, { marginTop: 14 }]}>CONSTRAINTS</Text>
+            )}
+            {(prob.constraints ?? []).map((c: string, i: number) => (
               <View key={i} style={styles.constraintRow}>
                 <View style={styles.constraintBullet} />
                 <Text style={styles.constraintTx}>{c}</Text>

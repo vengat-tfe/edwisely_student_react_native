@@ -1,294 +1,340 @@
-// 🔧 FAKE API — replace each body with a real api.get/post(...) call when the
-// backend is ready. Do NOT change the function names or return types.
-// Search "FAKE API" in the repo to find every spot to swap.
+import { api } from '@core/api';
 
-import type { CodingTest, CodingTestItem } from '../types';
+import type { CodingTest, CodingTestItem, Difficulty, Language, ProblemResult } from '../types';
 
-const delay = <T>(value: T): Promise<T> =>
-  new Promise((resolve) => setTimeout(() => resolve(value), 400));
+// ─── Sphere Engine compiler IDs for endpoint 241fe65b ────────────────────────
+export const COMPILER_IDS: Record<Language, number> = {
+  JavaScript: 112,
+  Python: 116,
+  Java: 10,
+  'C++': 44,
+};
+
+// Reverse-lookup: numeric language_id → Language name
+const LANG_BY_ID: Record<number, Language> = {
+  112: 'JavaScript',
+  116: 'Python',
+  10: 'Java',
+  44: 'C++',
+};
+
+function difficultyFromLevel(level: number): Difficulty {
+  if (level === 1) return 'Easy';
+  if (level === 3) return 'Hard';
+  return 'Medium';
+}
+
+// ─── API response shapes ──────────────────────────────────────────────────────
+
+interface ApiEnvelope<T> {
+  status: string;
+  message: string;
+  data?: T;
+}
+
+interface TestDetailsData {
+  id: number;
+  name: string;
+  subject_name: string;
+  timeLimit: string; // minutes as string, e.g. "90"
+  no_of_questions: number;
+  total_marks: number;
+  college_subject_mapping_id: number;
+  start_time: string;
+  doe: string;
+  server_time: string;
+}
+
+interface ApiProblem {
+  id: number;
+  name: string;
+  body: string; // HTML
+  language_id: number | null;
+  sphere_engine_problem_id: number;
+  difficulty_level: number;
+  marks: number;
+  sample_test_cases: { test_case_no: number; input: string; output: string }[];
+  grand_topics: { id: number; code: string; name: string }[];
+  topics: { id: number; code: string; name: string }[];
+  sub_topics?: { id: number; code: string; name: string }[];
+}
+
+function htmlToText(html: string): string {
+  return html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n\n')
+    .replace(/<\/div>/gi, '\n')
+    .replace(/<\/h[1-6]>/gi, '\n\n')
+    .replace(/<li>/gi, '• ')
+    .replace(/<\/li>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+interface ProblemsData {
+  problems: ApiProblem[];
+}
+
+export interface SubmitCodeParams {
+  testId: number;
+  problemId: number;
+  sphereEngineProblemId: number;
+  sourceCode: string;
+  compilerId: number;
+  submissionType: 1 | 2 | 3;
+  inputData?: string;
+  collegeSubjectMappingId?: number;
+}
+
+export interface SubmitCodeResult {
+  submissionId: number;
+  submissionType: number;
+  marksAssigned: number;
+  statusCode: number;
+  statusName: string;
+  runtimeMs: number;
+  memMb: number;
+  testcases: { statusCode: number; statusName: string }[];
+  output: string;
+  error: string;
+  cmpinfo: string;
+}
+
+// ─── Mock list (no list API defined yet) ─────────────────────────────────────
 
 const FAKE_LIST: CodingTestItem[] = [
   {
-    id: 'cs2007-c1',
-    title: 'Data Structures — Coding Test',
+    id: '777',
+    title: 'Coding Assessment',
     course: 'Data Structures & Algorithms',
-    code: 'CS2007-C1',
-    durationMin: 30,
-    totalMarks: 100,
-    totalProblems: 4,
+    code: 'TEST-777',
+    durationMin: 90,
+    totalMarks: 10,
+    totalProblems: 1,
     languages: ['JavaScript', 'Python', 'Java', 'C++'],
   },
 ];
 
-const FAKE_TESTS: Record<string, CodingTest> = {
-  'cs2007-c1': {
-    id: 'cs2007-c1',
-    title: 'Data Structures — Coding Test',
-    course: 'Data Structures & Algorithms',
-    code: 'CS2007-C1',
-    durationMin: 30,
-    totalMarks: 100,
-    totalProblems: 4,
-    languages: ['JavaScript', 'Python', 'Java', 'C++'],
-    instructions: [
-      'This coding test has 4 problems to be solved in the in-app editor.',
-      'Run your code against the sample tests as often as you like; Submit to run the full (hidden) test suite.',
-      'Each problem is auto-graded on correctness and shows how many test cases passed.',
-      'You may switch languages per problem. Your code is auto-saved as you type.',
-      'The editor is timed and monitored — tab switches, copy/paste from outside, and network drops are flagged.',
-    ],
-    problems: [
-      {
-        id: 'p1',
-        title: 'Longest Substring Without Repeating Characters',
-        difficulty: 'Medium',
-        marks: 30,
-        topic: 'Strings · Sliding Window',
-        acceptance: '34%',
-        statement:
-          'Given a string `s`, find the length of the **longest substring** without repeating characters.\n\nA substring is a contiguous, non-empty sequence of characters within the string. Return the length of the longest substring in which **no character repeats**.',
-        constraints: [
-          '0 ≤ s.length ≤ 5×10⁴',
-          '`s` consists of English letters, digits, symbols and spaces.',
-        ],
-        examples: [
-          { in: 's = "abcabcbb"', out: '3', note: 'The answer is "abc", with length 3.' },
-          { in: 's = "bbbbb"', out: '1', note: 'The answer is "b", with length 1.' },
-          { in: 's = "pwwkew"', out: '3', note: '"wke" has length 3.' },
-        ],
-        starter: {
-          JavaScript: 'function lengthOfLongestSubstring(s) {\n  // your code here\n  \n}',
-          Python: 'def length_of_longest_substring(s):\n    # your code here\n    pass',
-          Java: 'class Solution {\n  public int lengthOfLongestSubstring(String s) {\n    // your code here\n  }\n}',
-          'C++': 'int lengthOfLongestSubstring(string s) {\n  // your code here\n}',
-        },
-        tests: [
-          { in: '"abcabcbb"', exp: '3' },
-          { in: '"bbbbb"', exp: '1' },
-          { in: '"pwwkew"', exp: '3' },
-          { in: '""', exp: '0' },
-          { in: '"dvdf"', exp: '3' },
-        ],
-        hiddenCount: 18,
-        hint: 'Slide a window with two pointers; track seen characters in a set and shrink from the left on a repeat.',
-        graded: {
-          rubric: [
-            {
-              c: 'Correctness (all tests)',
-              m: 18,
-              lv: ['Many tests fail', 'Most tests pass', 'All tests pass'],
-            },
-            {
-              c: 'Time complexity',
-              m: 7,
-              lv: ['Brute force O(n²)', 'Suboptimal', 'Optimal O(n) sliding window'],
-            },
-            {
-              c: 'Edge cases',
-              m: 5,
-              lv: ['Misses empty/edge', 'Some handled', 'Empty & repeats handled'],
-            },
-          ],
-          strengths: [
-            'Correct sliding-window idea with two pointers',
-            'Handles the empty-string and single-character cases',
-          ],
-          improve: [
-            'Avoid re-scanning the window — move the left pointer directly past the last duplicate',
-            'Add a comment explaining the set/most-recent-index invariant',
-          ],
-        },
-      },
-      {
-        id: 'p2',
-        title: 'Merge Intervals',
-        difficulty: 'Medium',
-        marks: 30,
-        topic: 'Arrays · Sorting',
-        acceptance: '47%',
-        statement:
-          'Given an array of `intervals` where `intervals[i] = [startᵢ, endᵢ]`, **merge all overlapping intervals** and return an array of the non-overlapping intervals that cover all the input.\n\nTwo intervals [a, b] and [c, d] overlap if c ≤ b.',
-        constraints: [
-          '1 ≤ intervals.length ≤ 10⁴',
-          'intervals[i].length = 2',
-          '0 ≤ startᵢ ≤ endᵢ ≤ 10⁴',
-        ],
-        examples: [
-          {
-            in: 'intervals = [[1,3],[2,6],[8,10],[15,18]]',
-            out: '[[1,6],[8,10],[15,18]]',
-            note: '[1,3] and [2,6] overlap, so merge them into [1,6].',
-          },
-          {
-            in: 'intervals = [[1,4],[4,5]]',
-            out: '[[1,5]]',
-            note: '[1,4] and [4,5] are considered overlapping.',
-          },
-        ],
-        starter: {
-          JavaScript: 'function merge(intervals) {\n  // your code here\n  \n}',
-          Python: 'def merge(intervals):\n    # your code here\n    pass',
-          Java: 'class Solution {\n  public int[][] merge(int[][] intervals) {\n    // your code here\n  }\n}',
-          'C++':
-            'vector<vector<int>> merge(vector<vector<int>>& intervals) {\n  // your code here\n}',
-        },
-        tests: [
-          { in: '[[1,3],[2,6],[8,10],[15,18]]', exp: '[[1,6],[8,10],[15,18]]' },
-          { in: '[[1,4],[4,5]]', exp: '[[1,5]]' },
-          { in: '[[1,4]]', exp: '[[1,4]]' },
-        ],
-        hiddenCount: 22,
-        hint: 'Sort by start, then sweep: extend the current interval while the next start is within the current end.',
-        graded: {
-          rubric: [
-            {
-              c: 'Correctness (all tests)',
-              m: 18,
-              lv: ['Many tests fail', 'Most tests pass', 'All tests pass'],
-            },
-            {
-              c: 'Approach & sorting',
-              m: 7,
-              lv: ['Unsorted / O(n²)', 'Sorts but messy merge', 'Sort + single sweep'],
-            },
-            {
-              c: 'Edge cases',
-              m: 5,
-              lv: ['Misses touching', 'Some handled', 'Touching & single handled'],
-            },
-          ],
-          strengths: [
-            'Sorts by start then sweeps in one pass',
-            'Correctly merges touching intervals like [1,4] and [4,5]',
-          ],
-          improve: [
-            'Merge in place to save the extra output array',
-            'State the overlap condition (c ≤ b) explicitly in a comment',
-          ],
-        },
-      },
-      {
-        id: 'p3',
-        title: 'Two Sum',
-        difficulty: 'Easy',
-        marks: 20,
-        topic: 'Arrays · Hashing',
-        acceptance: '49%',
-        statement:
-          'Given an array of integers `nums` and an integer `target`, return the **indices of the two numbers** that add up to `target`.\n\nYou may assume each input has **exactly one solution**, and you may not use the same element twice. Return the answer in any order.',
-        constraints: [
-          '2 ≤ nums.length ≤ 10⁴',
-          '−10⁹ ≤ nums[i] ≤ 10⁹',
-          'Only one valid answer exists.',
-        ],
-        examples: [
-          {
-            in: 'nums = [2,7,11,15], target = 9',
-            out: '[0,1]',
-            note: 'nums[0] + nums[1] == 9, so return [0, 1].',
-          },
-          { in: 'nums = [3,2,4], target = 6', out: '[1,2]' },
-        ],
-        starter: {
-          JavaScript: 'function twoSum(nums, target) {\n  // your code here\n  \n}',
-          Python: 'def two_sum(nums, target):\n    # your code here\n    pass',
-          Java: 'class Solution {\n  public int[] twoSum(int[] nums, int target) {\n    // your code here\n  }\n}',
-          'C++': 'vector<int> twoSum(vector<int>& nums, int target) {\n  // your code here\n}',
-        },
-        tests: [
-          { in: '[2,7,11,15], 9', exp: '[0,1]' },
-          { in: '[3,2,4], 6', exp: '[1,2]' },
-          { in: '[3,3], 6', exp: '[0,1]' },
-        ],
-        hiddenCount: 12,
-        hint: "Store each value's index in a hash map as you scan; for each value check if target − value was already seen.",
-        graded: {
-          rubric: [
-            {
-              c: 'Correctness (all tests)',
-              m: 12,
-              lv: ['Many tests fail', 'Most tests pass', 'All tests pass'],
-            },
-            {
-              c: 'Hashing efficiency',
-              m: 5,
-              lv: ['Nested loops O(n²)', 'Partial map use', 'Single-pass hash map'],
-            },
-            {
-              c: 'Edge cases',
-              m: 3,
-              lv: ['Misses duplicates', 'Some handled', 'Duplicates handled'],
-            },
-          ],
-          strengths: ['Single-pass hash-map lookup in O(n)', 'Returns indices in a valid order'],
-          improve: [
-            'Guard against using the same index twice when values are equal',
-            'Return early as soon as the complement is found',
-          ],
-        },
-      },
-      {
-        id: 'p4',
-        title: 'Valid Parentheses',
-        difficulty: 'Easy',
-        marks: 20,
-        topic: 'Stack · Strings',
-        acceptance: '41%',
-        statement:
-          'Given a string `s` containing just the characters `()[]{}`, determine if the input string is **valid**.\n\nAn input string is valid if open brackets are closed by the **same type** of bracket, and in the **correct order**.',
-        constraints: ['1 ≤ s.length ≤ 10⁴', '`s` consists only of the characters `()[]{}`.'],
-        examples: [
-          { in: 's = "()"', out: 'true' },
-          { in: 's = "()[]{}"', out: 'true' },
-          { in: 's = "(]"', out: 'false', note: 'Brackets are not closed by the same type.' },
-        ],
-        starter: {
-          JavaScript: 'function isValid(s) {\n  // your code here\n  \n}',
-          Python: 'def is_valid(s):\n    # your code here\n    pass',
-          Java: 'class Solution {\n  public boolean isValid(String s) {\n    // your code here\n  }\n}',
-          'C++': 'bool isValid(string s) {\n  // your code here\n}',
-        },
-        tests: [
-          { in: '"()"', exp: 'true' },
-          { in: '"()[]{}"', exp: 'true' },
-          { in: '"(]"', exp: 'false' },
-        ],
-        hiddenCount: 14,
-        hint: 'Push opening brackets onto a stack; on a closing bracket, the top of the stack must be its matching opener.',
-        graded: {
-          rubric: [
-            {
-              c: 'Correctness (all tests)',
-              m: 12,
-              lv: ['Many tests fail', 'Most tests pass', 'All tests pass'],
-            },
-            {
-              c: 'Stack approach',
-              m: 5,
-              lv: ['No stack / ad-hoc', 'Stack with gaps', 'Clean stack matching'],
-            },
-            {
-              c: 'Edge cases',
-              m: 3,
-              lv: ['Misses odd length', 'Some handled', 'Empty & unbalanced handled'],
-            },
-          ],
-          strengths: [
-            'Uses a stack to match opening and closing brackets',
-            'Rejects mismatched and leftover-open cases',
-          ],
-          improve: [
-            'Return false early when the string length is odd',
-            'Use a map of closing→opening to shorten the matching logic',
-          ],
-        },
-      },
-    ],
+// ─── Default starter templates ────────────────────────────────────────────────
+
+const STARTER_TEMPLATES: Record<Language, string> = {
+  // prettier-ignore
+  JavaScript:
+    "process.stdin.resume();\n" +
+    "process.stdin.setEncoding('utf8');\n" +
+    "let input = [];\n" +
+    "process.stdin.on('data', d => input.push(d));\n" +
+    "process.stdin.on('end', () => {\n" +
+    "  const lines = input.join('').trim().split('\\n');\n" +
+    "  // Your solution here\n" +
+    "});",
+
+  // prettier-ignore
+  Python:
+    "import sys\n" +
+    "input = sys.stdin.readline\n" +
+    "\n" +
+    "# Your solution here",
+
+  // prettier-ignore
+  Java:
+    "import java.util.*;\n" +
+    "import java.io.*;\n" +
+    "\n" +
+    "public class Main {\n" +
+    "    public static void main(String[] args) throws Exception {\n" +
+    "        Scanner sc = new Scanner(System.in);\n" +
+    "        // Your solution here\n" +
+    "    }\n" +
+    "}",
+
+  // prettier-ignore
+  'C++':
+    "#include <bits/stdc++.h>\n" +
+    "using namespace std;\n" +
+    "\n" +
+    "int main() {\n" +
+    "    ios_base::sync_with_stdio(false);\n" +
+    "    cin.tie(NULL);\n" +
+    "\n" +
+    "    // Your solution here\n" +
+    "\n" +
+    "    return 0;\n" +
+    "}",
+};
+
+// ─── API calls ────────────────────────────────────────────────────────────────
+
+const DEFAULT_INSTRUCTIONS = [
+  'This coding test has problems to be solved in the in-app editor.',
+  'Run your code against the sample tests as often as you like; Submit to run the full test suite.',
+  'Each problem is auto-graded on correctness and shows how many test cases passed.',
+  'You may switch languages per problem. Your code is auto-saved as you type.',
+  'The editor is timed and monitored — tab switches are flagged.',
+];
+
+export const codingAssessmentApi = {
+  list: (): Promise<CodingTestItem[]> =>
+    new Promise((resolve) => setTimeout(() => resolve(FAKE_LIST), 400)),
+
+  // API 1 + API 2: load test metadata and problems in parallel
+  detail: async (id: string): Promise<CodingTest> => {
+    const [detailsEnv, problemsEnv] = await Promise.all([
+      api.get<ApiEnvelope<TestDetailsData>>(`/codingAssessment/getTestDetails?test_id=${id}`),
+      api.get<ApiEnvelope<ProblemsData>>(`/codingAssessment/getTestProblems?test_id=${id}`),
+    ]);
+
+    const details = detailsEnv.data;
+    const problems = problemsEnv.data?.problems ?? [];
+
+    // Derive available languages from problems' language_ids
+    const langSet = new Set<Language>();
+    problems.forEach((p) => {
+      const lang = p.language_id != null ? LANG_BY_ID[p.language_id] : undefined;
+      if (lang) langSet.add(lang);
+    });
+    const languages: Language[] =
+      langSet.size > 0
+        ? Array.from(langSet)
+        : (['JavaScript', 'Python', 'Java', 'C++'] as Language[]);
+
+    // Fallbacks for the case where details is missing (already-started returns data: {})
+    const testId = details?.id != null ? String(details.id) : id;
+    const durationMin = details?.timeLimit ? Math.max(1, parseInt(details.timeLimit, 10)) : 90;
+    const totalMarks = details?.total_marks ?? problems.reduce((s, p) => s + p.marks, 0);
+
+    return {
+      id: testId,
+      title: details?.name ?? 'Coding Assessment',
+      course: details?.subject_name ?? 'Assessment',
+      code: `TEST-${testId}`,
+      durationMin,
+      totalMarks,
+      totalProblems: details?.no_of_questions ?? problems.length,
+      languages,
+      collegeSubjectMappingId: details?.college_subject_mapping_id,
+      instructions: DEFAULT_INSTRUCTIONS,
+      problems: problems.map((p) => ({
+        id: String(p.id),
+        title: p.name,
+        sphereEngineProblemId: p.sphere_engine_problem_id,
+        languageId: p.language_id ?? 0,
+        difficulty: difficultyFromLevel(p.difficulty_level),
+        marks: p.marks,
+        topic: [...p.grand_topics, ...p.topics].map((t) => t.name).join(' · ') || 'General',
+        statement: htmlToText(p.body),
+        starter: STARTER_TEMPLATES,
+        tests: p.sample_test_cases.map((tc) => ({ in: tc.input, exp: tc.output })),
+        examples: p.sample_test_cases.map((tc) => ({ in: tc.input, out: tc.output })),
+      })),
+    };
+  },
+
+  // API 3: fire-and-forget activity tracking (multipart/form-data)
+  trackActivity: async (params: {
+    testId: number;
+    problemId: number;
+    actionType: 1 | 2 | 3 | 4 | 5 | 6;
+    timeSpent: number;
+  }): Promise<void> => {
+    const form = new FormData();
+    form.append('test_id', String(params.testId));
+    form.append('problem_id', String(params.problemId));
+    form.append('action_type', String(params.actionType));
+    form.append('time_spent', String(Math.min(params.timeSpent, 3600)));
+    await api.post<ApiEnvelope<unknown>>('/codingAssessment/trackStudentCodingActivity', form, {
+      headers: { 'Content-Type': null },
+    });
+  },
+
+  // API 4: run/submit code (multipart/form-data, 120 s timeout)
+  submitCode: async (params: SubmitCodeParams): Promise<SubmitCodeResult> => {
+    const form = new FormData();
+    form.append('test_id', String(params.testId));
+    form.append('problem_id', String(params.problemId));
+    form.append('sphere_engine_problem_id', String(params.sphereEngineProblemId));
+    form.append('source_code', params.sourceCode);
+    form.append('compiler_id', String(params.compilerId));
+    form.append('submission_type', String(params.submissionType));
+    if (params.inputData !== undefined) {
+      form.append('input_data', params.inputData);
+    }
+    if (params.collegeSubjectMappingId !== undefined) {
+      form.append('college_subject_mapping_id', String(params.collegeSubjectMappingId));
+    }
+
+    const env = await api.post<
+      ApiEnvelope<{
+        submission_id: number;
+        submission_type: string;
+        marks_assigned: number;
+        result: { status: { code: number; name: string }; time: number; memory: number };
+        testcases: { status_code: number; status_name: string }[];
+        stream_descriptions: { output: string; error: string; cmpinfo: string };
+      }>
+    >('/codingAssessment/submitCode', form, { timeout: 120000, headers: { 'Content-Type': null } });
+
+    const d = env.data;
+    if (!d) throw new Error(env.message ?? 'Submission failed');
+
+    return {
+      submissionId: d.submission_id,
+      submissionType: parseInt(d.submission_type, 10),
+      marksAssigned: d.marks_assigned,
+      statusCode: d.result.status.code,
+      statusName: d.result.status.name,
+      runtimeMs: Math.round(d.result.time * 1000),
+      memMb: parseFloat((d.result.memory / 1024).toFixed(1)),
+      testcases: d.testcases.map((tc) => ({
+        statusCode: tc.status_code,
+        statusName: tc.status_name,
+      })),
+      output: d.stream_descriptions.output,
+      error: d.stream_descriptions.error,
+      cmpinfo: d.stream_descriptions.cmpinfo,
+    };
   },
 };
 
-export const codingAssessmentApi = {
-  list: (): Promise<CodingTestItem[]> => delay(FAKE_LIST),
-  detail: (id: string): Promise<CodingTest> =>
-    delay(FAKE_TESTS[id] ?? (FAKE_TESTS['cs2007-c1'] as CodingTest)),
-};
+// ─── Map a submitCode result to a Redux ProblemResult ────────────────────────
+export function mapSubmitResult(
+  r: SubmitCodeResult,
+  mode: 'run' | 'submit' | 'custom',
+  customInput?: string,
+): ProblemResult {
+  if (mode === 'custom') {
+    return {
+      submitted: false,
+      passed: 0,
+      total: 0,
+      mode: 'custom',
+      custom: {
+        input: customInput ?? '',
+        output: r.output || r.error || null,
+        simulated: false,
+        needsCode: false,
+      },
+    };
+  }
+
+  const passed = r.testcases.filter((tc) => tc.statusCode === 15).length;
+  const total = r.testcases.length;
+
+  return {
+    submitted: mode === 'submit',
+    passed,
+    total,
+    runtimeMs: r.runtimeMs,
+    memMb: r.memMb,
+    mode,
+    ran:
+      mode === 'run'
+        ? r.testcases.map((tc) => ({ in: '', exp: '', pass: tc.statusCode === 15 }))
+        : undefined,
+  };
+}

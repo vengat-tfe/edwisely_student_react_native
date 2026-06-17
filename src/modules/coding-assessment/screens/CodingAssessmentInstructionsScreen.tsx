@@ -40,12 +40,15 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
 
   const handleStart = () => {
     if (!agreed) return;
+    const defaultLang = test.languages[0] as Language;
     dispatch(
       initSession({
         testId: test.id,
+        numericTestId: parseInt(test.id, 10) || 0,
+        collegeSubjectMappingId: test.collegeSubjectMappingId,
         secs: test.durationMin * 60,
-        langs: test.problems.map(() => test.languages[0] as Language),
-        codes: test.problems.map((p: Problem) => p.starter[test.languages[0] as Language] ?? ''),
+        langs: test.problems.map(() => defaultLang),
+        codes: test.problems.map((p: Problem) => p.starter?.[defaultLang] ?? ''),
       }),
     );
     navigation.navigate('CodingAssessmentTest', { id: test.id });

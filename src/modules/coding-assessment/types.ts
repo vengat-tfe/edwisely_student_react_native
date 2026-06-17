@@ -32,18 +32,22 @@ export interface GradedData {
 export interface Problem {
   id: string;
   title: string;
+  // Sphere Engine identifiers (required for run/submit API calls)
+  sphereEngineProblemId: number;
+  languageId: number;
   difficulty: Difficulty;
   marks: number;
   topic: string;
-  acceptance: string;
   statement: string;
-  constraints: string[];
-  examples: Example[];
-  starter: Record<Language, string>;
   tests: TestCase[];
-  hiddenCount: number;
-  hint: string;
-  graded: GradedData;
+  // Optional — not returned by the real API; present in mock/dev data only
+  acceptance?: string;
+  constraints?: string[];
+  examples?: Example[];
+  starter?: Partial<Record<Language, string>>;
+  hiddenCount?: number;
+  hint?: string;
+  graded?: GradedData;
 }
 
 export interface TestCaseOutcome {
@@ -89,6 +93,7 @@ export interface CodingTestItem {
   totalMarks: number;
   totalProblems: number;
   languages: Language[];
+  collegeSubjectMappingId?: number;
 }
 
 export interface CodingTest extends CodingTestItem {

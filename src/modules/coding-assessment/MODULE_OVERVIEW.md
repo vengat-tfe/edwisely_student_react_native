@@ -2,7 +2,7 @@
 
 **Module ID:** `coding-assessment`  
 **Location:** `src/modules/coding-assessment/`  
-**Status:** UI complete — fake API in place, real backend not yet wired.
+**Status:** UI complete — APIs 1–4 wired to real backend (`https://studenthackathon.edwisely.com`).
 
 ---
 
@@ -208,8 +208,82 @@ Each problem ships with starter code in all 4 languages, sample tests, hidden te
 
 ## Known limitations / next steps
 
-- **Real API:** swap `services/codingAssessmentApi.ts` bodies — no other files need changing.
-- **Code evaluation:** currently simulated (pass if code length > starter + 8 chars). Real evaluation will come from the backend submit endpoint.
+- **Code evaluation:** now real — results come from Sphere Engine via the backend. Simulated logic removed.
 - **Editor scroll sync:** line-number gutter is static (not scroll-synced with the `TextInput`). Acceptable for the current prototype; a proper code editor (e.g. `react-native-code-editor`) would fix this.
-- **Rubric grading:** currently inferred from pass rate on the client. Should come from the backend's graded response.
+- **Rubric / graded feedback:** `graded` data (rubric criteria, strengths, improvements) is **not** returned by APIs 1–4. The per-problem result screen will show empty rubric sections for real tests until the backend exposes this data.
+- **List screen:** still uses mock data — no "list tests" API is defined yet. Wire `codingAssessmentApi.list()` when that endpoint is available.
 - **Dark mode / brand theming:** this module uses a hardcoded local theme and will not adapt to future brand color overrides. Documented trade-off for prototype-exact modules.
+
+---
+
+## Real API integration — what changed (APIs 1–4)
+
+**Base URL:** `https://studenthackathon.edwisely.com`  
+**Auth:** JWT Bearer token — injected automatically by `@core/api` interceptor.  
+**Reference doc:** `CODING_ASSESSMENT_API_HANDOFF.md`
+
+### APIs wired
+
+| #   | Endpoint                                            | When called                                    |
+| --- | --------------------------------------------------- | ---------------------------------------------- |
+| 1   | `GET /codingAssessment/getTestDetails`              | Instructions screen load                       |
+| 2   | `GET /codingAssessment/getTestProblems`             | Instructions screen load (parallel with API 1) |
+| 3   | `POST /codingAssessment/trackStudentCodingActivity` | Fire-and-forget before every Run / Submit      |
+| 4   | `POST /codingAssessment/submitCode`                 | Run test cases, full submit, custom input      |
+
+### File-by-file changes
+
+#### `types.ts`
+
+- `Problem` gained two required fields: `sphereEngineProblemId: number` and `languageId: number` (both come from API 2 and must be forwarded to API 4).
+- The following fields became **optional** because the real API does not return them — they exist only in mock/dev data: `acceptance`, `constraints`, `examples`, `starter`, `hiddenCount`, `hint`, `graded`.
+- `CodingTestItem` gained `collegeSubjectMappingId?: number` (returned by API 1, forwarded to API 4 for reporting).
+
+#### `services/codingAssessmentApi.ts`
+
+- `detail(id)` now calls APIs 1 and 2 **in parallel** (`Promise.all`) and merges the results into a `CodingTest`. Fields the real API does not provide (starter code, rubric data, hints) are omitted or set to empty defaults.
+- Added `trackActivity(params)` — builds a `multipart/form-data` body and POSTs to API 3. Returns `Promise<void>`.
+- Added `submitCode(params)` — builds a `multipart/form-data` body with a 120 s timeout and POSTs to API 4. Returns a normalised `SubmitCodeResult`.
+- Added `mapSubmitResult(result, mode, customInput?)` — converts a `SubmitCodeResult` into the Redux `ProblemResult` shape used across all screens.
+- Added `COMPILER_IDS` mapping (`Language → Sphere Engine compiler ID`): `JavaScript→112`, `Python→116`, `Java→10`, `C++→44`.
+- `list()` still returns mock data (no list API defined).
+
+#### `store/slice.ts`
+
+- `ActiveSession` gained `numericTestId: number` and `collegeSubjectMappingId?: number` so the TestScreen can pass them directly to API calls without re-reading TanStack Query cache.
+- `initSession` action updated to accept and store both new fields.
+
+#### `screens/CodingAssessmentInstructionsScreen.tsx`
+
+- `initSession` dispatch now passes `numericTestId` (parsed from `test.id`) and `collegeSubjectMappingId` (from test detail) into the session.
+- `starter` code access changed from `p.starter[lang]` → `p.starter?.[lang]` (now optional).
+
+#### `screens/CodingAssessmentTestScreen.tsx`
+
+- Added `problemStartTimeRef` — records `Date.now()` when a problem is entered and resets on problem switch. Used to compute `time_spent` for API 3.
+- **`handleRun`** (Run test cases):
+  1. Calls `trackActivity({ action_type: 5, … })` — fire-and-forget.
+  2. Calls `submitCode({ submission_type: 2, … })` — awaited.
+  3. Maps Sphere Engine `testcases[]` (status_code 15 = accepted) to `ProblemResult` with `submitted: false`.
+- **`handleSubmit`** (Full submit):
+  1. Calls `trackActivity({ action_type: 6, … })` — fire-and-forget.
+  2. Calls `submitCode({ submission_type: 1, … })` — awaited.
+  3. Maps result to `ProblemResult` with `submitted: true`, dispatches `addSubmission` using the real `submission_id` from API 4.
+- **`handleRunCustom`** (Custom input):
+  1. Calls `trackActivity({ action_type: 4, … })` — fire-and-forget.
+  2. Calls `submitCode({ submission_type: 3, input_data: … })` — awaited.
+  3. Maps `stream_descriptions.output` to `CustomResult.output`.
+- All three handlers capture `pi` at call time (`capturedPi`) so results are stored against the correct problem even if the student navigates away mid-flight.
+- Removed the `isEdited()` helper — no longer needed now that evaluation is real.
+- `prob.starter`, `prob.examples`, `prob.hiddenCount` references updated to use optional chaining (`?.`).
+
+### What the real API does NOT provide (gaps vs mock)
+
+| Field                                      | Impact                                                       |
+| ------------------------------------------ | ------------------------------------------------------------ |
+| `starter` code per language                | Editor initialises empty (`''`); Reset resets to empty       |
+| `constraints`                              | Constraints section in Problem tab shows nothing             |
+| `hints`                                    | Hint button shows nothing                                    |
+| `graded` (rubric, strengths, improvements) | Per-problem result screen rubric/feedback sections are blank |
+| `hiddenCount`                              | "X hidden tests" text removed from UI                        |
+| Test list                                  | List screen still uses mock data                             |
