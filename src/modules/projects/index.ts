@@ -10,4 +10,5 @@ const projectsModule = defineModule({
 
 export default projectsModule;
 
+export { useProjectsNeedCount } from './hooks/useProjects';
 export type { ProjectsStackParamList } from './types';

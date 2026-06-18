@@ -43,6 +43,9 @@ export const FONTS = {
   mono: 'JetBrainsMono_400Regular',
   monoBold: 'JetBrainsMono_700Bold',
   serif: 'InstrumentSerif_400Regular',
+  // Android won't synthesize italic from the regular face — reference the bundled
+  // italic variant explicitly so `fontStyle: 'italic'` isn't needed.
+  serifItalic: 'InstrumentSerif_400Regular_Italic',
 } as const;
 
 export const inkOn = (hex: string): string => {

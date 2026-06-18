@@ -4,6 +4,7 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   ScrollView,
@@ -17,15 +18,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Touchable } from '@core/components';
 
 import { Avatar, Bar } from '../components';
-import {
-  colorForNameSolid,
-  FACULTY_DIR,
-  mentorAllowed,
-  mIni,
-  PR_CLASSMATES,
-} from '../data/projects';
+import { mentorAllowed, mIni } from '../data/projects';
 import { Icon } from '../Icons';
-import { FONTS, inkOn, PT, ST, T } from '../theme';
+import { colorForName, FONTS, inkOn, PT, ST, T } from '../theme';
 import type {
   Classmate,
   FacultyDir,
@@ -147,20 +142,27 @@ export const DeclineSheet = ({
 
 export const GroupModal = ({
   project,
+  students,
   onClose,
   onForm,
 }: {
   project: Project;
+  students: Classmate[];
   onClose: () => void;
   onForm: (members: Classmate[]) => void;
 }): JSX.Element => {
   const [picked, setPicked] = useState<Classmate[]>([]);
   const [q, setQ] = useState('');
   const gs = project.mode.kind === 'group' ? project.mode.groupSize : { min: 2, max: 3 };
+  // Identity by backend student id (names can collide); fall back to name only when
+  // no id is present.
+  const sameStudent = (a: Classmate, b: Classmate): boolean =>
+    a.id != null && b.id != null ? a.id === b.id : a.name === b.name;
+  const keyOf = (m: Classmate): string => (m.id != null ? String(m.id) : m.name);
   const toggle = (m: Classmate): void =>
     setPicked((arr) =>
-      arr.find((x) => x.name === m.name)
-        ? arr.filter((x) => x.name !== m.name)
+      arr.find((x) => sameStudent(x, m))
+        ? arr.filter((x) => !sameStudent(x, m))
         : arr.length + 1 < gs.max
           ? [...arr, m]
           : arr,
@@ -168,7 +170,7 @@ export const GroupModal = ({
   const size = picked.length + 1;
   const ok = size >= gs.min && size <= gs.max;
   const ql = q.trim().toLowerCase();
-  const roster = PR_CLASSMATES.filter((m) => !ql || m.name.toLowerCase().includes(ql));
+  const roster = students.filter((m) => !ql || m.name.toLowerCase().includes(ql));
 
   return (
     <Sheet onClose={onClose}>
@@ -197,14 +199,18 @@ export const GroupModal = ({
       </View>
       <ScrollView contentContainerStyle={{ paddingHorizontal: 14, gap: 4 }}>
         {roster.length === 0 ? (
-          <Text style={styles.empty}>No classmates match &quot;{q}&quot;.</Text>
+          <Text style={styles.empty}>
+            {q.trim()
+              ? `No classmates match "${q.trim()}".`
+              : 'No classmates are available to add right now.'}
+          </Text>
         ) : (
           roster.map((m) => {
-            const on = !!picked.find((x) => x.name === m.name);
+            const on = !!picked.find((x) => sameStudent(x, m));
             const full = !on && size >= gs.max;
             return (
               <Touchable
-                key={m.name}
+                key={keyOf(m)}
                 accessibilityLabel={m.name}
                 disabled={full}
                 onPress={() => toggle(m)}
@@ -213,7 +219,7 @@ export const GroupModal = ({
                   { backgroundColor: on ? PT.soft : 'transparent', opacity: full ? 0.45 : 1 },
                 ]}
               >
-                <Avatar initials={m.av} size={34} color={colorForNameSolid(m.name)} />
+                <Avatar initials={m.av} size={34} tone={colorForName(m.name)} />
                 <Text style={styles.pickName}>{m.name}</Text>
                 <View
                   style={[
@@ -274,7 +280,7 @@ export const MentorLogSheet = ({
                 <Avatar
                   initials={e.by === 'You' ? 'You' : mIni(e.by)}
                   size={30}
-                  color={colorForNameSolid(e.by || 'You')}
+                  tone={colorForName(e.by || 'You')}
                 />
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <View style={styles.logHead}>
@@ -325,6 +331,7 @@ export const MentorSheet = ({
   project,
   current,
   pool,
+  faculties,
   mode,
   onClose,
   onChoose,
@@ -332,6 +339,7 @@ export const MentorSheet = ({
   project: Project;
   current: Mentor | null;
   pool: MentorPoolItem[];
+  faculties: FacultyDir[];
   mode: MentorMode | null;
   onClose: () => void;
   onChoose: (m: Mentor | null) => void;
@@ -364,7 +372,7 @@ export const MentorSheet = ({
     onClose();
   };
   const ql = q.trim().toLowerCase();
-  const fac: FacultyDir[] = FACULTY_DIR.filter(
+  const fac: FacultyDir[] = faculties.filter(
     (f) => !ql || `${f.name} ${f.dept} ${f.role}`.toLowerCase().includes(ql),
   );
 
@@ -375,6 +383,23 @@ export const MentorSheet = ({
         <Text style={styles.sheetBodyTight} numberOfLines={1}>
           {project.title}
         </Text>
+        {mode === 'pool' ? (
+          <View style={styles.modeHint}>
+            <Icon.users size={13} color={PT.solid} style={{ marginTop: 1 }} />
+            <Text style={styles.modeHintText}>
+              Faculty published this pool — claim a slot with a mentor who still has space.
+            </Text>
+          </View>
+        ) : null}
+        {mode === 'student-sourced' ? (
+          <View style={styles.modeHint}>
+            <Icon.shield size={13} color={PT.solid} style={{ marginTop: 1 }} />
+            <Text style={styles.modeHintText}>
+              Bring your own mentor — any college faculty or an external expert. {project.from}{' '}
+              reviews and approves them.
+            </Text>
+          </View>
+        ) : null}
         {current ? (
           <View style={styles.currentBox}>
             <Icon.check size={13} color={PT.solid} />
@@ -382,9 +407,11 @@ export const MentorSheet = ({
               Current: <Text style={styles.logBold}>{current.name}</Text>
               {current.status === 'pending' ? ' · pending' : ''}
             </Text>
-            <Touchable accessibilityLabel="Remove mentor" onPress={() => choose(null)}>
-              <Text style={styles.removeText}>Remove</Text>
-            </Touchable>
+            {mode === 'pool' ? (
+              <Touchable accessibilityLabel="Remove mentor" onPress={() => choose(null)}>
+                <Text style={styles.removeText}>Remove</Text>
+              </Touchable>
+            ) : null}
           </View>
         ) : null}
         {tabs.length > 1 ? (
@@ -412,11 +439,11 @@ export const MentorSheet = ({
               const rem = m.capacity - m.taken;
               const cur = current?.poolId === m.id;
               const full = rem <= 0 && !cur;
-              const pct = Math.round((m.taken / m.capacity) * 100);
+              const pct = m.capacity > 0 ? Math.round((m.taken / m.capacity) * 100) : 100;
               return (
                 <View key={m.id} style={[styles.poolCard, { opacity: full ? 0.55 : 1 }]}>
                   <View style={styles.poolTop}>
-                    <Avatar initials={mIni(m.name)} size={36} color={colorForNameSolid(m.name)} />
+                    <Avatar initials={mIni(m.name)} size={36} tone={colorForName(m.name)} />
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.poolName}>{m.name}</Text>
                       <Text style={styles.poolRole}>
@@ -486,7 +513,7 @@ export const MentorSheet = ({
             </View>
             {fac.map((f) => (
               <View key={f.id} style={styles.facRow}>
-                <Avatar initials={mIni(f.name)} size={32} color={colorForNameSolid(f.name)} />
+                <Avatar initials={mIni(f.name)} size={32} tone={colorForName(f.name)} />
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={styles.facName}>{f.name}</Text>
                   <Text style={styles.poolRole}>
@@ -511,7 +538,11 @@ export const MentorSheet = ({
               </View>
             ))}
             {fac.length === 0 ? (
-              <Text style={styles.empty}>No faculty match &quot;{q}&quot;.</Text>
+              <Text style={styles.empty}>
+                {q.trim()
+                  ? `No faculty match "${q.trim()}".`
+                  : 'No college faculty are available right now.'}
+              </Text>
             ) : null}
           </>
         ) : null}
@@ -604,7 +635,8 @@ export const FilePreview = ({
             {file.name}
           </Text>
           <Text style={styles.previewMeta}>
-            {(ext || 'file').toUpperCase()} · {file.size}
+            {(ext || 'file').toUpperCase()}
+            {file.size ? ` · ${file.size}` : ''}
           </Text>
         </View>
         <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.previewClose}>
@@ -648,7 +680,14 @@ export const FilePreview = ({
         </Touchable>
         <Touchable
           accessibilityLabel="Download"
-          onPress={() => onToast(`Downloading ${file.name}`)}
+          onPress={() => {
+            if (!file.uri) {
+              onToast('File unavailable');
+              return;
+            }
+            onToast(`Opening ${file.name}`);
+            void Linking.openURL(file.uri).catch(() => onToast('Could not open this file'));
+          }}
           style={[styles.solidBtn, { flex: 1.3 }]}
         >
           <Icon.arrowDown size={16} color={inkOn(PT.solid)} />
@@ -680,6 +719,8 @@ const styles = StyleSheet.create({
   serifTitle: { fontFamily: FONTS.serif, fontSize: 19, color: T.ink },
   sheetBody: { fontSize: 13, color: T.muted, marginTop: 6, lineHeight: 20 },
   sheetBodyTight: { fontSize: 12.5, color: T.muted, marginTop: 4, lineHeight: 18 },
+  modeHint: { flexDirection: 'row', gap: 6, alignItems: 'flex-start', marginTop: 9 },
+  modeHintText: { flex: 1, fontSize: 11.5, color: T.muted, lineHeight: 18 },
   dangerIcon: {
     width: 44,
     height: 44,

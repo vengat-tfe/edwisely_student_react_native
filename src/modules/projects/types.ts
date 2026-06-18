@@ -93,6 +93,8 @@ export interface Group {
 }
 
 export interface PendingInvite {
+  /** Backend invitation_id — required to accept/decline. */
+  invitationId?: number | string;
   from: string;
   fromAv: string;
   members: { name: string; av: string }[];
@@ -111,6 +113,8 @@ export interface Project {
   timeline: Timeline;
   steps: Step[];
   status?: 'closed';
+  /** Raw status string from the API (ACTIVE | CLOSED | UPCOMING | …) — drives the status pill. */
+  apiStatus?: string;
   formationDeadlineISO?: string;
   pendingInvite?: PendingInvite | null;
   myGroup?: Group | null;
@@ -137,6 +141,8 @@ export interface FacultyDir {
 }
 
 export interface Classmate {
+  /** Backend student_id — required to create groups / send invitations. */
+  id?: number;
   name: string;
   av: string;
 }
@@ -145,5 +151,8 @@ export type ProjDerived = 'scheduled' | 'running' | 'due-soon' | 'closed';
 export type StepAvail = 'graded' | 'submitted' | 'open' | 'upcoming' | 'locked';
 
 export type ProjectsStackParamList = {
-  ProjectsHome: undefined;
+  ProjectsList: undefined;
+  ProjectsDetail: { projectId: string };
+  ProjectsSubmit: { projectId: string; stepId: string };
+  ProjectsFeedback: { projectId: string; stepId: string };
 };

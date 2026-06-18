@@ -2,23 +2,50 @@
 // instructions → mode → test (per-question / bulk) → receipt → results → detail.
 // Whole-test timer (auto-submit at 0). Phase-1 proctoring via useProctoring
 // (full screen, tab-switch/focus-loss warn+blur, network banner). No API — fake data.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Circle, Defs, G, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
+import { useSelector } from 'react-redux';
+import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
-import { Touchable } from '@core/components';
+import { ApiError } from '@core/api';
+import { ErrorState, Loader, LoadingOverlay, Touchable } from '@core/components';
+import { logger, showAlert, showToast } from '@core/utils';
+import { selectAuthProfile } from '@modules/auth';
 
-import { buildExam, DEFAULT_CONFIG, stripTags } from '../data/exam';
+import { stripTags } from '../data/exam';
+import {
+  useRecordProctorAction,
+  useSubjectiveTest,
+  useSubjectiveToken,
+  useSubmitQuestion,
+  useSubmitTest,
+  useTrackSession,
+  useUpdateSeen,
+  useUpdateTimeSpent,
+  useUploadAnswerSheet,
+} from '../hooks/useSubjective';
 import { useProctoring } from '../hooks/useProctoring';
-import { promptAttach, type PickedFile } from '../pickers';
+import { pickAttachment, type AttachSource, type PickedFile } from '../pickers';
+import { SubjectiveResultsScreen } from './SubjectiveResultsScreen';
 import { Icon } from '../Icons';
-import { FONTS, HERO_GRADIENT, LAV, PRIMARY, ST, T, TEAL, scoreColor, sevColor } from '../theme';
-import type { AnswerMode, IntegrityEvent, SubjectiveScreenName } from '../types';
+import { FONTS, HERO_GRADIENT, LAV, PRIMARY, ST, T, TEAL, sevColor } from '../theme';
+import {
+  SubmissionType,
+  type AnswerMode,
+  type Exam,
+  type IntegrityEvent,
+  type ProctorAction,
+  type ProctorActionResult,
+  type SubjectiveScreenName,
+  type SubmissionTypeValue,
+} from '../types';
 
-const CFG = DEFAULT_CONFIG;
+// Hardcoded until the dashboard passes a questionnaire_id through (mirrors the
+// course module's TEST_SUBJECT). Current live test id.
+const TEST_QUESTIONNAIRE_ID = 1777;
 const fmt = (s: number): string =>
   `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 const hexPoints = (bx: number, by: number, w: number, h: number): string =>
@@ -57,36 +84,134 @@ const HeroBg = ({ width, height }: { width: number; height: number }): JSX.Eleme
   );
 };
 
+/**
+ * Outer screen: loads the test (getSubjectiveTest) and shows the shared LOADING /
+ * ERROR states (same components every feature uses). Fires the fire-and-forget
+ * "seen" + "session" pings once. The flow itself runs in <SubjectiveFlow> below,
+ * which only mounts once `exam` is available (so its state can init from it).
+ */
 export const SubjectiveScreen = (): JSX.Element => {
   const navigation = useNavigation();
+  const questionnaireId = TEST_QUESTIONNAIRE_ID;
+  const { data: exam, isLoading, isError, error, refetch } = useSubjectiveTest(questionnaireId);
+  const seen = useUpdateSeen();
+  const session = useTrackSession();
+
+  // Mark seen + open a tracking session once, when the test data is ready.
+  const pinged = useRef(false);
+  useEffect(() => {
+    if (!exam || pinged.current) return;
+    pinged.current = true;
+    seen.mutate(questionnaireId);
+    session.mutate(questionnaireId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exam, questionnaireId]);
+
+  // getSubjectiveTest returns 204 once the attempt is over and results are being
+  // generated → go straight to the results screen (fetches its own data).
+  if (isError && error instanceof ApiError && error.status === 204) {
+    return <SubjectiveResultsScreen testId={questionnaireId} onExit={() => navigation.goBack()} />;
+  }
+  if (isError) {
+    return (
+      <View style={[styles.root, { paddingTop: 60 }]}>
+        <ErrorState error={error} onRetry={() => void refetch()} />
+      </View>
+    );
+  }
+  if (isLoading || !exam) {
+    return (
+      <View style={styles.root}>
+        <Loader
+          label="Loading your test…"
+          color={PRIMARY.solid}
+          labelStyle={{ fontFamily: FONTS.serif }}
+        />
+      </View>
+    );
+  }
+  return <SubjectiveFlow exam={exam} questionnaireId={questionnaireId} />;
+};
+
+const SubjectiveFlow = ({
+  exam,
+  questionnaireId,
+}: {
+  exam: Exam;
+  questionnaireId: number;
+}): JSX.Element => {
+  const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const exam = useMemo(() => buildExam(CFG.count), []);
-  const detailed = CFG.feedback === 'detailed';
+  const profile = useSelector(selectAuthProfile);
+
+  // The upload endpoints reject files whose name doesn't carry the student's roll
+  // number ("you can only upload your own answer sheet"). Prefix the filename with
+  // the roll number for the API while leaving the on-screen name untouched.
+  const withRollName = (file: PickedFile): PickedFile => {
+    const roll = profile?.roll_number?.trim();
+    if (!roll) return file;
+    const prefix = `${roll}_`;
+    return file.name.startsWith(prefix) ? file : { ...file, name: `${prefix}${file.name}` };
+  };
+
+  // ── API mutations (per-Q submit / bulk upload / final submit / telemetry) ──
+  const submitQuestion = useSubmitQuestion();
+  const uploadSheet = useUploadAnswerSheet();
+  const submitTestM = useSubmitTest();
+  const timeSpent = useUpdateTimeSpent();
+  const fetchToken = useSubjectiveToken();
+  const recordProctor = useRecordProctorAction();
+  const submitting = submitQuestion.isPending || uploadSheet.isPending || submitTestM.isPending;
 
   const [screen, setScreen] = useState<SubjectiveScreenName>('instructions');
   const [agreed, setAgreed] = useState(false);
   const [mode, setMode] = useState<AnswerMode>('perq');
   const [qi, setQi] = useState(0);
-  const [answered, setAnswered] = useState<boolean[]>(() => exam.questions.map(() => true));
-  const [attachments, setAttachments] = useState<(PickedFile | null)[]>(() =>
-    exam.questions.map(() => null),
+  // Live typed answer text per question. Pre-filled from any previously-saved
+  // answer (resume) — see exam.questions[i].savedAnswer. Sent to
+  // submitSubjectiveTestQuestion as `answer`. Kept separate from q.answer, which
+  // is the fake/demo answer the results screens still render.
+  const [answers, setAnswers] = useState<string[]>(() =>
+    exam.questions.map((q) => q.savedAnswer ?? ''),
+  );
+  // Per-question attachments — MULTIPLE files allowed per question (per-Q mode).
+  const [attachments, setAttachments] = useState<PickedFile[][]>(() =>
+    exam.questions.map(() => []),
   );
   const [bulkAttachments, setBulkAttachments] = useState<PickedFile[]>([]);
-  const [secs, setSecs] = useState(exam.durationMin * 60);
+  const [secs, setSecs] = useState(exam.remainingSec);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [detailQ, setDetailQ] = useState(0);
-  const [ansOpen, setAnsOpen] = useState(false);
+  // Which target the attach chooser is open for (null = closed). Per-question files
+  // go to the current question; bulk files are validated against the one_go rules.
+  const [attachKind, setAttachKind] = useState<'perq' | 'bulk' | null>(null);
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
   const startEpoch = useRef(Date.now());
 
-  const proctor = useProctoring(screen === 'test', startEpoch.current);
+  // Report each distraction (tab switch / app left / call) to the backend, then
+  // enforce the configured tab-switch threshold from the returned counts.
+  const enforcedRef = useRef(false);
+  const proctor = useProctoring(screen === 'test', startEpoch.current, (action) =>
+    recordProctor.mutate(
+      { questionnaireId, action },
+      { onSuccess: (res) => enforceProctorLimit(action, res.data) },
+    ),
+  );
 
-  // Whole-test countdown; auto-submit at 0.
+  // Per-question stopwatch (per-Q mode). The elapsed time is only SENT (via
+  // updateSubjectiveTimespent) when the student taps "Save & next" — see
+  // saveAndNext. This effect just resets the clock when the shown question
+  // changes (Previous / palette jump don't report time).
+  const qShownAt = useRef(Date.now());
+  useEffect(() => {
+    qShownAt.current = Date.now();
+  }, [qi]);
+
+  // Whole-test countdown; auto-submit (type 1 = timer expired) at 0.
   useEffect(() => {
     if (screen !== 'test') return;
     if (secs <= 0) {
-      goReceipt();
+      finalizeTest(SubmissionType.timerExpired);
       return;
     }
     const t = setTimeout(() => setSecs((s) => s - 1), 1000);
@@ -95,12 +220,64 @@ export const SubjectiveScreen = (): JSX.Element => {
   }, [screen, secs]);
 
   const backHome = (): void => navigation.goBack();
+  // A question is answered once it has typed text, a freshly attached file, or a
+  // previously-uploaded file from a resumed attempt (savedFileUrl).
+  const isAnswered = (i: number): boolean =>
+    (answers[i] ?? '').trim().length > 0 ||
+    (attachments[i]?.length ?? 0) > 0 ||
+    Boolean(exam.questions[i]?.savedFileUrl);
+
+  // Enforce the one_go upload rules (format + size) on a picked file; returns an
+  // error message to show, or null when the file is acceptable.
+  const uploadError = (file: PickedFile): string | null => {
+    const allowed = exam.upload.formats.map((f) => f.toLowerCase());
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+    if (allowed.length > 0 && !allowed.includes(ext)) {
+      return `Only ${exam.upload.formats.join(', ')} files are allowed.`;
+    }
+    const maxBytes = exam.upload.maxSizeMB * 1024 * 1024;
+    if (file.sizeBytes != null && file.sizeBytes > maxBytes) {
+      return `Each file must be under ${exam.upload.maxSizeMB} MB.`;
+    }
+    return null;
+  };
+
+  // Route a picked file to its target: a per-question attachment (multiple allowed)
+  // or the bulk list (validated against the one_go upload rules).
+  const handlePicked = (kind: 'perq' | 'bulk', file: PickedFile): void => {
+    if (kind === 'bulk') {
+      const err = uploadError(file);
+      if (err) {
+        showToast(err);
+        return;
+      }
+      setBulkAttachments((b) => [...b, file]);
+    } else {
+      setAttachments((f) => f.map((arr, i) => (i === qi ? [...arr, file] : arr)));
+    }
+  };
+
+  // Open a picker source for the current target, then close the chooser sheet.
+  const chooseSource = (source: AttachSource): void => {
+    const kind = attachKind;
+    setAttachKind(null);
+    if (kind) pickAttachment(source, (file) => handlePicked(kind, file), proctor.runTrusted);
+  };
+
   const startTest = (m: AnswerMode): void => {
+    // Resume → jump straight to the first unanswered question; fresh → start at Q1.
+    const firstUnanswered = exam.questions.findIndex((_, i) => !isAnswered(i));
+    const startQi = exam.resume && firstUnanswered !== -1 ? firstUnanswered : 0;
     setMode(m);
-    setQi(0);
-    setSecs(exam.durationMin * 60);
+    setQi(startQi);
+    setSecs(exam.remainingSec);
     startEpoch.current = Date.now();
+    qShownAt.current = Date.now();
+    enforcedRef.current = false;
     setScreen('test');
+    // Best-effort: fetch the short-lived WebSocket token for the starting question.
+    const startId = exam.questions[startQi]?.id;
+    if (startId) fetchToken.mutate({ questionId: startId, testId: questionnaireId });
   };
   const goReceipt = (): void => {
     setSubmitOpen(false);
@@ -108,8 +285,106 @@ export const SubjectiveScreen = (): JSX.Element => {
     setScreen('receipt');
   };
 
-  const ansCount = answered.filter(Boolean).length;
-  const fileCount = attachments.filter(Boolean).length;
+  // Submit the CURRENT per-question answer (text as shown + any attachment), then
+  // run `after` on success. Errors surface via the global popup.
+  const saveCurrentQuestion = (after?: () => void): void => {
+    const q = exam.questions[qi];
+    if (!q?.id) {
+      after?.();
+      return;
+    }
+    submitQuestion.mutate(
+      {
+        questionnaireId,
+        questionId: q.id,
+        answer: answers[qi] ?? '',
+        files: (attachments[qi] ?? []).map(withRollName),
+      },
+      {
+        onSuccess: () => after?.(),
+        onError: (err) => {
+          // 204 = test expired → end the attempt; 400 = conflict (already answered).
+          if (err instanceof ApiError && err.status === 204) goReceipt();
+        },
+      },
+    );
+  };
+
+  // "Save & next": report time spent on this question (updateSubjectiveTimespent,
+  // fire-and-forget), submit the answer, then advance once the submit succeeds.
+  const saveAndNext = (): void => {
+    const q = exam.questions[qi];
+    const spent = Math.round((Date.now() - qShownAt.current) / 1000);
+    if (q?.id && spent > 0) {
+      timeSpent.mutate({ questionnaireId, questionId: q.id, timetaken: spent });
+    }
+    saveCurrentQuestion(() => setQi((i) => Math.min(exam.qCount - 1, i + 1)));
+  };
+
+  // Final submission (type: 1 timer / 2 system / 3 manual). 204 = already expired
+  // → still treat as ended and show the receipt; other errors get an alert.
+  const finalizeTest = (type: SubmissionTypeValue): void => {
+    submitTestM.mutate(
+      { questionnaireId, submissionType: type },
+      {
+        onSuccess: () => goReceipt(),
+        onError: (err) => {
+          if (err instanceof ApiError && err.status === 204) {
+            goReceipt();
+            return;
+          }
+          const msg =
+            err instanceof ApiError && typeof err.details === 'string'
+              ? err.details
+              : 'We couldn’t submit your test. Check your connection and try again.';
+          showAlert(msg, undefined, 'Submission failed');
+        },
+      },
+    );
+  };
+
+  // Tab-switch threshold enforcement: warn as the student nears the limit, and
+  // auto-submit (system) once the cumulative count reaches it. tab_switch_threshold
+  // of 0 disables enforcement; full_screen events don't count toward this limit.
+  const enforceProctorLimit = (action: ProctorAction, data?: ProctorActionResult): void => {
+    const threshold = exam.tabSwitchThreshold;
+    if (action !== 'tab_switch' || threshold <= 0 || enforcedRef.current) return;
+    const count = data?.tab_switch_count ?? 0;
+    if (count >= threshold) {
+      enforcedRef.current = true;
+      showAlert(
+        `You've left the test ${count} times, exceeding the allowed limit of ${threshold}. Your test has been submitted automatically.`,
+        undefined,
+        'Test auto-submitted',
+      );
+      finalizeTest(SubmissionType.systemAuto);
+    } else {
+      const left = threshold - count;
+      showToast(
+        `Warning ${count}/${threshold}: leaving the test is monitored — ${left} more will auto-submit your test.`,
+      );
+    }
+  };
+
+  // Bulk mode: upload every locally-added file via uploadSubjectiveAnswerSheet
+  // (one call per file, sequentially), then finalize the test. If any upload
+  // fails its error surfaces via the global popup and we stop before finalizing.
+  const submitBulk = async (): Promise<void> => {
+    try {
+      for (const file of bulkAttachments) {
+        await uploadSheet.mutateAsync({ questionnaireId, file: withRollName(file) });
+      }
+      finalizeTest(SubmissionType.manual);
+    } catch {
+      // uploadAnswerSheet surfaces the error itself; leave the student on the test.
+    }
+  };
+
+  const ansCount = answers.filter((a) => a.trim().length > 0).length;
+  const fileCount = attachments.reduce((n, files) => n + files.length, 0);
+  // A question counts as completed once it's answered (text, attachment, or a
+  // previously-uploaded file from a resumed attempt).
+  const completedCount = exam.questions.filter((_, i) => isAnswered(i)).length;
 
   // ── shared bits ──
   const networkBanner =
@@ -153,8 +428,11 @@ export const SubjectiveScreen = (): JSX.Element => {
 
   const examTop = (sub: string, withPalette: boolean): JSX.Element => {
     const low = secs <= 120;
-    // Purple bar = time remaining (decreases as the whole-test timer runs down).
-    const progress = Math.max(0, Math.round((secs / (exam.durationMin * 60)) * 100));
+    // Per-question mode: bar = questions completed / total. Bulk mode: bar = files
+    // added / max files (each of the up-to-3 files fills a third).
+    const progress = withPalette
+      ? Math.round((completedCount / Math.max(1, exam.qCount)) * 100)
+      : Math.round((bulkAttachments.length / Math.max(1, exam.upload.maxFiles)) * 100);
     return (
       <View style={[styles.examTop, { paddingTop: insets.top + 10 }]}>
         <View style={styles.etRow1}>
@@ -239,19 +517,23 @@ export const SubjectiveScreen = (): JSX.Element => {
                 </View>
               ))}
             </View>
-            <View style={[styles.card, { marginTop: 12 }]}>
-              <Text style={styles.cardEyebrow}>UPLOAD REQUIREMENTS</Text>
-              <View style={styles.pillRow}>
-                {exam.upload.formats.map((f) => (
-                  <View key={f} style={styles.pillOrange}>
-                    <Text style={styles.pillOrangeText}>{f}</Text>
-                  </View>
-                ))}
+            {/* Upload requirements apply only to one_go (combined-file) submission. */}
+            {exam.mode === 'bulk' ? (
+              <View style={[styles.card, { marginTop: 12 }]}>
+                <Text style={styles.cardEyebrow}>UPLOAD REQUIREMENTS</Text>
+                <View style={styles.pillRow}>
+                  {exam.upload.formats.map((f) => (
+                    <View key={f} style={styles.pillOrange}>
+                      <Text style={styles.pillOrangeText}>{f}</Text>
+                    </View>
+                  ))}
+                </View>
+                <Text style={styles.cardNote}>
+                  {exam.upload.maxFiles === 1 ? '1 file' : `Up to ${exam.upload.maxFiles} files`} ·
+                  max {exam.upload.maxSizeMB} MB each
+                </Text>
               </View>
-              <Text style={styles.cardNote}>
-                Up to {exam.upload.maxFiles} files · max {exam.upload.maxSizeMB} MB each
-              </Text>
-            </View>
+            ) : null}
             <View style={[styles.card, { marginTop: 12 }]}>
               <Text style={styles.cardEyebrow}>SECTIONS</Text>
               {exam.sections.map((sec, i) => (
@@ -308,86 +590,18 @@ export const SubjectiveScreen = (): JSX.Element => {
         </ScrollView>
         <View style={[styles.stickyCta, { paddingBottom: insets.bottom + 13 }]}>
           <Touchable
-            accessibilityLabel="Start assessment"
+            accessibilityLabel={exam.resume ? 'Resume assessment' : 'Start assessment'}
             disabled={!agreed}
-            onPress={() => agreed && setScreen('mode')}
+            // Skip the mode picker — submission_mode decides the answer mode.
+            onPress={() => agreed && startTest(exam.mode)}
             style={[styles.startBtn, { opacity: agreed ? 1 : 0.55 }]}
           >
             <Icon.play size={15} color="#fff" />
-            <Text style={styles.startText}>Start assessment</Text>
+            <Text style={styles.startText}>
+              {exam.resume ? 'Resume assessment' : 'Start assessment'}
+            </Text>
           </Touchable>
         </View>
-      </View>
-    );
-  }
-
-  // ════════ MODE PICKER ════════
-  if (screen === 'mode') {
-    return (
-      <View style={[styles.root, { paddingTop: insets.top }]}>
-        <View style={styles.head}>
-          <Touchable
-            accessibilityLabel="Back"
-            onPress={() => setScreen('instructions')}
-            style={styles.headBack}
-          >
-            <Icon.back size={16} color={T.muted} />
-          </Touchable>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.headTitle}>How do you want to answer?</Text>
-            <Text style={styles.headSub}>{exam.title}</Text>
-          </View>
-        </View>
-        <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }}>
-          <Touchable
-            accessibilityLabel="Upload one combined file"
-            onPress={() => startTest('bulk')}
-            style={styles.modeCard}
-          >
-            <View style={[styles.modeIcon, { backgroundColor: PRIMARY.soft }]}>
-              <Icon.upload size={20} color={PRIMARY.solid} />
-            </View>
-            <Text style={styles.modeTitle}>Upload one combined file</Text>
-            <Text style={styles.modeDesc}>
-              See all {exam.qCount} questions on one page and submit a single answer file (or up to{' '}
-              {exam.upload.maxFiles}) covering the whole paper at the end.
-            </Text>
-            <View style={styles.row1}>
-              <Text style={[styles.chooseText, { color: PRIMARY.ink }]}>Choose this</Text>
-              <Icon.arrowR size={13} color={PRIMARY.solid} />
-            </View>
-          </Touchable>
-          <Touchable
-            accessibilityLabel="Answer question by question"
-            onPress={() => startTest('perq')}
-            style={styles.modeCard}
-          >
-            <View style={[styles.modeIcon, { backgroundColor: TEAL.soft }]}>
-              <Icon.edit size={20} color={TEAL.solid} />
-            </View>
-            <Text style={styles.modeTitle}>Answer question by question</Text>
-            <Text style={styles.modeDesc}>
-              Work through one question at a time, typing your answer and/or attaching a photo of
-              your handwritten working for each.
-            </Text>
-            <View style={styles.row1}>
-              <Text style={[styles.chooseText, { color: TEAL.ink }]}>Choose this</Text>
-              <Icon.arrowR size={13} color={TEAL.solid} />
-            </View>
-          </Touchable>
-          <View
-            style={[
-              styles.warnBanner,
-              { backgroundColor: ST.successSoft, borderColor: '#1A946233' },
-            ]}
-          >
-            <Icon.photo size={16} color={ST.successInk} />
-            <Text style={[styles.warnTx, { color: ST.successInk }]}>
-              Upload directly from this phone&apos;s camera or files. Scanning to another device
-              isn&apos;t needed here.
-            </Text>
-          </View>
-        </ScrollView>
       </View>
     );
   }
@@ -417,10 +631,8 @@ export const SubjectiveScreen = (): JSX.Element => {
               <Text style={styles.qText}>{stripTags(q.q)}</Text>
               <Text style={[styles.label, { marginBottom: 8 }]}>YOUR ANSWER</Text>
               <TextInput
-                value={answered[qi] ? q.answer : ''}
-                onChangeText={(v) =>
-                  setAnswered((a) => a.map((x, i) => (i === qi ? v.trim().length > 0 : x)))
-                }
+                value={answers[qi]}
+                onChangeText={(v) => setAnswers((a) => a.map((x, i) => (i === qi ? v : x)))}
                 multiline
                 placeholder="Type your answer here…"
                 placeholderTextColor={T.mutedSoft}
@@ -429,38 +641,36 @@ export const SubjectiveScreen = (): JSX.Element => {
               <Text style={[styles.label, { marginTop: 15, marginBottom: 8 }]}>
                 ATTACH HANDWRITTEN SCAN <Text style={styles.optional}>· optional</Text>
               </Text>
-              {attachments[qi] ? (
-                <View style={styles.fileChip}>
+              {(attachments[qi] ?? []).map((file, fi) => (
+                <View key={`${file.uri}-${fi}`} style={styles.fileChip}>
                   <Icon.file size={16} color={ST.successInk} />
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={styles.fileName} numberOfLines={1}>
-                      {attachments[qi]?.name}
+                      {file.name}
                     </Text>
-                    <Text style={styles.fileMeta}>{attachments[qi]?.sizeMB} MB · uploaded</Text>
+                    <Text style={styles.fileMeta}>{file.size} · added</Text>
                   </View>
                   <Touchable
                     accessibilityLabel="Remove file"
-                    onPress={() => setAttachments((f) => f.map((x, i) => (i === qi ? null : x)))}
+                    onPress={() =>
+                      setAttachments((f) =>
+                        f.map((arr, i) => (i === qi ? arr.filter((_, k) => k !== fi) : arr)),
+                      )
+                    }
                   >
                     <Icon.x size={14} color={ST.successInk} />
                   </Touchable>
                 </View>
-              ) : (
-                <Touchable
-                  accessibilityLabel="Attach a scan"
-                  onPress={() =>
-                    promptAttach(
-                      (file) => setAttachments((f) => f.map((x, i) => (i === qi ? file : x))),
-                      proctor.runTrusted,
-                    )
-                  }
-                  style={styles.dropzone}
-                >
-                  <Icon.camera size={22} color={T.mutedSoft} />
-                  <Text style={styles.dzText}>Take a photo or browse files</Text>
-                  <Text style={styles.dzSub}>PDF, PNG, JPG · max {exam.upload.maxSizeMB} MB</Text>
-                </Touchable>
-              )}
+              ))}
+              <Touchable
+                accessibilityLabel="Attach a scan"
+                onPress={() => setAttachKind('perq')}
+                style={styles.dropzone}
+              >
+                <Icon.camera size={22} color={T.mutedSoft} />
+                <Text style={styles.dzText}>Take a photo or browse files</Text>
+                <Text style={styles.dzSub}>You can attach multiple files</Text>
+              </Touchable>
             </KeyboardAwareScrollView>
             <View style={[styles.examFoot, { paddingBottom: insets.bottom + 11 }]}>
               <Touchable
@@ -490,7 +700,7 @@ export const SubjectiveScreen = (): JSX.Element => {
               ) : (
                 <Touchable
                   accessibilityLabel="Save and next"
-                  onPress={() => setQi((i) => Math.min(exam.qCount - 1, i + 1))}
+                  onPress={saveAndNext}
                   style={styles.footPrimary}
                 >
                   <Text style={styles.footPrimaryText}>Save &amp; next</Text>
@@ -524,8 +734,9 @@ export const SubjectiveScreen = (): JSX.Element => {
               <View style={styles.uploadBox}>
                 <Text style={styles.uploadTitle}>Upload your answer file</Text>
                 <Text style={styles.uploadDesc}>
-                  Combine all answers into one document (handwritten scans are fine). Up to{' '}
-                  {exam.upload.maxFiles} files · max {exam.upload.maxSizeMB} MB each.
+                  Combine all answers into one document (handwritten scans are fine).{' '}
+                  {exam.upload.maxFiles === 1 ? '1 file' : `Up to ${exam.upload.maxFiles} files`} ·{' '}
+                  {exam.upload.formats.join(', ')} · max {exam.upload.maxSizeMB} MB.
                 </Text>
                 {bulkAttachments.map((file, i) => (
                   <View key={`${file.uri}-${i}`} style={styles.fileChip}>
@@ -534,7 +745,7 @@ export const SubjectiveScreen = (): JSX.Element => {
                       <Text style={styles.fileName} numberOfLines={1}>
                         {file.name}
                       </Text>
-                      <Text style={styles.fileMeta}>{file.sizeMB} MB · uploaded</Text>
+                      <Text style={styles.fileMeta}>{file.size} · added</Text>
                     </View>
                     <Touchable
                       accessibilityLabel="Remove file"
@@ -547,12 +758,7 @@ export const SubjectiveScreen = (): JSX.Element => {
                 {bulkAttachments.length < exam.upload.maxFiles ? (
                   <Touchable
                     accessibilityLabel="Add a file"
-                    onPress={() =>
-                      promptAttach(
-                        (file) => setBulkAttachments((b) => [...b, file]),
-                        proctor.runTrusted,
-                      )
-                    }
+                    onPress={() => setAttachKind('bulk')}
                     style={styles.dropzone}
                   >
                     <Icon.camera size={22} color={T.mutedSoft} />
@@ -562,7 +768,11 @@ export const SubjectiveScreen = (): JSX.Element => {
                     </Text>
                   </Touchable>
                 ) : (
-                  <Text style={styles.maxNote}>Maximum {exam.upload.maxFiles} files reached</Text>
+                  <Text style={styles.maxNote}>
+                    {exam.upload.maxFiles === 1
+                      ? 'One file added'
+                      : `Maximum ${exam.upload.maxFiles} files reached`}
+                  </Text>
                 )}
               </View>
             </ScrollView>
@@ -595,7 +805,7 @@ export const SubjectiveScreen = (): JSX.Element => {
               <Text style={styles.sheetSub}>Tap any question to jump to it.</Text>
               <View style={styles.palGrid}>
                 {exam.questions.map((_, i) => {
-                  const done = answered[i];
+                  const done = isAnswered(i);
                   const cur = i === qi;
                   return (
                     <Touchable
@@ -699,7 +909,13 @@ export const SubjectiveScreen = (): JSX.Element => {
                 </Touchable>
                 <Touchable
                   accessibilityLabel="Submit now"
-                  onPress={goReceipt}
+                  onPress={() => {
+                    setSubmitOpen(false);
+                    // Bulk: upload the added files first, then finalize. Per-Q:
+                    // answers were already submitted via Save & next, so just finalize.
+                    if (mode === 'bulk') void submitBulk();
+                    else finalizeTest(SubmissionType.manual);
+                  }}
                   style={[styles.sheetPrimary, { flex: 1 }]}
                 >
                   <Text style={styles.sheetPrimaryText}>Submit now</Text>
@@ -709,7 +925,50 @@ export const SubjectiveScreen = (): JSX.Element => {
           </View>
         ) : null}
 
+        {/* Attach chooser — cross-platform bottom sheet (replaces a native Alert that
+            dropped buttons on Android). Shown for both per-question and bulk attach. */}
+        {attachKind ? (
+          <View style={styles.overlay}>
+            <Touchable
+              accessibilityLabel="Close"
+              onPress={() => setAttachKind(null)}
+              style={StyleSheet.absoluteFill}
+            >
+              <View />
+            </Touchable>
+            <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
+              <View style={styles.grab} />
+              <Text style={styles.sheetTitle}>Add answer scan</Text>
+              <Text style={styles.sheetSub}>Choose how to attach your answer.</Text>
+              {(
+                [
+                  { src: 'camera', Icon: Icon.camera, label: 'Take a photo' },
+                  { src: 'gallery', Icon: Icon.photo, label: 'Choose from gallery' },
+                  { src: 'files', Icon: Icon.file, label: 'Browse files' },
+                ] as const
+              ).map((opt) => (
+                <Touchable
+                  key={opt.src}
+                  accessibilityLabel={opt.label}
+                  onPress={() => {
+                    logger.info(`[subjective] tapped "${opt.label}" → ${opt.src}`);
+                    chooseSource(opt.src);
+                  }}
+                  style={styles.attachOption}
+                >
+                  <View style={styles.attachOptionIcon}>
+                    <opt.Icon size={19} color={PRIMARY.solid} />
+                  </View>
+                  <Text style={styles.attachOptionText}>{opt.label}</Text>
+                  <Icon.chevR size={16} color={T.mutedSoft} />
+                </Touchable>
+              ))}
+            </View>
+          </View>
+        ) : null}
+
         {blurOverlay}
+        <LoadingOverlay visible={submitting} label="Submitting…" color={PRIMARY.solid} />
       </View>
     );
   }
@@ -776,11 +1035,11 @@ export const SubjectiveScreen = (): JSX.Element => {
             <Text style={styles.lgGhostText}>Back to dashboard</Text>
           </Touchable>
           <Touchable
-            accessibilityLabel="Preview graded results"
+            accessibilityLabel="View results"
             onPress={() => setScreen('results')}
             style={[styles.lgPrimary, { backgroundColor: TEAL.solid }]}
           >
-            <Text style={styles.lgPrimaryText}>Preview graded results (demo)</Text>
+            <Text style={styles.lgPrimaryText}>View results</Text>
             <Icon.arrowR size={15} color="#fff" />
           </Touchable>
         </ScrollView>
@@ -788,305 +1047,12 @@ export const SubjectiveScreen = (): JSX.Element => {
     );
   }
 
-  // ════════ RESULTS ════════
+  // ════════ RESULTS — real data via getStudentSubjectiveTestResults ════════
   if (screen === 'results') {
-    const g = exam.graded;
-    const pct = Math.round((exam.scored / exam.totalMarks) * 100);
-    return (
-      <View style={[styles.root, { paddingTop: insets.top }]}>
-        <View style={styles.head}>
-          <Touchable accessibilityLabel="Back" onPress={backHome} style={styles.headBack}>
-            <Icon.back size={16} color={T.muted} />
-          </Touchable>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.headTitle} numberOfLines={1}>
-              {exam.title}
-            </Text>
-            <Text style={styles.headSub}>
-              Graded by {g.by} · {g.on}
-            </Text>
-          </View>
-        </View>
-        <ScrollView contentContainerStyle={{ padding: 16, gap: 14 }}>
-          <View style={styles.hero}>
-            <ResultRing pct={pct} />
-            <View>
-              <Text style={styles.heroScore}>
-                {exam.scored}
-                <Text style={styles.heroScoreSmall}>/{exam.totalMarks}</Text>
-              </Text>
-              <Text style={styles.heroCourse}>{exam.course}</Text>
-              <View style={styles.gradePill}>
-                <Text style={styles.gradePillText}>Grade {g.grade}</Text>
-              </View>
-            </View>
-          </View>
-          <View style={styles.card}>
-            <View style={styles.row}>
-              <Icon.chat size={16} color={PRIMARY.solid} />
-              <View style={{ flex: 1, marginLeft: 8 }}>
-                <Text style={[styles.cardEyebrow, { marginBottom: 6 }]}>OVERALL FEEDBACK</Text>
-                <Text style={styles.feedbackText}>{g.overall}</Text>
-              </View>
-            </View>
-          </View>
-          <View>
-            <View style={styles.byqHead}>
-              <Text style={styles.byqTitle}>By question</Text>
-              <Text style={styles.byqHint}>tap a cell</Text>
-            </View>
-            <View style={styles.qGrid}>
-              {exam.questions.map((q, i) => {
-                const p = Math.round((q.score / q.marks) * 100);
-                const col = scoreColor(p);
-                return (
-                  <Touchable
-                    key={i}
-                    accessibilityLabel={`Question ${i + 1}`}
-                    onPress={() => {
-                      setDetailQ(i);
-                      setAnsOpen(false);
-                      setScreen('detail');
-                    }}
-                    style={[styles.qCell, { borderColor: `${col}55` }]}
-                  >
-                    <Text style={styles.qCellN}>{i + 1}</Text>
-                    <Text style={[styles.qCellS, { color: col }]}>
-                      {q.score}/{q.marks}
-                    </Text>
-                  </Touchable>
-                );
-              })}
-            </View>
-          </View>
-          {CFG.integ === 'on' ? (
-            <TestIntegrity events={g.integrity.events} warnings={g.integrity.warnings} />
-          ) : null}
-          <Touchable
-            accessibilityLabel="Back to dashboard"
-            onPress={backHome}
-            style={styles.lgPrimary}
-          >
-            <Text style={styles.lgPrimaryText}>Back to dashboard</Text>
-          </Touchable>
-        </ScrollView>
-      </View>
-    );
-  }
-
-  // ════════ DETAIL ════════
-  if (screen === 'detail') {
-    const q = exam.questions[detailQ];
-    if (!q) return <View style={styles.root} />;
-    const p = Math.round((q.score / q.marks) * 100);
-    const col = scoreColor(p);
-    const band = p >= 80 ? 'Excellent performance' : p >= 60 ? 'Room to improve' : 'Needs work';
-    const bg = p >= 80 ? ST.successSoft : p >= 60 ? ST.warningSoft : ST.dangerSoft;
-    const last = detailQ === exam.qCount - 1;
-    const first = detailQ === 0;
-    return (
-      <View style={[styles.root, { paddingTop: insets.top }]}>
-        <View style={styles.head}>
-          <Touchable
-            accessibilityLabel="Back"
-            onPress={() => setScreen('results')}
-            style={styles.headBack}
-          >
-            <Icon.back size={16} color={T.muted} />
-          </Touchable>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.headTitle}>Question {detailQ + 1}</Text>
-            <Text style={styles.headSub}>
-              {q.topic} · {q.score} / {q.marks} marks
-            </Text>
-          </View>
-        </View>
-        <ScrollView contentContainerStyle={{ padding: 16, gap: 13 }}>
-          <View style={[styles.scoreBand, { backgroundColor: bg }]}>
-            <View style={[styles.scoreBox, { backgroundColor: col }]}>
-              <Text style={styles.scoreBoxText}>{q.score}</Text>
-            </View>
-            <View>
-              <Text style={styles.scoreTitle}>
-                Score: {q.score} of {q.marks}
-              </Text>
-              <Text style={styles.scoreBand2}>{band}</Text>
-            </View>
-          </View>
-          <View style={[styles.card, { padding: 0, overflow: 'hidden' }]}>
-            <Touchable
-              accessibilityLabel="Toggle your answer"
-              onPress={() => setAnsOpen((v) => !v)}
-              style={styles.ansToggle}
-            >
-              <Icon.edit size={14} color={T.muted} />
-              <Text style={styles.label}>YOUR ANSWER</Text>
-              {q.file ? (
-                <View style={styles.fileTag}>
-                  <Icon.file size={11} color={T.mutedSoft} />
-                  <Text style={styles.fileTagText}>1 file</Text>
-                </View>
-              ) : null}
-              <View style={{ marginLeft: 'auto' }}>
-                <Icon.chevD size={15} color={T.mutedSoft} />
-              </View>
-            </Touchable>
-            {ansOpen ? (
-              <View style={styles.ansOpen}>
-                <Text style={styles.ansText}>{q.answer}</Text>
-                {q.file ? (
-                  <View
-                    style={[
-                      styles.fileChip,
-                      { backgroundColor: TEAL.soft, marginTop: 11, marginBottom: 0 },
-                    ]}
-                  >
-                    <Icon.file size={16} color={TEAL.ink} />
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={[styles.fileName, { color: TEAL.ink }]} numberOfLines={1}>
-                        {q.file}
-                      </Text>
-                      <Text style={[styles.fileMeta, { color: TEAL.ink }]}>{q.fsize} MB</Text>
-                    </View>
-                    <Icon.ext size={14} color={TEAL.ink} />
-                  </View>
-                ) : null}
-              </View>
-            ) : (
-              <Text style={styles.ansClamp} numberOfLines={2}>
-                {q.answer}
-              </Text>
-            )}
-          </View>
-          {detailed ? (
-            <>
-              <View style={[styles.panel, { backgroundColor: ST.successSoft }]}>
-                <View style={styles.row1}>
-                  <Icon.check size={13} color={ST.successInk} strokeWidth={2.2} />
-                  <Text style={[styles.panelLabel, { color: ST.successInk }]}>STRENGTHS</Text>
-                </View>
-                {q.strengths.map((t, i) => (
-                  <View key={i} style={styles.li}>
-                    <View style={[styles.dot, { backgroundColor: ST.success }]} />
-                    <Text style={[styles.liText, { color: ST.successInk }]}>{t}</Text>
-                  </View>
-                ))}
-              </View>
-              <View style={[styles.panel, { backgroundColor: PRIMARY.soft }]}>
-                <View style={styles.row1}>
-                  <Icon.upRight size={13} color={PRIMARY.solid} />
-                  <Text style={[styles.panelLabel, { color: PRIMARY.ink }]}>
-                    AREAS FOR IMPROVEMENT
-                  </Text>
-                </View>
-                {q.improve.map((t, i) => (
-                  <View key={i} style={styles.li}>
-                    <View style={[styles.dot, { backgroundColor: PRIMARY.solid }]} />
-                    <Text style={[styles.liText, { color: PRIMARY.ink }]}>{t}</Text>
-                  </View>
-                ))}
-              </View>
-            </>
-          ) : null}
-          <View style={[styles.panel, { backgroundColor: T.surfaceAlt }]}>
-            <View style={styles.row1}>
-              <Icon.chat size={13} color={T.muted} />
-              <Text style={[styles.panelLabel, { color: T.muted }]}>FACULTY COMMENT</Text>
-            </View>
-            <Text style={styles.facComment}>{q.feedback}</Text>
-          </View>
-          {!detailed ? (
-            <View
-              style={[styles.warnBanner, { backgroundColor: T.surfaceAlt, borderColor: T.line }]}
-            >
-              <Icon.info size={15} color={T.mutedSoft} />
-              <Text style={[styles.warnTx, { color: T.muted }]}>
-                This question was graded with a faculty comment only. With detailed grading,
-                strengths and areas for improvement also appear here.
-              </Text>
-            </View>
-          ) : null}
-          <View style={styles.row9}>
-            <Touchable
-              accessibilityLabel="Previous"
-              disabled={first}
-              onPress={() => {
-                setDetailQ((i) => Math.max(0, i - 1));
-                setAnsOpen(false);
-              }}
-              style={[styles.detailBtn, { opacity: first ? 0.4 : 1 }]}
-            >
-              <Icon.chevL size={15} color={T.ink} />
-              <Text style={styles.detailBtnText}>Previous</Text>
-            </Touchable>
-            {last ? (
-              <Touchable
-                accessibilityLabel="All scores"
-                onPress={() => setScreen('results')}
-                style={[styles.detailBtn, styles.detailBtnPrimary]}
-              >
-                <Icon.grid size={14} color="#fff" />
-                <Text style={[styles.detailBtnText, { color: '#fff' }]}>All scores</Text>
-              </Touchable>
-            ) : (
-              <Touchable
-                accessibilityLabel="Next"
-                onPress={() => {
-                  setDetailQ((i) => Math.min(exam.qCount - 1, i + 1));
-                  setAnsOpen(false);
-                }}
-                style={[styles.detailBtn, styles.detailBtnPrimary]}
-              >
-                <Text style={[styles.detailBtnText, { color: '#fff' }]}>Next</Text>
-                <Icon.chevR size={15} color="#fff" />
-              </Touchable>
-            )}
-          </View>
-        </ScrollView>
-      </View>
-    );
+    return <SubjectiveResultsScreen testId={questionnaireId} onExit={() => setScreen('receipt')} />;
   }
 
   return <View style={styles.root} />;
-};
-
-// ── small svg ring for the results hero ──
-const ResultRing = ({ pct }: { pct: number }): JSX.Element => {
-  const size = 64;
-  const r = 22;
-  const stroke = 5;
-  const circ = 2 * Math.PI * r;
-  const off = circ - (Math.min(100, pct) / 100) * circ;
-  return (
-    <View style={{ width: size, height: size }}>
-      <Svg width={size} height={size}>
-        <G rotation={-90} origin={`${size / 2}, ${size / 2}`}>
-          <Circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke="rgba(255,255,255,0.22)"
-            strokeWidth={stroke}
-          />
-          <Circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke="#fff"
-            strokeWidth={stroke}
-            strokeDasharray={`${circ}`}
-            strokeDashoffset={off}
-            strokeLinecap="round"
-          />
-        </G>
-      </Svg>
-      <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }]}>
-        <Text style={{ fontFamily: FONTS.monoBold, fontSize: 16, color: '#fff' }}>{pct}%</Text>
-      </View>
-    </View>
-  );
 };
 
 const styles = StyleSheet.create({
@@ -1465,6 +1431,23 @@ const styles = StyleSheet.create({
   },
   sheetTitle: { fontFamily: FONTS.serif, fontSize: 18, color: T.ink },
   sheetSub: { fontSize: 12.5, color: T.muted, marginTop: 5, marginBottom: 13 },
+  attachOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 13,
+    borderTopWidth: 1,
+    borderTopColor: T.lineSoft,
+  },
+  attachOptionIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: PRIMARY.soft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  attachOptionText: { flex: 1, fontFamily: FONTS.sansSemibold, fontSize: 14.5, color: T.ink },
   palGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
   palCell: {
     width: '14.5%',
@@ -1701,111 +1684,4 @@ const styles = StyleSheet.create({
   },
   detailBtnPrimary: { backgroundColor: PRIMARY.solid, borderColor: PRIMARY.solid },
   detailBtnText: { fontFamily: FONTS.sansSemibold, fontSize: 14, color: T.ink },
-});
-
-const TestIntegrity = ({
-  events,
-  warnings,
-}: {
-  events: IntegrityEvent[];
-  warnings: number;
-}): JSX.Element => {
-  const flagged = events.some((e) => e.sev === 'danger');
-  const col = flagged ? ST.danger : warnings > 0 ? ST.warning : ST.success;
-  const bg = flagged ? ST.dangerSoft : warnings > 0 ? ST.warningSoft : ST.successSoft;
-  return (
-    <View>
-      <Text style={ti.title}>
-        Test integrity <Text style={ti.titleSub}>· whole test</Text>
-      </Text>
-      <View style={[ti.card, { borderColor: flagged ? '#D83A2A66' : T.line }]}>
-        <View style={[ti.banner, { backgroundColor: bg }]}>
-          <View style={ti.bannerIcon}>
-            <Icon.shield size={19} color={col} />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={[ti.bannerTitle, { color: col }]}>
-              {flagged
-                ? 'Integrity flags reviewed'
-                : warnings > 0
-                  ? `${warnings} warnings logged`
-                  : 'No integrity issues'}
-            </Text>
-            <Text style={ti.bannerSub}>Reviewed by faculty before marks were released</Text>
-          </View>
-        </View>
-        <View style={{ paddingVertical: 8 }}>
-          <Text style={ti.logLabel}>PROCTORING LOG · TIMESTAMPED</Text>
-          {events.map((e, i) => (
-            <View key={i} style={ti.row}>
-              <View style={[ti.dot, { backgroundColor: sevColor(e.sev) }]} />
-              <Text style={ti.msg}>{e.msg}</Text>
-              <Text style={[ti.sev, { color: sevColor(e.sev) }]}>{e.sev.toUpperCase()}</Text>
-              <Text style={ti.at}>{e.at}</Text>
-            </View>
-          ))}
-        </View>
-        <View style={ti.footer}>
-          <Icon.info size={13} color={T.mutedSoft} />
-          <Text style={ti.footerText}>
-            These flags were reviewed before your marks were released, so no further action is
-            needed.
-          </Text>
-        </View>
-      </View>
-    </View>
-  );
-};
-
-const ti = StyleSheet.create({
-  title: { fontFamily: FONTS.sansBold, fontSize: 14, color: T.ink, marginBottom: 11 },
-  titleSub: { fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft },
-  card: { backgroundColor: T.surface, borderWidth: 1, borderRadius: 14, overflow: 'hidden' },
-  banner: { flexDirection: 'row', alignItems: 'center', gap: 11, padding: 13 },
-  bannerIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 11,
-    backgroundColor: T.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  bannerTitle: { fontFamily: FONTS.sansBold, fontSize: 13 },
-  bannerSub: { fontSize: 11, color: T.muted, marginTop: 1 },
-  logLabel: {
-    fontFamily: FONTS.monoBold,
-    fontSize: 9.5,
-    color: T.muted,
-    letterSpacing: 0.4,
-    paddingHorizontal: 15,
-    paddingVertical: 6,
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingVertical: 8,
-    paddingHorizontal: 15,
-    borderTopWidth: 1,
-    borderTopColor: T.lineSoft,
-  },
-  dot: { width: 7, height: 7, borderRadius: 4 },
-  msg: { flex: 1, fontSize: 12, color: T.ink },
-  sev: { fontFamily: FONTS.monoBold, fontSize: 9 },
-  at: {
-    fontFamily: FONTS.mono,
-    fontSize: 10,
-    color: T.mutedSoft,
-    minWidth: 50,
-    textAlign: 'right',
-  },
-  footer: {
-    flexDirection: 'row',
-    gap: 8,
-    alignItems: 'flex-start',
-    padding: 12,
-    borderTopWidth: 1,
-    borderTopColor: T.lineSoft,
-  },
-  footerText: { flex: 1, fontSize: 11, color: T.muted, lineHeight: 17 },
 });
