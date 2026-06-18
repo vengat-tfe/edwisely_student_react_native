@@ -2,20 +2,72 @@
 // goals). Tasks: day buckets, add-task with native date+time pickers, check-off,
 // completed section. Goals: ring cards with log-progress, add/edit (editor box),
 // inline delete-confirm, progress log, goal activity, past goals. No API (fake).
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useNavigation } from '@react-navigation/native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useQueryClient } from '@tanstack/react-query';
 
-import { Touchable } from '@core/components';
+import { LoadingOverlay, Touchable } from '@core/components';
+import { showConfirm, showToast } from '@core/utils';
 
-import { Bar, OverduePill, PageHeader, PrimaryButton, Ring, Stepper } from '../components';
-import { GOAL_HISTORY, GOAL_PRESETS, SEED_GOALS, SEED_GOAL_LOG, SEED_PLAN } from '../data/planner';
+import {
+  Bar,
+  OverduePill,
+  PageHeader,
+  PlannerSkeleton,
+  PrimaryButton,
+  Ring,
+  Stepper,
+} from '../components';
+import { plannerKeys, usePlannerMutations, useTasks, useWeeklyGoals } from '../hooks/usePlanner';
 import { Icon } from '../Icons';
 import { FONTS, inkOn, ORANGE, PRIMARY, ST, T } from '../theme';
-import type { Goal, GoalDraft, GoalLogAction, GoalLogEntry, PlanItem, PlannerTab } from '../types';
+import type {
+  Goal,
+  GoalDraft,
+  GoalHistoryEntry,
+  GoalLogAction,
+  GoalLogEntry,
+  PlanItem,
+  PlannerTab,
+  WeeklyGoalsVM,
+} from '../types';
+
+/** Server error message (carried in ApiError.details for in-body errors). */
+const errText = (e: unknown): string => {
+  const d = (e as { details?: unknown })?.details;
+  return typeof d === 'string' && d ? d : 'Something went wrong — please try again';
+};
+/** Map a HH:MM time to the API's time_of_day enum. */
+const todFromTime = (t: string): string | null => {
+  if (!t) return null;
+  const h = Number(t.split(':')[0]);
+  if (Number.isNaN(h)) return null;
+  return h < 12 ? 'morning' : h < 16 ? 'afternoon' : h < 20 ? 'evening' : 'night';
+};
+
+const ErrorRetry = ({ label, onRetry }: { label: string; onRetry: () => void }): JSX.Element => (
+  <View style={{ alignItems: 'center', gap: 12, paddingVertical: 40 }}>
+    <Text style={{ fontFamily: FONTS.sansSemibold, fontSize: 14, color: T.ink }}>{label}</Text>
+    <Touchable
+      accessibilityLabel="Retry"
+      onPress={onRetry}
+      style={{
+        borderWidth: 1,
+        borderColor: PRIMARY,
+        backgroundColor: `${PRIMARY}0E`,
+        paddingVertical: 8,
+        paddingHorizontal: 18,
+        borderRadius: 9,
+      }}
+    >
+      <Text style={{ fontFamily: FONTS.sansSemibold, fontSize: 13, color: PRIMARY }}>Retry</Text>
+    </Touchable>
+  </View>
+);
 
 const DAYS = ['Today', 'Tomorrow', 'This week', 'Later'] as const;
 const TIME_FILLS = [
@@ -25,15 +77,7 @@ const TIME_FILLS = [
   { label: 'Night', v: '21:00' },
 ];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-const nowLabel = (): string => {
-  const d = new Date();
-  let h = d.getHours();
-  const ap = h >= 12 ? 'PM' : 'AM';
-  h = h % 12 || 12;
-  return `${WEEKDAYS[d.getDay()]} · ${h}:${String(d.getMinutes()).padStart(2, '0')} ${ap}`;
-};
 const dateLabel = (iso: string): string => {
   const d = new Date(iso);
   return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
@@ -68,65 +112,67 @@ export const PlannerScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const onBack = (): void => navigation.goBack();
 
-  // ── data state ──
-  const [plan, setPlan] = useState<PlanItem[]>(SEED_PLAN);
-  const [goals, setGoals] = useState<Goal[]>(SEED_GOALS);
-  const [goalLog, setGoalLog] = useState<GoalLogEntry[]>(SEED_GOAL_LOG);
-  const goalSeq = useRef(2);
+  // ── server state ──
+  const qc = useQueryClient();
+  const goalsQ = useWeeklyGoals();
+  const tasksQ = useTasks();
+  const m = usePlannerMutations();
 
-  const pushGoalLog = (action: GoalLogAction, label: string, detail?: string): void =>
-    setGoalLog((l) =>
-      [{ id: 'gl' + Date.now(), ts: nowLabel(), action, label, detail }, ...l].slice(0, 30),
-    );
+  const wg: WeeklyGoalsVM | undefined = goalsQ.data;
+  const goals: Goal[] = wg?.goals ?? [];
+  const goalLog: GoalLogEntry[] = wg?.activity ?? [];
+  const suggestions: { label: string; target: number }[] = wg?.suggestions ?? [];
+  const history: GoalHistoryEntry[] = wg?.history ?? [];
+  const pastHit = wg?.hit ?? 0;
+  const pastTotal = wg?.total ?? 0;
+  const plan: PlanItem[] = tasksQ.data ?? [];
+
+  // ── goal mutations (server-first; the hook refetches to sync the activity log) ──
   const addGoal = (label: string, target: number): void => {
-    const id = 'g' + goalSeq.current++;
-    setGoals((gs) => [...gs, { id, label: label.trim(), target, done: 0, history: [] }]);
-    pushGoalLog('added', label.trim(), 'Target ×' + target);
+    void m.setGoal
+      .mutateAsync({ title: label.trim(), targetCount: target })
+      .then((r) => showToast(r.message || 'Goal added'))
+      .catch((e) => showToast(errText(e)));
   };
-  const editGoal = (id: string, label: string, target: number): void =>
-    setGoals((gs) =>
-      gs.map((g) => {
-        if (g.id !== id) return g;
-        const changed = g.label !== label.trim() || g.target !== target;
-        if (changed) {
-          const bits: string[] = [];
-          if (g.label !== label.trim()) bits.push('“' + g.label + '” → “' + label.trim() + '”');
-          if (g.target !== target) bits.push('target ×' + g.target + ' → ×' + target);
-          pushGoalLog('modified', label.trim(), bits.join(' · '));
-        }
-        return { ...g, label: label.trim(), target, done: Math.min(g.done, target) };
-      }),
-    );
-  const deleteGoal = (id: string): void =>
-    setGoals((gs) => {
-      const g = gs.find((x) => x.id === id);
-      if (g) pushGoalLog('deleted', g.label, 'Was ' + g.done + '/' + g.target);
-      return gs.filter((x) => x.id !== id);
-    });
-  const logGoalProgress = (id: string): void =>
-    setGoals((gs) =>
-      gs.map((g) => {
-        if (g.id !== id || g.done >= g.target) return g;
-        const done = g.done + 1;
-        return { ...g, done, history: [...g.history, { ts: nowLabel(), n: done }] };
-      }),
-    );
-  const addManual = (title: string, target: string, dueISO: string | null): void =>
-    setPlan((p) => [
-      ...p,
-      { id: 'm' + Date.now(), title, course: null, facultyDue: null, target, dueISO, done: false },
-    ]);
-  const toggleDone = (id: string): void =>
-    setPlan((p) =>
-      p.map((x) =>
-        x.id === id
-          ? x.done
-            ? { ...x, done: false, doneAt: null }
-            : { ...x, done: true, doneAt: nowLabel().replace(' · ', ' ') }
-          : x,
+  const editGoal = (id: string, label: string, target: number): void => {
+    void m.setGoal
+      .mutateAsync({ goalId: Number(id), title: label.trim(), targetCount: target })
+      .then((r) => showToast(r.message || 'Goal updated'))
+      .catch((e) => showToast(errText(e)));
+  };
+  const deleteGoal = (id: string): void => {
+    void m.deleteGoal
+      .mutateAsync(Number(id))
+      .then((r) => showToast(r.message || 'Goal deleted'))
+      .catch((e) => showToast(errText(e)));
+  };
+  const logGoalProgress = (id: string): void => {
+    if (m.logGoal.isPending) return; // guard double-tap (doc gotcha #7)
+    void m.logGoal
+      .mutateAsync({ id: Number(id) })
+      .then((r) => showToast(r.message || 'Progress logged'))
+      .catch((e) => showToast(errText(e)));
+  };
+
+  // ── task mutations ──
+  const toggleDone = (id: string): void => {
+    const item = plan.find((x) => x.id === id);
+    if (!item) return;
+    const status = item.done ? 'incomplete' : 'completed';
+    // optimistic flip (onSettled refetch reconciles / heals on error)
+    qc.setQueryData<PlanItem[]>(plannerKeys.tasks(), (old: PlanItem[] | undefined) =>
+      (old ?? []).map((x) =>
+        x.id === id ? { ...x, done: !x.done, doneAt: x.done ? null : 'just now' } : x,
       ),
     );
-  const removeItem = (id: string): void => setPlan((p) => p.filter((x) => x.id !== id));
+    void m.updateStatus.mutateAsync({ id: Number(id), status }).catch((e) => showToast(errText(e)));
+  };
+  const removeItem = (id: string): void => {
+    void m.deleteTask
+      .mutateAsync(Number(id))
+      .then((r) => showToast(r.message || 'Task deleted'))
+      .catch((e) => showToast(errText(e)));
+  };
 
   // ── ui state ──
   const [tab, setTab] = useState<PlannerTab>('tasks');
@@ -150,18 +196,14 @@ export const PlannerScreen = (): JSX.Element => {
   const nextMonday = addDays(thisSunday, 1);
 
   const bucket = (p: PlanItem): string => {
-    // Prefer the real deadline date when present; fall back to the label text.
-    if (p.dueISO) {
-      const d = startOfDay(new Date(p.dueISO));
-      if (sameDay(d, today0)) return 'Today';
-      if (sameDay(d, tomorrow)) return 'Tomorrow';
-      return d.getTime() <= thisSunday.getTime() ? 'This week' : 'Later';
-    }
-    const t = (p.target ?? '').toLowerCase();
-    if (t.includes('today')) return 'Today';
-    if (t.includes('tomorrow') || t.includes('tom')) return 'Tomorrow';
-    if (t.includes('no date') || t.includes('later')) return 'Later';
-    return 'This week';
+    // Mirrors the backend rules. null due → Today; date compared by its parts only
+    // (due_datetime has no Z, so never parse it as UTC).
+    if (!p.dueISO) return 'Today';
+    const [y, mo, d] = p.dueISO.substring(0, 10).split('-').map(Number);
+    const dd = startOfDay(new Date(y ?? 1970, (mo ?? 1) - 1, d ?? 1));
+    if (dd.getTime() <= today0.getTime()) return 'Today'; // includes overdue
+    if (sameDay(dd, tomorrow)) return 'Tomorrow';
+    return dd.getTime() <= thisSunday.getTime() ? 'This week' : 'Later';
   };
   const resetForm = (): void => {
     setTxt('');
@@ -182,19 +224,18 @@ export const PlannerScreen = (): JSX.Element => {
     else if (sectionDay === 'Tomorrow') setDate(isoDate(tomorrow));
     setAdding(sectionDay);
   };
-  const submit = (day: string): void => {
-    if (!txt.trim()) return;
-    let when: string;
-    let dueISO: string | null = null;
-    if (date) {
-      when = dateLabel(date) + (time ? ' · ' + time : '');
-      dueISO = date + 'T' + (time || '23:59');
-    } else {
-      when = [day, time ? '· ' + time : ''].filter(Boolean).join(' ');
-    }
-    addManual(txt.trim(), when, dueISO);
-    setAdding(null);
-    resetForm();
+  const submit = (_day: string): void => {
+    if (!txt.trim() || m.insertTask.isPending) return;
+    // due_datetime is IST-local, no Z (e.g. "2026-06-18T18:00"); time_of_day from the time.
+    const dueDatetime = date ? `${date}T${time || '23:59'}` : undefined;
+    void m.insertTask
+      .mutateAsync({ title: txt.trim(), dueDatetime, timeOfDay: todFromTime(time) })
+      .then((r) => {
+        showToast(r.message || 'Task added');
+        setAdding(null);
+        resetForm();
+      })
+      .catch((e) => showToast(errText(e)));
   };
 
   const active = plan.filter((p) => !p.done);
@@ -264,7 +305,20 @@ export const PlannerScreen = (): JSX.Element => {
             </View>
           </View>
         </View>
-        <Touchable accessibilityLabel="Remove" onPress={() => removeItem(p.id)} style={styles.rowX}>
+        <Touchable
+          accessibilityLabel="Remove"
+          onPress={() =>
+            showConfirm({
+              title: 'Remove task',
+              message: `Remove “${p.title}”?`,
+              confirmText: 'Yes',
+              cancelText: 'No',
+              destructive: true,
+              onConfirm: () => removeItem(p.id),
+            })
+          }
+          style={styles.rowX}
+        >
           <Icon.x size={13} color={T.mutedSoft} />
         </Touchable>
       </View>
@@ -400,8 +454,6 @@ export const PlannerScreen = (): JSX.Element => {
       <Icon.edit size={12} color={PRIMARY} />
     );
 
-  const pastHit = GOAL_HISTORY.filter((g) => g.hit).length;
-
   return (
     <View style={styles.screen}>
       <View style={{ paddingTop: insets.top }}>
@@ -444,384 +496,411 @@ export const PlannerScreen = (): JSX.Element => {
       >
         {/* ════ TASKS ════ */}
         {tab === 'tasks' ? (
-          <>
-            {DAYS.map((day) => {
-              const items = active.filter((p) => bucket(p) === day);
-              const empty = items.length === 0 && adding !== day;
-              return (
-                <View key={day}>
-                  <View style={styles.dayHead}>
-                    <Text style={styles.dayTitle}>
-                      {day} <Text style={styles.dayCount}>{items.length}</Text>
-                    </Text>
-                    <Touchable
-                      accessibilityLabel={`Add to ${day}`}
-                      onPress={() => openAdd(day)}
-                      style={styles.addLink}
-                    >
-                      <Icon.plus size={13} color={PRIMARY} />
-                      <Text style={styles.addLinkText}>Add</Text>
-                    </Touchable>
+          tasksQ.isPending ? (
+            <PlannerSkeleton />
+          ) : tasksQ.isError ? (
+            <ErrorRetry label="Couldn’t load your tasks" onRetry={() => void tasksQ.refetch()} />
+          ) : (
+            <>
+              {DAYS.map((day) => {
+                const items = active.filter((p) => bucket(p) === day);
+                const empty = items.length === 0 && adding !== day;
+                return (
+                  <View key={day}>
+                    <View style={styles.dayHead}>
+                      <Text style={styles.dayTitle}>
+                        {day} <Text style={styles.dayCount}>{items.length}</Text>
+                      </Text>
+                      <Touchable
+                        accessibilityLabel={`Add to ${day}`}
+                        onPress={() => openAdd(day)}
+                        style={styles.addLink}
+                      >
+                        <Icon.plus size={13} color={PRIMARY} />
+                        <Text style={styles.addLinkText}>Add</Text>
+                      </Touchable>
+                    </View>
+                    {empty ? (
+                      <View style={styles.emptyCard}>
+                        <Text style={styles.emptyText}>Nothing here yet.</Text>
+                      </View>
+                    ) : (
+                      <View style={styles.listCard}>
+                        {items.map((p, i) => renderRow(p, i < items.length - 1 || adding === day))}
+                        {adding === day ? renderAddForm(day) : null}
+                      </View>
+                    )}
                   </View>
-                  {empty ? (
-                    <View style={styles.emptyCard}>
-                      <Text style={styles.emptyText}>Nothing here yet.</Text>
+                );
+              })}
+
+              <View>
+                <Touchable
+                  accessibilityLabel="Toggle completed"
+                  onPress={() => setShowDone((v) => !v)}
+                  style={styles.sectionToggle}
+                >
+                  <Text style={styles.dayTitle}>
+                    <Icon.check size={14} color={ST.success} /> Completed{' '}
+                    <Text style={styles.dayCount}>{done.length}</Text>
+                  </Text>
+                  <Text style={styles.toggleAction}>{showDone ? 'Hide' : 'Show'}</Text>
+                </Touchable>
+                {showDone ? (
+                  done.length === 0 ? (
+                    <View style={[styles.emptyCard, { marginTop: 9 }]}>
+                      <Text style={styles.emptyText}>Tick tasks off and they collect here.</Text>
                     </View>
                   ) : (
-                    <View style={styles.listCard}>
-                      {items.map((p, i) => renderRow(p, i < items.length - 1 || adding === day))}
-                      {adding === day ? renderAddForm(day) : null}
+                    <View style={[styles.listCard, { marginTop: 9 }]}>
+                      {done.map((p, i) => renderRow(p, i < done.length - 1))}
                     </View>
-                  )}
-                </View>
-              );
-            })}
-
-            <View>
-              <Touchable
-                accessibilityLabel="Toggle completed"
-                onPress={() => setShowDone((v) => !v)}
-                style={styles.sectionToggle}
-              >
-                <Text style={styles.dayTitle}>
-                  <Icon.check size={14} color={ST.success} /> Completed{' '}
-                  <Text style={styles.dayCount}>{done.length}</Text>
-                </Text>
-                <Text style={styles.toggleAction}>{showDone ? 'Hide' : 'Show'}</Text>
-              </Touchable>
-              {showDone ? (
-                done.length === 0 ? (
-                  <View style={[styles.emptyCard, { marginTop: 9 }]}>
-                    <Text style={styles.emptyText}>Tick tasks off and they collect here.</Text>
-                  </View>
-                ) : (
-                  <View style={[styles.listCard, { marginTop: 9 }]}>
-                    {done.map((p, i) => renderRow(p, i < done.length - 1))}
-                  </View>
-                )
-              ) : null}
-            </View>
-          </>
+                  )
+                ) : null}
+              </View>
+            </>
+          )
         ) : null}
 
         {/* ════ WEEKLY GOALS ════ */}
         {tab === 'goals' ? (
-          <>
-            <View style={styles.goalsHead}>
-              <View style={{ minWidth: 0 }}>
-                <Text style={styles.goalsTitle}>This week</Text>
-                <Text style={styles.goalsSub}>Resets Sunday · 2 days left</Text>
-              </View>
-              {!adder ? (
-                <PrimaryButton
-                  label="Add a goal"
-                  leading={<Icon.plus size={13} color={inkOn(PRIMARY)} />}
-                  onPress={() => {
-                    setAdder({ label: '', target: 5 });
-                    setGEdit(null);
-                  }}
-                  height={34}
-                  fontSize={12.5}
-                />
-              ) : null}
-            </View>
-
-            {goals.length === 0 && !adder ? (
-              <View style={styles.goalsEmpty}>
-                <View style={styles.goalsEmptyIcon}>
-                  <Icon.target size={20} color={T.mutedSoft} />
+          goalsQ.isPending ? (
+            <PlannerSkeleton goals />
+          ) : goalsQ.isError ? (
+            <ErrorRetry label="Couldn’t load your goals" onRetry={() => void goalsQ.refetch()} />
+          ) : (
+            <>
+              <View style={styles.goalsHead}>
+                <View style={{ minWidth: 0 }}>
+                  <Text style={styles.goalsTitle}>This week</Text>
+                  <Text style={styles.goalsSub}>
+                    Resets Sunday
+                    {goals[0]?.daysLeft != null
+                      ? ` · ${goals[0].daysLeft} day${goals[0].daysLeft === 1 ? '' : 's'} left`
+                      : ''}
+                  </Text>
                 </View>
-                <Text style={styles.goalsEmptyTitle}>No goals set for this week</Text>
-                <Text style={styles.goalsEmptySub}>Add one below or pick a suggestion.</Text>
-              </View>
-            ) : null}
-
-            <View style={{ gap: 12 }}>
-              {goals.map((g) => {
-                const pct = Math.round((g.done / g.target) * 100);
-                const complete = g.done >= g.target;
-                if (gEdit && gEdit.id === g.id) {
-                  return (
-                    <View key={g.id}>
-                      {renderGoalEditor(
-                        gEdit,
-                        setGEdit,
-                        () => {
-                          editGoal(g.id, gEdit.label, gEdit.target);
-                          setGEdit(null);
-                        },
-                        () => setGEdit(null),
-                        'Save changes',
-                      )}
-                    </View>
-                  );
-                }
-                return (
-                  <View
-                    key={g.id}
-                    style={[
-                      styles.goalCard,
-                      complete
-                        ? { backgroundColor: ST.successSoft, borderColor: `${ST.success}66` }
-                        : null,
-                    ]}
-                  >
-                    <View style={styles.goalTop}>
-                      <Ring
-                        value={pct}
-                        size={52}
-                        stroke={6}
-                        color={complete ? ST.success : PRIMARY}
-                        track={T.surfaceAlt}
-                      >
-                        <Text style={styles.ringText}>
-                          {g.done}/{g.target}
-                        </Text>
-                      </Ring>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text style={styles.goalLabel}>{g.label}</Text>
-                        <View style={{ marginTop: 8 }}>
-                          <Bar
-                            value={pct}
-                            color={complete ? ST.success : pct < 60 ? ST.warning : PRIMARY}
-                            height={6}
-                            track={T.surfaceAlt}
-                          />
-                        </View>
-                      </View>
-                    </View>
-                    <View style={styles.goalActions}>
-                      {complete ? (
-                        <View style={styles.metaItem}>
-                          <Icon.check size={13} color={ST.success} />
-                          <Text style={styles.smashed}>Goal smashed</Text>
-                        </View>
-                      ) : (
-                        <PrimaryButton
-                          label="Log progress"
-                          leading={<Icon.plus size={12} color={inkOn(PRIMARY)} />}
-                          onPress={() => logGoalProgress(g.id)}
-                          height={30}
-                          fontSize={12}
-                        />
-                      )}
-                      <View style={styles.goalBtns}>
-                        <Touchable
-                          accessibilityLabel="Edit goal"
-                          onPress={() => {
-                            setGEdit({ id: g.id, label: g.label, target: g.target });
-                            setAdder(null);
-                          }}
-                          style={styles.ghostBtn}
-                        >
-                          <Icon.edit size={12} color={T.muted} />
-                          <Text style={styles.ghostText}>Edit</Text>
-                        </Touchable>
-                        {confirmDel === g.id ? (
-                          <View style={styles.confirmRow}>
-                            <Touchable
-                              accessibilityLabel="Confirm delete"
-                              onPress={() => {
-                                deleteGoal(g.id);
-                                setConfirmDel(null);
-                              }}
-                              style={styles.confirmBtn}
-                            >
-                              <Text style={styles.confirmText}>Confirm</Text>
-                            </Touchable>
-                            <Touchable
-                              accessibilityLabel="Cancel delete"
-                              onPress={() => setConfirmDel(null)}
-                              style={styles.editorCancel}
-                            >
-                              <Text style={styles.cancelText}>Cancel</Text>
-                            </Touchable>
-                          </View>
-                        ) : (
-                          <Touchable
-                            accessibilityLabel="Delete goal"
-                            onPress={() => setConfirmDel(g.id)}
-                            style={styles.ghostBtn}
-                          >
-                            <Icon.x size={12} color={ST.danger} />
-                            <Text style={[styles.ghostText, { color: ST.danger }]}>Delete</Text>
-                          </Touchable>
-                        )}
-                      </View>
-                    </View>
-                    {g.history.length > 0 ? (
-                      <View style={styles.logWrap}>
-                        <Touchable
-                          accessibilityLabel="Progress log"
-                          onPress={() => setOpenLog(openLog === g.id ? null : g.id)}
-                          style={styles.logToggle}
-                        >
-                          <Icon.clock size={12} color={T.mutedSoft} />
-                          <Text style={styles.logToggleText}>Progress log</Text>
-                          <Text style={styles.logCount}>{g.history.length}</Text>
-                          <Icon.chevronDown
-                            size={12}
-                            color={T.mutedSoft}
-                            style={{
-                              transform: [{ rotate: openLog === g.id ? '180deg' : '0deg' }],
-                            }}
-                          />
-                        </Touchable>
-                        {openLog === g.id ? (
-                          <View style={{ marginTop: 9, gap: 7 }}>
-                            {[...g.history].reverse().map((h, hi) => (
-                              <View key={hi} style={styles.logPoint}>
-                                <View style={styles.logDot} />
-                                <Text style={styles.logN}>
-                                  {h.n}/{g.target}
-                                </Text>
-                                <Text style={styles.logTs}>{h.ts}</Text>
-                              </View>
-                            ))}
-                          </View>
-                        ) : null}
-                      </View>
-                    ) : null}
-                  </View>
-                );
-              })}
-            </View>
-
-            {adder
-              ? renderGoalEditor(
-                  adder,
-                  setAdder,
-                  () => {
-                    addGoal(adder.label, adder.target);
-                    setAdder(null);
-                  },
-                  () => setAdder(null),
-                  'Add goal',
-                )
-              : null}
-
-            {/* suggested goals */}
-            <View>
-              <Text style={styles.eyebrow}>Suggested goals · tap to customise</Text>
-              <View style={{ gap: 9 }}>
-                {GOAL_PRESETS.map((p, i) => (
-                  <Touchable
-                    key={i}
-                    accessibilityLabel={p.label}
+                {!adder ? (
+                  <PrimaryButton
+                    label="Add a goal"
+                    leading={<Icon.plus size={13} color={inkOn(PRIMARY)} />}
                     onPress={() => {
-                      setAdder({ label: p.label, target: p.target });
+                      setAdder({ label: '', target: 5 });
                       setGEdit(null);
                     }}
-                    style={styles.preset}
-                  >
-                    <Text style={styles.presetLabel}>{p.label}</Text>
-                    <View style={styles.metaItem}>
-                      <Text style={styles.presetX}>×{p.target}</Text>
-                      <Icon.plus size={13} color={PRIMARY} />
-                    </View>
-                  </Touchable>
-                ))}
-              </View>
-            </View>
-
-            {/* goal activity */}
-            <View>
-              <Text style={styles.eyebrow}>Goal activity</Text>
-              <View style={styles.listCard}>
-                {goalLog.length === 0 ? (
-                  <View style={{ padding: 14 }}>
-                    <Text style={[styles.emptyText, { textAlign: 'center' }]}>No changes yet.</Text>
-                  </View>
+                    height={34}
+                    fontSize={12.5}
+                  />
                 ) : null}
-                {(showAllLog ? goalLog : goalLog.slice(0, 5)).map((e, i) => (
-                  <View
-                    key={e.id}
-                    style={[styles.logEntry, { borderBottomWidth: i < goalLog.length - 1 ? 1 : 0 }]}
-                  >
-                    <View
-                      style={[styles.logEntryIcon, { backgroundColor: `${logTone(e.action)}1A` }]}
-                    >
-                      <LogIcon a={e.action} />
-                    </View>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={styles.logEntryTitle}>
-                        <Text style={{ fontFamily: FONTS.sansBold, color: logTone(e.action) }}>
-                          {e.action === 'added'
-                            ? 'Added'
-                            : e.action === 'deleted'
-                              ? 'Deleted'
-                              : 'Modified'}
-                        </Text>{' '}
-                        · {e.label}
-                      </Text>
-                      {e.detail ? <Text style={styles.logEntryDetail}>{e.detail}</Text> : null}
-                    </View>
-                    <Text style={styles.logTs}>{e.ts}</Text>
-                  </View>
-                ))}
               </View>
-              {goalLog.length > 5 ? (
-                <Touchable
-                  accessibilityLabel="Toggle all activity"
-                  onPress={() => setShowAllLog((v) => !v)}
-                  style={{ marginTop: 8 }}
-                >
-                  <Text style={styles.linkText}>
-                    {showAllLog ? 'Show less' : `Show all (${goalLog.length})`}
-                  </Text>
-                </Touchable>
-              ) : null}
-            </View>
 
-            {/* past goals */}
-            <View>
-              <Touchable
-                accessibilityLabel="Toggle past goals"
-                onPress={() => setShowPast((v) => !v)}
-                style={[styles.sectionToggle, { marginBottom: 9 }]}
-              >
-                <Text style={styles.eyebrow}>
-                  Past goals · {pastHit}/{GOAL_HISTORY.length} hit
-                </Text>
-                <Text style={styles.toggleAction}>{showPast ? 'Hide' : 'Show'}</Text>
-              </Touchable>
-              {showPast ? (
-                <View style={styles.listCard}>
-                  {GOAL_HISTORY.map((g, i) => (
+              {goals.length === 0 && !adder ? (
+                <View style={styles.goalsEmpty}>
+                  <View style={styles.goalsEmptyIcon}>
+                    <Icon.target size={20} color={T.mutedSoft} />
+                  </View>
+                  <Text style={styles.goalsEmptyTitle}>No goals set for this week</Text>
+                  <Text style={styles.goalsEmptySub}>Add one below or pick a suggestion.</Text>
+                </View>
+              ) : null}
+
+              <View style={{ gap: 12 }}>
+                {goals.map((g) => {
+                  const pct = Math.round((g.done / g.target) * 100);
+                  const complete = g.done >= g.target;
+                  if (gEdit && gEdit.id === g.id) {
+                    return (
+                      <View key={g.id}>
+                        {renderGoalEditor(
+                          gEdit,
+                          setGEdit,
+                          () => {
+                            editGoal(g.id, gEdit.label, gEdit.target);
+                            setGEdit(null);
+                          },
+                          () => setGEdit(null),
+                          'Save changes',
+                        )}
+                      </View>
+                    );
+                  }
+                  return (
                     <View
-                      key={i}
+                      key={g.id}
                       style={[
-                        styles.pastRow,
-                        { borderBottomWidth: i < GOAL_HISTORY.length - 1 ? 1 : 0 },
+                        styles.goalCard,
+                        complete
+                          ? { backgroundColor: ST.successSoft, borderColor: `${ST.success}66` }
+                          : null,
+                      ]}
+                    >
+                      <View style={styles.goalTop}>
+                        <Ring
+                          value={pct}
+                          size={52}
+                          stroke={6}
+                          color={complete ? ST.success : PRIMARY}
+                          track={T.surfaceAlt}
+                        >
+                          <Text style={styles.ringText}>
+                            {g.done}/{g.target}
+                          </Text>
+                        </Ring>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={styles.goalLabel}>{g.label}</Text>
+                          <View style={{ marginTop: 8 }}>
+                            <Bar
+                              value={pct}
+                              color={complete ? ST.success : pct < 60 ? ST.warning : PRIMARY}
+                              height={6}
+                              track={T.surfaceAlt}
+                            />
+                          </View>
+                        </View>
+                      </View>
+                      <View style={styles.goalActions}>
+                        {complete ? (
+                          <View style={styles.metaItem}>
+                            <Icon.check size={13} color={ST.success} />
+                            <Text style={styles.smashed}>Goal smashed</Text>
+                          </View>
+                        ) : (
+                          <PrimaryButton
+                            label="Log progress"
+                            leading={<Icon.plus size={12} color={inkOn(PRIMARY)} />}
+                            onPress={() => logGoalProgress(g.id)}
+                            height={30}
+                            fontSize={12}
+                          />
+                        )}
+                        <View style={styles.goalBtns}>
+                          {confirmDel === g.id ? null : (
+                            <Touchable
+                              accessibilityLabel="Edit goal"
+                              onPress={() => {
+                                setGEdit({ id: g.id, label: g.label, target: g.target });
+                                setAdder(null);
+                              }}
+                              style={styles.ghostBtn}
+                            >
+                              <Icon.edit size={12} color={T.muted} />
+                              <Text style={styles.ghostText}>Edit</Text>
+                            </Touchable>
+                          )}
+                          {confirmDel === g.id ? (
+                            <View style={styles.confirmRow}>
+                              <Touchable
+                                accessibilityLabel="Confirm delete"
+                                onPress={() => {
+                                  deleteGoal(g.id);
+                                  setConfirmDel(null);
+                                }}
+                                style={styles.confirmBtn}
+                              >
+                                <Text style={styles.confirmText}>Confirm</Text>
+                              </Touchable>
+                              <Touchable
+                                accessibilityLabel="Cancel delete"
+                                onPress={() => setConfirmDel(null)}
+                                style={styles.delCancelBtn}
+                              >
+                                <Text style={styles.cancelText}>Cancel</Text>
+                              </Touchable>
+                            </View>
+                          ) : (
+                            <Touchable
+                              accessibilityLabel="Delete goal"
+                              onPress={() => setConfirmDel(g.id)}
+                              style={styles.ghostBtn}
+                            >
+                              <Icon.x size={12} color={ST.danger} />
+                              <Text style={[styles.ghostText, { color: ST.danger }]}>Delete</Text>
+                            </Touchable>
+                          )}
+                        </View>
+                      </View>
+                      {g.history.length > 0 ? (
+                        <View style={styles.logWrap}>
+                          <Touchable
+                            accessibilityLabel="Progress log"
+                            onPress={() => setOpenLog(openLog === g.id ? null : g.id)}
+                            style={styles.logToggle}
+                          >
+                            <Icon.clock size={12} color={T.mutedSoft} />
+                            <Text style={styles.logToggleText}>Progress log</Text>
+                            <Text style={styles.logCount}>{g.history.length}</Text>
+                            <Icon.chevronDown
+                              size={12}
+                              color={T.mutedSoft}
+                              style={{
+                                transform: [{ rotate: openLog === g.id ? '180deg' : '0deg' }],
+                              }}
+                            />
+                          </Touchable>
+                          {openLog === g.id ? (
+                            <View style={{ marginTop: 9, gap: 7 }}>
+                              {[...g.history].reverse().map((h, hi) => (
+                                <View key={hi} style={styles.logPoint}>
+                                  <View style={styles.logDot} />
+                                  <Text style={styles.logN}>
+                                    {h.n}/{g.target}
+                                  </Text>
+                                  <Text style={styles.logTs}>{h.ts}</Text>
+                                </View>
+                              ))}
+                            </View>
+                          ) : null}
+                        </View>
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </View>
+
+              {adder
+                ? renderGoalEditor(
+                    adder,
+                    setAdder,
+                    () => {
+                      addGoal(adder.label, adder.target);
+                      setAdder(null);
+                    },
+                    () => setAdder(null),
+                    'Add goal',
+                  )
+                : null}
+
+              {/* suggested goals */}
+              <View>
+                <Text style={styles.eyebrow}>Suggested goals · tap to customise</Text>
+                <View style={{ gap: 9 }}>
+                  {suggestions.map((p, i) => (
+                    <Touchable
+                      key={i}
+                      accessibilityLabel={p.label}
+                      onPress={() => {
+                        setAdder({ label: p.label, target: p.target });
+                        setGEdit(null);
+                      }}
+                      style={styles.preset}
+                    >
+                      <Text style={styles.presetLabel}>{p.label}</Text>
+                      <View style={styles.metaItem}>
+                        <Text style={styles.presetX}>×{p.target}</Text>
+                        <Icon.plus size={13} color={PRIMARY} />
+                      </View>
+                    </Touchable>
+                  ))}
+                </View>
+              </View>
+
+              {/* goal activity */}
+              <View>
+                <Text style={styles.eyebrow}>Goal activity</Text>
+                <View style={styles.listCard}>
+                  {goalLog.length === 0 ? (
+                    <View style={{ padding: 14 }}>
+                      <Text style={[styles.emptyText, { textAlign: 'center' }]}>
+                        No changes yet.
+                      </Text>
+                    </View>
+                  ) : null}
+                  {(showAllLog ? goalLog : goalLog.slice(0, 5)).map((e, i) => (
+                    <View
+                      key={e.id}
+                      style={[
+                        styles.logEntry,
+                        { borderBottomWidth: i < goalLog.length - 1 ? 1 : 0 },
                       ]}
                     >
                       <View
-                        style={[
-                          styles.pastIcon,
-                          { backgroundColor: g.hit ? ST.successSoft : `${ST.warning}1A` },
-                        ]}
+                        style={[styles.logEntryIcon, { backgroundColor: `${logTone(e.action)}1A` }]}
                       >
-                        {g.hit ? (
-                          <Icon.check size={14} color={ST.success} />
-                        ) : (
-                          <Icon.clock size={13} color={ST.warning} />
-                        )}
+                        <LogIcon a={e.action} />
                       </View>
                       <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text style={styles.pastLabel}>{g.label}</Text>
-                        <Text style={styles.pastWeek}>{g.week}</Text>
+                        <Text style={styles.logEntryTitle}>
+                          <Text style={{ fontFamily: FONTS.sansBold, color: logTone(e.action) }}>
+                            {e.action === 'added'
+                              ? 'Added'
+                              : e.action === 'deleted'
+                                ? 'Deleted'
+                                : 'Modified'}
+                          </Text>{' '}
+                          · {e.label}
+                        </Text>
+                        {e.detail ? <Text style={styles.logEntryDetail}>{e.detail}</Text> : null}
                       </View>
-                      <Text style={[styles.pastScore, { color: g.hit ? ST.success : T.muted }]}>
-                        {g.done}/{g.target}
-                      </Text>
+                      <Text style={styles.logTs}>{e.ts}</Text>
                     </View>
                   ))}
                 </View>
-              ) : null}
-            </View>
-          </>
+                {goalLog.length > 5 ? (
+                  <Touchable
+                    accessibilityLabel="Toggle all activity"
+                    onPress={() => setShowAllLog((v) => !v)}
+                    style={{ marginTop: 8 }}
+                  >
+                    <Text style={styles.linkText}>
+                      {showAllLog ? 'Show less' : `Show all (${goalLog.length})`}
+                    </Text>
+                  </Touchable>
+                ) : null}
+              </View>
+
+              {/* past goals */}
+              <View>
+                <Touchable
+                  accessibilityLabel="Toggle past goals"
+                  onPress={() => setShowPast((v) => !v)}
+                  style={[styles.sectionToggle, { marginBottom: 9 }]}
+                >
+                  <Text style={styles.eyebrow}>
+                    Past goals · {pastHit}/{pastTotal} hit
+                  </Text>
+                  <Text style={styles.toggleAction}>{showPast ? 'Hide' : 'Show'}</Text>
+                </Touchable>
+                {showPast ? (
+                  <View style={styles.listCard}>
+                    {history.map((g, i) => (
+                      <View
+                        key={i}
+                        style={[
+                          styles.pastRow,
+                          { borderBottomWidth: i < history.length - 1 ? 1 : 0 },
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.pastIcon,
+                            { backgroundColor: g.hit ? ST.successSoft : `${ST.warning}1A` },
+                          ]}
+                        >
+                          {g.hit ? (
+                            <Icon.check size={14} color={ST.success} />
+                          ) : (
+                            <Icon.clock size={13} color={ST.warning} />
+                          )}
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={styles.pastLabel}>{g.label}</Text>
+                          <Text style={styles.pastWeek}>{g.week}</Text>
+                        </View>
+                        <Text style={[styles.pastScore, { color: g.hit ? ST.success : T.muted }]}>
+                          {g.done}/{g.target}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            </>
+          )
         ) : null}
       </KeyboardAwareScrollView>
+
+      {/* blocking loader for the server-first task add */}
+      <LoadingOverlay visible={m.insertTask.isPending} label="Adding task…" />
 
       {/* native date / time pickers for the add-task form. The DATE picker is only
           reachable from "This week" (min today → max this Sunday) and "Later"
@@ -1090,6 +1169,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: 11,
   },
   confirmText: { fontFamily: FONTS.sansBold, fontSize: 11.5, color: '#fff' },
+  // matches ghostBtn/confirmBtn height so the actions row doesn't grow on Delete
+  delCancelBtn: {
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    borderRadius: 8,
+    paddingVertical: 5,
+    paddingHorizontal: 11,
+    justifyContent: 'center',
+  },
   // goal editor
   goalEditor: {
     backgroundColor: T.surface,

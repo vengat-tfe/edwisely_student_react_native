@@ -1,10 +1,13 @@
-// Attendance flow — 1:1 with the prototype's AttendanceScreen. Semester selector +
-// three tabs (Overview / Class log / Requests) + a regularization request modal
-// (native date picker + native single-file picker). No API yet (fake data).
-import { useMemo, useState } from 'react';
+// Attendance flow — 1:1 with the prototype's AttendanceScreen, wired to the
+// timetable/* attendance endpoints. Semester selector + three tabs (Overview /
+// Class log / Requests) + a regularization request modal (native date + file picker).
+import { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   KeyboardAvoidingView,
   Modal,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   Platform,
   ScrollView,
   StyleSheet,
@@ -14,23 +17,33 @@ import {
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useQueryClient } from '@tanstack/react-query';
 
-import { Touchable } from '@core/components';
+import { Loader, Touchable } from '@core/components';
+import { showAlert, showToast } from '@core/utils';
 
-import { Bar, EInput, ELabel, PageHeader, Ring } from '../components';
+import { AttendanceSkeleton, Bar, EInput, ELabel, PageHeader, Ring } from '../components';
+import { fmtDateLabel, fromISO, REG_WINDOW, toISO } from '../data/attendance';
 import {
-  ATT_REGUL,
-  ATT_SEMS,
-  fmtDateLabel,
-  fromISO,
-  periodsForISO,
-  REG_WINDOW,
-  toISO,
-} from '../data/attendance';
+  attendanceKeys,
+  useClassesForDate,
+  useClassLogsByClass,
+  useClassLogsByDay,
+  useDashboard,
+  useRequestChange,
+  useSemesters,
+} from '../hooks/useAttendance';
 import { Icon } from '../Icons';
-import { pickProofDocument } from '../pickers';
+import { pickProofDocument, type PickedFile } from '../pickers';
 import { FONTS, gradeColor, inkOn, ORANGE, ST, T, TEAL, toneOf } from '../theme';
-import type { RegRequest, ReqStatus } from '../types';
+import type {
+  ClassPeriod,
+  DashboardVM,
+  LogEntry,
+  RegRequest,
+  ReqStatus,
+  SemesterOption,
+} from '../types';
 
 type Tab = 'overview' | 'log' | 'requests';
 type Scope = 'full' | 'specific';
@@ -44,7 +57,7 @@ interface FormState {
   type: ReqType;
   customType: string;
   reason: string;
-  doc: string | null;
+  doc: PickedFile | null;
 }
 const EMPTY_FORM: FormState = {
   dateISO: '',
@@ -68,28 +81,60 @@ const typeLabel = (t: string): string =>
 export const AttendanceScreen = (): JSX.Element => {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const queryClient = useQueryClient();
 
+  const semestersQ = useSemesters();
+  const semesters: SemesterOption[] = semestersQ.data ?? [];
   const [semIdx, setSemIdx] = useState(0);
   const [semOpen, setSemOpen] = useState(false);
   const [course, setCourse] = useState('all');
   const [tab, setTab] = useState<Tab>('overview');
   const [logView, setLogView] = useState<'class' | 'day'>('class');
-  const [regul, setRegul] = useState<RegRequest[]>(ATT_REGUL);
   const [reqOpen, setReqOpen] = useState(false);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [triedReq, setTriedReq] = useState(false);
   const [showDate, setShowDate] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const S = ATT_SEMS[semIdx]!;
-  const A = S.summary;
-  const log = course === 'all' ? S.log : S.log.filter((l) => l.code === course);
-  const lowCourse =
-    S.byCourse.find((c) => c.low) ?? [...S.byCourse].sort((a, b) => a.pct - b.pct)[0]!;
-  const ring = A.overall >= A.threshold ? ST.success : ST.danger;
+  const sem = semesters[Math.min(semIdx, Math.max(0, semesters.length - 1))];
+  const semId = sem?.id ?? 0;
+
+  const dashQ = useDashboard(semId);
+  const dash: DashboardVM | undefined = dashQ.data;
+  const A = dash?.summary ?? null;
+  const byCourse = dash?.byCourse ?? [];
+  const modes = dash?.modes ?? [];
+  const trend = dash?.weeklyTrend ?? [];
+  const modeInsightLine = dash?.modeInsight ?? '';
+  const regul = dash?.requests ?? [];
+  const current = A ? semId === A.currentSemId : false;
+  const ring = A && A.overall >= A.threshold ? ST.success : ST.danger;
+
+  // class logs — two paginated sources; only the active tab/view is enabled
+  const byClassQ = useClassLogsByClass(tab === 'log' && logView === 'class');
+  const byDayQ = useClassLogsByDay(tab === 'log' && logView === 'day');
+  const activeQ = logView === 'class' ? byClassQ : byDayQ;
+  const allLogs: LogEntry[] = useMemo(
+    () => (activeQ.data?.pages ?? []).flatMap((p) => p.items),
+    [activeQ.data],
+  );
+  // course filter is built from the subject_names already loaded
+  const courses = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    allLogs.forEach((l) => {
+      if (l.course && !seen.has(l.course)) {
+        seen.add(l.course);
+        out.push(l.course);
+      }
+    });
+    return out;
+  }, [allLogs]);
+  const log = course === 'all' ? allLogs : allLogs.filter((l) => l.course === course);
 
   const byDay = useMemo(() => {
     const order: string[] = [];
-    const map: Record<string, typeof log> = {};
+    const map: Record<string, LogEntry[]> = {};
     log.forEach((l) => {
       if (!map[l.date]) {
         map[l.date] = [];
@@ -104,12 +149,16 @@ export const AttendanceScreen = (): JSX.Element => {
     });
   }, [log]);
 
-  const dayPeriods = periodsForISO(form.dateISO);
-  const togglePeriod = (pd: string): void =>
+  // request form periods come from getStudentClassesForDate(date)
+  const periodsQ = useClassesForDate(form.dateISO, reqOpen && form.scope === 'specific');
+  const dayPeriods: ClassPeriod[] = periodsQ.data ?? [];
+  const togglePeriod = (id: string): void =>
     setForm((f) => ({
       ...f,
-      periods: f.periods.includes(pd) ? f.periods.filter((x) => x !== pd) : [...f.periods, pd],
+      periods: f.periods.includes(id) ? f.periods.filter((x) => x !== id) : [...f.periods, id],
     }));
+
+  const requestChange = useRequestChange();
 
   const reqErr = {
     date: form.dateISO ? null : 'Pick the date',
@@ -126,30 +175,101 @@ export const AttendanceScreen = (): JSX.Element => {
       setTriedReq(true);
       return;
     }
-    const type = form.type === 'Other' ? form.customType.trim() : form.type;
-    const periods = form.scope === 'full' ? [] : form.periods;
-    setRegul((r) => [
+    setSubmitError(null);
+    requestChange.mutate(
       {
-        id: 'rg' + Date.now(),
-        date: form.dateLabel,
-        periods,
-        type,
-        reason: form.reason.trim(),
-        doc: form.doc,
-        status: 'Pending',
-        submitted: 'just now',
-        note: null,
+        dateISO: form.dateISO,
+        appliesTo: form.scope === 'full' ? 'full_day' : 'specific_periods',
+        facultyClassHourIds: form.periods.map(Number),
+        requestType:
+          form.type === 'Present' ? 'mark_present' : form.type === 'OD' ? 'on_duty' : 'other',
+        comments: form.reason.trim(),
+        requestTypeDescription: form.type === 'Other' ? form.customType.trim() : undefined,
+        attachment: form.doc,
       },
-      ...r,
-    ]);
-    setForm(EMPTY_FORM);
-    setTriedReq(false);
-    setReqOpen(false);
+      {
+        onSuccess: () => {
+          // Optimistically prepend the new request to the cached dashboard (Pending)
+          // so it shows instantly — no semesters→dashboard refetch chain. A later
+          // visit refetches (staleTime) and reconciles with the server.
+          const newReq: RegRequest = {
+            id: `local-${Date.now()}`,
+            date: form.dateISO,
+            periods:
+              form.scope === 'specific'
+                ? form.periods
+                    .map((id) => dayPeriods.find((p) => String(p.id) === id)?.label)
+                    .filter((l): l is string => !!l)
+                : [],
+            type:
+              form.type === 'Present'
+                ? 'Present'
+                : form.type === 'OD'
+                  ? 'OD'
+                  : form.customType.trim(),
+            reason: form.reason.trim(),
+            doc: form.doc?.name ?? null,
+            docUrl: null,
+            status: 'Pending',
+            submitted: 'just now',
+            note: null,
+          };
+          queryClient.setQueryData<DashboardVM>(
+            attendanceKeys.dashboard(semId),
+            (old: DashboardVM | undefined) =>
+              old
+                ? {
+                    ...old,
+                    requests: [newReq, ...old.requests],
+                    requestsCount: old.requestsCount + 1,
+                  }
+                : old,
+          );
+          setForm(EMPTY_FORM);
+          setTriedReq(false);
+          setSubmitError(null);
+          setReqOpen(false);
+          showToast('Regularization request submitted');
+        },
+        // Show the server's reason inline in the sheet — a global popup would render
+        // behind the native Modal (JS overlay) and never be seen.
+        onError: (err) => {
+          const details = (err as { details?: unknown })?.details;
+          setSubmitError(
+            typeof details === 'string' && details
+              ? details
+              : 'Couldn’t submit the request — please try again.',
+          );
+        },
+      },
+    );
   };
+
+  const openDoc = (url: string): void =>
+    navigation.navigate('WebView', { url, title: 'Attachment' });
+
+  // No semesters for this student → nothing to show; alert (with the raw server
+  // message, which the API error carries in `details`) and pop the page on OK.
+  useEffect(() => {
+    const noneFound = semestersQ.isError || (semestersQ.isSuccess && semesters.length === 0);
+    if (!noneFound) return;
+    const details = (semestersQ.error as { details?: unknown } | null)?.details;
+    const msg =
+      typeof details === 'string' && details ? details : 'No semesters found for this student';
+    showAlert(msg, () => navigation.goBack());
+  }, [semestersQ.isError, semestersQ.isSuccess, semestersQ.error, semesters.length, navigation]);
 
   const today = new Date();
   const minDate = new Date();
   minDate.setDate(today.getDate() - REG_WINDOW);
+
+  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>): void => {
+    if (tab !== 'log') return;
+    const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
+    if (contentOffset.y + layoutMeasurement.height >= contentSize.height - 240) {
+      if (activeQ.hasNextPage && !activeQ.isFetchingNextPage) void activeQ.fetchNextPage();
+    }
+  };
 
   return (
     <View style={styles.screen}>
@@ -168,8 +288,8 @@ export const AttendanceScreen = (): JSX.Element => {
           onPress={() => setSemOpen((o) => !o)}
           style={styles.semChip}
         >
-          <Text style={styles.semChipText}>{S.short}</Text>
-          {S.current ? <Text style={styles.semNow}>now</Text> : null}
+          <Text style={styles.semChipText}>{sem?.label ?? 'Semester'}</Text>
+          {current ? <Text style={styles.semNow}>now</Text> : null}
           <Icon.chevronDown size={13} color={T.mutedSoft} />
         </Touchable>
         {semOpen ? (
@@ -182,12 +302,12 @@ export const AttendanceScreen = (): JSX.Element => {
               <View />
             </Touchable>
             <View style={styles.semMenu}>
-              {ATT_SEMS.map((sem, i) => {
+              {semesters.map((s, i) => {
                 const on = semIdx === i;
                 return (
                   <Touchable
-                    key={sem.sem}
-                    accessibilityLabel={sem.sem}
+                    key={s.id}
+                    accessibilityLabel={s.label}
                     onPress={() => {
                       setSemIdx(i);
                       setCourse('all');
@@ -197,7 +317,7 @@ export const AttendanceScreen = (): JSX.Element => {
                     style={[
                       styles.semItem,
                       { backgroundColor: on ? T.surfaceAlt : T.surface },
-                      i < ATT_SEMS.length - 1 ? styles.semItemDivider : null,
+                      i < semesters.length - 1 ? styles.semItemDivider : null,
                     ]}
                   >
                     <Text
@@ -206,9 +326,9 @@ export const AttendanceScreen = (): JSX.Element => {
                         { fontFamily: on ? FONTS.sansBold : FONTS.sansMedium },
                       ]}
                     >
-                      {sem.sem}
+                      {s.label}
                     </Text>
-                    {sem.current ? (
+                    {A && s.id === A.currentSemId ? (
                       <View style={styles.nowPill}>
                         <Text style={styles.nowPillText}>now</Text>
                       </View>
@@ -243,131 +363,156 @@ export const AttendanceScreen = (): JSX.Element => {
       </View>
 
       <ScrollView
+        onScroll={onScroll}
+        scrollEventThrottle={16}
         contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 30, gap: 16 }}
       >
         {tab === 'overview' ? (
-          <>
-            {/* overall ring */}
-            <View style={styles.card}>
-              <View style={styles.overallRow}>
-                <Ring value={A.overall} size={76} stroke={8} color={ring}>
-                  <Text style={styles.overallPct}>{A.overall}%</Text>
-                </Ring>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.overallTitle}>Overall attendance</Text>
-                  <Text style={styles.overallSub}>
-                    {A.present} of {A.total} classes attended
-                  </Text>
-                  <View style={styles.pillRow}>
-                    <View style={[styles.statPill, { backgroundColor: ST.successSoft }]}>
-                      <Icon.arrowUp size={10} color={ST.success} />
-                      <Text style={[styles.statPillText, { color: ST.success }]}>
-                        {A.trend} this month
-                      </Text>
-                    </View>
-                    <View style={[styles.statPill, { backgroundColor: T.surfaceAlt }]}>
-                      <Text style={[styles.statPillText, { color: T.muted }]}>
-                        min {A.threshold}%
-                      </Text>
-                    </View>
-                    {!S.current ? (
+          !A ? (
+            <AttendanceSkeleton />
+          ) : (
+            <>
+              {/* overall ring */}
+              <View style={styles.card}>
+                <View style={styles.overallRow}>
+                  <Ring value={A.overall} size={76} stroke={8} color={ring}>
+                    <Text style={styles.overallPct}>{A.overall}%</Text>
+                  </Ring>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.overallTitle}>Overall attendance</Text>
+                    <Text style={styles.overallSub}>
+                      {A.present} of {A.total} classes attended
+                    </Text>
+                    <View style={styles.pillRow}>
+                      {A.trend ? (
+                        <View
+                          style={[
+                            styles.statPill,
+                            {
+                              backgroundColor:
+                                A.trendDir === 'down' ? ST.dangerSoft : ST.successSoft,
+                            },
+                          ]}
+                        >
+                          {A.trendDir === 'down' ? (
+                            <Icon.arrowDown size={10} color={ST.danger} />
+                          ) : (
+                            <Icon.arrowUp size={10} color={ST.success} />
+                          )}
+                          <Text
+                            style={[
+                              styles.statPillText,
+                              { color: A.trendDir === 'down' ? ST.danger : ST.success },
+                            ]}
+                          >
+                            {A.trend} this month
+                          </Text>
+                        </View>
+                      ) : null}
                       <View style={[styles.statPill, { backgroundColor: T.surfaceAlt }]}>
-                        <Icon.check size={10} color={ST.success} />
-                        <Text style={[styles.statPillText, { color: T.muted }]}>Final</Text>
+                        <Text style={[styles.statPillText, { color: T.muted }]}>
+                          min {A.threshold}%
+                        </Text>
                       </View>
-                    ) : null}
+                      {A.canMiss > 0 ? (
+                        <View style={[styles.statPill, { backgroundColor: T.surfaceAlt }]}>
+                          <Text style={[styles.statPillText, { color: T.muted }]}>
+                            can miss {A.canMiss}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
                   </View>
                 </View>
+                {current && A.nearest ? (
+                  <View style={[styles.noteBox, { backgroundColor: ST.warningSoft }]}>
+                    <Icon.flag size={14} color={ST.warning} />
+                    <Text style={styles.noteText}>
+                      <Text style={{ fontFamily: FONTS.sansBold }}>{A.nearest.subject}</Text> is at{' '}
+                      {A.nearest.pct}% — closest to the {A.threshold}% line.
+                    </Text>
+                  </View>
+                ) : null}
               </View>
-              {S.current ? (
-                <View style={[styles.noteBox, { backgroundColor: ST.warningSoft }]}>
-                  <Icon.flag size={14} color={ST.warning} />
-                  <Text style={styles.noteText}>
-                    <Text style={{ fontFamily: FONTS.sansBold }}>{lowCourse.name}</Text> is at{' '}
-                    {lowCourse.pct}% — closest to the {A.threshold}% line.
-                  </Text>
-                </View>
-              ) : (
-                <View style={[styles.noteBox, { backgroundColor: T.surfaceAlt }]}>
-                  <Icon.check size={14} color={ST.success} />
-                  <Text style={styles.noteText}>
-                    Final record for {S.sem} — finished above the {A.threshold}% requirement.
-                  </Text>
-                </View>
-              )}
-            </View>
 
-            {/* weekly trend */}
-            <View style={styles.card}>
-              <Text style={styles.cardEyebrow}>WEEKLY TREND · LAST 6</Text>
-              <View style={styles.trendRow}>
-                {S.trend.map((v, i) => (
-                  <View key={i} style={styles.trendCol}>
-                    <Text style={styles.trendVal}>{v}</Text>
+              {/* weekly trend */}
+              <View style={styles.card}>
+                <Text style={styles.cardEyebrow}>WEEKLY TREND · LAST 6</Text>
+                <View style={styles.trendRow}>
+                  {trend.map((v, i) => (
+                    <View key={i} style={styles.trendCol}>
+                      <Text style={styles.trendVal}>{v}</Text>
+                      <View
+                        style={{
+                          width: '100%',
+                          height: v * 0.7,
+                          backgroundColor: v >= A.threshold ? ORANGE.solid : ST.danger,
+                          borderTopLeftRadius: 5,
+                          borderTopRightRadius: 5,
+                          opacity: 0.45 + 0.55 * (i / 5),
+                        }}
+                      />
+                      <Text style={styles.trendLabel}>W{i + 1}</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+
+              {/* by course */}
+              <View>
+                <Text style={styles.sectionEyebrow}>BY COURSE</Text>
+                <View style={{ gap: 11 }}>
+                  {byCourse.map((c) => (
                     <View
-                      style={{
-                        width: '100%',
-                        height: v * 0.7,
-                        backgroundColor: v >= A.threshold ? ORANGE.solid : ST.danger,
-                        borderTopLeftRadius: 5,
-                        borderTopRightRadius: 5,
-                        opacity: 0.45 + 0.55 * (i / 5),
-                      }}
-                    />
-                    <Text style={styles.trendLabel}>W{i + 1}</Text>
-                  </View>
-                ))}
-              </View>
-            </View>
-
-            {/* by course */}
-            <View>
-              <Text style={styles.sectionEyebrow}>BY COURSE</Text>
-              <View style={{ gap: 11 }}>
-                {S.byCourse.map((c) => (
-                  <View
-                    key={c.code}
-                    style={[styles.courseCard, { borderColor: c.low ? `${ST.danger}44` : T.line }]}
-                  >
-                    <View style={styles.courseTop}>
-                      <View style={{ minWidth: 0, flex: 1 }}>
-                        <Text style={styles.courseName}>{c.name}</Text>
-                        <Text style={styles.courseSub}>
-                          {c.present}/{c.total} attended
+                      key={c.id}
+                      style={[
+                        styles.courseCard,
+                        { borderColor: c.low ? `${ST.danger}44` : T.line },
+                      ]}
+                    >
+                      <View style={styles.courseTop}>
+                        <View style={{ minWidth: 0, flex: 1 }}>
+                          <Text style={styles.courseName}>{c.name}</Text>
+                          <Text style={styles.courseSub}>
+                            {c.present}/{c.total} attended
+                          </Text>
+                        </View>
+                        <Text style={[styles.coursePct, { color: gradeColor(c.pct) }]}>
+                          {c.pct}%
                         </Text>
                       </View>
-                      <Text style={[styles.coursePct, { color: gradeColor(c.pct) }]}>{c.pct}%</Text>
+                      <Bar value={c.pct} color={gradeColor(c.pct)} height={6} />
                     </View>
-                    <Bar value={c.pct} color={gradeColor(c.pct)} height={6} />
-                  </View>
-                ))}
+                  ))}
+                </View>
               </View>
-            </View>
 
-            {/* by mode */}
-            <View>
-              <Text style={styles.sectionEyebrow}>BY MODE OF TEACHING</Text>
-              <View style={styles.modeGrid}>
-                {S.modes.map((m) => {
-                  const MI = Icon[m.icon];
-                  const tone = toneOf(m.tone);
-                  return (
-                    <View key={m.mode} style={styles.modeCard}>
-                      <View style={[styles.modeIcon, { backgroundColor: tone.soft }]}>
-                        <MI size={16} color={tone.solid} />
+              {/* by mode */}
+              <View>
+                <Text style={styles.sectionEyebrow}>BY MODE OF TEACHING</Text>
+                {modeInsightLine ? <Text style={styles.modeInsight}>{modeInsightLine}</Text> : null}
+                <View style={styles.modeGrid}>
+                  {modes.map((m) => {
+                    const MI = Icon[m.icon];
+                    const tone = toneOf(m.tone);
+                    return (
+                      <View key={m.mode} style={styles.modeCard}>
+                        <View style={[styles.modeIcon, { backgroundColor: tone.soft }]}>
+                          <MI size={16} color={tone.solid} />
+                        </View>
+                        <View>
+                          <Text style={styles.modeCount}>{m.count}</Text>
+                          <Text style={styles.modeLabel}>
+                            {m.mode} · {m.pct}%
+                          </Text>
+                        </View>
                       </View>
-                      <View>
-                        <Text style={styles.modeCount}>{m.count}</Text>
-                        <Text style={styles.modeLabel}>
-                          {m.mode} · {m.pct}%
-                        </Text>
-                      </View>
-                    </View>
-                  );
-                })}
+                    );
+                  })}
+                </View>
               </View>
-            </View>
-          </>
+            </>
+          )
         ) : null}
 
         {tab === 'log' ? (
@@ -395,40 +540,45 @@ export const AttendanceScreen = (): JSX.Element => {
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.courseFilterRow}
             >
-              {[{ code: 'all', name: 'All' }, ...S.byCourse].map((c) => {
-                const on = course === c.code;
-                return (
-                  <Touchable
-                    key={c.code}
-                    accessibilityLabel={c.name}
-                    onPress={() => setCourse(c.code)}
-                    style={[
-                      styles.filterChip,
-                      {
-                        borderColor: on ? ORANGE.solid : T.line,
-                        backgroundColor: on ? ORANGE.solid : T.surface,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[styles.filterChipText, { color: on ? inkOn(ORANGE.solid) : T.ink }]}
+              {[{ code: 'all', name: 'All' }, ...courses.map((c) => ({ code: c, name: c }))].map(
+                (c) => {
+                  const on = course === c.code;
+                  return (
+                    <Touchable
+                      key={c.code}
+                      accessibilityLabel={c.name}
+                      onPress={() => setCourse(c.code)}
+                      style={[
+                        styles.filterChip,
+                        {
+                          borderColor: on ? ORANGE.solid : T.line,
+                          backgroundColor: on ? ORANGE.solid : T.surface,
+                        },
+                      ]}
                     >
-                      {c.code === 'all' ? 'All' : c.name}
-                    </Text>
-                  </Touchable>
-                );
-              })}
+                      <Text
+                        style={[styles.filterChipText, { color: on ? inkOn(ORANGE.solid) : T.ink }]}
+                      >
+                        {c.code === 'all' ? 'All' : c.name}
+                      </Text>
+                    </Touchable>
+                  );
+                },
+              )}
             </ScrollView>
 
-            {log.length === 0 ? (
+            {activeQ.isLoading && log.length === 0 ? (
+              <Loader fullscreen={false} label="Loading class log…" />
+            ) : log.length === 0 ? (
               <View style={styles.empty}>
                 <View style={styles.emptyIcon}>
                   <Icon.calendar size={20} color={T.mutedSoft} />
                 </View>
-                <Text style={styles.emptyTitle}>No per-class log for {S.sem}</Text>
+                <Text style={styles.emptyTitle}>No class log yet</Text>
                 <Text style={styles.emptySub}>
-                  Class-by-class records are kept for the current semester. The overview shows{' '}
-                  {S.sem}&apos;s final figures.
+                  {course === 'all'
+                    ? 'No class records found for this semester.'
+                    : `No ${course} classes in the records loaded so far.`}
                 </Text>
               </View>
             ) : logView === 'day' ? (
@@ -555,94 +705,108 @@ export const AttendanceScreen = (): JSX.Element => {
                 })}
               </View>
             )}
+            {activeQ.isFetchingNextPage ? <Loader fullscreen={false} /> : null}
           </>
         ) : null}
 
         {tab === 'requests' ? (
-          <>
-            <View style={styles.infoBox}>
-              <Icon.calendarCheck size={16} color={ORANGE.solid} style={{ marginTop: 1 }} />
-              <Text style={styles.infoText}>
-                Marked absent by mistake, on official duty, or something else? Raise a request to
-                have a whole day — or specific periods — reviewed and re-marked.
+          !dash ? (
+            <Loader fullscreen={false} label="Loading requests…" />
+          ) : (
+            <>
+              <View style={styles.infoBox}>
+                <Icon.calendarCheck size={16} color={ORANGE.solid} style={{ marginTop: 1 }} />
+                <Text style={styles.infoText}>
+                  Marked absent by mistake, on official duty, or something else? Raise a request to
+                  have a whole day — or specific periods — reviewed and re-marked.
+                </Text>
+              </View>
+              <Touchable
+                accessibilityLabel="Raise a request"
+                onPress={() => {
+                  setForm(EMPTY_FORM);
+                  setTriedReq(false);
+                  setSubmitError(null);
+                  setReqOpen(true);
+                }}
+                style={styles.raiseBtn}
+              >
+                <Icon.plus size={15} color={inkOn(ORANGE.solid)} />
+                <Text style={[styles.raiseBtnText, { color: inkOn(ORANGE.solid) }]}>
+                  Raise a request
+                </Text>
+              </Touchable>
+              <Text style={styles.sectionEyebrow}>
+                {regul.length} {regul.length === 1 ? 'REQUEST' : 'REQUESTS'}
               </Text>
-            </View>
-            <Touchable
-              accessibilityLabel="Raise a request"
-              onPress={() => {
-                setForm(EMPTY_FORM);
-                setTriedReq(false);
-                setReqOpen(true);
-              }}
-              style={styles.raiseBtn}
-            >
-              <Icon.plus size={15} color={inkOn(ORANGE.solid)} />
-              <Text style={[styles.raiseBtnText, { color: inkOn(ORANGE.solid) }]}>
-                Raise a request
-              </Text>
-            </Touchable>
-            <Text style={styles.sectionEyebrow}>
-              {regul.length} {regul.length === 1 ? 'REQUEST' : 'REQUESTS'}
-            </Text>
-            {regul.length === 0 ? <Text style={styles.noReq}>No requests raised yet.</Text> : null}
-            <View style={{ gap: 10 }}>
-              {regul.map((r) => {
-                const st = REQ_TONE[r.status];
-                const SI = Icon[st.icon];
-                return (
-                  <View key={r.id} style={styles.reqCard}>
-                    <View style={styles.reqTop}>
-                      <Text style={styles.reqDate}>{r.date}</Text>
-                      <View
-                        style={[
-                          styles.typePill,
-                          { backgroundColor: r.type === 'OD' ? TEAL.soft : ORANGE.soft },
-                        ]}
-                      >
-                        <Text
+              {regul.length === 0 ? (
+                <Text style={styles.noReq}>No requests raised yet.</Text>
+              ) : null}
+              <View style={{ gap: 10 }}>
+                {regul.map((r) => {
+                  const st = REQ_TONE[r.status];
+                  const SI = Icon[st.icon];
+                  return (
+                    <View key={r.id} style={styles.reqCard}>
+                      <View style={styles.reqTop}>
+                        <Text style={styles.reqDate}>{r.date}</Text>
+                        <View
                           style={[
-                            styles.typePillText,
-                            { color: r.type === 'OD' ? TEAL.ink : ORANGE.ink },
+                            styles.typePill,
+                            { backgroundColor: r.type === 'OD' ? TEAL.soft : ORANGE.soft },
                           ]}
                         >
-                          {typeLabel(r.type)}
+                          <Text
+                            style={[
+                              styles.typePillText,
+                              { color: r.type === 'OD' ? TEAL.ink : ORANGE.ink },
+                            ]}
+                          >
+                            {typeLabel(r.type)}
+                          </Text>
+                        </View>
+                        <View style={{ flex: 1 }} />
+                        <View style={[styles.statusPill, { backgroundColor: st.bg }]}>
+                          <SI size={11} color={st.c} />
+                          <Text style={[styles.statusPillText, { color: st.c }]}>{r.status}</Text>
+                        </View>
+                      </View>
+                      <View style={styles.reqPeriodRow}>
+                        <Icon.clock size={11} color={T.mutedSoft} />
+                        <Text style={styles.reqPeriodText}>
+                          {r.periods.length === 0 ? 'Full day' : r.periods.join('  ·  ')}
                         </Text>
                       </View>
-                      <View style={{ flex: 1 }} />
-                      <View style={[styles.statusPill, { backgroundColor: st.bg }]}>
-                        <SI size={11} color={st.c} />
-                        <Text style={[styles.statusPillText, { color: st.c }]}>{r.status}</Text>
+                      <Text style={styles.reqReason}>{r.reason}</Text>
+                      <View style={styles.reqFootRow}>
+                        <Text style={styles.reqSubmitted}>Submitted {r.submitted}</Text>
+                        {r.doc ? (
+                          <Touchable
+                            accessibilityLabel="View attachment"
+                            onPress={() => (r.docUrl ? openDoc(r.docUrl) : undefined)}
+                            style={styles.docChip}
+                          >
+                            <Icon.docs size={11} color={TEAL.solid} />
+                            <Text style={styles.docChipText} numberOfLines={1}>
+                              {r.doc}
+                            </Text>
+                          </Touchable>
+                        ) : null}
                       </View>
-                    </View>
-                    <View style={styles.reqPeriodRow}>
-                      <Icon.clock size={11} color={T.mutedSoft} />
-                      <Text style={styles.reqPeriodText}>
-                        {r.periods.length === 0 ? 'Full day' : r.periods.join('  ·  ')}
-                      </Text>
-                    </View>
-                    <Text style={styles.reqReason}>{r.reason}</Text>
-                    <View style={styles.reqFootRow}>
-                      <Text style={styles.reqSubmitted}>Submitted {r.submitted}</Text>
-                      {r.doc ? (
-                        <View style={styles.docChip}>
-                          <Icon.docs size={11} color={TEAL.solid} />
-                          <Text style={styles.docChipText}>{r.doc}</Text>
+                      {r.note ? (
+                        <View style={styles.reviewerBox}>
+                          <Icon.chat size={12} color={T.mutedSoft} style={{ marginTop: 1 }} />
+                          <Text style={styles.reviewerText}>
+                            <Text style={{ fontFamily: FONTS.sansBold }}>Reviewer:</Text> {r.note}
+                          </Text>
                         </View>
                       ) : null}
                     </View>
-                    {r.note ? (
-                      <View style={styles.reviewerBox}>
-                        <Icon.chat size={12} color={T.mutedSoft} style={{ marginTop: 1 }} />
-                        <Text style={styles.reviewerText}>
-                          <Text style={{ fontFamily: FONTS.sansBold }}>Reviewer:</Text> {r.note}
-                        </Text>
-                      </View>
-                    ) : null}
-                  </View>
-                );
-              })}
-            </View>
-          </>
+                  );
+                })}
+              </View>
+            </>
+          )
         ) : null}
       </ScrollView>
 
@@ -754,16 +918,18 @@ export const AttendanceScreen = (): JSX.Element => {
                   </View>
                   {form.scope === 'specific' ? (
                     <View style={{ gap: 7, marginTop: 9 }}>
-                      {dayPeriods.length === 0 ? (
+                      {periodsQ.isLoading ? (
+                        <Loader fullscreen={false} />
+                      ) : dayPeriods.length === 0 ? (
                         <Text style={styles.noPeriods}>No classes recorded on this date.</Text>
                       ) : null}
                       {dayPeriods.map((pd) => {
-                        const on = form.periods.includes(pd);
+                        const on = form.periods.includes(String(pd.id));
                         return (
                           <Touchable
-                            key={pd}
-                            accessibilityLabel={pd}
-                            onPress={() => togglePeriod(pd)}
+                            key={pd.id}
+                            accessibilityLabel={pd.label}
+                            onPress={() => togglePeriod(String(pd.id))}
                             style={[
                               styles.periodRow,
                               {
@@ -783,7 +949,7 @@ export const AttendanceScreen = (): JSX.Element => {
                             >
                               {on ? <Icon.check size={12} color={inkOn(ORANGE.solid)} /> : null}
                             </View>
-                            <Text style={styles.periodText}>{pd}</Text>
+                            <Text style={styles.periodText}>{pd.label}</Text>
                           </Touchable>
                         );
                       })}
@@ -863,7 +1029,7 @@ export const AttendanceScreen = (): JSX.Element => {
                       <Text style={styles.fileBadgeText}>DOC</Text>
                     </View>
                     <Text style={styles.fileName} numberOfLines={1}>
-                      {form.doc}
+                      {form.doc.name}
                     </Text>
                     <Touchable
                       accessibilityLabel="Remove file"
@@ -876,7 +1042,7 @@ export const AttendanceScreen = (): JSX.Element => {
                   <Touchable
                     accessibilityLabel="Attach document"
                     onPress={() =>
-                      pickProofDocument((name) => setForm((f) => ({ ...f, doc: name })))
+                      pickProofDocument((file) => setForm((f) => ({ ...f, doc: file })))
                     }
                     style={styles.attachBtn}
                   >
@@ -887,6 +1053,12 @@ export const AttendanceScreen = (): JSX.Element => {
               </View>
             </ScrollView>
 
+            {submitError ? (
+              <View style={styles.submitErrorBox}>
+                <Icon.flag size={13} color={ST.danger} style={{ marginTop: 1 }} />
+                <Text style={styles.submitErrorText}>{submitError}</Text>
+              </View>
+            ) : null}
             <View style={[styles.sheetFooter, { paddingBottom: insets.bottom + 12 }]}>
               <Touchable
                 accessibilityLabel="Cancel"
@@ -895,9 +1067,21 @@ export const AttendanceScreen = (): JSX.Element => {
               >
                 <Text style={styles.cancelText}>Cancel</Text>
               </Touchable>
-              <Touchable accessibilityLabel="Submit" onPress={submitReq} style={styles.submitBtn}>
-                <Icon.check size={15} color={inkOn(ORANGE.solid)} />
-                <Text style={[styles.submitText, { color: inkOn(ORANGE.solid) }]}>Submit</Text>
+              <Touchable
+                accessibilityLabel="Submit"
+                onPress={() => {
+                  if (!requestChange.isPending) submitReq();
+                }}
+                style={[styles.submitBtn, requestChange.isPending ? { opacity: 0.7 } : null]}
+              >
+                {requestChange.isPending ? (
+                  <ActivityIndicator size="small" color={inkOn(ORANGE.solid)} />
+                ) : (
+                  <Icon.check size={15} color={inkOn(ORANGE.solid)} />
+                )}
+                <Text style={[styles.submitText, { color: inkOn(ORANGE.solid) }]}>
+                  {requestChange.isPending ? 'Submitting…' : 'Submit'}
+                </Text>
               </Touchable>
             </View>
           </View>
@@ -1005,6 +1189,13 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
     marginBottom: 11,
   },
+  modeInsight: {
+    fontFamily: FONTS.sans,
+    fontSize: 12,
+    color: T.muted,
+    marginBottom: 11,
+    marginTop: -4,
+  },
   overallRow: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   overallPct: { fontSize: 18, fontFamily: FONTS.monoBold, color: T.ink },
   overallTitle: { fontSize: 15.5, fontFamily: FONTS.sansBold, color: T.ink },
@@ -1046,7 +1237,7 @@ const styles = StyleSheet.create({
   modeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   modeCard: {
     width: '47.5%',
-    flexGrow: 1,
+    flexGrow: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 11,
@@ -1388,6 +1579,16 @@ const styles = StyleSheet.create({
     backgroundColor: T.surface,
   },
   attachText: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: T.muted },
+  submitErrorBox: {
+    flexDirection: 'row',
+    gap: 8,
+    marginHorizontal: 16,
+    marginBottom: 4,
+    padding: 10,
+    borderRadius: 9,
+    backgroundColor: ST.dangerSoft,
+  },
+  submitErrorText: { flex: 1, fontSize: 12, color: ST.danger, lineHeight: 17 },
   sheetFooter: {
     flexDirection: 'row',
     gap: 9,

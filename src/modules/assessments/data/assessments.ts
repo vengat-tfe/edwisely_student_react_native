@@ -1,0 +1,201 @@
+// Fake Assessments data — transcribed 1:1 from the prototype (NO API yet).
+import type { AdaptiveAssessment, Difficulty, ObjectiveAssessment } from '../types';
+
+export const OBJ: ObjectiveAssessment = {
+  kind: 'obj',
+  kindLabel: 'Objective Test',
+  title: 'Operating Systems — Unit Test 2',
+  course: 'Operating Systems',
+  code: 'CS2006',
+  from: 'Dr. Rao',
+  due: 'Today · open now',
+  durationMin: 10,
+  totalMarks: 10,
+  marksPerQ: 1,
+  negativeMark: 0.25,
+  passPct: 40,
+  instructions: [
+    'This test has 10 multiple-choice questions across 3 sections and must be completed within the time limit.',
+    'Each correct answer earns 1 mark; each wrong answer deducts 0.25 marks. Unanswered questions are not penalised.',
+    'The timer starts the moment you begin and the test auto-submits when time runs out.',
+    'Use the question palette to jump between questions, and “Mark for review” to flag ones to revisit.',
+    'The test is monitored. Leaving the app, switching tabs, or losing network is logged.',
+    'Your answers are saved automatically as you go.',
+  ],
+  sections: [
+    { name: 'Process & Scheduling', from: 0, to: 3 },
+    { name: 'Memory & Paging', from: 4, to: 6 },
+    { name: 'Sync & Deadlock', from: 7, to: 9 },
+  ],
+  questions: [
+    {
+      q: 'A process in the “ready” state is waiting for which resource?',
+      options: ['I/O completion', 'CPU allocation', 'A semaphore signal', 'Page-fault handling'],
+      answer: 1,
+      topic: 'Process states',
+    },
+    {
+      q: 'The Round Robin scheduling algorithm is most effective in:',
+      options: ['Batch systems', 'Real-time systems', 'Time-sharing systems', 'Embedded systems'],
+      answer: 2,
+      topic: 'Scheduling',
+    },
+    {
+      q: 'Which scheduling algorithm can lead to starvation of low-priority processes?',
+      options: [
+        'Round Robin',
+        'First-Come First-Served',
+        'Priority Scheduling',
+        'Shortest Job First',
+      ],
+      answer: 2,
+      topic: 'Scheduling',
+    },
+    {
+      q: 'A context switch involves saving and restoring the:',
+      options: [
+        'Program counter only',
+        'Process Control Block',
+        'Page table only',
+        'Instruction register only',
+      ],
+      answer: 1,
+      topic: 'Process management',
+    },
+    {
+      q: 'Temporarily moving a process from main memory to disk is called:',
+      options: ['Paging', 'Swapping', 'Segmentation', 'Thrashing'],
+      answer: 1,
+      topic: 'Memory',
+    },
+    {
+      q: 'In paging, the logical address is divided into:',
+      options: [
+        'Segment number and offset',
+        'Page number and offset',
+        'Frame number and offset',
+        'Base and limit',
+      ],
+      answer: 1,
+      topic: 'Paging',
+    },
+    {
+      q: 'Thrashing occurs when:',
+      options: [
+        'CPU utilisation is very high',
+        'A process spends more time paging than executing',
+        'Memory is fully free',
+        'Too few processes are running',
+      ],
+      answer: 1,
+      topic: 'Virtual memory',
+    },
+    {
+      q: 'A binary semaphore can take the values:',
+      options: ['Any integer', '0 and 1 only', '−1 and 1', '0 to n'],
+      answer: 1,
+      topic: 'Synchronisation',
+    },
+    {
+      q: 'Which of the following is NOT a necessary condition for deadlock?',
+      options: ['Mutual exclusion', 'Hold and wait', 'Preemption', 'Circular wait'],
+      answer: 2,
+      topic: 'Deadlock',
+    },
+    {
+      q: 'Which page-replacement algorithm can suffer from Belady’s anomaly?',
+      options: ['LRU', 'Optimal', 'FIFO', 'LFU'],
+      answer: 2,
+      topic: 'Page replacement',
+    },
+  ],
+};
+
+export const ADP: AdaptiveAssessment = {
+  kind: 'adp',
+  kindLabel: 'Adaptive Test',
+  title: 'Aptitude — Adaptive Practice Test',
+  course: 'Placement Training',
+  code: 'APT-AD',
+  from: 'Placement Cell',
+  due: 'Sat · 12:30 AM',
+  durationMin: 20,
+  startDifficulty: 'Medium',
+  marksPerQ: 1,
+  negativeMark: 0,
+  instructions: [
+    'This is an adaptive test: the difficulty of each question adjusts to your performance.',
+    'The total time is fixed at 20 minutes, but the number of questions is not predetermined — they keep coming until time runs out.',
+    'You cannot go back to a previous question. Submit each question to receive the next one.',
+    'There is no negative marking. Answer every question to the best of your ability.',
+    'The test is monitored. Leaving the app or losing network is flagged.',
+  ],
+  pool: [
+    {
+      d: 'Easy',
+      q: 'If  x + 5 = 12,  what is x?',
+      options: ['5', '7', '6', '17'],
+      answer: 1,
+      topic: 'Algebra',
+    },
+    {
+      d: 'Easy',
+      q: 'What is 15% of 200?',
+      options: ['20', '30', '15', '45'],
+      answer: 1,
+      topic: 'Percentages',
+    },
+    {
+      d: 'Easy',
+      q: 'The average of 4, 8, 12, 16, 20 is:',
+      options: ['10', '12', '14', '16'],
+      answer: 1,
+      topic: 'Averages',
+    },
+    {
+      d: 'Medium',
+      q: 'A train 150 m long crosses a platform 350 m long in 20 s. Its speed in km/h is:',
+      options: ['72', '90', '54', '108'],
+      answer: 1,
+      topic: 'Time, Speed & Distance',
+    },
+    {
+      d: 'Medium',
+      q: 'If  log₂ x = 5,  then x =',
+      options: ['10', '25', '32', '16'],
+      answer: 2,
+      topic: 'Logarithms',
+    },
+    {
+      d: 'Medium',
+      q: 'Find the next term:  2, 6, 12, 20, 30, __',
+      options: ['36', '40', '42', '44'],
+      answer: 2,
+      topic: 'Number Series',
+    },
+    {
+      d: 'Hard',
+      q: 'A sum amounts to ₹8820 in 2 years at 5% p.a. compound interest. The principal is:',
+      options: ['₹8000', '₹8100', '₹7900', '₹8200'],
+      answer: 0,
+      topic: 'Compound Interest',
+    },
+    {
+      d: 'Hard',
+      q: 'The probability of drawing two aces in succession (without replacement) from a 52-card deck is:',
+      options: ['1/221', '1/169', '4/52', '1/26'],
+      answer: 0,
+      topic: 'Probability',
+    },
+    {
+      d: 'Hard',
+      q: 'A pipe fills a tank in 6 h; with a leak it takes 8 h. The leak alone empties a full tank in:',
+      options: ['24 h', '18 h', '12 h', '48 h'],
+      answer: 0,
+      topic: 'Time & Work',
+    },
+  ],
+};
+
+export const bloomFromDiff = (d: Difficulty): string =>
+  d === 'Easy' ? 'Understand' : d === 'Medium' ? 'Apply' : 'Analyze';

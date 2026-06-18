@@ -36,10 +36,19 @@ const PLUM_ROUTES = new Set([
   'profile',
   'projects',
 ]);
+// The assessments module mixes dark-hero screens (plum bar) with white exam runners
+// (white bar), so we drill into its nested route — these sub-routes keep the plum bar.
+const ASSESSMENTS_PLUM = new Set(['AssessmentsHome', 'AssessmentsIntro', 'AssessmentsSubmitted']);
 const syncStatusBar = (): void => {
   const root = navigationRef.getRootState();
-  const name = root?.routes?.[root.index ?? 0]?.name;
-  const plum = !!name && PLUM_ROUTES.has(name);
+  const top = root?.routes?.[root.index ?? 0];
+  const name = top?.name;
+  let plum = !!name && PLUM_ROUTES.has(name);
+  if (name === 'assessments') {
+    const nested = top?.state as { index?: number; routes?: { name: string }[] } | undefined;
+    const sub = nested?.routes?.[nested.index ?? 0]?.name;
+    plum = !!sub && ASSESSMENTS_PLUM.has(sub);
+  }
   setStatusBarStyle(plum ? 'light' : 'dark');
   setStatusBarBackgroundColor(plum ? '#5A3066' : '#FFFFFF', false);
 };

@@ -28,7 +28,9 @@ export const useQODDetail = () =>
   });
 
 /** Submit the daily MCQ. On success we refresh the QOD detail + home (streak/xp);
- *  the solve screen awaits the detail refetch to drive the answer reveal. */
+ *  the solve screen awaits the detail refetch to drive the answer reveal. We also
+ *  invalidate past-questions (the new answer becomes a history entry) and the
+ *  leaderboard (XP/rank changed). */
 export const useSubmitQOD = () => {
   const qc = useQueryClient();
   return useMutation({
@@ -36,6 +38,9 @@ export const useSubmitQOD = () => {
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: challengesKeys.qod() });
       void qc.invalidateQueries({ queryKey: challengesKeys.home() });
+      // prefix-match every past-questions variant (filter/search) + leaderboard
+      void qc.invalidateQueries({ queryKey: [...challengesKeys.all, 'past'] });
+      void qc.invalidateQueries({ queryKey: challengesKeys.leaderboard() });
     },
   });
 };

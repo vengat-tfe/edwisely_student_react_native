@@ -143,11 +143,10 @@ export interface QodDTO {
   options: QodOptionDTO[];
   xp: number;
   is_answered: number; // 0/1
-  // 0-based option index in responses (e.g. 2 → option3); -1/null = no selection.
-  // (The submit PARAM, by contrast, is the "option2" key string.)
+  // 1-based option NUMBER in responses (e.g. 2 → option2); 0/-1/null = no selection.
   selected_answer: number | string | null;
   correctly_answered: number; // 0/1
-  answer: number | string | null; // correct option as 0-based index; null until answered
+  answer: number | string | null; // correct option as a 1-based number; null until answered
   solution?: string; // text or external .html URL; empty until answered
   hint?: string;
   hint_image?: string;
@@ -201,6 +200,9 @@ export interface HomeLeaderboardDTO {
   leaderboard: LeaderRowDTO[];
   your_rank: number;
   total_students: number;
+  /** present once the backend adds them for an out-of-top-N self row */
+  your_xp?: number;
+  your_streak?: number;
 }
 
 export interface CodingChallengeDTO {
@@ -236,7 +238,9 @@ export interface RhythmDayDTO {
 }
 
 export interface QodDetailDTO {
-  qod: QodDTO;
+  /** v2 renamed this key to `question_of_the_day`; older shape used `qod`. */
+  question_of_the_day?: QodDTO;
+  qod?: QodDTO;
   rhythm: RhythmDayDTO[];
   stats: { day_streak: number; accuracy: number; solved: number; avg_time: string };
   topics: unknown[];
@@ -347,7 +351,7 @@ export interface QodDetailVM {
   stats: { streak: number; accuracy: number; solved: number; avgTime: string };
   rankToday: number;
   rankTotal: number;
-  week: boolean[]; // last 7 rhythm days (is_active)
+  week: { label: string; active: boolean }[]; // last 7 rhythm days (day_label + is_active)
 }
 
 export interface PastQuestionVM {

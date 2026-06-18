@@ -35,6 +35,7 @@ export const flavorConfig = defineFlavor({
     'planner',
     'timetable',
     'around',
+    'assessments',
   ],
   // NOTE: base URL is environment-driven (see @core/config/environments), not here.
   featureFlags: { biometricLogin: true, offlineBanner: true },

@@ -66,20 +66,15 @@ const safeMap = <T>(label: string, fn: () => T): T => {
 
 /**
  * Resolve an option reference to a 0-based array index.
- * The API uses TWO encodings: a numeric 0-based index (`answer: 2`, with `-1` =
- * "no selection") in QOD/past responses, and an "option2" KEY string in the
- * submit param. Handle both; out-of-range / sentinel values → null.
+ * The API is now 1-BASED everywhere: `selected_answer`/`answer`/`correct_answer`
+ * are the option NUMBER (1 = first option … N = last), and submit sends the same
+ * 1-based number. null / 0 / out-of-range (e.g. -1 = "not answered") → null.
  */
 const toIndex = (v: number | string | null | undefined, options: QodOptionDTO[]): number | null => {
   if (v == null) return null;
-  if (typeof v === 'number') {
-    const max = options.length > 0 ? options.length : 4;
-    return v >= 0 && v < max ? v : null; // 0-based
-  }
-  const byKey = options.findIndex((o) => o?.key === v);
-  if (byKey >= 0) return byKey;
-  const n = Number(String(v).replace(/\D/g, '')); // "option2" → 2 (1-based key)
-  return Number.isFinite(n) && n > 0 ? n - 1 : null;
+  const max = options.length > 0 ? options.length : 4;
+  const n = typeof v === 'number' ? v : Number(String(v).replace(/\D/g, '')); // "option2" → 2
+  return Number.isFinite(n) && n >= 1 && n <= max ? n - 1 : null; // 1-based → 0-based
 };
 
 const lbRow = (r: LeaderRowDTO): LeaderRowVM => ({
@@ -105,8 +100,8 @@ const mapHome = (d: HomeDataDTO): HomeVM => {
   const preview = (lb?.leaderboard ?? []).map(lbRow);
   const hasSelf = preview.some((r) => r.self);
   const yourRank = lb?.your_rank ?? 0;
-  // When the student is outside the top-N the home payload gives only `your_rank`
-  // (no xp/streak for me) → synthesize a self row with placeholder points/streak.
+  // Outside the top-N the payload gives `your_rank` (+ `your_xp`/`your_streak` once
+  // the backend adds them — fall back to 0 until then) → synthesize a self row.
   const selfRow: LeaderRowVM | null =
     hasSelf || !yourRank
       ? null
@@ -114,10 +109,10 @@ const mapHome = (d: HomeDataDTO): HomeVM => {
           rank: yourRank,
           name: 'You',
           av: 'YOU',
-          xp: 0, // ⚠️ placeholder — not in the API for an out-of-top-N self row
-          streak: 0, // ⚠️ placeholder — not in the API
+          xp: lb?.your_xp ?? 0, // from your_xp when present, else 0
+          streak: lb?.your_streak ?? 0, // from your_streak when present, else 0
           self: true,
-          placeholder: true,
+          placeholder: lb?.your_xp == null && lb?.your_streak == null,
         };
 
   return {
@@ -164,9 +159,15 @@ const mapHome = (d: HomeDataDTO): HomeVM => {
 };
 
 const mapQodDetail = (d: QodDetailDTO): QodDetailVM => {
-  const q: Partial<QodDTO> = d?.qod ?? {};
+  // v2 renamed the key to `question_of_the_day`; fall back to the old `qod`.
+  const q: Partial<QodDTO> = d?.question_of_the_day ?? d?.qod ?? {};
   const options = q.options ?? [];
-  const week = (d?.rhythm ?? []).slice(-7).map((r) => r?.is_active === 1);
+  // Keep each rhythm day's own label (the window can start on any weekday, so a
+  // hard-coded M–S strip would mis-label the active day). Compact to one letter.
+  const week = (d?.rhythm ?? []).slice(-7).map((r) => ({
+    label: (r?.day_label ?? '').trim().charAt(0).toUpperCase(),
+    active: r?.is_active === 1,
+  }));
   return {
     id: q.id ?? 0,
     topic: q.topic ?? '',
@@ -224,7 +225,7 @@ export const challengesApi = {
       .get<ChallengeEnvelope<QodDetailDTO>>('/challenges/getQODDetailData')
       .then((res) => safeMap('qod', () => mapQodDetail(res.data))),
 
-  /** POST /challenges/submitQOD — answer is the option KEY ("option2"). */
+  /** POST /challenges/submitQOD — answer is the 1-based option number ("2"). */
   submitQOD: (input: { id: number; answer: string; timespent?: number }): Promise<unknown> =>
     api.post(
       '/challenges/submitQOD',

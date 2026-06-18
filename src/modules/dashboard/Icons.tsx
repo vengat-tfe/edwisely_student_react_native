@@ -29,6 +29,13 @@ const stroke = (d: string, c: string, sw: number): JSX.Element => (
 );
 
 export const Icon = {
+  target: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      <Circle cx={12} cy={12} r={9} stroke={color} strokeWidth={strokeWidth} />
+      <Circle cx={12} cy={12} r={5} stroke={color} strokeWidth={strokeWidth} />
+      <Circle cx={12} cy={12} r={1.4} fill={color} />
+    </Svg>
+  ),
   flame: make('M12 3s5 4 5 9a5 5 0 01-10 0c0-2 1-3 1-3s0 2 2 2c0-3 2-5 2-8z'),
   zap: make('M13 2L4 14h7l-1 8 9-12h-7z'),
   code: make('M8 8l-4 4 4 4M16 8l4 4-4 4M13 5l-2 14'),

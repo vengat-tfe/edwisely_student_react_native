@@ -8,6 +8,7 @@ import type { NavigatorScreenParams } from '@react-navigation/native';
 import type { AttendanceStackParamList } from '@modules/attendance';
 import type { AssignmentStackParamList } from '@modules/assignment';
 import type { AroundStackParamList } from '@modules/around';
+import type { AssessmentsStackParamList } from '@modules/assessments';
 import type { AuthStackParamList } from '@modules/auth';
 import type { CaseStudyStackParamList } from '@modules/casestudy';
 import type { ChallengesStackParamList } from '@modules/challenges';
@@ -35,6 +36,7 @@ export type RootStackParamList = {
   planner: NavigatorScreenParams<PlannerStackParamList>;
   timetable: NavigatorScreenParams<TimetableStackParamList>;
   around: NavigatorScreenParams<AroundStackParamList>;
+  assessments: NavigatorScreenParams<AssessmentsStackParamList>;
   profile: NavigatorScreenParams<ProfileStackParamList>;
   attendance: NavigatorScreenParams<AttendanceStackParamList>;
   gocode: NavigatorScreenParams<GoCodeStackParamList>;

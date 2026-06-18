@@ -20,6 +20,7 @@ export type ModuleId =
   | 'planner'
   | 'timetable'
   | 'around'
+  | 'assessments'
   | 'sample'
   | (string & {});
 

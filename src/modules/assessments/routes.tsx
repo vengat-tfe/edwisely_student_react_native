@@ -1,0 +1,21 @@
+import { createNativeStackNavigator } from '@react-navigation/native-stack';
+
+import { AdaptiveExamScreen } from './screens/AdaptiveExamScreen';
+import { InboxScreen } from './screens/InboxScreen';
+import { IntroScreen } from './screens/IntroScreen';
+import { ObjectiveExamScreen } from './screens/ObjectiveExamScreen';
+import { SubmittedScreen } from './screens/SubmittedScreen';
+import type { AssessmentsStackParamList } from './types';
+
+const Stack = createNativeStackNavigator<AssessmentsStackParamList>();
+
+export const AssessmentsNavigator = (): JSX.Element => (
+  // Full-screen flow (no native header — each screen draws its own header/hero).
+  <Stack.Navigator screenOptions={{ headerShown: false }}>
+    <Stack.Screen name="AssessmentsHome" component={InboxScreen} />
+    <Stack.Screen name="AssessmentsIntro" component={IntroScreen} />
+    <Stack.Screen name="ObjectiveExam" component={ObjectiveExamScreen} />
+    <Stack.Screen name="AdaptiveExam" component={AdaptiveExamScreen} />
+    <Stack.Screen name="AssessmentsSubmitted" component={SubmittedScreen} />
+  </Stack.Navigator>
+);

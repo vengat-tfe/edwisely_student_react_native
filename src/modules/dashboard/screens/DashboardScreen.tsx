@@ -151,6 +151,23 @@ export const DashboardScreen = (): JSX.Element => {
         contentContainerStyle={[styles.bodyContent, { paddingBottom: insets.bottom + 24 }]}
         showsVerticalScrollIndicator={false}
       >
+        {/* Assessments — primary entry card (same layout as Projects, kept at top). */}
+        <Touchable
+          accessibilityLabel="Assessments"
+          onPress={() => openModule('assessments')}
+          style={styles.projectsCard}
+          pressedStyle={{ opacity: 0.92 }}
+        >
+          <View style={styles.projectsIcon}>
+            <Icon.target size={22} color="#fff" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.projectsTitle}>Assessments</Text>
+            <Text style={styles.projectsDesc}>Objective &amp; adaptive tests to take</Text>
+          </View>
+          <Icon.arrowRight size={18} color="#9A6AA8" />
+        </Touchable>
+
         {/* Projects — primary entry card (1:1 with the prototype's Projects card). */}
         <Touchable
           accessibilityLabel="Projects"

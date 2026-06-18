@@ -77,7 +77,8 @@ export const AptitudeSolveScreen = (): JSX.Element => {
     if (sel == null) return;
     const timespent = Math.max(0, Math.round((Date.now() - startedAt.current) / 1000));
     try {
-      await submitM.mutateAsync({ id: data.id, answer: `option${sel + 1}`, timespent });
+      // answer is the 1-based option number (option 1 → "1", option 2 → "2", …)
+      await submitM.mutateAsync({ id: data.id, answer: String(sel + 1), timespent });
       const r = await refetch();
       setSubmitted(true);
       const ok =
@@ -276,20 +277,20 @@ export const AptitudeSolveScreen = (): JSX.Element => {
             </View>
           </View>
           <View style={styles.weekRow}>
-            {data.week.map((on: boolean, i: number) => (
+            {data.week.map((d: { label: string; active: boolean }, i: number) => (
               <View key={i} style={styles.weekCol}>
                 <View
                   style={[
                     styles.weekCell,
                     {
-                      backgroundColor: on ? tone.solid : T.surfaceAlt,
-                      borderColor: on ? tone.solid : T.line,
+                      backgroundColor: d.active ? tone.solid : T.surfaceAlt,
+                      borderColor: d.active ? tone.solid : T.line,
                     },
                   ]}
                 >
-                  {on ? <Icon.check size={10} color={inkOn(tone.solid)} /> : null}
+                  {d.active ? <Icon.check size={10} color={inkOn(tone.solid)} /> : null}
                 </View>
-                <Text style={styles.weekLabel}>{['M', 'T', 'W', 'T', 'F', 'S', 'S'][i]}</Text>
+                <Text style={styles.weekLabel}>{d.label}</Text>
               </View>
             ))}
           </View>

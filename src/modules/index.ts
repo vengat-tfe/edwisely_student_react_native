@@ -8,6 +8,7 @@
 import type { ModuleDefinition } from '@core/module';
 
 import aroundModule from '@modules/around';
+import assessmentsModule from '@modules/assessments';
 import attendanceModule from '@modules/attendance';
 import assignmentModule from '@modules/assignment';
 import authModule from '@modules/auth';
@@ -43,5 +44,6 @@ export const ALL_MODULES: ModuleDefinition[] = [
   plannerModule,
   timetableModule,
   aroundModule,
+  assessmentsModule,
   sampleModule,
 ];

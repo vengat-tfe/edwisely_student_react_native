@@ -3,10 +3,48 @@ import type { ReactNode } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, G } from 'react-native-svg';
 
-import { Touchable } from '@core/components';
+import { Skeleton, Touchable } from '@core/components';
 
 import { Icon } from './Icons';
 import { FONTS, ST, T } from './theme';
+
+/** First-paint placeholder for the Overview tab (ring + trend + by-course rows). */
+export const AttendanceSkeleton = (): JSX.Element => (
+  <View style={{ gap: 16 }}>
+    <View style={skelStyles.card}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+        <Skeleton width={76} height={76} radius={38} />
+        <View style={{ flex: 1, gap: 8 }}>
+          <Skeleton width="60%" height={14} />
+          <Skeleton width="80%" height={11} />
+          <Skeleton width="50%" height={20} radius={8} />
+        </View>
+      </View>
+    </View>
+    <View style={skelStyles.card}>
+      <Skeleton width={140} height={10} style={{ marginBottom: 12 }} />
+      <Skeleton width="100%" height={70} radius={8} />
+    </View>
+    <View style={{ gap: 11 }}>
+      {Array.from({ length: 4 }).map((_, i) => (
+        <View key={i} style={skelStyles.card}>
+          <Skeleton width="55%" height={13} style={{ marginBottom: 8 }} />
+          <Skeleton width="100%" height={6} radius={3} />
+        </View>
+      ))}
+    </View>
+  </View>
+);
+
+const skelStyles = StyleSheet.create({
+  card: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 14,
+    padding: 14,
+  },
+});
 
 export const Bar = ({
   value,

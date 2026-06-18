@@ -549,7 +549,9 @@ const PastRow = ({
             </Text>
           </View>
         </View>
-        <Icon.chevronDown size={16} color={T.muted} />
+        <View style={styles.pastChevron}>
+          <Icon.chevronDown size={16} color={T.muted} />
+        </View>
       </Touchable>
       {open ? (
         <View style={styles.pastBody}>
@@ -838,7 +840,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   pastQ: { fontFamily: FONTS.sansSemibold, fontSize: 13, color: T.ink },
-  pastMeta: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 3 },
+  pastMeta: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, marginTop: 3 },
+  // fixed slot so the chevron never overlaps the title/meta (the SVG alone can
+  // report 0 width to flexbox, letting the flex:1 text column draw under it)
+  pastChevron: { width: 18, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
   pastKind: { paddingVertical: 1, paddingHorizontal: 6, borderRadius: 4 },
   pastKindText: {
     fontFamily: FONTS.monoBold,
@@ -846,7 +851,7 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.3,
   },
-  pastDate: { fontFamily: FONTS.mono, fontSize: 10, color: T.mutedSoft },
+  pastDate: { flex: 1, fontFamily: FONTS.mono, fontSize: 10, color: T.mutedSoft },
   pastBody: { borderTopWidth: 1, borderTopColor: T.lineSoft, padding: 13, gap: 10 },
   optRow: {
     flexDirection: 'row',

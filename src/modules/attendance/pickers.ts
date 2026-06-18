@@ -1,16 +1,30 @@
 // Single-file picker for the regularization proof attachment — works on iOS +
-// Android via expo-document-picker. No upload API; we keep the picked file name.
+// Android via expo-document-picker. Restricted to image / PDF / Word docs; returns
+// the full asset (uri + name + mimeType) so it can be uploaded as multipart.
 import * as DocumentPicker from 'expo-document-picker';
 
-/** Opens the native document picker (single file); calls onPicked with the name. */
-export const pickProofDocument = (onPicked: (name: string) => void): void => {
+export interface PickedFile {
+  uri: string;
+  name: string;
+  mimeType: string;
+}
+
+const ALLOWED = [
+  'image/*',
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+];
+
+/** Opens the native picker (single file); calls onPicked with the asset. */
+export const pickProofDocument = (onPicked: (file: PickedFile) => void): void => {
   void DocumentPicker.getDocumentAsync({
-    type: '*/*',
+    type: ALLOWED,
     copyToCacheDirectory: true,
     multiple: false,
   }).then((res) => {
     const a = res.assets?.[0];
     if (res.canceled || !a) return;
-    onPicked(a.name);
+    onPicked({ uri: a.uri, name: a.name, mimeType: a.mimeType ?? 'application/octet-stream' });
   });
 };

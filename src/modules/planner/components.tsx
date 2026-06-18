@@ -3,10 +3,56 @@ import type { ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, G } from 'react-native-svg';
 
-import { Touchable } from '@core/components';
+import { Skeleton, Touchable } from '@core/components';
 
 import { Icon } from './Icons';
 import { FONTS, inkOn, PRIMARY, ST, T } from './theme';
+
+/** First-paint placeholder for either tab (task rows / goal card shape). */
+export const PlannerSkeleton = ({ goals }: { goals?: boolean }): JSX.Element =>
+  goals ? (
+    <View style={{ gap: 14 }}>
+      <View style={pSkel.card}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+          <Skeleton width={56} height={56} radius={28} />
+          <View style={{ flex: 1, gap: 8 }}>
+            <Skeleton width="70%" height={14} />
+            <Skeleton width="100%" height={6} radius={3} />
+          </View>
+        </View>
+        <View style={{ flexDirection: 'row', gap: 8, marginTop: 14 }}>
+          <Skeleton width={120} height={30} radius={8} />
+          <Skeleton width={70} height={30} radius={8} />
+        </View>
+      </View>
+      {Array.from({ length: 3 }).map((_, i) => (
+        <Skeleton key={i} height={52} radius={12} />
+      ))}
+    </View>
+  ) : (
+    <View style={{ gap: 10 }}>
+      {Array.from({ length: 6 }).map((_, i) => (
+        <View key={i} style={pSkel.row}>
+          <Skeleton width={22} height={22} radius={6} />
+          <View style={{ flex: 1, gap: 7 }}>
+            <Skeleton width="75%" height={13} />
+            <Skeleton width="40%" height={10} />
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+
+const pSkel = StyleSheet.create({
+  card: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 14,
+    padding: 14,
+  },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 6 },
+});
 
 export const PageHeader = ({
   title,
