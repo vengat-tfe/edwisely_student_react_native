@@ -100,6 +100,7 @@ export interface CodingTestItem {
 export interface CodingTest extends CodingTestItem {
   instructions: string[];
   problems: Problem[];
+  alreadyStarted?: boolean; // true when getTestDetails returns "Student has already started this test!"
 }
 
 export type CodingAssessmentStackParamList = {

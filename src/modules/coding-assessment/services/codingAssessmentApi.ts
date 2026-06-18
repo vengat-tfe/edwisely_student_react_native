@@ -198,12 +198,17 @@ export const codingAssessmentApi = {
       api.get<ApiEnvelope<ProblemsData>>(`/codingAssessment/getTestProblems?test_id=${id}`),
     ]);
 
-    const details = detailsEnv.data;
+    // When the student has already started, getTestDetails returns
+    // data: { message: "Student has already started this test!", status: "200" }
+    // instead of the normal TestDetailsData fields.
+    const rawData = detailsEnv.data as (TestDetailsData & { message?: string }) | undefined;
+    const alreadyStarted = rawData?.message === 'Student has already started this test!';
+    const details = alreadyStarted ? undefined : (rawData as TestDetailsData | undefined);
+
     const problems = problemsEnv.data?.problems ?? [];
 
     const languages: Language[] = ['JavaScript', 'Python', 'Java', 'C++', 'C'];
 
-    // Fallbacks for the case where details is missing (already-started returns data: {})
     const testId = details?.id != null ? String(details.id) : id;
     const durationMin = details?.timeLimit ? Math.max(1, parseInt(details.timeLimit, 10)) : 90;
     const totalMarks = details?.total_marks ?? problems.reduce((s, p) => s + p.marks, 0);
@@ -218,6 +223,7 @@ export const codingAssessmentApi = {
       totalProblems: details?.no_of_questions ?? problems.length,
       languages,
       collegeSubjectMappingId: details?.college_subject_mapping_id,
+      alreadyStarted,
       instructions: DEFAULT_INSTRUCTIONS,
       problems: [...problems]
         .sort((a, b) => a.id - b.id)

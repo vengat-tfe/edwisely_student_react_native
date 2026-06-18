@@ -38,6 +38,29 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     );
   }
 
+  if (test.alreadyStarted) {
+    return (
+      <Screen scroll={false} style={styles.screen}>
+        <View style={styles.alreadyStartedWrap}>
+          <View style={styles.alreadyStartedBox}>
+            <Text style={styles.alreadyStartedTitle}>Test has already started</Text>
+            <Text style={styles.alreadyStartedSub}>
+              This test is already in progress. Please contact your instructor for assistance.
+            </Text>
+            <View style={styles.alreadyStartedActions}>
+              <Touchable onPress={() => navigation.goBack()} style={styles.cancelBtn}>
+                <Text style={styles.cancelBtnTx}>Cancel</Text>
+              </Touchable>
+              <View style={[styles.goToTestBtn, styles.goToTestBtnDisabled]}>
+                <Text style={styles.goToTestBtnTx}>Go to test</Text>
+              </View>
+            </View>
+          </View>
+        </View>
+      </Screen>
+    );
+  }
+
   const handleStart = () => {
     if (!agreed) return;
     const defaultLang = test.languages[0] as Language;
@@ -389,4 +412,51 @@ const styles = StyleSheet.create({
   },
   startBtnDisabled: { opacity: 0.55 },
   startBtnTx: { fontSize: 15, fontFamily: FONTS.sansSemiBold, color: '#fff' },
+  alreadyStartedWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
+  alreadyStartedBox: {
+    backgroundColor: T.dangerSoft,
+    borderRadius: 18,
+    padding: 28,
+    alignItems: 'center',
+    width: '100%',
+    maxWidth: 360,
+    borderWidth: 1,
+    borderColor: `${T.danger}40`,
+  },
+  alreadyStartedTitle: {
+    fontSize: 20,
+    fontFamily: FONTS.sansBold,
+    color: T.danger,
+    textAlign: 'center',
+    marginBottom: 10,
+    letterSpacing: -0.3,
+  },
+  alreadyStartedSub: {
+    fontSize: 13.5,
+    fontFamily: FONTS.sans,
+    color: T.muted,
+    textAlign: 'center',
+    lineHeight: 20,
+    marginBottom: 24,
+  },
+  alreadyStartedActions: { flexDirection: 'row', justifyContent: 'center', gap: 10 },
+  cancelBtn: {
+    flex: 1,
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    paddingVertical: 13,
+    borderWidth: 1,
+    borderColor: T.line,
+    alignItems: 'center',
+  },
+  cancelBtnTx: { fontSize: 15, fontFamily: FONTS.sansBold, color: T.ink },
+  goToTestBtn: {
+    flex: 1,
+    borderRadius: 12,
+    paddingVertical: 13,
+    backgroundColor: T.danger,
+    alignItems: 'center',
+  },
+  goToTestBtnDisabled: { opacity: 0.35 },
+  goToTestBtnTx: { fontSize: 15, fontFamily: FONTS.sansBold, color: '#fff' },
 });
