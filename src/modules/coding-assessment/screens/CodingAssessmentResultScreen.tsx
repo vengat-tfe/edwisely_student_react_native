@@ -8,10 +8,10 @@ import { useTranslation } from '@core/i18n';
 import { useAppSelector } from '@store/hooks';
 
 import { Icon } from '../components/icons';
-import { useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
+import { useCodingAssessmentDetail, useCodingAssessmentResult } from '../hooks/useCodingAssessment';
 import { selectCodingAssessmentState } from '../store/slice';
 import { T, FONTS } from '../theme';
-import type { CodingAssessmentStackParamList, Problem } from '../types';
+import type { CodingAssessmentStackParamList } from '../types';
 
 type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentResult'>;
 
@@ -113,7 +113,8 @@ const barStyles = StyleSheet.create({
 
 export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.Element => {
   const { id } = route.params;
-  const { data: test, isLoading } = useCodingAssessmentDetail(id);
+  const { data: result, isLoading } = useCodingAssessmentResult(id);
+  const { data: test } = useCodingAssessmentDetail(id);
   const { session } = useAppSelector(selectCodingAssessmentState);
   const { t } = useTranslation();
 
@@ -124,7 +125,7 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
       </Screen>
     );
   }
-  if (!test || !session) {
+  if (!result) {
     return (
       <Screen scroll={false} style={{ backgroundColor: T.bg }}>
         <EmptyState title={t('states.emptyTitle')} body={t('states.emptyBody')} />
@@ -132,37 +133,22 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
     );
   }
 
-  // Scores
-  const totalMark = test.problems.reduce((sum: number, p: Problem) => sum + p.marks, 0);
-  const earnedMark = test.problems.reduce((sum: number, p: Problem, i: number) => {
-    const r = session.results[i];
-    if (!r?.submitted) return sum;
-    return sum + Math.round((r.passed / r.total) * p.marks);
-  }, 0);
-  const pct = totalMark > 0 ? (earnedMark / totalMark) * 100 : 0;
-  const submittedCount = session.results.filter((r) => r?.submitted).length;
+  // Sort problems by their 1-indexed number field to ensure correct order
+  const problems = [...result.problems].sort((a, b) => a.number - b.number);
 
-  // Topic aggregation
-  const topicMap: Record<string, { passed: number; total: number }> = {};
-  test.problems.forEach((p: Problem, i: number) => {
-    const r = session.results[i];
-    const entry = topicMap[p.topic] ?? { passed: 0, total: 0 };
-    topicMap[p.topic] = entry;
-    if (r?.submitted) {
-      entry.passed += r.passed;
-      entry.total += r.total;
-    } else {
-      entry.total += p.tests.length + p.hiddenCount;
-    }
+  // Map each sorted-display position to its index in test.problems (for session/data lookup).
+  // test.problems order may differ from result.problems sorted order — match by string ID.
+  const sortedTestIndices = problems.map((p, idx) => {
+    if (!test) return idx;
+    const ti = test.problems.findIndex((tp) => tp.id === String(p.id));
+    return ti >= 0 ? ti : idx;
   });
-  const topics = Object.entries(topicMap).map(([topic, v]) => ({
-    topic,
-    pct: v.total > 0 ? (v.passed / v.total) * 100 : 0,
-  }));
 
-  // Weakest topic
-  const weakest = topics.length
-    ? topics.reduce((min, tp) => (tp.pct < min.pct ? tp : min), topics[0]!)
+  const weakest = result.topicAnalysis.length
+    ? result.topicAnalysis.reduce(
+        (min, tp) => (tp.percentage < min.percentage ? tp : min),
+        result.topicAnalysis[0]!,
+      )
     : null;
 
   return (
@@ -175,7 +161,7 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
         <View style={styles.headerText}>
           <Text style={styles.headerTitle}>Coding test results</Text>
           <Text style={styles.headerSub} numberOfLines={2}>
-            {test.title} · {test.course}
+            {result.testName} · {result.subjectName}
           </Text>
         </View>
       </View>
@@ -183,50 +169,64 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
         {/* Score card — purple */}
         <View style={styles.scoreCard}>
-          <CardRing pct={pct} />
+          <CardRing pct={result.percentage} />
           <View style={styles.scoreRight}>
-            <Text style={styles.scoreLabel}>SCORE</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 3 }}>
+              <Text style={styles.scoreLabel}>SCORE</Text>
+              {result.grade ? (
+                <View style={styles.gradeBadge}>
+                  <Text style={styles.gradeBadgeTx}>{result.grade}</Text>
+                </View>
+              ) : null}
+            </View>
             <Text style={styles.scoreNum}>
-              {earnedMark}
-              <Text style={styles.scoreTotal}>/{totalMark}</Text>
+              {result.marksScored.toFixed(1)}
+              <Text style={styles.scoreTotal}>/{result.totalMarks}</Text>
             </Text>
             <Text style={styles.scoreSub}>
-              {submittedCount} of {test.problems.length} problems submitted
+              {result.acceptedCount} of {result.totalProblems} problems accepted
             </Text>
           </View>
         </View>
 
         {/* Topic accuracy */}
-        <View style={styles.card}>
-          <Text style={styles.cardLabel}>{topics.length} TOPICS COVERED · ACCURACY BY TOPIC</Text>
-          {topics.map(({ topic, pct: tPct }) => (
-            <TopicBar key={topic} topic={topic} pct={tPct} />
-          ))}
-          {weakest && weakest.pct < 100 && (
-            <Text style={styles.weakestTx}>
-              {'Weakest area: '}
-              <Text style={{ fontFamily: FONTS.sansBold }}>
-                {weakest.topic} ({Math.round(weakest.pct)}%)
-              </Text>
-              {'. Targeted practice here lifts your score fastest.'}
+        {result.topicAnalysis.length > 0 && (
+          <View style={styles.card}>
+            <Text style={styles.cardLabel}>
+              {result.topicAnalysis.length} TOPICS COVERED · ACCURACY BY TOPIC
             </Text>
-          )}
-        </View>
+            {result.topicAnalysis.map(({ topic, percentage: tPct }) => (
+              <TopicBar key={topic} topic={topic} pct={tPct} />
+            ))}
+            {weakest && weakest.percentage < 100 && (
+              <Text style={styles.weakestTx}>
+                {'Weakest area: '}
+                <Text style={{ fontFamily: FONTS.sansBold }}>
+                  {weakest.topic} ({Math.round(weakest.percentage)}%)
+                </Text>
+                {'. Targeted practice here lifts your score fastest.'}
+              </Text>
+            )}
+          </View>
+        )}
 
         {/* Per-problem list */}
         <Text style={styles.listLabel}>PER-PROBLEM SCORES · TAP FOR FULL BREAKDOWN</Text>
-        {test.problems.map((p: Problem, i: number) => {
-          const r = session.results[i];
-          const done = r?.submitted;
-          const solved = done && r.passed === r.total;
-          const partial = done && !solved;
-          const earnedProbMark = done ? Math.round((r.passed / r.total) * p.marks) : 0;
-          const lang = session.langs[i] ?? (test.languages[0] as string) ?? '';
+        {problems.map((p, i) => {
+          const solved = p.marksScored >= p.totalMarks;
+          const partial = !solved && p.marksScored > 0;
+          // Language not in getResult API — use session if still alive, else "—"
+          const lang = session?.langs[i] ?? '—';
           return (
             <Touchable
               key={p.id}
               onPress={() =>
-                navigation.navigate('CodingAssessmentResultProblem', { id, problemIndex: i })
+                navigation.navigate('CodingAssessmentResultProblem', {
+                  id,
+                  problemIndex: sortedTestIndices[i],
+                  sortedIndex: i,
+                  sortedTestIndices,
+                })
               }
               style={styles.probCard}
             >
@@ -255,12 +255,12 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
                   {i + 1}. {p.title}
                 </Text>
                 <Text style={styles.probMeta} numberOfLines={1}>
-                  {lang} · {p.difficulty} · {done ? `${r.passed}/${r.total}` : '0/0'} tests
+                  {lang} · {p.difficulty} · {p.status}
                 </Text>
               </View>
               <View style={styles.probScoreWrap}>
-                <Text style={styles.probScoreNum}>{earnedProbMark}</Text>
-                <Text style={styles.probScoreDen}>/{p.marks}</Text>
+                <Text style={styles.probScoreNum}>{p.marksScored.toFixed(1)}</Text>
+                <Text style={styles.probScoreDen}>/{p.totalMarks}</Text>
               </View>
               <Icon name="chevR" size={15} color={T.mutedSoft} />
             </Touchable>
@@ -333,6 +333,18 @@ const styles = StyleSheet.create({
     lineHeight: 42,
   },
   scoreTotal: { fontSize: 18, fontFamily: FONTS.mono, color: 'rgba(255,255,255,0.65)' },
+  gradeBadge: {
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    borderRadius: 5,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  gradeBadgeTx: {
+    fontSize: 10,
+    fontFamily: FONTS.monoBold,
+    color: 'rgba(255,255,255,0.9)',
+    letterSpacing: 0.5,
+  },
   scoreSub: {
     fontSize: 11.5,
     fontFamily: FONTS.sans,

@@ -1,7 +1,7 @@
 // Domain types for the coding-assessment module + its navigation param list.
 
 export type Difficulty = 'Easy' | 'Medium' | 'Hard';
-export type Language = 'JavaScript' | 'Python' | 'Java' | 'C++';
+export type Language = 'JavaScript' | 'Python' | 'Java' | 'C++' | 'C';
 export type TestTab = 'problem' | 'code' | 'result';
 export type ResultSubTab = 'result' | 'custom' | 'subs';
 export type ResultProblemTab = 'problem' | 'code' | 'result';
@@ -54,6 +54,7 @@ export interface TestCaseOutcome {
   in: string;
   exp: string;
   pass: boolean;
+  num?: number; // Sphere Engine testcase number — used to map run results to the correct sample test row
 }
 
 export interface CustomResult {
@@ -106,5 +107,10 @@ export type CodingAssessmentStackParamList = {
   CodingAssessmentInstructions: { id: string };
   CodingAssessmentTest: { id: string };
   CodingAssessmentResult: { id: string };
-  CodingAssessmentResultProblem: { id: string; problemIndex: number };
+  CodingAssessmentResultProblem: {
+    id: string;
+    problemIndex: number; // index in test.problems — used for data/session lookup only
+    sortedIndex: number; // position in sorted display order — used for numbering and prev/next
+    sortedTestIndices: number[]; // sortedTestIndices[sortedIdx] = test.problems index
+  };
 };

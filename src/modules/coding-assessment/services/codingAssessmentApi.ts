@@ -8,14 +8,7 @@ export const COMPILER_IDS: Record<Language, number> = {
   Python: 116,
   Java: 10,
   'C++': 44,
-};
-
-// Reverse-lookup: numeric language_id → Language name
-const LANG_BY_ID: Record<number, Language> = {
-  112: 'JavaScript',
-  116: 'Python',
-  10: 'Java',
-  44: 'C++',
+  C: 11,
 };
 
 function difficultyFromLevel(level: number): Difficulty {
@@ -99,26 +92,14 @@ export interface SubmitCodeResult {
   statusName: string;
   runtimeMs: number;
   memMb: number;
-  testcases: { statusCode: number; statusName: string }[];
+  testcases: { statusCode: number; statusName: string; number: number }[];
   output: string;
   error: string;
   cmpinfo: string;
 }
 
-// ─── Mock list (no list API defined yet) ─────────────────────────────────────
-
-const FAKE_LIST: CodingTestItem[] = [
-  {
-    id: '777',
-    title: 'Coding Assessment',
-    course: 'Data Structures & Algorithms',
-    code: 'TEST-777',
-    durationMin: 90,
-    totalMarks: 10,
-    totalProblems: 1,
-    languages: ['JavaScript', 'Python', 'Java', 'C++'],
-  },
-];
+// Update this to switch which test the list screen shows.
+export const TEST_ID = '780';
 
 // ─── Default starter templates ────────────────────────────────────────────────
 
@@ -166,6 +147,17 @@ const STARTER_TEMPLATES: Record<Language, string> = {
     "\n" +
     "    return 0;\n" +
     "}",
+
+  // prettier-ignore
+  C:
+    "#include <stdio.h>\n" +
+    "#include <stdlib.h>\n" +
+    "\n" +
+    "int main() {\n" +
+    "    // Your solution here\n" +
+    "\n" +
+    "    return 0;\n" +
+    "}",
 };
 
 // ─── API calls ────────────────────────────────────────────────────────────────
@@ -179,8 +171,25 @@ const DEFAULT_INSTRUCTIONS = [
 ];
 
 export const codingAssessmentApi = {
-  list: (): Promise<CodingTestItem[]> =>
-    new Promise((resolve) => setTimeout(() => resolve(FAKE_LIST), 400)),
+  list: async (): Promise<CodingTestItem[]> => {
+    const env = await api.get<ApiEnvelope<TestDetailsData>>(
+      `/codingAssessment/getTestDetails?test_id=${TEST_ID}`,
+    );
+    const d = env.data;
+    const testId = d?.id != null ? String(d.id) : TEST_ID;
+    return [
+      {
+        id: testId,
+        title: d?.name ?? 'Coding Assessment',
+        course: d?.subject_name ?? 'Assessment',
+        code: `TEST-${testId}`,
+        durationMin: d?.timeLimit ? Math.max(1, parseInt(d.timeLimit, 10)) : 90,
+        totalMarks: d?.total_marks ?? 0,
+        totalProblems: d?.no_of_questions ?? 0,
+        languages: ['JavaScript', 'Python', 'Java', 'C++', 'C'],
+      },
+    ];
+  },
 
   // API 1 + API 2: load test metadata and problems in parallel
   detail: async (id: string): Promise<CodingTest> => {
@@ -192,16 +201,7 @@ export const codingAssessmentApi = {
     const details = detailsEnv.data;
     const problems = problemsEnv.data?.problems ?? [];
 
-    // Derive available languages from problems' language_ids
-    const langSet = new Set<Language>();
-    problems.forEach((p) => {
-      const lang = p.language_id != null ? LANG_BY_ID[p.language_id] : undefined;
-      if (lang) langSet.add(lang);
-    });
-    const languages: Language[] =
-      langSet.size > 0
-        ? Array.from(langSet)
-        : (['JavaScript', 'Python', 'Java', 'C++'] as Language[]);
+    const languages: Language[] = ['JavaScript', 'Python', 'Java', 'C++', 'C'];
 
     // Fallbacks for the case where details is missing (already-started returns data: {})
     const testId = details?.id != null ? String(details.id) : id;
@@ -219,19 +219,21 @@ export const codingAssessmentApi = {
       languages,
       collegeSubjectMappingId: details?.college_subject_mapping_id,
       instructions: DEFAULT_INSTRUCTIONS,
-      problems: problems.map((p) => ({
-        id: String(p.id),
-        title: p.name,
-        sphereEngineProblemId: p.sphere_engine_problem_id,
-        languageId: p.language_id ?? 0,
-        difficulty: difficultyFromLevel(p.difficulty_level),
-        marks: p.marks,
-        topic: [...p.grand_topics, ...p.topics].map((t) => t.name).join(' · ') || 'General',
-        statement: htmlToText(p.body),
-        starter: STARTER_TEMPLATES,
-        tests: p.sample_test_cases.map((tc) => ({ in: tc.input, exp: tc.output })),
-        examples: p.sample_test_cases.map((tc) => ({ in: tc.input, out: tc.output })),
-      })),
+      problems: [...problems]
+        .sort((a, b) => a.id - b.id)
+        .map((p) => ({
+          id: String(p.id),
+          title: p.name,
+          sphereEngineProblemId: p.sphere_engine_problem_id,
+          languageId: p.language_id ?? 0,
+          difficulty: difficultyFromLevel(p.difficulty_level),
+          marks: p.marks,
+          topic: [...p.grand_topics, ...p.topics].map((t) => t.name).join(' · ') || 'General',
+          statement: htmlToText(p.body),
+          starter: STARTER_TEMPLATES,
+          tests: p.sample_test_cases.map((tc) => ({ in: tc.input, exp: tc.output })),
+          examples: p.sample_test_cases.map((tc) => ({ in: tc.input, out: tc.output })),
+        })),
     };
   },
 
@@ -274,7 +276,7 @@ export const codingAssessmentApi = {
         submission_type: string;
         marks_assigned: number;
         result: { status: { code: number; name: string }; time: number; memory: number };
-        testcases: { status_code: number; status_name: string }[];
+        testcases: { status_code: number; status_name: string; number: number }[];
         stream_descriptions: { output: string; error: string; cmpinfo: string };
       }>
     >('/codingAssessment/submitCode', form, { timeout: 120000, headers: { 'Content-Type': null } });
@@ -293,6 +295,7 @@ export const codingAssessmentApi = {
       testcases: d.testcases.map((tc) => ({
         statusCode: tc.status_code,
         statusName: tc.status_name,
+        number: tc.number,
       })),
       output: d.stream_descriptions.output,
       error: d.stream_descriptions.error,
@@ -300,6 +303,295 @@ export const codingAssessmentApi = {
     };
   },
 };
+
+// ─── Result API types ─────────────────────────────────────────────────────────
+
+export interface AssessmentResultProblem {
+  id: number;
+  number: number;
+  title: string;
+  difficulty: string;
+  topics: string;
+  marksScored: number;
+  totalMarks: number;
+  status: string;
+}
+
+export interface AssessmentTopicAnalysis {
+  topic: string;
+  percentage: number;
+}
+
+export interface AssessmentResult {
+  acceptedCount: number;
+  evaluationType: string;
+  grade: string;
+  marksScored: number;
+  percentage: number;
+  testId: string;
+  testName: string;
+  subjectName: string;
+  releasedAt: string;
+  totalMarks: number;
+  totalProblems: number;
+  problems: AssessmentResultProblem[];
+  topicAnalysis: AssessmentTopicAnalysis[];
+}
+
+export interface AssessmentSubmission {
+  id: number;
+  isFinal: boolean;
+  language: string;
+  sourceCode: string;
+  status: string;
+  submittedAt: string;
+  testsPassed: number;
+  testsTotal: number;
+  timeTaken: number;
+  // NOTE: memory per submission not returned by the API — only best_submission has memory
+}
+
+export interface AssessmentRubricCategory {
+  name: string;
+  description: string;
+  level: string;
+  scored: number;
+  total: number;
+}
+
+export interface AssessmentRubrics {
+  categories: AssessmentRubricCategory[];
+  strengths: string[];
+  areasToImprove: string[];
+  marking: { scored: number; total: number };
+}
+
+export interface AssessmentProblemResult {
+  problem: {
+    id: number;
+    number: number;
+    title: string;
+    difficulty: string;
+    topics: string;
+    marksScored: number;
+    totalMarks: number;
+  };
+  result: {
+    label: string;
+    marksScored: number;
+    memory: number;
+    percentage: number;
+    status: string;
+    testsPassed: number;
+    testsTotal: number;
+    timeTaken: number;
+    totalMarks: number;
+  };
+  body: string;
+  examples: { in: string; out: string }[];
+  allSubmissions: AssessmentSubmission[];
+  bestSubmission: {
+    id: number;
+    language: string;
+    memory: number;
+    sourceCode: string;
+    status: string;
+    testsPassed: number;
+    testsTotal: number;
+    timeTaken: number;
+  } | null;
+  rubrics: AssessmentRubrics | null;
+}
+
+// Appended to codingAssessmentApi object below.
+// getResult — flat response (no data envelope)
+export async function getAssessmentResult(testId: string): Promise<AssessmentResult> {
+  const raw = await api.get<{
+    accepted_count: number;
+    evaluation_type: string;
+    grade: string;
+    marks_scored: number;
+    percentage: number;
+    problems: {
+      difficulty: string;
+      id: number;
+      marks_scored: number;
+      number: number;
+      status: string;
+      title: string;
+      topics: string;
+      total_marks: number;
+    }[];
+    released_at: string;
+    subject_name: string;
+    test_id: string;
+    test_name: string;
+    topic_analysis: { percentage: number; topic: string }[];
+    total_marks: number;
+    total_problems: number;
+  }>(`/codingAssessment/getCodingAssessmentResults?test_id=${testId}`);
+  return {
+    acceptedCount: raw.accepted_count,
+    evaluationType: raw.evaluation_type,
+    grade: raw.grade,
+    marksScored: raw.marks_scored,
+    percentage: raw.percentage,
+    testId: raw.test_id,
+    testName: raw.test_name,
+    subjectName: raw.subject_name,
+    releasedAt: raw.released_at,
+    totalMarks: raw.total_marks,
+    totalProblems: raw.total_problems,
+    problems: raw.problems.map((p) => ({
+      id: p.id,
+      number: p.number,
+      title: p.title,
+      difficulty: p.difficulty,
+      topics: p.topics,
+      marksScored: p.marks_scored,
+      totalMarks: p.total_marks,
+      status: p.status,
+    })),
+    topicAnalysis: raw.topic_analysis.map((t) => ({
+      topic: t.topic,
+      percentage: t.percentage,
+    })),
+  };
+}
+
+// getProblemResult — standard data envelope
+export async function getAssessmentProblemResult(
+  testId: string,
+  problemId: number,
+): Promise<AssessmentProblemResult> {
+  const env = await api.get<
+    ApiEnvelope<{
+      all_submissions: {
+        id: number;
+        is_final: boolean;
+        language: string;
+        source_code: string;
+        status: string;
+        submitted_at: string;
+        tests_passed: number;
+        tests_total: number;
+        time_taken: number;
+      }[];
+      best_submission: {
+        id: number;
+        language: string;
+        memory: number;
+        source_code: string;
+        status: string;
+        tests_passed: number;
+        tests_total: number;
+        time_taken: number;
+      } | null;
+      body: string;
+      examples: { in?: string; input?: string; out?: string; output?: string }[];
+      problem: {
+        difficulty: string;
+        id: number;
+        marks_scored: number;
+        number: number;
+        title: string;
+        topics: string;
+        total_marks: number;
+      };
+      result: {
+        label: string;
+        marks_scored: number;
+        memory: number;
+        percentage: number;
+        status: string;
+        tests_passed: number;
+        tests_total: number;
+        time_taken: number;
+        total_marks: number;
+      };
+      rubrics?: {
+        areas_to_improve: string[];
+        categories: {
+          description: string;
+          level: string;
+          name: string;
+          scored: number;
+          total: number;
+        }[];
+        marking: { scored: number; total: number };
+        strengths: string[];
+      } | null;
+    }>
+  >(`/codingAssessment/getCodingAssessmentProblemDetail?test_id=${testId}&problem_id=${problemId}`);
+
+  const d = env.data;
+  if (!d) throw new Error(env.message ?? 'Failed to load problem result');
+
+  return {
+    problem: {
+      id: d.problem.id,
+      number: d.problem.number,
+      title: d.problem.title,
+      difficulty: d.problem.difficulty,
+      topics: d.problem.topics,
+      marksScored: d.problem.marks_scored,
+      totalMarks: d.problem.total_marks,
+    },
+    result: {
+      label: d.result.label,
+      marksScored: d.result.marks_scored,
+      memory: d.result.memory,
+      percentage: d.result.percentage,
+      status: d.result.status,
+      testsPassed: d.result.tests_passed,
+      testsTotal: d.result.tests_total,
+      timeTaken: d.result.time_taken,
+      totalMarks: d.result.total_marks,
+    },
+    body: d.body,
+    examples: d.examples.map((e) => ({
+      in: e.in ?? e.input ?? '',
+      out: e.out ?? e.output ?? '',
+    })),
+    allSubmissions: d.all_submissions.map((s) => ({
+      id: s.id,
+      isFinal: s.is_final,
+      language: s.language,
+      sourceCode: s.source_code,
+      status: s.status,
+      submittedAt: s.submitted_at,
+      testsPassed: s.tests_passed,
+      testsTotal: s.tests_total,
+      timeTaken: s.time_taken,
+    })),
+    bestSubmission: d.best_submission
+      ? {
+          id: d.best_submission.id,
+          language: d.best_submission.language,
+          memory: d.best_submission.memory,
+          sourceCode: d.best_submission.source_code,
+          status: d.best_submission.status,
+          testsPassed: d.best_submission.tests_passed,
+          testsTotal: d.best_submission.tests_total,
+          timeTaken: d.best_submission.time_taken,
+        }
+      : null,
+    rubrics: d.rubrics
+      ? {
+          categories: d.rubrics.categories.map((c) => ({
+            name: c.name,
+            description: c.description,
+            level: c.level,
+            scored: c.scored,
+            total: c.total,
+          })),
+          strengths: d.rubrics.strengths,
+          areasToImprove: d.rubrics.areas_to_improve,
+          marking: d.rubrics.marking,
+        }
+      : null,
+  };
+}
 
 // ─── Map a submitCode result to a Redux ProblemResult ────────────────────────
 export function mapSubmitResult(
@@ -332,9 +624,6 @@ export function mapSubmitResult(
     runtimeMs: r.runtimeMs,
     memMb: r.memMb,
     mode,
-    ran:
-      mode === 'run'
-        ? r.testcases.map((tc) => ({ in: '', exp: '', pass: tc.statusCode === 15 }))
-        : undefined,
+    ran: r.testcases.map((tc) => ({ in: '', exp: '', pass: tc.statusCode === 15, num: tc.number })),
   };
 }

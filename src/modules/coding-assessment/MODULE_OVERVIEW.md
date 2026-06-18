@@ -2,7 +2,7 @@
 
 **Module ID:** `coding-assessment`  
 **Location:** `src/modules/coding-assessment/`  
-**Status:** UI complete — APIs 1–4 wired to real backend (`https://studenthackathon.edwisely.com`).
+**Status:** Fully wired — APIs 1–6 connected to real backend (`https://studenthackathon.edwisely.com`).
 
 ---
 
@@ -10,11 +10,11 @@
 
 Provides a full **timed, in-app coding test** flow for students:
 
-1. Browse available coding tests
+1. Browse available coding tests (fetched live from `getTestDetails` via `TEST_ID`)
 2. Read instructions and agree before starting
 3. Solve problems in an in-editor environment with a countdown timer
-4. View an overall results summary after the test ends
-5. Drill into per-problem feedback (rubric, strengths/improvements, submissions history)
+4. View an overall results summary after the test ends (`getCodingAssessmentResults`)
+5. Drill into per-problem feedback — rubric, strengths/improvements, submissions (`getCodingAssessmentProblemDetail`)
 
 The test is self-contained and monitored — the timer auto-submits at zero, and back-gestures are disabled during the active test.
 
@@ -24,11 +24,11 @@ The test is self-contained and monitored — the timer auto-submits at zero, and
 
 ```
 Dashboard → "Coding tests" tile
-  └── CodingAssessmentList        Browse available tests
+  └── CodingAssessmentList           Browse available tests
         └── CodingAssessmentInstructions   Stats, problem list, rules, agree + start
               └── CodingAssessmentTest     Timed editor (Problem / Code / Result tabs)
-                    └── CodingAssessmentResult      Score ring, topic accuracy, per-problem scores
-                          └── CodingAssessmentResultProblem   Rubric, feedback, code viewer, submissions
+                    └── CodingAssessmentResult       Score ring, topic accuracy, per-problem scores
+                          └── CodingAssessmentResultProblem  Rubric, feedback, code viewer, submissions
 ```
 
 ---
@@ -38,26 +38,27 @@ Dashboard → "Coding tests" tile
 ```
 src/modules/coding-assessment/
 ├── index.ts                         Public barrel — only import from here
-├── types.ts                         All domain TypeScript interfaces/types
-├── theme.ts                         Module-local colors, fonts, helpers
+├── types.ts                         All domain TypeScript interfaces + navigation param list
+├── theme.ts                         Module-local colors, fonts, helpers (not global theme)
 ├── routes.tsx                       Stack navigator (5 screens)
 │
 ├── components/
 │   └── icons.tsx                    SVG icons used across all screens
 │
 ├── hooks/
-│   └── useCodingAssessment.ts       TanStack Query hooks (list + detail)
+│   └── useCodingAssessment.ts       TanStack Query hooks (list, detail, result, problem-result)
 │
 ├── services/
-│   └── codingAssessmentApi.ts       🔧 FAKE API — replace bodies when backend is ready
+│   └── codingAssessmentApi.ts       All API calls — fully wired to real backend.
+│                                    Change TEST_ID constant to point at a different test.
 │
 ├── store/
-│   └── slice.ts                     Redux slice — active test session state
+│   └── slice.ts                     Redux slice — active test session (client state only)
 │
 └── screens/
     ├── CodingAssessmentListScreen.tsx
     ├── CodingAssessmentInstructionsScreen.tsx
-    ├── CodingAssessmentTestScreen.tsx
+    ├── CodingAssessmentTestScreen.tsx        ← most complex
     ├── CodingAssessmentResultScreen.tsx
     └── CodingAssessmentResultProblemScreen.tsx
 ```
@@ -68,51 +69,71 @@ src/modules/coding-assessment/
 
 ### 1. CodingAssessmentListScreen
 
-- Fetches the test list via `useCodingAssessmentList()`.
-- Shows each test as a card: title, course code, problem count, total marks, duration.
-- Loading and empty states handled inline.
+- Calls `useCodingAssessmentList()` → hits `getTestDetails` with `TEST_ID`.
+- Shows the test as a card: title, course, problem count, total marks, duration.
+- To show a different test, change `export const TEST_ID = '...'` in `codingAssessmentApi.ts`.
 - Navigates to `CodingAssessmentInstructions` on tap.
 
 ### 2. CodingAssessmentInstructionsScreen
 
-- Fetches full test detail via `useCodingAssessmentDetail(id)`.
-- Purple gradient header with test title and course.
-- 2×2 stats grid: problems, total marks, duration, languages.
-- Problem list with difficulty badge and per-problem marks.
-- Numbered instruction cards ("How it works").
-- Warning banner (timed + monitored).
+- Fetches full test detail via `useCodingAssessmentDetail(id)` — calls APIs 1 + 2 in parallel.
+- Purple gradient header, 2×2 stats grid, per-problem list, instruction cards, warning banner.
 - Agree checkbox — Start CTA is disabled until checked.
-- On start: dispatches `initSession` to Redux (sets timer, per-problem starter codes and language), then navigates to `CodingAssessmentTest`.
+- On start: dispatches `initSession` to Redux (sets timer, empty codes, default language), then navigates to `CodingAssessmentTest`.
 
 ### 3. CodingAssessmentTestScreen _(most complex)_
 
-- **Header bar:** exit button, problem navigator pill (1/4 with problem title), countdown timer (turns red under 60 s).
+- **Header:** exit button, problem navigator pill (`1/2 · Problem title`), countdown timer (red under 60 s).
 - **Three tabs:** Problem · Code · Result
-  - **Problem tab:** full problem statement with `**bold**` / `` `code` `` inline rendering, examples, constraints, collapsible hint.
-  - **Code tab:** language switcher chips, dark-theme `TextInput` editor with static line-number gutter, Run / Submit / Reset actions.
-  - **Result tab:** three sub-tabs — Test Result (pass/fail grid + runtime/memory), Custom Input (run against your own input), Submissions (history with collapsible code view).
-- **Timer:** `setInterval` dispatching `tick()` every second. Auto-navigates to Result screen when `session.autoSubmitted` becomes `true`.
-- **Run logic:** simulates evaluation — passes all tests if code is meaningfully edited (length > starter + 8 chars), fails otherwise.
-- **Submit logic:** same check; uses full test suite count (visible + hidden); records a `SubmissionRecord` in Redux.
-- **Three bottom sheets (Modal overlays):**
-  - _Problem sheet_ — jump to any problem, see solved/partial status.
-  - _End test sheet_ — shows how many problems were submitted, offers Submit & end / Leave / Keep coding.
-  - _Submit sheet_ — per-problem submitted status summary before final confirmation.
+  - **Problem tab:** statement, examples, constraints (rendered from API body text).
+  - **Code tab:** language switcher, `@rivascva/react-native-code-editor` with `atomOneDark` syntax theme, built-in line numbers, per-language syntax highlighting, Run / Submit / Reset buttons.
+  - **Result tab:** three sub-tabs —
+    - _Test Result_ — bordered cards (In / Expected / status) for Run; compact ✓/✗ icon grid for Submit.
+    - _Custom Input_ — run against custom stdin, shows raw stdout.
+    - _Submissions_ — accordion history with collapsible code view.
+- **`runningMode: 'run' | 'submit' | 'custom' | null`** (Redux) replaces the old `running: boolean`. Distinguishing the mode lets each action render a different loading UI: Run shows per-row spinners with In/Expected; Submit shows a single centered "Submitting the code, please wait…" overlay.
+- **Run** (submission_type=2): `trackActivity(action_type=5)` → `submitCode` → maps `testcases[].status_code === 15` to pass/fail against the 2 sample test cases.
+- **Submit** (submission_type=1): `trackActivity(action_type=6)` → `submitCode` → full hidden test suite; result shown as compact icon grid.
+- **Custom input** (submission_type=3): `trackActivity(action_type=4)` → `submitCode` → raw `stream_descriptions.output`.
+- `capturedPi` pattern: problem index is captured at dispatch time so results land on the correct problem even if the student navigates away mid-flight.
+- Problems from `getTestProblems` are **sorted ascending by `id`** at parse time to guarantee consistent ordering with the result API's `number` field.
+- **Three bottom sheets:** Problem picker (jump + status), End test confirmation, Submit confirmation.
 
 ### 4. CodingAssessmentResultScreen
 
-- **SVG score ring** — gradient arc (purple) showing overall percentage, built with `react-native-svg` `Circle` + `LinearGradient`.
-- **Performance badge** — Exceptional / Proficient / Developing / Needs Work based on score.
-- **Summary strip** — problems submitted, accuracy %, time remaining.
-- **Topic accuracy bars** — aggregated pass rate per topic across all problems.
-- **Per-problem list** — icon (✓ / partial / ✗), difficulty, topic, score fraction, marks earned. Taps through to `CodingAssessmentResultProblem`.
+- **Data:** `useCodingAssessmentResult(id)` → `getCodingAssessmentResults`. No session dependency.
+- **Score card:** `result.percentage` on SVG ring, `result.marksScored.toFixed(1)` / `result.totalMarks`, grade badge from `result.grade`.
+- **Topic accuracy:** `result.topicAnalysis` bars with colour thresholds (green ≥ 80 %, orange ≥ 50 %, red < 50 %).
+- **Per-problem list:** sorted by `result.problems[].number` (ascending). Icon: ✓ when `marksScored >= totalMarks`; **P** when partial (`marksScored > 0`); **–** otherwise.
+- **Navigation to detail:** passes `sortedIndex` + `sortedTestIndices` to correctly map the sorted display order to the `test.problems` data index (the two APIs may return problems in different orders — see Phase 2 notes below).
 
 ### 5. CodingAssessmentResultProblemScreen
 
-- **Three tabs:** Result · My Code · Problem
-  - **Result tab:** test case pass/fail grid, runtime/memory metrics, rubric cards (each criterion shows three level pills with the earned level highlighted), Strengths list, Areas to Improve list.
-  - **My Code tab:** read-only code viewer with line numbers (dark theme), language chip, submission history accordion.
-  - **Problem tab:** full problem statement, examples, constraints (read-only reference).
+- **Data:** `useCodingAssessmentProblemResult(testId, problemId)` → `getCodingAssessmentProblemDetail`. Session data used as fallback where the API field is absent.
+- **Three tabs:** Result · Code · Problem
+
+**Result tab:**
+
+- Score circle: `testsPassed` / `testsTotal` from `apiRes` (falls back to session).
+- Status label, runtime (`apiRes.timeTaken × 1000` ms, shows "< 1 ms" when 0), memory (`bestSubmission.memory / 1024` MB — only `best_submission` has memory; `all_submissions` does not).
+- **Marking rubric** (`probResult.rubrics.categories`): each row shows name, `scored/total`, a smooth fill bar (green = full, orange = partial, grey = zero), and level text. Section is hidden when the API returns no rubrics.
+- **Rubric total** from `probResult.rubrics.marking.scored / .total`.
+- **Feedback:** derived from `testsPassed === testsTotal` — **not** from `result.status`. The API can return `status: "Accepted"` while `testsPassed < testsTotal`; relying on the status field would show "cleared full suite" incorrectly.
+- **Strengths / Areas to improve:** `probResult.rubrics.strengths` / `.areasToImprove`, falling back to `prob.graded` from session data.
+
+**Code tab:**
+
+- Read-only viewer (session code preferred, falls back to `bestSubmission.sourceCode`).
+- Submission history from `probResult.allSubmissions` (API), or `sessionSubs` if API data is absent.
+
+**Problem tab:**
+
+- Statement from `probResult.body`; examples from `probResult.examples` (falls back to `prob.examples`).
+
+**Header / navigation:**
+
+- Title and "Problem X of Y" use `sortedIndex + 1` and `sortedTestIndices.length` — independent of `pi` (the `test.problems` index used only for session/data lookup).
+- Previous / Next navigate by sorted display order using `sortedTestIndices`.
 
 ---
 
@@ -120,30 +141,36 @@ src/modules/coding-assessment/
 
 ### Server state — TanStack Query (`hooks/useCodingAssessment.ts`)
 
-| Hook                            | Query key                             | Returns            |
-| ------------------------------- | ------------------------------------- | ------------------ |
-| `useCodingAssessmentList()`     | `['coding-assessment', 'list']`       | `CodingTestItem[]` |
-| `useCodingAssessmentDetail(id)` | `['coding-assessment', 'detail', id]` | `CodingTest`       |
+| Hook                                                  | Query key                                                    | Returns                   |
+| ----------------------------------------------------- | ------------------------------------------------------------ | ------------------------- |
+| `useCodingAssessmentList()`                           | `['coding-assessment', 'list']`                              | `CodingTestItem[]`        |
+| `useCodingAssessmentDetail(id)`                       | `['coding-assessment', 'detail', id]`                        | `CodingTest`              |
+| `useCodingAssessmentResult(testId)`                   | `['coding-assessment', 'result', testId]`                    | `AssessmentResult`        |
+| `useCodingAssessmentProblemResult(testId, problemId)` | `['coding-assessment', 'problem-result', testId, problemId]` | `AssessmentProblemResult` |
 
-The detail query is fetched on the Instructions screen and stays in cache — the Test, Result, and ResultProblem screens all hit the same cache entry with no additional network requests.
+`useCodingAssessmentDetail` is fetched on the Instructions screen and stays cached — the Test, Result, and ResultProblem screens read from cache without extra network calls.
+
+`useCodingAssessmentProblemResult` is gated on `enabled: Boolean(testId) && problemId > 0` — the `problemId` is derived from the cached detail, so this effectively chains after the detail query without a waterfall.
 
 ### Client state — Redux (`store/slice.ts`)
 
-Redux holds the **active test session** only. Nothing server-derived lives here.
+Redux holds the **active test session** only. No server-derived data lives here.
 
 **`ActiveSession` shape:**
 
-| Field           | Type                        | Purpose                                               |
-| --------------- | --------------------------- | ----------------------------------------------------- |
-| `testId`        | `string`                    | Which test is in progress                             |
-| `secs`          | `number`                    | Remaining seconds (counts down via `tick`)            |
-| `running`       | `boolean`                   | True while run/submit is executing (disables buttons) |
-| `autoSubmitted` | `boolean`                   | Set to `true` when timer reaches 0                    |
-| `langs`         | `Language[]`                | Selected language per problem index                   |
-| `codes`         | `string[]`                  | Current editor code per problem index                 |
-| `customInputs`  | `string[]`                  | Custom input textarea value per problem               |
-| `results`       | `(ProblemResult \| null)[]` | Last run/submit result per problem                    |
-| `submissions`   | `SubmissionRecord[][]`      | Full submission history per problem                   |
+| Field                     | Type                                    | Purpose                                                                 |
+| ------------------------- | --------------------------------------- | ----------------------------------------------------------------------- |
+| `testId`                  | `string`                                | Which test is in progress                                               |
+| `numericTestId`           | `number`                                | Integer test ID forwarded to APIs 3 and 4                               |
+| `collegeSubjectMappingId` | `number \| undefined`                   | Forwarded to API 4 for reporting                                        |
+| `secs`                    | `number`                                | Remaining seconds (counts down via `tick`)                              |
+| `runningMode`             | `'run' \| 'submit' \| 'custom' \| null` | Current execution mode; `null` = idle. Replaces old `running: boolean`. |
+| `autoSubmitted`           | `boolean`                               | `true` when timer reaches 0                                             |
+| `langs`                   | `Language[]`                            | Selected language per problem index                                     |
+| `codes`                   | `string[]`                              | Current editor code per problem index                                   |
+| `customInputs`            | `string[]`                              | Custom input value per problem                                          |
+| `results`                 | `(ProblemResult \| null)[]`             | Last run/submit outcome per problem                                     |
+| `submissions`             | `SubmissionRecord[][]`                  | Full submission history per problem                                     |
 
 **Actions:** `initSession` · `clearSession` · `tick` · `setRunning` · `setLang` · `setCode` · `setCustomInput` · `setResult` · `addSubmission`
 
@@ -151,139 +178,109 @@ Redux holds the **active test session** only. Nothing server-derived lives here.
 
 ## Theme (`theme.ts`)
 
-Module-local — does **not** use the global `useTheme()`. Pixel-exact values taken from the prototype's CSS `:root`.
+Module-local — does **not** use the global `useTheme()`. Pixel-exact values from the prototype's CSS `:root`.
 
-| Token                      | Value                             | Usage                               |
-| -------------------------- | --------------------------------- | ----------------------------------- |
-| `T.bg`                     | `#FAF8F4`                         | Screen background                   |
-| `T.surface`                | `#FFFFFF`                         | Cards, sheets                       |
-| `T.surfaceAlt`             | `#F4F1EB`                         | Tab bars, gutters                   |
-| `T.primary`                | `#9A6AA8`                         | Accent — buttons, active tabs, ring |
-| `T.primaryInk`             | `#6B3E78`                         | Dark purple text on light bg        |
-| `T.editorBg`               | `#1C1A22`                         | Code editor background              |
-| `T.gradStart/End`          | `#6B3E78` / `#C49AD0`             | Score ring gradient                 |
-| `T.success/warning/danger` | `#1A9462` / `#C2810C` / `#D83A2A` | Difficulty badges, pass/fail        |
+| Token                      | Value                             | Usage                       |
+| -------------------------- | --------------------------------- | --------------------------- |
+| `T.bg`                     | `#FAF8F4`                         | Screen background           |
+| `T.surface`                | `#FFFFFF`                         | Cards, sheets               |
+| `T.surfaceAlt`             | `#F4F1EB`                         | Tab bars, gutters           |
+| `T.primary`                | `#9A6AA8`                         | Buttons, active tabs, rings |
+| `T.primaryInk`             | `#6B3E78`                         | Dark purple text            |
+| `T.editorBg`               | `#1C1A22`                         | Code editor background      |
+| `T.success/warning/danger` | `#1A9462` / `#C2810C` / `#D83A2A` | Pass/fail, difficulty       |
 
-Helper functions also exported from `theme.ts`:
-
-- `diffColor(d)` — returns the text colour for a difficulty string
-- `diffBg(d)` — returns the 12%-opacity background for a difficulty badge
-- `formatTime(secs)` — formats seconds to `MM:SS`
+Helpers: `diffColor(d)`, `diffBg(d)`, `formatTime(secs)`.
 
 ---
 
-## API (`services/codingAssessmentApi.ts`)
+## API endpoints (`services/codingAssessmentApi.ts`)
 
-**Current status: 🔧 FAKE** — all data is static, responses are delayed 400 ms to simulate network latency.
+**All endpoints wired. Base URL:** `https://studenthackathon.edwisely.com`  
+**Auth:** JWT Bearer — injected by `@core/api` interceptor.  
+**To switch test:** change `export const TEST_ID = '780'` at the top of `codingAssessmentApi.ts`.
 
-```ts
-codingAssessmentApi.list()            → Promise<CodingTestItem[]>
-codingAssessmentApi.detail(id)        → Promise<CodingTest>
-```
+| #   | Method | Endpoint                                             | Used by                        |
+| --- | ------ | ---------------------------------------------------- | ------------------------------ |
+| 1   | GET    | `/codingAssessment/getTestDetails`                   | `list()` and `detail()`        |
+| 2   | GET    | `/codingAssessment/getTestProblems`                  | `detail()` (parallel with #1)  |
+| 3   | POST   | `/codingAssessment/trackStudentCodingActivity`       | Before every Run / Submit      |
+| 4   | POST   | `/codingAssessment/submitCode`                       | Run / Submit / Custom input    |
+| 5   | GET    | `/codingAssessment/getCodingAssessmentResults`       | `getAssessmentResult()`        |
+| 6   | GET    | `/codingAssessment/getCodingAssessmentProblemDetail` | `getAssessmentProblemResult()` |
 
-**Fake data bundled:** one test (`cs2007-c1` — "Data Structures — Coding Test") with 4 problems:
-
-1. Longest Substring Without Repeating Characters (Medium, 30 pts)
-2. Merge Intervals (Medium, 25 pts)
-3. Two Sum (Easy, 20 pts)
-4. Valid Parentheses (Easy, 25 pts)
-
-Each problem ships with starter code in all 4 languages, sample tests, hidden test count, a hint, and graded feedback data (rubric, strengths, improvements).
-
-**To wire the real backend:** replace the bodies of `list()` and `detail()` — keep the function names and return types identical.
+Full request/response docs: **`CODING_ASSESSMENT_API_HANDOFF.md`**
 
 ---
 
 ## Navigation wiring (app-level)
 
-| File                                                | Change                                                                                                     |
-| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `src/modules/index.ts`                              | `codingAssessmentModule` added to `ALL_MODULES`                                                            |
-| `src/app/navigation/types.ts`                       | `'coding-assessment': NavigatorScreenParams<CodingAssessmentStackParamList>` added to `RootStackParamList` |
-| `brands/edwisely/flavor.config.ts`                  | `'coding-assessment'` added to `enabledModules`                                                            |
-| `src/modules/dashboard/screens/DashboardScreen.tsx` | "Coding tests" tile added, navigates to `'coding-assessment'`                                              |
-| `src/core/i18n/resources/en.ts`                     | `codingAssessment` namespace added (25 keys)                                                               |
+| File                                                | Change                                              |
+| --------------------------------------------------- | --------------------------------------------------- |
+| `src/modules/index.ts`                              | `codingAssessmentModule` added to `ALL_MODULES`     |
+| `src/app/navigation/types.ts`                       | `'coding-assessment'` added to `RootStackParamList` |
+| `brands/edwisely/flavor.config.ts`                  | `'coding-assessment'` added to `enabledModules`     |
+| `src/modules/dashboard/screens/DashboardScreen.tsx` | "Coding tests" tile added                           |
+| `src/core/i18n/resources/en.ts`                     | `codingAssessment` namespace added                  |
 
 ---
 
-## Known limitations / next steps
+## Known limitations / future improvements
 
-- **Code evaluation:** now real — results come from Sphere Engine via the backend. Simulated logic removed.
-- **Editor scroll sync:** line-number gutter is static (not scroll-synced with the `TextInput`). Acceptable for the current prototype; a proper code editor (e.g. `react-native-code-editor`) would fix this.
-- **Rubric / graded feedback:** `graded` data (rubric criteria, strengths, improvements) is **not** returned by APIs 1–4. The per-problem result screen will show empty rubric sections for real tests until the backend exposes this data.
-- **List screen:** still uses mock data — no "list tests" API is defined yet. Wire `codingAssessmentApi.list()` when that endpoint is available.
-- **Dark mode / brand theming:** this module uses a hardcoded local theme and will not adapt to future brand color overrides. Documented trade-off for prototype-exact modules.
+- **Editor scroll sync on keyboard show:** `react-native-code-editor` handles scroll within its own viewport, but adjusting the editor height when the keyboard appears requires measuring the available space via `onLayout`. This works well in practice; no known issues.
+- **Starter code:** API does not return per-language starter templates. Editor initialises empty; Reset clears to empty.
+- **Constraints / hints:** not returned by the problem API — those sections are hidden in the Problem tab.
+- **Dark mode / brand theming:** module uses a hardcoded local theme and will not adapt to brand color overrides (accepted trade-off for prototype-exact modules).
+- **Single test:** List screen shows only the test pointed to by `TEST_ID`. A real "list all tests" API endpoint would be needed to support multiple tests.
 
 ---
 
-## Real API integration — what changed (APIs 1–4)
+## Change history
 
-**Base URL:** `https://studenthackathon.edwisely.com`  
-**Auth:** JWT Bearer token — injected automatically by `@core/api` interceptor.  
-**Reference doc:** `CODING_ASSESSMENT_API_HANDOFF.md`
+### Phase 0 — `react-native-code-editor` integration
 
-### APIs wired
+Replaced the original `TextInput`-based code editor with [`@rivascva/react-native-code-editor`](https://github.com/RivasCode/react-native-code-editor).
 
-| #   | Endpoint                                            | When called                                    |
-| --- | --------------------------------------------------- | ---------------------------------------------- |
-| 1   | `GET /codingAssessment/getTestDetails`              | Instructions screen load                       |
-| 2   | `GET /codingAssessment/getTestProblems`             | Instructions screen load (parallel with API 1) |
-| 3   | `POST /codingAssessment/trackStudentCodingActivity` | Fire-and-forget before every Run / Submit      |
-| 4   | `POST /codingAssessment/submitCode`                 | Run test cases, full submit, custom input      |
+**What changed:**
 
-### File-by-file changes
+- `CodeEditor` component (from `@rivascva/react-native-code-editor`) replaces the `TextInput` + gutter `View` pair in the Code tab.
+- `syntaxStyle={CodeEditorSyntaxStyles.atomOneDark}` — dark syntax theme matching the existing `T.editorBg` colour.
+- `showLineNumbers` — built-in gutter, scroll-synced with the code area (was a static unsync'd `View` before).
+- `language` prop driven by `LANG_TO_HIGHLIGHT` map: each `Language` string is mapped to the corresponding highlight grammar name (`javascript`, `python`, `java`, `cpp`, `c`).
+- Editor height measured via `onLayout` on the wrapper `View` and passed as `style={{ height: editorHeight }}` to fill the available space correctly when the keyboard is shown.
+- A `resetKey` integer is incremented on Reset — remounting `CodeEditor` is the only reliable way to reset its `initialValue`.
+- A custom patch (`patches/@rivascva+react-native-code-editor+1.2.2.patch`) is applied via `patch-package` to fix a React Native compatibility issue.
 
-#### `types.ts`
+---
 
-- `Problem` gained two required fields: `sphereEngineProblemId: number` and `languageId: number` (both come from API 2 and must be forwarded to API 4).
-- The following fields became **optional** because the real API does not return them — they exist only in mock/dev data: `acceptance`, `constraints`, `examples`, `starter`, `hiddenCount`, `hint`, `graded`.
-- `CodingTestItem` gained `collegeSubjectMappingId?: number` (returned by API 1, forwarded to API 4 for reporting).
+### Phase 1 — APIs 1–4 integration (active test flow)
 
-#### `services/codingAssessmentApi.ts`
+Wired the real backend for the in-progress test session.
 
-- `detail(id)` now calls APIs 1 and 2 **in parallel** (`Promise.all`) and merges the results into a `CodingTest`. Fields the real API does not provide (starter code, rubric data, hints) are omitted or set to empty defaults.
-- Added `trackActivity(params)` — builds a `multipart/form-data` body and POSTs to API 3. Returns `Promise<void>`.
-- Added `submitCode(params)` — builds a `multipart/form-data` body with a 120 s timeout and POSTs to API 4. Returns a normalised `SubmitCodeResult`.
-- Added `mapSubmitResult(result, mode, customInput?)` — converts a `SubmitCodeResult` into the Redux `ProblemResult` shape used across all screens.
-- Added `COMPILER_IDS` mapping (`Language → Sphere Engine compiler ID`): `JavaScript→112`, `Python→116`, `Java→10`, `C++→44`.
-- `list()` still returns mock data (no list API defined).
+**What changed:**
 
-#### `store/slice.ts`
+- `detail(id)` calls APIs 1 + 2 in parallel (`Promise.all`) and merges into a `CodingTest`.
+- `trackActivity(params)` added — `multipart/form-data` POST to API 3, fire-and-forget before every run/submit.
+- `submitCode(params)` added — `multipart/form-data` POST to API 4, 120 s timeout, returns normalised `SubmitCodeResult`. `mapSubmitResult()` helper converts it to the Redux `ProblemResult` shape.
+- `COMPILER_IDS` map: `JavaScript→112`, `Python→116`, `Java→10`, `C++→44`.
+- `ActiveSession` gained `numericTestId` and `collegeSubjectMappingId`.
+- `running: boolean` in `ActiveSession` replaced by `runningMode: 'run' | 'submit' | 'custom' | null` — allows the UI to render a different loading state per action (per-row spinners for Run vs. single overlay for Submit).
+- Test screen `handleRun` / `handleSubmit` / `handleRunCustom` now call real Sphere Engine APIs. Simulated `isEdited()` evaluation logic removed.
+- Result tab — Run mode: shows bordered cards per sample test (In / Expected / status). Submit mode: shows a single "Submitting…" loader followed by a compact ✓/✗ icon grid. The grid is gated on `!session.runningMode && r?.submitted` to prevent stale submit results from leaking into a subsequent Run.
+- `capturedPi`: problem index captured at call start so mid-flight problem switches don't corrupt result storage.
 
-- `ActiveSession` gained `numericTestId: number` and `collegeSubjectMappingId?: number` so the TestScreen can pass them directly to API calls without re-reading TanStack Query cache.
-- `initSession` action updated to accept and store both new fields.
+### Phase 2 — APIs 5–6 integration (result screens)
 
-#### `screens/CodingAssessmentInstructionsScreen.tsx`
+Wired the post-test result screens to real backend data.
 
-- `initSession` dispatch now passes `numericTestId` (parsed from `test.id`) and `collegeSubjectMappingId` (from test detail) into the session.
-- `starter` code access changed from `p.starter[lang]` → `p.starter?.[lang]` (now optional).
+**What changed:**
 
-#### `screens/CodingAssessmentTestScreen.tsx`
-
-- Added `problemStartTimeRef` — records `Date.now()` when a problem is entered and resets on problem switch. Used to compute `time_spent` for API 3.
-- **`handleRun`** (Run test cases):
-  1. Calls `trackActivity({ action_type: 5, … })` — fire-and-forget.
-  2. Calls `submitCode({ submission_type: 2, … })` — awaited.
-  3. Maps Sphere Engine `testcases[]` (status_code 15 = accepted) to `ProblemResult` with `submitted: false`.
-- **`handleSubmit`** (Full submit):
-  1. Calls `trackActivity({ action_type: 6, … })` — fire-and-forget.
-  2. Calls `submitCode({ submission_type: 1, … })` — awaited.
-  3. Maps result to `ProblemResult` with `submitted: true`, dispatches `addSubmission` using the real `submission_id` from API 4.
-- **`handleRunCustom`** (Custom input):
-  1. Calls `trackActivity({ action_type: 4, … })` — fire-and-forget.
-  2. Calls `submitCode({ submission_type: 3, input_data: … })` — awaited.
-  3. Maps `stream_descriptions.output` to `CustomResult.output`.
-- All three handlers capture `pi` at call time (`capturedPi`) so results are stored against the correct problem even if the student navigates away mid-flight.
-- Removed the `isEdited()` helper — no longer needed now that evaluation is real.
-- `prob.starter`, `prob.examples`, `prob.hiddenCount` references updated to use optional chaining (`?.`).
-
-### What the real API does NOT provide (gaps vs mock)
-
-| Field                                      | Impact                                                       |
-| ------------------------------------------ | ------------------------------------------------------------ |
-| `starter` code per language                | Editor initialises empty (`''`); Reset resets to empty       |
-| `constraints`                              | Constraints section in Problem tab shows nothing             |
-| `hints`                                    | Hint button shows nothing                                    |
-| `graded` (rubric, strengths, improvements) | Per-problem result screen rubric/feedback sections are blank |
-| `hiddenCount`                              | "X hidden tests" text removed from UI                        |
-| Test list                                  | List screen still uses mock data                             |
+- `getAssessmentResult(testId)` and `getAssessmentProblemResult(testId, problemId)` added to `codingAssessmentApi.ts` with full TypeScript types (`AssessmentResult`, `AssessmentProblemResult`, `AssessmentRubrics`, `AssessmentRubricCategory`).
+- `useCodingAssessmentResult` and `useCodingAssessmentProblemResult` hooks added.
+- `CodingAssessmentResultScreen` now driven entirely by `useCodingAssessmentResult` — grade, score, topic analysis, and per-problem list all from API. `useCodingAssessmentDetail` is still called (cached) to build the `sortedTestIndices` mapping for navigation.
+- `CodingAssessmentResultProblemScreen` uses `useCodingAssessmentProblemResult` as primary source; session data as fallback where API field is absent (e.g. session code, language, graded feedback if rubrics not in API).
+- Rubric rendering replaced: old 3-segment pills (session-derived level 0/1/2) → smooth proportional fill bar per `rubrics.categories[].scored / .total` from API.
+- Feedback text fixed to use `testsPassed === testsTotal` instead of `apiRes.status === 'Accepted'` — the API status can be "Accepted" even when not all tests passed, which caused false "cleared full suite" messages.
+- `list()` now calls `getTestDetails` with `TEST_ID` and maps the real API response. `FAKE_LIST` removed.
+- `getTestProblems` response sorted ascending by `id` at parse time to ensure consistent ordering with the result API's `number` field.
+- `CodingAssessmentResultProblem` route params extended with `sortedIndex: number` and `sortedTestIndices: number[]`. The result screen builds this mapping by matching `result.problems[].id` (number) against `test.problems[].id` (string) using `String(p.id)`. This decouples the display/nav order (sorted by `number`) from `test.problems` index used for session data lookup — fixing wrong problem content, wrong code, and wrong numbering that occurred when the two APIs returned problems in different orders.

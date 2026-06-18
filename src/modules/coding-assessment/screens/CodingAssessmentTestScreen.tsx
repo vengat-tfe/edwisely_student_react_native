@@ -1,7 +1,8 @@
 // The in-app coding test: timed editor, run/submit, problem navigation.
 // All mutable test state (codes, results, langs, timer) lives in Redux.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Modal,
   Pressable,
@@ -11,6 +12,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import CodeEditor, { CodeEditorSyntaxStyles } from '@rivascva/react-native-code-editor';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
@@ -178,368 +180,13 @@ const ProblemPane = ({ pi, problem, hintOpen, onToggleHint }: ProblemPaneProps) 
   );
 };
 
-// ─── Syntax highlighting (VS Code dark palette) ───────────────────────────────
-type Tok = { t: string; c: string };
-
-const SH_KW: Record<string, Set<string>> = {
-  JavaScript: new Set([
-    'break',
-    'case',
-    'catch',
-    'class',
-    'const',
-    'continue',
-    'debugger',
-    'default',
-    'delete',
-    'do',
-    'else',
-    'export',
-    'extends',
-    'finally',
-    'for',
-    'from',
-    'function',
-    'if',
-    'import',
-    'in',
-    'instanceof',
-    'let',
-    'new',
-    'null',
-    'of',
-    'return',
-    'static',
-    'super',
-    'switch',
-    'this',
-    'throw',
-    'try',
-    'typeof',
-    'undefined',
-    'var',
-    'void',
-    'while',
-    'yield',
-    'async',
-    'await',
-    'true',
-    'false',
-  ]),
-  Python: new Set([
-    'and',
-    'as',
-    'assert',
-    'async',
-    'await',
-    'break',
-    'class',
-    'continue',
-    'def',
-    'del',
-    'elif',
-    'else',
-    'except',
-    'False',
-    'finally',
-    'for',
-    'from',
-    'global',
-    'if',
-    'import',
-    'in',
-    'is',
-    'lambda',
-    'None',
-    'nonlocal',
-    'not',
-    'or',
-    'pass',
-    'raise',
-    'return',
-    'True',
-    'try',
-    'while',
-    'with',
-    'yield',
-  ]),
-  Java: new Set([
-    'abstract',
-    'assert',
-    'boolean',
-    'break',
-    'byte',
-    'case',
-    'catch',
-    'char',
-    'class',
-    'const',
-    'continue',
-    'default',
-    'do',
-    'double',
-    'else',
-    'enum',
-    'extends',
-    'final',
-    'finally',
-    'float',
-    'for',
-    'goto',
-    'if',
-    'implements',
-    'import',
-    'instanceof',
-    'int',
-    'interface',
-    'long',
-    'native',
-    'new',
-    'null',
-    'package',
-    'private',
-    'protected',
-    'public',
-    'return',
-    'short',
-    'static',
-    'strictfp',
-    'super',
-    'switch',
-    'synchronized',
-    'this',
-    'throw',
-    'throws',
-    'transient',
-    'try',
-    'void',
-    'volatile',
-    'while',
-    'true',
-    'false',
-  ]),
-  'C++': new Set([
-    'alignas',
-    'alignof',
-    'auto',
-    'bool',
-    'break',
-    'case',
-    'catch',
-    'char',
-    'class',
-    'const',
-    'constexpr',
-    'continue',
-    'decltype',
-    'default',
-    'delete',
-    'do',
-    'double',
-    'else',
-    'enum',
-    'explicit',
-    'extern',
-    'false',
-    'float',
-    'for',
-    'friend',
-    'goto',
-    'if',
-    'inline',
-    'int',
-    'long',
-    'mutable',
-    'namespace',
-    'new',
-    'noexcept',
-    'nullptr',
-    'operator',
-    'private',
-    'protected',
-    'public',
-    'return',
-    'short',
-    'sizeof',
-    'static',
-    'struct',
-    'switch',
-    'template',
-    'this',
-    'throw',
-    'true',
-    'try',
-    'typedef',
-    'typename',
-    'union',
-    'unsigned',
-    'using',
-    'virtual',
-    'void',
-    'volatile',
-    'while',
-  ]),
+const LANG_TO_HIGHLIGHT: Record<Language, string> = {
+  JavaScript: 'javascript',
+  Python: 'python',
+  Java: 'java',
+  'C++': 'cpp',
+  C: 'c',
 };
-
-const SH_TY: Record<string, Set<string>> = {
-  JavaScript: new Set([
-    'Array',
-    'Object',
-    'Map',
-    'Set',
-    'WeakMap',
-    'WeakSet',
-    'Promise',
-    'Error',
-    'Date',
-    'RegExp',
-    'Math',
-    'JSON',
-    'console',
-    'Number',
-    'String',
-    'Boolean',
-    'Symbol',
-    'BigInt',
-    'Function',
-    'parseInt',
-    'parseFloat',
-    'isNaN',
-    'isFinite',
-  ]),
-  Python: new Set([
-    'int',
-    'float',
-    'str',
-    'bool',
-    'list',
-    'dict',
-    'set',
-    'tuple',
-    'bytes',
-    'range',
-    'print',
-    'len',
-    'type',
-    'input',
-    'enumerate',
-    'zip',
-    'map',
-    'filter',
-    'sorted',
-    'sum',
-    'min',
-    'max',
-    'abs',
-    'round',
-    'isinstance',
-    'super',
-    'object',
-    'Exception',
-    'ValueError',
-    'TypeError',
-    'KeyError',
-    'IndexError',
-  ]),
-  Java: new Set([
-    'String',
-    'Integer',
-    'Double',
-    'Float',
-    'Long',
-    'Short',
-    'Byte',
-    'Character',
-    'Boolean',
-    'Object',
-    'System',
-    'Math',
-    'Arrays',
-    'List',
-    'ArrayList',
-    'Map',
-    'HashMap',
-    'Set',
-    'HashSet',
-    'Optional',
-    'Stream',
-    'StringBuilder',
-    'Exception',
-    'RuntimeException',
-    'NullPointerException',
-  ]),
-  'C++': new Set([
-    'string',
-    'vector',
-    'map',
-    'set',
-    'unordered_map',
-    'unordered_set',
-    'list',
-    'deque',
-    'stack',
-    'queue',
-    'pair',
-    'cout',
-    'cin',
-    'endl',
-    'size_t',
-  ]),
-};
-
-const SHC = {
-  kw: '#569CD6',
-  ty: '#4EC9B0',
-  str: '#CE9178',
-  cmt: '#6A9955',
-  num: '#B5CEA8',
-  fn: '#DCDCAA',
-  plain: '#D4D4D4',
-};
-
-function shTokenize(code: string, lang: string): Tok[] {
-  const kw = SH_KW[lang] ?? SH_KW['JavaScript']!;
-  const ty = SH_TY[lang] ?? SH_TY['JavaScript']!;
-  const parts = [
-    '/\\*[\\s\\S]*?\\*/',
-    ...(lang !== 'Python' ? ['//[^\\n]*'] : []),
-    ...(lang === 'Python' ? ['#[^\\n]*', '"""[\\s\\S]*?"""', "'''[\\s\\S]*?'''"] : []),
-    '"(?:[^"\\\\]|\\\\.)*"',
-    "'(?:[^'\\\\]|\\\\.)*'",
-    ...(lang === 'JavaScript' || lang === 'TypeScript' ? ['`(?:[^`\\\\]|\\\\.)*`'] : []),
-    '\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b',
-    '[A-Za-z_$][\\w$]*',
-  ];
-  const re = new RegExp(parts.join('|'), 'g');
-  const tokens: Tok[] = [];
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(code)) !== null) {
-    const idx = m.index ?? 0;
-    if (idx > last) tokens.push({ t: code.slice(last, idx), c: SHC.plain });
-    const text = m[0]!;
-    const ch0 = text[0] ?? '';
-    let c = SHC.plain;
-    if (text.startsWith('//') || text.startsWith('/*') || ch0 === '#') {
-      c = SHC.cmt;
-    } else if (ch0 === '"' || ch0 === "'" || ch0 === '`') {
-      c = SHC.str;
-    } else if (ch0 >= '0' && ch0 <= '9') {
-      c = SHC.num;
-    } else if (kw.has(text)) {
-      c = SHC.kw;
-    } else if (ty.has(text)) {
-      c = SHC.ty;
-    } else if (/^\s*\(/.test(code.slice(idx + text.length, idx + text.length + 3))) {
-      c = SHC.fn;
-    }
-    tokens.push({ t: text, c });
-    last = idx + text.length;
-  }
-  if (last < code.length) tokens.push({ t: code.slice(last), c: SHC.plain });
-  return tokens;
-}
-// ─────────────────────────────────────────────────────────────────────────────
 
 interface CodePaneProps {
   code: string;
@@ -565,8 +212,8 @@ const CodePane = ({
   onSubmit,
 }: CodePaneProps) => {
   const [showResetTip, setShowResetTip] = useState(false);
-  const lineCount = Math.max(code.split('\n').length, 12);
-  const tokens = useMemo(() => shTokenize(code, selectedLang), [code, selectedLang]);
+  const [editorHeight, setEditorHeight] = useState(300);
+  const [resetKey, setResetKey] = useState(0);
   return (
     <View style={codeStyles.pane}>
       <View style={codeStyles.langRow}>
@@ -589,52 +236,30 @@ const CodePane = ({
           ))}
         </ScrollView>
       </View>
-      <ScrollView
-        style={codeStyles.edWrap}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-      >
-        <View style={{ flexDirection: 'row' }}>
-          {/* Line numbers */}
-          <View style={codeStyles.gutter}>
-            {Array.from({ length: lineCount }).map((_, i) => (
-              <Text key={i} style={codeStyles.lineNum}>
-                {i + 1}
-              </Text>
-            ))}
-          </View>
-          {/* Editor: highlighted text + transparent input overlay */}
-          <View style={{ flex: 1 }}>
-            <Text style={codeStyles.editor} selectable={false}>
-              {tokens.map((tok, i) => (
-                <Text key={i} style={{ color: tok.c }}>
-                  {tok.t}
-                </Text>
-              ))}
-            </Text>
-            <TextInput
-              value={code}
-              onChangeText={onChangeCode}
-              multiline
-              scrollEnabled={false}
-              style={codeStyles.editorOverlay}
-              textAlignVertical="top"
-              spellCheck={false}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="default"
-              returnKeyType="default"
-              selectionColor={T.primary}
-              placeholder=""
-              placeholderTextColor="transparent"
-            />
-          </View>
-        </View>
-      </ScrollView>
+      <View style={{ flex: 1 }} onLayout={(e) => setEditorHeight(e.nativeEvent.layout.height)}>
+        <CodeEditor
+          key={resetKey}
+          language={LANG_TO_HIGHLIGHT[selectedLang] ?? 'javascript'}
+          syntaxStyle={CodeEditorSyntaxStyles.atomOneDark}
+          showLineNumbers
+          initialValue={code}
+          onChange={onChangeCode}
+          style={{
+            fontSize: 13,
+            backgroundColor: T.editorBg,
+            padding: 4,
+            fontFamily: FONTS.mono,
+            height: editorHeight,
+          }}
+        />
+      </View>
       <View style={codeStyles.acts}>
         <View>
           <Pressable
-            onPress={onReset}
+            onPress={() => {
+              onReset();
+              setResetKey((k) => k + 1);
+            }}
             onLongPress={() => setShowResetTip(true)}
             onPressOut={() => setShowResetTip(false)}
             style={({ pressed }) => [codeStyles.iconBtn, pressed && { opacity: 0.6 }]}
@@ -679,7 +304,7 @@ interface ResultPaneProps {
     results: (import('../types').ProblemResult | null)[];
     submissions: import('../types').SubmissionRecord[][];
     customInputs: string[];
-    running: boolean;
+    runningMode: 'run' | 'submit' | 'custom' | null;
   };
   caseTab: ResultSubTab;
   openSubId: string | null;
@@ -700,63 +325,155 @@ const TestResultSection = ({
   session: ResultPaneProps['session'];
 }) => {
   const r = session.results[pi];
-  if (session.running) {
-    return <Text style={resStyles.runningTx}>Running {problem.tests.length}…</Text>;
-  }
-  if (!r || (!r.ran && !r.submitted)) {
+  const sampleTests = problem.tests;
+  const sampleCount = sampleTests.length;
+  const ranArr = r?.ran ?? [];
+  const ranTotal = ranArr.length;
+
+  if (!session.runningMode && (!r || (!r.submitted && ranTotal === 0))) {
     return (
       <Text style={resStyles.emptyTx}>
-        Run your code against the {problem.tests.length} sample tests, or Submit to run the full
-        test suite. Results show here.
+        Run your code against the {sampleCount} sample test{sampleCount !== 1 ? 's' : ''}, or Submit
+        to run the full test suite. Results show here.
       </Text>
     );
   }
-  const total = r.submitted ? r.total : (r.ran?.length ?? 0);
-  const passed = r.submitted ? r.passed : (r.ran?.filter((x) => x.pass).length ?? 0);
-  const ok = passed === total;
-  const statusColor = ok ? T.success : r.submitted ? T.warning : T.danger;
+
+  if (session.runningMode === 'submit') {
+    return (
+      <View style={tcStyles.submitLoadingBox}>
+        <ActivityIndicator size="large" color={T.primary} />
+        <Text style={tcStyles.loadingTx}>Submitting the code, please wait…</Text>
+      </View>
+    );
+  }
+
+  // Map Sphere Engine testcase number → result (falls back to positional index)
+  const ranByNum = new Map<number, (typeof ranArr)[0]>();
+  ranArr.forEach((entry, i) => ranByNum.set(entry.num ?? i, entry));
+
+  const samplePassed = Array.from({ length: sampleCount }, (_, i) => ranByNum.get(i)).filter(
+    (e) => e?.pass,
+  ).length;
+
+  const total = r?.submitted ? r.total : sampleCount;
+  const passed = r?.submitted ? r.passed : session.runningMode === 'run' ? 0 : samplePassed;
+  const ok = !session.runningMode && total > 0 && passed === total;
+  const statusColor = session.runningMode
+    ? T.primaryInk
+    : ok
+      ? T.success
+      : passed > 0
+        ? T.warning
+        : T.danger;
+
+  const getTestStatus = (i: number): 'loading' | 'pass' | 'fail' | 'idle' => {
+    if (session.runningMode === 'run') return 'loading';
+    if (!r) return 'idle';
+    const entry = ranByNum.get(i);
+    if (entry !== undefined) return entry.pass ? 'pass' : 'fail';
+    return 'idle';
+  };
+
   return (
     <View>
-      <Text style={[resStyles.resultHeading, { color: statusColor }]}>
-        {r.submitted ? (ok ? 'Accepted' : 'Partially correct') : ''} {passed}/{total} tests passed
-      </Text>
-      <View style={resStyles.tGrid}>
-        {Array.from({ length: total }).map((_, i) => (
-          <View
-            key={i}
-            style={[
-              resStyles.tCell,
-              { backgroundColor: i < passed ? T.successSoft : T.dangerSoft },
-            ]}
-          >
-            <Icon
-              name={i < passed ? 'check' : 'x'}
-              size={i < passed ? 10 : 9}
-              color={i < passed ? T.success : T.danger}
-              strokeWidth={2.6}
-            />
-          </View>
-        ))}
-      </View>
-      <Text style={resStyles.passedNote}>
-        {passed} passed · {total - passed} failed
-      </Text>
-      {r.submitted && r.runtimeMs != null && (
-        <View style={resStyles.metaRow}>
-          <View>
-            <Text style={resStyles.metaLabel}>RUNTIME</Text>
-            <Text style={resStyles.metaValue}>{r.runtimeMs} ms</Text>
-          </View>
-          <View>
-            <Text style={resStyles.metaLabel}>MEMORY</Text>
-            <Text style={resStyles.metaValue}>{r.memMb} MB</Text>
-          </View>
-        </View>
+      {session.runningMode === 'run' ? (
+        <Text style={[resStyles.resultHeading, { color: T.primaryInk }]}>Running tests…</Text>
+      ) : (
+        r && (
+          <Text style={[resStyles.resultHeading, { color: statusColor }]}>
+            {r.submitted ? (ok ? 'Accepted · ' : 'Partially correct · ') : ''}
+            {passed}/{total} tests passed
+          </Text>
+        )
       )}
-      {!r.submitted && (
-        <Text style={resStyles.hiddenNote}>
-          These are the sample tests only. Tap Submit to run the full hidden suite.
-        </Text>
+
+      <View style={{ marginTop: 10, marginBottom: 4 }}>
+        {!session.runningMode && r?.submitted ? (
+          // Submit mode: compact icon grid for all test cases
+          <View style={tcStyles.gridWrap}>
+            {[...ranArr]
+              .sort((a, b) => (a.num ?? 0) - (b.num ?? 0))
+              .map((entry, i) => (
+                <View
+                  key={i}
+                  style={[
+                    tcStyles.gridCell,
+                    { backgroundColor: entry.pass ? T.successSoft : T.dangerSoft },
+                  ]}
+                >
+                  <Icon
+                    name={entry.pass ? 'check' : 'x'}
+                    size={10}
+                    color={entry.pass ? T.success : T.danger}
+                    strokeWidth={2.8}
+                  />
+                </View>
+              ))}
+          </View>
+        ) : (
+          // Run mode: bordered cards with In/Expected per sample test
+          <View style={{ gap: 8 }}>
+            {sampleTests.map((tc, i) => {
+              const status = getTestStatus(i);
+              const bg =
+                status === 'pass' ? T.successSoft : status === 'fail' ? T.dangerSoft : T.surfaceAlt;
+              const border = status === 'pass' ? T.success : status === 'fail' ? T.danger : T.line;
+              return (
+                <View
+                  key={i}
+                  style={[tcStyles.tcRow, { backgroundColor: bg, borderColor: border }]}
+                >
+                  <View style={tcStyles.tcStatusBox}>
+                    {status === 'loading' && <ActivityIndicator size="small" color={T.primary} />}
+                    {status === 'pass' && (
+                      <Icon name="check" size={11} color={T.success} strokeWidth={2.6} />
+                    )}
+                    {status === 'fail' && (
+                      <Icon name="x" size={11} color={T.danger} strokeWidth={2.6} />
+                    )}
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={tcStyles.tcLabel}>Test case {i + 1}</Text>
+                    <Text style={tcStyles.tcDetail}>
+                      <Text style={tcStyles.tcKey}>In: </Text>
+                      {tc.in}
+                    </Text>
+                    <Text style={tcStyles.tcDetail}>
+                      <Text style={tcStyles.tcKey}>Expected: </Text>
+                      {tc.exp}
+                    </Text>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
+      </View>
+
+      {!session.runningMode && r && (
+        <>
+          <Text style={[resStyles.passedNote, { marginTop: 4 }]}>
+            {passed} passed · {total - passed} failed
+          </Text>
+          {r.submitted && r.runtimeMs != null && (
+            <View style={resStyles.metaRow}>
+              <View>
+                <Text style={resStyles.metaLabel}>RUNTIME</Text>
+                <Text style={resStyles.metaValue}>{r.runtimeMs} ms</Text>
+              </View>
+              <View>
+                <Text style={resStyles.metaLabel}>MEMORY</Text>
+                <Text style={resStyles.metaValue}>{r.memMb} MB</Text>
+              </View>
+            </View>
+          )}
+          {!r.submitted && (
+            <Text style={resStyles.hiddenNote}>
+              These are the sample tests only. Tap Submit to run the full hidden suite.
+            </Text>
+          )}
+        </>
       )}
     </View>
   );
@@ -834,10 +551,10 @@ const ResultPane = ({
             />
             <Touchable
               onPress={onRunCustom}
-              disabled={session.running || !customInput.trim()}
+              disabled={!!session.runningMode || !customInput.trim()}
               style={[
                 resStyles.runCustomBtn,
-                (session.running || !customInput.trim()) && resStyles.btnDim,
+                (!!session.runningMode || !customInput.trim()) && resStyles.btnDim,
               ]}
             >
               <Icon name="play" size={13} color="#fff" />
@@ -1023,10 +740,8 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   const selectedLang = (session.langs[pi] ?? test.languages[0]) as Language;
 
   const handleSwitchLang = (lang: Language) => {
-    const currentStarter = prob.starter?.[selectedLang] ?? '';
-    const wasStarter = code === currentStarter || code === '';
     dispatch(setLang({ pi, lang }));
-    if (wasStarter) dispatch(setCode({ pi, code: prob.starter?.[lang] ?? '' }));
+    dispatch(setCode({ pi, code: prob.starter?.[lang] ?? '' }));
   };
 
   const handleReset = () => dispatch(setCode({ pi, code: prob.starter?.[selectedLang] ?? '' }));
@@ -1034,13 +749,13 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   const getTimeSpent = () => Math.round((Date.now() - problemStartTimeRef.current) / 1000);
 
   const handleRun = async () => {
-    if (session.running) return;
+    if (session.runningMode) return;
     if (!code.trim()) {
       Alert.alert('No Code', 'Write your solution in the editor before running.');
       return;
     }
     const capturedPi = pi;
-    dispatch(setRunning(true));
+    dispatch(setRunning('run'));
     setTab('result');
     setCaseTab('result');
     const timeSpent = getTimeSpent();
@@ -1061,7 +776,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         sphereEngineProblemId: prob.sphereEngineProblemId,
         sourceCode: code,
         compilerId: COMPILER_IDS[selectedLang] ?? prob.languageId,
-        submissionType: 2,
+        submissionType: 1,
         collegeSubjectMappingId: session.collegeSubjectMappingId,
       });
       dispatch(setResult({ pi: capturedPi, result: mapSubmitResult(result, 'run') }));
@@ -1075,18 +790,18 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         }),
       );
     } finally {
-      dispatch(setRunning(false));
+      dispatch(setRunning(null));
     }
   };
 
   const handleSubmit = async () => {
-    if (session.running) return;
+    if (session.runningMode) return;
     if (!code.trim()) {
       Alert.alert('No Code', 'Write your solution in the editor before submitting.');
       return;
     }
     const capturedPi = pi;
-    dispatch(setRunning(true));
+    dispatch(setRunning('submit'));
     setTab('result');
     setCaseTab('result');
     const timeSpent = getTimeSpent();
@@ -1136,12 +851,12 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         }),
       );
     } finally {
-      dispatch(setRunning(false));
+      dispatch(setRunning(null));
     }
   };
 
   const handleRunCustom = async () => {
-    if (session.running) return;
+    if (session.runningMode) return;
     const input = session.customInputs[pi]?.trim() ?? '';
     if (!input) {
       Alert.alert('No Input', 'Enter your custom input before running.');
@@ -1152,7 +867,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       return;
     }
     const capturedPi = pi;
-    dispatch(setRunning(true));
+    dispatch(setRunning('custom'));
     setTab('result');
     setCaseTab('custom');
     const timeSpent = getTimeSpent();
@@ -1201,7 +916,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         }),
       );
     } finally {
-      dispatch(setRunning(false));
+      dispatch(setRunning(null));
     }
   };
 
@@ -1289,10 +1004,11 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         )}
         {tab === 'code' && (
           <CodePane
+            key={`${pi}-${selectedLang}`}
             code={code}
             langs={test.languages as Language[]}
             selectedLang={selectedLang}
-            running={session.running}
+            running={session.runningMode !== null}
             onChangeCode={(c) => dispatch(setCode({ pi, code: c }))}
             onChangeLang={handleSwitchLang}
             onReset={handleReset}
@@ -1303,7 +1019,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         {tab === 'result' && (
           <ResultPane
             pi={pi}
-            problem={prob}
+            problem={{ ...prob, examples: prob.examples ?? [] }}
             session={session}
             caseTab={caseTab}
             openSubId={openSubId}
@@ -1942,6 +1658,65 @@ const resStyles = StyleSheet.create({
     color: T.editorInk,
     lineHeight: 17,
     paddingVertical: 11,
+  },
+});
+
+const tcStyles = StyleSheet.create({
+  submitLoadingBox: {
+    alignItems: 'center',
+    paddingVertical: 48,
+    gap: 16,
+  },
+  loadingTx: {
+    fontSize: 14,
+    fontFamily: FONTS.sans,
+    color: T.muted,
+    textAlign: 'center',
+  },
+  gridWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  gridCell: {
+    width: 26,
+    height: 26,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tcRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 10,
+  },
+  tcStatusBox: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  tcLabel: {
+    fontSize: 11,
+    fontFamily: FONTS.monoBold,
+    color: T.mutedSoft,
+    marginBottom: 3,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+  },
+  tcDetail: {
+    fontSize: 12.5,
+    fontFamily: FONTS.mono,
+    color: T.ink,
+    lineHeight: 18,
+  },
+  tcKey: {
+    color: T.mutedSoft,
   },
 });
 

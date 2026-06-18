@@ -11,7 +11,7 @@ export interface ActiveSession {
   numericTestId: number;
   collegeSubjectMappingId?: number;
   secs: number;
-  running: boolean;
+  runningMode: 'run' | 'submit' | 'custom' | null;
   autoSubmitted: boolean;
   langs: Language[];
   codes: string[];
@@ -46,7 +46,7 @@ const slice = createSlice({
         numericTestId,
         collegeSubjectMappingId,
         secs,
-        running: false,
+        runningMode: null,
         autoSubmitted: false,
         langs,
         codes,
@@ -65,8 +65,8 @@ const slice = createSlice({
         state.session.autoSubmitted = true;
       }
     },
-    setRunning: (state, action: PayloadAction<boolean>) => {
-      if (state.session) state.session.running = action.payload;
+    setRunning: (state, action: PayloadAction<'run' | 'submit' | 'custom' | null>) => {
+      if (state.session) state.session.runningMode = action.payload;
     },
     setLang: (state, action: PayloadAction<{ pi: number; lang: Language }>) => {
       if (state.session) state.session.langs[action.payload.pi] = action.payload.lang;

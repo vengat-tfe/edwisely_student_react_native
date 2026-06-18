@@ -9,15 +9,13 @@ import { useTranslation } from '@core/i18n';
 import { useAppSelector } from '@store/hooks';
 
 import { Icon } from '../components/icons';
-import { useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
+import {
+  useCodingAssessmentDetail,
+  useCodingAssessmentProblemResult,
+} from '../hooks/useCodingAssessment';
 import { selectCodingAssessmentState } from '../store/slice';
 import { T, FONTS, diffColor } from '../theme';
-import type {
-  CodingAssessmentStackParamList,
-  Example,
-  ResultProblemTab,
-  RubricCriterion,
-} from '../types';
+import type { CodingAssessmentStackParamList, Example, ResultProblemTab } from '../types';
 
 type Props = NativeStackScreenProps<
   CodingAssessmentStackParamList,
@@ -87,13 +85,24 @@ const circStyles = StyleSheet.create({
 // ─── Main screen ─────────────────────────────────────────────────────────────
 
 export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props): JSX.Element => {
-  const { id, problemIndex: pi } = route.params;
-  const { data: test, isLoading } = useCodingAssessmentDetail(id);
+  const { id, problemIndex: pi, sortedIndex, sortedTestIndices } = route.params;
+  const displayNum = sortedIndex + 1;
+  const totalProblems = sortedTestIndices.length;
+  const { data: test, isLoading: testLoading } = useCodingAssessmentDetail(id);
   const { session } = useAppSelector(selectCodingAssessmentState);
   const { t } = useTranslation();
 
   const [tab, setTab] = useState<ResultProblemTab>('result');
   const [openSubId, setOpenSubId] = useState<string | null>(null);
+
+  // problemId is needed for the problem result hook — derived from test once loaded
+  const problemId = test?.problems[pi] ? parseInt(test.problems[pi].id, 10) : 0;
+  const { data: probResult, isLoading: probResultLoading } = useCodingAssessmentProblemResult(
+    id,
+    problemId,
+  );
+
+  const isLoading = testLoading || probResultLoading;
 
   if (isLoading) {
     return (
@@ -102,7 +111,7 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
       </Screen>
     );
   }
-  if (!test || !session) {
+  if (!test) {
     return (
       <Screen scroll={false} style={{ backgroundColor: T.bg }}>
         <EmptyState title={t('states.emptyTitle')} body={t('states.emptyBody')} />
@@ -119,38 +128,69 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
     );
   }
 
-  const r = session.results[pi];
-  const subs = session.submissions[pi] ?? [];
-  const code = session.codes[pi] ?? '';
-  const lang = session.langs[pi] ?? (test.languages[0] as string) ?? 'Python';
-  const graded = prob.graded;
+  // Session data — optional, may be null if session was cleared after the test
+  const sessionResult = session?.results[pi];
+  const sessionSubs = session?.submissions[pi] ?? [];
+  const sessionCode = session?.codes[pi] ?? '';
+  const sessionLang = session?.langs[pi];
 
-  const rubricLevel = !r?.submitted
-    ? 0
-    : r.passed === r.total
-      ? 2
-      : r.passed / r.total >= 0.6
-        ? 1
-        : 0;
-  const earnedMark = r?.submitted ? Math.round((r.passed / r.total) * prob.marks) : 0;
-  const rubricBarColor = rubricLevel === 2 ? T.success : rubricLevel === 1 ? T.warning : T.lineSoft;
-  const rubricTotal = graded
-    ? graded.rubric.reduce(
-        (s: number, c: RubricCriterion) =>
-          s + (rubricLevel === 2 ? c.m : rubricLevel === 1 ? Math.round(c.m * 0.6) : 0),
-        0,
-      )
-    : 0;
-  const rubricMax = graded
-    ? graded.rubric.reduce((s: number, c: RubricCriterion) => s + c.m, 0)
-    : 0;
+  // API data (primary source); fall back to session where API doesn't provide it
+  const apiRes = probResult?.result;
+  const testsPassed = apiRes?.testsPassed ?? sessionResult?.passed ?? 0;
+  const testsTotal = apiRes?.testsTotal ?? sessionResult?.total ?? prob.tests.length;
+  // time_taken is in seconds; show "< 1 ms" when 0 (API returns 0 for very fast runs)
+  const runtimeMs =
+    apiRes != null
+      ? apiRes.timeTaken > 0
+        ? Math.round(apiRes.timeTaken * 1000)
+        : 0
+      : sessionResult?.runtimeMs;
+  // memory in KB from API, convert to MB; only best_submission has memory per-problem [not all_submissions]
+  const memMb =
+    probResult?.bestSubmission?.memory != null
+      ? parseFloat((probResult.bestSubmission.memory / 1024).toFixed(1))
+      : sessionResult?.memMb;
+  const resultStatus =
+    apiRes?.status ??
+    (sessionResult?.submitted
+      ? sessionResult.passed === sessionResult.total
+        ? 'Accepted'
+        : 'Partially correct'
+      : null);
+  const isAccepted = resultStatus === 'Accepted';
+  // marksScored is a decimal (e.g. 15.0, 10.05) — displayed with toFixed(1)
+  const marksEarned =
+    apiRes?.marksScored ??
+    (sessionResult?.submitted ? (sessionResult.passed / sessionResult.total) * prob.marks : 0);
+  const marksTotal = apiRes?.totalMarks ?? prob.marks;
+  // language: prefer session (matches editor lang), fall back to best_submission language from API
+  const lang = sessionLang ?? probResult?.bestSubmission?.language ?? test.languages[0] ?? '—';
+  // code: prefer session (current editor code), fall back to best_submission source from API
+  const code = sessionCode || (probResult?.bestSubmission?.sourceCode ?? '');
+  // problem body / examples from API; fall back to test detail
+  const statement = probResult?.body ?? prob.statement;
+  const examplesData =
+    probResult?.examples && probResult.examples.length > 0
+      ? probResult.examples
+      : (prob.examples ?? []);
+  // submissions: prefer API (richer, includes all submissions); fall back to session
+  const apiSubs = probResult?.allSubmissions ?? [];
 
+  const apiRubrics = probResult?.rubrics ?? null;
+  const rubricTotal = apiRubrics?.marking.scored ?? 0;
+  const rubricMax = apiRubrics?.marking.total ?? 0;
+  const strengths = apiRubrics?.strengths ?? prob.graded?.strengths ?? [];
+  const improve = apiRubrics?.areasToImprove ?? prob.graded?.improve ?? [];
+  const earnedMark = marksEarned;
+
+  const allPassed = testsTotal > 0 && testsPassed === testsTotal;
+  const passedPct = testsTotal > 0 ? Math.round((testsPassed / testsTotal) * 100) : 0;
   const feedbackText =
-    r?.submitted && r.passed === r.total
-      ? `Your solution cleared the full suite — all ${r.total} tests passed.`
-      : r?.submitted
-        ? `${r.passed} of ${r.total} tests passed. Review the areas to improve below.`
-        : 'This problem was not submitted during the test.';
+    resultStatus === null
+      ? 'This problem was not submitted during the test.'
+      : allPassed
+        ? `Your solution cleared the full suite — all ${testsTotal} tests passed.`
+        : `Your solution passed ${testsPassed} of ${testsTotal} tests (${passedPct}%). Review the failing cases and edge handling.`;
 
   const TABS: { id: ResultProblemTab; label: string; icon: string }[] = [
     { id: 'problem', label: 'Problem', icon: 'doc' },
@@ -167,15 +207,17 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
         </Touchable>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.headerTitle} numberOfLines={1}>
-            {pi + 1}. {prob.title}
+            {displayNum}. {prob.title}
           </Text>
           <Text style={styles.headerSub}>
-            Problem {pi + 1} of {test.problems.length} · {lang}
+            Problem {displayNum} of {totalProblems} · {lang}
           </Text>
         </View>
         <View style={styles.scoreWrap}>
-          <Text style={styles.scoreNum}>{earnedMark}</Text>
-          <Text style={styles.scoreDen}>/ {prob.marks}</Text>
+          <Text style={styles.scoreNum}>
+            {typeof earnedMark === 'number' ? earnedMark.toFixed(1) : earnedMark}
+          </Text>
+          <Text style={styles.scoreDen}>/ {marksTotal}</Text>
         </View>
       </View>
 
@@ -200,32 +242,35 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
             {/* Score summary */}
             <View style={styles.card}>
               <View style={styles.scoreCard}>
-                <ScoreCircle
-                  earned={r?.submitted ? r.passed : 0}
-                  total={r?.submitted ? r.total : prob.tests.length}
-                />
+                <ScoreCircle earned={testsPassed} total={testsTotal} />
                 <View style={{ flex: 1 }}>
                   <Text
                     style={[
                       styles.acceptedTx,
-                      { color: r?.submitted && r.passed === r.total ? T.success : T.warning },
+                      { color: isAccepted ? T.success : resultStatus ? T.warning : T.muted },
                     ]}
                   >
-                    {r?.submitted
-                      ? r.passed === r.total
-                        ? 'Accepted'
-                        : 'Partially correct'
-                      : 'Not submitted'}
+                    {resultStatus ?? 'Not submitted'}
                   </Text>
                   <Text style={styles.testPassTx}>
-                    {r?.submitted ? `${r.passed}/${r.total}` : '0/0'} tests passed
+                    {testsPassed}/{testsTotal} tests passed
                   </Text>
-                  {r?.runtimeMs != null && (
+                  {(runtimeMs != null || memMb != null) && (
                     <View style={styles.metricsRow}>
-                      <Icon name="clock" size={12} color={T.mutedSoft} />
-                      <Text style={styles.metricTx}>{r.runtimeMs} ms</Text>
-                      <Icon name="layers" size={12} color={T.mutedSoft} />
-                      <Text style={styles.metricTx}>{r.memMb} MB</Text>
+                      {runtimeMs != null && (
+                        <>
+                          <Icon name="clock" size={12} color={T.mutedSoft} />
+                          <Text style={styles.metricTx}>
+                            {runtimeMs > 0 ? `${runtimeMs} ms` : '< 1 ms'}
+                          </Text>
+                        </>
+                      )}
+                      {memMb != null && (
+                        <>
+                          <Icon name="layers" size={12} color={T.mutedSoft} />
+                          <Text style={styles.metricTx}>{memMb} MB</Text>
+                        </>
+                      )}
                     </View>
                   )}
                 </View>
@@ -233,52 +278,48 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
             </View>
 
             {/* Rubric */}
-            {graded && (
-              <View style={styles.rubricHeader}>
-                <Icon name="target" size={14} color={T.mutedSoft} />
-                <Text style={styles.rubricHeaderTx}>MARKING RUBRIC</Text>
-              </View>
-            )}
-            {(graded?.rubric ?? []).map((crit: RubricCriterion, ci: number) => {
-              const critEarned =
-                rubricLevel === 2 ? crit.m : rubricLevel === 1 ? Math.round(crit.m * 0.6) : 0;
-              const filledSegs = rubricLevel === 2 ? 3 : rubricLevel === 1 ? 1 : 0;
-              return (
-                <View key={ci} style={styles.rubricCard}>
-                  <View style={styles.rubricTop}>
-                    <Text style={styles.rubricCrit}>{crit.c}</Text>
-                    <Text style={styles.rubricScore}>
-                      {critEarned}
-                      <Text style={styles.rubricScoreDen}>/{crit.m}</Text>
-                    </Text>
-                  </View>
-                  <View style={styles.segBar}>
-                    {Array.from({ length: 3 }).map((_, si) => (
-                      <View
-                        key={si}
-                        style={[
-                          styles.seg,
-                          si < filledSegs
-                            ? { backgroundColor: rubricBarColor }
-                            : { backgroundColor: T.lineSoft },
-                        ]}
-                      />
-                    ))}
-                  </View>
-                  <Text style={styles.levelTx}>
-                    <Text style={styles.levelLabel}>LEVEL: </Text>
-                    {crit.lv[rubricLevel]}
-                  </Text>
+            {apiRubrics && (
+              <>
+                <View style={styles.rubricHeader}>
+                  <Icon name="target" size={14} color={T.mutedSoft} />
+                  <Text style={styles.rubricHeaderTx}>MARKING RUBRIC</Text>
                 </View>
-              );
-            })}
-            <Text style={styles.rubricTotal}>
-              Rubric total:{' '}
-              <Text style={{ fontFamily: FONTS.sansBold }}>
-                {rubricTotal} / {rubricMax}
-              </Text>
-              {' — auto-marked from the test outcome.'}
-            </Text>
+                {apiRubrics.categories.map((cat, ci) => {
+                  const pct = cat.total > 0 ? cat.scored / cat.total : 0;
+                  const barColor = pct >= 1 ? T.success : pct > 0 ? T.warning : T.lineSoft;
+                  return (
+                    <View key={ci} style={styles.rubricCard}>
+                      <View style={styles.rubricTop}>
+                        <Text style={styles.rubricCrit}>{cat.name}</Text>
+                        <Text style={styles.rubricScore}>
+                          {cat.scored}
+                          <Text style={styles.rubricScoreDen}>/{cat.total}</Text>
+                        </Text>
+                      </View>
+                      <View style={styles.rubricBar}>
+                        <View
+                          style={[
+                            styles.rubricBarFill,
+                            { width: `${Math.round(pct * 100)}%`, backgroundColor: barColor },
+                          ]}
+                        />
+                      </View>
+                      <Text style={styles.levelTx}>
+                        <Text style={styles.levelLabel}>LEVEL: </Text>
+                        {cat.level}
+                      </Text>
+                    </View>
+                  );
+                })}
+                <Text style={styles.rubricTotal}>
+                  Rubric total:{' '}
+                  <Text style={{ fontFamily: FONTS.sansBold }}>
+                    {rubricTotal} / {rubricMax}
+                  </Text>
+                  {' — auto-marked from the test outcome.'}
+                </Text>
+              </>
+            )}
 
             {/* Feedback */}
             <View style={styles.feedbackHeader}>
@@ -295,7 +336,7 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
                 <Icon name="check" size={12} color={T.success} strokeWidth={2.5} />
                 <Text style={[styles.colorCardTitle, { color: T.success }]}>STRENGTHS</Text>
               </View>
-              {(graded?.strengths ?? []).map((s: string, i: number) => (
+              {strengths.map((s: string, i: number) => (
                 <View key={i} style={styles.bulletRow}>
                   <Text style={[styles.bullet, { color: T.success }]}>•</Text>
                   <Text style={[styles.bulletTx, { color: T.success }]}>{s}</Text>
@@ -311,7 +352,7 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
                   AREAS FOR IMPROVEMENT
                 </Text>
               </View>
-              {(graded?.improve ?? []).map((s: string, i: number) => (
+              {improve.map((s: string, i: number) => (
                 <View key={i} style={styles.bulletRow}>
                   <Text style={[styles.bullet, { color: T.warning }]}>•</Text>
                   <Text style={[styles.bulletTx, { color: T.warning }]}>{s}</Text>
@@ -344,12 +385,91 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
             </View>
 
             <Text style={[styles.sectionTitle, { marginTop: 18 }]}>
-              {t('codingAssessment.submissions')} ({subs.length})
+              {t('codingAssessment.submissions')} (
+              {apiSubs.length > 0 ? apiSubs.length : sessionSubs.length})
             </Text>
-            {subs.length === 0 ? (
+            {apiSubs.length === 0 && sessionSubs.length === 0 ? (
               <Text style={styles.noSubsTx}>No submissions recorded.</Text>
+            ) : apiSubs.length > 0 ? (
+              // API submissions (primary source)
+              apiSubs.map((sub, i) => {
+                const ok = sub.status === 'Accepted';
+                const open = openSubId === String(sub.id);
+                return (
+                  <View key={sub.id} style={[styles.subCard, open && styles.subCardOpen]}>
+                    <Touchable
+                      onPress={() =>
+                        setOpenSubId((prev) => (prev === String(sub.id) ? null : String(sub.id)))
+                      }
+                      style={styles.subRow}
+                    >
+                      <View
+                        style={[
+                          styles.subIcon,
+                          { backgroundColor: ok ? T.successSoft : T.warningSoft },
+                        ]}
+                      >
+                        <Icon
+                          name={ok ? 'check' : 'flag'}
+                          size={ok ? 14 : 12}
+                          color={ok ? T.success : T.warning}
+                        />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.subStatus, { color: ok ? T.success : T.warning }]}>
+                          {sub.status}
+                        </Text>
+                        <Text style={styles.subMeta}>
+                          {/* memory not in all_submissions — only best_submission has it */}
+                          Attempt {apiSubs.length - i} · {sub.language} · {sub.submittedAt}
+                        </Text>
+                      </View>
+                      <Text style={styles.subScore}>
+                        {sub.testsPassed}/{sub.testsTotal}
+                      </Text>
+                      <Icon name={open ? 'chevD' : 'chevR'} size={15} color={T.muted} />
+                    </Touchable>
+                    {open && (
+                      <View style={styles.subExpanded}>
+                        <View style={styles.tGrid}>
+                          {Array.from({ length: sub.testsTotal }).map((_, k) => (
+                            <View
+                              key={k}
+                              style={[
+                                styles.tCell,
+                                {
+                                  backgroundColor:
+                                    k < sub.testsPassed ? T.successSoft : T.dangerSoft,
+                                },
+                              ]}
+                            >
+                              <Icon
+                                name={k < sub.testsPassed ? 'check' : 'x'}
+                                size={9}
+                                color={k < sub.testsPassed ? T.success : T.danger}
+                                strokeWidth={2.6}
+                              />
+                            </View>
+                          ))}
+                        </View>
+                        <Text style={[styles.subMeta, { marginTop: 7 }]}>
+                          {sub.testsPassed} passed · {sub.testsTotal - sub.testsPassed} failed
+                        </Text>
+                        <ScrollView
+                          horizontal
+                          style={styles.codeBlock}
+                          contentContainerStyle={{ paddingHorizontal: 12 }}
+                        >
+                          <Text style={styles.codeBlockTx}>{sub.sourceCode}</Text>
+                        </ScrollView>
+                      </View>
+                    )}
+                  </View>
+                );
+              })
             ) : (
-              subs.map((sub, i) => {
+              // Session submissions (fallback — shown when API data unavailable)
+              sessionSubs.map((sub, i) => {
                 const ok = sub.passed === sub.total;
                 const open = openSubId === sub.id;
                 return (
@@ -375,8 +495,8 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
                           {ok ? 'Accepted' : 'Partially correct'}
                         </Text>
                         <Text style={styles.subMeta}>
-                          Attempt {subs.length - i} · {sub.lang} · {sub.runtimeMs} ms · {sub.memMb}{' '}
-                          MB
+                          Attempt {sessionSubs.length - i} · {sub.lang} · {sub.runtimeMs} ms ·{' '}
+                          {sub.memMb} MB
                         </Text>
                       </View>
                       <Text style={styles.subScore}>
@@ -439,9 +559,9 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
                 <Text style={styles.topicTx}>· Acc. {prob.acceptance}</Text>
               ) : null}
             </View>
-            <Text style={styles.stmtTx}>{prob.statement}</Text>
-            {(prob.examples ?? []).length > 0 && <Text style={styles.sectionLabel}>EXAMPLES</Text>}
-            {(prob.examples ?? []).map((ex: Example, i: number) => (
+            <Text style={styles.stmtTx}>{statement}</Text>
+            {examplesData.length > 0 && <Text style={styles.sectionLabel}>EXAMPLES</Text>}
+            {examplesData.map((ex: Example, i: number) => (
               <View key={i} style={styles.exRow}>
                 <Text style={styles.exKey}>Example {i + 1}</Text>
                 <Text style={styles.exLine}>
@@ -472,26 +592,38 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
       <View style={styles.bottomNav}>
         <Touchable
           onPress={() =>
-            navigation.replace('CodingAssessmentResultProblem', { id, problemIndex: pi - 1 })
+            navigation.replace('CodingAssessmentResultProblem', {
+              id,
+              problemIndex: sortedTestIndices[sortedIndex - 1],
+              sortedIndex: sortedIndex - 1,
+              sortedTestIndices,
+            })
           }
-          disabled={pi === 0}
-          style={[styles.prevBtn, pi === 0 && styles.navBtnDim]}
+          disabled={sortedIndex === 0}
+          style={[styles.prevBtn, sortedIndex === 0 && styles.navBtnDim]}
         >
-          <Icon name="chevL" size={14} color={pi === 0 ? T.mutedSoft : T.ink} />
-          <Text style={[styles.prevBtnTx, pi === 0 && { color: T.mutedSoft }]}>Previous</Text>
+          <Icon name="chevL" size={14} color={sortedIndex === 0 ? T.mutedSoft : T.ink} />
+          <Text style={[styles.prevBtnTx, sortedIndex === 0 && { color: T.mutedSoft }]}>
+            Previous
+          </Text>
         </Touchable>
         <Touchable
           onPress={() =>
-            navigation.replace('CodingAssessmentResultProblem', { id, problemIndex: pi + 1 })
+            navigation.replace('CodingAssessmentResultProblem', {
+              id,
+              problemIndex: sortedTestIndices[sortedIndex + 1],
+              sortedIndex: sortedIndex + 1,
+              sortedTestIndices,
+            })
           }
-          disabled={pi === test.problems.length - 1}
-          style={[styles.nextBtn, pi === test.problems.length - 1 && styles.navBtnDim]}
+          disabled={sortedIndex === totalProblems - 1}
+          style={[styles.nextBtn, sortedIndex === totalProblems - 1 && styles.navBtnDim]}
         >
           <Text style={styles.nextBtnTx}>Next</Text>
           <Icon
             name="chevR"
             size={14}
-            color={pi === test.problems.length - 1 ? 'rgba(255,255,255,0.5)' : '#fff'}
+            color={sortedIndex === totalProblems - 1 ? 'rgba(255,255,255,0.5)' : '#fff'}
           />
         </Touchable>
       </View>
@@ -596,8 +728,14 @@ const styles = StyleSheet.create({
   },
   rubricScore: { fontSize: 13, fontFamily: FONTS.monoBold, color: T.ink },
   rubricScoreDen: { fontSize: 13, fontFamily: FONTS.mono, color: T.mutedSoft },
-  segBar: { flexDirection: 'row', gap: 3, marginBottom: 8 },
-  seg: { flex: 1, height: 7, borderRadius: 4 },
+  rubricBar: {
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: T.lineSoft,
+    overflow: 'hidden',
+    marginBottom: 8,
+  },
+  rubricBarFill: { height: 7, borderRadius: 4 },
   levelTx: { fontSize: 11, fontFamily: FONTS.mono, color: T.muted },
   levelLabel: { fontFamily: FONTS.monoBold, color: T.mutedSoft },
   rubricTotal: {
