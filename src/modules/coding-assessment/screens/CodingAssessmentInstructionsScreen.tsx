@@ -1,6 +1,6 @@
 // Test overview: stats, problem list, instructions, agree checkbox, start CTA.
 import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
@@ -12,6 +12,8 @@ import { useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
 import { initSession } from '../store/slice';
 import { T, FONTS, diffColor } from '../theme';
 import type { CodingAssessmentStackParamList, Language, Problem } from '../types';
+import type { PreFlightFailure } from 'react-native-exam-guard';
+import { runPreFlightCheck } from 'react-native-exam-guard';
 
 type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentInstructions'>;
 
@@ -21,6 +23,8 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
   const dispatch = useAppDispatch();
   const { t } = useTranslation();
   const [agreed, setAgreed] = useState(false);
+  const [preflightChecking, setPreflightChecking] = useState(false);
+  const [preflightFailures, setPreflightFailures] = useState<PreFlightFailure[]>([]);
 
   if (isLoading) {
     return (
@@ -61,8 +65,7 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     );
   }
 
-  const handleStart = () => {
-    if (!agreed) return;
+  const doStart = () => {
     const defaultLang = test.languages[0] as Language;
     dispatch(
       initSession({
@@ -75,6 +78,28 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
       }),
     );
     navigation.navigate('CodingAssessmentTest', { id: test.id });
+  };
+
+  const handleStart = async () => {
+    if (!agreed) return;
+    // Skip preflight in dev builds — USB Debugging is always on during development.
+    if (__DEV__) {
+      doStart();
+      return;
+    }
+    setPreflightChecking(true);
+    try {
+      const result = await runPreFlightCheck();
+      if (!result.passed) {
+        setPreflightFailures(result.failures);
+      } else {
+        doStart();
+      }
+    } catch {
+      doStart();
+    } finally {
+      setPreflightChecking(false);
+    }
   };
 
   const STATS = [
@@ -199,13 +224,64 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
       <View style={styles.stickyCta}>
         <Touchable
           onPress={handleStart}
-          style={[styles.startBtn, !agreed && styles.startBtnDisabled]}
-          disabled={!agreed}
+          style={[styles.startBtn, (!agreed || preflightChecking) && styles.startBtnDisabled]}
+          disabled={!agreed || preflightChecking}
         >
-          <Icon name="code" size={16} color="#fff" />
-          <Text style={styles.startBtnTx}>{t('codingAssessment.startCodingTest')}</Text>
+          {preflightChecking ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
+            <Icon name="code" size={16} color="#fff" />
+          )}
+          <Text style={styles.startBtnTx}>
+            {preflightChecking ? 'Checking device…' : t('codingAssessment.startCodingTest')}
+          </Text>
         </Touchable>
       </View>
+
+      {/* Preflight failure modal */}
+      <Modal
+        visible={preflightFailures.length > 0}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreflightFailures([])}
+      >
+        <View style={styles.preflightOverlay}>
+          <View style={styles.preflightSheet}>
+            <View style={styles.preflightHeader}>
+              <Icon name="shield" size={20} color={T.danger} />
+              <Text style={styles.preflightTitle}>Device check failed</Text>
+            </View>
+            <Text style={styles.preflightSub}>
+              Resolve the issues below before starting the test.
+            </Text>
+            <ScrollView style={styles.preflightList} showsVerticalScrollIndicator={false}>
+              {preflightFailures.map((f) => (
+                <View key={f.code} style={styles.preflightItem}>
+                  <View style={styles.preflightDot} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.preflightMsg}>{f.message}</Text>
+                    <Text style={styles.preflightInstruction}>{f.instruction}</Text>
+                  </View>
+                </View>
+              ))}
+            </ScrollView>
+            <View style={styles.preflightActions}>
+              <Touchable onPress={() => setPreflightFailures([])} style={styles.preflightDismiss}>
+                <Text style={styles.preflightDismissTx}>Dismiss</Text>
+              </Touchable>
+              <Touchable
+                onPress={async () => {
+                  setPreflightFailures([]);
+                  await handleStart();
+                }}
+                style={styles.preflightRetry}
+              >
+                <Text style={styles.preflightRetryTx}>Retry check</Text>
+              </Touchable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </Screen>
   );
 };
@@ -459,4 +535,87 @@ const styles = StyleSheet.create({
   },
   goToTestBtnDisabled: { opacity: 0.35 },
   goToTestBtnTx: { fontSize: 15, fontFamily: FONTS.sansBold, color: '#fff' },
+  preflightOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'flex-end',
+  },
+  preflightSheet: {
+    backgroundColor: T.surface,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 20,
+    paddingBottom: 32,
+    maxHeight: '80%',
+  },
+  preflightHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 6,
+  },
+  preflightTitle: {
+    fontSize: 17,
+    fontFamily: FONTS.sansBold,
+    color: T.ink,
+  },
+  preflightSub: {
+    fontSize: 13,
+    fontFamily: FONTS.sans,
+    color: T.muted,
+    marginBottom: 14,
+  },
+  preflightList: { maxHeight: 300 },
+  preflightItem: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: T.lineSoft,
+  },
+  preflightDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: T.danger,
+    marginTop: 5,
+    flexShrink: 0,
+  },
+  preflightMsg: {
+    fontSize: 13,
+    fontFamily: FONTS.sansSemiBold,
+    color: T.ink,
+    marginBottom: 2,
+  },
+  preflightInstruction: {
+    fontSize: 12,
+    fontFamily: FONTS.sans,
+    color: T.muted,
+    lineHeight: 17,
+  },
+  preflightActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 18,
+  },
+  preflightDismiss: {
+    flex: 1,
+    borderRadius: 12,
+    height: 46,
+    borderWidth: 1,
+    borderColor: T.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  preflightDismissTx: { fontSize: 14, fontFamily: FONTS.sansSemiBold, color: T.muted },
+  preflightRetry: {
+    flex: 1,
+    borderRadius: 12,
+    height: 46,
+    backgroundColor: T.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  preflightRetryTx: { fontSize: 14, fontFamily: FONTS.sansBold, color: '#fff' },
 });

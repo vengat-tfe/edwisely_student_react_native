@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Animated,
   Modal,
   Pressable,
   ScrollView,
@@ -13,6 +14,7 @@ import {
   View,
 } from 'react-native';
 import CodeEditor, { CodeEditorSyntaxStyles } from '@rivascva/react-native-code-editor';
+import { ExamSessionGuard, useExamSession } from 'react-native-exam-guard';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
@@ -51,6 +53,72 @@ type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAsses
 // ─── helpers ────────────────────────────────────────────────────────────────
 
 // ─── sub-components (defined outside to avoid remounting on parent re-render) ─
+
+const WATCHED_VIOLATIONS = new Set([
+  'APP_BACKGROUNDED',
+  'BACK_BUTTON_PRESSED',
+  'HOME_BUTTON_PRESSED',
+  'RECENT_APPS_PRESSED',
+  'AI_CLIPBOARD_CONTENT',
+  'SPLIT_SCREEN_DETECTED',
+  'SCREENSHOT_TAKEN',
+  'SCREEN_RECORD_STARTED',
+]);
+
+const VIOLATION_MESSAGES: Record<string, string> = {
+  APP_BACKGROUNDED: 'Warning: Leaving the exam screen is not allowed.',
+  BACK_BUTTON_PRESSED: 'Warning: Back navigation is disabled during the exam.',
+  HOME_BUTTON_PRESSED: 'Warning: Home button press has been recorded.',
+  RECENT_APPS_PRESSED: 'Warning: App switching is not allowed during the exam.',
+  AI_CLIPBOARD_CONTENT: 'Warning: Copy/paste has been detected and blocked.',
+  SPLIT_SCREEN_DETECTED: 'Warning: Full screen mode is required during the exam.',
+  SCREENSHOT_TAKEN: 'Warning: Screenshot attempt has been recorded.',
+  SCREEN_RECORD_STARTED: 'Warning: Screen recording detected and blocked.',
+};
+
+const ExamBanner = () => {
+  const { violations } = useExamSession();
+  const [message, setMessage] = useState('');
+  const slideY = useRef(new Animated.Value(-80)).current;
+  const lastViolId = useRef('');
+  const dismissTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!violations.length) return;
+    const latest = violations[violations.length - 1];
+    if (latest.id === lastViolId.current) return;
+    if (!WATCHED_VIOLATIONS.has(latest.type)) return;
+
+    lastViolId.current = latest.id;
+    setMessage(VIOLATION_MESSAGES[latest.type] ?? 'Warning: Violation detected.');
+
+    Animated.spring(slideY, {
+      toValue: 0,
+      useNativeDriver: true,
+      tension: 120,
+      friction: 9,
+    }).start();
+
+    if (dismissTimer.current) clearTimeout(dismissTimer.current);
+    dismissTimer.current = setTimeout(() => {
+      Animated.timing(slideY, {
+        toValue: -80,
+        duration: 200,
+        useNativeDriver: true,
+      }).start();
+    }, 4000);
+  }, [violations, slideY]);
+
+  return (
+    <Animated.View
+      style={[bannerStyles.wrap, { transform: [{ translateY: slideY }] }]}
+      pointerEvents="none"
+    >
+      <Icon name="shield" size={14} color="#FCD34D" />
+      <Text style={bannerStyles.tx}>{message}</Text>
+    </Animated.View>
+  );
+};
 
 interface ProblemPaneProps {
   pi: number;
@@ -941,315 +1009,346 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   })();
 
   return (
-    <View style={testStyles.root}>
-      {/* Exam top bar */}
-      <View style={testStyles.examTop}>
-        <Touchable onPress={() => setEndSheetOpen(true)} style={testStyles.exitBtn}>
-          <Icon name="x" size={16} color={T.danger} />
-        </Touchable>
-        <Touchable onPress={() => setProbSheetOpen(true)} style={testStyles.navBtn}>
-          <View style={testStyles.navPill}>
-            <Text style={testStyles.navPillTx}>
-              {pi + 1}/{test.problems.length}
+    <ExamSessionGuard examId={id} candidateId={String(session.numericTestId)} config={{}}>
+      <View style={testStyles.root}>
+        <ExamBanner />
+        {/* Exam top bar */}
+        <View style={testStyles.examTop}>
+          <Touchable onPress={() => setEndSheetOpen(true)} style={testStyles.exitBtn}>
+            <Icon name="x" size={16} color={T.danger} />
+          </Touchable>
+          <Touchable onPress={() => setProbSheetOpen(true)} style={testStyles.navBtn}>
+            <View style={testStyles.navPill}>
+              <Text style={testStyles.navPillTx}>
+                {pi + 1}/{test.problems.length}
+              </Text>
+            </View>
+            <Text style={testStyles.navTitle} numberOfLines={1}>
+              {prob.title}
+            </Text>
+            <Icon name="chevD" size={14} color={T.muted} />
+          </Touchable>
+          <View style={[testStyles.timer, low && testStyles.timerLow]}>
+            <Icon name="clock" size={12} color={low ? T.danger : T.muted} />
+            <Text style={[testStyles.timerTx, low && testStyles.timerTxLow]}>
+              {formatTime(secs)}
             </Text>
           </View>
-          <Text style={testStyles.navTitle} numberOfLines={1}>
-            {prob.title}
-          </Text>
-          <Icon name="chevD" size={14} color={T.muted} />
-        </Touchable>
-        <View style={[testStyles.timer, low && testStyles.timerLow]}>
-          <Icon name="clock" size={12} color={low ? T.danger : T.muted} />
-          <Text style={[testStyles.timerTx, low && testStyles.timerTxLow]}>{formatTime(secs)}</Text>
         </View>
-      </View>
 
-      {low && (
-        <View style={testStyles.lowBar}>
-          <Icon name="clock" size={14} color="#9A2A1E" />
-          <Text style={testStyles.lowBarTx}>
-            Less than a minute left — the test auto-submits at 0:00.
-          </Text>
-        </View>
-      )}
-
-      {/* Tabs */}
-      <View style={testStyles.tabs}>
-        {(['problem', 'code', 'result'] as TestTab[]).map((t_) => {
-          const label = t_ === 'problem' ? 'Problem' : t_ === 'code' ? 'Code' : 'Result';
-          const icon = t_ === 'problem' ? 'doc' : t_ === 'code' ? 'code' : 'terminal';
-          return (
-            <Touchable
-              key={t_}
-              onPress={() => setTab(t_)}
-              style={[testStyles.tabBtn, tab === t_ && testStyles.tabBtnOn]}
-            >
-              <Icon name={icon} size={14} color={tab === t_ ? T.ink : T.muted} />
-              <Text style={[testStyles.tabTx, tab === t_ && testStyles.tabTxOn]}>{label}</Text>
-              {t_ === 'result' && resultDot}
-            </Touchable>
-          );
-        })}
-      </View>
-
-      {/* Tab content */}
-      <View style={{ flex: 1, overflow: 'hidden' }}>
-        {tab === 'problem' && (
-          <ProblemPane
-            pi={pi}
-            problem={prob}
-            hintOpen={hintOpen}
-            onToggleHint={() => setHintOpen((v) => !v)}
-          />
+        {low && (
+          <View style={testStyles.lowBar}>
+            <Icon name="clock" size={14} color="#9A2A1E" />
+            <Text style={testStyles.lowBarTx}>
+              Less than a minute left — the test auto-submits at 0:00.
+            </Text>
+          </View>
         )}
-        {tab === 'code' && (
-          <CodePane
-            key={`${pi}-${selectedLang}`}
-            code={code}
-            langs={test.languages as Language[]}
-            selectedLang={selectedLang}
-            running={session.runningMode !== null}
-            onChangeCode={(c) => dispatch(setCode({ pi, code: c }))}
-            onChangeLang={handleSwitchLang}
-            onReset={handleReset}
-            onRun={handleRun}
-            onSubmit={handleSubmit}
-          />
-        )}
-        {tab === 'result' && (
-          <ResultPane
-            pi={pi}
-            problem={{ ...prob, examples: prob.examples ?? [] }}
-            session={session}
-            caseTab={caseTab}
-            openSubId={openSubId}
-            onChangeCaseTab={setCaseTab}
-            onChangeCustomInput={(v) => dispatch(setCustomInput({ pi, input: v }))}
-            onRunCustom={handleRunCustom}
-            onUseExample={() => {
-              const ex = prob.examples?.[0];
-              if (ex) dispatch(setCustomInput({ pi, input: ex.in }));
-            }}
-            onToggleSub={(sid) => setOpenSubId((prev) => (prev === sid ? null : sid))}
-          />
-        )}
-      </View>
 
-      {/* Problem sheet overlay */}
-      <Modal
-        visible={probSheetOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setProbSheetOpen(false)}
-      >
-        <Touchable style={sheetStyles.overlay} onPress={() => setProbSheetOpen(false)}>
-          <View style={sheetStyles.sheet} onStartShouldSetResponder={() => true}>
-            <View style={sheetStyles.grab} />
-            <View style={sheetStyles.sheetHeader}>
-              <Text style={sheetStyles.sheetTitle}>All problems</Text>
-              <Touchable onPress={() => setProbSheetOpen(false)} style={sheetStyles.closeBtn}>
-                <Icon name="x" size={15} color={T.muted} />
+        {/* Tabs */}
+        <View style={testStyles.tabs}>
+          {(['problem', 'code', 'result'] as TestTab[]).map((t_) => {
+            const label = t_ === 'problem' ? 'Problem' : t_ === 'code' ? 'Code' : 'Result';
+            const icon = t_ === 'problem' ? 'doc' : t_ === 'code' ? 'code' : 'terminal';
+            return (
+              <Touchable
+                key={t_}
+                onPress={() => setTab(t_)}
+                style={[testStyles.tabBtn, tab === t_ && testStyles.tabBtnOn]}
+              >
+                <Icon name={icon} size={14} color={tab === t_ ? T.ink : T.muted} />
+                <Text style={[testStyles.tabTx, tab === t_ && testStyles.tabTxOn]}>{label}</Text>
+                {t_ === 'result' && resultDot}
               </Touchable>
-            </View>
-            <View style={{ gap: 8 }}>
-              {test.problems.map((p: Problem, i: number) => {
-                const r = session.results[i];
-                const done = r?.submitted;
-                const solved = done && r.passed === r.total;
-                const cur = i === pi;
-                return (
-                  <Touchable
-                    key={p.id}
-                    onPress={() => {
-                      setPi(i);
-                      problemStartTimeRef.current = Date.now();
-                      setTab('problem');
-                      setHintOpen(false);
-                      setProbSheetOpen(false);
-                    }}
-                    style={[sheetStyles.probRow, cur && sheetStyles.probRowOn]}
-                  >
-                    <View
-                      style={[
-                        sheetStyles.probNum,
-                        {
-                          backgroundColor: solved
-                            ? T.success
-                            : done
-                              ? T.warning
-                              : cur
-                                ? T.primary
-                                : T.surfaceAlt,
-                        },
-                      ]}
+            );
+          })}
+        </View>
+
+        {/* Tab content */}
+        <View style={{ flex: 1, overflow: 'hidden' }}>
+          {tab === 'problem' && (
+            <ProblemPane
+              pi={pi}
+              problem={prob}
+              hintOpen={hintOpen}
+              onToggleHint={() => setHintOpen((v) => !v)}
+            />
+          )}
+          {tab === 'code' && (
+            <CodePane
+              key={`${pi}-${selectedLang}`}
+              code={code}
+              langs={test.languages as Language[]}
+              selectedLang={selectedLang}
+              running={session.runningMode !== null}
+              onChangeCode={(c) => dispatch(setCode({ pi, code: c }))}
+              onChangeLang={handleSwitchLang}
+              onReset={handleReset}
+              onRun={handleRun}
+              onSubmit={handleSubmit}
+            />
+          )}
+          {tab === 'result' && (
+            <ResultPane
+              pi={pi}
+              problem={{ ...prob, examples: prob.examples ?? [] }}
+              session={session}
+              caseTab={caseTab}
+              openSubId={openSubId}
+              onChangeCaseTab={setCaseTab}
+              onChangeCustomInput={(v) => dispatch(setCustomInput({ pi, input: v }))}
+              onRunCustom={handleRunCustom}
+              onUseExample={() => {
+                const ex = prob.examples?.[0];
+                if (ex) dispatch(setCustomInput({ pi, input: ex.in }));
+              }}
+              onToggleSub={(sid) => setOpenSubId((prev) => (prev === sid ? null : sid))}
+            />
+          )}
+        </View>
+
+        {/* Problem sheet overlay */}
+        <Modal
+          visible={probSheetOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setProbSheetOpen(false)}
+        >
+          <Touchable style={sheetStyles.overlay} onPress={() => setProbSheetOpen(false)}>
+            <View style={sheetStyles.sheet} onStartShouldSetResponder={() => true}>
+              <View style={sheetStyles.grab} />
+              <View style={sheetStyles.sheetHeader}>
+                <Text style={sheetStyles.sheetTitle}>All problems</Text>
+                <Touchable onPress={() => setProbSheetOpen(false)} style={sheetStyles.closeBtn}>
+                  <Icon name="x" size={15} color={T.muted} />
+                </Touchable>
+              </View>
+              <View style={{ gap: 8 }}>
+                {test.problems.map((p: Problem, i: number) => {
+                  const r = session.results[i];
+                  const done = r?.submitted;
+                  const solved = done && r.passed === r.total;
+                  const cur = i === pi;
+                  return (
+                    <Touchable
+                      key={p.id}
+                      onPress={() => {
+                        setPi(i);
+                        problemStartTimeRef.current = Date.now();
+                        setTab('problem');
+                        setHintOpen(false);
+                        setProbSheetOpen(false);
+                      }}
+                      style={[sheetStyles.probRow, cur && sheetStyles.probRowOn]}
                     >
-                      {solved ? (
-                        <Icon name="check" size={13} color="#fff" strokeWidth={2.4} />
-                      ) : (
-                        <Text
-                          style={[
-                            sheetStyles.probNumTx,
-                            { color: solved || done || cur ? '#fff' : T.muted },
-                          ]}
-                        >
-                          {i + 1}
-                        </Text>
-                      )}
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={sheetStyles.probTitle} numberOfLines={1}>
-                        {p.title}
-                      </Text>
-                      <Text style={sheetStyles.probMeta}>
-                        {p.difficulty} · {p.marks} pts{done ? ` · ${r.passed}/${r.total}` : ''}
-                      </Text>
-                    </View>
-                    {done && (
-                      <Text
+                      <View
                         style={[
-                          sheetStyles.probDoneLabel,
-                          { color: solved ? T.success : T.warning },
+                          sheetStyles.probNum,
+                          {
+                            backgroundColor: solved
+                              ? T.success
+                              : done
+                                ? T.warning
+                                : cur
+                                  ? T.primary
+                                  : T.surfaceAlt,
+                          },
                         ]}
                       >
-                        {solved ? 'Solved' : 'Partial'}
-                      </Text>
-                    )}
-                    {!done && !cur && <Icon name="chevR" size={15} color={T.mutedSoft} />}
-                  </Touchable>
-                );
-              })}
-            </View>
-            <Touchable
-              onPress={() => {
-                setProbSheetOpen(false);
-                setSubmitSheetOpen(true);
-              }}
-              style={sheetStyles.finishBtn}
-            >
-              <Icon name="arrowR" size={14} color="#fff" />
-              <Text style={sheetStyles.finishBtnTx}>Finish &amp; submit</Text>
-            </Touchable>
-          </View>
-        </Touchable>
-      </Modal>
-
-      {/* End test sheet */}
-      <Modal
-        visible={endSheetOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setEndSheetOpen(false)}
-      >
-        <Touchable style={sheetStyles.overlay} onPress={() => setEndSheetOpen(false)}>
-          <View style={sheetStyles.sheet} onStartShouldSetResponder={() => true}>
-            <View style={sheetStyles.grab} />
-            <Text style={sheetStyles.sheetTitle}>End the test?</Text>
-            <Text style={sheetStyles.sheetBody}>
-              {"You've submitted"}{' '}
-              <Text style={{ fontFamily: FONTS.sansBold }}>
-                {submittedCount} of {test.problems.length}
-              </Text>{' '}
-              problems.
-              {submittedCount < test.problems.length && (
-                <Text style={{ color: T.warning }}>
-                  {' '}
-                  {test.problems.length - submittedCount} not yet submitted.
-                </Text>
-              )}
-            </Text>
-            <View style={{ gap: 9, marginTop: 16 }}>
+                        {solved ? (
+                          <Icon name="check" size={13} color="#fff" strokeWidth={2.4} />
+                        ) : (
+                          <Text
+                            style={[
+                              sheetStyles.probNumTx,
+                              { color: solved || done || cur ? '#fff' : T.muted },
+                            ]}
+                          >
+                            {i + 1}
+                          </Text>
+                        )}
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={sheetStyles.probTitle} numberOfLines={1}>
+                          {p.title}
+                        </Text>
+                        <Text style={sheetStyles.probMeta}>
+                          {p.difficulty} · {p.marks} pts{done ? ` · ${r.passed}/${r.total}` : ''}
+                        </Text>
+                      </View>
+                      {done && (
+                        <Text
+                          style={[
+                            sheetStyles.probDoneLabel,
+                            { color: solved ? T.success : T.warning },
+                          ]}
+                        >
+                          {solved ? 'Solved' : 'Partial'}
+                        </Text>
+                      )}
+                      {!done && !cur && <Icon name="chevR" size={15} color={T.mutedSoft} />}
+                    </Touchable>
+                  );
+                })}
+              </View>
               <Touchable
                 onPress={() => {
-                  setEndSheetOpen(false);
+                  setProbSheetOpen(false);
                   setSubmitSheetOpen(true);
                 }}
-                style={sheetStyles.primaryBtn}
+                style={sheetStyles.finishBtn}
               >
-                <Icon name="check" size={15} color="#fff" />
-                <Text style={sheetStyles.primaryBtnTx}>Submit &amp; end</Text>
-              </Touchable>
-              <Touchable
-                onPress={() => {
-                  setEndSheetOpen(false);
-                  dispatch(clearSession());
-                  navigation.goBack();
-                }}
-                style={[sheetStyles.ghostBtn, { borderColor: 'rgba(216,58,42,0.35)' }]}
-              >
-                <Text style={[sheetStyles.ghostBtnTx, { color: T.danger }]}>
-                  Leave without submitting
-                </Text>
-              </Touchable>
-              <Touchable onPress={() => setEndSheetOpen(false)} style={sheetStyles.ghostBtn}>
-                <Text style={sheetStyles.ghostBtnTx}>Keep coding</Text>
+                <Icon name="arrowR" size={14} color="#fff" />
+                <Text style={sheetStyles.finishBtnTx}>Finish &amp; submit</Text>
               </Touchable>
             </View>
-          </View>
-        </Touchable>
-      </Modal>
+          </Touchable>
+        </Modal>
 
-      {/* Submit sheet */}
-      <Modal
-        visible={submitSheetOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setSubmitSheetOpen(false)}
-      >
-        <Touchable style={sheetStyles.overlay} onPress={() => setSubmitSheetOpen(false)}>
-          <View style={sheetStyles.sheet} onStartShouldSetResponder={() => true}>
-            <View style={sheetStyles.grab} />
-            <Text style={sheetStyles.sheetTitle}>Submit the whole test?</Text>
-            <Text style={sheetStyles.sheetBody}>
-              {submittedCount} of {test.problems.length} problems submitted.
-            </Text>
-            <View style={{ gap: 7, marginVertical: 14 }}>
-              {test.problems.map((p: Problem, i: number) => {
-                const r = session.results[i];
-                const done = r?.submitted;
-                return (
-                  <View key={p.id} style={sheetStyles.submitProbRow}>
-                    <View
-                      style={[
-                        sheetStyles.submitProbIcon,
-                        { backgroundColor: done ? T.successSoft : T.warningSoft },
-                      ]}
-                    >
-                      <Icon
-                        name={done ? 'check' : 'x'}
-                        size={done ? 11 : 10}
-                        color={done ? T.success : T.warning}
-                        strokeWidth={2.6}
-                      />
+        {/* End test sheet */}
+        <Modal
+          visible={endSheetOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setEndSheetOpen(false)}
+        >
+          <Touchable style={sheetStyles.overlay} onPress={() => setEndSheetOpen(false)}>
+            <View style={sheetStyles.sheet} onStartShouldSetResponder={() => true}>
+              <View style={sheetStyles.grab} />
+              <Text style={sheetStyles.sheetTitle}>End the test?</Text>
+              <Text style={sheetStyles.sheetBody}>
+                {"You've submitted"}{' '}
+                <Text style={{ fontFamily: FONTS.sansBold }}>
+                  {submittedCount} of {test.problems.length}
+                </Text>{' '}
+                problems.
+                {submittedCount < test.problems.length && (
+                  <Text style={{ color: T.warning }}>
+                    {' '}
+                    {test.problems.length - submittedCount} not yet submitted.
+                  </Text>
+                )}
+              </Text>
+              <View style={{ gap: 9, marginTop: 16 }}>
+                <Touchable
+                  onPress={() => {
+                    setEndSheetOpen(false);
+                    setSubmitSheetOpen(true);
+                  }}
+                  style={sheetStyles.primaryBtn}
+                >
+                  <Icon name="check" size={15} color="#fff" />
+                  <Text style={sheetStyles.primaryBtnTx}>Submit &amp; end</Text>
+                </Touchable>
+                <Touchable
+                  onPress={() => {
+                    setEndSheetOpen(false);
+                    dispatch(clearSession());
+                    navigation.goBack();
+                  }}
+                  style={[sheetStyles.ghostBtn, { borderColor: 'rgba(216,58,42,0.35)' }]}
+                >
+                  <Text style={[sheetStyles.ghostBtnTx, { color: T.danger }]}>
+                    Leave without submitting
+                  </Text>
+                </Touchable>
+                <Touchable onPress={() => setEndSheetOpen(false)} style={sheetStyles.ghostBtn}>
+                  <Text style={sheetStyles.ghostBtnTx}>Keep coding</Text>
+                </Touchable>
+              </View>
+            </View>
+          </Touchable>
+        </Modal>
+
+        {/* Submit sheet */}
+        <Modal
+          visible={submitSheetOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setSubmitSheetOpen(false)}
+        >
+          <Touchable style={sheetStyles.overlay} onPress={() => setSubmitSheetOpen(false)}>
+            <View style={sheetStyles.sheet} onStartShouldSetResponder={() => true}>
+              <View style={sheetStyles.grab} />
+              <Text style={sheetStyles.sheetTitle}>Submit the whole test?</Text>
+              <Text style={sheetStyles.sheetBody}>
+                {submittedCount} of {test.problems.length} problems submitted.
+              </Text>
+              <View style={{ gap: 7, marginVertical: 14 }}>
+                {test.problems.map((p: Problem, i: number) => {
+                  const r = session.results[i];
+                  const done = r?.submitted;
+                  return (
+                    <View key={p.id} style={sheetStyles.submitProbRow}>
+                      <View
+                        style={[
+                          sheetStyles.submitProbIcon,
+                          { backgroundColor: done ? T.successSoft : T.warningSoft },
+                        ]}
+                      >
+                        <Icon
+                          name={done ? 'check' : 'x'}
+                          size={done ? 11 : 10}
+                          color={done ? T.success : T.warning}
+                          strokeWidth={2.6}
+                        />
+                      </View>
+                      <Text style={sheetStyles.submitProbTitle} numberOfLines={1}>
+                        {p.title}
+                      </Text>
+                      <Text style={sheetStyles.submitProbMeta}>
+                        {done ? `${r.passed}/${r.total}` : 'not submitted'}
+                      </Text>
                     </View>
-                    <Text style={sheetStyles.submitProbTitle} numberOfLines={1}>
-                      {p.title}
-                    </Text>
-                    <Text style={sheetStyles.submitProbMeta}>
-                      {done ? `${r.passed}/${r.total}` : 'not submitted'}
-                    </Text>
-                  </View>
-                );
-              })}
+                  );
+                })}
+              </View>
+              <View style={{ flexDirection: 'row', gap: 9 }}>
+                <Touchable
+                  onPress={() => setSubmitSheetOpen(false)}
+                  style={[sheetStyles.ghostBtn, { flex: 1 }]}
+                >
+                  <Text style={sheetStyles.ghostBtnTx}>Keep coding</Text>
+                </Touchable>
+                <Touchable onPress={handleFinish} style={[sheetStyles.primaryBtn, { flex: 1 }]}>
+                  <Text style={sheetStyles.primaryBtnTx}>Submit now</Text>
+                </Touchable>
+              </View>
             </View>
-            <View style={{ flexDirection: 'row', gap: 9 }}>
-              <Touchable
-                onPress={() => setSubmitSheetOpen(false)}
-                style={[sheetStyles.ghostBtn, { flex: 1 }]}
-              >
-                <Text style={sheetStyles.ghostBtnTx}>Keep coding</Text>
-              </Touchable>
-              <Touchable onPress={handleFinish} style={[sheetStyles.primaryBtn, { flex: 1 }]}>
-                <Text style={sheetStyles.primaryBtnTx}>Submit now</Text>
-              </Touchable>
-            </View>
-          </View>
-        </Touchable>
-      </Modal>
-    </View>
+          </Touchable>
+        </Modal>
+      </View>
+    </ExamSessionGuard>
   );
 };
 
 // ─── styles ──────────────────────────────────────────────────────────────────
+
+const bannerStyles = StyleSheet.create({
+  wrap: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 9999,
+    elevation: 20,
+    backgroundColor: '#1E293B',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: 2,
+    borderBottomColor: '#F59E0B',
+  },
+  tx: {
+    flex: 1,
+    color: '#E2E8F0',
+    fontSize: 13,
+    lineHeight: 18,
+    fontFamily: FONTS.sans,
+  },
+});
 
 const testStyles = StyleSheet.create({
   root: { flex: 1, backgroundColor: T.bg },

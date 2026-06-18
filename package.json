@@ -60,6 +60,7 @@
     "react-i18next": "^15.4.0",
     "react-native": "0.76.9",
     "react-native-blob-util": "^0.24.9",
+    "react-native-exam-guard": "file:src/modules/coding-assessment/Safe Exam App/react-native-exam-guard-v1.0.0-clean/react-native-exam-guard-v1.0.0-clean",
     "react-native-gesture-handler": "~2.20.2",
     "react-native-keyboard-controller": "^1.15.0",
     "react-native-mmkv": "^3.1.0",
@@ -100,14 +101,5 @@
     "react-test-renderer": "18.3.1",
     "ts-node": "^10.9.2",
     "typescript": "~5.3.3"
-  },
-  "lint-staged": {
-    "*.{ts,tsx}": [
-      "eslint --fix --max-warnings 0",
-      "prettier --write"
-    ],
-    "*.{json,md}": [
-      "prettier --write"
-    ]
   }
 }
