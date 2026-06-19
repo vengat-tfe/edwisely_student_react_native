@@ -12,7 +12,7 @@ import { api } from '@core/api';
 import { EMPTY_PROFILE } from '../data/profile';
 import type {
   Activity,
-  ApiAcademicSnapshot,
+  ApiAcademicSnapshotV2,
   ApiAchievement,
   ApiActivity,
   ApiCertification,
@@ -35,6 +35,7 @@ import type {
   Guardian,
   Language,
   Project,
+  SemesterRow,
   SkillGroup,
   StudentProfile,
 } from '../types';
@@ -56,6 +57,9 @@ const initialsOf = (name?: string): string =>
     .toUpperCase();
 const settledValue = <T>(r: PromiseSettledResult<T>): T | undefined =>
   r.status === 'fulfilled' ? r.value : undefined;
+// hosteller_status comes back as 1/0 or "Hosteller"/"Day Scholar" depending on endpoint.
+const isHosteller = (v: unknown): boolean =>
+  v === 1 || v === '1' || String(v ?? '').toLowerCase() === 'hosteller';
 const fileUrl = (files?: { file_url: string }[]): string | null => files?.[0]?.file_url ?? null;
 const fileIds = (files?: { id: number }[]): number[] => (files ?? []).map((f) => f.id);
 const span = (from?: string, to?: string, current?: boolean): string =>
@@ -92,7 +96,8 @@ const mapExperience = (e: ApiExperience): Experience => ({
   location: e.location ?? '',
   from: e.from_year ?? '',
   to: e.is_current ? 'Present' : (e.to_year ?? ''),
-  bullets: e.description ? [e.description] : [],
+  // description is one text field; split lines back into separate bullets/highlights.
+  bullets: e.description ? e.description.split('\n').filter(Boolean) : [],
   file: fileUrl(e.files),
   fileIds: fileIds(e.files),
   type: e.type,
@@ -100,9 +105,9 @@ const mapExperience = (e: ApiExperience): Experience => ({
 const mapProject = (p: ApiProject): Project => ({
   id: p.id,
   name: p.title,
-  tech: [p.company, p.location].filter(Boolean).join(' · '),
-  link: '',
-  bullets: p.description ? [p.description] : [],
+  tech: p.tech_stack ?? '',
+  link: p.link ?? '',
+  bullets: p.description ? p.description.split('\n').filter(Boolean) : [],
   file: fileUrl(p.files),
   fileIds: fileIds(p.files),
 });
@@ -166,34 +171,38 @@ const mapDocument = (d: ApiDocument): DocumentRow => {
 
 const mapGuardians = (res: GetProfileResponse): Guardian[] => {
   const adm = res.student_profile?.admission_details ?? {};
+  const s = (v?: string | null): string => (v ?? '').toString();
   return [
     {
       rel: 'Mother',
-      name: adm.mother_name,
-      occupation: adm.mother_occupation,
-      phone: adm.mother_mobile,
+      name: s(adm.mother_name),
+      email: s(adm.mother_email),
+      occupation: s(adm.mother_occupation),
+      designation: s(adm.mother_designation_office_name),
+      income: s(adm.mother_yearly_income),
+      phone: s(adm.mother_mobile),
     },
     {
       rel: 'Father',
-      name: adm.father_name,
-      occupation: adm.father_occupation,
-      phone: adm.father_mobile,
+      name: s(adm.father_name),
+      email: s(adm.father_email),
+      occupation: s(adm.father_occupation),
+      designation: s(adm.father_designation_office_name),
+      income: s(adm.father_yearly_income),
+      phone: s(adm.father_mobile),
     },
     {
       rel: 'Guardian',
-      name: adm.guardian_name,
-      occupation: adm.guardian_occupation,
-      phone: adm.guardian_mobile,
+      name: s(adm.guardian_name),
+      email: s(adm.guardian_email),
+      occupation: s(adm.guardian_occupation),
+      designation: s(adm.guardian_designation_office_name),
+      income: s(adm.guardian_yearly_income),
+      phone: s(adm.guardian_mobile),
     },
   ]
-    .filter((g) => g.name && g.name.trim())
-    .map((g, i) => ({
-      rel: g.rel,
-      name: g.name ?? '',
-      occupation: g.occupation ?? '',
-      phone: g.phone ?? '',
-      primary: i === 0,
-    }));
+    .filter((g) => g.name.trim())
+    .map((g, i) => ({ ...g, primary: i === 0 }));
 };
 
 const listData = <T>(r?: ApiListEnvelope<T[]>): T[] | undefined =>
@@ -202,7 +211,7 @@ const listData = <T>(r?: ApiListEnvelope<T[]>): T[] | undefined =>
 export const profileApi = {
   // REAL — composes the whole profile from getProfile + all list/stats endpoints.
   getProfile: async (): Promise<StudentProfile> => {
-    const [profileR, eduR, expR, projR, skillR, langR, certR, achR, actR, docR, statsR, snapR] =
+    const [profileR, eduR, expR, projR, skillR, langR, certR, achR, actR, docR, statsR, snap2R] =
       await Promise.allSettled([
         api.get<GetProfileResponse>('/user/v3/getProfile'),
         api.post<ApiListEnvelope<ApiEducation[]>>('/user/v3/listAddedEducation'),
@@ -215,7 +224,8 @@ export const profileApi = {
         api.post<ApiListEnvelope<ApiActivity[]>>('/user/v3/listActivitiesAndClubs'),
         api.get<ApiListEnvelope<ApiDocument[]>>('/user/v3/listDocuments'),
         api.get<{ data?: ApiStats }>('/user/v3/getStudentStats'),
-        api.get<{ data?: ApiAcademicSnapshot }>('/user/v3/getStudentAcademicSnapshot'),
+        // Real academic data (rank/attendance/current_semester not yet provided here).
+        api.get<{ data?: ApiAcademicSnapshotV2 }>('/user/v3/academicSnapshot'),
       ]);
 
     const profile = settledValue(profileR);
@@ -239,7 +249,15 @@ export const profileApi = {
     const acts = listData(settledValue(actR));
     const docs = listData(settledValue(docR));
     const stats = settledValue(statsR)?.data;
-    const snap = settledValue(snapR)?.data;
+    // academicSnapshot is the real source. rank / attendance / current_semester are not
+    // provided by it yet, so those stay empty until the backend adds them.
+    const snap = settledValue(snap2R)?.data;
+    const semesters: SemesterRow[] = (snap?.semester_wise_sgpa ?? []).map((s) => ({
+      sem: `Sem ${s.semester_id}`,
+      sgpa: s.sgpa,
+      credits: 0,
+      current: false,
+    }));
     const guardians = mapGuardians(profile ?? { status: 0, message: '' });
 
     return {
@@ -261,7 +279,11 @@ export const profileApi = {
           BASE.identity.school,
         ),
         section: pick(add.section, BASE.identity.section),
-        semester: snap?.current_semester ?? BASE.identity.semester,
+        // semester comes from getProfile (semester_id / current_semester), not the snapshot.
+        semester: sp?.semester_id ?? (Number(add.current_semester) || BASE.identity.semester),
+        academicYear: add.academic_year != null ? String(add.academic_year) : undefined,
+        currentSemester: pick(add.current_semester, undefined),
+        branchCode: pick(add.branch, undefined),
       },
       personal: {
         ...BASE.personal,
@@ -271,6 +293,7 @@ export const profileApi = {
         nationality: pick(adm.citizenship, BASE.personal.nationality),
         motherTongue: pick(adm.mother_tongue, BASE.personal.motherTongue),
         hobbies: pick(add.hobbies_and_interests, BASE.personal.hobbies),
+        careerObjective: pick(add.career_objective, undefined),
         videoResume: pick(sp?.video_resume?.resume_video, BASE.personal.videoResume),
         languages:
           langs && langs.length
@@ -287,13 +310,19 @@ export const profileApi = {
       contact: {
         ...BASE.contact,
         collegeEmail: pick(sp?.email, BASE.contact.collegeEmail),
+        personalEmail: pick(add.personal_email, BASE.contact.personalEmail),
         personalEmailVerified:
-          sp?.email_verified != null
-            ? Boolean(sp.email_verified)
+          add.personal_email_is_verified != null
+            ? Boolean(add.personal_email_is_verified)
             : BASE.contact.personalEmailVerified,
         phone: pick(sp?.mobile_number, BASE.contact.phone),
         phoneVerified:
           sp?.mobile_verified != null ? Boolean(sp.mobile_verified) : BASE.contact.phoneVerified,
+        altPhone: pick(add.alternate_mobile, BASE.contact.altPhone),
+        altPhoneVerified:
+          add.alternate_mobile_is_verified != null
+            ? Boolean(add.alternate_mobile_is_verified)
+            : BASE.contact.altPhoneVerified,
         current: pick(clean(adm.present_address), BASE.contact.current),
         permanent: pick(clean(adm.permanent_address), BASE.contact.permanent),
       },
@@ -310,7 +339,15 @@ export const profileApi = {
       },
       hostel: {
         ...BASE.hostel,
-        resident: adm.hosteller_status === 1 || adm.hosteller_status === '1',
+        resident: isHosteller(adm.hosteller_status),
+        // Map backend int/string → the UI's 'Hosteller'/'Day Scholar' label.
+        status:
+          adm.hosteller_status == null || adm.hosteller_status === ''
+            ? undefined
+            : isHosteller(adm.hosteller_status)
+              ? 'Hosteller'
+              : 'Day Scholar',
+        boardingPlace: pick(adm.boarding_place, undefined),
       },
       education: edu ? edu.map(mapEducation) : BASE.education,
       experience: exp ? exp.map(mapExperience) : BASE.experience,
@@ -330,14 +367,18 @@ export const profileApi = {
       },
       academics: {
         ...BASE.academics,
+        // All from academicSnapshot. rank/classSize have no source yet → stay at base (0).
         cgpa: snap?.cgpa ?? BASE.academics.cgpa,
-        creditsEarned: snap?.credits_completed ?? BASE.academics.creditsEarned,
-        creditsRequired: snap?.credits_total ?? BASE.academics.creditsRequired,
-        backlogs: snap?.backlogs ?? BASE.academics.backlogs,
-        classRank: snap?.rank ?? BASE.academics.classRank,
-        classSize: snap?.class_strength ?? BASE.academics.classSize,
+        creditsEarned: snap?.total_credits_earned ?? BASE.academics.creditsEarned,
+        creditsRequired: snap?.total_credits ?? BASE.academics.creditsRequired,
+        backlogs: snap?.backlog_count ?? BASE.academics.backlogs,
+        classRank: BASE.academics.classRank, // rank dropped from the flow (→ points later)
+        classSize: BASE.academics.classSize,
+        semesters: semesters.length ? semesters : BASE.academics.semesters,
       },
-      attendance: { overall: snap?.attendance_percentage ?? BASE.attendance?.overall ?? 0 },
+      // attendance_percentage comes from getProfile. Keep null distinct from 0 so the
+      // UI can show "0%" for a real zero but "—" when the value is genuinely absent.
+      attendance: { overall: sp?.attendance_percentage ?? null },
     };
   },
 
@@ -349,6 +390,13 @@ export const profileApi = {
     const mother = g('mother');
     const father = g('father');
     const guardian = g('guardian');
+    // Phone columns are varchar(10) on the backend — send plain digits (last 10), never
+    // the display-formatted "+91 98765 43210" which gets truncated to 10 chars and corrupts.
+    const phone10 = (v?: string): string | undefined => {
+      if (v == null) return undefined;
+      const d = v.replace(/\D/g, '');
+      return d.length > 10 ? d.slice(-10) : d;
+    };
     const body = form({
       name: input.identity.name,
       gender: input.personal.gender,
@@ -360,21 +408,43 @@ export const profileApi = {
       present_address: input.contact.current,
       permanent_address: input.contact.permanent,
       mother_name: mother?.name,
-      mother_mobile: mother?.phone,
+      mother_email: mother?.email,
+      mother_mobile: phone10(mother?.phone),
       mother_occupation: mother?.occupation,
+      mother_designation_office_name: mother?.designation,
+      mother_yearly_income: mother?.income,
       father_name: father?.name,
-      father_mobile: father?.phone,
+      father_email: father?.email,
+      father_mobile: phone10(father?.phone),
       father_occupation: father?.occupation,
+      father_designation_office_name: father?.designation,
+      father_yearly_income: father?.income,
       guardian_name: guardian?.name,
-      guardian_mobile: guardian?.phone,
+      guardian_email: guardian?.email,
+      guardian_mobile: phone10(guardian?.phone),
       guardian_occupation: guardian?.occupation,
+      guardian_designation_office_name: guardian?.designation,
+      guardian_yearly_income: guardian?.income,
       section: input.identity.section,
+      academic_year: input.identity.academicYear,
+      current_semester: input.identity.currentSemester,
+      branch: input.identity.branchCode,
+      // Backend stores an int flag (1 = hosteller, 0 = day scholar).
+      hosteller_status: input.hostel.status
+        ? input.hostel.status === 'Hosteller'
+          ? '1'
+          : '0'
+        : undefined,
+      boarding_place: input.hostel.boardingPlace,
       linkedin_url: input.links.linkedin,
       github_url: input.links.github,
       additional_professional_links: input.links.portfolio,
+      career_objective: input.personal.careerObjective,
       hobbies_and_interests: input.personal.hobbies,
+      personal_email: input.contact.personalEmail,
+      alternate_mobile: phone10(input.contact.altPhone),
       emergency_contact_name: input.emergency.name,
-      emergency_contact_number: input.emergency.phone,
+      emergency_contact_number: phone10(input.emergency.phone),
     });
     await api.post('/user/v3/updateProfile', body, { headers: FORM_HEADERS });
     return input;

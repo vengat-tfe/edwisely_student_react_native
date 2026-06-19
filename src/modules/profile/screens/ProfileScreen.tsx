@@ -14,7 +14,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 
 import { Loader, Touchable } from '@core/components';
-import { showConfirm, showToast } from '@core/utils';
+import { showToast } from '@core/utils';
 
 import {
   AddBtn,
@@ -34,17 +34,17 @@ import {
   PRow,
   ResumeBuilder,
   Ring,
+  VideoModal,
 } from '../components';
 import {
   useAddVideoResume,
-  useDeleteDocument,
   useDeleteResume,
   useDeleteVideoResume,
   useGenerateResume,
+  useUpdateResumeStatus,
   useProfile,
   useResumes,
   useResumeTemplates,
-  useSaveDraftResume,
   useSaveProfile,
   useSaveSections,
   useUpdateEmail,
@@ -172,37 +172,47 @@ export const ProfileScreen = (): JSX.Element => {
   const addVideoMut = useAddVideoResume();
   const delVideoMut = useDeleteVideoResume();
   const picMut = useUpdateProfilePic();
-  const delDocMut = useDeleteDocument();
   const { data: resumesRaw } = useResumes();
   const { data: templatesRaw } = useResumeTemplates();
   const genMut = useGenerateResume();
-  const draftMut = useSaveDraftResume();
   const updResMut = useUpdateResume();
+  const resStatusMut = useUpdateResumeStatus();
   const delResMut = useDeleteResume();
 
   const [P, setP] = useState<StudentProfile | null>(null);
   const [orig, setOrig] = useState<StudentProfile | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<StudentProfile | null>(null);
+  // Sync the displayed profile from the query on first load AND on every refetch (e.g.
+  // after a profile-pic / write invalidation) — but never while editing, so we don't
+  // clobber the in-progress draft.
   useEffect(() => {
-    if (data && !P) {
+    if (data && !editing) {
       setP(data);
       setOrig(data);
     }
-  }, [data, P]);
-
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState<StudentProfile | null>(null);
+  }, [data, editing]);
   const [triedSave, setTriedSave] = useState(false);
   const [tab, setTab] = useState<TabKey>('basic');
   const [resume, setResume] = useState(false);
   const [doc, setDoc] = useState<string | null>(null);
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [otp, setOtp] = useState<{
     field: 'personalEmail' | 'phone';
     channel: 'sms' | 'email';
     target: string;
   } | null>(null);
   // Résumés + templates come from the backend; the builder writes back via callbacks.
-  const resumeTemplates = useMemo<{ id: number; name: string }[]>(
-    () => ((templatesRaw ?? []) as ApiResumeTemplate[]).map((t) => ({ id: t.id, name: t.name })),
+  const resumeTemplates = useMemo<
+    { id: number; name: string; category?: string; template_key?: string }[]
+  >(
+    () =>
+      ((templatesRaw ?? []) as ApiResumeTemplate[]).map((t) => ({
+        id: t.id,
+        name: t.name,
+        category: t.category,
+        template_key: t.template_key,
+      })),
     [templatesRaw],
   );
   const resumes = useMemo<ResumeEntry[]>(
@@ -224,34 +234,29 @@ export const ProfileScreen = (): JSX.Element => {
     title: string;
     selection: string;
     draft: boolean;
-  }): Promise<number | undefined> => {
+  }): Promise<{ resumeId?: number; pdfUrl?: string } | undefined> => {
     const input = {
       template_id: String(args.templateId),
       title: args.title,
       selection: args.selection,
     };
-    const ridOf = (res: unknown): number | undefined =>
-      (res as { data?: { resume_id?: number } })?.data?.resume_id;
-    // Server-side PDF generation (generate/update) currently 500s on the backend, so on
-    // failure we still persist the résumé as a draft — the in-app "Download PDF" makes the
-    // real file locally regardless.
+    const dataOf = (res: unknown): { resume_id?: number; pdf_url?: string } =>
+      (res as { data?: { resume_id?: number; pdf_url?: string } })?.data ?? {};
+    // generate/update always produce a "draft" + PDF; the status endpoint flips draft↔saved.
+    let rid: number | undefined;
+    let pdfUrl: string | undefined;
     if (args.resumeId != null) {
-      try {
-        await updResMut.mutateAsync({ id: args.resumeId, ...input });
-      } catch {
-        await draftMut.mutateAsync(input);
-        showToast('Saved (server PDF unavailable — use Download PDF)');
-      }
-      return args.resumeId;
+      const d = dataOf(await updResMut.mutateAsync({ id: args.resumeId, ...input }));
+      rid = args.resumeId;
+      pdfUrl = d.pdf_url;
+    } else {
+      const d = dataOf(await genMut.mutateAsync(input));
+      rid = d.resume_id;
+      pdfUrl = d.pdf_url;
     }
-    if (args.draft) return ridOf(await draftMut.mutateAsync(input));
-    try {
-      return ridOf(await genMut.mutateAsync(input));
-    } catch {
-      const res = await draftMut.mutateAsync(input);
-      showToast('Saved (server PDF unavailable — use Download PDF)');
-      return ridOf(res);
-    }
+    if (rid != null)
+      await resStatusMut.mutateAsync({ id: rid, status: args.draft ? 'draft' : 'saved' });
+    return { resumeId: rid, pdfUrl };
   };
   const deleteResume = async (rid: number): Promise<void> => {
     await delResMut.mutateAsync(rid);
@@ -455,6 +460,11 @@ export const ProfileScreen = (): JSX.Element => {
       });
       const a = res.canceled ? undefined : res.assets?.[0];
       if (!a) return;
+      // Show the picked image immediately (the refetch later swaps in the S3 url).
+      const setPhoto = (photo: string) => (prof: StudentProfile | null) =>
+        prof ? { ...prof, identity: { ...prof.identity, photo } } : prof;
+      setP(setPhoto(a.uri));
+      setDraft(setPhoto(a.uri));
       await picMut.mutateAsync({
         uri: a.uri,
         name: a.fileName ?? 'profile.jpg',
@@ -507,26 +517,6 @@ export const ProfileScreen = (): JSX.Element => {
       showToast('Could not upload the document');
     }
   };
-  const deleteDocument = (id: number | undefined, label: string): void => {
-    if (id == null) return;
-    showConfirm({
-      title: 'Delete document',
-      message: `Remove "${label}"? This can't be undone.`,
-      confirmText: 'Delete',
-      destructive: true,
-      onConfirm: () => {
-        void (async () => {
-          try {
-            await delDocMut.mutateAsync(id);
-            showToast('Document deleted');
-          } catch {
-            // failure already surfaced via the global error popup
-          }
-        })();
-      },
-    });
-  };
-
   const pendingFor = (path: string): boolean =>
     !!P &&
     !!orig &&
@@ -545,10 +535,13 @@ export const ProfileScreen = (): JSX.Element => {
   const id = P.identity;
   const ac = P.academics;
   const heroStats = [
-    { v: String(ac.cgpa), l: 'CGPA' },
-    { v: '#' + ac.classRank, l: 'Rank' },
-    { v: P.attendance ? P.attendance.overall + '%' : '86%', l: 'Attend' },
-    { v: String(ac.creditsEarned), l: 'Credits' },
+    { v: ac.cgpa ? String(ac.cgpa) : '—', l: 'CGPA' },
+    { v: ac.classRank ? '#' + ac.classRank : '—', l: 'Rank' },
+    {
+      v: P.attendance && P.attendance.overall != null ? P.attendance.overall + '%' : '—',
+      l: 'Attend',
+    },
+    { v: ac.creditsEarned ? String(ac.creditsEarned) : '—', l: 'Credits' },
   ];
 
   return (
@@ -630,7 +623,7 @@ export const ProfileScreen = (): JSX.Element => {
             <View style={styles.heroPills}>
               <View style={styles.heroPill}>
                 <Text style={styles.heroPillText}>
-                  Sem {id.semester} · Sec {id.section}
+                  Sem {id.semester || '—'} · Sec {id.section}
                 </Text>
               </View>
               <View style={styles.heroPill}>
@@ -721,6 +714,7 @@ export const ProfileScreen = (): JSX.Element => {
             setDoc={setDoc}
             onAddVideo={pickVideoResume}
             onRemoveVideo={removeVideoResume}
+            onPlayVideo={setVideoUrl}
           />
         ) : null}
         {tab === 'education' ? (
@@ -770,9 +764,7 @@ export const ProfileScreen = (): JSX.Element => {
             setDoc={setDoc}
           />
         ) : null}
-        {tab === 'admin' ? (
-          <AdminTab P={P} onUploadDocument={uploadDocument} onDeleteDocument={deleteDocument} />
-        ) : null}
+        {tab === 'admin' ? <AdminTab P={P} onUploadDocument={uploadDocument} /> : null}
       </ScrollView>
 
       {resume ? (
@@ -786,6 +778,7 @@ export const ProfileScreen = (): JSX.Element => {
         />
       ) : null}
       {doc ? <DocPreview file={doc} onClose={() => setDoc(null)} /> : null}
+      {videoUrl ? <VideoModal url={videoUrl} onClose={() => setVideoUrl(null)} /> : null}
       {otp ? (
         <OtpVerify
           channel={otp.channel}
@@ -829,11 +822,13 @@ const BasicTab = ({
   pendingFor,
   onAddVideo,
   onRemoveVideo,
+  onPlayVideo,
 }: TabProps & {
   verifyField: (f: 'personalEmail' | 'phone', c: 'sms' | 'email') => void;
   pendingFor: (path: string) => boolean;
   onAddVideo: () => void;
   onRemoveVideo: () => void;
+  onPlayVideo: (url: string) => void;
 }): JSX.Element => (
   <>
     <PCard title="Identity" icon={Icon.user} locked>
@@ -933,16 +928,26 @@ const BasicTab = ({
             <Icon.play size={16} color={ORANGE.solid} />
           </View>
           <Text style={styles.videoName} numberOfLines={1}>
-            {D.personal.videoResume}
+            {/^https?:\/\//.test(D.personal.videoResume)
+              ? (D.personal.videoResume.split('/').pop()?.split('?')[0] ?? 'Video résumé')
+              : D.personal.videoResume}
           </Text>
           {editing ? (
             <Touchable accessibilityLabel="Remove video" onPress={onRemoveVideo}>
               <Icon.x size={15} color={ST.danger} />
             </Touchable>
           ) : (
-            <View style={styles.videoPlay}>
+            <Touchable
+              accessibilityLabel="Play video résumé"
+              onPress={() => {
+                const url = P.personal.videoResume;
+                if (url && /^https?:\/\//.test(url)) onPlayVideo(url);
+                else showToast('Video will be playable after it finishes uploading');
+              }}
+              style={styles.videoPlay}
+            >
               <Icon.play size={13} color={T.muted} />
-            </View>
+            </Touchable>
           )}
         </View>
       ) : (
@@ -1174,14 +1179,22 @@ const EducationTab = ({
           </View>
         ))}
       </View>
-      <View style={[styles.chipsWrap, { marginTop: 11 }]}>
-        <Text style={[styles.statusChip, { color: ST.success, backgroundColor: ST.successSoft }]}>
-          {P.academics.standing}
-        </Text>
-        <Text style={[styles.statusChip, { color: TEAL.ink, backgroundColor: TEAL.soft }]}>
-          {P.academics.honours}
-        </Text>
-      </View>
+      {[P.academics.standing, P.academics.honours].some((v) => v && v !== '—') ? (
+        <View style={[styles.chipsWrap, { marginTop: 11 }]}>
+          {P.academics.standing && P.academics.standing !== '—' ? (
+            <Text
+              style={[styles.statusChip, { color: ST.success, backgroundColor: ST.successSoft }]}
+            >
+              {P.academics.standing}
+            </Text>
+          ) : null}
+          {P.academics.honours && P.academics.honours !== '—' ? (
+            <Text style={[styles.statusChip, { color: TEAL.ink, backgroundColor: TEAL.soft }]}>
+              {P.academics.honours}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
     </PCard>
 
     <PCard title="Education history" icon={Icon.book}>
@@ -1224,6 +1237,7 @@ const EducationTab = ({
               <MFile
                 file={e.file}
                 onChange={(v) => set(`education.${i}.file`, v)}
+                onPick={(f) => set(`education.${i}.newFile`, f)}
                 label="Marksheet / certificate"
               />
             </EditItem>
@@ -1365,6 +1379,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
               <MFile
                 file={e.file}
                 onChange={(v) => set(`experience.${i}.file`, v)}
+                onPick={(f) => set(`experience.${i}.newFile`, f)}
                 label="Offer / completion letter"
               />
             </EditItem>
@@ -1436,6 +1451,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
               <MFile
                 file={p.file}
                 onChange={(v) => set(`projects.${i}.file`, v)}
+                onPick={(f) => set(`projects.${i}.newFile`, f)}
                 label="Report / documentation"
               />
             </EditItem>
@@ -1649,6 +1665,7 @@ const AwardsTab = ({
               <MFile
                 file={a.file}
                 onChange={(v) => set(`achievements.awards.${i}.file`, v)}
+                onPick={(f) => set(`achievements.awards.${i}.newFile`, f)}
                 label="Certificate"
               />
             </EditItem>
@@ -1719,6 +1736,7 @@ const AwardsTab = ({
               <MFile
                 file={c.file}
                 onChange={(v) => set(`achievements.certifications.${i}.file`, v)}
+                onPick={(f) => set(`achievements.certifications.${i}.newFile`, f)}
                 label="Certificate"
               />
             </EditItem>
@@ -1813,6 +1831,7 @@ const AwardsTab = ({
               <MFile
                 file={a.file}
                 onChange={(v) => set(`achievements.activities.${i}.file`, v)}
+                onPick={(f) => set(`achievements.activities.${i}.newFile`, f)}
                 label="Proof / certificate"
               />
             </EditItem>
@@ -1884,11 +1903,9 @@ const AwardsTab = ({
 const AdminTab = ({
   P,
   onUploadDocument,
-  onDeleteDocument,
 }: {
   P: StudentProfile;
   onUploadDocument: () => void;
-  onDeleteDocument: (id: number | undefined, label: string) => void;
 }): JSX.Element => (
   <>
     <PCard title="Fees" icon={Icon.grid} locked>
@@ -1985,13 +2002,6 @@ const AdminTab = ({
           ) : (
             <Text style={styles.awaitingPill}>Awaiting</Text>
           )}
-          <Touchable
-            accessibilityLabel={`Delete ${d.name}`}
-            onPress={() => onDeleteDocument(d.id, d.name)}
-            style={styles.docDelBtn}
-          >
-            <Icon.x size={13} color={ST.danger} />
-          </Touchable>
         </View>
       ))}
       <Touchable
@@ -2577,15 +2587,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   docName: { flex: 1, fontSize: 13, color: T.ink },
-  docDelBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: T.line,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   verifiedPill: {
     flexDirection: 'row',
     alignItems: 'center',

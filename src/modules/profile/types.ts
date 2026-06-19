@@ -17,6 +17,10 @@ export interface Identity {
   batch: string;
   status: string;
   mode: string;
+  // additional_details (editable)
+  academicYear?: string;
+  currentSemester?: string;
+  branchCode?: string;
 }
 
 export interface Language {
@@ -38,6 +42,7 @@ export interface Personal {
   videoResume: string | null;
   languages: Language[];
   hobbies: string;
+  careerObjective?: string;
 }
 
 export interface Contact {
@@ -47,6 +52,7 @@ export interface Contact {
   phone: string;
   phoneVerified: boolean;
   altPhone: string;
+  altPhoneVerified?: boolean;
   current: string;
   permanent: string;
 }
@@ -54,7 +60,10 @@ export interface Contact {
 export interface Guardian {
   rel: string;
   name: string;
+  email?: string;
   occupation: string;
+  designation?: string;
+  income?: string;
   phone: string;
   primary?: boolean;
 }
@@ -110,6 +119,9 @@ export interface Hostel {
   type: string;
   warden: string;
   mess: string;
+  /** Raw admission `hosteller_status` (e.g. "Day Scholar"/"Hosteller") + boarding place. */
+  status?: string;
+  boardingPlace?: string;
 }
 
 export interface IssuedBook {
@@ -132,6 +144,13 @@ export interface DocumentRow {
   verified: boolean;
 }
 
+/** A freshly-picked local file (from the picker) staged for upload on save. */
+export interface PickedFile {
+  uri: string;
+  name: string;
+  type: string;
+}
+
 export interface Certification {
   /** Backend row id (present once loaded) — drives update vs add vs delete on save. */
   id?: number;
@@ -141,6 +160,7 @@ export interface Certification {
   file: string | null;
   /** Existing attachment ids, preserved on update. */
   fileIds?: number[];
+  newFile?: PickedFile;
 }
 
 export interface Activity {
@@ -154,6 +174,7 @@ export interface Activity {
   desc: string;
   file: string | null;
   fileIds?: number[];
+  newFile?: PickedFile;
 }
 
 export interface Award {
@@ -166,6 +187,7 @@ export interface Award {
   file: string | null;
   category?: string;
   fileIds?: number[];
+  newFile?: PickedFile;
 }
 
 export interface Achievements {
@@ -188,6 +210,7 @@ export interface Education {
   current?: boolean;
   file: string | null;
   fileIds?: number[];
+  newFile?: PickedFile;
   /** Not shown in the edit form; carried through so updates don't wipe it. */
   description?: string;
   // Populated only while editing (split from `period`); folded back on save.
@@ -237,6 +260,7 @@ export interface Experience {
   bullets: string[];
   file: string | null;
   fileIds?: number[];
+  newFile?: PickedFile;
   type?: string;
 }
 
@@ -248,6 +272,7 @@ export interface Project {
   bullets: string[];
   file: string | null;
   fileIds?: number[];
+  newFile?: PickedFile;
 }
 
 export interface StudentProfile {
@@ -271,7 +296,7 @@ export interface StudentProfile {
   links: ProfileLinks;
   experience: Experience[];
   projects: Project[];
-  attendance?: { overall: number };
+  attendance?: { overall: number | null };
 }
 
 // A résumé entry managed inside the résumé builder.
@@ -318,36 +343,54 @@ export type ProfileStackParamList = {
 // scalar shapes); the mapper falls back to the fake base for anything missing.
 
 export interface ApiAdmissionDetails {
-  registration_number?: string;
-  dob?: string;
-  age?: number;
-  blood_group?: string;
-  mother_tongue?: string;
-  citizenship?: string;
-  present_address?: string;
-  permanent_address?: string;
-  hosteller_status?: string | number; // 1 = hosteller
+  registration_number?: string | null;
+  dob?: string | null;
+  age?: number | null;
+  gender?: string | null;
+  blood_group?: string | null;
+  mother_tongue?: string | null;
+  citizenship?: string | null;
+  present_address?: string | null;
+  permanent_address?: string | null;
+  hosteller_status?: string | number | null; // 1 / "Day Scholar" / "Hosteller"
   boarding_place?: string | null;
-  mother_name?: string;
-  mother_mobile?: string;
-  mother_occupation?: string;
-  father_name?: string;
-  father_mobile?: string;
-  father_occupation?: string;
-  guardian_name?: string;
-  guardian_mobile?: string;
-  guardian_occupation?: string;
+  mother_name?: string | null;
+  mother_email?: string | null;
+  mother_mobile?: string | null;
+  mother_occupation?: string | null;
+  mother_designation_office_name?: string | null;
+  mother_yearly_income?: string | null;
+  father_name?: string | null;
+  father_email?: string | null;
+  father_mobile?: string | null;
+  father_occupation?: string | null;
+  father_designation_office_name?: string | null;
+  father_yearly_income?: string | null;
+  guardian_name?: string | null;
+  guardian_email?: string | null;
+  guardian_mobile?: string | null;
+  guardian_occupation?: string | null;
+  guardian_designation_office_name?: string | null;
+  guardian_yearly_income?: string | null;
+  language?: string | null;
 }
 
 export interface ApiAdditionalDetails {
-  section?: string;
-  academic_year?: string;
-  linkedin_url?: string;
-  github_url?: string;
-  additional_professional_links?: string;
-  hobbies_and_interests?: string;
-  emergency_contact_number?: string;
-  emergency_contact_name?: string;
+  section?: string | null;
+  academic_year?: string | number | null;
+  current_semester?: string | null;
+  branch?: string | null;
+  linkedin_url?: string | null;
+  github_url?: string | null;
+  additional_professional_links?: string | null;
+  career_objective?: string | null;
+  hobbies_and_interests?: string | null;
+  emergency_contact_number?: string | null;
+  emergency_contact_name?: string | null;
+  personal_email?: string | null;
+  alternate_mobile?: string | null;
+  personal_email_is_verified?: number | boolean | null;
+  alternate_mobile_is_verified?: number | boolean | null;
 }
 
 export interface ApiStudentProfile {
@@ -360,6 +403,8 @@ export interface ApiStudentProfile {
   mobile_number?: string;
   summary?: string;
   course_title?: string;
+  semester_id?: number;
+  attendance_percentage?: number;
   // Some flags come back as 0/1 ints rather than booleans.
   mobile_verified?: boolean | number;
   email_verified?: boolean | number;
@@ -422,6 +467,8 @@ export interface ApiProject {
   id: number;
   title: string;
   description?: string;
+  tech_stack?: string | null;
+  link?: string | null;
   from_year?: string;
   to_year?: string;
   company?: string;
@@ -502,4 +549,18 @@ export interface ApiAcademicSnapshot {
   backlogs: number;
   rank: number;
   class_strength: number;
+}
+
+// Newer GET /user/v3/academicSnapshot — adds per-semester SGPA for the chart.
+export interface ApiSemesterSgpa {
+  semester_id: number;
+  display_name: string;
+  sgpa: number;
+}
+export interface ApiAcademicSnapshotV2 {
+  cgpa: number | null;
+  total_credits: number;
+  total_credits_earned: number;
+  backlog_count: number;
+  semester_wise_sgpa: ApiSemesterSgpa[];
 }

@@ -30,10 +30,15 @@ import type {
   Education,
   Experience,
   Language,
+  PickedFile,
   Project,
   SkillGroup,
   SkillItem,
 } from '../types';
+
+// A freshly-picked attachment, if any, as the upload list for add/update endpoints.
+const filesOf = (item: { newFile?: PickedFile }): PickedFile[] =>
+  item.newFile ? [item.newFile] : [];
 
 // ── generic diff by backend id ──
 interface WithId {
@@ -116,22 +121,18 @@ const expInput = (e: Experience): ExperienceInput => {
     is_current: ongoing ? 1 : 0,
   };
 };
-const projInput = (p: Project): ProjectInput => {
-  const [company, location] = splitPair(p.tech);
-  const descText = [p.bullets.filter(Boolean).join('\n'), p.link ? `Link: ${p.link}` : '']
-    .filter(Boolean)
-    .join('\n');
-  return {
-    title: ne(p.name),
-    description: ne(descText, p.name),
-    // The project form has no date inputs, but the API requires them.
-    from_date: ne(undefined),
-    to: ne(undefined),
-    company: ne(company),
-    location: ne(location),
-    team: '[]',
-  };
-};
+const projInput = (p: Project): ProjectInput => ({
+  title: ne(p.name),
+  description: ne(p.bullets.filter(Boolean).join('\n'), p.name),
+  tech_stack: (p.tech ?? '').trim(),
+  link: (p.link ?? '').trim(),
+  // The project form has no date / company / location inputs; API requires the dates.
+  from_date: ne(undefined),
+  to: ne(undefined),
+  company: '',
+  location: '',
+  team: '[]',
+});
 const awardInput = (a: Award): AchievementInput => ({
   type: a.category || 'Other',
   title: ne(a.title),
@@ -164,32 +165,40 @@ const actInput = (a: Activity): ActivityInput => {
 export const saveEducation = (orig: Education[], next: Education[]): Promise<unknown> => {
   const { added, updated, removed } = diffById(orig, next);
   return runAll([
-    ...added.map((e) => profileWriteApi.addEducation(eduInput(e))),
-    ...updated.map((e) => profileWriteApi.updateEducation(e.id!, eduInput(e), e.fileIds ?? [])),
+    ...added.map((e) => profileWriteApi.addEducation(eduInput(e), filesOf(e))),
+    ...updated.map((e) =>
+      profileWriteApi.updateEducation(e.id!, eduInput(e), e.fileIds ?? [], filesOf(e)),
+    ),
     ...removed.map((id) => profileWriteApi.deleteEducation(id)),
   ]);
 };
 export const saveExperience = (orig: Experience[], next: Experience[]): Promise<unknown> => {
   const { added, updated, removed } = diffById(orig, next);
   return runAll([
-    ...added.map((e) => profileWriteApi.addExperience(expInput(e))),
-    ...updated.map((e) => profileWriteApi.updateExperience(e.id!, expInput(e), e.fileIds ?? [])),
+    ...added.map((e) => profileWriteApi.addExperience(expInput(e), filesOf(e))),
+    ...updated.map((e) =>
+      profileWriteApi.updateExperience(e.id!, expInput(e), e.fileIds ?? [], filesOf(e)),
+    ),
     ...removed.map((id) => profileWriteApi.deleteExperience(id)),
   ]);
 };
 export const saveProjects = (orig: Project[], next: Project[]): Promise<unknown> => {
   const { added, updated, removed } = diffById(orig, next);
   return runAll([
-    ...added.map((p) => profileWriteApi.addProject(projInput(p))),
-    ...updated.map((p) => profileWriteApi.updateProject(p.id!, projInput(p), p.fileIds ?? [])),
+    ...added.map((p) => profileWriteApi.addProject(projInput(p), filesOf(p))),
+    ...updated.map((p) =>
+      profileWriteApi.updateProject(p.id!, projInput(p), p.fileIds ?? [], filesOf(p)),
+    ),
     ...removed.map((id) => profileWriteApi.deleteProject(id)),
   ]);
 };
 export const saveAwards = (orig: Award[], next: Award[]): Promise<unknown> => {
   const { added, updated, removed } = diffById(orig, next);
   return runAll([
-    ...added.map((a) => profileWriteApi.addAchievement(awardInput(a))),
-    ...updated.map((a) => profileWriteApi.updateAchievement(a.id!, awardInput(a), a.fileIds ?? [])),
+    ...added.map((a) => profileWriteApi.addAchievement(awardInput(a), filesOf(a))),
+    ...updated.map((a) =>
+      profileWriteApi.updateAchievement(a.id!, awardInput(a), a.fileIds ?? [], filesOf(a)),
+    ),
     ...removed.map((id) => profileWriteApi.deleteAchievement(id)),
   ]);
 };
@@ -199,9 +208,9 @@ export const saveCertifications = (
 ): Promise<unknown> => {
   const { added, updated, removed } = diffById(orig, next);
   return runAll([
-    ...added.map((c) => profileWriteApi.addCertification(certInput(c))),
+    ...added.map((c) => profileWriteApi.addCertification(certInput(c), filesOf(c))),
     ...updated.map((c) =>
-      profileWriteApi.updateCertification(c.id!, certInput(c), c.fileIds ?? []),
+      profileWriteApi.updateCertification(c.id!, certInput(c), c.fileIds ?? [], filesOf(c)),
     ),
     ...removed.map((id) => profileWriteApi.deleteCertification(id)),
   ]);
@@ -209,8 +218,10 @@ export const saveCertifications = (
 export const saveActivities = (orig: Activity[], next: Activity[]): Promise<unknown> => {
   const { added, updated, removed } = diffById(orig, next);
   return runAll([
-    ...added.map((a) => profileWriteApi.addActivity(actInput(a))),
-    ...updated.map((a) => profileWriteApi.updateActivity(a.id!, actInput(a), a.fileIds ?? [])),
+    ...added.map((a) => profileWriteApi.addActivity(actInput(a), filesOf(a))),
+    ...updated.map((a) =>
+      profileWriteApi.updateActivity(a.id!, actInput(a), a.fileIds ?? [], filesOf(a)),
+    ),
     ...removed.map((id) => profileWriteApi.deleteActivity(id)),
   ]);
 };

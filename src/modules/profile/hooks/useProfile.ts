@@ -140,13 +140,14 @@ const useResumeWrite = <V>(fn: (v: V) => Promise<unknown>, silent = false) => {
   });
 };
 export const useGenerateResume = () =>
-  useResumeWrite((f: ResumeInput) => profileWriteApi.generateResume(f), true);
-export const useSaveDraftResume = () =>
-  useResumeWrite((f: ResumeInput) => profileWriteApi.saveDraftResume(f));
+  useResumeWrite((f: ResumeInput) => profileWriteApi.generateResume(f));
 export const useUpdateResume = () =>
-  useResumeWrite(
-    ({ id, ...f }: ResumeInput & { id: number }) => profileWriteApi.updateResume(id, f),
-    true,
+  useResumeWrite(({ id, ...f }: ResumeInput & { id: number }) =>
+    profileWriteApi.updateResume(id, f),
+  );
+export const useUpdateResumeStatus = () =>
+  useResumeWrite(({ id, status }: { id: number; status: 'draft' | 'saved' }) =>
+    profileWriteApi.updateResumeStatus(id, status),
   );
 export const useDeleteResume = () =>
   useResumeWrite((id: number) => profileWriteApi.deleteResume(id));

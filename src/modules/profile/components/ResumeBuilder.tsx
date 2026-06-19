@@ -2,7 +2,7 @@
 // "Download PDF" generates a real PDF via expo-print and shares it (expo-sharing),
 // replacing the prototype's mocked download.
 import { useState, type ReactNode } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Linking, Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 
@@ -58,15 +58,15 @@ export const ResumeBuilder = ({
 }: {
   profile: StudentProfile;
   resumes: ResumeEntry[];
-  templates: { id: number; name: string }[];
-  /** Save to backend (generate / draft / update); resolves the backend resume id. */
+  templates: { id: number; name: string; category?: string; template_key?: string }[];
+  /** Save to backend (generate / draft / update); resolves the backend id + PDF url. */
   onPersist: (args: {
     resumeId?: number;
     templateId: number;
     title: string;
     selection: string;
     draft: boolean;
-  }) => Promise<number | undefined>;
+  }) => Promise<{ resumeId?: number; pdfUrl?: string } | undefined>;
   onDelete: (resumeId: number) => Promise<void> | void;
   onClose: () => void;
 }): JSX.Element => {
@@ -152,36 +152,63 @@ export const ResumeBuilder = ({
     if (r.resumeId != null) void onDelete(r.resumeId);
   };
 
-  // The backend wants a JSON `selection` of which sections/items to include.
-  // ⚠️ The exact schema isn't documented; this is a best-effort shape — confirm
-  // with the backend on first test and adjust if it 404s ("invalid selection").
+  // Documented `selection` schema (RESUME_API_HANDOFF.md): flat include_* flags plus
+  // *_ids per section. The pick[] booleans line up with each P array (same order), so
+  // map the selected rows back to their backend ids.
+  // Rule: skill_ids/language_ids [] = include ALL; every other *_ids [] = skip section.
+  const selIds = <T extends { id?: number }>(key: string, arr: T[]): number[] =>
+    arr
+      .filter((_, i) => pick[key]?.[i])
+      .map((x) => x.id)
+      .filter((v): v is number => v != null);
   const buildSelection = (): string =>
     JSON.stringify({
-      sections: SECTIONS.filter((s) => has(s.k)).map((s) => s.k),
-      items: Object.fromEntries(
-        SECTIONS.filter((s) => s.items && has(s.k)).map((s) => [
-          s.k,
-          (s.items as string[]).filter((_, i) => pick[s.k]?.[i]),
-        ]),
-      ),
+      include_summary: has('summary'),
+      include_education: has('education'),
+      education_ids: selIds('education', P.education),
+      include_experience: has('experience'),
+      experience_ids: selIds('experience', P.experience),
+      include_skills: has('skills'),
+      skill_ids: selIds('skills', flatSkills),
+      include_languages: false,
+      language_ids: [],
+      include_certifications: has('certs'),
+      certification_ids: selIds('certs', P.achievements.certifications),
+      include_achievements: has('achievements'),
+      achievement_ids: selIds('achievements', P.achievements.awards),
+      include_projects: has('projects'),
+      project_ids: selIds('projects', P.projects),
+      include_activities: false,
+      activity_ids: [],
     });
-  const resolveTemplateId = (): number =>
-    templates.find((t) => t.name.toLowerCase() === T2.label.toLowerCase())?.id ??
-    templates[0]?.id ??
-    1;
+  // Map the chosen local template (key like 'classic'/'minimal') to a real backend
+  // template by category / template_key / name. The backend only ships a couple of
+  // templates, so styles without a backend match fall back to the first one.
+  const resolveTemplateId = (): number => {
+    const k = tpl.toLowerCase();
+    const lc = (s?: string): string => (s ?? '').toLowerCase();
+    const m = templates.find(
+      (t) =>
+        lc(t.category) === k ||
+        lc(t.template_key).includes(k) ||
+        lc(t.name).includes(k) ||
+        lc(t.name).replace(/[\s_]/g, '').includes(k),
+    );
+    return m?.id ?? templates[0]?.id ?? 1;
+  };
 
   const persist = async (status: 'saved' | 'draft'): Promise<void> => {
     if (saving) return;
     setSaving(true);
     try {
-      const newId = await onPersist({
+      const res = await onPersist({
         resumeId: resumeId ?? undefined,
         templateId: resolveTemplateId(),
         title: name.trim() || 'My Resume',
         selection: buildSelection(),
         draft: status === 'draft',
       });
-      if (newId != null) setResumeId(newId);
+      if (res?.resumeId != null) setResumeId(res.resumeId);
       setSavedMsg(status === 'draft' ? 'Saved to drafts' : 'Résumé saved');
       setTimeout(() => setSavedMsg(''), 2200);
     } catch {
@@ -191,15 +218,37 @@ export const ResumeBuilder = ({
     }
   };
 
+  // Per the API doc the backend builds the real templated PDF and returns its S3 url.
+  // Generate (or reuse) that PDF and open it; fall back to a local render only if the
+  // backend didn't return a url.
   const download = async (): Promise<void> => {
+    if (saving) return;
+    setSaving(true);
     try {
-      const { uri } = await Print.printToFileAsync({
-        html: buildHtml(P, T2, has, keep, selCount),
+      // Regenerate on the backend so the PDF reflects the current template/selection,
+      // then open the returned S3 url (the real templated PDF).
+      const res = await onPersist({
+        resumeId: resumeId ?? undefined,
+        templateId: resolveTemplateId(),
+        title: name.trim() || 'My Resume',
+        selection: buildSelection(),
+        draft: true,
       });
+      if (res?.resumeId != null) setResumeId(res.resumeId);
       setDone(true);
-      if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri);
+      if (res?.pdfUrl) {
+        await Linking.openURL(res.pdfUrl);
+      } else {
+        // Fallback: local render if the backend didn't return a url.
+        const { uri } = await Print.printToFileAsync({
+          html: buildHtml(P, T2, has, keep, selCount),
+        });
+        if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri);
+      }
     } catch {
-      showToast('Could not generate the PDF');
+      showToast('Could not open the PDF');
+    } finally {
+      setSaving(false);
     }
   };
 

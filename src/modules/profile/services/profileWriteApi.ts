@@ -180,10 +180,14 @@ export const profileWriteApi = {
   deleteDocument: (id: number) => postForm('/user/v3/deleteDocument', { document_id: id }),
 
   // ── Résumé Manager (v3) ──
+  // generateResume always creates a record with status "draft" (and builds the PDF).
+  // "saved" is set separately via updateResumeStatus (no saveDraftResume anymore).
   generateResume: (f: ResumeInput) => postForm('/user/v3/generateResume', f),
-  saveDraftResume: (f: ResumeInput) => postForm('/user/v3/saveDraftResume', f),
   updateResume: (id: number, f: ResumeInput) =>
     postForm('/user/v3/updateResume', { resume_id: id, ...f }),
+  // status: 'draft' | 'saved' — no PDF regeneration. resume_id=0 targets the latest.
+  updateResumeStatus: (id: number, status: 'draft' | 'saved') =>
+    postForm('/user/v3/updateResumeStatus', { resume_id: id, status }),
   deleteResume: (id: number) => postForm('/user/v3/deleteResume', { resume_id: id }),
 };
 
@@ -210,6 +214,8 @@ export interface ExperienceInput {
 export interface ProjectInput {
   title: string;
   description: string;
+  tech_stack: string;
+  link: string;
   from_date: string;
   to: string;
   company: string;

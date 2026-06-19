@@ -18,3 +18,4 @@ export {
 export { DocPreview } from './DocPreview';
 export { OtpVerify } from './OtpVerify';
 export { ResumeBuilder } from './ResumeBuilder';
+export { VideoModal } from './VideoModal';
