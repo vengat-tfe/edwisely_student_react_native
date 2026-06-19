@@ -13,6 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import CodeEditor, { CodeEditorSyntaxStyles } from '@rivascva/react-native-code-editor';
 import { ExamSessionGuard, useExamSession } from 'react-native-exam-guard';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -86,6 +87,7 @@ const ExamBanner = () => {
   useEffect(() => {
     if (!violations.length) return;
     const latest = violations[violations.length - 1];
+    if (!latest) return;
     if (latest.id === lastViolId.current) return;
     if (!WATCHED_VIOLATIONS.has(latest.type)) return;
 
@@ -248,13 +250,13 @@ const ProblemPane = ({ pi, problem, hintOpen, onToggleHint }: ProblemPaneProps) 
   );
 };
 
-const LANG_TO_HIGHLIGHT: Record<Language, string> = {
+const LANG_TO_HIGHLIGHT = {
   JavaScript: 'javascript',
   Python: 'python',
   Java: 'java',
   'C++': 'cpp',
   C: 'c',
-};
+} as const;
 
 interface CodePaneProps {
   code: string;
@@ -318,6 +320,8 @@ const CodePane = ({
             padding: 4,
             fontFamily: FONTS.mono,
             height: editorHeight,
+            inputLineHeight: 20,
+            highlighterLineHeight: 20,
           }}
         />
       </View>
@@ -1010,7 +1014,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
 
   return (
     <ExamSessionGuard examId={id} candidateId={String(session.numericTestId)} config={{}}>
-      <View style={testStyles.root}>
+      <SafeAreaView style={testStyles.root} edges={['bottom']}>
         <ExamBanner />
         {/* Exam top bar */}
         <View style={testStyles.examTop}>
@@ -1317,7 +1321,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
             </View>
           </Touchable>
         </Modal>
-      </View>
+      </SafeAreaView>
     </ExamSessionGuard>
   );
 };
