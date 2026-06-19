@@ -70,10 +70,66 @@ export interface AdaptiveHistoryEntry {
   timeMs: number;
 }
 
+// ── results (a fixed sample graded attempt — the "Results ready" tiles are static) ──
+export interface ProctorEvent {
+  txt: string;
+  when: string;
+  sev: 'warn' | 'info';
+}
+export interface Proctor {
+  flagged: boolean;
+  warnings: number;
+  events: ProctorEvent[];
+}
+export interface ResultObjQuestion {
+  q: string;
+  options: string[];
+  answer: number;
+  topic: string;
+  bloom: string;
+  sol: string;
+}
+export interface ObjResultData {
+  title: string;
+  course: string;
+  marksPerQ: number;
+  negativeMark: number;
+  totalMarks: number;
+  passPct: number;
+  durationMin: number;
+  sections: ObjectiveSection[];
+  questions: ResultObjQuestion[];
+  answers: (number | null)[];
+  perQ: number[];
+  proctor: Proctor;
+}
+export interface AdaResultEntry {
+  d: Difficulty;
+  bloom: string;
+  correct: boolean;
+  picked: number;
+  timeMs: number;
+  topic: string;
+  q: string;
+  options: string[];
+  answer: number;
+  sol: string;
+}
+export interface AdaResultData {
+  title: string;
+  course: string;
+  durationMin: number;
+  history: AdaResultEntry[];
+  startDifficulty: Difficulty;
+  proctor: Proctor;
+}
+
 export type AssessmentsStackParamList = {
   AssessmentsHome: undefined;
   AssessmentsIntro: { kind: AssessKind };
   ObjectiveExam: undefined;
   AdaptiveExam: undefined;
   AssessmentsSubmitted: { kind: AssessKind; answered: number };
+  ObjectiveResults: undefined;
+  AdaptiveResults: undefined;
 };

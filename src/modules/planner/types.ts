@@ -68,6 +68,8 @@ export interface GoalDTO {
   week_end: string;
   days_left?: number;
   hit?: boolean;
+  /** per-goal progress points (n = running count, logged_at = UTC +Z). */
+  history?: { n: number; logged_at: string }[];
 }
 export interface ActivityDTO {
   id: number;

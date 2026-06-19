@@ -36,6 +36,11 @@ export const Icon = {
   arrowRight: make('M5 12h14M13 6l6 6-6 6'),
   chevronLeft: make('M15 6l-6 6 6 6'),
   chevronRight: make('M9 6l6 6-6 6'),
+  chevronDown: make('M6 9l6 6 6-6'),
+  bulb: make(
+    'M9 18h6M10 21h4',
+    'M12 3a6 6 0 00-4 10c.8.8 1 1.4 1 3h6c0-1.6.2-2.2 1-3a6 6 0 00-4-10z',
+  ),
   play: make('M7 4l13 8-13 8V4z'),
   check: make('M5 12l4 4 10-10'),
   x: make('M6 6l12 12M18 6L6 18'),

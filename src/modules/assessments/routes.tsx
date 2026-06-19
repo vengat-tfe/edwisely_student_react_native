@@ -1,9 +1,11 @@
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 
 import { AdaptiveExamScreen } from './screens/AdaptiveExamScreen';
+import { AdaptiveResultsScreen } from './screens/AdaptiveResultsScreen';
 import { InboxScreen } from './screens/InboxScreen';
 import { IntroScreen } from './screens/IntroScreen';
 import { ObjectiveExamScreen } from './screens/ObjectiveExamScreen';
+import { ObjectiveResultsScreen } from './screens/ObjectiveResultsScreen';
 import { SubmittedScreen } from './screens/SubmittedScreen';
 import type { AssessmentsStackParamList } from './types';
 
@@ -17,5 +19,7 @@ export const AssessmentsNavigator = (): JSX.Element => (
     <Stack.Screen name="ObjectiveExam" component={ObjectiveExamScreen} />
     <Stack.Screen name="AdaptiveExam" component={AdaptiveExamScreen} />
     <Stack.Screen name="AssessmentsSubmitted" component={SubmittedScreen} />
+    <Stack.Screen name="ObjectiveResults" component={ObjectiveResultsScreen} />
+    <Stack.Screen name="AdaptiveResults" component={AdaptiveResultsScreen} />
   </Stack.Navigator>
 );

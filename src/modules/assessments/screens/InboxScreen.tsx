@@ -125,8 +125,14 @@ export const InboxScreen = (): JSX.Element => {
 
         <Eyebrow style={{ marginTop: 4 }}>Results ready</Eyebrow>
         {[OBJ, ADP].map((A) => (
-          // Static tile — no press handler / flow (per the brief).
-          <View key={A.kind} style={[styles.resultTile, { borderColor: `${ST.success}40` }]}>
+          <Touchable
+            key={A.kind}
+            accessibilityLabel={`${A.kindLabel} results`}
+            onPress={() =>
+              navigation.navigate(A.kind === 'obj' ? 'ObjectiveResults' : 'AdaptiveResults')
+            }
+            style={[styles.resultTile, { borderColor: `${ST.success}40` }]}
+          >
             <View style={styles.resultIcon}>
               <Icon.check size={18} color={ST.success} />
             </View>
@@ -140,7 +146,7 @@ export const InboxScreen = (): JSX.Element => {
               View results
             </Chip>
             <Icon.chevronRight size={16} color={T.mutedSoft} />
-          </View>
+          </Touchable>
         ))}
       </ScrollView>
     </View>

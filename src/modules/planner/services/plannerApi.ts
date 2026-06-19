@@ -120,7 +120,8 @@ const mapGoal = (g: GoalDTO): Goal => ({
   label: g?.title ?? '',
   target: g?.target_count ?? 0,
   done: g?.progress_count ?? 0,
-  history: [], // per-goal progress points not in the API yet — mapped later
+  // per-goal progress log (n = running count, logged_at UTC → IST label)
+  history: (g?.history ?? []).map((h) => ({ ts: istLabel(h?.logged_at), n: h?.n ?? 0 })),
   daysLeft: g?.days_left,
   weekStart: g?.week_start,
   weekEnd: g?.week_end,

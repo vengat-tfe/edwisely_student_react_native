@@ -41,6 +41,16 @@ const errText = (e: unknown): string => {
   const d = (e as { details?: unknown })?.details;
   return typeof d === 'string' && d ? d : 'Something went wrong — please try again';
 };
+/** Minutes-since-midnight for a "HH:MM" string. */
+const hmMinutes = (t: string): number => {
+  const [h, m] = t.split(':').map(Number);
+  return (h ?? 0) * 60 + (m ?? 0);
+};
+/** Current minutes-since-midnight. */
+const nowMinutes = (): number => {
+  const n = new Date();
+  return n.getHours() * 60 + n.getMinutes();
+};
 /** Map a HH:MM time to the API's time_of_day enum. */
 const todFromTime = (t: string): string | null => {
   if (!t) return null;
@@ -194,6 +204,8 @@ export const PlannerScreen = (): JSX.Element => {
   const tomorrow = addDays(today0, 1);
   const thisSunday = addDays(today0, 6 - monDow(today0)); // end of this week
   const nextMonday = addDays(thisSunday, 1);
+  // "This week" starts the day AFTER tomorrow — Today/Tomorrow have their own sections.
+  const thisWeekMin = addDays(today0, 2);
 
   const bucket = (p: PlanItem): string => {
     // Mirrors the backend rules. null due → Today; date compared by its parts only
@@ -224,8 +236,13 @@ export const PlannerScreen = (): JSX.Element => {
     else if (sectionDay === 'Tomorrow') setDate(isoDate(tomorrow));
     setAdding(sectionDay);
   };
-  const submit = (_day: string): void => {
+  const submit = (day: string): void => {
     if (!txt.trim() || m.insertTask.isPending) return;
+    // Today bucket: a chosen time must be later than the current time.
+    if (day === 'Today' && time && hmMinutes(time) <= nowMinutes()) {
+      showToast('Pick a time later than now for today');
+      return;
+    }
     // due_datetime is IST-local, no Z (e.g. "2026-06-18T18:00"); time_of_day from the time.
     const dueDatetime = date ? `${date}T${time || '23:59'}` : undefined;
     void m.insertTask
@@ -369,16 +386,21 @@ export const PlannerScreen = (): JSX.Element => {
       <View style={styles.fillRow}>
         {TIME_FILLS.map((t) => {
           const on = time === t.v;
+          // Today: a preset earlier than (or equal to) now can't be selected.
+          const past = day === 'Today' && hmMinutes(t.v) <= nowMinutes();
           return (
             <Touchable
               key={t.v}
               accessibilityLabel={t.label}
-              onPress={() => setTime(t.v)}
+              onPress={() => {
+                if (!past) setTime(t.v);
+              }}
               style={[
                 styles.fillChip,
                 {
                   borderColor: on ? PRIMARY : T.line,
                   backgroundColor: on ? `${PRIMARY}12` : T.surface,
+                  opacity: past ? 0.4 : 1,
                 },
               ]}
             >
@@ -913,7 +935,9 @@ export const PlannerScreen = (): JSX.Element => {
                 ? new Date(date)
                 : adding === 'Later'
                   ? nextMonday
-                  : today0
+                  : adding === 'This week'
+                    ? thisWeekMin
+                    : today0
               : time
                 ? new Date(`2000-01-01T${time}`)
                 : new Date()
@@ -924,19 +948,33 @@ export const PlannerScreen = (): JSX.Element => {
               ? adding === 'Later'
                 ? nextMonday
                 : adding === 'This week'
-                  ? today0
+                  ? thisWeekMin
                   : undefined
               : undefined
           }
-          maximumDate={pick === 'date' && adding === 'This week' ? thisSunday : undefined}
+          maximumDate={
+            pick === 'date' && adding === 'This week'
+              ? // guard against an inverted range late in the week (min > Sunday)
+                thisSunday.getTime() >= thisWeekMin.getTime()
+                ? thisSunday
+                : thisWeekMin
+              : undefined
+          }
           onChange={(e, d) => {
             setPick(null);
             if (e.type === 'set' && d) {
-              if (pick === 'date') setDate(isoDate(d));
-              else
+              if (pick === 'date') {
+                setDate(isoDate(d));
+              } else {
+                // Today: reject a time at/earlier than now.
+                if (adding === 'Today' && d.getHours() * 60 + d.getMinutes() <= nowMinutes()) {
+                  showToast('Pick a time later than now for today');
+                  return;
+                }
                 setTime(
                   `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
                 );
+              }
             }
           }}
         />

@@ -1,0 +1,462 @@
+// Objective results — 1:1 with the prototype. Tabs: Overview · Topics · Bloom's ·
+// Time · Integrity · Review.
+import { useState } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { Touchable } from '@core/components';
+
+import { cardStyle, GradientFill } from '../components';
+import { OBJ_RESULT } from '../data/results';
+import { Icon } from '../Icons';
+import { accColor, fmtT, objComputed } from '../results/compute';
+import {
+  BarRow,
+  Callout,
+  IntegrityTab,
+  type ReviewItem,
+  ResultHeader,
+  ResultTabs,
+  ReviewTab,
+  Ring,
+  SecLabel,
+  StatCard,
+} from '../results/parts';
+import { FONTS, ORANGE, ST, T } from '../theme';
+
+const GRAD = '#4A2858'; // objective gradient end (prototype TONES.objective.grad)
+const TABS: [string, string][] = [
+  ['overview', 'Overview'],
+  ['topics', 'Topics'],
+  ['bloom', "Bloom's"],
+  ['time', 'Time'],
+  ['integrity', 'Integrity'],
+  ['review', 'Review'],
+];
+
+export const ObjectiveResultsScreen = (): JSX.Element => {
+  const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
+  const tone = ORANGE;
+  const A = OBJ_RESULT;
+  const d = objComputed();
+  const [tab, setTab] = useState('overview');
+
+  const reviewItems: ReviewItem[] = A.questions.map((q, i) => ({
+    q: q.q,
+    options: q.options,
+    answer: q.answer,
+    topic: q.topic,
+    bloom: q.bloom,
+    sol: q.sol,
+    picked: A.answers[i] ?? null,
+    time: A.perQ[i] ?? 0,
+  }));
+
+  return (
+    <View style={styles.screen}>
+      <ResultHeader
+        title="Test results"
+        sub={A.title}
+        rightTop={`${d.pct}%`}
+        rightBottom={`${d.marks}/${A.totalMarks}`}
+        onBack={() => navigation.goBack()}
+        insetsTop={insets.top}
+      />
+      <ResultTabs tabs={TABS} tab={tab} setTab={setTab} tone={tone} />
+
+      <ScrollView
+        contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 28 }]}
+        showsVerticalScrollIndicator={false}
+      >
+        {tab === 'overview' ? (
+          <>
+            {/* gradient hero card */}
+            <View style={styles.heroCard}>
+              <GradientFill from={tone.solid} to={GRAD} />
+              <View style={styles.heroRow}>
+                <Ring
+                  pct={d.pct}
+                  size={76}
+                  stroke={9}
+                  color="#fff"
+                  track="rgba(255,255,255,0.25)"
+                  inner="#fff"
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.heroEyebrow}>{d.passed ? 'Passed' : 'Keep practising'}</Text>
+                  <Text style={styles.heroBig}>
+                    {d.marks} <Text style={styles.heroBigSub}>/ {A.totalMarks}</Text>
+                  </Text>
+                  <Text style={styles.heroSub}>
+                    {d.correct} correct · {d.wrong} wrong · {d.skipped} unanswered
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.heroStats}>
+                {[
+                  [`${d.accAtt}%`, 'Accuracy'],
+                  [fmtT(d.timeUsed), 'Time used'],
+                  [`${A.proctor.warnings}`, 'Flags'],
+                ].map(([v, l]) => (
+                  <View key={l} style={styles.heroStat}>
+                    <Text style={styles.heroStatV}>{v}</Text>
+                    <Text style={styles.heroStatL}>{l}</Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+
+            {/* stat grid */}
+            <View style={styles.statgrid}>
+              <StatCard v={d.correct} l="correct" c={ST.success} />
+              <StatCard v={d.wrong} l="wrong" c={ST.danger} />
+              <StatCard v={d.skipped} l="skipped" c={T.muted} />
+              <StatCard v={`−${(d.wrong * A.negativeMark).toFixed(2)}`} l="penalty" c={ST.danger} />
+              <StatCard v={`${d.accAtt}%`} l="accuracy" c={accColor(d.accAtt)} />
+            </View>
+
+            {/* answer breakdown */}
+            <View style={cardStyle}>
+              <SecLabel label="how you answered" title="Answer breakdown" />
+              <View style={styles.breakBar}>
+                {(
+                  [
+                    [d.correct, ST.success],
+                    [d.wrong, ST.danger],
+                    [d.skipped, T.mutedSoft],
+                  ] as [number, string][]
+                )
+                  .filter((p) => p[0] > 0)
+                  .map((p, i) => (
+                    <View key={i} style={{ flex: p[0], backgroundColor: p[1] }} />
+                  ))}
+              </View>
+              <View style={styles.legendRow}>
+                {(
+                  [
+                    ['Correct', d.correct, ST.success],
+                    ['Wrong', d.wrong, ST.danger],
+                    ['Skipped', d.skipped, T.mutedSoft],
+                  ] as [string, number, string][]
+                ).map(([l, v, c]) => (
+                  <View key={l} style={styles.legendItem}>
+                    <View style={[styles.legendDot, { backgroundColor: c }]} />
+                    <Text style={styles.legendText}>
+                      {l} · <Text style={styles.legendNum}>{v}</Text>
+                    </Text>
+                  </View>
+                ))}
+              </View>
+              <Text style={styles.breakNote}>
+                Marking: +{A.marksPerQ} per correct, −{A.negativeMark} per wrong. Net{' '}
+                <Text style={styles.bold}>
+                  {d.marks}/{A.totalMarks}
+                </Text>
+                , pass mark {A.passPct}%.
+              </Text>
+            </View>
+
+            {/* sections */}
+            <View style={cardStyle}>
+              <SecLabel label="section-wise" title="Performance by section" />
+              {d.bySection.map((s) => (
+                <BarRow
+                  key={s.name}
+                  label={s.name}
+                  sub={`${s.correct}/${s.total}`}
+                  pct={s.pct}
+                  color={accColor(s.pct)}
+                />
+              ))}
+            </View>
+
+            {/* integrity summary */}
+            <View style={cardStyle}>
+              <View style={styles.intSummary}>
+                <View
+                  style={[
+                    styles.intSummaryIcon,
+                    { backgroundColor: A.proctor.warnings > 0 ? ST.warningSoft : ST.successSoft },
+                  ]}
+                >
+                  <Icon.shield size={20} color={A.proctor.warnings > 0 ? ST.warning : ST.success} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text
+                    style={[
+                      styles.intSummaryTitle,
+                      { color: A.proctor.warnings > 0 ? ST.warning : ST.success },
+                    ]}
+                  >
+                    {A.proctor.warnings > 0 ? 'Minor warnings logged' : 'Clean attempt'}
+                  </Text>
+                  <Text style={styles.intSummarySub}>
+                    {A.proctor.warnings} warning{A.proctor.warnings === 1 ? '' : 's'} ·{' '}
+                    {A.proctor.events.length} event{A.proctor.events.length === 1 ? '' : 's'}{' '}
+                    recorded
+                  </Text>
+                </View>
+                <Touchable
+                  accessibilityLabel="View log"
+                  onPress={() => setTab('integrity')}
+                  style={styles.viewLog}
+                >
+                  <Text style={styles.viewLogText}>View log</Text>
+                </Touchable>
+              </View>
+            </View>
+
+            {d.weakTopic && d.weakTopic.pct < 100 ? (
+              <Callout
+                bg={tone.soft}
+                border={`${tone.solid}4D`}
+                icon={<Icon.bulb size={17} color={tone.solid} />}
+              >
+                Your weakest area was <Text style={styles.bold}>{d.weakTopic.k}</Text> (
+                {d.weakTopic.pct}%). A short practice set here would lift your readiness fastest.
+              </Callout>
+            ) : null}
+          </>
+        ) : null}
+
+        {tab === 'topics' ? (
+          <View style={cardStyle}>
+            <SecLabel label={`${d.byTopic.length} topics covered`} title="Accuracy by topic" />
+            {d.byTopic.map((r) => (
+              <BarRow
+                key={r.k}
+                label={r.k}
+                sub={`${r.correct}/${r.total}`}
+                pct={r.pct}
+                color={accColor(r.pct)}
+              />
+            ))}
+            {d.weakTopic && d.byTopic[0] ? (
+              <View style={styles.noteBox}>
+                <Text style={styles.noteText}>
+                  Strongest: <Text style={styles.bold}>{d.byTopic[0].k}</Text> ({d.byTopic[0].pct}%)
+                  · Weakest: <Text style={styles.bold}>{d.weakTopic.k}</Text> ({d.weakTopic.pct}%).
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        {tab === 'bloom' ? (
+          <View style={cardStyle}>
+            <SecLabel label="cognitive levels" title="Accuracy by Bloom's level" />
+            {d.byBloom.map((r) => (
+              <BarRow
+                key={r.k}
+                label={r.k}
+                sub={`${r.correct}/${r.total}`}
+                pct={r.pct}
+                color={accColor(r.pct)}
+              />
+            ))}
+            <Text style={styles.bloomNote}>
+              Lower levels (Remember, Understand) test recall; higher levels (Apply, Analyze) test
+              reasoning.
+            </Text>
+          </View>
+        ) : null}
+
+        {tab === 'time' ? (
+          <>
+            <View style={styles.statgrid2}>
+              <StatCard v={fmtT(d.timeUsed)} l="Total time" />
+              <StatCard v={`${d.avgT.toFixed(0)}s`} l="Avg / question" />
+              <StatCard
+                v={d.fastestI >= 0 ? `${d.perQ[d.fastestI]}s` : '—'}
+                l={`Fastest (Q${d.fastestI + 1})`}
+              />
+              <StatCard
+                v={d.slowestI >= 0 ? `${d.perQ[d.slowestI]}s` : '—'}
+                l={`Slowest (Q${d.slowestI + 1})`}
+              />
+            </View>
+            <View style={cardStyle}>
+              <SecLabel label="seconds per question" title="Time distribution" />
+              <View style={styles.chart}>
+                {d.median > 0 ? (
+                  <View
+                    style={[
+                      styles.medianLine,
+                      { bottom: `${(d.median / d.maxPerQ) * 100}%`, borderTopColor: tone.solid },
+                    ]}
+                  >
+                    <View style={[styles.medianTag, { backgroundColor: tone.soft }]}>
+                      <Text style={[styles.medianTagText, { color: tone.ink }]}>
+                        median {d.median.toFixed(0)}s
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+                <View style={styles.chartBars}>
+                  {d.perQ.map((s, i) => {
+                    const ua = d.ans[i];
+                    const ok = ua != null && ua === A.questions[i]!.answer;
+                    const cc = ua == null ? T.line : ok ? ST.success : ST.danger;
+                    const above = s > d.median && d.median > 0;
+                    return (
+                      <View key={i} style={styles.chartCol}>
+                        <View
+                          style={[
+                            styles.chartBar,
+                            {
+                              height: `${Math.max(3, (s / d.maxPerQ) * 100)}%`,
+                              backgroundColor: cc,
+                            },
+                            above ? { borderWidth: 1.5, borderColor: tone.solid } : null,
+                          ]}
+                        />
+                        <Text style={styles.chartNum}>{i + 1}</Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              </View>
+              <View style={styles.chartLegend}>
+                {(
+                  [
+                    ['Correct', ST.success],
+                    ['Wrong', ST.danger],
+                    ['Skipped', T.line],
+                  ] as [string, string][]
+                ).map(([l, c]) => (
+                  <View key={l} style={styles.legendItem}>
+                    <View style={[styles.legendDot, { backgroundColor: c }]} />
+                    <Text style={styles.legendText}>{l}</Text>
+                  </View>
+                ))}
+                <View style={styles.legendItem}>
+                  <View style={[styles.medianSwatch, { borderTopColor: tone.solid }]} />
+                  <Text style={styles.legendText}>Median</Text>
+                </View>
+              </View>
+            </View>
+            <Callout
+              bg={T.surfaceAlt}
+              border={T.line}
+              icon={<Icon.clock size={16} color={T.muted} />}
+            >
+              You used {fmtT(d.timeUsed)} of {A.durationMin} min. Your pace was fairly even across
+              questions.
+            </Callout>
+          </>
+        ) : null}
+
+        {tab === 'integrity' ? <IntegrityTab proctor={A.proctor} /> : null}
+
+        {tab === 'review' ? <ReviewTab items={reviewItems} tone={tone} /> : null}
+      </ScrollView>
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: T.bg },
+  body: { padding: 16, gap: 14 },
+  heroCard: { borderRadius: 16, paddingVertical: 17, paddingHorizontal: 18, overflow: 'hidden' },
+  heroRow: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+  heroEyebrow: {
+    fontSize: 11,
+    fontFamily: FONTS.mono,
+    color: 'rgba(255,255,255,0.9)',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  heroBig: { fontSize: 29, fontFamily: FONTS.serif, color: '#fff', lineHeight: 30, marginTop: 1 },
+  heroBigSub: { fontSize: 16, color: 'rgba(255,255,255,0.8)' },
+  heroSub: { fontSize: 12, color: 'rgba(255,255,255,0.95)', marginTop: 2 },
+  heroStats: { flexDirection: 'row', gap: 10, marginTop: 14 },
+  heroStat: {
+    flex: 1,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    borderRadius: 11,
+    paddingVertical: 9,
+    paddingHorizontal: 11,
+    alignItems: 'center',
+  },
+  heroStatV: { fontSize: 16, fontFamily: FONTS.monoBold, color: '#fff' },
+  heroStatL: {
+    fontSize: 9,
+    fontFamily: FONTS.mono,
+    color: 'rgba(255,255,255,0.85)',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    marginTop: 2,
+  },
+  statgrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
+  statgrid2: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
+  breakBar: {
+    flexDirection: 'row',
+    height: 12,
+    borderRadius: 6,
+    overflow: 'hidden',
+    marginBottom: 10,
+  },
+  legendRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  legendDot: { width: 10, height: 10, borderRadius: 3 },
+  legendText: { fontSize: 12, color: T.muted },
+  legendNum: { color: T.ink, fontFamily: FONTS.monoBold },
+  breakNote: { fontSize: 12, color: T.muted, marginTop: 12, lineHeight: 18 },
+  bold: { fontFamily: FONTS.sansBold, color: T.ink },
+  intSummary: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  intSummaryIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  intSummaryTitle: { fontSize: 13, fontFamily: FONTS.sansBold },
+  intSummarySub: { fontSize: 11.5, color: T.muted, marginTop: 1 },
+  viewLog: {
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    height: 32,
+    paddingHorizontal: 11,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  viewLogText: { fontFamily: FONTS.sansSemibold, fontSize: 11.5, color: ORANGE.ink },
+  noteBox: {
+    marginTop: 6,
+    backgroundColor: T.surfaceAlt,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  noteText: { fontSize: 12, color: T.muted, lineHeight: 18 },
+  bloomNote: { fontSize: 12, color: T.muted, marginTop: 6, lineHeight: 18 },
+  chart: { height: 120, position: 'relative' },
+  medianLine: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    borderTopWidth: 1.5,
+    borderStyle: 'dashed',
+    zIndex: 2,
+  },
+  medianTag: {
+    position: 'absolute',
+    right: 0,
+    top: -15,
+    paddingVertical: 1,
+    paddingHorizontal: 5,
+    borderRadius: 4,
+  },
+  medianTagText: { fontSize: 9, fontFamily: FONTS.monoBold },
+  chartBars: { flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: '100%' },
+  chartCol: { flex: 1, justifyContent: 'flex-end', alignItems: 'center', gap: 3, height: '100%' },
+  chartBar: { width: '100%', maxWidth: 13, borderTopLeftRadius: 3, borderTopRightRadius: 3 },
+  chartNum: { fontSize: 7, fontFamily: FONTS.mono, color: T.mutedSoft },
+  chartLegend: { flexDirection: 'row', gap: 12, marginTop: 12, flexWrap: 'wrap' },
+  medianSwatch: { width: 14, height: 0, borderTopWidth: 1.5, borderStyle: 'dashed' },
+});
