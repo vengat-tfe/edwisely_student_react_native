@@ -923,33 +923,43 @@ const BasicTab = ({
 
     <PCard title="Video résumé" icon={Icon.play}>
       {D.personal.videoResume ? (
-        <View style={styles.videoRow}>
-          <View style={styles.videoIcon}>
-            <Icon.play size={16} color={ORANGE.solid} />
-          </View>
-          <Text style={styles.videoName} numberOfLines={1}>
-            {/^https?:\/\//.test(D.personal.videoResume)
-              ? (D.personal.videoResume.split('/').pop()?.split('?')[0] ?? 'Video résumé')
-              : D.personal.videoResume}
-          </Text>
-          {editing ? (
+        editing ? (
+          <View style={styles.videoRow}>
+            <View style={styles.videoIcon}>
+              <Icon.play size={16} color={ORANGE.solid} />
+            </View>
+            <Text style={styles.videoName} numberOfLines={1}>
+              {/^https?:\/\//.test(D.personal.videoResume)
+                ? (D.personal.videoResume.split('/').pop()?.split('?')[0] ?? 'Video résumé')
+                : D.personal.videoResume}
+            </Text>
             <Touchable accessibilityLabel="Remove video" onPress={onRemoveVideo}>
               <Icon.x size={15} color={ST.danger} />
             </Touchable>
-          ) : (
-            <Touchable
-              accessibilityLabel="Play video résumé"
-              onPress={() => {
-                const url = P.personal.videoResume;
-                if (url && /^https?:\/\//.test(url)) onPlayVideo(url);
-                else showToast('Video will be playable after it finishes uploading');
-              }}
-              style={styles.videoPlay}
-            >
+          </View>
+        ) : (
+          <Touchable
+            accessibilityLabel="Play video résumé"
+            onPress={() => {
+              const url = P.personal.videoResume;
+              if (url && /^https?:\/\//.test(url)) onPlayVideo(url);
+              else showToast('Video will be playable after it finishes uploading');
+            }}
+            style={styles.videoRow}
+          >
+            <View style={styles.videoIcon}>
+              <Icon.play size={16} color={ORANGE.solid} />
+            </View>
+            <Text style={styles.videoName} numberOfLines={1}>
+              {/^https?:\/\//.test(D.personal.videoResume)
+                ? (D.personal.videoResume.split('/').pop()?.split('?')[0] ?? 'Video résumé')
+                : D.personal.videoResume}
+            </Text>
+            <View style={styles.videoPlay}>
               <Icon.play size={13} color={T.muted} />
-            </Touchable>
-          )}
-        </View>
+            </View>
+          </Touchable>
+        )
       ) : (
         <View style={styles.videoEmpty}>
           <Icon.play size={20} color={T.mutedSoft} />
