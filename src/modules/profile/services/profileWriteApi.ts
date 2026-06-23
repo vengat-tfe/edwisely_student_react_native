@@ -198,7 +198,9 @@ export interface EducationInput {
   field: string;
   grade: string;
   from_date: string;
-  to: string;
+  // is_present=1 → ongoing, `to` omitted; is_present=0 → `to` required.
+  to?: string;
+  is_present: 0 | 1;
   description: string;
 }
 export interface ExperienceInput {

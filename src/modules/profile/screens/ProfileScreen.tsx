@@ -225,6 +225,7 @@ export const ProfileScreen = (): JSX.Element => {
         template: resumeTemplates.find((t) => t.id === r.template_id)?.name ?? 'Classic',
         status: r.status === 'draft' ? 'draft' : 'saved',
         updated: r.updated_at ? 'recently' : 'just now',
+        selection: (r.resume_data as ResumeEntry['selection']) ?? undefined,
       })),
     [resumesRaw, resumeTemplates],
   );
@@ -536,7 +537,7 @@ export const ProfileScreen = (): JSX.Element => {
   const ac = P.academics;
   const heroStats = [
     { v: ac.cgpa ? String(ac.cgpa) : '—', l: 'CGPA' },
-    { v: ac.classRank ? '#' + ac.classRank : '—', l: 'Rank' },
+    { v: ac.points != null ? String(ac.points) : '—', l: 'Points' },
     {
       v: P.attendance && P.attendance.overall != null ? P.attendance.overall + '%' : '—',
       l: 'Attend',
@@ -837,7 +838,9 @@ const BasicTab = ({
       <PRow label="Branch" value={P.identity.branch} />
       <PRow label="School" value={P.identity.school} />
       <PRow label="Batch" value={P.identity.batch} mono />
-      <PRow label="Mode" value={P.identity.mode} />
+      {P.identity.mode && P.identity.mode !== '—' ? (
+        <PRow label="Mode" value={P.identity.mode} />
+      ) : null}
     </PCard>
 
     <PCard title="Personal" icon={Icon.info}>
@@ -1916,121 +1919,149 @@ const AdminTab = ({
 }: {
   P: StudentProfile;
   onUploadDocument: () => void;
-}): JSX.Element => (
-  <>
-    <PCard title="Fees" icon={Icon.grid} locked>
-      <View style={styles.feeHead}>
-        <Ring
-          value={Math.round((P.fees.paid / P.fees.totalAnnual) * 100)}
-          size={54}
-          stroke={6}
-          color={ORANGE.solid}
-          track={T.surfaceAlt}
-        >
-          <Text style={styles.feeRingText}>
-            {Math.round((P.fees.paid / P.fees.totalAnnual) * 100)}%
-          </Text>
-        </Ring>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.skillName}>{P.fees.status}</Text>
-          <Text style={[styles.itemMeta, { fontFamily: FONTS.mono }]}>
-            <Text style={{ color: T.muted }}>
-              {inr(P.fees.paid)} paid · {inr(P.fees.due)} due
-            </Text>
-          </Text>
-          <Text style={styles.feeDue}>Due {P.fees.dueDate}</Text>
-        </View>
-      </View>
-      {P.fees.history.map((h, i) => (
-        <View key={i} style={styles.feeRow}>
-          <View>
-            <Text style={styles.feeTerm}>{h.term}</Text>
-            <Text style={styles.feeDate}>{h.date}</Text>
-          </View>
-          <View style={{ alignItems: 'flex-end' }}>
-            <Text style={styles.feeAmount}>{inr(h.amount)}</Text>
-            <Text
-              style={[styles.feeStatus, { color: h.status === 'paid' ? ST.success : ST.warning }]}
+}): JSX.Element => {
+  // No API for these yet — show a card only when it actually has data (auto-appears once
+  // the backend provides it). Documents always shows (it has a working API).
+  const real = (v?: string): boolean => !!v && v !== '—';
+  const hasFees =
+    P.fees.totalAnnual > 0 || P.fees.paid > 0 || P.fees.due > 0 || P.fees.history.length > 0;
+  const hasHostel =
+    P.hostel.resident ||
+    !!P.hostel.boardingPlace ||
+    [P.hostel.block, P.hostel.room, P.hostel.warden, P.hostel.type, P.hostel.mess].some(real);
+  const hasLibrary =
+    P.library.booksOut > 0 ||
+    P.library.maxBooks > 0 ||
+    P.library.dues > 0 ||
+    P.library.issued.length > 0;
+  const hasPlacement = real(P.placement.status) || P.placement.internships > 0;
+  return (
+    <>
+      {hasFees ? (
+        <PCard title="Fees" icon={Icon.grid} locked>
+          <View style={styles.feeHead}>
+            <Ring
+              value={Math.round((P.fees.paid / P.fees.totalAnnual) * 100)}
+              size={54}
+              stroke={6}
+              color={ORANGE.solid}
+              track={T.surfaceAlt}
             >
-              {h.status}
-            </Text>
+              <Text style={styles.feeRingText}>
+                {Math.round((P.fees.paid / P.fees.totalAnnual) * 100)}%
+              </Text>
+            </Ring>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.skillName}>{P.fees.status}</Text>
+              <Text style={[styles.itemMeta, { fontFamily: FONTS.mono }]}>
+                <Text style={{ color: T.muted }}>
+                  {inr(P.fees.paid)} paid · {inr(P.fees.due)} due
+                </Text>
+              </Text>
+              <Text style={styles.feeDue}>Due {P.fees.dueDate}</Text>
+            </View>
           </View>
-        </View>
-      ))}
-    </PCard>
+          {P.fees.history.map((h, i) => (
+            <View key={i} style={styles.feeRow}>
+              <View>
+                <Text style={styles.feeTerm}>{h.term}</Text>
+                <Text style={styles.feeDate}>{h.date}</Text>
+              </View>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={styles.feeAmount}>{inr(h.amount)}</Text>
+                <Text
+                  style={[
+                    styles.feeStatus,
+                    { color: h.status === 'paid' ? ST.success : ST.warning },
+                  ]}
+                >
+                  {h.status}
+                </Text>
+              </View>
+            </View>
+          ))}
+        </PCard>
+      ) : null}
 
-    <PCard title="Hostel" icon={Icon.home} locked>
-      <PRow label="Block / room" value={`${P.hostel.block} · ${P.hostel.room}`} />
-      <PRow label="Type" value={P.hostel.type} />
-      <PRow label="Warden" value={P.hostel.warden} />
-      <PRow label="Mess" value={P.hostel.mess} />
-    </PCard>
+      {hasHostel ? (
+        <PCard title="Hostel" icon={Icon.home} locked>
+          <PRow label="Block / room" value={`${P.hostel.block} · ${P.hostel.room}`} />
+          <PRow label="Type" value={P.hostel.type} />
+          <PRow label="Warden" value={P.hostel.warden} />
+          <PRow label="Mess" value={P.hostel.mess} />
+        </PCard>
+      ) : null}
 
-    <PCard title="Library" icon={Icon.book} locked>
-      <View style={[styles.statTriple, { marginBottom: 11 }]}>
-        {[
-          { v: `${P.library.booksOut}/${P.library.maxBooks}`, l: 'Books out' },
-          { v: inr(P.library.dues), l: 'Dues' },
-        ].map((s) => (
-          <View key={s.l} style={styles.statBox}>
-            <Text style={styles.statBoxV}>{s.v}</Text>
-            <Text style={styles.statBoxL}>{s.l}</Text>
+      {hasLibrary ? (
+        <PCard title="Library" icon={Icon.book} locked>
+          <View style={[styles.statTriple, { marginBottom: 11 }]}>
+            {[
+              { v: `${P.library.booksOut}/${P.library.maxBooks}`, l: 'Books out' },
+              { v: inr(P.library.dues), l: 'Dues' },
+            ].map((s) => (
+              <View key={s.l} style={styles.statBox}>
+                <Text style={styles.statBoxV}>{s.v}</Text>
+                <Text style={styles.statBoxL}>{s.l}</Text>
+              </View>
+            ))}
+          </View>
+          {P.library.issued.map((b, i) => (
+            <View key={i} style={styles.bookRow}>
+              <Icon.book size={14} color={b.overdue ? ST.danger : T.muted} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.bookTitle} numberOfLines={1}>
+                  {b.title}
+                </Text>
+                <Text style={[styles.bookDue, { color: b.overdue ? ST.danger : T.mutedSoft }]}>
+                  Due {b.due}
+                  {b.overdue ? ' · overdue' : ''}
+                </Text>
+              </View>
+            </View>
+          ))}
+        </PCard>
+      ) : null}
+
+      <PCard title="Documents" icon={Icon.docs}>
+        {P.documents.map((d, i) => (
+          <View
+            key={i}
+            style={[styles.docRow, i < P.documents.length - 1 ? styles.certDivider : null]}
+          >
+            <View style={styles.docIcon}>
+              <Icon.docs size={14} color={T.muted} />
+            </View>
+            <Text style={styles.docName}>{d.name}</Text>
+            {d.verified ? (
+              <View style={styles.verifiedPill}>
+                <Icon.check size={9} color={ST.success} />
+                <Text style={styles.verifiedText}>Verified</Text>
+              </View>
+            ) : (
+              <Text style={styles.awaitingPill}>Awaiting</Text>
+            )}
           </View>
         ))}
-      </View>
-      {P.library.issued.map((b, i) => (
-        <View key={i} style={styles.bookRow}>
-          <Icon.book size={14} color={b.overdue ? ST.danger : T.muted} />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.bookTitle} numberOfLines={1}>
-              {b.title}
-            </Text>
-            <Text style={[styles.bookDue, { color: b.overdue ? ST.danger : T.mutedSoft }]}>
-              Due {b.due}
-              {b.overdue ? ' · overdue' : ''}
-            </Text>
-          </View>
-        </View>
-      ))}
-    </PCard>
-
-    <PCard title="Documents" icon={Icon.docs}>
-      {P.documents.map((d, i) => (
-        <View
-          key={i}
-          style={[styles.docRow, i < P.documents.length - 1 ? styles.certDivider : null]}
+        <Touchable
+          accessibilityLabel="Upload a document"
+          onPress={onUploadDocument}
+          style={styles.uploadDocBtn}
         >
-          <View style={styles.docIcon}>
-            <Icon.docs size={14} color={T.muted} />
-          </View>
-          <Text style={styles.docName}>{d.name}</Text>
-          {d.verified ? (
-            <View style={styles.verifiedPill}>
-              <Icon.check size={9} color={ST.success} />
-              <Text style={styles.verifiedText}>Verified</Text>
-            </View>
-          ) : (
-            <Text style={styles.awaitingPill}>Awaiting</Text>
-          )}
-        </View>
-      ))}
-      <Touchable
-        accessibilityLabel="Upload a document"
-        onPress={onUploadDocument}
-        style={styles.uploadDocBtn}
-      >
-        <Icon.plus size={13} color={T.muted} />
-        <Text style={styles.uploadDocText}>Upload a document</Text>
-      </Touchable>
-    </PCard>
+          <Icon.plus size={13} color={T.muted} />
+          <Text style={styles.uploadDocText}>Upload a document</Text>
+        </Touchable>
+      </PCard>
 
-    <PCard title="Placement" icon={Icon.briefcase}>
-      <PRow label="Status" value={P.placement.status} />
-      <PRow label="Internships" value={P.placement.internships} mono />
-      <PRow label="CGPA criteria" value={P.placement.cgpaMet ? 'Met' : 'Not met'} />
-    </PCard>
-  </>
-);
+      {hasPlacement ? (
+        <PCard title="Placement" icon={Icon.briefcase}>
+          <PRow label="Status" value={P.placement.status} />
+          <PRow label="Internships" value={P.placement.internships} mono />
+          <PRow label="CGPA criteria" value={P.placement.cgpaMet ? 'Met' : 'Not met'} />
+        </PCard>
+      ) : null}
+    </>
+  );
+};
 
 // ──────────────────────────── small inline helpers ───────────────────────────
 const awardYears = (): string[] => {

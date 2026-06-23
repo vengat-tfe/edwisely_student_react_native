@@ -90,6 +90,7 @@ export interface Academics {
   backlogs: number;
   classRank: number;
   classSize: number;
+  points?: number | null;
   standing: string;
   honours: string;
   semesters: SemesterRow[];
@@ -299,6 +300,27 @@ export interface StudentProfile {
   attendance?: { overall: number | null };
 }
 
+// Saved résumé selection (resume_data) — which sections/items were included.
+export interface ResumeSelection {
+  include_summary?: boolean;
+  include_skills?: boolean;
+  skill_ids?: number[];
+  include_experience?: boolean;
+  experience_ids?: number[];
+  include_projects?: boolean;
+  project_ids?: number[];
+  include_education?: boolean;
+  education_ids?: number[];
+  include_certifications?: boolean;
+  certification_ids?: number[];
+  include_achievements?: boolean;
+  achievement_ids?: number[];
+  include_languages?: boolean;
+  language_ids?: number[];
+  include_activities?: boolean;
+  activity_ids?: number[];
+}
+
 // A résumé entry managed inside the résumé builder.
 export interface ResumeEntry {
   id: string;
@@ -309,6 +331,8 @@ export interface ResumeEntry {
   template: string;
   status: 'saved' | 'draft';
   updated: string;
+  /** Saved selection, restored when reopening the résumé. */
+  selection?: ResumeSelection;
 }
 
 // ── Résumé Manager API ──
@@ -405,6 +429,11 @@ export interface ApiStudentProfile {
   course_title?: string;
   semester_id?: number;
   attendance_percentage?: number;
+  section?: string | null;
+  batch?: string | null;
+  mode?: string | null;
+  active_status?: number | null;
+  total_points?: number | null;
   // Some flags come back as 0/1 ints rather than booleans.
   mobile_verified?: boolean | number;
   email_verified?: boolean | number;

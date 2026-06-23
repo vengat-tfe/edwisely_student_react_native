@@ -278,7 +278,16 @@ export const profileApi = {
           sp?.college?.college_full_name ?? sp?.college?.college_short_name,
           BASE.identity.school,
         ),
-        section: pick(add.section, BASE.identity.section),
+        // section/batch/status are now top-level getProfile fields.
+        section: pick(sp?.section, pick(add.section, BASE.identity.section)),
+        batch: pick(sp?.batch, BASE.identity.batch),
+        mode: pick(sp?.mode, BASE.identity.mode), // hidden in UI until backend provides it
+        status:
+          sp?.active_status != null
+            ? sp.active_status === 1
+              ? 'Active'
+              : 'Inactive'
+            : BASE.identity.status,
         // semester comes from getProfile (semester_id / current_semester), not the snapshot.
         semester: sp?.semester_id ?? (Number(add.current_semester) || BASE.identity.semester),
         academicYear: add.academic_year != null ? String(add.academic_year) : undefined,
@@ -372,8 +381,9 @@ export const profileApi = {
         creditsEarned: snap?.total_credits_earned ?? BASE.academics.creditsEarned,
         creditsRequired: snap?.total_credits ?? BASE.academics.creditsRequired,
         backlogs: snap?.backlog_count ?? BASE.academics.backlogs,
-        classRank: BASE.academics.classRank, // rank dropped from the flow (→ points later)
+        classRank: BASE.academics.classRank,
         classSize: BASE.academics.classSize,
+        points: sp?.total_points ?? BASE.academics.points ?? null, // shown in the header
         semesters: semesters.length ? semesters : BASE.academics.semesters,
       },
       // attendance_percentage comes from getProfile. Keep null distinct from 0 so the

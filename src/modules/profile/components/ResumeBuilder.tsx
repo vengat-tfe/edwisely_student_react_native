@@ -146,6 +146,34 @@ export const ResumeBuilder = ({
     setName(r.name);
     const t = TEMPLATES.find((x) => x.label === r.template);
     if (t) setTpl(t.k);
+    // Restore the saved selection (which sections + items were included).
+    const sel = r.selection;
+    if (sel) {
+      const onKeys = new Set<string>();
+      if (sel.include_summary) onKeys.add('summary');
+      if (sel.include_skills) onKeys.add('skills');
+      if (sel.include_experience) onKeys.add('experience');
+      if (sel.include_projects) onKeys.add('projects');
+      if (sel.include_education) onKeys.add('education');
+      if (sel.include_certifications) onKeys.add('certs');
+      if (sel.include_achievements) onKeys.add('achievements');
+      setOn(onKeys);
+      // ids present → checked; empty skill_ids means "all" per the API rule.
+      const picks = <T extends { id?: number }>(
+        ids: number[] | undefined,
+        arr: T[],
+        allWhenEmpty: boolean,
+      ): boolean[] =>
+        arr.map((x) => (!ids || ids.length === 0 ? allWhenEmpty : ids.includes(x.id ?? -1)));
+      setPick({
+        skills: picks(sel.skill_ids, flatSkills, true),
+        experience: picks(sel.experience_ids, P.experience, false),
+        projects: picks(sel.project_ids, P.projects, false),
+        education: picks(sel.education_ids, P.education, false),
+        certs: picks(sel.certification_ids, P.achievements.certifications, false),
+        achievements: picks(sel.achievement_ids, P.achievements.awards, false),
+      });
+    }
     setStep('preview');
   };
   const removeResume = (r: ResumeEntry): void => {

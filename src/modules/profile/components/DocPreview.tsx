@@ -2,7 +2,7 @@
 // PDFs/other docs in an in-app WebView. "Download" opens the file externally.
 // Falls back to a placeholder only when there's no real URL yet (unsaved attachment).
 import { useState } from 'react';
-import { Image, Linking, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Linking, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 
 import { Touchable } from '@core/components';
@@ -31,6 +31,12 @@ export const DocPreview = ({
   const ext = extOf(file);
   const image = url && isImageExt(ext);
   const badge = (ext || 'file').slice(0, 4).toUpperCase();
+  // Android WebView can't render a raw PDF (it triggers a download and never loads).
+  // Wrap it in Google's viewer so it renders inline; iOS shows the PDF natively.
+  const docUri =
+    Platform.OS === 'android'
+      ? `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(file)}`
+      : file;
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
@@ -60,8 +66,10 @@ export const DocPreview = ({
               <Image source={{ uri: file }} style={styles.fill} resizeMode="contain" />
             ) : (
               <WebView
-                source={{ uri: file }}
+                source={{ uri: docUri }}
                 onLoadEnd={() => setLoading(false)}
+                onError={() => setLoading(false)}
+                originWhitelist={['*']}
                 style={styles.fill}
               />
             )}

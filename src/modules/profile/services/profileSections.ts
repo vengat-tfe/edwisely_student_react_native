@@ -103,8 +103,9 @@ const eduInput = (e: Education): EducationInput => {
     field: ne(field, e.detail),
     grade: ne(grade, field),
     from_date: ne(from),
-    // Education has no is_current flag, so "ongoing" must send a non-empty `to`.
-    to: ongoing ? 'Present' : ne(to),
+    // is_present=1 → ongoing (omit `to`); is_present=0 → `to` required.
+    is_present: ongoing ? 1 : 0,
+    to: ongoing ? undefined : ne(to),
     description: ne(e.description, e.detail, e.institution),
   };
 };
