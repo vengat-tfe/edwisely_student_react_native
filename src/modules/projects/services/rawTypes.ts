@@ -81,8 +81,10 @@ export interface RawRubricScore {
 }
 
 export interface RawGrade {
-  // UNCONFIRMED — grade was null in every sample. Best-effort fields.
+  /** Marks awarded — the backend sends `total_score`; `marks` kept as a legacy alias. */
+  total_score?: number;
   marks?: number;
+  grade_status?: number; // 1 = graded (observed)
   feedback?: string;
   graded_by?: string;
   rubric_scores?: Record<string, number> | RawRubricScore[] | null;
@@ -157,6 +159,10 @@ export interface RawProjectDetails {
   project: RawProjectCore;
   checkpoints: RawCheckpoint[];
   group: RawGroup | null;
+  /** Mentor for an INDIVIDUAL project (groups carry their mentor on group.mentor).
+   *  UNCONFIRMED — null/absent in every sample; mapped defensively (same shape as
+   *  the group mentor). Verify against a graded individual project with a mentor. */
+  solo_mentor?: RawGroupMentor | null;
 }
 
 export interface RawMentorPoolItem {
@@ -184,12 +190,15 @@ export interface RawStudent {
 }
 
 export interface RawInvitationEntry {
-  // UNCONFIRMED — received[]/sent[] were empty. Best-effort.
   invitation_id?: number;
   team_id?: number;
-  from_name?: string;
-  from_student_id?: number;
-  members?: RawGroupMember[];
+  status?: string;
+  created_at?: string;
+  current_member_count?: number;
+  /** The student who sent the invite (also appears in team_members). */
+  invited_by?: RawGroupMember;
+  /** Current team roster — INCLUDES the inviter. */
+  team_members?: RawGroupMember[];
 }
 
 export interface RawInvitations {

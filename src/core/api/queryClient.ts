@@ -22,8 +22,11 @@ const shouldPopup = (error: unknown, meta?: Record<string, unknown>): boolean =>
 };
 
 const present = (error: unknown, meta?: Record<string, unknown>): void => {
+  // `meta.silent` means a screen fully owns this error (shows it inline). Skip the
+  // error-channel log (which raises a dev LogBox banner) AND the global popup — the api
+  // client already traced the request to the Metro log for debugging.
+  if (meta?.silent === true) return;
   const normalized = normalizeError(error);
-  // Visible in the Metro/dev log for debugging (no-op in production builds).
   logger.error(normalized, { kind: normalized.kind, status: normalized.status });
   if (shouldPopup(normalized, meta)) reportApiError(normalized);
 };

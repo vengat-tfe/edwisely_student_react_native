@@ -145,6 +145,11 @@ export interface Classmate {
   id?: number;
   name: string;
   av: string;
+  roll?: string;
+  /** Already has a pending invite — can still be re-invited until they accept. */
+  pending?: boolean;
+  /** Already in another group — shown dimmed and not selectable. */
+  inGroup?: boolean;
 }
 
 export type ProjDerived = 'scheduled' | 'running' | 'due-soon' | 'closed';

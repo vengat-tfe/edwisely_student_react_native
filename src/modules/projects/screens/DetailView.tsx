@@ -1,6 +1,6 @@
 // Project detail — header, progress/grade, brief, group/mentor, expandable steps.
-import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Animated, Easing, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
@@ -26,11 +26,31 @@ import { Icon } from '../Icons';
 import { colorForName, FONTS, inkOn, ORANGE, PT, ST, T } from '../theme';
 import type { Project } from '../types';
 
+/** Step-card disclosure chevron that rotates 180° between collapsed/expanded. */
+const AnimatedChevron = ({ open }: { open: boolean }): JSX.Element => {
+  const rot = useRef(new Animated.Value(open ? 1 : 0)).current;
+  useEffect(() => {
+    Animated.timing(rot, {
+      toValue: open ? 1 : 0,
+      duration: 200,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [open, rot]);
+  const rotate = rot.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '180deg'] });
+  return (
+    <Animated.View style={{ transform: [{ rotate }] }}>
+      <Icon.chevronDown size={16} color={T.mutedSoft} />
+    </Animated.View>
+  );
+};
+
 interface Handlers {
   onBack: () => void;
   onSubmitStep: (sid: string) => void;
   onFeedback: (sid: string) => void;
   onFormGroup: () => void;
+  onInviteMore: () => void;
   onAcceptInvite: () => void;
   onDeclineInvite: () => void;
   onLeaveGroup: () => void;
@@ -213,7 +233,7 @@ export const DetailView = ({ p, ...h }: { p: Project } & Handlers): JSX.Element 
             <Icon.chevronLeft size={17} color="#fff" />
           </Touchable>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.heroSubject} numberOfLines={1}>
+            <Text style={styles.heroSubject} numberOfLines={2}>
               {p.subject}
             </Text>
             <Text style={styles.heroFrom} numberOfLines={1}>
@@ -380,7 +400,7 @@ export const DetailView = ({ p, ...h }: { p: Project } & Handlers): JSX.Element 
                     <View style={[styles.availPill, { backgroundColor: sm.s }]}>
                       <Text style={[styles.availPillText, { color: sm.c }]}>{sm.label}</Text>
                     </View>
-                    <Icon.chevronDown size={16} color={T.mutedSoft} />
+                    <AnimatedChevron open={isOpen} />
                   </Touchable>
 
                   {isOpen ? (
@@ -598,7 +618,9 @@ const GroupSection = ({
   // 3) has group
   if (p.myGroup) {
     const g = p.myGroup;
+    const gs = p.mode.kind === 'group' ? p.mode.groupSize : { min: 1, max: 1 };
     const pendingCount = g.members.filter((m) => m.pending).length;
+    const canInviteMore = studentFormed && editable && g.members.length < gs.max;
     const showMentor = !!mentorOf(p) || canSetMentor(p) || mentorMode(p) === 'mapped';
     return (
       <View style={styles.card}>
@@ -638,6 +660,23 @@ const GroupSection = ({
             </View>
           ))}
         </View>
+        {studentFormed ? (
+          <View style={styles.inviteRow}>
+            <Text style={styles.memberCount}>
+              {g.members.length} / {gs.max} members
+            </Text>
+            {canInviteMore ? (
+              <Touchable
+                accessibilityLabel="Invite more"
+                onPress={h.onInviteMore}
+                style={styles.inviteMoreBtn}
+              >
+                <Icon.plus size={14} color={inkOn(PT.solid)} />
+                <Text style={[styles.inviteMoreText, { color: inkOn(PT.solid) }]}>Invite more</Text>
+              </Touchable>
+            ) : null}
+          </View>
+        ) : null}
         {pendingCount > 0 ? (
           <View style={styles.waitingBox}>
             <Icon.clock size={14} color={ST.warning} style={{ marginTop: 1 }} />
@@ -929,6 +968,26 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   waitingText: { flex: 1, fontSize: 11.5, color: T.ink, lineHeight: 18 },
+  inviteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 13,
+    paddingTop: 13,
+    borderTopWidth: 1,
+    borderTopColor: T.lineSoft,
+  },
+  memberCount: { fontSize: 12.5, fontFamily: FONTS.mono, color: T.muted },
+  inviteMoreBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingVertical: 9,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    backgroundColor: PT.solid,
+  },
+  inviteMoreText: { fontSize: 13, fontFamily: FONTS.sansSemibold },
   mentorDivider: { marginTop: 13, paddingTop: 13, borderTopWidth: 1, borderTopColor: T.lineSoft },
   groupFooter: {
     flexDirection: 'row',

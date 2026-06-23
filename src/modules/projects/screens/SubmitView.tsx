@@ -1,7 +1,9 @@
 // Submit a step — written response + real file attachments + rubric preview.
 import { useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
@@ -12,6 +14,12 @@ import { Icon } from '../Icons';
 import { promptAttach } from '../pickers';
 import { FONTS, inkOn, PT, ST, T, TEXT_MAX } from '../theme';
 import type { ProjFile, Project, Step } from '../types';
+
+// Written-response field: holds a static minimum height; the user drags the corner
+// grip to resize it (mirrors the prototype's CSS `resize: vertical`). Bounded between
+// the min and a cap; text scrolls inside once it overflows the chosen height.
+const INPUT_MIN_H = 110;
+const INPUT_MAX_H = 420;
 
 export const SubmitView = ({
   p,
@@ -32,12 +40,29 @@ export const SubmitView = ({
   const [files, setFiles] = useState<ProjFile[]>(step.sub?.files ?? []);
   const [text, setText] = useState(step.sub?.text ?? '');
 
+  // Manual resize: the corner grip drives the field height on the UI thread, clamped
+  // between the static min and the cap. The pan activating cancels the surrounding
+  // scroll view, so dragging the grip never fights the scroll.
+  const inputH = useSharedValue(INPUT_MIN_H);
+  const dragStartH = useSharedValue(INPUT_MIN_H);
+  const resizeGesture = Gesture.Pan()
+    .activeOffsetY([-6, 6])
+    .onStart(() => {
+      dragStartH.value = inputH.value;
+    })
+    .onUpdate((e) => {
+      inputH.value = Math.min(
+        INPUT_MAX_H,
+        Math.max(INPUT_MIN_H, dragStartH.value + e.translationY),
+      );
+    });
+  const inputAnimStyle = useAnimatedStyle(() => ({ height: inputH.value }));
+
   const late = prRelDue(step.dueISO).includes('ago');
   const lateDays = late
     ? Math.max(1, Math.abs(Math.round((new Date(step.dueISO).getTime() - Date.now()) / 864e5)))
     : 0;
   const penalty = late ? Math.min(100, lateDays * (p.timeline.penaltyPctPerDay || 0)) : 0;
-  const withinBuffer = lateDays <= (p.timeline.bufferDays || 0);
   const canSubmit = files.length > 0 || text.trim().length > 0;
   const charsLeft = TEXT_MAX - text.length;
   const charsWarn = charsLeft <= 150;
@@ -87,11 +112,9 @@ export const SubmitView = ({
               <Text style={{ fontFamily: FONTS.sansBold, color: ST.danger }}>
                 Past its due date.{' '}
               </Text>
-              {penalty <= 0
-                ? `It's ${lateDays} day${lateDays > 1 ? 's' : ''} past the due date — you can still submit.`
-                : p.timeline.bufferDays > 0 && withinBuffer
-                  ? `You're in the ${p.timeline.bufferDays}-day buffer — submitting now applies a −${penalty}% late penalty.`
-                  : `It's ${lateDays} day${lateDays > 1 ? 's' : ''} past the due date — submitting now applies a −${penalty}% late penalty.`}
+              {p.timeline.bufferDays > 0
+                ? `You're in the ${p.timeline.bufferDays}-day buffer — submitting now applies a −${penalty}% late penalty.`
+                : 'The submission window has closed.'}
             </Text>
           </View>
         ) : null}
@@ -102,15 +125,23 @@ export const SubmitView = ({
             <Eyebrow>Written response</Eyebrow>
             <Text style={styles.optional}>optional</Text>
           </View>
-          <TextInput
-            value={text}
-            onChangeText={(v) => setText(v.slice(0, TEXT_MAX))}
-            multiline
-            placeholder="Type your response, notes, or explanation…"
-            placeholderTextColor={T.mutedSoft}
-            textAlignVertical="top"
-            style={styles.textArea}
-          />
+          <Animated.View style={[styles.textAreaWrap, inputAnimStyle]}>
+            <TextInput
+              value={text}
+              onChangeText={(v) => setText(v.slice(0, TEXT_MAX))}
+              multiline
+              placeholder="Type your response, notes, or explanation…"
+              placeholderTextColor={T.mutedSoft}
+              textAlignVertical="top"
+              style={styles.textArea}
+            />
+            <GestureDetector gesture={resizeGesture}>
+              <View style={styles.resizeHandle} accessibilityLabel="Resize response field">
+                <View style={styles.gripLine1} />
+                <View style={styles.gripLine2} />
+              </View>
+            </GestureDetector>
+          </Animated.View>
           <View style={styles.counterRow}>
             <View style={styles.counterTrack}>
               <View
@@ -207,7 +238,7 @@ export const SubmitView = ({
         >
           <Icon.check size={16} color={inkOn(PT.solid)} />
           <Text style={[styles.submitText, { color: inkOn(PT.solid) }]}>
-            {late ? (penalty > 0 ? `Submit late (−${penalty}%)` : 'Submit late') : 'Submit step'}
+            {late ? `Submit late (−${penalty}%)` : 'Submit step'}
           </Text>
         </Touchable>
       </View>
@@ -238,8 +269,9 @@ const styles = StyleSheet.create({
   lateText: { flex: 1, fontSize: 12.5, color: T.ink, lineHeight: 19 },
   labelRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, marginBottom: 8 },
   optional: { fontSize: 11, color: T.mutedSoft },
+  textAreaWrap: { position: 'relative' },
   textArea: {
-    minHeight: 110,
+    flex: 1,
     borderWidth: 1.5,
     borderColor: T.line,
     borderRadius: 12,
@@ -251,6 +283,38 @@ const styles = StyleSheet.create({
     color: T.ink,
     backgroundColor: T.surface,
     lineHeight: 21,
+  },
+  // Drag-to-resize grip in the bottom-right corner (the two diagonal strokes mimic the
+  // browser's native `resize: vertical` handle).
+  resizeHandle: {
+    position: 'absolute',
+    right: 1.5,
+    bottom: 1.5,
+    width: 32,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderBottomRightRadius: 12,
+  },
+  gripLine1: {
+    position: 'absolute',
+    right: 5,
+    bottom: 9,
+    width: 13,
+    height: 1.5,
+    borderRadius: 1,
+    backgroundColor: T.mutedSoft,
+    transform: [{ rotate: '-45deg' }],
+  },
+  gripLine2: {
+    position: 'absolute',
+    right: 3,
+    bottom: 5,
+    width: 8,
+    height: 1.5,
+    borderRadius: 1,
+    backgroundColor: T.mutedSoft,
+    transform: [{ rotate: '-45deg' }],
   },
   counterRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 5 },
   counterTrack: {
