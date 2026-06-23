@@ -4,6 +4,7 @@
 import { useState, type ReactNode } from 'react';
 import {
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   ScrollView,
@@ -60,12 +61,23 @@ interface Section {
 export const ResumeBuilder = ({
   profile,
   resumes,
-  setResumes,
+  templates,
+  onPersist,
+  onDelete,
   onClose,
 }: {
   profile: StudentProfile;
   resumes: ResumeEntry[];
-  setResumes: (fn: (rs: ResumeEntry[]) => ResumeEntry[]) => void;
+  templates: { id: number; name: string; category?: string; template_key?: string }[];
+  /** Save to backend (generate / draft / update); resolves the backend id + PDF url. */
+  onPersist: (args: {
+    resumeId?: number;
+    templateId: number;
+    title: string;
+    selection: string;
+    draft: boolean;
+  }) => Promise<{ resumeId?: number; pdfUrl?: string } | undefined>;
+  onDelete: (resumeId: number) => Promise<void> | void;
   onClose: () => void;
 }): JSX.Element => {
   const P = profile;
@@ -101,7 +113,8 @@ export const ResumeBuilder = ({
   const [step, setStep] = useState<Step>(resumes.length ? 'list' : 'template');
   const [done, setDone] = useState(false);
   const [name, setName] = useState('');
-  const [editId, setEditId] = useState<string | null>(null);
+  const [resumeId, setResumeId] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
 
   const T2 = TEMPLATES.find((t) => t.k === tpl) ?? TEMPLATES[0]!;
@@ -132,49 +145,148 @@ export const ResumeBuilder = ({
   };
 
   const startNew = (): void => {
-    setEditId(null);
+    setResumeId(null);
     setName('');
     setTpl('classic');
     setOn(new Set(SECTIONS.map((s) => s.k)));
     setStep('template');
   };
   const openExisting = (r: ResumeEntry): void => {
-    setEditId(r.id);
+    setResumeId(r.resumeId ?? null);
     setName(r.name);
     const t = TEMPLATES.find((x) => x.label === r.template);
     if (t) setTpl(t.k);
+    // Restore the saved selection (which sections + items were included).
+    const sel = r.selection;
+    if (sel) {
+      const onKeys = new Set<string>();
+      if (sel.include_summary) onKeys.add('summary');
+      if (sel.include_skills) onKeys.add('skills');
+      if (sel.include_experience) onKeys.add('experience');
+      if (sel.include_projects) onKeys.add('projects');
+      if (sel.include_education) onKeys.add('education');
+      if (sel.include_certifications) onKeys.add('certs');
+      if (sel.include_achievements) onKeys.add('achievements');
+      setOn(onKeys);
+      // ids present → checked; empty skill_ids means "all" per the API rule.
+      const picks = <T extends { id?: number }>(
+        ids: number[] | undefined,
+        arr: T[],
+        allWhenEmpty: boolean,
+      ): boolean[] =>
+        arr.map((x) => (!ids || ids.length === 0 ? allWhenEmpty : ids.includes(x.id ?? -1)));
+      setPick({
+        skills: picks(sel.skill_ids, flatSkills, true),
+        experience: picks(sel.experience_ids, P.experience, false),
+        projects: picks(sel.project_ids, P.projects, false),
+        education: picks(sel.education_ids, P.education, false),
+        certs: picks(sel.certification_ids, P.achievements.certifications, false),
+        achievements: picks(sel.achievement_ids, P.achievements.awards, false),
+      });
+    }
     setStep('preview');
   };
-  const removeResume = (id: string): void => setResumes((rs) => rs.filter((r) => r.id !== id));
-  const persist = (status: 'saved' | 'draft'): void => {
-    const nm = name.trim() || 'Untitled résumé';
-    if (editId) {
-      setResumes((rs) =>
-        rs.map((r) =>
-          r.id === editId ? { ...r, name: nm, template: T2.label, status, updated: 'just now' } : r,
-        ),
-      );
-    } else {
-      const id = 'r' + Date.now();
-      setResumes((rs) => [
-        { id, name: nm, template: T2.label, status, updated: 'just now' },
-        ...rs,
-      ]);
-      setEditId(id);
-    }
-    setSavedMsg(status === 'draft' ? 'Saved to drafts' : 'Résumé saved');
-    setTimeout(() => setSavedMsg(''), 2200);
+  const removeResume = (r: ResumeEntry): void => {
+    if (r.resumeId != null) void onDelete(r.resumeId);
   };
 
-  const download = async (): Promise<void> => {
+  // Documented `selection` schema (RESUME_API_HANDOFF.md): flat include_* flags plus
+  // *_ids per section. The pick[] booleans line up with each P array (same order), so
+  // map the selected rows back to their backend ids.
+  // Rule: skill_ids/language_ids [] = include ALL; every other *_ids [] = skip section.
+  const selIds = <T extends { id?: number }>(key: string, arr: T[]): number[] =>
+    arr
+      .filter((_, i) => pick[key]?.[i])
+      .map((x) => x.id)
+      .filter((v): v is number => v != null);
+  const buildSelection = (): string =>
+    JSON.stringify({
+      include_summary: has('summary'),
+      include_education: has('education'),
+      education_ids: selIds('education', P.education),
+      include_experience: has('experience'),
+      experience_ids: selIds('experience', P.experience),
+      include_skills: has('skills'),
+      skill_ids: selIds('skills', flatSkills),
+      include_languages: false,
+      language_ids: [],
+      include_certifications: has('certs'),
+      certification_ids: selIds('certs', P.achievements.certifications),
+      include_achievements: has('achievements'),
+      achievement_ids: selIds('achievements', P.achievements.awards),
+      include_projects: has('projects'),
+      project_ids: selIds('projects', P.projects),
+      include_activities: false,
+      activity_ids: [],
+    });
+  // Map the chosen local template (key like 'classic'/'minimal') to a real backend
+  // template by category / template_key / name. The backend only ships a couple of
+  // templates, so styles without a backend match fall back to the first one.
+  const resolveTemplateId = (): number => {
+    const k = tpl.toLowerCase();
+    const lc = (s?: string): string => (s ?? '').toLowerCase();
+    const m = templates.find(
+      (t) =>
+        lc(t.category) === k ||
+        lc(t.template_key).includes(k) ||
+        lc(t.name).includes(k) ||
+        lc(t.name).replace(/[\s_]/g, '').includes(k),
+    );
+    return m?.id ?? templates[0]?.id ?? 1;
+  };
+
+  const persist = async (status: 'saved' | 'draft'): Promise<void> => {
+    if (saving) return;
+    setSaving(true);
     try {
-      const { uri } = await Print.printToFileAsync({
-        html: buildHtml(P, T2, has, keep, selCount),
+      const res = await onPersist({
+        resumeId: resumeId ?? undefined,
+        templateId: resolveTemplateId(),
+        title: name.trim() || 'My Resume',
+        selection: buildSelection(),
+        draft: status === 'draft',
       });
-      setDone(true);
-      if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri);
+      if (res?.resumeId != null) setResumeId(res.resumeId);
+      setSavedMsg(status === 'draft' ? 'Saved to drafts' : 'Résumé saved');
+      setTimeout(() => setSavedMsg(''), 2200);
     } catch {
-      showToast('Could not generate the PDF');
+      // failure already surfaced via the global error popup
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Per the API doc the backend builds the real templated PDF and returns its S3 url.
+  // Generate (or reuse) that PDF and open it; fall back to a local render only if the
+  // backend didn't return a url.
+  const download = async (): Promise<void> => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      // Regenerate on the backend so the PDF reflects the current template/selection,
+      // then open the returned S3 url (the real templated PDF).
+      const res = await onPersist({
+        resumeId: resumeId ?? undefined,
+        templateId: resolveTemplateId(),
+        title: name.trim() || 'My Resume',
+        selection: buildSelection(),
+        draft: true,
+      });
+      if (res?.resumeId != null) setResumeId(res.resumeId);
+      setDone(true);
+      if (res?.pdfUrl) {
+        await Linking.openURL(res.pdfUrl);
+      } else {
+        // Fallback: local render if the backend didn't return a url.
+        const { uri } = await Print.printToFileAsync({
+          html: buildHtml(P, T2, has, keep, selCount),
+        });
+        if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri);
+      }
+    } catch {
+      showToast('Could not open the PDF');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -296,7 +408,7 @@ export const ResumeBuilder = ({
                               </Touchable>
                               <Touchable
                                 accessibilityLabel="Delete"
-                                onPress={() => removeResume(r.id)}
+                                onPress={() => removeResume(r)}
                                 style={styles.rowBtn}
                               >
                                 <Icon.x size={14} color={ST.danger} />
@@ -640,18 +752,20 @@ export const ResumeBuilder = ({
                     />
                     <Touchable
                       accessibilityLabel="Save draft"
-                      onPress={() => persist('draft')}
+                      onPress={() => void persist('draft')}
                       style={styles.draftBtnSm}
                     >
                       <Text style={styles.draftText}>Save draft</Text>
                     </Touchable>
                     <Touchable
                       accessibilityLabel="Save"
-                      onPress={() => persist('saved')}
+                      onPress={() => void persist('saved')}
                       style={[styles.saveBtnSm, { backgroundColor: AC.solid }]}
                     >
                       <Icon.check size={13} color={inkOn(AC.solid)} />
-                      <Text style={[styles.saveBtnSmText, { color: inkOn(AC.solid) }]}>Save</Text>
+                      <Text style={[styles.saveBtnSmText, { color: inkOn(AC.solid) }]}>
+                        {saving ? 'Saving…' : 'Save'}
+                      </Text>
                     </Touchable>
                   </View>
                   <SolidButton

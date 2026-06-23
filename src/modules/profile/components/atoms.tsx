@@ -1,6 +1,6 @@
 // Small presentational atoms for the Profile module (1:1 with the prototype).
 import { useState, type ReactNode } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 
 import { Touchable } from '@core/components';
@@ -12,26 +12,35 @@ export const Avatar = ({
   initials,
   size = 34,
   color = ORANGE.solid,
+  photo,
 }: {
   initials: string;
   size?: number;
   color?: string;
-}): JSX.Element => (
-  <View
-    style={{
-      width: size,
-      height: size,
-      borderRadius: size,
-      backgroundColor: color,
-      alignItems: 'center',
-      justifyContent: 'center',
-    }}
-  >
-    <Text style={{ color: '#fff', fontSize: size * 0.38, fontFamily: FONTS.sansBold }}>
-      {initials}
-    </Text>
-  </View>
-);
+  // Real profile picture URL — renders the image instead of initials when set.
+  photo?: string | null;
+}): JSX.Element =>
+  photo ? (
+    <Image
+      source={{ uri: photo }}
+      style={{ width: size, height: size, borderRadius: size, backgroundColor: color }}
+    />
+  ) : (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size,
+        backgroundColor: color,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <Text style={{ color: '#fff', fontSize: size * 0.38, fontFamily: FONTS.sansBold }}>
+        {initials}
+      </Text>
+    </View>
+  );
 
 export const Bar = ({
   value,

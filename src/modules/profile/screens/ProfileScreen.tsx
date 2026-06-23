@@ -12,6 +12,7 @@ import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
 
 import { Skeleton, Touchable } from '@core/components';
 import { showToast } from '@core/utils';
@@ -37,9 +38,26 @@ import {
   PRow,
   ResumeBuilder,
   Ring,
+  VideoModal,
 } from '../components';
-import { INITIAL_RESUMES } from '../data/profile';
-import { useProfile, useSaveProfile } from '../hooks/useProfile';
+import {
+  useAddVideoResume,
+  useDeleteResume,
+  useDeleteVideoResume,
+  useGenerateResume,
+  useUpdateResumeStatus,
+  useProfile,
+  useResumes,
+  useResumeTemplates,
+  useSaveProfile,
+  useSaveSections,
+  useUpdateEmail,
+  useUpdateMobile,
+  useUpdateProfilePic,
+  useUpdateResume,
+  useUploadDocument,
+  useVerifyMobileOtp,
+} from '../hooks/useProfile';
 import { Icon, type IconProps } from '../Icons';
 import {
   FONTS,
@@ -53,7 +71,13 @@ import {
   T,
   TEAL,
 } from '../theme';
-import type { Activity, ResumeEntry, StudentProfile } from '../types';
+import type {
+  Activity,
+  ApiResumeTemplate,
+  ApiStudentResume,
+  ResumeEntry,
+  StudentProfile,
+} from '../types';
 import { MVAL, mDigits10, mFmtPhone } from '../validation';
 
 type TabKey = 'basic' | 'education' | 'work' | 'skills' | 'awards' | 'admin';
@@ -145,28 +169,104 @@ export const ProfileScreen = (): JSX.Element => {
   const { data } = useProfile();
   const session = useAppSelector(selectAuthProfile); // name + roll available pre-fetch
   const saveMut = useSaveProfile();
+  const mobileMut = useUpdateMobile();
+  const otpMut = useVerifyMobileOtp();
+  const emailMut = useUpdateEmail();
+  const sectionsMut = useSaveSections();
+  const uploadDocMut = useUploadDocument();
+  const addVideoMut = useAddVideoResume();
+  const delVideoMut = useDeleteVideoResume();
+  const picMut = useUpdateProfilePic();
+  const { data: resumesRaw } = useResumes();
+  const { data: templatesRaw } = useResumeTemplates();
+  const genMut = useGenerateResume();
+  const updResMut = useUpdateResume();
+  const resStatusMut = useUpdateResumeStatus();
+  const delResMut = useDeleteResume();
 
   const [P, setP] = useState<StudentProfile | null>(null);
   const [orig, setOrig] = useState<StudentProfile | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<StudentProfile | null>(null);
+  // Sync the displayed profile from the query on first load AND on every refetch (e.g.
+  // after a profile-pic / write invalidation) — but never while editing, so we don't
+  // clobber the in-progress draft.
   useEffect(() => {
-    if (data && !P) {
+    if (data && !editing) {
       setP(data);
       setOrig(data);
     }
-  }, [data, P]);
-
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState<StudentProfile | null>(null);
+  }, [data, editing]);
   const [triedSave, setTriedSave] = useState(false);
   const [tab, setTab] = useState<TabKey>('basic');
   const [resume, setResume] = useState(false);
   const [doc, setDoc] = useState<string | null>(null);
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [otp, setOtp] = useState<{
     field: 'personalEmail' | 'phone';
     channel: 'sms' | 'email';
     target: string;
   } | null>(null);
-  const [resumes, setResumes] = useState<ResumeEntry[]>(INITIAL_RESUMES);
+  // Résumés + templates come from the backend; the builder writes back via callbacks.
+  const resumeTemplates = useMemo<
+    { id: number; name: string; category?: string; template_key?: string }[]
+  >(
+    () =>
+      ((templatesRaw ?? []) as ApiResumeTemplate[]).map((t) => ({
+        id: t.id,
+        name: t.name,
+        category: t.category,
+        template_key: t.template_key,
+      })),
+    [templatesRaw],
+  );
+  const resumes = useMemo<ResumeEntry[]>(
+    () =>
+      ((resumesRaw ?? []) as ApiStudentResume[]).map((r) => ({
+        id: String(r.id),
+        resumeId: r.id,
+        templateId: r.template_id,
+        name: r.title || 'Untitled résumé',
+        template: resumeTemplates.find((t) => t.id === r.template_id)?.name ?? 'Classic',
+        status: r.status === 'draft' ? 'draft' : 'saved',
+        updated: r.updated_at ? 'recently' : 'just now',
+        selection: (r.resume_data as ResumeEntry['selection']) ?? undefined,
+      })),
+    [resumesRaw, resumeTemplates],
+  );
+  const persistResume = async (args: {
+    resumeId?: number;
+    templateId: number;
+    title: string;
+    selection: string;
+    draft: boolean;
+  }): Promise<{ resumeId?: number; pdfUrl?: string } | undefined> => {
+    const input = {
+      template_id: String(args.templateId),
+      title: args.title,
+      selection: args.selection,
+    };
+    const dataOf = (res: unknown): { resume_id?: number; pdf_url?: string } =>
+      (res as { data?: { resume_id?: number; pdf_url?: string } })?.data ?? {};
+    // generate/update always produce a "draft" + PDF; the status endpoint flips draft↔saved.
+    let rid: number | undefined;
+    let pdfUrl: string | undefined;
+    if (args.resumeId != null) {
+      const d = dataOf(await updResMut.mutateAsync({ id: args.resumeId, ...input }));
+      rid = args.resumeId;
+      pdfUrl = d.pdf_url;
+    } else {
+      const d = dataOf(await genMut.mutateAsync(input));
+      rid = d.resume_id;
+      pdfUrl = d.pdf_url;
+    }
+    if (rid != null)
+      await resStatusMut.mutateAsync({ id: rid, status: args.draft ? 'draft' : 'saved' });
+    return { resumeId: rid, pdfUrl };
+  };
+  const deleteResume = async (rid: number): Promise<void> => {
+    await delResMut.mutateAsync(rid);
+  };
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
 
   const onBack = (): void => {
@@ -194,7 +294,9 @@ export const ProfileScreen = (): JSX.Element => {
 
   const startEdit = (): void => {
     if (!P) return;
-    const d = clone(P);
+    // "—" is the read placeholder for empty API values; clear it so edit inputs are
+    // blank and don't fail validators (e.g. a dash isn't a valid URL).
+    const d = JSON.parse(JSON.stringify(P).replace(/"—"/g, '""')) as StudentProfile;
     d.contact.phone = mDigits10(P.contact.phone);
     d.guardians = d.guardians.map((g) => ({ ...g, phone: g.phone ? mDigits10(g.phone) : '' }));
     d.education = d.education.map((e) => {
@@ -219,44 +321,55 @@ export const ProfileScreen = (): JSX.Element => {
     const add = (k: string, msg: string | null): void => {
       if (msg) e[k] = msg;
     };
-    add('contact.personalEmail', MVAL.emailOpt(draft.contact.personalEmail));
-    add('contact.phone', MVAL.phone(draft.contact.phone));
-    add('personal.nationality', MVAL.required(draft.personal.nationality));
-    (Object.keys(draft.links) as (keyof typeof draft.links)[]).forEach((k) =>
-      add('links.' + k, MVAL.url(draft.links[k])),
-    );
-    draft.guardians.forEach((g, i) => {
-      add(`guardians.${i}.name`, MVAL.required(g.name));
-      add(`guardians.${i}.phone`, MVAL.phoneOpt(g.phone));
-    });
-    draft.education.forEach((ed, i) => {
-      add(`education.${i}.institution`, MVAL.required(ed.institution));
-      add(`education.${i}.detail`, MVAL.required(ed.detail));
-    });
-    draft.experience.forEach((ex, i) => {
-      add(`experience.${i}.role`, MVAL.required(ex.role));
-      add(`experience.${i}.org`, MVAL.required(ex.org));
-    });
-    draft.projects.forEach((p, i) => {
-      add(`projects.${i}.name`, MVAL.required(p.name));
-      add(`projects.${i}.link`, MVAL.url(p.link));
-    });
-    draft.skillGroups.forEach((grp, gi) => {
-      add(`skillGroups.${gi}.category`, MVAL.required(grp.category));
-      grp.items.forEach((sk, si) =>
-        add(`skillGroups.${gi}.items.${si}.name`, MVAL.required(sk.name)),
+    // Per-section editing: only validate the tab being edited so other tabs (which may
+    // be empty after a backend wipe) never block this tab's save.
+    if (tab === 'basic') {
+      add('contact.personalEmail', MVAL.emailOpt(draft.contact.personalEmail));
+      add('contact.phone', MVAL.phone(draft.contact.phone));
+      (Object.keys(draft.links) as (keyof typeof draft.links)[]).forEach((k) =>
+        add('links.' + k, MVAL.url(draft.links[k])),
       );
-    });
-    draft.achievements.awards.forEach((a, i) => {
-      add(`awards.${i}.title`, MVAL.required(a.title));
-      add(`awards.${i}.year`, MVAL.year(a.year));
-    });
-    draft.achievements.certifications.forEach((c, i) =>
-      add(`certs.${i}.name`, MVAL.required(c.name)),
-    );
-    draft.achievements.activities.forEach((a, i) => add(`act.${i}.name`, MVAL.required(a.name)));
+      draft.guardians.forEach((g, i) => {
+        add(`guardians.${i}.name`, MVAL.required(g.name));
+        add(`guardians.${i}.phone`, MVAL.phoneOpt(g.phone));
+      });
+    }
+    if (tab === 'education') {
+      draft.education.forEach((ed, i) => {
+        add(`education.${i}.institution`, MVAL.required(ed.institution));
+        add(`education.${i}.detail`, MVAL.required(ed.detail));
+      });
+    }
+    if (tab === 'work') {
+      draft.experience.forEach((ex, i) => {
+        add(`experience.${i}.role`, MVAL.required(ex.role));
+        add(`experience.${i}.org`, MVAL.required(ex.org));
+      });
+      draft.projects.forEach((p, i) => {
+        add(`projects.${i}.name`, MVAL.required(p.name));
+        add(`projects.${i}.link`, MVAL.url(p.link));
+      });
+    }
+    if (tab === 'skills') {
+      draft.skillGroups.forEach((grp, gi) => {
+        add(`skillGroups.${gi}.category`, MVAL.required(grp.category));
+        grp.items.forEach((sk, si) =>
+          add(`skillGroups.${gi}.items.${si}.name`, MVAL.required(sk.name)),
+        );
+      });
+    }
+    if (tab === 'awards') {
+      draft.achievements.awards.forEach((a, i) => {
+        add(`awards.${i}.title`, MVAL.required(a.title));
+        add(`awards.${i}.year`, MVAL.year(a.year));
+      });
+      draft.achievements.certifications.forEach((c, i) =>
+        add(`certs.${i}.name`, MVAL.required(c.name)),
+      );
+      draft.achievements.activities.forEach((a, i) => add(`act.${i}.name`, MVAL.required(a.name)));
+    }
     return e;
-  }, [editing, draft]);
+  }, [editing, draft, tab]);
   const errCount = Object.keys(errs).length;
   const eShow = (k: string): string | null => (triedSave ? (errs[k] ?? null) : null);
 
@@ -267,10 +380,11 @@ export const ProfileScreen = (): JSX.Element => {
       return;
     }
     const np = clone(draft);
-    if (String(np.contact.personalEmail || '') !== String(P.contact.personalEmail || ''))
-      np.contact.personalEmailVerified = false;
-    if (mDigits10(np.contact.phone) !== mDigits10(P.contact.phone))
-      np.contact.phoneVerified = false;
+    const emailChanged =
+      String(np.contact.personalEmail || '') !== String(P.contact.personalEmail || '');
+    const phoneChanged = mDigits10(np.contact.phone) !== mDigits10(P.contact.phone);
+    if (emailChanged) np.contact.personalEmailVerified = false;
+    if (phoneChanged) np.contact.phoneVerified = false;
     np.contact.phone = mFmtPhone(np.contact.phone) || np.contact.phone;
     np.guardians = np.guardians.map((g) => ({
       ...g,
@@ -289,24 +403,126 @@ export const ProfileScreen = (): JSX.Element => {
     setP(np);
     setEditing(false);
     setTriedSave(false);
-    saveMut.mutate(np);
+    // updateProfile covers the Basic-tab scalars and the Work-tab summary/links.
+    if (tab === 'basic' || tab === 'work') saveMut.mutate(np);
+    // Per-section list writes hit their own endpoints (add/update/delete by diff).
+    // 'basic' carries Languages; 'work' carries Experience + Projects; etc.
+    if (tab !== 'admin') sectionsMut.mutate({ tab, orig: orig ?? P, next: np });
+    // Mobile/email are NOT part of updateProfile — they have their own OTP/link flow.
+    if (phoneChanged) void startMobileVerify(np.contact.phone);
+    if (emailChanged) void startEmailVerify(np.contact.personalEmail);
   };
   const cancel = (): void => {
     setEditing(false);
     setTriedSave(false);
   };
 
+  // Mobile = updateMobile (sends OTP to the number) → OTP sheet → otpVerify.
+  // Email = updateEmail (sends a verification LINK; no in-app OTP step).
+  const startMobileVerify = async (mobile: string): Promise<void> => {
+    const m = mDigits10(mobile);
+    if (m.length < 10) return;
+    try {
+      await mobileMut.mutateAsync(m);
+      setOtp({ field: 'phone', channel: 'sms', target: m });
+    } catch {
+      // failure already surfaced via the global error popup
+    }
+  };
+  const startEmailVerify = async (email: string): Promise<void> => {
+    const e = String(email || '').trim();
+    if (!e) return;
+    try {
+      await emailMut.mutateAsync(e);
+      showToast(`Verification link sent to ${e}`);
+    } catch {
+      // failure already surfaced via the global error popup
+    }
+  };
   const verifyField = (field: 'personalEmail' | 'phone', channel: 'sms' | 'email'): void => {
     if (!P) return;
-    setOtp({ field, channel, target: P.contact[field] });
+    if (channel === 'sms') void startMobileVerify(P.contact.phone);
+    else void startEmailVerify(P.contact.personalEmail);
   };
   const onVerified = (): void => {
     if (!otp) return;
     const f = otp.field;
     setP((p) => (p ? { ...p, contact: { ...p.contact, [`${f}Verified`]: true } } : p));
     setOtp(null);
+    showToast('Mobile number verified');
   };
 
+  // ── file uploads (separate endpoints; upload immediately, then refetch) ──
+  const pickProfilePic = async (): Promise<void> => {
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        showToast('Enable photo access to change your picture');
+        return;
+      }
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 0.8,
+      });
+      const a = res.canceled ? undefined : res.assets?.[0];
+      if (!a) return;
+      // Show the picked image immediately (the refetch later swaps in the S3 url).
+      const setPhoto = (photo: string) => (prof: StudentProfile | null) =>
+        prof ? { ...prof, identity: { ...prof.identity, photo } } : prof;
+      setP(setPhoto(a.uri));
+      setDraft(setPhoto(a.uri));
+      await picMut.mutateAsync({
+        uri: a.uri,
+        name: a.fileName ?? 'profile.jpg',
+        type: a.mimeType ?? 'image/jpeg',
+      });
+      showToast('Profile photo updated');
+    } catch {
+      showToast('Could not update the photo');
+    }
+  };
+  const pickVideoResume = async (): Promise<void> => {
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: 'video/*',
+        copyToCacheDirectory: true,
+      });
+      const a = res.canceled ? undefined : res.assets[0];
+      if (!a) return;
+      set('personal.videoResume', a.name); // optimistic so the edit card reflects it
+      await addVideoMut.mutateAsync({ uri: a.uri, name: a.name, type: a.mimeType ?? 'video/mp4' });
+      showToast('Video résumé uploaded');
+    } catch {
+      showToast('Could not upload the video');
+    }
+  };
+  const removeVideoResume = async (): Promise<void> => {
+    set('personal.videoResume', null);
+    try {
+      await delVideoMut.mutateAsync(undefined);
+      showToast('Video résumé removed');
+    } catch {
+      // failure already surfaced via the global error popup
+    }
+  };
+  const uploadDocument = async (): Promise<void> => {
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: 'application/pdf',
+        copyToCacheDirectory: true,
+      });
+      const a = res.canceled ? undefined : res.assets[0];
+      if (!a) return;
+      await uploadDocMut.mutateAsync({
+        uri: a.uri,
+        name: a.name,
+        type: a.mimeType ?? 'application/pdf',
+      });
+      showToast('Document submitted for review');
+    } catch {
+      showToast('Could not upload the document');
+    }
+  };
   const pendingFor = (path: string): boolean =>
     !!P &&
     !!orig &&
@@ -437,10 +653,13 @@ export const ProfileScreen = (): JSX.Element => {
   const id = P.identity;
   const ac = P.academics;
   const heroStats = [
-    { v: String(ac.cgpa), l: 'CGPA' },
-    { v: '#' + ac.classRank, l: 'Rank' },
-    { v: P.attendance ? P.attendance.overall + '%' : '86%', l: 'Attend' },
-    { v: String(ac.creditsEarned), l: 'Credits' },
+    { v: ac.cgpa ? String(ac.cgpa) : '—', l: 'CGPA' },
+    { v: ac.points != null ? String(ac.points) : '—', l: 'Points' },
+    {
+      v: P.attendance && P.attendance.overall != null ? P.attendance.overall + '%' : '—',
+      l: 'Attend',
+    },
+    { v: ac.creditsEarned ? String(ac.creditsEarned) : '—', l: 'Credits' },
   ];
 
   return (
@@ -490,7 +709,30 @@ export const ProfileScreen = (): JSX.Element => {
           )}
         </View>
         <View style={styles.heroIdRow}>
-          <Avatar initials={id.avatar} size={58} color="rgba(255,255,255,0.22)" />
+          {editing ? (
+            <Touchable
+              accessibilityLabel="Change profile photo"
+              onPress={pickProfilePic}
+              style={styles.heroAvatarTap}
+            >
+              <Avatar
+                initials={id.avatar}
+                size={58}
+                color="rgba(255,255,255,0.22)"
+                photo={id.photo}
+              />
+              <View style={styles.heroAvatarBadge}>
+                <Icon.edit size={10} color="#fff" />
+              </View>
+            </Touchable>
+          ) : (
+            <Avatar
+              initials={id.avatar}
+              size={58}
+              color="rgba(255,255,255,0.22)"
+              photo={id.photo}
+            />
+          )}
           <View style={{ flex: 1 }}>
             <Text style={styles.heroName}>{id.name}</Text>
             <Text style={styles.heroSub}>
@@ -499,7 +741,7 @@ export const ProfileScreen = (): JSX.Element => {
             <View style={styles.heroPills}>
               <View style={styles.heroPill}>
                 <Text style={styles.heroPillText}>
-                  Sem {id.semester} · Sec {id.section}
+                  Sem {id.semester || '—'} · Sec {id.section}
                 </Text>
               </View>
               <View style={styles.heroPill}>
@@ -589,6 +831,9 @@ export const ProfileScreen = (): JSX.Element => {
             verifyField={verifyField}
             pendingFor={pendingFor}
             setDoc={setDoc}
+            onAddVideo={pickVideoResume}
+            onRemoveVideo={removeVideoResume}
+            onPlayVideo={setVideoUrl}
           />
         ) : null}
         {tab === 'education' ? (
@@ -638,24 +883,29 @@ export const ProfileScreen = (): JSX.Element => {
             setDoc={setDoc}
           />
         ) : null}
-        {tab === 'admin' ? <AdminTab P={P} /> : null}
+        {tab === 'admin' ? <AdminTab P={P} onUploadDocument={uploadDocument} /> : null}
       </KeyboardAwareScrollView>
 
       {resume ? (
         <ResumeBuilder
           profile={P}
           resumes={resumes}
-          setResumes={setResumes}
+          templates={resumeTemplates}
+          onPersist={persistResume}
+          onDelete={deleteResume}
           onClose={() => setResume(false)}
         />
       ) : null}
       {doc ? <DocPreview file={doc} onClose={() => setDoc(null)} /> : null}
+      {videoUrl ? <VideoModal url={videoUrl} onClose={() => setVideoUrl(null)} /> : null}
       {otp ? (
         <OtpVerify
           channel={otp.channel}
           target={otp.target}
           onClose={() => setOtp(null)}
           onVerified={onVerified}
+          verify={(code) => otpMut.mutateAsync({ mobile: otp.target, otp: code })}
+          onResend={() => mobileMut.mutateAsync(otp.target)}
         />
       ) : null}
     </View>
@@ -689,9 +939,15 @@ const BasicTab = ({
   eShow,
   verifyField,
   pendingFor,
+  onAddVideo,
+  onRemoveVideo,
+  onPlayVideo,
 }: TabProps & {
   verifyField: (f: 'personalEmail' | 'phone', c: 'sms' | 'email') => void;
   pendingFor: (path: string) => boolean;
+  onAddVideo: () => void;
+  onRemoveVideo: () => void;
+  onPlayVideo: (url: string) => void;
 }): JSX.Element => (
   <>
     <PCard title="Identity" icon={Icon.user} locked>
@@ -700,7 +956,9 @@ const BasicTab = ({
       <PRow label="Branch" value={P.identity.branch} />
       <PRow label="School" value={P.identity.school} />
       <PRow label="Batch" value={P.identity.batch} mono />
-      <PRow label="Mode" value={P.identity.mode} />
+      {P.identity.mode && P.identity.mode !== '—' ? (
+        <PRow label="Mode" value={P.identity.mode} />
+      ) : null}
     </PCard>
 
     <PCard title="Personal" icon={Icon.info}>
@@ -786,26 +1044,43 @@ const BasicTab = ({
 
     <PCard title="Video résumé" icon={Icon.play}>
       {D.personal.videoResume ? (
-        <View style={styles.videoRow}>
-          <View style={styles.videoIcon}>
-            <Icon.play size={16} color={ORANGE.solid} />
-          </View>
-          <Text style={styles.videoName} numberOfLines={1}>
-            {D.personal.videoResume}
-          </Text>
-          {editing ? (
-            <Touchable
-              accessibilityLabel="Remove video"
-              onPress={() => set('personal.videoResume', null)}
-            >
+        editing ? (
+          <View style={styles.videoRow}>
+            <View style={styles.videoIcon}>
+              <Icon.play size={16} color={ORANGE.solid} />
+            </View>
+            <Text style={styles.videoName} numberOfLines={1}>
+              {/^https?:\/\//.test(D.personal.videoResume)
+                ? (D.personal.videoResume.split('/').pop()?.split('?')[0] ?? 'Video résumé')
+                : D.personal.videoResume}
+            </Text>
+            <Touchable accessibilityLabel="Remove video" onPress={onRemoveVideo}>
               <Icon.x size={15} color={ST.danger} />
             </Touchable>
-          ) : (
+          </View>
+        ) : (
+          <Touchable
+            accessibilityLabel="Play video résumé"
+            onPress={() => {
+              const url = P.personal.videoResume;
+              if (url && /^https?:\/\//.test(url)) onPlayVideo(url);
+              else showToast('Video will be playable after it finishes uploading');
+            }}
+            style={styles.videoRow}
+          >
+            <View style={styles.videoIcon}>
+              <Icon.play size={16} color={ORANGE.solid} />
+            </View>
+            <Text style={styles.videoName} numberOfLines={1}>
+              {/^https?:\/\//.test(D.personal.videoResume)
+                ? (D.personal.videoResume.split('/').pop()?.split('?')[0] ?? 'Video résumé')
+                : D.personal.videoResume}
+            </Text>
             <View style={styles.videoPlay}>
               <Icon.play size={13} color={T.muted} />
             </View>
-          )}
-        </View>
+          </Touchable>
+        )
       ) : (
         <View style={styles.videoEmpty}>
           <Icon.play size={20} color={T.mutedSoft} />
@@ -813,7 +1088,7 @@ const BasicTab = ({
           {editing ? (
             <Touchable
               accessibilityLabel="Add video"
-              onPress={() => set('personal.videoResume', 'video_resume.mp4 · 1:48')}
+              onPress={onAddVideo}
               style={styles.videoAddBtn}
             >
               <Icon.plus size={12} color={inkOn(ORANGE.solid)} />
@@ -1035,14 +1310,22 @@ const EducationTab = ({
           </View>
         ))}
       </View>
-      <View style={[styles.chipsWrap, { marginTop: 11 }]}>
-        <Text style={[styles.statusChip, { color: ST.success, backgroundColor: ST.successSoft }]}>
-          {P.academics.standing}
-        </Text>
-        <Text style={[styles.statusChip, { color: TEAL.ink, backgroundColor: TEAL.soft }]}>
-          {P.academics.honours}
-        </Text>
-      </View>
+      {[P.academics.standing, P.academics.honours].some((v) => v && v !== '—') ? (
+        <View style={[styles.chipsWrap, { marginTop: 11 }]}>
+          {P.academics.standing && P.academics.standing !== '—' ? (
+            <Text
+              style={[styles.statusChip, { color: ST.success, backgroundColor: ST.successSoft }]}
+            >
+              {P.academics.standing}
+            </Text>
+          ) : null}
+          {P.academics.honours && P.academics.honours !== '—' ? (
+            <Text style={[styles.statusChip, { color: TEAL.ink, backgroundColor: TEAL.soft }]}>
+              {P.academics.honours}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
     </PCard>
 
     <PCard title="Education history" icon={Icon.book}>
@@ -1085,6 +1368,7 @@ const EducationTab = ({
               <MFile
                 file={e.file}
                 onChange={(v) => set(`education.${i}.file`, v)}
+                onPick={(f) => set(`education.${i}.newFile`, f)}
                 label="Marksheet / certificate"
               />
             </EditItem>
@@ -1226,6 +1510,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
               <MFile
                 file={e.file}
                 onChange={(v) => set(`experience.${i}.file`, v)}
+                onPick={(f) => set(`experience.${i}.newFile`, f)}
                 label="Offer / completion letter"
               />
             </EditItem>
@@ -1297,6 +1582,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
               <MFile
                 file={p.file}
                 onChange={(v) => set(`projects.${i}.file`, v)}
+                onPick={(f) => set(`projects.${i}.newFile`, f)}
                 label="Report / documentation"
               />
             </EditItem>
@@ -1510,6 +1796,7 @@ const AwardsTab = ({
               <MFile
                 file={a.file}
                 onChange={(v) => set(`achievements.awards.${i}.file`, v)}
+                onPick={(f) => set(`achievements.awards.${i}.newFile`, f)}
                 label="Certificate"
               />
             </EditItem>
@@ -1580,6 +1867,7 @@ const AwardsTab = ({
               <MFile
                 file={c.file}
                 onChange={(v) => set(`achievements.certifications.${i}.file`, v)}
+                onPick={(f) => set(`achievements.certifications.${i}.newFile`, f)}
                 label="Certificate"
               />
             </EditItem>
@@ -1674,6 +1962,7 @@ const AwardsTab = ({
               <MFile
                 file={a.file}
                 onChange={(v) => set(`achievements.activities.${i}.file`, v)}
+                onPick={(f) => set(`achievements.activities.${i}.newFile`, f)}
                 label="Proof / certificate"
               />
             </EditItem>
@@ -1742,133 +2031,155 @@ const AwardsTab = ({
 );
 
 // ─────────────────────────────────── ADMIN ───────────────────────────────────
-const AdminTab = ({ P }: { P: StudentProfile }): JSX.Element => (
-  <>
-    <PCard title="Fees" icon={Icon.grid} locked>
-      <View style={styles.feeHead}>
-        <Ring
-          value={Math.round((P.fees.paid / P.fees.totalAnnual) * 100)}
-          size={54}
-          stroke={6}
-          color={ORANGE.solid}
-          track={T.surfaceAlt}
-        >
-          <Text style={styles.feeRingText}>
-            {Math.round((P.fees.paid / P.fees.totalAnnual) * 100)}%
-          </Text>
-        </Ring>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.skillName}>{P.fees.status}</Text>
-          <Text style={[styles.itemMeta, { fontFamily: FONTS.mono }]}>
-            <Text style={{ color: T.muted }}>
-              {inr(P.fees.paid)} paid · {inr(P.fees.due)} due
-            </Text>
-          </Text>
-          <Text style={styles.feeDue}>Due {P.fees.dueDate}</Text>
-        </View>
-      </View>
-      {P.fees.history.map((h, i) => (
-        <View key={i} style={styles.feeRow}>
-          <View>
-            <Text style={styles.feeTerm}>{h.term}</Text>
-            <Text style={styles.feeDate}>{h.date}</Text>
-          </View>
-          <View style={{ alignItems: 'flex-end' }}>
-            <Text style={styles.feeAmount}>{inr(h.amount)}</Text>
-            <Text
-              style={[styles.feeStatus, { color: h.status === 'paid' ? ST.success : ST.warning }]}
+const AdminTab = ({
+  P,
+  onUploadDocument,
+}: {
+  P: StudentProfile;
+  onUploadDocument: () => void;
+}): JSX.Element => {
+  // No API for these yet — show a card only when it actually has data (auto-appears once
+  // the backend provides it). Documents always shows (it has a working API).
+  const real = (v?: string): boolean => !!v && v !== '—';
+  const hasFees =
+    P.fees.totalAnnual > 0 || P.fees.paid > 0 || P.fees.due > 0 || P.fees.history.length > 0;
+  const hasHostel =
+    P.hostel.resident ||
+    !!P.hostel.boardingPlace ||
+    [P.hostel.block, P.hostel.room, P.hostel.warden, P.hostel.type, P.hostel.mess].some(real);
+  const hasLibrary =
+    P.library.booksOut > 0 ||
+    P.library.maxBooks > 0 ||
+    P.library.dues > 0 ||
+    P.library.issued.length > 0;
+  const hasPlacement = real(P.placement.status) || P.placement.internships > 0;
+  return (
+    <>
+      {hasFees ? (
+        <PCard title="Fees" icon={Icon.grid} locked>
+          <View style={styles.feeHead}>
+            <Ring
+              value={Math.round((P.fees.paid / P.fees.totalAnnual) * 100)}
+              size={54}
+              stroke={6}
+              color={ORANGE.solid}
+              track={T.surfaceAlt}
             >
-              {h.status}
-            </Text>
+              <Text style={styles.feeRingText}>
+                {Math.round((P.fees.paid / P.fees.totalAnnual) * 100)}%
+              </Text>
+            </Ring>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.skillName}>{P.fees.status}</Text>
+              <Text style={[styles.itemMeta, { fontFamily: FONTS.mono }]}>
+                <Text style={{ color: T.muted }}>
+                  {inr(P.fees.paid)} paid · {inr(P.fees.due)} due
+                </Text>
+              </Text>
+              <Text style={styles.feeDue}>Due {P.fees.dueDate}</Text>
+            </View>
           </View>
-        </View>
-      ))}
-    </PCard>
+          {P.fees.history.map((h, i) => (
+            <View key={i} style={styles.feeRow}>
+              <View>
+                <Text style={styles.feeTerm}>{h.term}</Text>
+                <Text style={styles.feeDate}>{h.date}</Text>
+              </View>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={styles.feeAmount}>{inr(h.amount)}</Text>
+                <Text
+                  style={[
+                    styles.feeStatus,
+                    { color: h.status === 'paid' ? ST.success : ST.warning },
+                  ]}
+                >
+                  {h.status}
+                </Text>
+              </View>
+            </View>
+          ))}
+        </PCard>
+      ) : null}
 
-    <PCard title="Hostel" icon={Icon.home} locked>
-      <PRow label="Block / room" value={`${P.hostel.block} · ${P.hostel.room}`} />
-      <PRow label="Type" value={P.hostel.type} />
-      <PRow label="Warden" value={P.hostel.warden} />
-      <PRow label="Mess" value={P.hostel.mess} />
-    </PCard>
+      {hasHostel ? (
+        <PCard title="Hostel" icon={Icon.home} locked>
+          <PRow label="Block / room" value={`${P.hostel.block} · ${P.hostel.room}`} />
+          <PRow label="Type" value={P.hostel.type} />
+          <PRow label="Warden" value={P.hostel.warden} />
+          <PRow label="Mess" value={P.hostel.mess} />
+        </PCard>
+      ) : null}
 
-    <PCard title="Library" icon={Icon.book} locked>
-      <View style={[styles.statTriple, { marginBottom: 11 }]}>
-        {[
-          { v: `${P.library.booksOut}/${P.library.maxBooks}`, l: 'Books out' },
-          { v: inr(P.library.dues), l: 'Dues' },
-        ].map((s) => (
-          <View key={s.l} style={styles.statBox}>
-            <Text style={styles.statBoxV}>{s.v}</Text>
-            <Text style={styles.statBoxL}>{s.l}</Text>
+      {hasLibrary ? (
+        <PCard title="Library" icon={Icon.book} locked>
+          <View style={[styles.statTriple, { marginBottom: 11 }]}>
+            {[
+              { v: `${P.library.booksOut}/${P.library.maxBooks}`, l: 'Books out' },
+              { v: inr(P.library.dues), l: 'Dues' },
+            ].map((s) => (
+              <View key={s.l} style={styles.statBox}>
+                <Text style={styles.statBoxV}>{s.v}</Text>
+                <Text style={styles.statBoxL}>{s.l}</Text>
+              </View>
+            ))}
+          </View>
+          {P.library.issued.map((b, i) => (
+            <View key={i} style={styles.bookRow}>
+              <Icon.book size={14} color={b.overdue ? ST.danger : T.muted} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.bookTitle} numberOfLines={1}>
+                  {b.title}
+                </Text>
+                <Text style={[styles.bookDue, { color: b.overdue ? ST.danger : T.mutedSoft }]}>
+                  Due {b.due}
+                  {b.overdue ? ' · overdue' : ''}
+                </Text>
+              </View>
+            </View>
+          ))}
+        </PCard>
+      ) : null}
+
+      <PCard title="Documents" icon={Icon.docs}>
+        {P.documents.map((d, i) => (
+          <View
+            key={i}
+            style={[styles.docRow, i < P.documents.length - 1 ? styles.certDivider : null]}
+          >
+            <View style={styles.docIcon}>
+              <Icon.docs size={14} color={T.muted} />
+            </View>
+            <Text style={styles.docName}>{d.name}</Text>
+            {d.verified ? (
+              <View style={styles.verifiedPill}>
+                <Icon.check size={9} color={ST.success} />
+                <Text style={styles.verifiedText}>Verified</Text>
+              </View>
+            ) : (
+              <Text style={styles.awaitingPill}>Awaiting</Text>
+            )}
           </View>
         ))}
-      </View>
-      {P.library.issued.map((b, i) => (
-        <View key={i} style={styles.bookRow}>
-          <Icon.book size={14} color={b.overdue ? ST.danger : T.muted} />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.bookTitle} numberOfLines={1}>
-              {b.title}
-            </Text>
-            <Text style={[styles.bookDue, { color: b.overdue ? ST.danger : T.mutedSoft }]}>
-              Due {b.due}
-              {b.overdue ? ' · overdue' : ''}
-            </Text>
-          </View>
-        </View>
-      ))}
-    </PCard>
-
-    <PCard title="Documents" icon={Icon.docs}>
-      {P.documents.map((d, i) => (
-        <View
-          key={i}
-          style={[styles.docRow, i < P.documents.length - 1 ? styles.certDivider : null]}
+        <Touchable
+          accessibilityLabel="Upload a document"
+          onPress={onUploadDocument}
+          style={styles.uploadDocBtn}
         >
-          <View style={styles.docIcon}>
-            <Icon.docs size={14} color={T.muted} />
-          </View>
-          <Text style={styles.docName}>{d.name}</Text>
-          {d.verified ? (
-            <View style={styles.verifiedPill}>
-              <Icon.check size={9} color={ST.success} />
-              <Text style={styles.verifiedText}>Verified</Text>
-            </View>
-          ) : (
-            <Text style={styles.awaitingPill}>Awaiting</Text>
-          )}
-        </View>
-      ))}
-      <Touchable
-        accessibilityLabel="Upload a document"
-        onPress={() => {
-          void (async () => {
-            try {
-              const res = await DocumentPicker.getDocumentAsync({
-                type: 'application/pdf',
-                copyToCacheDirectory: true,
-              });
-              if (!res.canceled && res.assets[0]) showToast('Document submitted for review');
-            } catch {
-              showToast('Could not open the file picker');
-            }
-          })();
-        }}
-        style={styles.uploadDocBtn}
-      >
-        <Icon.plus size={13} color={T.muted} />
-        <Text style={styles.uploadDocText}>Upload a document</Text>
-      </Touchable>
-    </PCard>
+          <Icon.plus size={13} color={T.muted} />
+          <Text style={styles.uploadDocText}>Upload a document</Text>
+        </Touchable>
+      </PCard>
 
-    <PCard title="Placement" icon={Icon.briefcase}>
-      <PRow label="Status" value={P.placement.status} />
-      <PRow label="Internships" value={P.placement.internships} mono />
-      <PRow label="CGPA criteria" value={P.placement.cgpaMet ? 'Met' : 'Not met'} />
-    </PCard>
-  </>
-);
+      {hasPlacement ? (
+        <PCard title="Placement" icon={Icon.briefcase}>
+          <PRow label="Status" value={P.placement.status} />
+          <PRow label="Internships" value={P.placement.internships} mono />
+          <PRow label="CGPA criteria" value={P.placement.cgpaMet ? 'Met' : 'Not met'} />
+        </PCard>
+      ) : null}
+    </>
+  );
+};
 
 // ──────────────────────────── small inline helpers ───────────────────────────
 const awardYears = (): string[] => {
@@ -2054,6 +2365,20 @@ const styles = StyleSheet.create({
   },
   heroBtnOutlineText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: '#fff' },
   heroIdRow: { flexDirection: 'row', alignItems: 'center', gap: 13 },
+  heroAvatarTap: { position: 'relative' },
+  heroAvatarBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: ORANGE.solid,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255,255,255,0.92)',
+  },
   heroName: { fontSize: 19, fontFamily: FONTS.sansBold, color: '#fff' },
   heroSub: { fontSize: 12, fontFamily: FONTS.mono, color: 'rgba(255,255,255,0.92)', marginTop: 2 },
   heroPills: { flexDirection: 'row', gap: 6, marginTop: 7, flexWrap: 'wrap' },

@@ -25,16 +25,23 @@ export const OtpVerify = ({
   target,
   onClose,
   onVerified,
+  verify,
+  onResend,
 }: {
   channel: 'sms' | 'email';
   target: string;
   onClose: () => void;
   onVerified: () => void;
+  /** Real backend check; rejects (with an optional .message) on a wrong code. */
+  verify?: (code: string) => Promise<unknown>;
+  /** Re-trigger the backend to send a fresh code. */
+  onResend?: () => Promise<unknown> | void;
 }): JSX.Element => {
   const [code, setCode] = useState('');
   const [err, setErr] = useState('');
   const [left, setLeft] = useState(30);
   const [sent, setSent] = useState(1);
+  const [busy, setBusy] = useState(false);
   const refs = useRef<(TextInput | null)[]>([]);
 
   useEffect(() => {
@@ -55,16 +62,42 @@ export const OtpVerify = ({
     if (d && i < 5) refs.current[i + 1]?.focus();
   };
 
-  const submit = (): void => {
+  const submit = async (): Promise<void> => {
     if (code.length < 6) {
       setErr('Enter the full 6-digit code');
+      return;
+    }
+    // Real backend verification when wired; demo code otherwise.
+    if (verify) {
+      if (busy) return;
+      setBusy(true);
+      setErr('');
+      try {
+        await verify(code);
+        onVerified();
+      } catch (e) {
+        const msg = (e as { message?: unknown })?.message;
+        setErr(typeof msg === 'string' && msg ? msg : 'That code is incorrect. Please try again.');
+      } finally {
+        setBusy(false);
+      }
       return;
     }
     if (code === DEMO) onVerified();
     else setErr('That code is incorrect. Please try again.');
   };
-  const resend = (): void => {
-    if (left > 0) return;
+  const resend = async (): Promise<void> => {
+    if (left > 0 || busy) return;
+    if (onResend) {
+      setBusy(true);
+      try {
+        await onResend();
+      } catch {
+        // a failed resend surfaces via the global error popup; keep the sheet open
+      } finally {
+        setBusy(false);
+      }
+    }
     setSent((n) => n + 1);
     setLeft(30);
     setErr('');

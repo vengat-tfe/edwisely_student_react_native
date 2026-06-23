@@ -129,6 +129,13 @@ const refreshTokens = async (): Promise<AuthTokens | null> => {
 };
 
 apiClient.interceptors.request.use(async (config) => {
+  // File uploads send a FormData body. The instance default forces
+  // `Content-Type: application/json`, which stops React Native from setting the
+  // required `multipart/form-data; boundary=…` header — so the upload can't be
+  // parsed. Drop the header for FormData and let RN fill in the boundary.
+  if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+    delete (config.headers as unknown as Record<string, unknown>)['Content-Type'];
+  }
   const tokens = await tokenStorage.getTokens();
   if (tokens?.accessToken) {
     config.headers.Authorization = `Bearer ${tokens.accessToken}`;

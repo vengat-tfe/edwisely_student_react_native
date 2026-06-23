@@ -273,10 +273,13 @@ export const MFile = ({
   file,
   onChange,
   label,
+  onPick,
 }: {
   file: string | null;
   onChange: (v: string | null) => void;
   label?: string;
+  /** Surfaces the picked file for upload (uri/name/type) — onChange keeps the display name. */
+  onPick?: (f: { uri: string; name: string; type: string } | null) => void;
 }): JSX.Element => {
   const pick = async (): Promise<void> => {
     try {
@@ -284,7 +287,11 @@ export const MFile = ({
         type: 'application/pdf',
         copyToCacheDirectory: true,
       });
-      if (!res.canceled && res.assets[0]) onChange(res.assets[0].name);
+      const a = res.canceled ? undefined : res.assets[0];
+      if (a) {
+        onChange(a.name);
+        onPick?.({ uri: a.uri, name: a.name, type: a.mimeType ?? 'application/pdf' });
+      }
     } catch {
       showToast('Could not open the file picker');
     }
@@ -300,7 +307,13 @@ export const MFile = ({
           <Text style={styles.fileName} numberOfLines={1}>
             {file}
           </Text>
-          <Touchable accessibilityLabel="Remove file" onPress={() => onChange(null)}>
+          <Touchable
+            accessibilityLabel="Remove file"
+            onPress={() => {
+              onChange(null);
+              onPick?.(null);
+            }}
+          >
             <Icon.x size={15} color={ST.danger} />
           </Touchable>
         </View>
