@@ -22,20 +22,17 @@ const shouldPopup = (error: unknown, meta?: Record<string, unknown>): boolean =>
 };
 
 const present = (error: unknown, meta?: Record<string, unknown>): void => {
-  // `meta.silent` means a screen fully owns this error (shows it inline). Skip the
-  // error-channel log (which raises a dev LogBox banner) AND the global popup — the api
-  // client already traced the request to the Metro log for debugging.
-  if (meta?.silent === true) return;
   const normalized = normalizeError(error);
   const ctx = { kind: normalized.kind, status: normalized.status };
-  if (!shouldPopup(normalized, meta)) {
-    // Suppressed (unauthorized) — log at debug so it doesn't trip the dev red-box.
+  // Auth errors are handled by the api client's redirect — keep them out of the dev
+  // red-box. Everything else logs at error level (dev red-box + Metro), even when a
+  // screen owns the inline popup (meta.silent); only the global popup stays gated.
+  if (normalized.kind === 'unauthorized') {
     logger.debug('API error (suppressed)', ctx);
     return;
   }
-  // Visible in the Metro/dev log for debugging (no-op in production builds).
   logger.error(normalized, ctx);
-  reportApiError(normalized);
+  if (shouldPopup(normalized, meta)) reportApiError(normalized);
 };
 
 export const queryClient = new QueryClient({
