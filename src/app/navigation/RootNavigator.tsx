@@ -28,14 +28,10 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 // solid plum bar (white icons); every other route gets the white bar (dark icons).
 // Driven by the navigator's current route, so there are no per-screen focus/blur
 // ordering races. ⚠️ PLATFORM: setStatusBarBackgroundColor is Android-only.
-const PLUM_ROUTES = new Set([
-  'auth',
-  'dashboard',
-  'assignment',
-  'subjective',
-  'profile',
-  'projects',
-]);
+// 'subjective' is NOT here: its flow is white-topped (list / test / receipt /
+// results); only the instructions hero wants a plum bar, which SubjectiveFlow sets
+// itself based on its internal screen state.
+const PLUM_ROUTES = new Set(['auth', 'dashboard', 'assignment', 'profile', 'projects']);
 // The assessments module mixes dark-hero screens (plum bar) with white exam runners
 // (white bar), so we drill into its nested route — these sub-routes keep the plum bar.
 const ASSESSMENTS_PLUM = new Set(['AssessmentsHome', 'AssessmentsIntro', 'AssessmentsSubmitted']);

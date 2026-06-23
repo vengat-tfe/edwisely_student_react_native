@@ -1,13 +1,13 @@
 // Phase-1 proctoring for the subjective test screen (feasible, detect-and-warn):
-//  • Test chrome: keeps the STATUS BAR visible (design shows it; the backend's
-//    force_fullscreen is off) and hides the Android nav bar (immersive) + keep-awake.
+//  • Test chrome: hides the Android nav bar (immersive) + keep-awake. The status
+//    bar itself is owned by SubjectiveFlow (expo-status-bar).
 //  • Tab switch / focus loss: AppState background/inactive → logs an integrity
 //    event + blurs the screen until the student resumes.
 //  • Network: NetInfo → online/offline banner + logs drops.
 // NOTE: this DETECTS + warns + logs; it does not hard-block app switching (that
 // needs kiosk/lock-task — see Phase 2). No API yet; events are kept in memory.
 import { useEffect, useRef, useState } from 'react';
-import { AppState, Platform, StatusBar } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as NavigationBar from 'expo-navigation-bar';
@@ -26,10 +26,9 @@ export interface ProctorState {
 const TAG = 'subjective-test';
 
 const enterImmersive = (): void => {
-  // Keep the status bar visible so it doesn't overlap the notch / cellular icons —
-  // just ensure dark icons over the light exam header.
-  StatusBar.setHidden(false);
-  StatusBar.setBarStyle('dark-content');
+  // Only manage the Android nav bar here. The STATUS BAR (visibility + plum/white
+  // background + icon style) is owned by SubjectiveFlow via expo-status-bar, so we
+  // don't poke react-native's StatusBar here (it caused a conflicting white patch).
   if (Platform.OS === 'android') {
     void NavigationBar.setVisibilityAsync('hidden');
     void NavigationBar.setBehaviorAsync('overlay-swipe');

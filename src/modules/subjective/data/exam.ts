@@ -183,6 +183,22 @@ export const DEFAULT_CONFIG: SubjectiveConfig = { count: 5, feedback: 'detailed'
 /** Strip the simple <b> markers the prototype embeds in question text. */
 export const stripTags = (html: string): string => html.replace(/<\/?[^>]+>/g, '');
 
+/** Split a question's HTML body into plain text + inline image URLs. The text has
+ *  all tags removed; image `src`s are extracted so they can render as <Image>.
+ *  Spaces in URLs are percent-encoded (some S3 paths contain literal spaces). */
+export const parseQuestion = (html: string): { text: string; images: string[] } => {
+  const images: string[] = [];
+  const re = /<img[^>]*?src=["']([^"']+)["']/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html ?? '')) !== null) {
+    if (m[1]) images.push(m[1].trim().replace(/ /g, '%20'));
+  }
+  const text = stripTags(html ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { text, images };
+};
+
 // ─────────────────────────────────────────────────────────────────────────────
 // API → Exam adapter.
 //

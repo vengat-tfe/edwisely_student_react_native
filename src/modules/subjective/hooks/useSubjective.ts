@@ -25,9 +25,17 @@ import type {
 
 export const subjectiveKeys = {
   all: ['subjective'] as const,
+  activities: () => [...subjectiveKeys.all, 'activities'] as const,
   test: (id: number) => [...subjectiveKeys.all, 'test', id] as const,
   results: (id: number) => [...subjectiveKeys.all, 'results', id] as const,
 };
+
+/** GET getActivityWallDataByType → the student's subjective tests (activity wall). */
+export const useSubjectiveActivities = () =>
+  useQuery({
+    queryKey: subjectiveKeys.activities(),
+    queryFn: () => subjectiveApi.listActivities(),
+  });
 
 /** GET getSubjectiveTest → mapped to the Exam view model (see mapApiToExam).
  *  Silent: an in-body 204 means "attempt over / results generating" (the screen
@@ -88,12 +96,21 @@ export const useSubjectiveToken = () =>
 export const useSubmitQuestion = () =>
   useMutation({
     mutationFn: (input: SubmitQuestionInput) => subjectiveApi.submitQuestion(input),
+    // The first submit for a question can 500 while the backend warms the eval
+    // session (the WS token is best-effort) — retry once on a server error so the
+    // student doesn't have to tap twice. 204/400 (validation) are NOT retried.
+    retry: (failureCount, error) =>
+      failureCount < 1 && error instanceof ApiError && error.kind === 'server',
+    retryDelay: 700,
   });
 
 /** POST uploadSubjectiveAnswerSheet — bulk single-file upload (surfaces errors). */
 export const useUploadAnswerSheet = () =>
   useMutation({
     mutationFn: (input: UploadSheetInput) => subjectiveApi.uploadAnswerSheet(input),
+    retry: (failureCount, error) =>
+      failureCount < 1 && error instanceof ApiError && error.kind === 'server',
+    retryDelay: 700,
   });
 
 /** POST recordProctorAction — log a tab-switch / full-screen event; returns the

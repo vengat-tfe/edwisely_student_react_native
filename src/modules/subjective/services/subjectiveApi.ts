@@ -26,6 +26,7 @@ import type {
   ApiSubjectiveTest,
   ProctorAction,
   ProctorActionResult,
+  SubjectiveActivity,
   SubjectiveEnvelope,
   SubjectiveTokenData,
   SubmissionTypeValue,
@@ -42,6 +43,9 @@ const RESULTS_LAMBDA = 'https://533031frr1.execute-api.ap-south-1.amazonaws.com'
 const resultsApi = apiFor(
   pickByEnv({ staging: `${RESULTS_LAMBDA}/test/v2`, production: `${RESULTS_LAMBDA}/prod/v2` }),
 );
+
+// Activity-wall gateway (shared with other activity types, e.g. case study).
+const wall = apiFor('https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com/test');
 
 // This is the mobile app → send mobile device values (the collection's 'web'/'2'
 // are web-only). device_details stands in for navigator.userAgent.
@@ -208,4 +212,14 @@ export const subjectiveApi = {
       toForm({ questionnaire_id: questionnaireId, action }),
       { headers: FORM_HEADERS },
     ),
+
+  // 11. GET getActivityWallDataByType → the student's subjective tests (activity
+  //     wall). activity_type_filter 3 = Subjective. Each activity_id is a test id.
+  listActivities: async (): Promise<SubjectiveActivity[]> => {
+    const res = await wall.get<SubjectiveEnvelope<SubjectiveActivity[]>>(
+      '/getActivityWallDataByType',
+      { params: { retrieval_type: -1, view_count: 1, activity_type_filter: 3, search_text: '' } },
+    );
+    return res.data;
+  },
 };

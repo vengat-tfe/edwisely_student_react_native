@@ -76,10 +76,39 @@ export interface SubjectiveConfig {
 }
 
 export type SubjectiveStackParamList = {
-  /** `questionnaire_id` of the test to open. Optional today — the screen falls
-   *  back to a hardcoded test id until the dashboard passes one through. */
-  Subjective: { questionnaireId?: number } | undefined;
+  /** Activity wall — the list of the student's subjective tests (entry screen). */
+  SubjectiveList: undefined;
+  /** Opens a test. `questionnaireId` = the activity's id; `view: 'result'` jumps
+   *  straight to the results page (used for already-completed tests). */
+  Subjective: { questionnaireId?: number; view?: 'result' } | undefined;
 };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Activity wall (getActivityWallDataByType, activity_type 3 = Subjective).
+// One tile per test. `take_test`/`view_result` drive the tap action.
+// ─────────────────────────────────────────────────────────────────────────────
+export interface SubjectiveActivity {
+  /** == questionnaire_id for the test/results endpoints. */
+  activity_id: number;
+  activity_name: string;
+  display_name?: string;
+  subject_name?: string;
+  activity_phase?: string;
+  start_time?: string | null;
+  end_time?: string | null;
+  date_field?: string | null;
+  test_duration?: number;
+  no_of_questions?: number;
+  marks?: number;
+  /** 1 = the student may take/resume the test. */
+  take_test?: number;
+  /** 1 = results are available to view. */
+  view_result?: number;
+  /** 1 = an in-progress attempt can be resumed. */
+  resume_test?: number;
+  number_attempted?: number;
+  college_account_details?: { faculty_name?: string | null } | null;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // API DTOs — Edwisely Subjective Assessment backend.

@@ -12,7 +12,7 @@ import { ApiError } from '@core/api';
 import { ErrorState, Loader, Touchable } from '@core/components';
 import { showAlert } from '@core/utils';
 
-import { stripTags } from '../data/exam';
+import { QuestionBody } from '../components';
 import { useSubjectiveResults } from '../hooks/useSubjective';
 import { Icon } from '../Icons';
 import { FONTS, PRIMARY, ST, T, TEAL, scoreColor } from '../theme';
@@ -154,7 +154,7 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
 
           <View style={s.card}>
             <Text style={s.label}>QUESTION</Text>
-            <Text style={s.qText}>{stripTags(q.question)}</Text>
+            <QuestionBody html={q.question} textStyle={s.qText} />
           </View>
 
           <View style={s.card}>

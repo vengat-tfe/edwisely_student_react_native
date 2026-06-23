@@ -3,8 +3,9 @@
 // Whole-test timer (auto-submit at 0). Phase-1 proctoring via useProctoring
 // (full screen, tab-switch/focus-loss warn+blur, network banner). No API — fake data.
 import { useEffect, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import { setStatusBarBackgroundColor, setStatusBarStyle } from 'expo-status-bar';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSelector } from 'react-redux';
@@ -15,7 +16,7 @@ import { ErrorState, Loader, LoadingOverlay, Touchable } from '@core/components'
 import { logger, showAlert, showToast } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 
-import { stripTags } from '../data/exam';
+import { QuestionBody } from '../components';
 import {
   useRecordProctorAction,
   useSubjectiveTest,
@@ -40,12 +41,13 @@ import {
   type ProctorAction,
   type ProctorActionResult,
   type SubjectiveScreenName,
+  type SubjectiveStackParamList,
   type SubmissionTypeValue,
 } from '../types';
 
 // Hardcoded until the dashboard passes a questionnaire_id through (mirrors the
 // course module's TEST_SUBJECT). Current live test id.
-const TEST_QUESTIONNAIRE_ID = 1777;
+const TEST_QUESTIONNAIRE_ID = 1851;
 const fmt = (s: number): string =>
   `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 const hexPoints = (bx: number, by: number, w: number, h: number): string =>
@@ -92,24 +94,28 @@ const HeroBg = ({ width, height }: { width: number; height: number }): JSX.Eleme
  */
 export const SubjectiveScreen = (): JSX.Element => {
   const navigation = useNavigation();
-  const questionnaireId = TEST_QUESTIONNAIRE_ID;
+  const route = useRoute<RouteProp<SubjectiveStackParamList, 'Subjective'>>();
+  // From the activity wall: the tapped test's id and whether to open results.
+  const questionnaireId = route.params?.questionnaireId ?? TEST_QUESTIONNAIRE_ID;
+  const viewResult = route.params?.view === 'result';
   const { data: exam, isLoading, isError, error, refetch } = useSubjectiveTest(questionnaireId);
   const seen = useUpdateSeen();
   const session = useTrackSession();
 
   // Mark seen + open a tracking session once, when the test data is ready.
+  // Skipped when only viewing results (we're not opening the test).
   const pinged = useRef(false);
   useEffect(() => {
-    if (!exam || pinged.current) return;
+    if (viewResult || !exam || pinged.current) return;
     pinged.current = true;
     seen.mutate(questionnaireId);
     session.mutate(questionnaireId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exam, questionnaireId]);
+  }, [exam, questionnaireId, viewResult]);
 
-  // getSubjectiveTest returns 204 once the attempt is over and results are being
-  // generated → go straight to the results screen (fetches its own data).
-  if (isError && error instanceof ApiError && error.status === 204) {
+  // Completed test (wall said view_result) OR getSubjectiveTest 204 (attempt over,
+  // results generating) → go straight to the results screen (fetches its own data).
+  if (viewResult || (isError && error instanceof ApiError && error.status === 204)) {
     return <SubjectiveResultsScreen testId={questionnaireId} onExit={() => navigation.goBack()} />;
   }
   if (isError) {
@@ -198,6 +204,15 @@ const SubjectiveFlow = ({
     ),
   );
 
+  // Status bar: plum bar + light icons for the instructions hero; white bar + dark
+  // icons for every other screen (test / receipt / results all have white headers).
+  // Driven by the internal screen state, so it stays correct across the flow.
+  useEffect(() => {
+    const plum = screen === 'instructions';
+    setStatusBarStyle(plum ? 'light' : 'dark');
+    setStatusBarBackgroundColor(plum ? HERO_GRADIENT[0] : '#FFFFFF', false);
+  }, [screen]);
+
   // Per-question stopwatch (per-Q mode). The elapsed time is only SENT (via
   // updateSubjectiveTimespent) when the student taps "Save & next" — see
   // saveAndNext. This effect just resets the clock when the shown question
@@ -206,6 +221,16 @@ const SubjectiveFlow = ({
   useEffect(() => {
     qShownAt.current = Date.now();
   }, [qi]);
+
+  // Warm the eval session for the SHOWN question (getSubjectiveTestToken) before
+  // the student submits it. Without this, the first submit can race ahead of the
+  // token and 500. Best-effort/silent; runs per question in per-Q mode.
+  useEffect(() => {
+    if (screen !== 'test' || mode !== 'perq') return;
+    const id = exam.questions[qi]?.id;
+    if (id) fetchToken.mutate({ questionId: id, testId: questionnaireId });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qi, screen, mode]);
 
   // Whole-test countdown; auto-submit (type 1 = timer expired) at 0.
   useEffect(() => {
@@ -275,9 +300,7 @@ const SubjectiveFlow = ({
     qShownAt.current = Date.now();
     enforcedRef.current = false;
     setScreen('test');
-    // Best-effort: fetch the short-lived WebSocket token for the starting question.
-    const startId = exam.questions[startQi]?.id;
-    if (startId) fetchToken.mutate({ questionId: startId, testId: questionnaireId });
+    // The per-question token is fetched by the effect above once screen → 'test'.
   };
   const goReceipt = (): void => {
     setSubmitOpen(false);
@@ -628,7 +651,7 @@ const SubjectiveFlow = ({
                 <Text style={styles.label}>{q.topic.toUpperCase()}</Text>
                 <Text style={styles.marks}>{q.marks} marks</Text>
               </View>
-              <Text style={styles.qText}>{stripTags(q.q)}</Text>
+              <QuestionBody html={q.q} textStyle={styles.qText} />
               <Text style={[styles.label, { marginBottom: 8 }]}>YOUR ANSWER</Text>
               <TextInput
                 value={answers[qi]}
@@ -700,11 +723,18 @@ const SubjectiveFlow = ({
               ) : (
                 <Touchable
                   accessibilityLabel="Save and next"
+                  disabled={submitting}
                   onPress={saveAndNext}
-                  style={styles.footPrimary}
+                  style={[styles.footPrimary, submitting ? { opacity: 0.9 } : null]}
                 >
-                  <Text style={styles.footPrimaryText}>Save &amp; next</Text>
-                  <Icon.chevR size={15} color="#fff" />
+                  <Text style={styles.footPrimaryText}>
+                    {submitting ? 'Saving…' : 'Save & next'}
+                  </Text>
+                  {submitting ? (
+                    <ActivityIndicator size="small" color="#fff" />
+                  ) : (
+                    <Icon.chevR size={15} color="#fff" />
+                  )}
                 </Touchable>
               )}
             </View>
@@ -727,7 +757,7 @@ const SubjectiveFlow = ({
                       <Text style={styles.label}>{qq.topic.toUpperCase()}</Text>
                       <Text style={styles.marks}>{qq.marks} marks</Text>
                     </View>
-                    <Text style={styles.qCardText}>{stripTags(qq.q)}</Text>
+                    <QuestionBody html={qq.q} textStyle={styles.qCardText} imageHeight={140} />
                   </View>
                 ))}
               </View>

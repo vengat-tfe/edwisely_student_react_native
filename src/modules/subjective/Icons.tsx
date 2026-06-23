@@ -109,6 +109,12 @@ export const Icon = {
       {s('M21 16l-5-5L5 21', c, sw)}
     </>
   )),
+  user: make((c, sw) => (
+    <>
+      <Circle cx={12} cy={8} r={4} stroke={c} strokeWidth={sw} />
+      {s('M4 21c0-4 3.5-6 8-6s8 2 8 6', c, sw)}
+    </>
+  )),
   wifi: make((c, sw) => (
     <>
       {s('M5 12.55a11 11 0 0114 0', c, sw)}
