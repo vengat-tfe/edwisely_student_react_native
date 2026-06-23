@@ -6,7 +6,10 @@
 // Body encodings (per the collection): GETs take query params; mutations are
 // multipart/form-data. Text-only forms use a fixed-boundary string (the proven
 // pattern from authApi); submit_checkpoint uses RN FormData for the file part.
+import * as FileSystem from 'expo-file-system';
+
 import { api } from '@core/api';
+import { tokenStorage } from '@core/storage';
 
 import type {
   RawFaculties,
@@ -36,6 +39,34 @@ const form = (fields: Record<string, string>): string =>
   `${Object.entries(fields)
     .map(([k, v]) => `--${BOUNDARY}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`)
     .join('')}--${BOUNDARY}--\r\n`;
+
+/**
+ * Make a file appendable as a multipart binary part. Newly-picked files are already
+ * local (file://) — returned as-is. Files restored from a PRIOR submission come back
+ * as remote https URLs (from mapAttachments); the backend does not retain existing
+ * attachments across a resubmit, so we DOWNLOAD them to a local temp path and
+ * re-upload the bytes. Returns null only if there's no uri or the download fails
+ * (that one file is skipped rather than failing the whole submit).
+ */
+const toUploadable = async (f: ProjFile): Promise<ProjFile | null> => {
+  if (!f.uri) return null;
+  if (!/^https?:\/\//i.test(f.uri)) return f; // already a local file
+  try {
+    const dir = FileSystem.cacheDirectory ?? '';
+    const safe = f.name.replace(/[^\w.-]+/g, '_') || 'file';
+    const target = `${dir}resubmit_${Date.now()}_${safe}`;
+    // Attachment URLs may be gated behind the same Bearer token as the API; pass it
+    // so the download isn't a 401/HTML error page. Harmless for public/S3 URLs.
+    const tokens = await tokenStorage.getTokens().catch(() => null);
+    const options = tokens?.accessToken
+      ? { headers: { Authorization: `Bearer ${tokens.accessToken}` } }
+      : undefined;
+    const { uri } = await FileSystem.downloadAsync(f.uri, target, options);
+    return { ...f, uri };
+  } catch {
+    return null;
+  }
+};
 
 const guessMime = (name: string): string => {
   const ext = (name.split('.').pop() || '').toLowerCase();
@@ -117,11 +148,13 @@ export const projectsApi = {
     fd.append('checkpoint_id', String(input.checkpointId));
     fd.append('title', input.title);
     fd.append('abstract', input.abstract);
-    input.files.forEach((f) => {
-      // Only upload newly-picked LOCAL files. Files restored from a prior submission
-      // come back as remote https URLs (from mapAttachments) — re-sending those as
-      // binary parts would fail, so skip them; the backend keeps the existing ones.
-      if (!f.uri || /^https?:\/\//i.test(f.uri)) return;
+    // Re-send EVERY currently-attached file on each submit — including ones restored
+    // from a prior submission (downloaded back to local by toUploadable), because the
+    // backend replaces attachments with whatever this request carries.
+    const uploadable = (await Promise.all(input.files.map(toUploadable))).filter(
+      (f): f is ProjFile => f != null,
+    );
+    uploadable.forEach((f) => {
       // RN file part — axios/RN networking appends the boundary.
       fd.append('files', { uri: f.uri, name: f.name, type: guessMime(f.name) } as unknown as Blob);
     });
@@ -130,10 +163,18 @@ export const projectsApi = {
     });
   },
 
-  createGroup: (projectId: number | string, studentIds: number[]): Promise<Envelope<unknown>> =>
+  createGroup: (
+    projectId: number | string,
+    studentIds: number[],
+    teamName: string,
+  ): Promise<Envelope<unknown>> =>
     api.post(
       `${BASE}/create_group`,
-      form({ project_id: String(projectId), student_ids: studentIds.join(',') }),
+      form({
+        project_id: String(projectId),
+        student_ids: studentIds.join(','),
+        team_name: teamName,
+      }),
       {
         headers: FORM_HEADERS,
       },
@@ -155,7 +196,12 @@ export const projectsApi = {
   ): Promise<Envelope<unknown>> =>
     api.post(
       `${BASE}/respond_to_invitation`,
-      form({ project_id: String(projectId), invitation_id: String(invitationId), action }),
+      form({
+        project_id: String(projectId),
+        invitation_id: String(invitationId),
+        // Backend expects capitalized verbs: Accept / Reject (decline → "Reject").
+        action: action === 'accept' ? 'Accept' : 'Reject',
+      }),
       { headers: FORM_HEADERS },
     ),
 

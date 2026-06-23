@@ -2,10 +2,12 @@
 // (form group, decline/leave, mentor select, mentor log). Owns the detail query and
 // all mutations for the open project; pushes Submit/Feedback.
 import { useState } from 'react';
-import { View } from 'react-native';
+import { Alert, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
+import { normalizeError } from '@core/api';
+import { LoadingOverlay } from '@core/components';
 import { showToast } from '@core/utils';
 
 import { mentorMode, mentorOf } from '../data/projects';
@@ -16,7 +18,7 @@ import {
   useProjectDetail,
   useStudentList,
 } from '../hooks/useProjects';
-import { T } from '../theme';
+import { PT, T } from '../theme';
 import type { Classmate, Mentor, ProjectsStackParamList } from '../types';
 import { DetailView } from './DetailView';
 import { ConfirmSheet, DeclineSheet, GroupModal, MentorLogSheet, MentorSheet } from './sheets';
@@ -30,18 +32,31 @@ export const ProjectsDetailScreen = (): JSX.Element => {
   useProjectsStatusBar(false); // light icons over the plum hero
 
   const [groupOpen, setGroupOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
   const [declineOpen, setDeclineOpen] = useState(false);
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [mentorOpen, setMentorOpen] = useState(false);
   const [mentorLogOpen, setMentorLogOpen] = useState(false);
 
   const detailQuery = useProjectDetail(projectId);
-  const studentsQuery = useStudentList(projectId, groupOpen);
+  const studentsQuery = useStudentList(projectId, groupOpen || inviteOpen);
   const poolQuery = useMentorPool(projectId, mentorOpen);
   const facultiesQuery = useFaculties(mentorOpen); // College tab directory
   const actions = useProjectActions(projectId);
 
   const p = detailQuery.data ?? null;
+
+  // Any in-flight group/mentor mutation → block the screen with a transparent loader
+  // until the API responds (and the detail refetch settles the new state).
+  const busy =
+    actions.createGroup.isPending ||
+    actions.sendInvitation.isPending ||
+    actions.respondInvite.isPending ||
+    actions.exitGroup.isPending ||
+    actions.claimMentor.isPending ||
+    actions.changeMentor.isPending ||
+    actions.nominateMentor.isPending ||
+    actions.removeMentor.isPending;
 
   // ── mentor selection routing (claim/change pool, or nominate college/external) ──
   const chooseMentor = (m: Mentor | null): void => {
@@ -88,6 +103,7 @@ export const ProjectsDetailScreen = (): JSX.Element => {
         onSubmitStep={(sid) => navigation.navigate('ProjectsSubmit', { projectId, stepId: sid })}
         onFeedback={(sid) => navigation.navigate('ProjectsFeedback', { projectId, stepId: sid })}
         onFormGroup={() => setGroupOpen(true)}
+        onInviteMore={() => setInviteOpen(true)}
         onChooseMentor={() => setMentorOpen(true)}
         onOpenMentorLog={() => setMentorLogOpen(true)}
         onAcceptInvite={() => {
@@ -105,20 +121,51 @@ export const ProjectsDetailScreen = (): JSX.Element => {
         onLeaveGroup={() => setLeaveOpen(true)}
       />
 
-      {groupOpen ? (
+      {groupOpen || inviteOpen ? (
         <GroupModal
           project={p}
           students={studentsQuery.data ?? []}
-          onClose={() => setGroupOpen(false)}
-          onForm={(members: Classmate[]) => {
+          mode={inviteOpen ? 'invite' : 'create'}
+          existingCount={p.myGroup?.members.length ?? 0}
+          onClose={() => {
+            setGroupOpen(false);
+            setInviteOpen(false);
+          }}
+          onForm={(members: Classmate[], teamName: string) => {
             const ids = members.map((m) => m.id).filter((x): x is number => typeof x === 'number');
+            if (inviteOpen) {
+              void actions.sendInvitation
+                .mutateAsync(ids)
+                .then(() => {
+                  setInviteOpen(false);
+                  showToast(`${ids.length} invite${ids.length > 1 ? 's' : ''} sent`);
+                })
+                .catch((e) => {
+                  const body = normalizeError(e).details as { message?: unknown } | undefined;
+                  Alert.alert(
+                    'Could not send invite',
+                    typeof body?.message === 'string' ? body.message : 'Please try again.',
+                  );
+                });
+              return;
+            }
             void actions.createGroup
-              .mutateAsync(ids)
+              .mutateAsync({ studentIds: ids, teamName })
               .then(() => {
                 setGroupOpen(false);
                 showToast(`Group formed · ${ids.length} invite${ids.length > 1 ? 's' : ''} sent`);
               })
-              .catch(() => undefined);
+              .catch((e) => {
+                // The 400 body is { message, status }; surface that message (e.g.
+                // "Student X already has a pending invitation"). Native Alert renders
+                // above the still-open form sheet.
+                const body = normalizeError(e).details as { message?: unknown } | undefined;
+                const msg =
+                  typeof body?.message === 'string'
+                    ? body.message
+                    : 'Could not form the group. Please try again.';
+                Alert.alert('Could not form group', msg);
+              });
           }}
         />
       ) : null}
@@ -181,6 +228,10 @@ export const ProjectsDetailScreen = (): JSX.Element => {
           onClose={() => setMentorLogOpen(false)}
         />
       ) : null}
+
+      {/* Transparent blocking loader over the whole screen (and any open sheet) while a
+          group/mentor action is hitting the API. */}
+      <LoadingOverlay visible={busy} color={PT.solid} />
     </View>
   );
 };

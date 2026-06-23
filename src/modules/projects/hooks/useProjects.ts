@@ -65,16 +65,19 @@ export const useProjectDetail = (id: string | null) => {
     refetchOnMount: 'always',
     queryFn: async (): Promise<Project> => {
       const pid = id as string;
-      const [raw, inv, noms] = await Promise.all([
+      const [raw, inv] = await Promise.all([
         projectsApi.details(pid),
         projectsApi.invitations(pid).catch(() => ({ received: [], sent: [] })),
-        projectsApi.nominations(pid).catch(() => []),
       ]);
       if (!raw)
         throw new ApiError({ kind: 'notFound', status: 404, messageKey: 'errors.notFound' });
       const p = adaptDetails(raw, uid);
       p.pendingInvite = adaptPendingInvite(inv.received);
+      // get_nominations is the mentor source ONLY for individual Student-Sourced projects.
+      // Fetch it lazily (after details reveal mentoring_type) so it never fires for
+      // Pool-and-Limits / faculty-mapped projects — where it 400s and the result is unused.
       if (!isGroupP(p) && mentorMode(p) === 'student-sourced' && !p.soloMentor) {
+        const noms = await projectsApi.nominations(pid).catch(() => []);
         p.soloMentor = adaptNominationMentor(noms);
       }
       return p;
@@ -120,12 +123,18 @@ export const useProjectActions = (projectId: string | null) => {
     onSuccess: invalidate(kDetail, kList), // step state + list progress/marks
   });
   const createGroup = useMutation({
-    mutationFn: (studentIds: number[]) => projectsApi.createGroup(pid(), studentIds),
+    mutationFn: (v: { studentIds: number[]; teamName: string }) =>
+      projectsApi.createGroup(pid(), v.studentIds, v.teamName),
     onSuccess: invalidate(kDetail, kStudents), // group + roster statuses
+    // The form sheet surfaces this error itself (native alert, above the open modal),
+    // so skip the global popup — it would render behind the sheet and never be seen.
+    meta: { silent: true },
   });
   const sendInvitation = useMutation({
     mutationFn: (studentIds: number[]) => projectsApi.sendInvitation(pid(), studentIds),
     onSuccess: invalidate(kDetail, kStudents),
+    // The invite sheet shows this error itself (native alert above the modal).
+    meta: { silent: true },
   });
   const respondInvite = useMutation({
     mutationFn: (v: { invitationId: number | string; action: 'accept' | 'decline' }) =>

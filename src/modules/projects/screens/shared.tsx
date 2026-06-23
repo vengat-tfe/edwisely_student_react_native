@@ -3,7 +3,7 @@
 // loading/error state identically and drives the status bar the same way.
 import { useCallback } from 'react';
 import { Platform, View } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { setStatusBarBackgroundColor, setStatusBarStyle } from 'expo-status-bar';
 
 import { ErrorState, Loader } from '@core/components';
@@ -26,20 +26,40 @@ export const Centered = ({
 
 /**
  * Status-bar content color for a Projects screen. List/Detail sit under the plum
- * hero → light (white) icons; Submit/Feedback are light cream surfaces and need
- * dark (black) icons so the clock/WiFi/battery stay readable. Re-applied on focus
- * so popping back from a pushed screen restores the right bar. RootNavigator
- * deliberately leaves the `projects` route alone, so these hooks fully own the bar
- * while inside the module; leaving the module lets its onStateChange reset it.
- * Plum bg (#5A3066) matches RootNavigator's other plum routes (Android only).
+ * hero → light (white) icons; Submit/Feedback are cream surfaces and need dark
+ * (black) icons so the clock/WiFi/battery stay readable. Plum bg (#5A3066) matches
+ * RootNavigator's other plum routes (Android only).
+ *
+ * RootNavigator owns a SINGLE per-route status-bar value and re-syncs it on every
+ * navigation state change — and the `projects` route resolves to the plum/white-icon
+ * bar there. Because this module mixes plum and cream screens, that root value is
+ * wrong for the cream ones. Rather than special-case the module inside RootNavigator,
+ * we keep the fix self-contained here: re-assert the correct bar on the NEXT FRAME
+ * after each state change, so our value lands after the root's synchronous sync and
+ * wins. Cleaned up on blur; leaving the module lets the root reset the bar normally.
  */
 export const useProjectsStatusBar = (lightSurface: boolean): void => {
+  const navigation = useNavigation();
   useFocusEffect(
     useCallback(() => {
-      setStatusBarStyle(lightSurface ? 'dark' : 'light');
-      if (Platform.OS === 'android') {
-        setStatusBarBackgroundColor(lightSurface ? '#FFFFFF' : '#5A3066', false);
-      }
-    }, [lightSurface]),
+      let active = true;
+      const apply = (): void => {
+        if (!active) return;
+        setStatusBarStyle(lightSurface ? 'dark' : 'light');
+        if (Platform.OS === 'android') {
+          setStatusBarBackgroundColor(lightSurface ? '#FFFFFF' : '#5A3066', false);
+        }
+      };
+      apply();
+      // Re-assert after the root navigator's onStateChange handler runs (it fires
+      // synchronously on the same state change; rAF defers us to the next frame).
+      const unsub = navigation.addListener('state', () => {
+        requestAnimationFrame(apply);
+      });
+      return () => {
+        active = false;
+        unsub();
+      };
+    }, [lightSurface, navigation]),
   );
 };

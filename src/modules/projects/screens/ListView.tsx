@@ -25,9 +25,11 @@ const ProjectCard = ({ p, onOpen }: { p: Project; onOpen: (id: string) => void }
   ).length;
   const graded = p.steps.filter((s) => s.sub?.state === 'graded').length;
   const pct = total ? Math.round((submitted / total) * 100) : 0;
-  const dueRel = prRelDue(p.timeline.endISO);
-  const overdue = dueRel.includes('ago');
-  const dueLabel = dueRel === 'no deadline' ? 'No deadline' : `Due ${dueRel}`;
+  // Mirror the prototype's card footer: surface the next unsubmitted step (its title
+  // and its own due date), or "All steps submitted" once none remain.
+  const next = p.steps.find((s) => s.sub?.state !== 'submitted' && s.sub?.state !== 'graded');
+  const nextRel = next ? prRelDue(next.dueISO) : '';
+  const nextOverdue = nextRel.includes('ago');
   const isGroup = p.mode.kind === 'group';
 
   return (
@@ -81,14 +83,21 @@ const ProjectCard = ({ p, onOpen }: { p: Project; onOpen: (id: string) => void }
               Starts {prFmtDate(p.timeline.startISO)}
             </Text>
           </View>
-        ) : (
+        ) : next ? (
           <View style={[styles.row1, { flex: 1 }]}>
-            <Icon.clock size={13} color={overdue ? ST.danger : PT.solid} />
+            <Icon.clock size={13} color={nextOverdue ? ST.danger : PT.solid} />
             <Text
-              style={[styles.footText, { color: overdue ? ST.danger : PT.ink, flex: 1 }]}
+              style={[styles.footText, { color: nextOverdue ? ST.danger : PT.ink, flex: 1 }]}
               numberOfLines={1}
             >
-              {dueLabel}
+              Next: {next.title} · {nextRel}
+            </Text>
+          </View>
+        ) : (
+          <View style={[styles.row1, { flex: 1 }]}>
+            <Icon.check size={13} color={T.muted} />
+            <Text style={[styles.footText, { color: T.muted, flex: 1 }]} numberOfLines={1}>
+              All steps submitted
             </Text>
           </View>
         )}

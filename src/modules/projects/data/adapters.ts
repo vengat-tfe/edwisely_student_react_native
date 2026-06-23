@@ -121,7 +121,7 @@ const adaptStepSub = (cp: RawCheckpoint): StepSub | undefined => {
   if (cp.grade) {
     return {
       state: 'graded',
-      marks: cp.grade.marks ?? 0,
+      marks: cp.grade.total_score ?? cp.grade.marks ?? 0,
       feedback: cp.grade.feedback ?? '',
       files: mapAttachments(cp),
       text: submissionText(cp),
@@ -286,6 +286,8 @@ const hasRealGroup = (g: RawGroup | null): g is RawGroup =>
 
 export const adaptDetails = (raw: RawProjectDetails, currentUserId: number): Project => {
   const p: RawProjectCore = raw.project;
+  const mode = adaptMode(p.team_min_size, p.team_max_size);
+  const mMode = toMentorMode(p.mentoring_type);
   return {
     id: String(p.id),
     subject: p.subject?.trim() || 'Project',
@@ -294,7 +296,7 @@ export const adaptDetails = (raw: RawProjectDetails, currentUserId: number): Pro
     description: p.description || '',
     instructions: p.instructions || '',
     evaluators: p.evaluators ?? [],
-    mode: adaptMode(p.team_min_size, p.team_max_size),
+    mode,
     mentors: mentorsField(p.mentoring_type),
     timeline: {
       startISO: iso(p.start_time),
@@ -309,9 +311,14 @@ export const adaptDetails = (raw: RawProjectDetails, currentUserId: number): Pro
       .slice()
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
       .map(adaptStep),
-    myGroup: hasRealGroup(raw.group)
-      ? adaptGroup(raw.group, currentUserId, toMentorMode(p.mentoring_type))
-      : null,
+    myGroup: hasRealGroup(raw.group) ? adaptGroup(raw.group, currentUserId, mMode) : null,
+    // Individual projects carry their (faculty-assigned / pool) mentor on
+    // solo_mentor. Student-sourced individuals are handled via nominations in the
+    // hook, so leave those to that path. No-op when solo_mentor is absent.
+    soloMentor:
+      mode.kind === 'individual' && mMode && mMode !== 'student-sourced' && raw.solo_mentor
+        ? adaptMentor(raw.solo_mentor, mMode)
+        : undefined,
   };
 };
 
@@ -328,19 +335,31 @@ export const adaptPoolItem = (m: RawMentorPoolItem): MentorPoolItem => ({
 
 // ── students (Form Group roster) ──
 export const adaptStudents = (rows: RawStudent[]): Classmate[] =>
-  (rows ?? [])
-    .filter((s) => s.status === 'NO_GROUP')
-    .map((s) => ({ id: s.student_id, name: str(s.name), av: mIni(s.name) }));
+  // Show everyone: NO_GROUP can be invited, INVITE_PENDING can be re-invited, and
+  // IN_GROUP is listed too (dimmed + not selectable in the picker).
+  (rows ?? []).map((s) => ({
+    id: s.student_id,
+    name: str(s.name),
+    av: mIni(s.name),
+    roll: str(s.roll_number),
+    pending: s.status === 'INVITE_PENDING',
+    inGroup: s.status === 'IN_GROUP',
+  }));
 
 // ── invitations → pending-invite banner ──
 export const adaptPendingInvite = (received: RawInvitationEntry[]): PendingInvite | null => {
   const inv = received[0];
   if (!inv) return null;
+  const inviterId = inv.invited_by?.student_id;
   return {
     invitationId: inv.invitation_id,
-    from: inv.from_name || 'A classmate',
-    fromAv: mIni(inv.from_name || '?'),
-    members: (inv.members ?? []).map((m) => ({ name: str(m.name), av: mIni(m.name) })),
+    from: str(inv.invited_by?.name) || 'A classmate',
+    fromAv: mIni(inv.invited_by?.name || '?'),
+    // team_members includes the inviter — drop them so the invite card doesn't list
+    // them twice (they're already shown as the group creator).
+    members: (inv.team_members ?? [])
+      .filter((m) => m.student_id !== inviterId)
+      .map((m) => ({ name: str(m.name), av: mIni(m.name) })),
   };
 };
 
@@ -362,15 +381,19 @@ export const adaptFaculties = (raw: RawFaculties): FacultyDir[] => [
   })),
 ];
 
-// ── nominations → pending student-sourced mentor (when none confirmed) ──
+// ── nominations → student-sourced mentor card. The active nomination is the most
+// recent one that isn't rejected (get_nominations returns newest first). An "Approved"
+// nomination is the confirmed mentor (no Pending pill); a "Pending" one is still
+// awaiting faculty approval. Rejected-only history → no mentor.
 export const adaptNominationMentor = (noms: RawNomination[]): Mentor | null => {
-  const pending = noms.find((n) => (n.status || '').toLowerCase() === 'pending') ?? noms[0];
-  if (!pending) return null;
+  const norm = (s: string | null | undefined): string => (s || '').toLowerCase();
+  const active = noms.find((n) => norm(n.status) !== 'rejected');
+  if (!active) return null;
   return {
-    name: str(pending.mentor_name) || 'Nominated mentor',
+    name: str(active.mentor_name) || 'Nominated mentor',
     role: 'Nominated mentor',
-    email: str(pending.mentor_email),
+    email: str(active.mentor_email),
     source: 'external',
-    status: 'pending',
+    status: norm(active.status) === 'approved' ? 'confirmed' : 'pending',
   };
 };
