@@ -13,7 +13,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Keyboard,
-  KeyboardAvoidingView,
   Platform,
   ScrollView,
   StyleSheet,
@@ -22,10 +21,16 @@ import {
   View,
 } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+// RN's KeyboardAvoidingView no-ops on Android (behavior=undefined); the keyboard-
+// controller one avoids the keyboard correctly on both platforms (KeyboardProvider is
+// mounted in AppProviders).
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { normalizeError } from '@core/api';
 import { ErrorState, Loader, Touchable } from '@core/components';
 import { useNetwork } from '@core/hooks';
+import { showAlert } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 
@@ -130,7 +135,6 @@ export const CaseStudyScreen = (): JSX.Element => {
   const myName = me?.name ?? '';
   // "Groups are being formed" — 202 marker, or any response without a group yet.
   const forming = phase !== 'select' && !!gd && (gd.forming === true || !gd.group_id);
-  const allRubric = members.length > 0 && members.every((m) => m.your_rubric_exists);
   const mySubmitted = !!me?.your_rubric_exists;
   // Solo vs group is decided by viewGroupDetails; fall back to the picked case's mode
   // before the poll resolves.
@@ -167,25 +171,36 @@ export const CaseStudyScreen = (): JSX.Element => {
       return null;
     }
     if (groupEval) return 'greport';
-    if (gd.is_group_phase) return 'group';
+    // Resume into the group chat only once THIS student has actually entered it —
+    // i.e. their group_conversation exists (created by "Enter group phase" →
+    // create_group_conversation). is_group_phase is a GROUP-level flag that flips
+    // as soon as the group phase is enabled for anyone, so resuming on it would
+    // show the group chat before the student taps the button. Mirrors iOS, which
+    // holds the individual-report screen until groupConversationId is non-empty.
+    if (gd.group_conversation?.exists) return 'group';
     if (me?.your_rubric_exists) return 'ireport';
     if (me?.individual_conversation?.exists) return 'individual';
     return null;
   };
 
   // Per-member completion (keyed by name to match c.groupMembers in the gate UI).
+  // Individual phase is "done" per the member's assignment_status — NOT your_rubric_exists,
+  // which is only true for the current user / once an evaluation is generated, so it
+  // under-reports teammates who have actually finished their individual phase.
+  const indivDone = (m: { assignment_status: string }): boolean =>
+    m.assignment_status === 'individual_completed' || /group/i.test(m.assignment_status);
   const groupDone = (m: { assignment_status: string }): boolean =>
     !!groupEval || /group/i.test(m.assignment_status);
   const iDone: Record<string, boolean> = {};
   const gDone: Record<string, boolean> = {};
   members.forEach((m) => {
-    iDone[m.name] = m.your_rubric_exists;
+    iDone[m.name] = indivDone(m);
     gDone[m.name] = groupDone(m);
   });
-  const indivDoneCount =
-    members.filter((m) => m.your_rubric_exists).length || (mySubmitted ? 1 : 0);
+  const indivDoneCount = members.filter(indivDone).length;
   const groupDoneCount = groupEval ? members.length : members.filter((m) => gDone[m.name]).length;
-  const othersIndivDone = allRubric;
+  // "Enter group phase" unlocks only once EVERY member has finished their individual phase.
+  const othersIndivDone = members.length > 0 && members.every(indivDone);
   const othersGroupDone = !!groupEval;
 
   // Team roster for the "Your team" tile — prefer live viewGroupDetails members.
@@ -427,6 +442,20 @@ export const CaseStudyScreen = (): JSX.Element => {
   // ── individual phase: create_conversation → conversation screen ──
   // Confirm a chosen case study (students_choose): POST selectCaseStudy, then stay on
   // the picker and poll viewGroupDetails — the advance effect moves on once a group forms.
+  // Surface a backend error (e.g. "Assignment has not started yet…") as an alert so the
+  // student knows why an action didn't proceed. The message is in ApiError.details — a
+  // string for in-body errors, or details.message for HTTP errors.
+  const alertError = (e: unknown): void => {
+    const d = normalizeError(e).details;
+    const msg =
+      typeof d === 'string' && d
+        ? d
+        : d && typeof d === 'object' && typeof (d as { message?: unknown }).message === 'string'
+          ? (d as { message: string }).message
+          : 'Something went wrong. Please try again.';
+    showAlert(msg);
+  };
+
   const doConfirm = async (): Promise<void> => {
     if (!caseId) return;
     setConfirming(true);
@@ -437,8 +466,9 @@ export const CaseStudyScreen = (): JSX.Element => {
         student_id: studentId,
       });
       setPolling(true);
-    } catch {
+    } catch (e) {
       setConfirming(false); // allow retry
+      alertError(e);
     }
   };
 
@@ -459,15 +489,17 @@ export const CaseStudyScreen = (): JSX.Element => {
       setPolling(true); // begin the 15s poll
       setPhase('individual');
       await gdQ.refetch();
-    } catch {
-      // surfaced by the polled query's error state; stay on the launch screen
+    } catch (e) {
+      // Stay on the launch screen and tell the student why (e.g. not started yet).
+      alertError(e);
     }
   };
 
   const sendI = async (): Promise<void> => {
     const txt = iInput.trim();
     const convId = iConvId ?? me?.individual_conversation?.conversation_id ?? null;
-    if (!txt || !convId) return;
+    // One message per turn — block while the facilitator (AI) is still responding.
+    if (!txt || !convId || aiTyping) return;
     setIInput('');
     setIMsgs((m) => [...m, { from: 'student', text: txt }]); // optimistic
     setAiTyping(true); // show "Typing…" until the poll returns the AI reply
@@ -490,8 +522,8 @@ export const CaseStudyScreen = (): JSX.Element => {
         case_study_id: csId,
       });
       if (res.initial_message) setGMsgs([{ from: 'ai', text: res.initial_message }]);
-    } catch {
-      // ignore — the next poll reflects group state
+    } catch (e) {
+      alertError(e);
     }
     setGate(null);
     setPhase('group');
@@ -501,7 +533,9 @@ export const CaseStudyScreen = (): JSX.Element => {
   const sendG = async (): Promise<void> => {
     const txt = gInput.trim();
     const groupId = gd?.group_id;
-    if (!txt || !groupId) return;
+    // Block another send while an AI ask is still in flight (team messages set no
+    // aiTyping, so they remain free to send).
+    if (!txt || !groupId || aiTyping) return;
     const aiOn = gRecipient === 'ai';
     setGInput('');
     setGMsgs((m) => [...m, { from: 'student', text: txt }]); // optimistic
@@ -641,22 +675,24 @@ export const CaseStudyScreen = (): JSX.Element => {
         <Card>
           <SecHead label="Contribution balance" eyebrow="share of discussion" />
           {Object.entries(g.contributions).map(([name, vals]) => {
-            const me = name === 'You';
+            // Current user = the row matching the is_current_user member's name (the
+            // adapter may also already key it as "You").
+            const isMe = name === 'You' || (!!myName && name === myName);
             return (
               <View key={name} style={{ marginBottom: 10 }}>
                 <View style={styles.rowBetween}>
                   <Text
                     style={[
                       styles.contribName,
-                      me ? { color: TONE.ink, fontFamily: FONTS.sansBold } : null,
+                      isMe ? { color: TONE.solid, fontFamily: FONTS.sansBold } : null,
                     ]}
                   >
-                    {name}
-                    {me ? ' (you)' : ''}
+                    {isMe ? 'You' : name}
+                    {isMe ? ' (you)' : ''}
                   </Text>
                   <Text style={styles.dimVal}>{vals[0] ?? 0}%</Text>
                 </View>
-                <Bar value={vals[0] ?? 0} max={40} color={me ? TONE.solid : T.muted} />
+                <Bar value={vals[0] ?? 0} max={40} color={isMe ? TONE.solid : T.muted} />
               </View>
             );
           })}
@@ -1149,7 +1185,7 @@ export const CaseStudyScreen = (): JSX.Element => {
       return (
         <KeyboardAvoidingView
           style={[styles.screen, { paddingTop: insets.top }]}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior="padding"
           keyboardVerticalOffset={0}
         >
           <View style={styles.chatHead}>
@@ -1241,21 +1277,27 @@ export const CaseStudyScreen = (): JSX.Element => {
                   onChangeText={(v) => setInput(v.slice(0, CS_MAX))}
                   maxLength={CS_MAX}
                   multiline
+                  editable={!aiTyping}
                   placeholder={
-                    isI
-                      ? 'Respond in role…'
-                      : gRecipient === 'ai'
-                        ? 'Ask the facilitator…'
-                        : 'Message your team…'
+                    aiTyping
+                      ? 'Facilitator is responding…'
+                      : isI
+                        ? 'Respond in role…'
+                        : gRecipient === 'ai'
+                          ? 'Ask the facilitator…'
+                          : 'Message your team…'
                   }
                   placeholderTextColor={T.mutedSoft}
                   style={styles.textInput}
                 />
                 <Touchable
                   accessibilityLabel="Send"
-                  disabled={!input.trim() || !online}
+                  disabled={!input.trim() || !online || aiTyping}
                   onPress={() => void send()}
-                  style={[styles.sendBtn, { opacity: input.trim() && online ? 1 : 0.5 }]}
+                  style={[
+                    styles.sendBtn,
+                    { opacity: input.trim() && online && !aiTyping ? 1 : 0.5 },
+                  ]}
                 >
                   <Icon.arrowUp size={17} color={inkOn(TONE.solid)} />
                 </Touchable>
