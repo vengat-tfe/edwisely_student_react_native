@@ -1,8 +1,17 @@
 // Full-screen document preview. Renders the real attached file: images inline,
 // PDFs/other docs in an in-app WebView. "Download" opens the file externally.
 // Falls back to a placeholder only when there's no real URL yet (unsaved attachment).
-import { useState } from 'react';
-import { Image, Linking, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import {
+  BackHandler,
+  Image,
+  Linking,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { WebView } from 'react-native-webview';
 
 import { Touchable } from '@core/components';
@@ -26,6 +35,16 @@ export const DocPreview = ({
   onClose: () => void;
 }): JSX.Element | null => {
   const [loading, setLoading] = useState(true);
+  // ⚠️ PLATFORM: Android hardware back closes the preview; no-op on iOS. Hook stays
+  // above the early return so hook order is stable.
+  useEffect(() => {
+    if (!file || Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [file, onClose]);
   if (!file) return null;
   const url = isUrl(file);
   const ext = extOf(file);
@@ -39,7 +58,8 @@ export const DocPreview = ({
       : file;
 
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+    // Absolute-fill JS overlay instead of a root RN <Modal>.
+    <View style={styles.overlayRoot}>
       <Pressable style={styles.backdrop} onPress={onClose}>
         <Pressable style={styles.card}>
           <View style={styles.head}>
@@ -100,11 +120,12 @@ export const DocPreview = ({
           </View>
         </Pressable>
       </Pressable>
-    </Modal>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
+  overlayRoot: { ...StyleSheet.absoluteFillObject, zIndex: 100 },
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(18,16,14,0.55)',

@@ -1,9 +1,9 @@
 // In-app video player. Plays a remote video URL inside a full-screen modal using a
 // WebView (already in the native build) with an HTML5 <video> element — no extra
 // native dependency. Used for the video résumé.
-import { ActivityIndicator, Modal, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Platform, StyleSheet, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { Touchable } from '@core/components';
 
@@ -24,9 +24,20 @@ export const VideoModal = ({
   onClose: () => void;
 }): JSX.Element | null => {
   const [loading, setLoading] = useState(true);
+  // ⚠️ PLATFORM: Android hardware back closes the player; no-op on iOS. Hook stays
+  // above the early return so hook order is stable.
+  useEffect(() => {
+    if (!url || Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [url, onClose]);
   if (!url) return null;
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+    // Absolute-fill JS overlay instead of a root RN <Modal>.
+    <View style={styles.overlayRoot}>
       <View style={styles.backdrop}>
         <View style={styles.bar}>
           <Text style={styles.title} numberOfLines={1}>
@@ -52,11 +63,12 @@ export const VideoModal = ({
           ) : null}
         </View>
       </View>
-    </Modal>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
+  overlayRoot: { ...StyleSheet.absoluteFillObject, zIndex: 100 },
   backdrop: { flex: 1, backgroundColor: '#000' },
   bar: {
     flexDirection: 'row',

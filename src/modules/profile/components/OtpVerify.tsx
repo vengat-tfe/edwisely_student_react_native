@@ -2,8 +2,8 @@
 // Bottom-sheet modal with 6 single-digit boxes + auto-advance + resend timer.
 import { useEffect, useRef, useState, type ComponentType } from 'react';
 import {
+  BackHandler,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   StyleSheet,
@@ -49,6 +49,17 @@ export const OtpVerify = ({
     const t = setTimeout(() => setLeft((s) => s - 1), 1000);
     return () => clearTimeout(t);
   }, [left]);
+
+  // ⚠️ PLATFORM: Android hardware back closes the sheet (parity with the native
+  // Modal's onRequestClose); no-op on iOS (no hardware back).
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [onClose]);
 
   const masked = channel === 'sms' ? mMaskPhone(target) : mMaskEmail(target);
   const Chan: ComponentType<IconProps> = channel === 'sms' ? Icon.phone : Icon.mail;
@@ -105,7 +116,9 @@ export const OtpVerify = ({
   };
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    // Absolute-fill JS overlay (mandated pattern, like <DialogHost/>) instead of a
+    // root RN <Modal> — rendered as the last child of the full-screen ProfileScreen.
+    <View style={styles.overlayRoot}>
       <KeyboardAvoidingView
         style={styles.fill}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
@@ -196,11 +209,12 @@ export const OtpVerify = ({
           </Pressable>
         </Pressable>
       </KeyboardAvoidingView>
-    </Modal>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
+  overlayRoot: { ...StyleSheet.absoluteFillObject, zIndex: 100 },
   fill: { flex: 1 },
   backdrop: { flex: 1, backgroundColor: 'rgba(18,16,14,0.55)', justifyContent: 'flex-end' },
   sheet: { backgroundColor: T.surface, borderTopLeftRadius: 18, borderTopRightRadius: 18 },

@@ -1,11 +1,11 @@
 // Résumé builder (1:1 with the prototype): list → template → sections → preview.
 // "Download PDF" generates a real PDF via expo-print and shares it (expo-sharing),
 // replacing the prototype's mocked download.
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
+  BackHandler,
   KeyboardAvoidingView,
   Linking,
-  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -81,23 +81,30 @@ export const ResumeBuilder = ({
   onClose: () => void;
 }): JSX.Element => {
   const P = profile;
-  const flatSkills = P.skillGroups.flatMap((g) => g.items);
+  // Guard every array — a live profile may omit a whole section, and accessing
+  // `.map`/`.flatMap` on an undefined field would throw the moment the builder mounts
+  // (the reported freeze-on-open). Fall back to empty so the builder always opens.
+  const flatSkills = (P.skillGroups ?? []).flatMap((g) => g.items ?? []);
   const SECTIONS: Section[] = [
     { k: 'summary', label: 'Summary', items: null },
     { k: 'skills', label: 'Skills', items: flatSkills.map((s) => s.name) },
     {
       k: 'experience',
       label: 'Experience',
-      items: P.experience.map((e) => `${e.role} · ${e.org}`),
+      items: (P.experience ?? []).map((e) => `${e.role} · ${e.org}`),
     },
-    { k: 'projects', label: 'Projects', items: P.projects.map((p) => p.name) },
-    { k: 'education', label: 'Education', items: P.education.map((e) => e.institution) },
+    { k: 'projects', label: 'Projects', items: (P.projects ?? []).map((p) => p.name) },
+    { k: 'education', label: 'Education', items: (P.education ?? []).map((e) => e.institution) },
     {
       k: 'certs',
       label: 'Certifications',
-      items: P.achievements.certifications.map((c) => c.name),
+      items: (P.achievements?.certifications ?? []).map((c) => c.name),
     },
-    { k: 'achievements', label: 'Achievements', items: P.achievements.awards.map((a) => a.title) },
+    {
+      k: 'achievements',
+      label: 'Achievements',
+      items: (P.achievements?.awards ?? []).map((a) => a.title),
+    },
   ];
 
   const [tpl, setTpl] = useState('classic');
@@ -116,6 +123,17 @@ export const ResumeBuilder = ({
   const [resumeId, setResumeId] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
+
+  // ⚠️ PLATFORM: Android hardware back closes the overlay (parity with the native
+  // Modal's onRequestClose). iOS has no hardware back, so this is a no-op there.
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [onClose]);
 
   const T2 = TEMPLATES.find((t) => t.k === tpl) ?? TEMPLATES[0]!;
   const AC = T2.accent;
@@ -304,7 +322,11 @@ export const ResumeBuilder = ({
   const dots = ['template', 'sections', 'preview'];
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    // Absolute-fill JS overlay (the project's mandated pattern, same as <DialogHost/>)
+    // instead of a root RN <Modal> — a root Modal renders inconsistently above
+    // react-native-screens. Rendered as the last child of the full-screen ProfileScreen
+    // root, so it covers the whole screen.
+    <View style={styles.overlayRoot}>
       <KeyboardAvoidingView
         style={styles.fill}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
@@ -643,7 +665,7 @@ export const ResumeBuilder = ({
                           <Text style={styles.pvItemMeta}>
                             {e.from} – {e.to} · {e.location}
                           </Text>
-                          {e.bullets.map((b, bi) => (
+                          {(e.bullets ?? []).map((b, bi) => (
                             <Text key={bi} style={styles.pvBullet}>
                               • {b}
                             </Text>
@@ -659,7 +681,7 @@ export const ResumeBuilder = ({
                           <Text style={styles.pvItemTitle}>
                             {pr.name} <Text style={styles.pvItemMeta}>· {pr.tech}</Text>
                           </Text>
-                          {pr.bullets.map((b, bi) => (
+                          {(pr.bullets ?? []).map((b, bi) => (
                             <Text key={bi} style={styles.pvBullet}>
                               • {b}
                             </Text>
@@ -782,7 +804,7 @@ export const ResumeBuilder = ({
           </View>
         </View>
       </KeyboardAvoidingView>
-    </Modal>
+    </View>
   );
 };
 
@@ -809,7 +831,7 @@ const buildHtml = (
   keep: <X>(k: string, arr: X[]) => X[],
   selCount: (k: string) => number,
 ): string => {
-  const flatSkills = P.skillGroups.flatMap((g) => g.items);
+  const flatSkills = (P.skillGroups ?? []).flatMap((g) => g.items ?? []);
   const esc = (s: string): string =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const ac = tpl.accent.solid;
@@ -840,7 +862,7 @@ const buildHtml = (
         keep('experience', P.experience)
           .map(
             (e) =>
-              `<div style="margin-bottom:6px"><b>${esc(e.role)} · ${esc(e.org)}</b><br/><span style="font-size:11px;color:#6B6478">${esc(e.from)} – ${esc(e.to)} · ${esc(e.location)}</span>${e.bullets.map((b) => `<div style="font-size:12px">• ${esc(b)}</div>`).join('')}</div>`,
+              `<div style="margin-bottom:6px"><b>${esc(e.role)} · ${esc(e.org)}</b><br/><span style="font-size:11px;color:#6B6478">${esc(e.from)} – ${esc(e.to)} · ${esc(e.location)}</span>${(e.bullets ?? []).map((b) => `<div style="font-size:12px">• ${esc(b)}</div>`).join('')}</div>`,
           )
           .join(''),
     );
@@ -850,7 +872,7 @@ const buildHtml = (
         keep('projects', P.projects)
           .map(
             (p) =>
-              `<div style="margin-bottom:6px"><b>${esc(p.name)}</b> <span style="font-size:11px;color:#6B6478">· ${esc(p.tech)}</span>${p.bullets.map((b) => `<div style="font-size:12px">• ${esc(b)}</div>`).join('')}</div>`,
+              `<div style="margin-bottom:6px"><b>${esc(p.name)}</b> <span style="font-size:11px;color:#6B6478">· ${esc(p.tech)}</span>${(p.bullets ?? []).map((b) => `<div style="font-size:12px">• ${esc(b)}</div>`).join('')}</div>`,
           )
           .join(''),
     );
@@ -888,6 +910,9 @@ const buildHtml = (
 };
 
 const styles = StyleSheet.create({
+  // No `elevation` — an Android elevation layer over react-native-screens dims
+  // unevenly. Paint order (last sibling) puts it above the screen.
+  overlayRoot: { ...StyleSheet.absoluteFillObject, zIndex: 100 },
   fill: { flex: 1 },
   backdrop: { flex: 1, backgroundColor: 'rgba(18,16,14,0.45)', justifyContent: 'flex-end' },
   sheet: {
