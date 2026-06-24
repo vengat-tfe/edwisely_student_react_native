@@ -14,6 +14,7 @@ export interface AuthData {
   allowed?: number; // 1 = retries remain, 0 = locked
   password_incorrect_attempts?: number;
   blocked_time?: string; // IST "YYYY-MM-DD HH:mm:ss" unlock time
+  retry_after?: number; // sendOtp rate-limit (HTTP 200, body status_code 422): seconds to wait
   otp_valid?: boolean;
   access_token?: string; // /auth/v2/refresh
   refresh_token_renewed?: boolean;

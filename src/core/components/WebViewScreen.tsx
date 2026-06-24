@@ -5,9 +5,10 @@
  * Header = back button + dynamic title; a centered spinner shows until the page
  * finishes loading.
  */
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
+import { setStatusBarStyle } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { WebView } from 'react-native-webview';
@@ -39,7 +40,16 @@ export const WebViewScreen = (): JSX.Element => {
   const navigation = useNavigation();
   const { title, url } = (useRoute().params ?? { url: 'about:blank' }) as WebViewParams;
   const [loading, setLoading] = useState(true);
-  // Status bar is managed centrally in RootNavigator (the 'WebView' route → white).
+
+  // This screen sits on a white surface → dark status-bar content. The centralized
+  // syncStatusBar (onStateChange) mis-times this on iOS when pushed over a plum
+  // screen (the bar's content stays light/invisible), so force it on focus here.
+  // The return route's bar is reset by syncStatusBar when we navigate back.
+  useFocusEffect(
+    useCallback(() => {
+      setStatusBarStyle('dark');
+    }, []),
+  );
 
   return (
     <View style={[styles.root, { backgroundColor: theme.colors.background }]}>

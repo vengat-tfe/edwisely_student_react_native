@@ -6,7 +6,7 @@
 // Failures: "Multiple incorrect attempts" → inline lock countdown above the button
 // (button disabled until it ends); everything else → "Alert" popup with the server
 // message. The hero has NO back button (shifted up); name/logo/domain from the brand.
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Keyboard, StyleSheet, Text, type TextInput, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useNavigation } from '@react-navigation/native';
@@ -18,11 +18,22 @@ import { env } from '@core/config/env';
 import { secondsUntilIST, showAlert, showToast } from '@core/utils';
 
 import { Icon } from '../Icons';
+import { OTP_EXPIRY_SECONDS, OTP_MAX_RESENDS, OTP_RESEND_SECONDS } from '../constants';
+import { useCountdown } from '../hooks/useCountdown';
 import { useEstablishSession, useFakeLogin } from '../hooks/useLogin';
 import { authApi } from '../services/authApi';
 import { FONTS, ST, T, TONE, inkOn } from '../theme';
 import type { AuthEnvelope, OtpChannel, UserNameType } from '../types';
-import { AlertRow, Field, HeroBg, OtpRow, PrimaryButton, TextField } from './parts';
+import {
+  AlertRow,
+  Field,
+  FilteredField,
+  HeroBg,
+  OtpRow,
+  PrimaryButton,
+  SecureTextField,
+  ShakeBanner,
+} from './parts';
 import { PasswordReset } from './PasswordReset';
 
 // Captcha is kept in the UI but dormant (no API for it). Flip to true to surface it.
@@ -71,31 +82,92 @@ export const LoginScreen = (): JSX.Element => {
   const [showPwd, setShowPwd] = useState(false);
   const [remember, setRemember] = useState(false); // UI only
   const [captchaOk, setCaptchaOk] = useState(false); // UI only (dormant)
-  const [lockLeft, setLockLeft] = useState(0);
+  // Timers are stored as absolute deadlines (epoch ms) and the live seconds are
+  // derived from the clock — so they survive app backgrounding / device lock.
+  const [lockUntil, setLockUntil] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  // Inline error banner (validation + server errors). Lock shares the same spot.
+  const [error, setError] = useState('');
+  // Flips TRUE only when the user edits an identity VALUE (mobile / email) after a
+  // lock — re-enables the action. NOT set by "Change", channel toggle, or mode switch.
+  const [dirtySinceLock, setDirtySinceLock] = useState(false);
+  // Bumping this (not the message text) re-fires the banner shake, so an identical
+  // repeated error/lock still animates.
+  const [shakeNonce, setShakeNonce] = useState(0);
   const [mobile, setMobile] = useState('');
   const [otpChannel, setOtpChannel] = useState<OtpChannel>('sms');
   const [otpEmail, setOtpEmail] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [otp, setOtp] = useState(['', '', '', '', '', '']);
-  const [otpLeft, setOtpLeft] = useState(0); // resend cooldown
+  const [otpResendUntil, setOtpResendUntil] = useState<number | null>(null);
+  const [otpExpiryUntil, setOtpExpiryUntil] = useState<number | null>(null);
+  // sendOtp rate-limit ("Please wait Ns before requesting another OTP") — the inline
+  // error counts down and auto-dismisses when it elapses.
+  const [rateLimitUntil, setRateLimitUntil] = useState<number | null>(null);
   const [resends, setResends] = useState(0);
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
   const otpRefs = useRef<(TextInput | null)[]>([]);
   const pwdRef = useRef<TextInput | null>(null);
 
-  useEffect(() => {
-    if (lockLeft <= 0) return;
-    const t = setTimeout(() => setLockLeft((s) => Math.max(0, s - 1)), 1000);
-    return () => clearTimeout(t);
-  }, [lockLeft]);
-  useEffect(() => {
-    if (otpLeft <= 0) return;
-    const t = setTimeout(() => setOtpLeft((s) => s - 1), 1000);
-    return () => clearTimeout(t);
-  }, [otpLeft]);
+  const lockLeft = useCountdown(lockUntil);
+  const otpLeft = useCountdown(otpResendUntil); // resend cooldown
+  const otpExpiry = useCountdown(otpExpiryUntil); // code validity countdown
+  const rateLeft = useCountdown(rateLimitUntil); // sendOtp rate-limit countdown
 
   const locked = lockLeft > 0;
+  const rateLimited = rateLeft > 0;
+  // Resend stays available once the code has EXPIRED (the user needs a fresh code);
+  // the per-session cap only limits impatient resends while a code is still valid.
+  // The server's `rate_limited` response is the real abuse guard. A lock timer
+  // ("try again in M:SS") blocks resend entirely.
+  const resendDisabled = locked || rateLimited || (resends >= OTP_MAX_RESENDS && otpExpiry > 0);
+  // Single derived flag for every primary action; a fresh identity edit (dirty)
+  // bypasses a stale lock so the user can retry on a different mobile/email.
+  const actionDisabled = busy || (locked && !dirtySinceLock);
+  // Read from the CURRENT render — what the user saw when they tapped. A banner
+  // already on screen → the next error/lock is a REPEAT and should shake.
+  const bannerShown = (): boolean => error !== '' || locked || rateLimited;
+  const bumpShake = (): void => setShakeNonce((n) => n + 1);
+  /** Set an error into the banner; shake if a banner was already showing. */
+  const showError = (msg: string): void => {
+    if (bannerShown()) bumpShake();
+    setError(msg);
+  };
+  /** Rate-limited sendOtp → a self-counting "wait Ns" banner that auto-dismisses. */
+  const applyRateLimit = (seconds: number): void => {
+    if (bannerShown()) bumpShake();
+    setError(''); // the rate-limit banner derives its text from the countdown
+    setRateLimitUntil(seconds > 0 ? Date.now() + seconds * 1000 : null);
+  };
+  /** Start/refresh the lock countdown; shake on a repeat, then re-disable. */
+  const applyLock = (seconds: number): void => {
+    if (bannerShown()) bumpShake();
+    setLockUntil(seconds > 0 ? Date.now() + seconds * 1000 : null);
+    setError(''); // lock banner has display priority; drop any stale error
+    setDirtySinceLock(false);
+  };
+  /** Lock seconds from a blocked envelope, else null. */
+  const lockSecondsFrom = (res: AuthEnvelope): number | null =>
+    res.message === 'Multiple incorrect attempts'
+      ? secondsUntilIST(res.data?.blocked_time ?? '')
+      : null;
+  /**
+   * A NON-blocked server response proves this identity isn't locked right now, so
+   * drop any stale client lock (e.g. a timer carried over from a previously-blocked
+   * identity) — otherwise the lock banner keeps display priority and hides the real
+   * result (e.g. "Invalid Credentials"). Call only after a real server reply.
+   */
+  const clearStaleLock = (): void => {
+    setLockUntil(null);
+    setDirtySinceLock(false);
+  };
+  /** Switch sign-in mode and reset the lock-edit guard (avoids cross-mode leak). */
+  const switchMode = (m: Mode): void => {
+    setMode(m);
+    setError('');
+    setDirtySinceLock(false);
+    setRateLimitUntil(null); // a sendOtp wait timer is meaningless on another mode
+  };
   const otpDest = (): string =>
     otpChannel === 'sms'
       ? mobile.length >= 10
@@ -117,6 +189,9 @@ export const LoginScreen = (): JSX.Element => {
     opts?: { otpVerified?: boolean },
   ): Promise<void> => {
     const { message, data } = res;
+    // Any non-lock reply means this identity isn't blocked now → clear a stale timer
+    // so the real outcome shows (the lock branch below re-applies a fresh lock).
+    if (message !== 'Multiple incorrect attempts') clearStaleLock();
     if (data?.next === 'dashboard' && data.token) {
       await establish({
         token: data.token,
@@ -150,17 +225,17 @@ export const LoginScreen = (): JSX.Element => {
       return;
     }
     if (message === 'Multiple incorrect attempts') {
-      setLockLeft(secondsUntilIST(data?.blocked_time ?? ''));
+      applyLock(secondsUntilIST(data?.blocked_time ?? ''));
       return; // inline timer; no popup
     }
     // Login Failed / Invalid User Credentials / Contact Customer Support / Missing Details / …
-    showAlert(message);
+    showError(message);
   };
 
   const submitPassword = async (): Promise<void> => {
-    if (locked || busy) return;
+    if (actionDisabled) return;
     if (!roll.trim() || !pwd) {
-      showAlert('Enter your roll number and password.');
+      showError('Enter your roll number and password.');
       return;
     }
     setNotice(null); // clear the post-reset banner once the user signs in
@@ -174,7 +249,7 @@ export const LoginScreen = (): JSX.Element => {
       });
       await handleLoginResult(res, { userName: roll.trim(), userNameType: 'roll_number' });
     } catch {
-      showAlert('Something went wrong. Please try again.');
+      showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);
     }
@@ -184,20 +259,20 @@ export const LoginScreen = (): JSX.Element => {
   const otpIdentifier = (): { userName: string; userNameType: UserNameType } | null => {
     if (otpChannel === 'sms') {
       if (!/^\d{10}$/.test(mobile)) {
-        showAlert('Enter a valid 10-digit mobile number.');
+        showError('Enter a valid 10-digit mobile number.');
         return null;
       }
       return { userName: mobile, userNameType: 'mobile_number' };
     }
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(otpEmail)) {
-      showAlert('Enter a valid email address.');
+      showError('Enter a valid email address.');
       return null;
     }
     return { userName: otpEmail.trim(), userNameType: 'email' };
   };
 
   const sendOtp = async (): Promise<void> => {
-    if (busy || locked) return;
+    if (actionDisabled || rateLimited) return;
     const id = otpIdentifier();
     if (!id) return;
     setBusy(true);
@@ -207,29 +282,51 @@ export const LoginScreen = (): JSX.Element => {
         opType: 1,
         deviceType: otpChannel === 'sms' ? 'mobile' : 'email',
       });
+      // Rate-limited (body status_code 422 with data.retry_after) → show the live
+      // "wait Ns" countdown and stop (no resend yet).
+      if (typeof res.data?.retry_after === 'number') {
+        applyRateLimit(res.data.retry_after);
+        return;
+      }
+      // A blocked response must go through the SAME lock path as login/verify —
+      // not a silent showAlert that hides behind the existing lock banner.
+      const lockSecs = lockSecondsFrom(res);
+      if (lockSecs != null) {
+        applyLock(lockSecs);
+        return;
+      }
+      // The server answered WITHOUT blocking → this identity isn't locked; drop any
+      // stale timer so the real outcome (success OR error) replaces it.
+      clearStaleLock();
       // Server signals success via data.next (e.g. 'otp_verification'); accept the
       // short form too. On success: toast + move to the OTP entry screen (no popup).
       if (res.data?.next === 'otp_verification' || res.data?.next === 'otp_verify') {
+        setError('');
         setOtpSent(true);
         setOtp(['', '', '', '', '', '']);
-        setOtpLeft(30);
+        setOtpResendUntil(Date.now() + OTP_RESEND_SECONDS * 1000);
+        setOtpExpiryUntil(Date.now() + OTP_EXPIRY_SECONDS * 1000);
         setResends((r) => r + 1);
         showToast(res.message || 'OTP sent');
         setTimeout(() => otpRefs.current[0]?.focus(), 50);
       } else {
-        showAlert(res.message);
+        showError(res.message);
       }
     } catch {
-      showAlert('Something went wrong. Please try again.');
+      showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);
     }
   };
 
   const verifyOtp = async (): Promise<void> => {
-    if (busy || locked) return;
+    if (actionDisabled) return;
     if (otp.join('').length < 6) {
-      showAlert('Enter the 6-digit code.');
+      showError('Enter the 6-digit code.');
+      return;
+    }
+    if (otpExpiry <= 0) {
+      showError('This code has expired. Please request a new one.');
       return;
     }
     const id = otpIdentifier();
@@ -240,11 +337,10 @@ export const LoginScreen = (): JSX.Element => {
       // OTP just verified here → if the server asks for password_setup, open it
       // directly at the New-password step (no second OTP round-trip).
       await handleLoginResult(res, id, { otpVerified: true });
-      if (res.data?.next !== 'dashboard' && res.data?.next !== 'password_setup') {
-        setOtp(['', '', '', '', '', '']);
-      }
+      // Keep the entered code on screen after an error so the user can fix a digit
+      // instead of re-typing all six.
     } catch {
-      showAlert('Something went wrong. Please try again.');
+      showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);
     }
@@ -256,17 +352,37 @@ export const LoginScreen = (): JSX.Element => {
     { id: 'saml', label: 'College SSO (SAML)', I: Icon.shield },
   ];
 
-  const lockRow = locked ? (
-    <View style={{ marginBottom: 2 }}>
-      <AlertRow kind="danger">Sign-in locked — try again in {fmt(lockLeft)}</AlertRow>
-    </View>
-  ) : null;
+  // One banner spot for lock + rate-limit + error (priority: lock > rate-limit >
+  // error). ShakeBanner re-fires on every shakeNonce bump; the rate-limit text
+  // counts down each second and the banner auto-clears when it hits 0.
+  const bannerNode =
+    locked || rateLimited || error ? (
+      <View style={{ marginBottom: 14 }}>
+        <ShakeBanner nonce={shakeNonce} kind={locked ? 'lock' : 'error'}>
+          {locked ? (
+            <>
+              Sign-in paused — try again in{' '}
+              <Text style={{ fontFamily: FONTS.monoBold }}>{fmt(lockLeft)}</Text>
+            </>
+          ) : rateLimited ? (
+            <>
+              Please wait <Text style={{ fontFamily: FONTS.monoBold }}>{rateLeft}s</Text> before
+              requesting another OTP.
+            </>
+          ) : (
+            error
+          )}
+        </ShakeBanner>
+      </View>
+    ) : null;
 
   return (
     <KeyboardAwareScrollView
       style={styles.root}
       keyboardShouldPersistTaps="handled"
-      bottomOffset={24}
+      // Extra gap so the focused field (incl. the lower reset/password fields) is
+      // lifted clear of the keyboard, not flush against it.
+      bottomOffset={90}
     >
       {/* Hero — no back button, shifted up */}
       <View
@@ -344,7 +460,7 @@ export const LoginScreen = (): JSX.Element => {
             {mode !== 'password' ? (
               <Touchable
                 accessibilityLabel="Back to password sign-in"
-                onPress={() => setMode('password')}
+                onPress={() => switchMode('password')}
                 style={styles.backToPwd}
               >
                 <Icon.chevronLeft size={15} color={T.muted} />
@@ -352,12 +468,17 @@ export const LoginScreen = (): JSX.Element => {
               </Touchable>
             ) : null}
 
+            {/* Lock / error banner — top of the form, shared across all modes (1:1
+                with the prototype: after the back link, before the fields). */}
+            {bannerNode}
+
             {mode === 'password' ? (
               <View style={styles.form}>
                 <Field label="Roll number">
-                  <TextField
+                  <FilteredField
                     value={roll}
-                    onChangeText={(v) => setRoll(v.toUpperCase())}
+                    transform={(v) => v.toUpperCase().replace(/\s/g, '')}
+                    onChangeText={setRoll}
                     editable={!locked}
                     autoCapitalize="characters"
                     placeholder="e.g. 21CSE042"
@@ -378,14 +499,12 @@ export const LoginScreen = (): JSX.Element => {
                   }
                 >
                   <View>
-                    <TextField
+                    <SecureTextField
                       ref={pwdRef}
                       value={pwd}
                       onChangeText={setPwd}
                       editable={!locked}
                       secureTextEntry={!showPwd}
-                      autoCapitalize="none"
-                      autoCorrect={false}
                       placeholder="Your password"
                       style={{ paddingRight: 44 }}
                       returnKeyType="done"
@@ -447,12 +566,11 @@ export const LoginScreen = (): JSX.Element => {
                   </View>
                   <Text style={styles.rememberText}>Trust this device for 30 days</Text>
                 </Touchable>
-                {lockRow}
                 <PrimaryButton
                   label={busy ? 'Signing in…' : 'Sign in'}
                   arrow={!busy}
                   loading={busy}
-                  disabled={locked}
+                  disabled={actionDisabled}
                   onPress={submitPassword}
                 />
                 <View style={styles.divider}>
@@ -464,7 +582,7 @@ export const LoginScreen = (): JSX.Element => {
                   <Touchable
                     accessibilityLabel="Mobile or email OTP"
                     disabled={locked}
-                    onPress={() => setMode('otp')}
+                    onPress={() => switchMode('otp')}
                     style={[styles.altBtn, locked ? styles.altBtnDisabled : null]}
                   >
                     <Icon.phone size={15} color={TONE.solid} />
@@ -473,7 +591,7 @@ export const LoginScreen = (): JSX.Element => {
                   <Touchable
                     accessibilityLabel="College SSO"
                     disabled={locked}
-                    onPress={() => setMode('sso')}
+                    onPress={() => switchMode('sso')}
                     style={[styles.altBtn, locked ? styles.altBtnDisabled : null]}
                   >
                     <Icon.shield size={15} color={TONE.solid} />
@@ -514,9 +632,13 @@ export const LoginScreen = (): JSX.Element => {
                           <View style={styles.ccBox}>
                             <Text style={styles.ccText}>+91</Text>
                           </View>
-                          <TextField
+                          <FilteredField
                             value={mobile}
-                            onChangeText={(v) => setMobile(v.replace(/\D/g, '').slice(0, 10))}
+                            transform={(v) => v.replace(/\D/g, '').slice(0, 10)}
+                            onChangeText={(v) => {
+                              setMobile(v);
+                              setDirtySinceLock(true); // identity edit re-enables Send OTP
+                            }}
                             keyboardType="number-pad"
                             placeholder="10-digit number"
                             style={{ flex: 1 }}
@@ -527,9 +649,13 @@ export const LoginScreen = (): JSX.Element => {
                       </Field>
                     ) : (
                       <Field label="Registered email">
-                        <TextField
+                        <FilteredField
                           value={otpEmail}
-                          onChangeText={setOtpEmail}
+                          transform={(v) => v.replace(/\s/g, '')}
+                          onChangeText={(v) => {
+                            setOtpEmail(v);
+                            setDirtySinceLock(true); // identity edit re-enables Send OTP
+                          }}
                           keyboardType="email-address"
                           autoCapitalize="none"
                           placeholder="you@college.edu"
@@ -541,6 +667,7 @@ export const LoginScreen = (): JSX.Element => {
                     <PrimaryButton
                       label={busy ? 'Sending…' : 'Send OTP'}
                       loading={busy}
+                      disabled={actionDisabled || rateLimited}
                       onPress={sendOtp}
                     />
                     <Text style={styles.centerHint}>
@@ -560,18 +687,34 @@ export const LoginScreen = (): JSX.Element => {
                     <OtpRow value={otp} onChange={setOtp} refs={otpRefs} />
                     <View style={styles.otpMeta}>
                       <Text style={styles.metaText}>
-                        {otpLeft > 0 ? `Resend code in ${otpLeft}s` : 'Didn’t get the code?'}
+                        {otpExpiry > 0 ? (
+                          <>
+                            Code expires in{' '}
+                            <Text
+                              style={[
+                                styles.metaMono,
+                                { color: otpExpiry <= 20 ? ST.danger : T.muted },
+                              ]}
+                            >
+                              {fmt(otpExpiry)}
+                            </Text>
+                          </>
+                        ) : (
+                          <Text style={{ color: ST.danger }}>Code expired</Text>
+                        )}
                       </Text>
-                      {otpLeft > 0 ? null : (
+                      {otpLeft > 0 ? (
+                        <Text style={styles.metaText}>Resend in {otpLeft}s</Text>
+                      ) : (
                         <Touchable
                           accessibilityLabel="Resend code"
-                          disabled={resends >= 3}
+                          disabled={resendDisabled}
                           onPress={sendOtp}
                         >
                           <Text
                             style={[
                               styles.linkText,
-                              { color: resends >= 3 ? T.mutedSoft : TONE.ink },
+                              { color: resendDisabled ? T.mutedSoft : TONE.ink },
                             ]}
                           >
                             Resend code
@@ -579,12 +722,12 @@ export const LoginScreen = (): JSX.Element => {
                         </Touchable>
                       )}
                     </View>
-                    {lockRow}
                     <PrimaryButton
                       label={busy ? 'Verifying…' : 'Verify & sign in'}
                       arrow={!busy}
                       loading={busy}
-                      disabled={locked}
+                      // Disable once the code has expired — no point hitting verify.
+                      disabled={actionDisabled || otpExpiry <= 0}
                       onPress={verifyOtp}
                     />
                     <Text style={styles.centerHint}>
@@ -806,6 +949,7 @@ const styles = StyleSheet.create({
   changeLink: { fontFamily: FONTS.sansSemibold, fontSize: 13, color: TONE.ink },
   otpMeta: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   metaText: { fontFamily: FONTS.sans, fontSize: 12, color: T.mutedSoft },
+  metaMono: { fontFamily: FONTS.monoBold, fontSize: 12 },
   linkText: { fontFamily: FONTS.sansSemibold, fontSize: 12 },
   ssoBtn: {
     flexDirection: 'row',

@@ -7,14 +7,16 @@ import { useEffect, useRef, useState } from 'react';
 import { Keyboard, StyleSheet, Text, type TextInput, View } from 'react-native';
 
 import { Touchable } from '@core/components';
-import { secondsUntilIST, showAlert, showToast } from '@core/utils';
+import { secondsUntilIST, showToast } from '@core/utils';
 
 import { Icon } from '../Icons';
+import { OTP_EXPIRY_SECONDS, OTP_MAX_RESENDS, OTP_RESEND_SECONDS } from '../constants';
+import { useCountdown } from '../hooks/useCountdown';
 import { useEstablishSession } from '../hooks/useLogin';
 import { authApi } from '../services/authApi';
 import { FONTS, ST, T, TONE } from '../theme';
 import type { OtpChannel, UserNameType } from '../types';
-import { AlertRow, Field, OtpRow, PrimaryButton, TextField } from './parts';
+import { Field, FilteredField, OtpRow, PrimaryButton, SecureTextField, ShakeBanner } from './parts';
 
 const fmt = (s: number): string =>
   `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
@@ -52,32 +54,61 @@ export const PasswordReset = ({
   const [roll, setRoll] = useState('');
   const [channel, setChannel] = useState<OtpChannel>('sms');
   const [otp, setOtp] = useState(['', '', '', '', '', '']);
-  const [otpLeft, setOtpLeft] = useState(0);
+  // Timers as absolute deadlines (epoch ms) so they survive app backgrounding.
+  const [otpResendUntil, setOtpResendUntil] = useState<number | null>(null);
+  const [otpExpiryUntil, setOtpExpiryUntil] = useState<number | null>(null);
+  // sendOtp rate-limit ("wait Ns before requesting another OTP") — auto-dismisses.
+  const [rateLimitUntil, setRateLimitUntil] = useState<number | null>(null);
   const [resends, setResends] = useState(0);
   const [np, setNp] = useState('');
   const [np2, setNp2] = useState('');
   const [showNp, setShowNp] = useState(false);
+  const [showNp2, setShowNp2] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [lockLeft, setLockLeft] = useState(0);
+  const [lockUntil, setLockUntil] = useState<number | null>(null);
+  // Inline error banner (shared spot with the lock timer) — keeps the whole auth
+  // flow on one theme instead of native alert popups.
+  const [error, setError] = useState('');
+  const [shakeNonce, setShakeNonce] = useState(0);
   const otpRefs = useRef<(TextInput | null)[]>([]);
   const np2Ref = useRef<TextInput | null>(null);
   const autoSent = useRef(false);
 
-  useEffect(() => {
-    if (otpLeft <= 0) return;
-    const t = setTimeout(() => setOtpLeft((s) => s - 1), 1000);
-    return () => clearTimeout(t);
-  }, [otpLeft]);
-  useEffect(() => {
-    if (lockLeft <= 0) return;
-    const t = setTimeout(() => setLockLeft((s) => Math.max(0, s - 1)), 1000);
-    return () => clearTimeout(t);
-  }, [lockLeft]);
+  const otpLeft = useCountdown(otpResendUntil);
+  const otpExpiry = useCountdown(otpExpiryUntil);
+  const lockLeft = useCountdown(lockUntil);
+  const rateLeft = useCountdown(rateLimitUntil);
+
+  const locked = lockLeft > 0;
+  const rateLimited = rateLeft > 0;
+  // Resend stays available once the code has EXPIRED so the user can get a fresh
+  // one; the per-session cap only limits resends while a code is still valid. A lock
+  // timer ("try again in M:SS") blocks resend entirely.
+  const resendDisabled = locked || rateLimited || (resends >= OTP_MAX_RESENDS && otpExpiry > 0);
+  // Same shake-on-repeat guard as the sign-in screen: a banner already on screen
+  // means the next error/lock is a REPEAT and should shake (even if identical).
+  const bannerShown = (): boolean => error !== '' || locked || rateLimited;
+  const bumpShake = (): void => setShakeNonce((n) => n + 1);
+  const showError = (msg: string): void => {
+    if (bannerShown()) bumpShake();
+    setError(msg);
+  };
+  const applyLock = (seconds: number): void => {
+    if (bannerShown()) bumpShake();
+    setLockUntil(seconds > 0 ? Date.now() + seconds * 1000 : null);
+    setError(''); // lock banner has display priority
+  };
+  /** Rate-limited sendOtp → a self-counting "wait Ns" banner that auto-dismisses. */
+  const applyRateLimit = (seconds: number): void => {
+    if (bannerShown()) bumpShake();
+    setError('');
+    setRateLimitUntil(seconds > 0 ? Date.now() + seconds * 1000 : null);
+  };
 
   const ident = (): Identifier | null => {
     if (isSet && identifier) return identifier;
     if (!roll.trim()) {
-      showAlert('Enter your roll number to continue.');
+      showError('Enter your roll number to continue.');
       return null;
     }
     return { userName: roll.trim(), userNameType: 'roll_number' };
@@ -87,18 +118,25 @@ export const PasswordReset = ({
     setBusy(true);
     try {
       const res = await authApi.sendOtp({ ...id, opType: 2, deviceType });
+      // Rate-limited (body status_code 422 with data.retry_after) → live "wait Ns" banner.
+      if (typeof res.data?.retry_after === 'number') {
+        applyRateLimit(res.data.retry_after);
+        return;
+      }
       if (res.data?.next === 'otp_verification' || res.data?.next === 'otp_verify') {
+        setError('');
         setOtp(['', '', '', '', '', '']);
-        setOtpLeft(30);
+        setOtpResendUntil(Date.now() + OTP_RESEND_SECONDS * 1000);
+        setOtpExpiryUntil(Date.now() + OTP_EXPIRY_SECONDS * 1000);
         setResends((r) => r + 1);
         setStep(2);
         showToast(res.message || 'OTP sent');
         setTimeout(() => otpRefs.current[0]?.focus(), 50);
       } else {
-        showAlert(res.message);
+        showError(res.message);
       }
     } catch {
-      showAlert('Something went wrong. Please try again.');
+      showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);
     }
@@ -115,13 +153,17 @@ export const PasswordReset = ({
   }, []);
 
   const sendCode = (): void => {
+    if (busy || rateLimited) return;
     const id = ident();
     if (id) void requestCode(id, channel === 'sms' ? 'mobile' : 'email');
   };
 
   const resend = (): void => {
-    if (resends >= 3) {
-      showAlert('Resend limit reached. Please try again later.');
+    if (busy || rateLimited || locked) return;
+    // Cap only applies while the current code is still valid; once expired the user
+    // must be able to request a fresh one.
+    if (resends >= OTP_MAX_RESENDS && otpExpiry > 0) {
+      showError('Resend limit reached. Please try again later.');
       return;
     }
     const id = ident();
@@ -131,7 +173,11 @@ export const PasswordReset = ({
   const verify = async (): Promise<void> => {
     if (busy || lockLeft > 0) return;
     if (otp.join('').length < 6) {
-      showAlert('Enter the 6-digit code.');
+      showError('Enter the 6-digit code.');
+      return;
+    }
+    if (otpExpiry <= 0) {
+      showError('This code has expired. Please request a new one.');
       return;
     }
     const id = ident();
@@ -141,18 +187,19 @@ export const PasswordReset = ({
       const res = await authApi.studentLogin({ ...id, loginType: 2, otp: otp.join('') });
       const { message, data } = res;
       if (data?.next === 'password_setup' || data?.otp_valid) {
+        setError('');
         setStep(3);
         return;
       }
       if (message === 'Multiple incorrect attempts') {
-        setLockLeft(secondsUntilIST(data?.blocked_time ?? ''));
-        setOtp(['', '', '', '', '', '']);
+        applyLock(secondsUntilIST(data?.blocked_time ?? ''));
         return;
       }
-      showAlert(message);
-      setOtp(['', '', '', '', '', '']);
+      // Keep the entered code on screen after an error so the user can fix a digit
+      // instead of re-typing all six.
+      showError(message);
     } catch {
-      showAlert('Something went wrong. Please try again.');
+      showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);
     }
@@ -177,11 +224,11 @@ export const PasswordReset = ({
   const submitNew = async (): Promise<void> => {
     if (busy) return;
     if (strength < 3) {
-      showAlert('Please choose a stronger password.');
+      showError('Please choose a stronger password.');
       return;
     }
     if (np !== np2) {
-      showAlert('Passwords do not match.');
+      showError('Passwords do not match.');
       return;
     }
     const id = ident();
@@ -213,9 +260,9 @@ export const PasswordReset = ({
         );
         return;
       }
-      showAlert(message);
+      showError(message);
     } catch {
-      showAlert('Something went wrong. Please try again.');
+      showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);
     }
@@ -269,12 +316,35 @@ export const PasswordReset = ({
         })}
       </View>
 
+      {/* Lock / rate-limit / error banner — one spot, shared across steps (1:1 with
+          the prototype: after the stepper, before the step content). */}
+      {locked || rateLimited || error ? (
+        <View style={{ marginBottom: 14 }}>
+          <ShakeBanner nonce={shakeNonce} kind={locked ? 'lock' : 'error'}>
+            {locked ? (
+              <>
+                Sign-in paused — try again in{' '}
+                <Text style={{ fontFamily: FONTS.monoBold }}>{fmt(lockLeft)}</Text>
+              </>
+            ) : rateLimited ? (
+              <>
+                Please wait <Text style={{ fontFamily: FONTS.monoBold }}>{rateLeft}s</Text> before
+                requesting another OTP.
+              </>
+            ) : (
+              error
+            )}
+          </ShakeBanner>
+        </View>
+      ) : null}
+
       {step === 1 ? (
         <View style={styles.form}>
           <Field label="Roll number">
-            <TextField
+            <FilteredField
               value={roll}
-              onChangeText={(v) => setRoll(v.toUpperCase())}
+              transform={(v) => v.toUpperCase().replace(/\s/g, '')}
+              onChangeText={setRoll}
               autoCapitalize="characters"
               placeholder="e.g. 21CSE042"
               returnKeyType="done"
@@ -313,6 +383,7 @@ export const PasswordReset = ({
           <PrimaryButton
             label={busy ? 'Sending…' : 'Send verification code'}
             loading={busy}
+            disabled={rateLimited}
             onPress={sendCode}
           />
         </View>
@@ -324,25 +395,36 @@ export const PasswordReset = ({
           <OtpRow value={otp} onChange={setOtp} refs={otpRefs} />
           <View style={styles.otpMeta}>
             <Text style={styles.metaText}>
-              {otpLeft > 0 ? `Resend code in ${otpLeft}s` : 'Didn’t get the code?'}
+              {otpExpiry > 0 ? (
+                <>
+                  Expires in{' '}
+                  <Text style={[styles.metaMono, { color: otpExpiry <= 20 ? ST.danger : T.muted }]}>
+                    {fmt(otpExpiry)}
+                  </Text>
+                </>
+              ) : (
+                <Text style={{ color: ST.danger }}>Code expired</Text>
+              )}
             </Text>
-            {otpLeft > 0 ? null : (
-              <Touchable accessibilityLabel="Resend code" disabled={resends >= 3} onPress={resend}>
-                <Text style={[styles.linkText, { color: resends >= 3 ? T.mutedSoft : TONE.ink }]}>
+            {otpLeft > 0 ? (
+              <Text style={styles.metaText}>Resend in {otpLeft}s</Text>
+            ) : (
+              <Touchable
+                accessibilityLabel="Resend code"
+                disabled={resendDisabled}
+                onPress={resend}
+              >
+                <Text style={[styles.linkText, { color: resendDisabled ? T.mutedSoft : TONE.ink }]}>
                   Resend code
                 </Text>
               </Touchable>
             )}
           </View>
-          {lockLeft > 0 ? (
-            <View style={{ marginBottom: 2 }}>
-              <AlertRow kind="danger">Locked — try again in {fmt(lockLeft)}</AlertRow>
-            </View>
-          ) : null}
           <PrimaryButton
             label={busy ? 'Verifying…' : 'Verify'}
             loading={busy}
-            disabled={lockLeft > 0}
+            // Disable on lock OR once the code has expired — no point hitting verify.
+            disabled={lockLeft > 0 || otpExpiry <= 0}
             onPress={verify}
           />
         </View>
@@ -352,12 +434,10 @@ export const PasswordReset = ({
         <View style={styles.form}>
           <Field label="New password">
             <View>
-              <TextField
+              <SecureTextField
                 value={np}
                 onChangeText={setNp}
                 secureTextEntry={!showNp}
-                autoCapitalize="none"
-                autoCorrect={false}
                 placeholder="Create a new password"
                 style={{ paddingRight: 44 }}
                 returnKeyType="next"
@@ -410,17 +490,29 @@ export const PasswordReset = ({
             ) : null}
           </Field>
           <Field label="Confirm new password">
-            <TextField
-              ref={np2Ref}
-              value={np2}
-              onChangeText={setNp2}
-              secureTextEntry={!showNp}
-              autoCapitalize="none"
-              autoCorrect={false}
-              placeholder="Re-enter the new password"
-              returnKeyType="done"
-              onSubmitEditing={() => Keyboard.dismiss()}
-            />
+            <View>
+              <SecureTextField
+                ref={np2Ref}
+                value={np2}
+                onChangeText={setNp2}
+                secureTextEntry={!showNp2}
+                placeholder="Re-enter the new password"
+                style={{ paddingRight: 44 }}
+                returnKeyType="done"
+                onSubmitEditing={() => Keyboard.dismiss()}
+              />
+              <Touchable
+                accessibilityLabel={showNp2 ? 'Hide password' : 'Show password'}
+                onPress={() => setShowNp2((v) => !v)}
+                style={styles.eyeBtn}
+              >
+                {showNp2 ? (
+                  <Icon.eyeOff size={16} color={T.muted} />
+                ) : (
+                  <Icon.eye size={16} color={T.muted} />
+                )}
+              </Touchable>
+            </View>
             {np2 && np !== np2 ? (
               <Text style={styles.mismatch}>Passwords don&apos;t match yet.</Text>
             ) : null}
@@ -470,6 +562,7 @@ const styles = StyleSheet.create({
   bodyMuted: { fontFamily: FONTS.sans, fontSize: 13, color: T.muted, lineHeight: 20 },
   otpMeta: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   metaText: { fontFamily: FONTS.sans, fontSize: 12, color: T.mutedSoft },
+  metaMono: { fontFamily: FONTS.monoBold, fontSize: 12 },
   linkText: { fontFamily: FONTS.sansSemibold, fontSize: 12 },
   eyeBtn: {
     position: 'absolute',
