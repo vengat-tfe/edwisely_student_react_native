@@ -79,6 +79,23 @@ cancelText?, destructive?, onConfirm?, onCancel? })` from `@core/utils`.
     Alert/confirm are rendered by `<DialogHost/>` — a themed, app-font popup. Do
     **not** call native `Alert.alert` in screens; route through these so every popup
     looks the same on iOS + Android.
+  - **Blocking loader for ACTION API calls** (save / submit / complete / delete /
+    log / any mutating request the user must wait on) → `showLoader(label)` +
+    `hideLoader()`, or the wrapper `withLoader(label, () => api…)`, from `@core/utils`
+    (backed by the global `<LoaderHost/>`). This is the ONE global blocking loader —
+    use it for EVERY mutating action so feedback is identical app-wide. It's an
+    absolute-fill overlay (NOT `<LoadingOverlay/>`, which is a root RN `Modal` that
+    renders inconsistently on the New Arch — avoid it for new code), reference-counted,
+    and held on screen a minimum time so a fast API still shows it. Pattern:
+    `showLoader('Saving…')` → on success `showToast(api.message)` → on failure
+    `showAlert(api.message)` → always `hideLoader()` in `finally`. (`<Loader>` /
+    `Skeleton` are still for read/list fetches — see "Loading states".)
+    ⚠️ Same JS-overlay caveat as toast/alert: a host renders BELOW a native `Modal`, so
+    the root loader won't show over a **native-Modal** bottom sheet. Two fixes: (1)
+    build sheets as absolute-fill overlays (the rule above) — then the root loader
+    already covers them; or (2) render an extra `<LoaderHost/>` INSIDE the native-Modal
+    sheet — the seam broadcasts to every mounted host, so `showLoader` then shows above
+    the sheet too.
   - Implementation gotchas already solved in the shared host (don't reintroduce them
     in a copy): it's a **plain absolute-fill overlay, NOT a root RN `Modal`** (a root
     `Modal` renders inconsistently above `react-native-screens`), uses **no
@@ -181,8 +198,10 @@ rule: `CONVENTIONS.md` → "Components — reuse core first; promote only true g
 
 Use the shared `@core/components` loaders — never a bare `ActivityIndicator` or a
 per-module spinner. **Default = `<Loader>`** (inline spinner + serif label, below the
-header) for list/initial/detail fetches; **`<LoadingOverlay>`** for blocking actions
-(generate/save); button `loading` prop for buttons; footer spinner for pagination;
+header) for list/initial/detail fetches; **the global blocking loader**
+(`showLoader`/`hideLoader`/`withLoader` from `@core/utils`, backed by `<LoaderHost/>`)
+for blocking ACTION API calls (save/submit/complete/delete/log) — see the "shared
+global overlays" rule above; button `loading` prop for buttons; footer spinner for pagination;
 `RefreshControl` for pull-to-refresh. Reach for **`Skeleton`** ONLY for the **first
 paint** of a screen with a **known, content-shaped layout** (profile/cards/lists) —
 compose core `<Skeleton>` blocks into a screen-shaped `…Skeleton` that mirrors the real

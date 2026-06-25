@@ -1,10 +1,9 @@
 // Inline "set your target deadline" panel shown under a task when planning.
 // Quick options + a native date picker (prototype used <input type="date">).
 import { useState } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
-import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
+import { StyleSheet, Text, View } from 'react-native';
 
-import { Touchable } from '@core/components';
+import { DateTimeModal, Touchable } from '@core/components';
 
 import { Icon } from '../Icons';
 import { FONTS, PRIMARY, T } from '../theme';
@@ -19,13 +18,6 @@ export const DeadlineChooser = ({
   onCancel: () => void;
 }): JSX.Element => {
   const [showPicker, setShowPicker] = useState(false);
-
-  const onDate = (e: DateTimePickerEvent, date?: Date): void => {
-    setShowPicker(false);
-    if (e.type === 'set' && date) {
-      onPick(date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }));
-    }
-  };
 
   return (
     <View style={styles.panel}>
@@ -48,14 +40,18 @@ export const DeadlineChooser = ({
           <Text style={styles.cancelText}>Cancel</Text>
         </Touchable>
       </View>
-      {showPicker ? (
-        <DateTimePicker
-          value={new Date()}
-          mode="date"
-          display={Platform.OS === 'ios' ? 'inline' : 'default'}
-          onChange={onDate}
-        />
-      ) : null}
+      <DateTimeModal
+        visible={showPicker}
+        mode="date"
+        value={new Date()}
+        onConfirm={(date) => {
+          setShowPicker(false);
+          onPick(
+            date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+          );
+        }}
+        onCancel={() => setShowPicker(false)}
+      />
     </View>
   );
 };

@@ -21,6 +21,7 @@ import {
   DialogHost,
   ErrorBoundary,
   GlobalErrorHost,
+  LoaderHost,
   OfflineBanner,
   ToastHost,
 } from '@core/components';
@@ -58,6 +59,9 @@ export const AppProviders = ({ children }: AppProvidersProps): JSX.Element => (
                 <OfflineBanner />
                 {children}
                 <GlobalErrorHost />
+                {/* LoaderHost before Toast/Dialog so toasts + alerts paint ABOVE the
+                    blocking loader (e.g. an error alert after an action fails). */}
+                <LoaderHost />
                 <ToastHost />
                 <DialogHost />
               </ErrorBoundary>

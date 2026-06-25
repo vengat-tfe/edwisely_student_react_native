@@ -85,17 +85,31 @@ export const authApi = {
   logout: (): Promise<AuthEnvelope> =>
     api.post('/auth/v2/logout', form({ logout_all_devices: '0' }), { headers: FORM_HEADERS }),
 
-  /** POST /user/v2/getProfile — Bearer + X-CSRF added by the client interceptor;
-   *  an in-body 401 triggers refresh→retry→logout there. Maps the profile data
-   *  defensively (name OR first/last) until the success shape is confirmed. */
+  /** GET /user/v3/getProfile — Bearer + X-CSRF added by the client interceptor; an
+   *  in-body 401 triggers refresh→retry→logout there. Maps the full student record
+   *  (identity + dept/section/semester/college/…) into the session ProfileData. */
   getProfile: async (): Promise<ProfileData> => {
-    const res = await api.post<GetProfileEnvelope>('/user/v2/getProfile', undefined);
-    const d = res?.data ?? {};
-    const name = d.name || [d.first_name, d.last_name].filter(Boolean).join(' ').trim();
+    const res = await api.get<GetProfileEnvelope>('/user/v3/getProfile');
+    const p = res?.student_profile ?? {};
     return {
-      user_id: d.user_id ?? 0,
-      name: name || '',
-      roll_number: d.roll_number ?? '',
+      user_id: p.id ?? 0,
+      name: p.name ?? '',
+      roll_number: p.roll_number ?? '',
+      email: p.email ?? '',
+      profile_pic: p.profile_pic ?? '',
+      gender: p.gender ?? '',
+      mobile_number: p.mobile_number ?? '',
+      department: p.department_details?.name ?? '',
+      department_full: p.department_details?.full_name ?? '',
+      section: p.section ?? '',
+      semester: p.semester_id ?? 0,
+      course_id: p.course_id ?? 0,
+      course_title: p.course_title ?? '',
+      batch: p.batch ?? '',
+      college: p.college?.college_short_name ?? '',
+      college_full: p.college?.college_full_name ?? '',
+      attendance_percentage: p.attendance_percentage ?? 0,
+      total_points: p.total_points ?? 0,
     };
   },
 };

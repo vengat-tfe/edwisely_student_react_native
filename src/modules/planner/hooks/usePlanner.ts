@@ -20,22 +20,30 @@ export const useTasks = () =>
 
 export const usePlannerMutations = () => {
   const qc = useQueryClient();
-  const invGoals = (): void => void qc.invalidateQueries({ queryKey: plannerKeys.goals() });
-  const invTasks = (): void => void qc.invalidateQueries({ queryKey: plannerKeys.tasks() });
+  // RETURN the invalidation promise so the mutation stays `isPending` until the
+  // refetch settles — the screen's blocking loader then covers the whole operation,
+  // so the list is up to date before it hides and rapid taps can't double-fire.
+  const invGoals = (): Promise<void> => qc.invalidateQueries({ queryKey: plannerKeys.goals() });
+  const invTasks = (): Promise<void> => qc.invalidateQueries({ queryKey: plannerKeys.tasks() });
+  // The planner shows its OWN success toast + failure alert per action, so opt out of
+  // the global error popup (which would otherwise also fire with a generic message).
+  const silent = { meta: { silent: true } } as const;
 
   return {
-    setGoal: useMutation({ mutationFn: plannerApi.setGoal, onSettled: invGoals }),
-    deleteGoal: useMutation({ mutationFn: plannerApi.deleteGoal, onSettled: invGoals }),
+    setGoal: useMutation({ mutationFn: plannerApi.setGoal, onSettled: invGoals, ...silent }),
+    deleteGoal: useMutation({ mutationFn: plannerApi.deleteGoal, onSettled: invGoals, ...silent }),
     logGoal: useMutation({
       mutationFn: (v: { id: number; note?: string }) => plannerApi.logGoal(v.id, v.note),
       onSettled: invGoals,
+      ...silent,
     }),
-    insertTask: useMutation({ mutationFn: plannerApi.insertTask, onSettled: invTasks }),
-    deleteTask: useMutation({ mutationFn: plannerApi.deleteTask, onSettled: invTasks }),
+    insertTask: useMutation({ mutationFn: plannerApi.insertTask, onSettled: invTasks, ...silent }),
+    deleteTask: useMutation({ mutationFn: plannerApi.deleteTask, onSettled: invTasks, ...silent }),
     updateStatus: useMutation({
       mutationFn: (v: { id: number; status: 'completed' | 'incomplete' }) =>
         plannerApi.updateTaskStatus(v.id, v.status),
       onSettled: invTasks,
+      ...silent,
     }),
   };
 };

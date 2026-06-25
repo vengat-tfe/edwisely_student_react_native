@@ -27,20 +27,29 @@ export interface AuthEnvelope {
   data: AuthData;
 }
 
-/** POST /user/v2/getProfile response. NOTE: this endpoint uses the `status`
- *  envelope (not `status_code`); success carries the profile in `data`. Field
- *  names are mapped defensively until a sample success response is confirmed. */
-export interface GetProfileData {
-  user_id?: number;
+/** GET /user/v3/getProfile response — `{ status, message, student_profile }`. */
+export interface V3StudentProfile {
+  id?: number;
   name?: string;
-  first_name?: string;
-  last_name?: string;
   roll_number?: string;
+  email?: string;
+  profile_pic?: string;
+  gender?: string;
+  mobile_number?: string;
+  course_id?: number;
+  semester_id?: number;
+  course_title?: string;
+  department_details?: { id?: number; name?: string; full_name?: string };
+  college?: { id?: number; college_full_name?: string; college_short_name?: string };
+  section?: string;
+  batch?: string;
+  attendance_percentage?: number;
+  total_points?: number;
 }
 export interface GetProfileEnvelope {
   status?: number;
   message?: string;
-  data?: GetProfileData;
+  student_profile?: V3StudentProfile;
 }
 
 // ── Service inputs ────────────────────────────────────────────────────────────
@@ -66,11 +75,28 @@ export interface ResetPasswordInput {
 }
 
 // ── Session ───────────────────────────────────────────────────────────────────
-/** Minimal student profile the session/UI needs (from login / future getProfile). */
+/** Student profile the session/UI needs, hydrated from /user/v3/getProfile after
+ *  login (and on cold-start). Core identity is always present; the rest is best-
+ *  effort and optional. */
 export interface ProfileData {
   user_id: number;
   name: string;
   roll_number: string;
+  email?: string;
+  profile_pic?: string;
+  gender?: string;
+  mobile_number?: string;
+  department?: string; // department_details.name, e.g. "IT"
+  department_full?: string; // department_details.full_name, e.g. "Information Technology"
+  section?: string; // e.g. "Section A"
+  semester?: number; // semester_id
+  course_id?: number;
+  course_title?: string; // e.g. "B.Tech"
+  batch?: string; // e.g. "2023-2027"
+  college?: string; // college.college_short_name, e.g. "SNIST"
+  college_full?: string; // college.college_full_name
+  attendance_percentage?: number;
+  total_points?: number;
 }
 
 export interface LoginMeta {
