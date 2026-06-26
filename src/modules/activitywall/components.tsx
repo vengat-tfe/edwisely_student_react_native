@@ -1,11 +1,11 @@
 // Shared bits for the Activity Wall flow — 1:1 with the prototype: the serif
-// PageHeader, the filter WallDropdown (anchored menu overlay, no native Modal), the
-// FacultyActivity card, the DeadlineChooser (cross-platform native date picker) and
-// the status/type/time helpers.
+// PageHeader, the filter WallDropdown (anchored menu in a transparent Modal so it
+// isn't touch-clipped by the filter bar on Android), the FacultyActivity card, the
+// DeadlineChooser (cross-platform native date picker) and the status/type/time helpers.
 import { useEffect, useRef, useState } from 'react';
 import {
   Animated,
-  BackHandler,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -24,6 +24,9 @@ import type { FacultyItem } from './types';
 import { FONTS, inkOn, ORANGE, PRIMARY, ST, T, TEAL, toneOf, type ToneKey } from './theme';
 
 const lh = (size: number, ratio: number): number => Math.round(size * ratio);
+
+// Fixed width of the WallDropdown menu (used to right-align it under its trigger).
+const MENU_WIDTH = 220;
 
 /* ───────────────────────── Page header ───────────────────────── */
 export function PageHeader({
@@ -102,22 +105,31 @@ export function WallDropdown({
   alwaysShowValue?: boolean;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
+  // Where to anchor the menu, in window coordinates (measured from the trigger).
+  const [anchor, setAnchor] = useState({ top: 0, left: 0 });
+  const triggerRef = useRef<View>(null);
   const active = alwaysShowValue || value !== options[0];
 
-  // ⚠️ PLATFORM: Android hardware back closes the menu; no-op on iOS.
-  useEffect(() => {
-    if (!open || Platform.OS !== 'android') return;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      setOpen(false);
-      return true;
+  // The menu is a transparent Modal (not an inline absolute overlay) so it renders
+  // above everything and isn't touch-clipped by the small filter bar — on Android,
+  // a child overflowing its parent's bounds can't receive the scroll gesture.
+  const openMenu = (): void => {
+    const node = triggerRef.current;
+    if (!node) {
+      setOpen(true);
+      return;
+    }
+    node.measureInWindow((x, y, w, h) => {
+      const left = align === 'right' ? x + w - MENU_WIDTH : x;
+      setAnchor({ top: y + h + 4, left: Math.max(8, left) });
+      setOpen(true);
     });
-    return () => sub.remove();
-  }, [open]);
+  };
 
   return (
-    <View style={open ? styles.ddWrapOpen : styles.ddWrap}>
+    <View ref={triggerRef} style={styles.ddWrap}>
       <Touchable
-        onPress={() => setOpen((o) => !o)}
+        onPress={() => (open ? setOpen(false) : openMenu())}
         style={[styles.ddTrigger, active ? styles.ddTriggerActive : null]}
       >
         <Text numberOfLines={1} style={[styles.ddLabel, active ? styles.ddLabelActive : null]}>
@@ -125,13 +137,21 @@ export function WallDropdown({
         </Text>
         <Icon.chevronDown size={12} color={active ? PRIMARY : T.muted} />
       </Touchable>
-      {open ? (
-        <>
-          <Pressable style={styles.ddBackdrop} onPress={() => setOpen(false)} />
-          <View style={[styles.ddMenu, align === 'right' ? styles.ddMenuRight : styles.ddMenuLeft]}>
+      <Modal
+        transparent
+        statusBarTranslucent
+        visible={open}
+        animationType="fade"
+        onRequestClose={() => setOpen(false)}
+      >
+        <View style={StyleSheet.absoluteFill}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setOpen(false)} />
+          <View style={[styles.ddMenu, { top: anchor.top, left: anchor.left }]}>
             <ScrollView
-              showsVerticalScrollIndicator={false}
+              style={styles.ddScroll}
+              showsVerticalScrollIndicator
               keyboardShouldPersistTaps="handled"
+              nestedScrollEnabled
               bounces={false}
             >
               {options.map((o) => (
@@ -149,8 +169,8 @@ export function WallDropdown({
               ))}
             </ScrollView>
           </View>
-        </>
-      ) : null}
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -511,7 +531,6 @@ const styles = StyleSheet.create({
 
   /* dropdown */
   ddWrap: { position: 'relative' },
-  ddWrapOpen: { position: 'relative', zIndex: 60 },
   ddTrigger: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -527,11 +546,9 @@ const styles = StyleSheet.create({
   ddTriggerActive: { borderColor: PRIMARY, backgroundColor: '#7E4A8E0E' },
   ddLabel: { flexShrink: 1, fontSize: 12.5, fontFamily: FONTS.sansMedium, color: T.ink },
   ddLabelActive: { color: PRIMARY },
-  ddBackdrop: { position: 'absolute', top: -1000, left: -1000, right: -1000, bottom: -1000 },
   ddMenu: {
     position: 'absolute',
-    top: 40,
-    width: 220,
+    width: MENU_WIDTH,
     maxHeight: 280,
     backgroundColor: T.surface,
     borderWidth: 1,
@@ -545,8 +562,9 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 14 },
     elevation: 8,
   },
-  ddMenuLeft: { left: 0 },
-  ddMenuRight: { right: 0 },
+  // Bound the ScrollView itself (not just the parent View) so the list actually
+  // scrolls when there are more types than fit — 280 (menu) minus 6+6 padding.
+  ddScroll: { maxHeight: 268 },
   ddItem: {
     flexDirection: 'row',
     alignItems: 'center',

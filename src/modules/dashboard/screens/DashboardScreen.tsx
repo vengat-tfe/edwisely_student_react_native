@@ -277,36 +277,6 @@ export const DashboardScreen = (): JSX.Element => {
             <Icon.chevronRight size={18} color={T.mutedSoft} />
           </Touchable>
           <Touchable
-            accessibilityLabel="Case studies"
-            onPress={() => openModule('casestudy')}
-            style={styles.tile}
-            pressedStyle={{ backgroundColor: T.surfaceAlt }}
-          >
-            <View style={[styles.tileIcon, { backgroundColor: TONE2.solid }]}>
-              <Icon.users size={20} color="#fff" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.tileTitle}>Case studies</Text>
-              <Text style={styles.tileDesc}>Role-based case labs with AI</Text>
-            </View>
-            <Icon.chevronRight size={18} color={T.mutedSoft} />
-          </Touchable>
-          <Touchable
-            accessibilityLabel="Subjective tests"
-            onPress={() => openModule('subjective')}
-            style={styles.tile}
-            pressedStyle={{ backgroundColor: T.surfaceAlt }}
-          >
-            <View style={[styles.tileIcon, { backgroundColor: TONE.solid }]}>
-              <Icon.docs size={20} color="#fff" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.tileTitle}>Subjective tests</Text>
-              <Text style={styles.tileDesc}>Descriptive answers, monitored</Text>
-            </View>
-            <Icon.chevronRight size={18} color={T.mutedSoft} />
-          </Touchable>
-          <Touchable
             accessibilityLabel="Challenges"
             onPress={() => openModule('challenges')}
             style={styles.tile}

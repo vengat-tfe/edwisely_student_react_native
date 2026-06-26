@@ -104,7 +104,15 @@ export const SubjectiveScreen = (): JSX.Element => {
   // From the activity wall: the tapped test's id and whether to open results.
   const questionnaireId = route.params?.questionnaireId ?? TEST_QUESTIONNAIRE_ID;
   const viewResult = route.params?.view === 'result';
-  const { data: exam, isLoading, isError, error, refetch } = useSubjectiveTest(questionnaireId);
+  // Opening straight to results needs only getStudentSubjectiveTestResults — skip
+  // the getSubjectiveTest call entirely in that case.
+  const {
+    data: exam,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useSubjectiveTest(questionnaireId, !viewResult);
   const seen = useUpdateSeen();
   const session = useTrackSession();
 

@@ -65,8 +65,10 @@ export function WallScreen(): JSX.Element {
     queryFn: fetchCurrentSemester,
   });
   const currentSem = semQuery.data ?? 0;
+  // Descending so the current semester is first (e.g. 8, 7, … 1) and visible at the
+  // top of the dropdown rather than scrolled off the bottom.
   const semOptions = useMemo(
-    () => Array.from({ length: currentSem }, (_, i) => i + 1),
+    () => Array.from({ length: currentSem }, (_, i) => currentSem - i),
     [currentSem],
   );
   useEffect(() => {
@@ -148,26 +150,34 @@ export function WallScreen(): JSX.Element {
     setSearch('');
   };
 
-  // Open the activity in its own flow. Only the Subjective flow (feature 3) exists in
-  // the app today; other features toast until their flows are wired.
+  // Open the activity in its own flow. Subjective (feature 3) and Case Studies
+  // (feature 34) are wired; other features toast until their flows exist.
   const onAction = (a: FacultyItem): void => {
     const actionable = a.action === 'Start' || a.action === 'Resume' || a.action === 'View Result';
     if (!actionable) {
       showToast(a.phaseLabel || a.action);
       return;
     }
+    const parent = navigation.getParent() as
+      | { navigate: (n: string, p?: unknown) => void }
+      | undefined;
+    if (a.action === 'View Result') void markSeenResults(a.activityId, a.featureId).catch(() => {});
     if (a.featureId === 3) {
-      if (a.action === 'View Result')
-        void markSeenResults(a.activityId, a.featureId).catch(() => {});
-      const parent = navigation.getParent() as
-        | { navigate: (n: string, p?: unknown) => void }
-        | undefined;
       parent?.navigate('subjective', {
         screen: 'Subjective',
         params: {
           questionnaireId: a.activityId,
           view: a.action === 'View Result' ? 'result' : undefined,
         },
+      });
+      return;
+    }
+    if (a.featureId === 34) {
+      // The case-study flow drives Start / Resume / View Result from its own
+      // viewGroupDetails state, so it just needs the activity (assignment) id.
+      parent?.navigate('casestudy', {
+        screen: 'CaseStudy',
+        params: { assignmentId: a.activityId },
       });
       return;
     }

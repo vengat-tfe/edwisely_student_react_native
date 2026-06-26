@@ -285,9 +285,12 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
   // submission_mode 'one_go' → single combined upload; anything else → per-question.
   const mode: AnswerMode = data.submission_mode === 'one_go' ? 'bulk' : 'perq';
   const tabSwitchThreshold = data.proctoring_config?.tab_switch_threshold ?? 0;
-  // Resume when there's prior progress: any question already has a saved text
-  // answer or an uploaded file.
-  const resume = questions.some((q) => Boolean(q.savedAnswer?.trim()) || Boolean(q.savedFileUrl));
+  // Resume when the backend marks the attempt in-progress (resume_test) OR a
+  // question already has a saved answer/file. Honoring resume_test keeps the
+  // "Resume" label consistent with the activity wall, which uses the same flag.
+  const resume =
+    data.resume_test === 1 ||
+    questions.some((q) => Boolean(q.savedAnswer?.trim()) || Boolean(q.savedFileUrl));
 
   // Upload rules from the faculty config. formats MUST mirror what the backend
   // accepts on submit — so we use the API's list verbatim and fall back to PDF
