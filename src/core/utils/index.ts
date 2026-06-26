@@ -13,3 +13,5 @@ export {
   secondsUntilIST,
 } from './alert';
 export type { DialogRequest, DialogButton, DialogRole, ConfirmOptions } from './alert';
+export { showLoader, hideLoader, withLoader, registerLoaderHandler } from './loader';
+export type { LoaderCommand } from './loader';

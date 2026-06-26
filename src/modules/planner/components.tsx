@@ -167,28 +167,37 @@ export const Ring = ({
 export const Stepper = ({
   value,
   onChange,
+  min = 1,
+  max = 20,
 }: {
   value: number;
   onChange: (v: number) => void;
-}): JSX.Element => (
-  <View style={styles.stepper}>
-    <Touchable
-      accessibilityLabel="Decrease"
-      onPress={() => onChange(Math.max(1, value - 1))}
-      style={styles.stepBtn}
-    >
-      <Text style={styles.stepSign}>−</Text>
-    </Touchable>
-    <Text style={styles.stepVal}>{value}</Text>
-    <Touchable
-      accessibilityLabel="Increase"
-      onPress={() => onChange(Math.min(20, value + 1))}
-      style={styles.stepBtn}
-    >
-      <Text style={styles.stepSign}>+</Text>
-    </Touchable>
-  </View>
-);
+  /** Lower bound — e.g. a goal's already-logged count, so the target can't drop below it. */
+  min?: number;
+  max?: number;
+}): JSX.Element => {
+  const atMin = value <= min;
+  return (
+    <View style={styles.stepper}>
+      <Touchable
+        accessibilityLabel="Decrease"
+        disabled={atMin}
+        onPress={() => onChange(Math.max(min, value - 1))}
+        style={[styles.stepBtn, atMin ? { opacity: 0.4 } : null]}
+      >
+        <Text style={styles.stepSign}>−</Text>
+      </Touchable>
+      <Text style={styles.stepVal}>{value}</Text>
+      <Touchable
+        accessibilityLabel="Increase"
+        onPress={() => onChange(Math.min(max, value + 1))}
+        style={styles.stepBtn}
+      >
+        <Text style={styles.stepSign}>+</Text>
+      </Touchable>
+    </View>
+  );
+};
 
 /** Solid CTA matching the prototype `primaryBtn`. */
 export const PrimaryButton = ({

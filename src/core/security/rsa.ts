@@ -1,5 +1,7 @@
 import forge from 'node-forge';
 
+import { logger } from '@core/utils';
+
 /**
  * RSA password encryption — mirrors the Android util:
  *   RSA/ECB/OAEPWithSHA-256AndMGF1Padding  +  Base64 (no wrap).
@@ -26,6 +28,10 @@ const getKey = (): forge.pki.rsa.PublicKey => {
 
 /** Encrypt a plaintext (e.g. a password) for the backend. Returns base64. */
 export const encryptRSA = (plain: string): string => {
+  // ⚠️ TEMP DEBUG — prints the PLAINTEXT (password / OTP) entering RSA to the Metro
+  // terminal. Dev-only (logger.debug is a no-op in production), but it logs secrets,
+  // so REMOVE this line once you're done debugging.
+  logger.debug('[RSA] encrypt input:', JSON.stringify(plain), `(len ${plain.length})`);
   const encrypted = getKey().encrypt(forge.util.encodeUtf8(plain), 'RSA-OAEP', {
     md: forge.md.sha256.create(),
     mgf1: { md: forge.md.sha256.create() },

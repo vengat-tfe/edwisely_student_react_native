@@ -1,13 +1,16 @@
 // Shared presentational pieces for the login + password-reset screens.
 // Styling mirrors the prototype (Student_Mobile_Login_Flow.html) 1:1.
-import { forwardRef } from 'react';
+import { forwardRef, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   type NativeSyntheticEvent,
+  Platform,
   StyleSheet,
   Text,
   TextInput,
   type TextInputKeyPressEventData,
+  type TextInputProps,
   View,
 } from 'react-native';
 import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
@@ -129,13 +132,114 @@ export const TextField = forwardRef<TextInput, React.ComponentProps<typeof TextI
       ref={ref}
       placeholderTextColor={T.mutedSoft}
       {...props}
-      style={[styles.input, style]}
+      style={[
+        styles.input,
+        style,
+        // ⚠️ PLATFORM: Android wipes a `secureTextEntry` field on every backspace/
+        // keystroke when a CUSTOM (asset) fontFamily is set — a long-standing RN
+        // Android bug. While hidden the field only shows dots, so fall back to the
+        // system font to avoid it. iOS is unaffected by this.
+        props.secureTextEntry && Platform.OS === 'android' ? styles.secureFix : null,
+      ]}
     />
   ),
 );
 TextField.displayName = 'TextField';
 
-/** A 6-cell OTP entry row with auto-advance + backspace-to-previous. */
+/**
+ * Shared props for masked password inputs. Fixes the iOS bug where a
+ * secureTextEntry field clears its WHOLE value on backspace: that's triggered by
+ * iOS's strong-password autofill taking over the field, so we opt out of autofill
+ * entirely (`textContentType:'none'` + `autoComplete:'off'`). Using 'none' (rather
+ * than the 'oneTimeCode' hack) also avoids iOS offering the just-received reset SMS
+ * code as a suggestion inside the password field. Spread onto every secure input.
+ */
+export const securePasswordProps: Partial<TextInputProps> = {
+  autoCapitalize: 'none',
+  autoCorrect: false,
+  spellCheck: false,
+  autoComplete: 'off',
+  textContentType: 'none',
+};
+
+/**
+ * Password input. Applies `securePasswordProps` AND fixes an iOS-only bug: when a
+ * `secureTextEntry` field regains focus, iOS selects the ENTIRE value, so the next
+ * Backspace deletes everything instead of one character. We force the caret to the
+ * end of the text on focus (nothing selected), then release control so the cursor
+ * still moves freely. No-op on Android.
+ */
+export const SecureTextField = forwardRef<TextInput, React.ComponentProps<typeof TextField>>(
+  ({ value, onChangeText, onFocus, onSelectionChange, ...props }, ref) => {
+    const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(
+      undefined,
+    );
+    const [, force] = useState(0);
+    const ios = Platform.OS === 'ios';
+
+    const handleChange = (text: string): void => {
+      // Passwords never contain whitespace — strip it everywhere (start/middle/end).
+      onChangeText?.(text.replace(/\s/g, ''));
+      // If the stripped result equals the current value, the parent's setState is a
+      // no-op → no re-render → a typed space would linger in the native field. Force
+      // a render so RN reconciles the controlled value back onto the native text.
+      force((n) => n + 1);
+    };
+
+    return (
+      <TextField
+        ref={ref}
+        value={value}
+        {...securePasswordProps}
+        {...props}
+        onChangeText={handleChange}
+        // Controlled only on iOS, and only for the render right after focus.
+        selection={ios ? selection : undefined}
+        onFocus={(e) => {
+          if (ios) {
+            const end = (value ?? '').length;
+            setSelection({ start: end, end });
+          }
+          onFocus?.(e);
+        }}
+        onSelectionChange={(e) => {
+          // Release our forced caret once it's applied so the user can move freely.
+          if (ios && selection) setSelection(undefined);
+          onSelectionChange?.(e);
+        }}
+      />
+    );
+  },
+);
+SecureTextField.displayName = 'SecureTextField';
+
+/**
+ * Non-secure TextField that runs every keystroke through `transform` (e.g. strip
+ * whitespace, uppercase, digits-only) and forces a re-render so a rejected
+ * character can't linger on the native field when the transformed value is
+ * unchanged (the controlled-input no-op-setState gotcha).
+ */
+export const FilteredField = forwardRef<
+  TextInput,
+  React.ComponentProps<typeof TextField> & { transform: (text: string) => string }
+>(({ value, onChangeText, transform, ...props }, ref) => {
+  const [, force] = useState(0);
+  return (
+    <TextField
+      ref={ref}
+      value={value}
+      {...props}
+      onChangeText={(t) => {
+        onChangeText?.(transform(t));
+        force((n) => n + 1);
+      }}
+    />
+  );
+});
+FilteredField.displayName = 'FilteredField';
+
+/** A 6-cell OTP entry row with auto-advance, backspace-to-previous, and PASTE
+ *  (pasting/autofilling the full code distributes it across all cells). */
 export const OtpRow = ({
   value,
   onChange,
@@ -145,15 +249,38 @@ export const OtpRow = ({
   onChange: (next: string[]) => void;
   refs: React.MutableRefObject<(TextInput | null)[]>;
 }): JSX.Element => {
-  const setDigit = (i: number, v: string): void => {
-    if (!/^\d?$/.test(v)) return;
+  const setDigit = (i: number, text: string): void => {
+    const digits = text.replace(/\D/g, '');
+    const last = value.length - 1;
+
+    // Typing an extra digit into an already-filled box: native delivers "<old><new>"
+    // (2 chars). A standard OTP box holds exactly ONE digit and never overflows, so
+    // ignore the extra keystroke — to change a digit the user deletes it first.
+    if (value[i] && digits.length === 2) return;
+
+    // A paste / SMS autofill of the whole code → fill the boxes left-to-right.
+    if (digits.length > 1) {
+      onChange(value.map((_, k) => digits[k] ?? ''));
+      refs.current[Math.min(last, digits.length - 1)]?.focus();
+      return;
+    }
+
+    // One box changes: '' clears it (backspace), a single digit fills it + advances.
     const next = [...value];
-    next[i] = v;
+    next[i] = digits;
     onChange(next);
-    if (v && i < 5) refs.current[i + 1]?.focus();
+    if (digits && i < last) refs.current[i + 1]?.focus();
   };
   const onKey = (i: number, e: NativeSyntheticEvent<TextInputKeyPressEventData>): void => {
-    if (e.nativeEvent.key === 'Backspace' && !value[i] && i > 0) refs.current[i - 1]?.focus();
+    // Backspace on an EMPTY box clears the previous box and moves to it (one press
+    // removes the last digit, ready to retype). On a filled box, onChangeText clears
+    // it in place instead.
+    if (e.nativeEvent.key === 'Backspace' && !value[i] && i > 0) {
+      const next = [...value];
+      next[i - 1] = '';
+      onChange(next);
+      refs.current[i - 1]?.focus();
+    }
   };
   return (
     <View style={styles.otpRow}>
@@ -163,10 +290,13 @@ export const OtpRow = ({
           key={i}
           ref={(el) => (refs.current[i] = el)}
           value={d}
-          onChangeText={(v) => setDigit(i, v.slice(-1))}
+          onChangeText={(v) => setDigit(i, v)}
           onKeyPress={(e) => onKey(i, e)}
           keyboardType="number-pad"
-          maxLength={1}
+          textContentType="oneTimeCode"
+          // Wider than 1 so a pasted/autofilled full code reaches onChangeText; the
+          // controlled `value` keeps each cell showing a single digit.
+          maxLength={6}
           style={[styles.otpCell, { borderColor: d ? TONE.solid : T.line }]}
         />
       ))}
@@ -203,6 +333,81 @@ export const AlertRow = ({
   );
 };
 
+/**
+ * Inline danger banner that does a ONE-SHOT shake + red flash whenever `nonce`
+ * changes — used to re-announce a repeat error/lock, even when the message text is
+ * identical. The FIRST appearance never shakes. Styling is 1:1 with the prototype:
+ *   - kind="lock"  → shield icon, dark ink text, stronger danger tint (lock timer)
+ *   - kind="error" → bell icon, red text, lighter danger tint (any error message)
+ * useNativeDriver:false because the backgroundColor flash is JS-driven (and a
+ * single node can carry two non-native Animated.Values).
+ */
+export const ShakeBanner = ({
+  nonce,
+  kind,
+  children,
+}: {
+  nonce: number;
+  kind: 'lock' | 'error';
+  children: React.ReactNode;
+}): JSX.Element => {
+  const tx = useRef(new Animated.Value(0)).current;
+  const flash = useRef(new Animated.Value(0)).current;
+  const first = useRef(true);
+
+  useEffect(() => {
+    // A banner shows plainly when it first arrives; only a repeat (nonce bump) shakes.
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    tx.setValue(0);
+    flash.setValue(0);
+    Animated.parallel([
+      Animated.sequence([
+        Animated.timing(tx, { toValue: 6, duration: 50, useNativeDriver: false }),
+        Animated.timing(tx, { toValue: -6, duration: 50, useNativeDriver: false }),
+        Animated.timing(tx, { toValue: 6, duration: 50, useNativeDriver: false }),
+        Animated.timing(tx, { toValue: 0, duration: 50, useNativeDriver: false }),
+      ]),
+      Animated.sequence([
+        Animated.timing(flash, { toValue: 1, duration: 110, useNativeDriver: false }),
+        Animated.timing(flash, { toValue: 0, duration: 480, useNativeDriver: false }),
+      ]),
+    ]).start();
+  }, [nonce, tx, flash]);
+
+  const lock = kind === 'lock';
+  // Prototype tints: lock #D83A2A12 / border #D83A2A44; error #D83A2A10 / border
+  // #D83A2A33. Both flash up to the deeper red, then settle back to rest.
+  const backgroundColor = flash.interpolate({
+    inputRange: [0, 1],
+    outputRange: [lock ? '#D83A2A12' : '#D83A2A10', '#EBA99C'],
+  });
+
+  return (
+    <Animated.View
+      style={[
+        styles.alert,
+        {
+          backgroundColor,
+          borderColor: lock ? '#D83A2A44' : '#D83A2A33',
+          alignItems: lock ? 'center' : 'flex-start',
+          paddingVertical: lock ? 11 : 10,
+          transform: [{ translateX: tx }],
+        },
+      ]}
+    >
+      {lock ? (
+        <Icon.shield size={15} color={ST.danger} />
+      ) : (
+        <Icon.bell size={14} color={ST.danger} style={{ marginTop: 1 }} />
+      )}
+      <Text style={[styles.alertText, { color: lock ? T.ink : ST.danger }]}>{children}</Text>
+    </Animated.View>
+  );
+};
+
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   primaryBtn: {
@@ -233,6 +438,11 @@ const styles = StyleSheet.create({
     color: T.ink,
     backgroundColor: T.surface,
   },
+  // System font for hidden password fields on Android (see TextField) — overrides
+  // the asset font that triggers the backspace-clears-everything bug. The system
+  // font's masking dot renders smaller than iOS at 14.5, so bump the size a little
+  // (applies only while hidden; the shown text reverts to the normal field size).
+  secureFix: { fontFamily: 'sans-serif', fontSize: 18 },
   otpRow: { flexDirection: 'row', justifyContent: 'space-between' },
   otpCell: {
     width: 46,

@@ -14,12 +14,11 @@ import {
   Text,
   View,
 } from 'react-native';
-import DateTimePicker from '@react-native-community/datetimepicker';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQueryClient } from '@tanstack/react-query';
 
-import { Loader, Touchable } from '@core/components';
+import { DateTimeModal, Loader, Touchable } from '@core/components';
 import { showAlert, showToast } from '@core/utils';
 
 import { AttendanceSkeleton, Bar, EInput, ELabel, PageHeader, Ring } from '../components';
@@ -874,25 +873,23 @@ export const AttendanceScreen = (): JSX.Element => {
                 {triedReq && reqErr.date ? (
                   <Text style={styles.fieldErr}>{reqErr.date}</Text>
                 ) : null}
-                {showDate ? (
-                  <DateTimePicker
-                    value={form.dateISO ? fromISO(form.dateISO) : today}
-                    mode="date"
-                    minimumDate={minDate}
-                    maximumDate={today}
-                    onChange={(e, d) => {
-                      setShowDate(false);
-                      if (e.type === 'set' && d) {
-                        setForm((f) => ({
-                          ...f,
-                          dateISO: toISO(d),
-                          dateLabel: fmtDateLabel(d),
-                          periods: [],
-                        }));
-                      }
-                    }}
-                  />
-                ) : null}
+                <DateTimeModal
+                  visible={showDate}
+                  mode="date"
+                  value={form.dateISO ? fromISO(form.dateISO) : today}
+                  minimumDate={minDate}
+                  maximumDate={today}
+                  onConfirm={(d) => {
+                    setShowDate(false);
+                    setForm((f) => ({
+                      ...f,
+                      dateISO: toISO(d),
+                      dateLabel: fmtDateLabel(d),
+                      periods: [],
+                    }));
+                  }}
+                  onCancel={() => setShowDate(false)}
+                />
               </View>
 
               {/* applies to */}
