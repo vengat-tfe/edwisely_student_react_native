@@ -2,8 +2,11 @@
 //
 // Connects to app_socket.py on the MAIN app host (not the case-study AWS gateway),
 // subscribes to the group's two rooms, and forwards:
-//   • `response` — AI (and, if the backend pushes them, teammate) messages for the group
+//   • `response` — AI reply (ai_involved: true) + credits for the group
+//   • `message`  — a teammate's normal (non-AI) group message: { student_id, text, group_id }
 //   • `status`   — a member's phase status changed (e.g. individual_completed)
+// A catch-all (socket.onAny) additionally logs EVERY inbound event, so anything the
+// backend emits is always visible on-device even if it has no dedicated handler.
 //
 // Individual/solo phases stay pure HTTP, so this is only mounted on the group-phase
 // screens (waiting + chat + finalizing). No auth token is sent on connect — the server
@@ -37,6 +40,8 @@ export interface GroupResponsePayload {
   group_id?: number;
   conversation_id?: string;
   response?: string | null;
+  // A member (ai_involved: false) message may carry its content in `text` instead of `response`.
+  text?: string;
   credits?: GroupResponseCredits;
   ai_involved?: boolean;
   // For a TEAMMATE message (ai_involved === false): student_id identifies the sender
@@ -45,6 +50,18 @@ export interface GroupResponsePayload {
   student_id?: number;
   name?: string;
   id?: number | null;
+  [key: string]: unknown;
+}
+
+// `message` event — a teammate's normal (non-AI) group message, broadcast to every
+// member including the sender. The text lives in `text` (NOT `response`), there is no
+// `ai_involved`/`credits`, and `student_id` identifies the sender (used to skip our own
+// echo). `name`, if present, is the sender's display name.
+export interface GroupMessagePayload {
+  student_id?: number;
+  text?: string;
+  group_id?: number;
+  name?: string;
   [key: string]: unknown;
 }
 
@@ -60,6 +77,7 @@ export interface MemberStatusPayload {
 
 interface Callbacks {
   onGroupResponse: (data: GroupResponsePayload) => void;
+  onGroupMessage?: (data: GroupMessagePayload) => void;
   onMemberStatus?: (data: MemberStatusPayload) => void;
   onConnect?: () => void;
   onDisconnect?: () => void;
@@ -84,15 +102,23 @@ export function useCaseStudySocket(groupId: number | null, callbacks: Callbacks)
       return undefined;
     }
 
-    const responseRoom = `response:group:${groupId}`;
-    const statusRoom = `status:group:${groupId}`;
+    // Subscribe to every group room we care about. Driven by an array (not a fixed pair)
+    // so adding a room is one line and the CONNECTING/subscribe logs stay in sync:
+    //   • response:group — AI replies (and ai_involved:false member echoes)
+    //   • message:group  — teammate normal (non-AI) messages
+    //   • status:group   — member phase-status changes
+    const rooms = [
+      `response:group:${groupId}`,
+      `message:group:${groupId}`,
+      `status:group:${groupId}`,
+    ];
     const url = `${SOCKET_BASE}${NAMESPACE}`;
 
     logger.debug('[cs-socket] CONNECTING →', {
       url,
       path: SOCKET_PATH,
       namespace: NAMESPACE,
-      rooms: [responseRoom, statusRoom],
+      rooms,
       groupId,
     });
 
@@ -106,30 +132,36 @@ export function useCaseStudySocket(groupId: number | null, callbacks: Callbacks)
     });
 
     const subscribe = (): void => {
-      logger.debug('[cs-socket] → subscribe', { rooms: [responseRoom, statusRoom] });
-      socket.emit('subscribe', { room: responseRoom });
-      socket.emit('subscribe', { room: statusRoom });
+      logger.debug('[cs-socket] → subscribe', { rooms });
+      rooms.forEach((room) => socket.emit('subscribe', { room }));
     };
 
-    // Catch-all: print EVERY inbound event with its raw payload. Event names are still
-    // unconfirmed against the backend — this reveals exactly what the server emits, even
-    // if it isn't 'response'/'status'. (Remove or quiet once the contract is confirmed.)
-    socket.onAny((event: string, ...payload: unknown[]) => {
-      logger.debug('[cs-socket] ◀ event', { event, payload });
+    // SINGLE inbound pipe. onAny fires for EVERY server event (all except the reserved
+    // lifecycle events — connect/disconnect/connect_error — handled separately below), so
+    // we both LOG and DISPATCH here. Routing from onAny guarantees that anything which
+    // shows up in the logs is also handled: an event can never be logged-but-dropped
+    // because a named .on(name) handler failed to match. socket.io delivers the emit's
+    // payload as the first arg; the others (if any) are kept in the log.
+    socket.onAny((event: string, ...args: unknown[]) => {
+      logger.debug('[cs-socket] ◀ event', { event, payload: args });
+      const data = args[0];
+      logger.debug('[cs-socket] ◀ print data', { data });
+      if (event === 'response') {
+        // AI reply (ai_involved: true) + credits.
+        cbRef.current.onGroupResponse(data as GroupResponsePayload);
+      } else if (event === 'message') {
+        // A teammate's normal (non-AI) group message: { student_id, text, group_id }.
+        cbRef.current.onGroupMessage?.(data as GroupMessagePayload);
+      } else if (event === 'status') {
+        // A member's phase status changed (e.g. individual_completed / group_submitted).
+        cbRef.current.onMemberStatus?.(data as MemberStatusPayload);
+      }
     });
 
     socket.on('connect', () => {
       logger.debug('[cs-socket] ✓ CONNECTED', { id: socket.id, groupId });
       subscribe();
       cbRef.current.onConnect?.();
-    });
-    socket.on('response', (data: GroupResponsePayload) => {
-      logger.debug('[cs-socket] ◀ response', data); // confirm payload shape on-device
-      cbRef.current.onGroupResponse(data);
-    });
-    socket.on('status', (data: MemberStatusPayload) => {
-      logger.debug('[cs-socket] ◀ status', data); // confirm payload shape on-device
-      cbRef.current.onMemberStatus?.(data);
     });
     socket.on('connect_error', (err: Error) => {
       // The most useful failure log — wrong host/path/namespace or TLS issues land here.

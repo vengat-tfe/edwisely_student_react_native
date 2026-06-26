@@ -58,6 +58,7 @@ import { useAssignmentDetail, useGroupDetails } from '../hooks/useCaseStudies';
 import {
   useCaseStudySocket,
   type GroupResponsePayload,
+  type GroupMessagePayload,
   type MemberStatusPayload,
 } from '../hooks/useCaseStudySocket';
 import { Icon } from '../Icons';
@@ -242,6 +243,9 @@ export const CaseStudyScreen = (): JSX.Element => {
   const autoAdvanced = useRef(false);
   const preselected = useRef(false);
   const wasOnline = useRef(online);
+  // Guards create_group_conversation against a double call — the 5s auto-advance timer
+  // and a manual "Enter group phase" tap both route through startGroup().
+  const groupStarting = useRef(false);
 
   // Reports: individual ← this member's evaluations; group ← group_evaluation.
   // Null until the evaluation APIs produce data (report views render nothing meanwhile).
@@ -354,9 +358,18 @@ export const CaseStudyScreen = (): JSX.Element => {
     const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
     const show = Keyboard.addListener(showEvt, () => setKeyboardOpen(true));
     const hide = Keyboard.addListener(hideEvt, () => setKeyboardOpen(false));
+    // Pin the chat to the bottom AFTER the keyboard has fully shown (didShow fires
+    // post-animation), so the KeyboardAvoidingView has already reflowed the list to its
+    // shorter height — otherwise scrollToEnd runs against the pre-keyboard layout and the
+    // newest messages stay hidden. One ref is null (inactive phase) → a harmless no-op.
+    const didShow = Keyboard.addListener('keyboardDidShow', () => {
+      iScrollRef.current?.scrollToEnd({ animated: true });
+      gScrollRef.current?.scrollToEnd({ animated: true });
+    });
     return () => {
       show.remove();
       hide.remove();
+      didShow.remove();
     };
   }, []);
 
@@ -365,6 +378,9 @@ export const CaseStudyScreen = (): JSX.Element => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+  // Keep the chat pinned to the latest message on new content. Keyboard-open scrolling is
+  // handled by the keyboardDidShow listener above (it must wait for the post-animation
+  // reflow, which these content-driven effects can't observe).
   useEffect(() => {
     iScrollRef.current?.scrollToEnd({ animated: true });
   }, [iMsgs, phase, aiTyping]);
@@ -417,21 +433,26 @@ export const CaseStudyScreen = (): JSX.Element => {
 
   useCaseStudySocket(socketGroupId, {
     onGroupResponse: (data: GroupResponsePayload) => {
-      const text = typeof data.response === 'string' ? data.response.trim() : '';
+      // Content can arrive in `response` (AI replies) or `text` (member messages) — read both.
+      logger.debug('debug log - data', { data });
+      const text =
+        (typeof data.response === 'string' && data.response.trim()) ||
+        (typeof data.text === 'string' && data.text.trim()) ||
+        '';
       // ai_involved === false ⇒ a member (teammate OR our own) message. Identify the sender
       // by student_id (reliable) and fall back to display name. The room broadcast includes
       // the sender, so skip our OWN echo (already shown optimistically); render teammates'.
       // A member message never touches the AI typing indicator or credits → return early.
-      // NOTE: this only fires once the backend actually broadcasts team messages over the
-      // socket (see the contract handed to the backend dev). Until then no such event arrives.
       if (data.ai_involved === false) {
         const fromName = typeof data.name === 'string' ? data.name : '';
         const isOwn =
           typeof data.student_id === 'number'
             ? data.student_id === me?.student_id
             : fromName === myName;
+        const who =
+          fromName || members.find((m) => m.student_id === data.student_id)?.name || 'Teammate';
         if (text && !isOwn) {
-          setGMsgs((prev) => [...prev, { from: 'member', who: fromName || 'Teammate', text }]);
+          setGMsgs((prev) => [...prev, { from: 'member', who, text }]);
         }
         return;
       }
@@ -445,6 +466,23 @@ export const CaseStudyScreen = (): JSX.Element => {
       }
       setAiTyping(false);
       clearTypingTimeout();
+    },
+    onGroupMessage: (raw: GroupMessagePayload) => {
+      // A teammate's normal (non-AI) message: { student_id, text, group_id }. The room
+      // broadcast includes the sender, so skip our OWN echo (already shown optimistically)
+      // and render everyone else's. Identify the sender by student_id; resolve the display
+      // name from the roster (the payload's `name` if present, else the member list).
+      // Defensive: if the server ever wraps the payload in an array, unwrap the first item.
+      const data = (Array.isArray(raw) ? raw[0] : raw) as GroupMessagePayload;
+      const text = typeof data.text === 'string' ? data.text.trim() : '';
+      if (!text) return;
+      const sid = data.student_id;
+      if (typeof sid === 'number' && sid === me?.student_id) return; // our own echo
+      const who =
+        (typeof data.name === 'string' && data.name) ||
+        members.find((m) => m.student_id === sid)?.name ||
+        'Teammate';
+      setGMsgs((prev) => [...prev, { from: 'member', who, text }]);
     },
     onMemberStatus: (data: MemberStatusPayload) => {
       // Patch the live status map straight from the event — the roster/gate read statusOf()
@@ -669,6 +707,8 @@ export const CaseStudyScreen = (): JSX.Element => {
     const groupId = gd?.group_id;
     const csId = gd?.case_study?.id;
     if (!groupId || !csId) return;
+    if (groupStarting.current) return; // already creating/created — avoid a double call
+    groupStarting.current = true;
     setProcessing(true); // blocking loader while create_group_conversation is in flight
     try {
       const res = await caseStudyApi.createGroupConversation({
@@ -677,15 +717,34 @@ export const CaseStudyScreen = (): JSX.Element => {
       });
       if (res.initial_message) setGMsgs([{ from: 'ai', text: res.initial_message }]);
     } catch (e) {
-      alertError(e);
-    } finally {
+      groupStarting.current = false; // failed — let the student retry via the button
       setProcessing(false);
+      alertError(e);
+      return;
     }
+    setProcessing(false);
     setGate(null);
     setPhase('group');
     // No refetch: gd already has members/credits, and the group chat is now socket-driven
     // (AI replies + member status arrive over the socket).
   };
+
+  // ── auto-advance into the group phase once EVERYONE has finished individual ──
+  // On the individual-report waiting screen, the moment every member's individual phase
+  // is done (othersIndivDone), hold for 5s — so the student can glance at their report —
+  // then call create_group_conversation automatically, no "Enter group phase" tap needed.
+  // While teammates are still pending this never fires; that student enters manually via
+  // the button (the only path available until the count is reached). startGroup() is
+  // guarded, so a manual tap during the 5s window can't double-trigger the API.
+  useEffect(() => {
+    if (phase !== 'ireport' || gate !== 'pre-group' || !othersIndivDone) return undefined;
+    if (groupStarting.current) return undefined;
+    const t = setTimeout(() => {
+      void startGroup();
+    }, 5000);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, gate, othersIndivDone]);
 
   const sendG = async (): Promise<void> => {
     const txt = gInput.trim();
@@ -1048,6 +1107,20 @@ export const CaseStudyScreen = (): JSX.Element => {
   const renderBody = (): JSX.Element => {
     // ════════════ SELECT ════════════
     if (phase === 'select') {
+      // Don't flash the picker chrome (the "Choose your case" header + "closes in"
+      // timer) while the assignment detail is still loading, or for an allotted/
+      // single-case assignment that immediately auto-advances to the brief. Show a
+      // clean full loader instead — it matches the brief's pre-content loader, so the
+      // hand-off is seamless. The picker only renders for a real chooser.
+      if (detailQ.isLoading || (!studentsChoose && cases.length > 0)) {
+        return (
+          <View style={[styles.screen, { paddingTop: insets.top }]}>
+            <PageHeader title="Case study" onBack={onBack} />
+            <Loader />
+          </View>
+        );
+      }
+
       const available = cases.filter((x) => x.status !== 'completed');
       const completed = cases.filter((x) => x.status === 'completed');
       // Selection can't begin until the selection window opens.
@@ -1136,10 +1209,7 @@ export const CaseStudyScreen = (): JSX.Element => {
             onBack={onBack}
             right={<TimerPill secs={timerSecs} label={timerLabel} />}
           />
-          {detailQ.isLoading || (!studentsChoose && cases.length > 0) ? (
-            // faculty-allotted shows a loader here while it auto-advances to the brief
-            <Loader />
-          ) : detailQ.isError ? (
+          {detailQ.isError ? (
             <ErrorState onRetry={() => void detailQ.refetch()} />
           ) : (
             <ScrollView
