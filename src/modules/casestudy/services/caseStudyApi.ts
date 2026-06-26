@@ -198,7 +198,14 @@ export interface RawConversationCreated {
 export interface RawDialogueReply {
   conversation_id: string;
   response: string | null;
+  // Credits may come back as a flat number OR as the string-valued `credits` object the
+  // group socket uses (individual_credits_limit/_used). The screen handles both shapes.
   remaining_credits?: number;
+  credits?: {
+    individual_credits_limit?: string;
+    individual_credits_used?: string;
+    [key: string]: unknown;
+  };
   is_conclusion?: boolean;
   id?: number | null;
 }
@@ -218,13 +225,11 @@ export interface RawGroupConversationCreated {
   is_new: boolean;
 }
 
+// Group dialogue is fire-and-confirm: the AI reply does NOT come back here — it arrives
+// over the websocket (`response` event). The HTTP body is just an ack: { ok, group_id }.
 export interface RawGroupDialogueReply {
+  ok: boolean;
   group_id: number;
-  response: string | null;
-  conversation_id: string;
-  ai_involved: boolean;
-  id: number | null;
-  credits?: Record<string, string>;
 }
 
 export interface RawSubmitGroup {

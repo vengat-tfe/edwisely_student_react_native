@@ -1,15 +1,14 @@
 // Server state for the Case Study module.
 //  • useAssignmentDetail  — one-shot read for the launch tile (studentViewCaseStudies)
-//  • useGroupDetails      — the polled (15s) source of truth that drives the whole
-//                           flow (viewGroupDetails). refetch() forces an immediate
-//                           poll and resets the interval timer.
+//  • useGroupDetails      — viewGroupDetails, the source of truth for the flow. The old
+//                           recurring 15s poll is removed; it now refreshes on demand
+//                           (initial load, reconnect, after submit) and is bridged from
+//                           the websocket `status` events (see CaseStudyScreen).
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 
 import { adaptStudentView } from '../data/adapters';
 import { caseStudyApi, type RawActivity, type RawGroupDetails } from '../services/caseStudyApi';
 import type { CaseItem } from '../types';
-
-export const POLL_MS = 15_000;
 
 export const caseStudyKeys = {
   all: ['casestudy'] as const,
@@ -35,12 +34,11 @@ export const useAssignmentDetail = (assignmentId: number): UseQueryResult<CaseIt
 export const useGroupDetails = (
   assignmentId: number,
   enabled: boolean,
-  polling: boolean,
 ): UseQueryResult<RawGroupDetails> =>
   useQuery({
     queryKey: caseStudyKeys.group(assignmentId),
     queryFn: () => caseStudyApi.viewGroupDetails(assignmentId),
     enabled,
-    refetchInterval: polling ? POLL_MS : false,
+    // No recurring poll — refreshed via refetch() at targeted points + websocket events.
     refetchIntervalInBackground: false,
   });
