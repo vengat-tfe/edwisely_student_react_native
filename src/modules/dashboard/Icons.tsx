@@ -81,6 +81,12 @@ export const Icon = {
     </Svg>
   ),
   list: make('M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01'),
+  bell: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      {stroke('M6 9a6 6 0 1112 0c0 5 2 6 2 6H4s2-1 2-6z', color, strokeWidth)}
+      {stroke('M10 21h4', color, strokeWidth)}
+    </Svg>
+  ),
   calendar: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
       <Rect x={3} y={5} width={18} height={16} rx={2} stroke={color} strokeWidth={strokeWidth} />

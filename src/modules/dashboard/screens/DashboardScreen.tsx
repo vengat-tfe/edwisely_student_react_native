@@ -426,6 +426,21 @@ export const DashboardScreen = (): JSX.Element => {
             </View>
             <Icon.chevronRight size={18} color={T.mutedSoft} />
           </Touchable>
+          <Touchable
+            accessibilityLabel="Activity wall"
+            onPress={() => openModule('activitywall')}
+            style={styles.tile}
+            pressedStyle={{ backgroundColor: T.surfaceAlt }}
+          >
+            <View style={[styles.tileIcon, { backgroundColor: TONE2.solid }]}>
+              <Icon.bell size={20} color="#fff" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tileTitle}>Activity wall</Text>
+              <Text style={styles.tileDesc}>From your faculty</Text>
+            </View>
+            <Icon.chevronRight size={18} color={T.mutedSoft} />
+          </Touchable>
         </View>
       </ScrollView>
     </View>
