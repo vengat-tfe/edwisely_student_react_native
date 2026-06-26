@@ -24,6 +24,17 @@ export const ELabel = ({ children }: { children: ReactNode }): JSX.Element => (
   <Text style={styles.eLabel}>{children}</Text>
 );
 
+// A clean filename from a full S3 URL or path (decodes %20 etc., strips any query).
+// Idempotent for a plain name. Used so document chips never show "https://edwisely…".
+const docName = (s: string): string => {
+  const base = (s.split('?')[0] ?? s).split('/').pop() || s;
+  try {
+    return decodeURIComponent(base);
+  } catch {
+    return base;
+  }
+};
+
 const kbFor = (mode?: string): KeyboardTypeOptions | undefined =>
   mode === 'numeric'
     ? 'number-pad'
@@ -43,6 +54,7 @@ export const EInput = ({
   error,
   inputMode,
   prefix,
+  maxLength,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -53,6 +65,7 @@ export const EInput = ({
   error?: string | null;
   inputMode?: 'numeric' | 'email' | 'url';
   prefix?: string;
+  maxLength?: number;
 }): JSX.Element => {
   const bad = !!error;
   const font = mono ? FONTS.mono : FONTS.sans;
@@ -66,10 +79,13 @@ export const EInput = ({
       autoCapitalize={inputMode === 'email' || inputMode === 'url' ? 'none' : 'sentences'}
       multiline={area}
       numberOfLines={area ? (rows ?? 3) : undefined}
+      maxLength={maxLength}
       style={[
         styles.input,
         { fontFamily: font, borderColor: bad ? ST.danger : T.line },
-        area ? { height: (rows ?? 3) * 20 + 16, textAlignVertical: 'top' } : null,
+        // Single-line: fixed compact height (Android otherwise renders inconsistent,
+        // taller boxes); content scrolls horizontally. Multiline: grow to `rows`.
+        area ? { height: (rows ?? 3) * 20 + 16, textAlignVertical: 'top' } : styles.inputSingle,
         prefix ? styles.inputNoBorder : null,
       ]}
     />
@@ -149,12 +165,14 @@ export const MSelect = ({
   options,
   error,
   valueColor,
+  searchable,
 }: {
   value: string;
   onChange: (v: string) => void;
   options: string[];
   error?: string | null;
   valueColor?: string;
+  searchable?: boolean;
 }): JSX.Element => (
   <Dropdown
     value={value}
@@ -162,6 +180,7 @@ export const MSelect = ({
     onChange={onChange}
     error={!!error}
     valueColor={valueColor}
+    searchable={searchable}
   />
 );
 
@@ -259,8 +278,9 @@ export const EditItem = ({
   onRemove?: () => void;
 }): JSX.Element => (
   <View style={styles.editItem}>
+    {/* Remove control on its own top-right row so it never overlaps the first field. */}
     {onRemove ? (
-      <View style={styles.editItemRm}>
+      <View style={styles.editItemHeader}>
         <RmBtn onPress={onRemove} />
       </View>
     ) : null}
@@ -305,7 +325,7 @@ export const MFile = ({
             <Text style={styles.pdfBadgeText}>PDF</Text>
           </View>
           <Text style={styles.fileName} numberOfLines={1}>
-            {file}
+            {docName(file)}
           </Text>
           <Touchable
             accessibilityLabel="Remove file"
@@ -342,13 +362,13 @@ export const DocChip = ({
   if (!file) return null;
   return (
     <Touchable
-      accessibilityLabel={`Open ${file}`}
+      accessibilityLabel={`Open ${docName(file)}`}
       onPress={() => onOpen(file)}
       style={styles.docChip}
     >
       <Icon.docs size={12} color={TEAL_SOLID} />
       <Text style={styles.docChipText} numberOfLines={1}>
-        {file}
+        {docName(file)}
       </Text>
       <Icon.chevronRight size={11} color={TEAL_SOLID} />
     </Touchable>
@@ -443,6 +463,7 @@ const styles = StyleSheet.create({
     color: T.ink,
     backgroundColor: T.surface,
   },
+  inputSingle: { height: 38, paddingVertical: 0, textAlignVertical: 'center' },
   inputNoBorder: { borderWidth: 0, flex: 1, backgroundColor: 'transparent', borderRadius: 0 },
   prefixWrap: {
     flexDirection: 'row',
@@ -577,7 +598,7 @@ const styles = StyleSheet.create({
     backgroundColor: T.surfaceAlt,
     gap: 8,
   },
-  editItemRm: { position: 'absolute', top: 9, right: 9, zIndex: 2 },
+  editItemHeader: { alignSelf: 'flex-end' },
   fileChip: {
     flexDirection: 'row',
     alignItems: 'center',

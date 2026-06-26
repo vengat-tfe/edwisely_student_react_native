@@ -35,6 +35,7 @@ export const DocPreview = ({
   onClose: () => void;
 }): JSX.Element | null => {
   const [loading, setLoading] = useState(true);
+  const [slow, setSlow] = useState(false);
   // ⚠️ PLATFORM: Android hardware back closes the preview; no-op on iOS. Hook stays
   // above the early return so hook order is stable.
   useEffect(() => {
@@ -45,6 +46,18 @@ export const DocPreview = ({
     });
     return () => sub.remove();
   }, [file, onClose]);
+  // Anti-stuck: the Android Google-viewer (and a slow/unreachable S3 URL) can spin
+  // forever. After 8s, stop the spinner and surface the "Open externally" fallback.
+  useEffect(() => {
+    if (!file) return;
+    setLoading(true);
+    setSlow(false);
+    const t = setTimeout(() => {
+      setLoading(false);
+      setSlow(true);
+    }, 8000);
+    return () => clearTimeout(t);
+  }, [file]);
   if (!file) return null;
   const url = isUrl(file);
   const ext = extOf(file);
@@ -87,15 +100,30 @@ export const DocPreview = ({
             ) : (
               <WebView
                 source={{ uri: docUri }}
-                onLoadEnd={() => setLoading(false)}
-                onError={() => setLoading(false)}
+                onLoadEnd={() => {
+                  setLoading(false);
+                  setSlow(false);
+                }}
+                onError={() => {
+                  setLoading(false);
+                  setSlow(true);
+                }}
                 originWhitelist={['*']}
+                startInLoadingState
                 style={styles.fill}
               />
             )}
             {url && !image && loading ? (
               <View style={styles.loading} pointerEvents="none">
                 <Text style={styles.pageText}>Loading…</Text>
+              </View>
+            ) : null}
+            {url && !image && slow ? (
+              <View style={[styles.loading, styles.slowOverlay]}>
+                <Icon.docs size={36} color={T.line} />
+                <Text style={styles.pageText}>
+                  Preview is taking a while. Tap Download to open it in your browser.
+                </Text>
               </View>
             ) : null}
           </View>
@@ -179,6 +207,7 @@ const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: '#fff' },
   placeholder: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24 },
   loading: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+  slowOverlay: { backgroundColor: '#fff', gap: 10, paddingHorizontal: 24 },
   pageText: { fontSize: 12.5, color: T.muted, textAlign: 'center', lineHeight: 19 },
   actions: { flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingBottom: 14 },
   closeBtn: {

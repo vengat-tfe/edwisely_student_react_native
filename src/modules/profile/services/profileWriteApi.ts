@@ -19,12 +19,15 @@ const BOUNDARY = '----EdwiselyProfileWriteBoundary7MA4YWxkTrZu0gW';
 const FORM_HEADERS = { 'Content-Type': `multipart/form-data; boundary=${BOUNDARY}` };
 
 // Text-only multipart body (no files).
+// A raw newline inside a value corrupts this backend's line-based multipart parse
+// (a description with a line break → phantom field → 500). Collapse CR/LF to a space.
+const oneLine = (v: string): string => v.replace(/\r\n|\r|\n/g, ' ');
 const form = (fields: object): string =>
   `${Object.entries(fields)
     .filter(([, v]) => v != null)
     .map(
       ([k, v]) =>
-        `--${BOUNDARY}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${String(v)}\r\n`,
+        `--${BOUNDARY}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${oneLine(String(v))}\r\n`,
     )
     .join('')}--${BOUNDARY}--\r\n`;
 

@@ -68,10 +68,17 @@ const span = (from?: string, to?: string, current?: boolean): string =>
 // ── multipart/form-data (the documented contract for all writes) ──
 const BOUNDARY = '----EdwiselyProfileBoundary7MA4YWxkTrZu0gW';
 const FORM_HEADERS = { 'Content-Type': `multipart/form-data; boundary=${BOUNDARY}` };
+// This backend's multipart parser is line-based, so a raw newline inside a value
+// corrupts the body (a "summary" with a line break got split into a phantom field →
+// 500 "Failure"). Collapse CR/LF in every value to a space before encoding.
+const oneLine = (v: string): string => v.replace(/\r\n|\r|\n/g, ' ');
 const form = (fields: Record<string, string | undefined>): string =>
   `${Object.entries(fields)
     .filter(([, v]) => v != null)
-    .map(([k, v]) => `--${BOUNDARY}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`)
+    .map(
+      ([k, v]) =>
+        `--${BOUNDARY}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${oneLine(String(v))}\r\n`,
+    )
     .join('')}--${BOUNDARY}--\r\n`;
 
 // ── mappers: API list item → UI type ──
@@ -81,7 +88,10 @@ const mapEducation = (e: ApiEducation): Education => {
     id: e.id,
     institution: e.institute,
     detail: e.degree,
-    meta: [e.field, e.grade].filter(Boolean).join(' · '),
+    // grade only (the backend `field` is NOT shown — carried through `field` below so an
+    // update doesn't wipe it). Previously this joined field · grade → the "12 · 12" bug.
+    meta: e.grade ?? '',
+    field: e.field ?? '',
     period: span(e.from_year, e.to_year, current),
     current,
     file: fileUrl(e.files),
@@ -96,8 +106,9 @@ const mapExperience = (e: ApiExperience): Experience => ({
   location: e.location ?? '',
   from: e.from_year ?? '',
   to: e.is_current ? 'Present' : (e.to_year ?? ''),
-  // description is one text field; split lines back into separate bullets/highlights.
-  bullets: e.description ? e.description.split('\n').filter(Boolean) : [],
+  // description is one text field; split lines back into bullets/highlights. The lone
+  // '—' placeholder (sent when there are no highlights) maps to no bullets. (BG_024)
+  bullets: e.description ? e.description.split('\n').filter((b) => b && b !== '—') : [],
   file: fileUrl(e.files),
   fileIds: fileIds(e.files),
   type: e.type,
@@ -107,7 +118,7 @@ const mapProject = (p: ApiProject): Project => ({
   name: p.title,
   tech: p.tech_stack ?? '',
   link: p.link ?? '',
-  bullets: p.description ? p.description.split('\n').filter(Boolean) : [],
+  bullets: p.description ? p.description.split('\n').filter((b) => b && b !== '—') : [],
   file: fileUrl(p.files),
   fileIds: fileIds(p.files),
 });

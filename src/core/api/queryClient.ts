@@ -23,15 +23,18 @@ const shouldPopup = (error: unknown, meta?: Record<string, unknown>): boolean =>
 
 const present = (error: unknown, meta?: Record<string, unknown>): void => {
   const normalized = normalizeError(error);
-  const ctx = { kind: normalized.kind, status: normalized.status };
-  // Auth errors are handled by the api client's redirect — keep them out of the dev
-  // red-box. Everything else logs at error level (dev red-box + Metro), even when a
-  // screen owns the inline popup (meta.silent); only the global popup stays gated.
-  if (normalized.kind === 'unauthorized') {
-    logger.debug('API error (suppressed)', ctx);
-    return;
-  }
-  logger.error(normalized, ctx);
+  const ctx = {
+    kind: normalized.kind,
+    status: normalized.status,
+    // Surface the backend message in the Metro log (it's also what the popup shows).
+    message: typeof normalized.details === 'string' ? normalized.details : normalized.messageKey,
+  };
+  // Auth errors are handled by the api client's redirect. Every other API error is
+  // surfaced to the user — the global popup (with the backend message) or inline for
+  // `silent` calls — so log at debug only and keep them ALL out of the dev LogBox
+  // (console.error), which was just redundant noise on top of the popup.
+  logger.debug('API error', ctx);
+  if (normalized.kind === 'unauthorized') return;
   if (shouldPopup(normalized, meta)) reportApiError(normalized);
 };
 

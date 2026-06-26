@@ -1,6 +1,15 @@
 // Small presentational atoms for the Profile module (1:1 with the prototype).
 import { useState, type ReactNode } from 'react';
-import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Image,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 
 import { Touchable } from '@core/components';
@@ -129,6 +138,7 @@ export const Dropdown = ({
   error,
   disabled,
   valueColor,
+  searchable,
 }: {
   value: string;
   options: string[];
@@ -137,8 +147,17 @@ export const Dropdown = ({
   error?: boolean;
   disabled?: boolean;
   valueColor?: string;
+  /** Show a search box that filters the options (for long lists, e.g. languages). */
+  searchable?: boolean;
 }): JSX.Element => {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const close = (): void => {
+    setOpen(false);
+    setQuery('');
+  };
+  const ql = query.trim().toLowerCase();
+  const shown = searchable && ql ? options.filter((o) => o.toLowerCase().includes(ql)) : options;
   return (
     <>
       <Touchable
@@ -159,34 +178,51 @@ export const Dropdown = ({
         </Text>
         <Icon.chevronDown size={13} color={T.muted} />
       </Touchable>
-      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
-        <Pressable style={styles.sheetBackdrop} onPress={() => setOpen(false)}>
+      <Modal visible={open} transparent animationType="fade" onRequestClose={close}>
+        <Pressable style={styles.sheetBackdrop} onPress={close}>
           <Pressable style={styles.sheet}>
+            {searchable ? (
+              <View style={styles.searchRow}>
+                <Icon.search size={15} color={T.muted} />
+                <TextInput
+                  value={query}
+                  onChangeText={setQuery}
+                  placeholder="Search…"
+                  placeholderTextColor={T.mutedSoft}
+                  autoFocus
+                  style={styles.searchInput}
+                />
+              </View>
+            ) : null}
             <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 320 }}>
-              {options.map((o) => {
-                const on = o === value;
-                return (
-                  <Touchable
-                    key={o || '—'}
-                    accessibilityLabel={o}
-                    onPress={() => {
-                      onChange(o);
-                      setOpen(false);
-                    }}
-                    style={styles.optRow}
-                  >
-                    <Text
-                      style={[
-                        styles.optText,
-                        on ? { color: ORANGE.ink, fontFamily: FONTS.sansSemibold } : null,
-                      ]}
+              {shown.length === 0 ? (
+                <Text style={styles.noMatch}>No matches</Text>
+              ) : (
+                shown.map((o) => {
+                  const on = o === value;
+                  return (
+                    <Touchable
+                      key={o || '—'}
+                      accessibilityLabel={o}
+                      onPress={() => {
+                        onChange(o);
+                        close();
+                      }}
+                      style={styles.optRow}
                     >
-                      {o || '—'}
-                    </Text>
-                    {on ? <Icon.check size={16} color={ORANGE.solid} /> : null}
-                  </Touchable>
-                );
-              })}
+                      <Text
+                        style={[
+                          styles.optText,
+                          on ? { color: ORANGE.ink, fontFamily: FONTS.sansSemibold } : null,
+                        ]}
+                      >
+                        {o || '—'}
+                      </Text>
+                      {on ? <Icon.check size={16} color={ORANGE.solid} /> : null}
+                    </Touchable>
+                  );
+                })
+              )}
             </ScrollView>
           </Pressable>
         </Pressable>
@@ -224,6 +260,28 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     paddingVertical: 6,
     overflow: 'hidden',
+  },
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 8,
+    marginTop: 4,
+    marginBottom: 6,
+    paddingHorizontal: 10,
+    height: 38,
+    borderRadius: 9,
+    backgroundColor: T.surfaceAlt,
+    borderWidth: 1,
+    borderColor: T.line,
+  },
+  searchInput: { flex: 1, fontFamily: FONTS.sans, fontSize: 13, color: T.ink, padding: 0 },
+  noMatch: {
+    padding: 16,
+    textAlign: 'center',
+    fontFamily: FONTS.sans,
+    fontSize: 13,
+    color: T.mutedSoft,
   },
   optRow: {
     flexDirection: 'row',

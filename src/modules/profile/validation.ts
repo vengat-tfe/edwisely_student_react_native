@@ -45,6 +45,28 @@ export const MVAL = {
     const y = new Date().getFullYear();
     return n >= 1990 && n <= y + 6 ? null : `1990–${y + 6} only`;
   },
+  // Grade/score: a number or percentage (8.79, 90, 90%, 100%) OR a letter grade
+  // (A, A+, B-) — never a mix (100A, A12, 8.3f). Optional (empty is allowed).
+  gradeOpt: (v: unknown): string | null => {
+    const s = String(v ?? '').trim();
+    if (!s) return null;
+    const numeric = /^\d{1,3}(\.\d{1,2})?%?$/.test(s);
+    const letter = /^[A-Za-z][+-]?$/.test(s);
+    return numeric || letter ? null : 'Enter a valid grade (e.g. 8.79, 90%, A+)';
+  },
+};
+
+// Live grade sanitizer for the input: keeps only a valid prefix so unsupported values
+// can't be typed. Letter grade → 1 letter + optional +/- (A, A+); number → up to 3
+// digits + optional .dd + optional % (8.79, 90%, 100%). Blocks ABSD, 1000, 100A, 8.3f.
+export const mGrade = (v: unknown): string => {
+  const s = String(v ?? '').replace(/[^a-zA-Z0-9.%+-]/g, '');
+  if (/^[a-zA-Z]/.test(s)) {
+    const m = s.match(/^([a-zA-Z])([+-]?)/);
+    return m ? `${m[1]}${m[2]}`.toUpperCase() : '';
+  }
+  const m = s.match(/^(\d{1,3})(\.\d{0,2})?(%?)/);
+  return m ? `${m[1]}${m[2] ?? ''}${m[3] ?? ''}` : '';
 };
 
 export const mDigits10 = (v: unknown): string => {

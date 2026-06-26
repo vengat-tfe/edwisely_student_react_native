@@ -43,6 +43,7 @@ import {
 import {
   useAddVideoResume,
   useDeleteResume,
+  useAllLanguages,
   useDeleteVideoResume,
   useGenerateResume,
   useUpdateResumeStatus,
@@ -78,9 +79,12 @@ import type {
   ResumeEntry,
   StudentProfile,
 } from '../types';
-import { MVAL, mDigits10, mFmtPhone } from '../validation';
+import { MVAL, mDigits10, mFmtPhone, mGrade } from '../validation';
 
 type TabKey = 'basic' | 'education' | 'work' | 'skills' | 'awards' | 'admin';
+// Remembers the last-viewed profile tab across navigation within the session, so
+// returning from the Dashboard reopens the same section instead of resetting to Basic.
+let lastProfileTab: TabKey = 'basic';
 const TABS: { k: TabKey; label: string; icon: ComponentType<IconProps> }[] = [
   { k: 'basic', label: 'Basic', icon: Icon.user },
   { k: 'education', label: 'Education', icon: Icon.book },
@@ -92,6 +96,33 @@ const TABS: { k: TabKey; label: string; icon: ComponentType<IconProps> }[] = [
 const LEVELS = ['Beginner', 'Intermediate', 'Advanced'];
 const LANG_LEVELS = ['Native', 'Fluent', 'Conversational', 'Basic'];
 const MAX_S = 10;
+// Join only the parts that hold a real value — skips '' and the '—' placeholder we send
+// for required-but-empty backend fields, so the view never shows "· —" or "— – —".
+const joinReal = (parts: (string | undefined)[], sep: string): string =>
+  parts.filter((v) => v && v !== '—').join(sep);
+// "2026-06-25 07:00:19" → "25 Jun 2026 · 7:00 AM" for the résumé list (BG_047).
+const MONTHS_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+const fmtWhen = (s?: string): string => {
+  const m = String(s ?? '').match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+  if (!m) return '';
+  const [, y, mo, d, hh, mm] = m;
+  const h = Number(hh);
+  const h12 = ((h + 11) % 12) + 1;
+  return `${Number(d)} ${MONTHS_SHORT[Number(mo) - 1]} ${y} · ${h12}:${mm} ${h >= 12 ? 'PM' : 'AM'}`;
+};
 // Fields that need institution approval before they take effect.
 const APPROVAL = new Set([
   'guardians.0.name',
@@ -127,6 +158,27 @@ const setPath = (root: StudentProfile, path: string, val: unknown): StudentProfi
   else (o as Obj)[last] = val;
   return n;
 };
+
+// MFile handlers for a list item at `base` (e.g. "education.0"). Removing OR replacing
+// the attachment also clears the item's kept-attachment ids (`fileIds`) so the write's
+// `old_attachment_id` no longer preserves the old file — otherwise a removed/replaced
+// document reappears after refetch (BG_14, BG_15).
+const fileFieldHandlers = (
+  set: (path: string, val: unknown) => void,
+  base: string,
+): {
+  onChange: (v: string | null) => void;
+  onPick: (f: { uri: string; name: string; type: string } | null) => void;
+} => ({
+  onChange: (v) => {
+    set(`${base}.file`, v);
+    if (v === null) set(`${base}.fileIds`, []);
+  },
+  onPick: (f) => {
+    set(`${base}.newFile`, f ?? undefined);
+    if (f) set(`${base}.fileIds`, []);
+  },
+});
 
 const heroHex = (bx: number, by: number, w: number, h: number): string =>
   [
@@ -167,6 +219,11 @@ export const ProfileScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const { data } = useProfile();
+  const { data: allLangs } = useAllLanguages();
+  const languageOptions = useMemo<string[]>(
+    () => (allLangs ?? []).map((l: { id: number; name: string }) => l.name),
+    [allLangs],
+  );
   const session = useAppSelector(selectAuthProfile); // name + roll available pre-fetch
   const saveMut = useSaveProfile();
   const mobileMut = useUpdateMobile();
@@ -198,10 +255,19 @@ export const ProfileScreen = (): JSX.Element => {
     }
   }, [data, editing]);
   const [triedSave, setTriedSave] = useState(false);
-  const [tab, setTab] = useState<TabKey>('basic');
+  const [tab, setTab] = useState<TabKey>(lastProfileTab);
+  // Persist the active tab so it's restored when the screen remounts (BG_10).
+  useEffect(() => {
+    lastProfileTab = tab;
+  }, [tab]);
   const [resume, setResume] = useState(false);
   const [doc, setDoc] = useState<string | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  // Video résumé uploads IMMEDIATELY on pick (the picker's cache URI is only valid right
+  // after picking — deferring the upload to Save made the backend reject it). Save is
+  // disabled while it uploads; backing out without Save deletes the just-added video.
+  const [videoUploading, setVideoUploading] = useState(false);
+  const [videoAddedThisSession, setVideoAddedThisSession] = useState(false);
   const [otp, setOtp] = useState<{
     field: 'personalEmail' | 'phone';
     channel: 'sms' | 'email';
@@ -229,7 +295,7 @@ export const ProfileScreen = (): JSX.Element => {
         name: r.title || 'Untitled résumé',
         template: resumeTemplates.find((t) => t.id === r.template_id)?.name ?? 'Classic',
         status: r.status === 'draft' ? 'draft' : 'saved',
-        updated: r.updated_at ? 'recently' : 'just now',
+        updated: fmtWhen(r.updated_at ?? r.created_at) || 'just now',
         selection: (r.resume_data as ResumeEntry['selection']) ?? undefined,
       })),
     [resumesRaw, resumeTemplates],
@@ -270,6 +336,8 @@ export const ProfileScreen = (): JSX.Element => {
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
 
   const onBack = (): void => {
+    // Backing out while editing discards a video added but not saved this session.
+    if (editing && videoAddedThisSession) void delVideoMut.mutateAsync(undefined).catch(() => {});
     const parent = navigation.getParent();
     if (parent) parent.goBack();
     else navigation.goBack();
@@ -311,6 +379,8 @@ export const ProfileScreen = (): JSX.Element => {
     });
     setDraft(d);
     setTriedSave(false);
+    setVideoAddedThisSession(false);
+    setVideoUploading(false);
     setEditing(true);
   };
 
@@ -326,9 +396,6 @@ export const ProfileScreen = (): JSX.Element => {
     if (tab === 'basic') {
       add('contact.personalEmail', MVAL.emailOpt(draft.contact.personalEmail));
       add('contact.phone', MVAL.phone(draft.contact.phone));
-      (Object.keys(draft.links) as (keyof typeof draft.links)[]).forEach((k) =>
-        add('links.' + k, MVAL.url(draft.links[k])),
-      );
       draft.guardians.forEach((g, i) => {
         add(`guardians.${i}.name`, MVAL.required(g.name));
         add(`guardians.${i}.phone`, MVAL.phoneOpt(g.phone));
@@ -338,9 +405,16 @@ export const ProfileScreen = (): JSX.Element => {
       draft.education.forEach((ed, i) => {
         add(`education.${i}.institution`, MVAL.required(ed.institution));
         add(`education.${i}.detail`, MVAL.required(ed.detail));
+        add(`education.${i}.meta`, MVAL.gradeOpt(ed.meta));
       });
     }
     if (tab === 'work') {
+      // Links are edited on the Work tab (Summary card), so validate them here — under
+      // 'basic' they blocked the Basic save ("fix N issues") with the offending fields
+      // on another tab, so nothing could be highlighted/fixed. (BG_057)
+      (Object.keys(draft.links) as (keyof typeof draft.links)[]).forEach((k) =>
+        add('links.' + k, MVAL.url(draft.links[k])),
+      );
       draft.experience.forEach((ex, i) => {
         add(`experience.${i}.role`, MVAL.required(ex.role));
         add(`experience.${i}.org`, MVAL.required(ex.org));
@@ -374,7 +448,7 @@ export const ProfileScreen = (): JSX.Element => {
   const eShow = (k: string): string | null => (triedSave ? (errs[k] ?? null) : null);
 
   const save = (): void => {
-    if (!draft || !P) return;
+    if (!draft || !P || videoUploading) return;
     if (errCount > 0) {
       setTriedSave(true);
       return;
@@ -400,19 +474,29 @@ export const ProfileScreen = (): JSX.Element => {
       delete out.to;
       return out;
     });
+    // Drop blank-name languages so the optimistic list doesn't briefly show "· <level>"
+    // rows (the backend write already ignores them).
+    np.personal.languages = np.personal.languages.filter((l) => (l.name || '').trim());
     setP(np);
-    setEditing(false);
-    setTriedSave(false);
     // updateProfile covers the Basic-tab scalars and the Work-tab summary/links.
     if (tab === 'basic' || tab === 'work') saveMut.mutate(np);
     // Per-section list writes hit their own endpoints (add/update/delete by diff).
     // 'basic' carries Languages; 'work' carries Experience + Projects; etc.
     if (tab !== 'admin') sectionsMut.mutate({ tab, orig: orig ?? P, next: np });
+    // Video résumé already uploaded/removed immediately on pick — keep it (don't discard
+    // on the next Cancel/back).
+    setVideoAddedThisSession(false);
+    setEditing(false);
+    setTriedSave(false);
     // Mobile/email are NOT part of updateProfile — they have their own OTP/link flow.
     if (phoneChanged) void startMobileVerify(np.contact.phone);
     if (emailChanged) void startEmailVerify(np.contact.personalEmail);
   };
   const cancel = (): void => {
+    // Discard a video added this session but not saved — delete it from the server.
+    if (videoAddedThisSession) void delVideoMut.mutateAsync(undefined).catch(() => {});
+    setVideoAddedThisSession(false);
+    setVideoUploading(false);
     setEditing(false);
     setTriedSave(false);
   };
@@ -481,29 +565,37 @@ export const ProfileScreen = (): JSX.Element => {
       showToast('Could not update the photo');
     }
   };
+  // Upload immediately on pick (fresh cache URI). Save is disabled while uploading.
   const pickVideoResume = async (): Promise<void> => {
+    let a;
     try {
       const res = await DocumentPicker.getDocumentAsync({
         type: 'video/*',
         copyToCacheDirectory: true,
       });
-      const a = res.canceled ? undefined : res.assets[0];
-      if (!a) return;
-      set('personal.videoResume', a.name); // optimistic so the edit card reflects it
-      await addVideoMut.mutateAsync({ uri: a.uri, name: a.name, type: a.mimeType ?? 'video/mp4' });
-      showToast('Video résumé uploaded');
+      a = res.canceled ? undefined : res.assets[0];
     } catch {
-      showToast('Could not upload the video');
+      showToast('Could not open the video picker');
+      return;
+    }
+    if (!a) return;
+    set('personal.videoResume', a.name); // optimistic preview
+    setVideoUploading(true);
+    try {
+      await addVideoMut.mutateAsync({ uri: a.uri, name: a.name, type: a.mimeType ?? 'video/mp4' });
+      setVideoAddedThisSession(true);
+    } catch {
+      // backend error already shown via the global popup — drop the optimistic preview
+      set('personal.videoResume', P?.personal.videoResume ?? null);
+    } finally {
+      setVideoUploading(false);
     }
   };
-  const removeVideoResume = async (): Promise<void> => {
+  // Remove deletes immediately (mirrors the working build).
+  const removeVideoResume = (): void => {
     set('personal.videoResume', null);
-    try {
-      await delVideoMut.mutateAsync(undefined);
-      showToast('Video résumé removed');
-    } catch {
-      // failure already surfaced via the global error popup
-    }
+    setVideoAddedThisSession(false);
+    void delVideoMut.mutateAsync(undefined).catch(() => {});
   };
   const uploadDocument = async (): Promise<void> => {
     try {
@@ -680,9 +772,16 @@ export const ProfileScreen = (): JSX.Element => {
           <Text style={styles.heroTitle}>Your profile</Text>
           {editing ? (
             <View style={styles.heroActions}>
-              <Touchable accessibilityLabel="Save" onPress={save} style={styles.heroBtnSolid}>
+              <Touchable
+                accessibilityLabel="Save"
+                onPress={save}
+                disabled={videoUploading}
+                style={[styles.heroBtnSolid, videoUploading ? { opacity: 0.55 } : null]}
+              >
                 <Icon.check size={13} color={ORANGE.ink} />
-                <Text style={styles.heroBtnSolidText}>Save</Text>
+                <Text style={styles.heroBtnSolidText}>
+                  {videoUploading ? 'Uploading…' : 'Save'}
+                </Text>
               </Touchable>
               <Touchable accessibilityLabel="Cancel" onPress={cancel} style={styles.heroBtnOutline}>
                 <Text style={styles.heroBtnOutlineText}>Cancel</Text>
@@ -790,19 +889,6 @@ export const ProfileScreen = (): JSX.Element => {
         </ScrollView>
       </View>
 
-      {editing ? (
-        <View style={styles.editBanner}>
-          <Icon.edit size={13} color={ORANGE.solid} style={{ marginTop: 1 }} />
-          <Text style={styles.editBannerText}>
-            Editing. Records with a{' '}
-            <View style={styles.inlineShield}>
-              <Icon.shield size={11} color={ORANGE.ink} />
-            </View>{' '}
-            are managed by the institution. Contact &amp; guardian changes go through approval.
-          </Text>
-        </View>
-      ) : null}
-
       <KeyboardAwareScrollView
         style={styles.flex1}
         contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 30 }]}
@@ -810,15 +896,6 @@ export const ProfileScreen = (): JSX.Element => {
         showsVerticalScrollIndicator={false}
         bottomOffset={24}
       >
-        {editing && triedSave && errCount > 0 ? (
-          <View style={styles.errBanner}>
-            <Icon.info size={15} color={ST.danger} />
-            <Text style={styles.errBannerText}>
-              Please fix {errCount} {errCount === 1 ? 'issue' : 'issues'} below before saving.
-            </Text>
-          </View>
-        ) : null}
-
         {tab === 'basic' ? (
           <BasicTab
             P={P}
@@ -834,6 +911,9 @@ export const ProfileScreen = (): JSX.Element => {
             onAddVideo={pickVideoResume}
             onRemoveVideo={removeVideoResume}
             onPlayVideo={setVideoUrl}
+            videoUploading={videoUploading}
+            videoStaged={videoAddedThisSession || videoUploading}
+            languageOptions={languageOptions}
           />
         ) : null}
         {tab === 'education' ? (
@@ -904,7 +984,18 @@ export const ProfileScreen = (): JSX.Element => {
           target={otp.target}
           onClose={() => setOtp(null)}
           onVerified={onVerified}
-          verify={(code) => otpMut.mutateAsync({ mobile: otp.target, otp: code })}
+          verify={async (code) => {
+            try {
+              return await otpMut.mutateAsync({ mobile: otp.target, otp: code });
+            } catch (e) {
+              // Surface the backend message (e.g. "Enter valid OTP" from the in-body
+              // 422) inline in the sheet — it lives on ApiError.details, not .message.
+              const d = (e as { details?: unknown })?.details;
+              throw new Error(
+                typeof d === 'string' && d ? d : 'That code is incorrect. Please try again.',
+              );
+            }
+          }}
           onResend={() => mobileMut.mutateAsync(otp.target)}
         />
       ) : null}
@@ -942,12 +1033,20 @@ const BasicTab = ({
   onAddVideo,
   onRemoveVideo,
   onPlayVideo,
+  videoUploading,
+  videoStaged,
+  languageOptions,
 }: TabProps & {
   verifyField: (f: 'personalEmail' | 'phone', c: 'sms' | 'email') => void;
   pendingFor: (path: string) => boolean;
   onAddVideo: () => void;
   onRemoveVideo: () => void;
   onPlayVideo: (url: string) => void;
+  videoUploading: boolean;
+  /** A video was just picked this session (vs a stale non-URL value from the API). */
+  videoStaged: boolean;
+  /** Master language names for the searchable Language dropdown. */
+  languageOptions: string[];
 }): JSX.Element => (
   <>
     <PCard title="Identity" icon={Icon.user} locked>
@@ -989,17 +1088,25 @@ const BasicTab = ({
         </>
       )}
       <PRow label="Mother tongue" value={P.personal.motherTongue} />
-      <View style={{ paddingTop: 10 }}>
+      <View
+        style={{
+          paddingTop: 10,
+          paddingBottom: 11,
+          borderBottomWidth: 1,
+          borderBottomColor: T.lineSoft,
+        }}
+      >
         <SubLabel>Languages</SubLabel>
         {editing ? (
           <View style={{ gap: 8 }}>
             {D.personal.languages.map((l, i) => (
               <View key={i} style={styles.inlineRow}>
                 <View style={{ flex: 1 }}>
-                  <EInput
+                  <MSelect
                     value={l.name}
                     onChange={(v) => set(`personal.languages.${i}.name`, v)}
-                    placeholder="Language"
+                    options={languageOptions}
+                    searchable
                   />
                 </View>
                 <View style={{ width: 140 }}>
@@ -1017,7 +1124,7 @@ const BasicTab = ({
               onPress={() => addItem('personal.languages', { name: '', level: 'Conversational' })}
             />
           </View>
-        ) : (
+        ) : P.personal.languages.length ? (
           <View style={styles.chipsWrap}>
             {P.personal.languages.map((l, i) => (
               <Text key={i} style={styles.softChip}>
@@ -1025,6 +1132,8 @@ const BasicTab = ({
               </Text>
             ))}
           </View>
+        ) : (
+          <Text style={styles.bodyText}>—</Text>
         )}
       </View>
       <View style={{ paddingTop: 11 }}>
@@ -1043,58 +1152,67 @@ const BasicTab = ({
     </PCard>
 
     <PCard title="Video résumé" icon={Icon.play}>
-      {D.personal.videoResume ? (
-        editing ? (
+      {editing ? (
+        // Show the row only for a real uploaded video (https URL) or a just-picked one —
+        // a stale non-URL value from the API falls through to the upload area.
+        videoStaged || (!!D.personal.videoResume && /^https?:\/\//.test(D.personal.videoResume)) ? (
           <View style={styles.videoRow}>
             <View style={styles.videoIcon}>
               <Icon.play size={16} color={ORANGE.solid} />
             </View>
             <Text style={styles.videoName} numberOfLines={1}>
-              {/^https?:\/\//.test(D.personal.videoResume)
-                ? (D.personal.videoResume.split('/').pop()?.split('?')[0] ?? 'Video résumé')
-                : D.personal.videoResume}
+              {videoUploading
+                ? 'Uploading…'
+                : D.personal.videoResume && /^https?:\/\//.test(D.personal.videoResume)
+                  ? (D.personal.videoResume.split('/').pop()?.split('?')[0] ?? 'Video résumé')
+                  : (D.personal.videoResume ?? 'Video résumé')}
             </Text>
-            <Touchable accessibilityLabel="Remove video" onPress={onRemoveVideo}>
-              <Icon.x size={15} color={ST.danger} />
-            </Touchable>
+            {videoUploading ? null : (
+              <Touchable accessibilityLabel="Remove video" onPress={onRemoveVideo}>
+                <Icon.x size={15} color={ST.danger} />
+              </Touchable>
+            )}
           </View>
         ) : (
+          // Editing, no video yet → the whole card is the upload trigger (tap → picker
+          // opens directly, no intermediate "Add" step).
           <Touchable
-            accessibilityLabel="Play video résumé"
-            onPress={() => {
-              const url = P.personal.videoResume;
-              if (url && /^https?:\/\//.test(url)) onPlayVideo(url);
-              else showToast('Video will be playable after it finishes uploading');
-            }}
-            style={styles.videoRow}
+            accessibilityLabel="Add video résumé"
+            onPress={onAddVideo}
+            style={styles.videoEmpty}
           >
-            <View style={styles.videoIcon}>
-              <Icon.play size={16} color={ORANGE.solid} />
-            </View>
-            <Text style={styles.videoName} numberOfLines={1}>
-              {/^https?:\/\//.test(D.personal.videoResume)
-                ? (D.personal.videoResume.split('/').pop()?.split('?')[0] ?? 'Video résumé')
-                : D.personal.videoResume}
-            </Text>
-            <View style={styles.videoPlay}>
-              <Icon.play size={13} color={T.muted} />
+            <Icon.play size={20} color={T.mutedSoft} />
+            <Text style={styles.videoEmptyText}>Upload a video résumé (max 3 min, 25 MB)</Text>
+            <View style={styles.videoAddBtn}>
+              <Icon.plus size={12} color={inkOn(ORANGE.solid)} />
+              <Text style={styles.videoAddText}>Add video</Text>
             </View>
           </Touchable>
         )
+      ) : P.personal.videoResume && /^https?:\/\//.test(P.personal.videoResume) ? (
+        // View mode: only a REAL uploaded video is playable.
+        <Touchable
+          accessibilityLabel="Play video résumé"
+          onPress={() => {
+            if (P.personal.videoResume) onPlayVideo(P.personal.videoResume);
+          }}
+          style={styles.videoRow}
+        >
+          <View style={styles.videoIcon}>
+            <Icon.play size={16} color={ORANGE.solid} />
+          </View>
+          <Text style={styles.videoName} numberOfLines={1}>
+            {P.personal.videoResume.split('/').pop()?.split('?')[0] ?? 'Video résumé'}
+          </Text>
+          <View style={styles.videoPlay}>
+            <Icon.play size={13} color={T.muted} />
+          </View>
+        </Touchable>
       ) : (
+        // View mode, no uploaded video → plain empty message (no player, no toast).
         <View style={styles.videoEmpty}>
           <Icon.play size={20} color={T.mutedSoft} />
-          <Text style={styles.videoEmptyText}>Upload a video résumé (max 3 min, 25 MB)</Text>
-          {editing ? (
-            <Touchable
-              accessibilityLabel="Add video"
-              onPress={onAddVideo}
-              style={styles.videoAddBtn}
-            >
-              <Icon.plus size={12} color={inkOn(ORANGE.solid)} />
-              <Text style={styles.videoAddText}>Add video</Text>
-            </Touchable>
-          ) : null}
+          <Text style={styles.videoEmptyText}>No video résumé added yet.</Text>
         </View>
       )}
     </PCard>
@@ -1106,7 +1224,7 @@ const BasicTab = ({
           <InlineField label="Personal email" top>
             <EInput
               value={D.contact.personalEmail}
-              onChange={(v) => set('contact.personalEmail', v)}
+              onChange={(v) => set('contact.personalEmail', v.replace(/\s/g, '').toLowerCase())}
               error={eShow('contact.personalEmail')}
               mono
               inputMode="email"
@@ -1121,12 +1239,13 @@ const BasicTab = ({
           <InlineField label="Phone" top>
             <EInput
               value={D.contact.phone}
-              onChange={(v) => set('contact.phone', v)}
+              onChange={(v) => set('contact.phone', v.replace(/\D/g, '').slice(0, 10))}
               error={eShow('contact.phone')}
               mono
               inputMode="numeric"
               prefix="+91"
               placeholder="10-digit mobile"
+              maxLength={10}
             />
             {D.contact.phone &&
             mDigits10(D.contact.phone) !== mDigits10(P.contact.phone) &&
@@ -1166,7 +1285,7 @@ const BasicTab = ({
             value={D.contact.current}
             onChange={(v) => set('contact.current', v)}
             area
-            rows={2}
+            rows={4}
           />
         ) : (
           <Text style={[styles.bodyText, { color: T.ink }]}>{P.contact.current}</Text>
@@ -1348,7 +1467,12 @@ const EducationTab = ({
               <LabeledInput
                 label="Grade / score"
                 value={e.meta}
-                onChange={(v) => set(`education.${i}.meta`, v)}
+                // CGPA (8.79), percentage (90 / 90%) or letter grade (A+, B-). mGrade
+                // keeps only a valid prefix so ABSD / 1000 / 100A can't be typed; the
+                // format is re-checked on save by MVAL.gradeOpt. (BG_13)
+                onChange={(v) => set(`education.${i}.meta`, mGrade(v))}
+                error={eShow(`education.${i}.meta`)}
+                placeholder="e.g. 8.79 / 90% / A+"
               />
               <View style={styles.twoCol}>
                 <Field label="Start" flex>
@@ -1367,8 +1491,7 @@ const EducationTab = ({
               </View>
               <MFile
                 file={e.file}
-                onChange={(v) => set(`education.${i}.file`, v)}
-                onPick={(f) => set(`education.${i}.newFile`, f)}
+                {...fileFieldHandlers(set, `education.${i}`)}
                 label="Marksheet / certificate"
               />
             </EditItem>
@@ -1402,7 +1525,7 @@ const EducationTab = ({
               <Text style={styles.itemTitle}>{e.institution}</Text>
               <Text style={styles.itemDetail}>{e.detail}</Text>
               <Text style={styles.itemMeta}>
-                {e.meta} · {e.period}
+                {joinReal([e.meta ? `Grade ${e.meta}` : '', e.period], ' · ')}
               </Text>
               {e.file && setDoc ? <DocChip file={e.file} onOpen={setDoc} /> : null}
             </View>
@@ -1444,7 +1567,9 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
             {Object.entries(P.links).map(([key, v]) => (
               <View key={key} style={styles.linkChip}>
                 <Icon.link size={10} color={ORANGE.solid} />
-                <Text style={styles.linkChipText}>{v}</Text>
+                <Text style={styles.linkChipText} numberOfLines={1}>
+                  {v}
+                </Text>
               </View>
             ))}
           </View>
@@ -1509,8 +1634,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
               />
               <MFile
                 file={e.file}
-                onChange={(v) => set(`experience.${i}.file`, v)}
-                onPick={(f) => set(`experience.${i}.newFile`, f)}
+                {...fileFieldHandlers(set, `experience.${i}`)}
                 label="Offer / completion letter"
               />
             </EditItem>
@@ -1531,21 +1655,21 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
           />
         </View>
       ) : (
-        P.experience.map((e, i) => (
-          <View key={i} style={{ marginBottom: i < P.experience.length - 1 ? 14 : 0 }}>
-            <Text style={styles.expRole}>{e.role}</Text>
-            <Text style={styles.expOrg}>
-              {e.org} · {e.location}
-            </Text>
-            <Text style={styles.itemMeta}>
-              {e.from} – {e.to}
-            </Text>
-            {e.bullets.map((b, bi) => (
-              <Bullet key={bi} color={ORANGE.solid} text={b} />
-            ))}
-            {e.file && setDoc ? <DocChip file={e.file} onOpen={setDoc} /> : null}
-          </View>
-        ))
+        P.experience.map((e, i) => {
+          const org = joinReal([e.org, e.location], ' · ');
+          const period = joinReal([e.from, e.to], ' – ');
+          return (
+            <View key={i} style={{ marginBottom: i < P.experience.length - 1 ? 14 : 0 }}>
+              <Text style={styles.expRole}>{e.role}</Text>
+              {org ? <Text style={styles.expOrg}>{org}</Text> : null}
+              {period ? <Text style={styles.itemMeta}>{period}</Text> : null}
+              {e.bullets.map((b, bi) => (
+                <Bullet key={bi} color={ORANGE.solid} text={b} />
+              ))}
+              {e.file && setDoc ? <DocChip file={e.file} onOpen={setDoc} /> : null}
+            </View>
+          );
+        })
       )}
     </PCard>
 
@@ -1581,8 +1705,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
               />
               <MFile
                 file={p.file}
-                onChange={(v) => set(`projects.${i}.file`, v)}
-                onPick={(f) => set(`projects.${i}.newFile`, f)}
+                {...fileFieldHandlers(set, `projects.${i}`)}
                 label="Report / documentation"
               />
             </EditItem>
@@ -1602,7 +1725,9 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
             style={[styles.projView, i < P.projects.length - 1 ? styles.projDivider : null]}
           >
             <Text style={styles.itemTitle}>{p.name}</Text>
-            <Text style={[styles.itemMeta, { marginBottom: 7 }]}>{p.tech}</Text>
+            {p.tech && p.tech !== '—' ? (
+              <Text style={[styles.itemMeta, { marginBottom: 7 }]}>{p.tech}</Text>
+            ) : null}
             {p.bullets.map((b, bi) => (
               <Bullet key={bi} color={TEAL.solid} text={b} />
             ))}
@@ -1795,8 +1920,7 @@ const AwardsTab = ({
               />
               <MFile
                 file={a.file}
-                onChange={(v) => set(`achievements.awards.${i}.file`, v)}
-                onPick={(f) => set(`achievements.awards.${i}.newFile`, f)}
+                {...fileFieldHandlers(set, `achievements.awards.${i}`)}
                 label="Certificate"
               />
             </EditItem>
@@ -1866,8 +1990,7 @@ const AwardsTab = ({
               </View>
               <MFile
                 file={c.file}
-                onChange={(v) => set(`achievements.certifications.${i}.file`, v)}
-                onPick={(f) => set(`achievements.certifications.${i}.newFile`, f)}
+                {...fileFieldHandlers(set, `achievements.certifications.${i}`)}
                 label="Certificate"
               />
             </EditItem>
@@ -1961,8 +2084,7 @@ const AwardsTab = ({
               />
               <MFile
                 file={a.file}
-                onChange={(v) => set(`achievements.activities.${i}.file`, v)}
-                onPick={(f) => set(`achievements.activities.${i}.newFile`, f)}
+                {...fileFieldHandlers(set, `achievements.activities.${i}`)}
                 label="Proof / certificate"
               />
             </EditItem>
@@ -2421,30 +2543,7 @@ const styles = StyleSheet.create({
     backgroundColor: T.surface,
   },
   tabText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold },
-  editBanner: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 9,
-    backgroundColor: ORANGE.soft,
-    borderBottomWidth: 1,
-    borderBottomColor: `${ORANGE.solid}33`,
-  },
-  editBannerText: { flex: 1, fontSize: 11.5, color: ORANGE.ink, lineHeight: 16 },
-  inlineShield: { width: 12, height: 12, transform: [{ translateY: 2 }] },
   body: { padding: 16, gap: 13 },
-  errBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-    backgroundColor: ST.dangerSoft,
-    borderWidth: 1,
-    borderColor: `${ST.danger}44`,
-    borderRadius: 11,
-    padding: 11,
-  },
-  errBannerText: { flex: 1, fontSize: 12.5, color: ST.danger, fontFamily: FONTS.sansSemibold },
   subLabel: {
     fontSize: 11,
     color: T.mutedSoft,
@@ -2633,7 +2732,7 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     borderRadius: 999,
   },
-  linkChipText: { fontSize: 11, fontFamily: FONTS.mono, color: ORANGE.ink },
+  linkChipText: { fontSize: 11, fontFamily: FONTS.mono, color: ORANGE.ink, maxWidth: 220 },
   expRole: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink },
   expOrg: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: ORANGE.ink },
   bulletRow: { flexDirection: 'row', gap: 7, marginTop: 4 },
