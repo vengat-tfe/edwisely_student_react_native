@@ -113,6 +113,9 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
     const q = flat[sel];
     if (!q) return <View style={s.root} />;
     const graded = q.score != null;
+    // Not graded AND never answered → show a clear "Not attempted" state instead
+    // of "Awaiting grading" (there's nothing to grade).
+    const notAttempted = !graded && !q.attempted;
     const pct = graded && q.marks > 0 ? Math.round(((q.score ?? 0) / q.marks) * 100) : 0;
     const col = graded ? scoreColor(pct) : T.mutedSoft;
     const bg = !graded
@@ -144,10 +147,18 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
             </View>
             <View>
               <Text style={s.scoreTitle}>
-                {graded ? `Score: ${q.score} of ${q.marks}` : 'Awaiting grading'}
+                {graded
+                  ? `Score: ${q.score} of ${q.marks}`
+                  : notAttempted
+                    ? 'Not attempted'
+                    : 'Awaiting grading'}
               </Text>
               <Text style={s.scoreSub}>
-                {graded ? '' : q.attempted ? 'You answered this question' : 'Not attempted'}
+                {graded
+                  ? ''
+                  : notAttempted
+                    ? 'You didn’t answer this question'
+                    : 'You answered this question'}
               </Text>
             </View>
           </View>
@@ -223,8 +234,9 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
             <View style={s.pendingNote}>
               <Icon.info size={15} color={T.mutedSoft} />
               <Text style={s.pendingText}>
-                This question hasn’t been graded yet. Scores and feedback appear here once your
-                faculty releases the results.
+                {notAttempted
+                  ? 'You didn’t attempt this question, so there’s nothing to grade.'
+                  : 'This question hasn’t been graded yet. Scores and feedback appear here once your faculty releases the results.'}
               </Text>
             </View>
           ) : null}
@@ -277,9 +289,7 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
           <Icon.back size={16} color={T.muted} />
         </Touchable>
         <View style={{ flex: 1 }}>
-          <Text style={s.headTitle} numberOfLines={1}>
-            {result.title}
-          </Text>
+          <Text style={s.headTitle}>{result.title}</Text>
           <Text style={s.headSub}>{headerSub}</Text>
         </View>
       </View>
@@ -393,7 +403,8 @@ const s = StyleSheet.create({
   row9: { flexDirection: 'row', gap: 9 },
   head: {
     flexDirection: 'row',
-    alignItems: 'center',
+    // Top-aligned so a long, multi-line test name reads cleanly beside the back button.
+    alignItems: 'flex-start',
     gap: 11,
     paddingHorizontal: 16,
     paddingTop: 13,
