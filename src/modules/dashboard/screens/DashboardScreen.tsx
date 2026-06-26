@@ -184,6 +184,19 @@ export const DashboardScreen = (): JSX.Element => {
         contentContainerStyle={[styles.bodyContent, { paddingBottom: insets.bottom + 24 }]}
         showsVerticalScrollIndicator={false}
       >
+        {/* Join Code — small quick-action pill (1:1 with the prototype's "Join code" chip). */}
+        <Touchable
+          accessibilityLabel="Join Code"
+          onPress={() => openModule('live-interactive-teaching')}
+          style={styles.joinPill}
+          pressedStyle={{ backgroundColor: T.surfaceAlt }}
+        >
+          <View style={styles.joinPillIcon}>
+            <Icon.chat size={14} color={TONE.solid} />
+          </View>
+          <Text style={styles.joinPillLabel}>Join Code</Text>
+        </Touchable>
+
         {/* Assessments — primary entry card (same layout as Projects, kept at top). */}
         <Touchable
           accessibilityLabel="Assessments"
@@ -554,4 +567,29 @@ const styles = StyleSheet.create({
   },
   tileTitle: { fontFamily: FONTS.serif, fontSize: 16, color: T.ink },
   tileDesc: { fontFamily: FONTS.sans, fontSize: 12, color: T.muted, marginTop: 2 },
+  // Join Code — small pill matching the prototype's "Join code" quick-action chip.
+  joinPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    alignSelf: 'flex-start',
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 999,
+    paddingTop: 8,
+    paddingBottom: 8,
+    paddingLeft: 9,
+    paddingRight: 13,
+    marginBottom: 18,
+  },
+  joinPillIcon: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    backgroundColor: '#EFE6F2', // prototype C.orange.soft
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  joinPillLabel: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: T.ink },
 });

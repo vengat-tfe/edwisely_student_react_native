@@ -31,7 +31,16 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 // 'subjective' is NOT here: its flow is white-topped (list / test / receipt /
 // results); only the instructions hero wants a plum bar, which SubjectiveFlow sets
 // itself based on its internal screen state.
-const PLUM_ROUTES = new Set(['auth', 'dashboard', 'assignment', 'profile', 'projects']);
+const PLUM_ROUTES = new Set([
+  'auth',
+  'dashboard',
+  'assignment',
+  'profile',
+  'projects',
+  // Every Live Interactive Teaching screen (join / survey / lesson, all phases)
+  // draws a purple/teal PageHeader at the very top → white-icon plum bar.
+  'live-interactive-teaching',
+]);
 // The assessments module mixes dark-hero screens (plum bar) with white exam runners
 // (white bar), so we drill into its nested route — these sub-routes keep the plum bar.
 const ASSESSMENTS_PLUM = new Set(['AssessmentsHome', 'AssessmentsIntro', 'AssessmentsSubmitted']);

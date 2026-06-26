@@ -18,6 +18,7 @@ import challengesModule from '@modules/challenges';
 import courseModule from '@modules/course';
 import dashboardModule from '@modules/dashboard';
 import gocodeModule from '@modules/gocode';
+import liveInteractiveTeachingModule from '@modules/live-interactive-teaching';
 import personalityModule from '@modules/personality';
 import plannerModule from '@modules/planner';
 import profileModule from '@modules/profile';
@@ -47,5 +48,6 @@ export const ALL_MODULES: ModuleDefinition[] = [
   aroundModule,
   assessmentsModule,
   activitywallModule,
+  liveInteractiveTeachingModule,
   sampleModule,
 ];

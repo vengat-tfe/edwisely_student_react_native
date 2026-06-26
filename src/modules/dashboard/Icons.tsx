@@ -99,4 +99,10 @@ export const Icon = {
       {stroke('M20 4h-5v17h5z', color, strokeWidth)}
     </Svg>
   ),
+  chat: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      {stroke('M4 5h16v11H9l-4 4V5z', color, strokeWidth)}
+      {stroke('M8 9.5h8M8 12.5h5', color, strokeWidth)}
+    </Svg>
+  ),
 };
