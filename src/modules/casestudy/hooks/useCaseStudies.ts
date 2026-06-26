@@ -29,6 +29,10 @@ export const useAssignmentDetail = (assignmentId: number): UseQueryResult<CaseIt
     queryKey: caseStudyKeys.detail(assignmentId),
     queryFn: async (): Promise<CaseItem[]> =>
       adaptStudentView(await caseStudyApi.assignmentDetail(assignmentId)),
+    // Open the case study → always hit studentViewCaseStudies fresh, never the 15s-stale
+    // cache. Each entry mounts this query anew, so 'always' fires the API on every open.
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
 
 export const useGroupDetails = (
@@ -39,6 +43,10 @@ export const useGroupDetails = (
     queryKey: caseStudyKeys.group(assignmentId),
     queryFn: () => caseStudyApi.viewGroupDetails(assignmentId),
     enabled,
+    // Open the case study → always hit viewGroupDetails fresh on entry (not the 15s-stale
+    // cache), in addition to the targeted refetch()/websocket-driven refreshes.
+    staleTime: 0,
+    refetchOnMount: 'always',
     // No recurring poll — refreshed via refetch() at targeted points + websocket events.
     refetchIntervalInBackground: false,
   });
