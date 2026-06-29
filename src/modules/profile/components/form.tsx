@@ -196,17 +196,28 @@ export const MMonthYear = ({
   value,
   onChange,
   allowPresent,
+  error,
 }: {
   value: string;
   onChange: (v: string) => void;
   allowPresent?: boolean;
+  error?: string | null;
 }): JSX.Element => {
   const isPresent = value === 'Present';
   const parts = !value || isPresent ? [] : String(value).trim().split(/\s+/);
-  const mo = parts.length === 2 ? parts[0] : '';
-  const yr = parts.length === 2 ? parts[1] : parts.length === 1 ? parts[0] : '';
-  const compose = (m: string, y: string): string => (y ? (m ? `${m} ${y}` : y) : '');
-  const cy = String(new Date().getFullYear());
+  // A lone token is a month if it's a known month name, otherwise a year — so a month
+  // can be picked BEFORE a year without the year being auto-filled to "now". (BG_061)
+  const isMonth = (s?: string): boolean => !!s && MONTHS_M.includes(s);
+  let mo = '';
+  let yr = '';
+  if (parts.length === 2) {
+    mo = parts[0] ?? '';
+    yr = parts[1] ?? '';
+  } else if (parts.length === 1) {
+    if (isMonth(parts[0])) mo = parts[0] ?? '';
+    else yr = parts[0] ?? '';
+  }
+  const compose = (m: string, y: string): string => (m && y ? `${m} ${y}` : y ? y : m ? m : '');
   return (
     <View style={{ gap: 6 }}>
       <View style={{ flexDirection: 'row', gap: 6 }}>
@@ -216,7 +227,7 @@ export const MMonthYear = ({
             placeholder="Month"
             disabled={isPresent}
             options={['', ...MONTHS_M]}
-            onChange={(m) => onChange(compose(m, yr || cy))}
+            onChange={(m) => onChange(compose(m, yr))}
           />
         </View>
         <View style={{ flex: 1 }}>
@@ -241,6 +252,7 @@ export const MMonthYear = ({
           <Text style={styles.checkLabel}>Currently ongoing (Present)</Text>
         </Touchable>
       ) : null}
+      {error ? <Text style={styles.errText}>{error}</Text> : null}
     </View>
   );
 };

@@ -5,7 +5,7 @@
 // Full-bleed layout (own safe-area handling + scroll body) to match the sibling
 // prototype modules (dashboard/challenges), which do not use <Screen> for their
 // edge-to-edge hero.
-import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useNavigation } from '@react-navigation/native';
@@ -15,7 +15,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 
 import { Skeleton, Touchable } from '@core/components';
-import { showToast } from '@core/utils';
+import { showToast, showAlert } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 
@@ -79,7 +79,7 @@ import type {
   ResumeEntry,
   StudentProfile,
 } from '../types';
-import { MVAL, mDigits10, mFmtPhone, mGrade } from '../validation';
+import { MVAL, dateRangeError, mDigits10, mFmtPhone, mGrade } from '../validation';
 
 type TabKey = 'basic' | 'education' | 'work' | 'skills' | 'awards' | 'admin';
 // Remembers the last-viewed profile tab across navigation within the session, so
@@ -96,10 +96,17 @@ const TABS: { k: TabKey; label: string; icon: ComponentType<IconProps> }[] = [
 const LEVELS = ['Beginner', 'Intermediate', 'Advanced'];
 const LANG_LEVELS = ['Native', 'Fluent', 'Conversational', 'Basic'];
 const MAX_S = 10;
-// Join only the parts that hold a real value — skips '' and the '—' placeholder we send
-// for required-but-empty backend fields, so the view never shows "· —" or "— – —".
+// True only for a value that holds REAL content — not empty and not a dashes-only
+// placeholder ('—', '— – —', '- - -') that the backend sends for required-but-empty
+// fields. Use this everywhere a value is shown so the view never renders bare dashes.
+const isReal = (v?: string): boolean => {
+  const s = (v ?? '').trim();
+  return s.length > 0 && !/^[—–\-·.\s]+$/.test(s);
+};
+// Join only the parts that hold a real value — skips '', '—', and any dashes-only string,
+// so the view never shows "· —" or "— – —".
 const joinReal = (parts: (string | undefined)[], sep: string): string =>
-  parts.filter((v) => v && v !== '—').join(sep);
+  parts.filter(isReal).join(sep);
 // "2026-06-25 07:00:19" → "25 Jun 2026 · 7:00 AM" for the résumé list (BG_047).
 const MONTHS_SHORT = [
   'Jan',
@@ -122,6 +129,86 @@ const fmtWhen = (s?: string): string => {
   const h = Number(hh);
   const h12 = ((h + 11) % 12) + 1;
   return `${Number(d)} ${MONTHS_SHORT[Number(mo) - 1]} ${y} · ${h12}:${mm} ${h >= 12 ? 'PM' : 'AM'}`;
+};
+// A clean filename from a URL/path (matches DocChip's docName) — for duplicate detection.
+const docBaseName = (s: string): string => {
+  const base = (s.split('?')[0] ?? s).split('/').pop() || s;
+  try {
+    return decodeURIComponent(base).trim().toLowerCase();
+  } catch {
+    return base.trim().toLowerCase();
+  }
+};
+// Normalise a filename for duplicate comparison: lower-case + strip the long trailing
+// digit run the backend appends on upload (Marksheet.pdf → Marksheet20260625070019.pdf),
+// so a freshly-picked file still matches its already-saved copy. (BG_033/034/039)
+const normFileName = (raw: string): string => {
+  const s = raw.trim().toLowerCase();
+  const dot = s.lastIndexOf('.');
+  const stem = dot > 0 ? s.slice(0, dot) : s;
+  const ext = dot > 0 ? s.slice(dot) : '';
+  const stripped = stem.replace(/[\s_-]*\d{6,}$/, '');
+  // Never reduce a name to just its extension — a server name that's all digits
+  // (e.g. 20260626070019.pdf) must NOT collapse to ".pdf" and match every other file.
+  return (stripped || stem) + ext;
+};
+// EVERY document-bearing entry across the whole profile (all tabs/sections). Duplicate
+// detection runs globally — the same file can't be attached twice anywhere, e.g. an
+// Education marksheet that's also attached to an Award. (BG_033/034/039)
+type DocEntry = { base: string; file: string | null | undefined; newFile?: { name?: string } };
+const allDocEntries = (D: StudentProfile): DocEntry[] => {
+  const out: DocEntry[] = [];
+  (D.education ?? []).forEach((e, i) => out.push({ base: `education.${i}`, ...e }));
+  (D.experience ?? []).forEach((e, i) => out.push({ base: `experience.${i}`, ...e }));
+  (D.projects ?? []).forEach((p, i) => out.push({ base: `projects.${i}`, ...p }));
+  (D.achievements?.awards ?? []).forEach((a, i) =>
+    out.push({ base: `achievements.awards.${i}`, ...a }),
+  );
+  (D.achievements?.certifications ?? []).forEach((c, i) =>
+    out.push({ base: `achievements.certifications.${i}`, ...c }),
+  );
+  (D.achievements?.activities ?? []).forEach((a, i) =>
+    out.push({ base: `achievements.activities.${i}`, ...a }),
+  );
+  return out;
+};
+// Build a "is this filename already attached anywhere in the profile" checker — warns when
+// re-attaching the same document across ANY section (the file is still attached so Save can
+// block it). (BG_033/034, common)
+const makeDupCheck =
+  (D: StudentProfile) =>
+  (name: string, base: string): boolean => {
+    const target = normFileName(name);
+    if (!target) return false;
+    return allDocEntries(D).some((e) => {
+      if (e.base === base) return false;
+      const raw = e.newFile?.name ? e.newFile.name : e.file ? docBaseName(e.file) : '';
+      return !!raw && normFileName(raw) === target;
+    });
+  };
+// Scan the WHOLE profile for the same document attached in more than one place. Returns the
+// offending (display) filename, or null. Blocks Save so a duplicate is never persisted —
+// including an old (DB) attachment + a newly-uploaded copy of the same file. (BG_033/034/039)
+const findDuplicateDoc = (D: StudentProfile): string | null => {
+  const seen = new Map<string, { name: string; isNew: boolean }>(); // norm name → entry
+  let dup: string | null = null;
+  for (const e of allDocEntries(D)) {
+    if (dup) break;
+    const isNew = !!e.newFile?.name;
+    const raw = isNew ? e.newFile!.name! : e.file ? docBaseName(e.file) : '';
+    if (!raw) continue;
+    const key = normFileName(raw);
+    if (!key) continue;
+    const prev = seen.get(key);
+    // Only flag when at least one side was added/replaced THIS session — two files that
+    // were already saved before (and accepted by the backend) must not block the save.
+    if (prev) {
+      if (isNew || prev.isNew) dup = isNew ? raw : prev.name;
+    } else {
+      seen.set(key, { name: raw, isNew });
+    }
+  }
+  return dup;
 };
 // Fields that need institution approval before they take effect.
 const APPROVAL = new Set([
@@ -166,6 +253,8 @@ const setPath = (root: StudentProfile, path: string, val: unknown): StudentProfi
 const fileFieldHandlers = (
   set: (path: string, val: unknown) => void,
   base: string,
+  // Returns true if a file with this name is already attached elsewhere (BG_033/034).
+  isDuplicate?: (name: string, base: string) => boolean,
 ): {
   onChange: (v: string | null) => void;
   onPick: (f: { uri: string; name: string; type: string } | null) => void;
@@ -175,6 +264,12 @@ const fileFieldHandlers = (
     if (v === null) set(`${base}.fileIds`, []);
   },
   onPick: (f) => {
+    // Warn on a duplicate but STILL attach it — so the Save-time check can block the save
+    // (an old DB attachment + a new upload of the same file must not save silently). The
+    // user removes/replaces one before saving. (BG_033/034/039)
+    if (f && isDuplicate?.(f.name, base)) {
+      showToast('This document is already attached — remove the duplicate before saving');
+    }
     set(`${base}.newFile`, f ?? undefined);
     if (f) set(`${base}.fileIds`, []);
   },
@@ -218,7 +313,7 @@ const HeroBg = ({ width, height }: { width: number; height: number }): JSX.Eleme
 export const ProfileScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
-  const { data } = useProfile();
+  const { data, isFetching } = useProfile();
   const { data: allLangs } = useAllLanguages();
   const languageOptions = useMemo<string[]>(
     () => (allLangs ?? []).map((l: { id: number; name: string }) => l.name),
@@ -234,7 +329,7 @@ export const ProfileScreen = (): JSX.Element => {
   const addVideoMut = useAddVideoResume();
   const delVideoMut = useDeleteVideoResume();
   const picMut = useUpdateProfilePic();
-  const { data: resumesRaw } = useResumes();
+  const { data: resumesRaw, isLoading: resumesLoading } = useResumes();
   const { data: templatesRaw } = useResumeTemplates();
   const genMut = useGenerateResume();
   const updResMut = useUpdateResume();
@@ -247,9 +342,14 @@ export const ProfileScreen = (): JSX.Element => {
   const [draft, setDraft] = useState<StudentProfile | null>(null);
   // Sync the displayed profile from the query on first load AND on every refetch (e.g.
   // after a profile-pic / write invalidation) — but never while editing, so we don't
-  // clobber the in-progress draft.
+  // clobber the in-progress draft. CRITICAL: only sync when the query data OBJECT is new.
+  // Previously this also ran when `editing` flipped to false, overwriting the optimistic
+  // save with the STALE cached profile until the refetch landed — so a just-saved item
+  // (e.g. a new activity) briefly vanished and only reappeared on a later refetch. (BG_035)
+  const lastSynced = useRef<StudentProfile | null>(null);
   useEffect(() => {
-    if (data && !editing) {
+    if (data && !editing && data !== lastSynced.current) {
+      lastSynced.current = data;
       setP(data);
       setOrig(data);
     }
@@ -406,6 +506,7 @@ export const ProfileScreen = (): JSX.Element => {
         add(`education.${i}.institution`, MVAL.required(ed.institution));
         add(`education.${i}.detail`, MVAL.required(ed.detail));
         add(`education.${i}.meta`, MVAL.gradeOpt(ed.meta));
+        add(`education.${i}.to`, dateRangeError(ed.from, ed.to));
       });
     }
     if (tab === 'work') {
@@ -418,6 +519,7 @@ export const ProfileScreen = (): JSX.Element => {
       draft.experience.forEach((ex, i) => {
         add(`experience.${i}.role`, MVAL.required(ex.role));
         add(`experience.${i}.org`, MVAL.required(ex.org));
+        add(`experience.${i}.to`, dateRangeError(ex.from, ex.to));
       });
       draft.projects.forEach((p, i) => {
         add(`projects.${i}.name`, MVAL.required(p.name));
@@ -440,7 +542,10 @@ export const ProfileScreen = (): JSX.Element => {
       draft.achievements.certifications.forEach((c, i) =>
         add(`certs.${i}.name`, MVAL.required(c.name)),
       );
-      draft.achievements.activities.forEach((a, i) => add(`act.${i}.name`, MVAL.required(a.name)));
+      draft.achievements.activities.forEach((a, i) => {
+        add(`act.${i}.name`, MVAL.required(a.name));
+        add(`achievements.activities.${i}.to`, dateRangeError(a.from, a.to));
+      });
     }
     return e;
   }, [editing, draft, tab]);
@@ -451,6 +556,15 @@ export const ProfileScreen = (): JSX.Element => {
     if (!draft || !P || videoUploading) return;
     if (errCount > 0) {
       setTriedSave(true);
+      return;
+    }
+    // Block the save while the same document is attached in more than one place — change or
+    // remove the duplicate first. (BG_033/034/039)
+    const dupName = findDuplicateDoc(draft);
+    if (dupName) {
+      showAlert(
+        `"${dupName}" is attached more than once. Remove or replace the duplicate before saving.`,
+      );
       return;
     }
     const np = clone(draft);
@@ -896,80 +1010,96 @@ export const ProfileScreen = (): JSX.Element => {
         showsVerticalScrollIndicator={false}
         bottomOffset={24}
       >
-        {tab === 'basic' ? (
-          <BasicTab
-            P={P}
-            D={D}
-            editing={editing}
-            set={set}
-            addItem={addItem}
-            rmItem={rmItem}
-            eShow={eShow}
-            verifyField={verifyField}
-            pendingFor={pendingFor}
-            setDoc={setDoc}
-            onAddVideo={pickVideoResume}
-            onRemoveVideo={removeVideoResume}
-            onPlayVideo={setVideoUrl}
-            videoUploading={videoUploading}
-            videoStaged={videoAddedThisSession || videoUploading}
-            languageOptions={languageOptions}
-          />
-        ) : null}
-        {tab === 'education' ? (
-          <EducationTab
-            P={P}
-            D={D}
-            editing={editing}
-            set={set}
-            addItem={addItem}
-            rmItem={rmItem}
-            eShow={eShow}
-            setDoc={setDoc}
-          />
-        ) : null}
-        {tab === 'work' ? (
-          <WorkTab
-            P={P}
-            D={D}
-            editing={editing}
-            set={set}
-            addItem={addItem}
-            rmItem={rmItem}
-            eShow={eShow}
-            setDoc={setDoc}
-          />
-        ) : null}
-        {tab === 'skills' ? (
-          <SkillsTab
-            P={P}
-            D={D}
-            editing={editing}
-            set={set}
-            addItem={addItem}
-            rmItem={rmItem}
-            eShow={eShow}
-          />
-        ) : null}
-        {tab === 'awards' ? (
-          <AwardsTab
-            P={P}
-            D={D}
-            editing={editing}
-            set={set}
-            addItem={addItem}
-            rmItem={rmItem}
-            eShow={eShow}
-            setDoc={setDoc}
-          />
-        ) : null}
-        {tab === 'admin' ? <AdminTab P={P} onUploadDocument={uploadDocument} /> : null}
+        {/* While a save is in flight or the profile is refetching (not while editing),
+            show the body skeleton so every load — including after Save — gives clear
+            loading feedback and the refreshed data lands without a blank screen. */}
+        {!editing && (saveMut.isPending || sectionsMut.isPending || isFetching) ? (
+          <ProfileBodySkeleton />
+        ) : (
+          <>
+            {tab === 'basic' ? (
+              <BasicTab
+                P={P}
+                D={D}
+                editing={editing}
+                set={set}
+                addItem={addItem}
+                rmItem={rmItem}
+                eShow={eShow}
+                verifyField={verifyField}
+                pendingFor={pendingFor}
+                setDoc={setDoc}
+                onAddVideo={pickVideoResume}
+                onRemoveVideo={removeVideoResume}
+                onPlayVideo={setVideoUrl}
+                videoUploading={videoUploading}
+                videoStaged={videoAddedThisSession || videoUploading}
+                languageOptions={languageOptions}
+              />
+            ) : null}
+            {tab === 'education' ? (
+              <EducationTab
+                P={P}
+                D={D}
+                editing={editing}
+                set={set}
+                addItem={addItem}
+                rmItem={rmItem}
+                eShow={eShow}
+                setDoc={setDoc}
+              />
+            ) : null}
+            {tab === 'work' ? (
+              <WorkTab
+                P={P}
+                D={D}
+                editing={editing}
+                set={set}
+                addItem={addItem}
+                rmItem={rmItem}
+                eShow={eShow}
+                setDoc={setDoc}
+              />
+            ) : null}
+            {tab === 'skills' ? (
+              <SkillsTab
+                P={P}
+                D={D}
+                editing={editing}
+                set={set}
+                addItem={addItem}
+                rmItem={rmItem}
+                eShow={eShow}
+              />
+            ) : null}
+            {tab === 'awards' ? (
+              <AwardsTab
+                P={P}
+                D={D}
+                editing={editing}
+                set={set}
+                addItem={addItem}
+                rmItem={rmItem}
+                eShow={eShow}
+                setDoc={setDoc}
+              />
+            ) : null}
+            {tab === 'admin' ? (
+              <AdminTab
+                P={P}
+                onUploadDocument={uploadDocument}
+                uploading={uploadDocMut.isPending}
+              />
+            ) : null}
+          </>
+        )}
       </KeyboardAwareScrollView>
 
       {resume ? (
         <ResumeBuilder
           profile={P}
           resumes={resumes}
+          resumesLoading={resumesLoading}
           templates={resumeTemplates}
           onPersist={persistResume}
           onDelete={deleteResume}
@@ -1128,7 +1258,7 @@ const BasicTab = ({
           <View style={styles.chipsWrap}>
             {P.personal.languages.map((l, i) => (
               <Text key={i} style={styles.softChip}>
-                {l.name} · {l.level}
+                {joinReal([l.name, l.level], ' · ')}
               </Text>
             ))}
           </View>
@@ -1321,12 +1451,13 @@ const BasicTab = ({
             />
             <EInput
               value={g.phone}
-              onChange={(v) => set(`guardians.${i}.phone`, v)}
+              onChange={(v) => set(`guardians.${i}.phone`, v.replace(/\D/g, '').slice(0, 10))}
               error={eShow(`guardians.${i}.phone`)}
               mono
               inputMode="numeric"
               prefix="+91"
-              placeholder="Phone"
+              placeholder="10-digit mobile"
+              maxLength={10}
             />
             <Text style={styles.tinyMuted}>
               Changes are reviewed by the institution before they take effect.
@@ -1485,13 +1616,14 @@ const EducationTab = ({
                   <MMonthYear
                     value={e.to ?? ''}
                     onChange={(v) => set(`education.${i}.to`, v)}
+                    error={eShow(`education.${i}.to`)}
                     allowPresent
                   />
                 </Field>
               </View>
               <MFile
                 file={e.file}
-                {...fileFieldHandlers(set, `education.${i}`)}
+                {...fileFieldHandlers(set, `education.${i}`, makeDupCheck(D))}
                 label="Marksheet / certificate"
               />
             </EditItem>
@@ -1524,9 +1656,11 @@ const EducationTab = ({
             <View style={{ flex: 1, paddingBottom: i < P.education.length - 1 ? 12 : 0 }}>
               <Text style={styles.itemTitle}>{e.institution}</Text>
               <Text style={styles.itemDetail}>{e.detail}</Text>
-              <Text style={styles.itemMeta}>
-                {joinReal([e.meta ? `Grade ${e.meta}` : '', e.period], ' · ')}
-              </Text>
+              {joinReal([isReal(e.meta) ? `Grade ${e.meta}` : '', e.period], ' · ') ? (
+                <Text style={styles.itemMeta}>
+                  {joinReal([isReal(e.meta) ? `Grade ${e.meta}` : '', e.period], ' · ')}
+                </Text>
+              ) : null}
               {e.file && setDoc ? <DocChip file={e.file} onOpen={setDoc} /> : null}
             </View>
           </View>
@@ -1622,6 +1756,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
                   <MMonthYear
                     value={e.to}
                     onChange={(v) => set(`experience.${i}.to`, v)}
+                    error={eShow(`experience.${i}.to`)}
                     allowPresent
                   />
                 </Field>
@@ -1634,7 +1769,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
               />
               <MFile
                 file={e.file}
-                {...fileFieldHandlers(set, `experience.${i}`)}
+                {...fileFieldHandlers(set, `experience.${i}`, makeDupCheck(D))}
                 label="Offer / completion letter"
               />
             </EditItem>
@@ -1705,7 +1840,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
               />
               <MFile
                 file={p.file}
-                {...fileFieldHandlers(set, `projects.${i}`)}
+                {...fileFieldHandlers(set, `projects.${i}`, makeDupCheck(D))}
                 label="Report / documentation"
               />
             </EditItem>
@@ -1920,7 +2055,7 @@ const AwardsTab = ({
               />
               <MFile
                 file={a.file}
-                {...fileFieldHandlers(set, `achievements.awards.${i}`)}
+                {...fileFieldHandlers(set, `achievements.awards.${i}`, makeDupCheck(D))}
                 label="Certificate"
               />
             </EditItem>
@@ -1951,12 +2086,16 @@ const AwardsTab = ({
           >
             <View style={styles.rowWrap}>
               <Text style={[styles.itemTitle, { flex: 1 }]}>{a.title}</Text>
-              <Badge text={a.level} fg={ORANGE.ink} bg={ORANGE.soft} />
+              {a.level && a.level !== '—' ? (
+                <Badge text={a.level} fg={ORANGE.ink} bg={ORANGE.soft} />
+              ) : null}
             </View>
-            <Text style={styles.itemMeta}>
-              {a.org} · {a.year}
-            </Text>
-            <Text style={[styles.bodyText, { marginTop: 5 }]}>{a.desc}</Text>
+            {joinReal([a.org, a.year], ' · ') ? (
+              <Text style={styles.itemMeta}>{joinReal([a.org, a.year], ' · ')}</Text>
+            ) : null}
+            {a.desc && a.desc !== '—' ? (
+              <Text style={[styles.bodyText, { marginTop: 5 }]}>{a.desc}</Text>
+            ) : null}
             {a.file && setDoc ? <DocChip file={a.file} onOpen={setDoc} /> : null}
           </View>
         ))
@@ -1990,7 +2129,7 @@ const AwardsTab = ({
               </View>
               <MFile
                 file={c.file}
-                {...fileFieldHandlers(set, `achievements.certifications.${i}`)}
+                {...fileFieldHandlers(set, `achievements.certifications.${i}`, makeDupCheck(D))}
                 label="Certificate"
               />
             </EditItem>
@@ -2020,13 +2159,18 @@ const AwardsTab = ({
             <View style={styles.rowBetween}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.skillName}>{c.name}</Text>
-                <Text style={styles.itemMeta}>{c.when}</Text>
+                {c.when && c.when !== '—' ? <Text style={styles.itemMeta}>{c.when}</Text> : null}
               </View>
-              <Text
-                style={[styles.statusChip, { color: ST.success, backgroundColor: ST.successSoft }]}
-              >
-                {c.score}
-              </Text>
+              {c.score && c.score !== '—' ? (
+                <Text
+                  style={[
+                    styles.statusChip,
+                    { color: ST.success, backgroundColor: ST.successSoft },
+                  ]}
+                >
+                  {c.score}
+                </Text>
+              ) : null}
             </View>
             {c.file && setDoc ? <DocChip file={c.file} onOpen={setDoc} /> : null}
           </View>
@@ -2072,6 +2216,7 @@ const AwardsTab = ({
                   <MMonthYear
                     value={a.to}
                     onChange={(v) => set(`achievements.activities.${i}.to`, v)}
+                    error={eShow(`achievements.activities.${i}.to`)}
                     allowPresent
                   />
                 </Field>
@@ -2084,7 +2229,7 @@ const AwardsTab = ({
               />
               <MFile
                 file={a.file}
-                {...fileFieldHandlers(set, `achievements.activities.${i}`)}
+                {...fileFieldHandlers(set, `achievements.activities.${i}`, makeDupCheck(D))}
                 label="Proof / certificate"
               />
             </EditItem>
@@ -2128,17 +2273,17 @@ const AwardsTab = ({
                 <View style={{ flex: 1 }}>
                   <View style={styles.rowWrap}>
                     <Text style={styles.itemTitle}>{a.name}</Text>
-                    {a.role ? <Badge text={a.role} fg={TEAL.ink} bg={TEAL.soft} /> : null}
+                    {a.role && a.role !== '—' ? (
+                      <Badge text={a.role} fg={TEAL.ink} bg={TEAL.soft} />
+                    ) : null}
                   </View>
-                  {a.org ? (
+                  {a.org && a.org !== '—' ? (
                     <Text style={[styles.itemDetail, { marginTop: 2 }]}>{a.org}</Text>
                   ) : null}
-                  {a.from || a.to ? (
-                    <Text style={styles.itemMeta}>
-                      {[a.from, a.to].filter(Boolean).join(' – ')}
-                    </Text>
+                  {joinReal([a.from, a.to], ' – ') ? (
+                    <Text style={styles.itemMeta}>{joinReal([a.from, a.to], ' – ')}</Text>
                   ) : null}
-                  {a.desc ? (
+                  {a.desc && a.desc !== '—' ? (
                     <Text style={[styles.bodyText, { marginTop: 5 }]}>{a.desc}</Text>
                   ) : null}
                   {a.file && setDoc ? <DocChip file={a.file} onOpen={setDoc} /> : null}
@@ -2156,9 +2301,11 @@ const AwardsTab = ({
 const AdminTab = ({
   P,
   onUploadDocument,
+  uploading,
 }: {
   P: StudentProfile;
   onUploadDocument: () => void;
+  uploading?: boolean;
 }): JSX.Element => {
   // No API for these yet — show a card only when it actually has data (auto-appears once
   // the backend provides it). Documents always shows (it has a working API).
@@ -2284,11 +2431,11 @@ const AdminTab = ({
         ))}
         <Touchable
           accessibilityLabel="Upload a document"
-          onPress={onUploadDocument}
-          style={styles.uploadDocBtn}
+          onPress={uploading ? () => {} : onUploadDocument}
+          style={[styles.uploadDocBtn, uploading ? { opacity: 0.6 } : null]}
         >
           <Icon.plus size={13} color={T.muted} />
-          <Text style={styles.uploadDocText}>Upload a document</Text>
+          <Text style={styles.uploadDocText}>{uploading ? 'Uploading…' : 'Upload a document'}</Text>
         </Touchable>
       </PCard>
 

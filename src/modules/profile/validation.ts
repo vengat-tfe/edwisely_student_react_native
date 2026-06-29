@@ -69,6 +69,29 @@ export const mGrade = (v: unknown): string => {
   return m ? `${m[1]}${m[2] ?? ''}${m[3] ?? ''}` : '';
 };
 
+// A month+year value ("Jan 2025" / "2025") → a sortable rank (year*12 + monthIndex), or
+// null when there's no year yet or the value is 'Present'/empty.
+export const monthYearRank = (v?: string): number | null => {
+  const s = String(v ?? '').trim();
+  if (!s || s === 'Present') return null;
+  let mo = -1;
+  let yr = -1;
+  for (const p of s.split(/\s+/)) {
+    const mi = MONTHS_M.indexOf(p);
+    if (mi >= 0) mo = mi;
+    else if (/^\d{4}$/.test(p)) yr = Number(p);
+  }
+  if (yr < 0) return null;
+  return yr * 12 + (mo >= 0 ? mo : 0);
+};
+// End date must not precede the start date. Returns an error message or null.
+// Empty sides and an ongoing 'Present' end are always allowed.
+export const dateRangeError = (from?: string, to?: string): string | null => {
+  const f = monthYearRank(from);
+  const t = monthYearRank(to);
+  return f != null && t != null && t < f ? 'End date can’t be before the start date' : null;
+};
+
 export const mDigits10 = (v: unknown): string => {
   const d = String(v ?? '').replace(/\D/g, '');
   return d.length > 10 ? d.slice(-10) : d;
