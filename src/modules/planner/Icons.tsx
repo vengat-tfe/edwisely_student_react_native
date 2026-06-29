@@ -1,7 +1,7 @@
 // Planner icons — react-native-svg with exact prototype path data.
 /* eslint-disable react/display-name -- icon factory returns small stateless SVG components */
 import type { StyleProp, ViewStyle } from 'react-native';
-import Svg, { Circle, Path } from 'react-native-svg';
+import Svg, { Circle, Path, Rect } from 'react-native-svg';
 
 export interface IconProps {
   size?: number;
@@ -46,6 +46,13 @@ export const Icon = {
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
       <Circle cx={12} cy={12} r={9} stroke={color} strokeWidth={strokeWidth} />
       {stroke('M12 7v5l3 2', color, strokeWidth)}
+    </Svg>
+  ),
+  // Calendar (prototype: rect + grid line + two tabs) — used for the Date control.
+  calendar: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      <Rect x={3} y={5} width={18} height={16} rx={2} stroke={color} strokeWidth={strokeWidth} />
+      {stroke('M3 9h18M8 3v4M16 3v4', color, strokeWidth)}
     </Svg>
   ),
   target: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (

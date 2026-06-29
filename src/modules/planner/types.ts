@@ -1,5 +1,8 @@
 // Planner data model (fake — no API yet). Mirrors the prototype.
 
+/** Day-bucket the server placed an active task in (today/tomorrow/this_week/later). */
+export type TaskSection = 'Today' | 'Tomorrow' | 'This week' | 'Later';
+
 export interface PlanItem {
   id: string;
   title: string;
@@ -9,6 +12,8 @@ export interface PlanItem {
   target: string;
   /** ISO deadline when a date was picked (drives overdue), else null. */
   dueISO?: string | null;
+  /** Bucket as separated by the API — UI groups by this (NOT re-derived client-side). */
+  section?: TaskSection;
   done: boolean;
   doneAt?: string | null;
   overdue?: boolean;
@@ -128,11 +133,16 @@ export interface GoalSetInput {
   title: string;
   targetCount: number;
 }
+/** Section the task was added from — sent on insert so the server can bucket a
+ *  date-less task by intent. Only meaningful when due_datetime is null. */
+export type BucketHint = 'today' | 'tomorrow' | 'this_week' | 'later';
+
 export interface TaskInsertInput {
   taskId?: number;
   title: string;
   dueDatetime?: string | null;
   timeOfDay?: string | null;
+  bucketHint?: BucketHint;
 }
 
 export type PlannerStackParamList = {

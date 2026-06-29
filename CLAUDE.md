@@ -209,6 +209,26 @@ layout (no layout jump); a screen uses skeleton **or** `<Loader>`, not both; ref
 pagination / unknown shape / modals always use `<Loader>`. Full rule: `CONVENTIONS.md`
 → "Loading states" → "Skeleton vs `<Loader>`".
 
+**Tab / segment switch must feel instant — flip the highlight first, loader the content.**
+Never let the heavy incoming panel block the tap. The active-tab highlight updates
+**immediately**; the incoming **content** shows a placeholder until it's ready. Pick the
+placeholder to keep "skeleton **or** `<Loader>`, not both" for that screen: if the screen
+already has a content-shaped `…Skeleton` (used for its first paint), **reuse that same
+skeleton** for the switch (e.g. `PlannerScreen` renders `<PlannerSkeleton />` /
+`<PlannerSkeleton goals />`); otherwise show a centered `<Loader>` (in a `tabLoading`
+container: `{ alignItems:'center', justifyContent:'center', paddingVertical:60 }`). Two
+cases by where the delay is:
+
+- **Lazy-data tab** (the tab's query fires on activate) → gate the `<Loader>` on that
+  query's `isPending` (e.g. `CourseDetailScreen`'s materials/practice tabs).
+- **Eager-data tab** (data already cached, so the cost is the **render**, not a fetch) →
+  drive the highlight off the urgent `tab` state but the content off
+  `const deferredTab = useDeferredValue(tab)`, and show the `<Loader>` while
+  `tab !== deferredTab` (e.g. `PlannerScreen`'s Tasks/Weekly-goals). Gate the content on
+  `!switching && deferredTab === …` so the loader replaces (not overlaps) the old panel.
+  Don't fake it with a fixed `setTimeout` — a constant delay is either still janky or
+  needlessly long.
+
 ## Build & repo gotchas (apply on every machine)
 
 - **Brand config is a gitignored copy.** `@brand` → `current-brand/`. After a fresh

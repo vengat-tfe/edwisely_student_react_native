@@ -57,6 +57,7 @@ export const DateTimeModal = ({
       <DateTimePicker
         value={temp}
         mode={mode}
+        is24Hour={false}
         minimumDate={minimumDate}
         maximumDate={maximumDate}
         onChange={(e: DateTimePickerEvent, d?: Date) => {
@@ -95,6 +96,7 @@ export const DateTimeModal = ({
             value={temp}
             mode={mode}
             display="spinner"
+            is24Hour={false}
             minimumDate={minimumDate}
             maximumDate={maximumDate}
             onChange={(_e, d?: Date) => {

@@ -19,6 +19,7 @@ import type {
   PlanItem,
   TaskDTO,
   TaskInsertInput,
+  TaskSection,
   TasksDataDTO,
   WeeklyGoalDataDTO,
   WeeklyGoalsVM,
@@ -70,10 +71,29 @@ const relDay = (datePart: string): string => {
   return `${d} ${MONTHS[m - 1]}`;
 };
 
+/** "HH:MM" (24h) → "h:mm AM/PM" for the list (e.g. "23:59" → "11:59 PM"). */
+const to12 = (hhmm: string): string => {
+  const [h, m] = hhmm.split(':').map(Number);
+  const hr = h ?? 0;
+  const ap = hr < 12 ? 'AM' : 'PM';
+  const hh = ((hr + 11) % 12) + 1;
+  return `${hh}:${String(m ?? 0).padStart(2, '0')} ${ap}`;
+};
+
 const taskLabel = (due: string | null, tod: string | null): string => {
-  const datePart = due ? due.substring(0, 10) : null;
-  if (datePart) return `${relDay(datePart)}${tod ? ` · ${cap(tod)}` : ''}`;
-  return tod ? cap(tod) : 'No date';
+  const rawDate = due ? due.substring(0, 10) : null;
+  // "0000-00-00" is the no-date placeholder we send for a time-without-date task.
+  const hasDate = !!rawDate && rawDate !== '0000-00-00';
+  const timePart = due && due.length >= 16 ? due.substring(11, 16) : null; // "HH:MM"
+  // Priority 1: time_of_day enum present → show the band (date only, ignore the time).
+  if (tod) return hasDate ? `${relDay(rawDate as string)} · ${cap(tod)}` : cap(tod);
+  // Priority 2: no enum → use due_datetime. Show date + AM/PM time when both are present.
+  if (hasDate)
+    return timePart
+      ? `${relDay(rawDate as string)} · ${to12(timePart)}`
+      : relDay(rawDate as string);
+  // No real date but a time (zero-date placeholder) → just the AM/PM time.
+  return timePart ? to12(timePart) : '';
 };
 
 // ── mappers ──
@@ -193,12 +213,17 @@ export const plannerApi = {
   getTasks: (): Promise<PlanItem[]> =>
     api.get<Envelope<TasksDataDTO>>('/my-planner/getTasksData').then((res) => {
       const t = res?.data?.tasks;
+      // Keep the API's own bucket separation — tag each task with its section so the UI
+      // groups by it directly (the server buckets date-less tasks by bucket_hint, which
+      // the client can't re-derive from due_datetime alone).
+      const tag = (arr: TaskDTO[] | undefined, section: TaskSection): PlanItem[] =>
+        (arr ?? []).map((x) => ({ ...mapActiveTask(x), section }));
       const active = [
-        ...(t?.today ?? []),
-        ...(t?.tomorrow ?? []),
-        ...(t?.this_week ?? []),
-        ...(t?.later ?? []),
-      ].map(mapActiveTask);
+        ...tag(t?.today, 'Today'),
+        ...tag(t?.tomorrow, 'Tomorrow'),
+        ...tag(t?.this_week, 'This week'),
+        ...tag(t?.later, 'Later'),
+      ];
       const completed = (res?.data?.completed ?? []).map(mapCompletedTask);
       return [...active, ...completed];
     }),
@@ -212,6 +237,8 @@ export const plannerApi = {
         ...(input.dueDatetime ? { due_datetime: input.dueDatetime } : {}),
         ...(input.timeOfDay ? { time_of_day: input.timeOfDay } : {}),
         ...(input.taskId != null ? { task_id: input.taskId } : {}),
+        // bucket_hint only applies to a fresh insert (edit/task_id doesn't save it).
+        ...(input.taskId == null && input.bucketHint ? { bucket_hint: input.bucketHint } : {}),
       })
       .then((res) => ({ item: mapTaskResponse(res.data), message: res?.message ?? '' })),
 
