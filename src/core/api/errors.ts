@@ -1,7 +1,10 @@
 import axios from 'axios';
 
+import { OFFLINE_MESSAGE } from '../utils/offline';
+
 /** Normalized error every API call throws — modules switch on `kind`, never status codes. */
 export type ApiErrorKind =
+  | 'offline'
   | 'network'
   | 'timeout'
   | 'unauthorized'
@@ -48,6 +51,7 @@ const kindFromStatus = (status: number): ApiErrorKind => {
 };
 
 const messageKeyFor: Record<ApiErrorKind, string> = {
+  offline: 'errors.offline',
   network: 'errors.network',
   timeout: 'errors.timeout',
   unauthorized: 'errors.unauthorized',
@@ -57,6 +61,16 @@ const messageKeyFor: Record<ApiErrorKind, string> = {
   server: 'errors.server',
   unknown: 'errors.unknown',
 };
+
+/** The error thrown (before any request goes out) when the device is offline. `details`
+ *  carries the user-facing copy so any error-display path shows the right message. */
+export const offlineError = (): ApiError =>
+  new ApiError({ kind: 'offline', messageKey: messageKeyFor.offline, details: OFFLINE_MESSAGE });
+
+/** True when an error is the offline one (already alerted by the api layer). Use it in a
+ *  catch to SKIP a screen's own inline/"something went wrong" error for offline. */
+export const isOfflineError = (error: unknown): boolean =>
+  error instanceof ApiError && error.kind === 'offline';
 
 /** Build an ApiError from a numeric status code (used for this backend's IN-BODY errors). */
 export const apiErrorFromStatus = (status: number, serverMessage?: string): ApiError => {

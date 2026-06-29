@@ -5,10 +5,25 @@
  */
 import type { AxiosRequestConfig } from 'axios';
 
+import { getNetworkSnapshot } from '../hooks/useNetwork';
+import { showOfflineAlert } from '../utils/offline';
 import { apiClient } from './client';
-import { normalizeError } from './errors';
+import { normalizeError, offlineError } from './errors';
+
+// Methods that represent a user ACTION (save / submit / send / delete). Offline, these
+// get the "no internet" alert; reads (GET) abort silently — the offline banner + each
+// screen's retry/error state already cover screen loads, so we don't popup on every one.
+const ACTION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 export const request = async <TResponse>(config: AxiosRequestConfig): Promise<TResponse> => {
+  // Block every call while offline so nothing silently hangs/half-runs. Action calls also
+  // alert the user; the thrown offlineError flows through normal error handling so loaders
+  // clean up. (`getNetworkSnapshot` is the cheap module-level NetInfo mirror.)
+  const net = getNetworkSnapshot();
+  if (!net.isConnected || !net.isInternetReachable) {
+    if (ACTION_METHODS.has((config.method ?? 'GET').toUpperCase())) showOfflineAlert();
+    throw offlineError();
+  }
   try {
     const response = await apiClient.request<TResponse>(config);
     return response.data;

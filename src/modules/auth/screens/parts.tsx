@@ -1,6 +1,14 @@
 // Shared presentational pieces for the login + password-reset screens.
 // Styling mirrors the prototype (Student_Mobile_Login_Flow.html) 1:1.
-import { forwardRef, useEffect, useRef, useState } from 'react';
+import {
+  createContext,
+  forwardRef,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -124,25 +132,52 @@ export const Field = ({
 );
 
 /** Styled text input matching the prototype `field` style. */
+/**
+ * Lets the login/reset screen scroll a focused field into view on EVERY focus. The
+ * library's KeyboardAwareScrollView auto-scroll goes stale after a manual scroll +
+ * keyboard dismiss (works only the first time), so the screen provides this callback
+ * and every TextField calls it on focus. Null when no provider is mounted → no-op.
+ */
+type ScrollIntoView = (node: TextInput | null) => void;
+const AutoScrollContext = createContext<ScrollIntoView | null>(null);
+export const AutoScrollProvider = AutoScrollContext.Provider;
+
 export const TextField = forwardRef<TextInput, React.ComponentProps<typeof TextInput>>(
-  ({ style, ...props }, ref) => (
-    // Spread props FIRST, then apply style last so a caller's `style` MERGES with
-    // (never clobbers) the base field style — the bg/border live in styles.input.
-    <TextInput
-      ref={ref}
-      placeholderTextColor={T.mutedSoft}
-      {...props}
-      style={[
-        styles.input,
-        style,
-        // ⚠️ PLATFORM: Android wipes a `secureTextEntry` field on every backspace/
-        // keystroke when a CUSTOM (asset) fontFamily is set — a long-standing RN
-        // Android bug. While hidden the field only shows dots, so fall back to the
-        // system font to avoid it. iOS is unaffected by this.
-        props.secureTextEntry && Platform.OS === 'android' ? styles.secureFix : null,
-      ]}
-    />
-  ),
+  ({ style, onFocus, ...props }, ref) => {
+    const scrollIntoView = useContext(AutoScrollContext);
+    // Keep our OWN handle to the node (for measuring on focus) AND forward to the caller.
+    const localRef = useRef<TextInput | null>(null);
+    const setRef = useCallback(
+      (node: TextInput | null) => {
+        localRef.current = node;
+        if (typeof ref === 'function') ref(node);
+        else if (ref) ref.current = node;
+      },
+      [ref],
+    );
+    return (
+      // Spread props FIRST, then apply style last so a caller's `style` MERGES with
+      // (never clobbers) the base field style — the bg/border live in styles.input.
+      <TextInput
+        ref={setRef}
+        placeholderTextColor={T.mutedSoft}
+        {...props}
+        onFocus={(e) => {
+          scrollIntoView?.(localRef.current);
+          onFocus?.(e);
+        }}
+        style={[
+          styles.input,
+          style,
+          // ⚠️ PLATFORM: Android wipes a `secureTextEntry` field on every backspace/
+          // keystroke when a CUSTOM (asset) fontFamily is set — a long-standing RN
+          // Android bug. While hidden the field only shows dots, so fall back to the
+          // system font to avoid it. iOS is unaffected by this.
+          props.secureTextEntry && Platform.OS === 'android' ? styles.secureFix : null,
+        ]}
+      />
+    );
+  },
 );
 TextField.displayName = 'TextField';
 
@@ -249,6 +284,7 @@ export const OtpRow = ({
   onChange: (next: string[]) => void;
   refs: React.MutableRefObject<(TextInput | null)[]>;
 }): JSX.Element => {
+  const scrollIntoView = useContext(AutoScrollContext);
   const setDigit = (i: number, text: string): void => {
     const digits = text.replace(/\D/g, '');
     const last = value.length - 1;
@@ -292,6 +328,8 @@ export const OtpRow = ({
           value={d}
           onChangeText={(v) => setDigit(i, v)}
           onKeyPress={(e) => onKey(i, e)}
+          // Report focus so the screen keeps the OTP boxes above the keyboard.
+          onFocus={() => scrollIntoView?.(refs.current[i] ?? null)}
           keyboardType="number-pad"
           textContentType="oneTimeCode"
           // Wider than 1 so a pasted/autofilled full code reaches onChangeText; the
