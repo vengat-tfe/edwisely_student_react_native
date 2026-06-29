@@ -1066,14 +1066,14 @@ export const CaseStudyScreen = (): JSX.Element => {
     return (
       <Touchable
         accessibilityLabel="Download report"
+        // Guard a double-tap while a download is in flight, but keep the label/look static —
+        // the download runs silently and the "Report Downloaded" toast confirms completion.
         disabled={downloadingReport}
         onPress={() => void downloadReport()}
-        style={[styles.dlBtn, { opacity: downloadingReport ? 0.6 : 1 }]}
+        style={styles.dlBtn}
       >
         <Icon.arrowDown size={15} color={TONE.solid} />
-        <Text style={styles.dlBtnText}>
-          {downloadingReport ? 'Downloading…' : 'Download report'}
-        </Text>
+        <Text style={styles.dlBtnText}>Download report</Text>
       </Touchable>
     );
   };
