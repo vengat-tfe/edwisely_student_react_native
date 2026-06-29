@@ -285,15 +285,22 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
   // submission_mode 'one_go' → single combined upload; anything else → per-question.
   const mode: AnswerMode = data.submission_mode === 'one_go' ? 'bulk' : 'perq';
   const tabSwitchThreshold = data.proctoring_config?.tab_switch_threshold ?? 0;
-  // Resume when there's prior progress: any question already has a saved text
-  // answer or an uploaded file.
-  const resume = questions.some((q) => Boolean(q.savedAnswer?.trim()) || Boolean(q.savedFileUrl));
+  // Resume when the backend marks the attempt in-progress (resume_test) OR a
+  // question already has a saved answer/file. Honoring resume_test keeps the
+  // "Resume" label consistent with the activity wall, which uses the same flag.
+  const resume =
+    data.resume_test === 1 ||
+    questions.some((q) => Boolean(q.savedAnswer?.trim()) || Boolean(q.savedFileUrl));
 
-  // one_go upload rules (used by the bulk flow; ignored in per-question mode).
+  // Upload rules from the faculty config. formats MUST mirror what the backend
+  // accepts on submit — so we use the API's list verbatim and fall back to PDF
+  // only (NOT the broad prototype list) when it's absent, otherwise the UI would
+  // advertise/allow types (e.g. DOCX) the backend then rejects at submission.
+  const apiFormats = data.one_go_formats?.map((f) => f.toUpperCase()).filter(Boolean) ?? [];
   const upload = {
     maxFiles: data.max_files_allowed ?? base.upload.maxFiles,
     maxSizeMB: data.one_go_max_size_mb ?? base.upload.maxSizeMB,
-    formats: data.one_go_formats?.map((f) => f.toUpperCase()) ?? base.upload.formats,
+    formats: apiFormats.length > 0 ? apiFormats : ['PDF'],
   };
 
   // The test API returns no instructions; keep the prototype guidance but fix the
@@ -305,9 +312,15 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
           upload.maxFiles === 1 ? '1 file' : `Up to ${upload.maxFiles} files`
         }, max ${upload.maxSizeMB} MB each.`
       : undefined;
+  // The mode line reflects the faculty-configured submission_mode (not a generic
+  // "you may do either"), so students know exactly how they'll answer.
+  const modeLine =
+    mode === 'bulk'
+      ? 'Answer on paper, then upload one combined file covering the whole paper at the end.'
+      : 'Answer question by question — type your answer and/or attach a scan for each.';
   const instructions = [
     `This is a subjective (descriptive) assessment with ${questions.length} questions totalling ${totalMarks} marks.`,
-    base.instructions[1],
+    modeLine,
     base.instructions[2],
     uploadLine,
     base.instructions[4],

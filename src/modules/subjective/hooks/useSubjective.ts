@@ -38,14 +38,15 @@ export const useSubjectiveActivities = () =>
   });
 
 /** GET getSubjectiveTest → mapped to the Exam view model (see mapApiToExam).
- *  Silent: an in-body 204 means "attempt over / results generating" (the screen
- *  routes to results), and genuine errors are shown inline via <ErrorState>, so
- *  the global popup would be wrong/redundant here. */
-export const useSubjectiveTest = (questionnaireId: number) =>
+ *  Pass enabled=false to skip the call (e.g. opening straight to results, which
+ *  needs only getStudentSubjectiveTestResults). Silent: an in-body 204 means
+ *  "attempt over / results generating" (the screen routes to results), and genuine
+ *  errors are shown inline via <ErrorState>, so the global popup would be wrong. */
+export const useSubjectiveTest = (questionnaireId: number, enabled = true) =>
   useQuery({
     queryKey: subjectiveKeys.test(questionnaireId),
     queryFn: () => subjectiveApi.getTest(questionnaireId),
-    enabled: Boolean(questionnaireId),
+    enabled: enabled && Boolean(questionnaireId),
     select: mapApiToExam,
     meta: { silent: true },
   });

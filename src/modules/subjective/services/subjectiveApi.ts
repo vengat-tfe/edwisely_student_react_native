@@ -17,7 +17,7 @@
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 
-import { api, apiFor } from '@core/api';
+import { ApiError, api, apiFor } from '@core/api';
 import { pickByEnv } from '@core/config/env';
 
 import type { PickedFile } from '../pickers';
@@ -102,6 +102,24 @@ export interface UploadSheetInput {
   file: PickedFile;
 }
 
+/** Submit result. `expired: true` = the backend returned in-body 204 (test already
+ *  over / submitted) — a normal outcome the screen routes to the receipt, NOT an
+ *  error (so it doesn't log to the console or pop the global error dialog). */
+export interface SubmitOutcome {
+  expired: boolean;
+}
+
+/** Run a submit POST; map an in-body 204 to an `expired` outcome instead of throwing. */
+const submitOrExpired = async (run: () => Promise<unknown>): Promise<SubmitOutcome> => {
+  try {
+    await run();
+    return { expired: false };
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 204) return { expired: true };
+    throw e;
+  }
+};
+
 export const subjectiveApi = {
   // 1. GET getSubjectiveTest → full test (questions, sections, metadata). The body
   //    is FLAT (no { data } wrapper) — see ApiSubjectiveTest.
@@ -162,14 +180,16 @@ export const subjectiveApi = {
     questionId,
     answer,
     files,
-  }: SubmitQuestionInput): Promise<unknown> =>
-    api.post(
-      '/questionnaireSubjective/submitSubjectiveTestQuestion',
-      toForm(
-        { questionnaire_id: questionnaireId, question_id: questionId, answer },
-        (files ?? []).map((file) => ({ key: 'answer_url', file })),
+  }: SubmitQuestionInput): Promise<SubmitOutcome> =>
+    submitOrExpired(() =>
+      api.post(
+        '/questionnaireSubjective/submitSubjectiveTestQuestion',
+        toForm(
+          { questionnaire_id: questionnaireId, question_id: questionId, answer },
+          (files ?? []).map((file) => ({ key: 'answer_url', file })),
+        ),
+        { headers: FORM_HEADERS, timeout: 60000 },
       ),
-      { headers: FORM_HEADERS, timeout: 60000 },
     ),
 
   // 7. POST uploadSubjectiveAnswerSheet → single combined file (bulk mode). 120s.
@@ -181,16 +201,21 @@ export const subjectiveApi = {
     ),
 
   // 8. POST submitSubjectiveTest → final submit. 200 ok · 204 already expired.
-  submitTest: (questionnaireId: number, submissionType: SubmissionTypeValue): Promise<unknown> =>
-    api.post(
-      '/questionnaireSubjective/submitSubjectiveTest',
-      toForm({
-        questionnaire_id: questionnaireId,
-        test_submission_type: submissionType,
-        device: DEVICE,
-        device_details: deviceDetails(),
-      }),
-      { headers: FORM_HEADERS },
+  submitTest: (
+    questionnaireId: number,
+    submissionType: SubmissionTypeValue,
+  ): Promise<SubmitOutcome> =>
+    submitOrExpired(() =>
+      api.post(
+        '/questionnaireSubjective/submitSubjectiveTest',
+        toForm({
+          questionnaire_id: questionnaireId,
+          test_submission_type: submissionType,
+          device: DEVICE,
+          device_details: deviceDetails(),
+        }),
+        { headers: FORM_HEADERS },
+      ),
     ),
 
   // 9. GET getStudentSubjectiveTestResults (results Lambda) → graded/submitted

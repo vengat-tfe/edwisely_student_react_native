@@ -5,7 +5,6 @@ import { useEffect, useState, type ReactNode } from 'react';
 import {
   BackHandler,
   KeyboardAvoidingView,
-  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -13,12 +12,13 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import * as FileSystem from 'expo-file-system';
 import * as Print from 'expo-print';
-import * as Sharing from 'expo-sharing';
 
-import { Touchable } from '@core/components';
-import { showToast } from '@core/utils';
+import { Skeleton, Touchable } from '@core/components';
+import { showConfirm, showToast } from '@core/utils';
 
+import { saveLocalFile } from '../download';
 import { Icon } from '../Icons';
 import { FONTS, inkOn, ORANGE, serifBold, ST, T, TEAL, type Tone } from '../theme';
 import type { ResumeEntry, StudentProfile } from '../types';
@@ -52,6 +52,11 @@ const TEMPLATES: Template[] = [
   },
 ];
 
+// Join only the parts that hold a real value — drops '', '—' and whitespace so the
+// résumé preview / PDF never show blank lines, stray "·" or "— – —". (BG_040 / BG_042)
+const joinR = (parts: (string | undefined)[], sep: string): string =>
+  parts.filter((v): v is string => !!v && v !== '—' && v.trim() !== '').join(sep);
+
 interface Section {
   k: string;
   label: string;
@@ -61,6 +66,7 @@ interface Section {
 export const ResumeBuilder = ({
   profile,
   resumes,
+  resumesLoading,
   templates,
   onPersist,
   onDelete,
@@ -68,6 +74,8 @@ export const ResumeBuilder = ({
 }: {
   profile: StudentProfile;
   resumes: ResumeEntry[];
+  /** True while the résumé list is loading for the first time — show a skeleton list. */
+  resumesLoading?: boolean;
   templates: { id: number; name: string; category?: string; template_key?: string }[];
   /** Save to backend (generate / draft / update); resolves the backend id + PDF url. */
   onPersist: (args: {
@@ -121,6 +129,10 @@ export const ResumeBuilder = ({
   const [done, setDone] = useState(false);
   const [name, setName] = useState('');
   const [resumeId, setResumeId] = useState<number | null>(null);
+  // The template the current `resumeId` was last saved under. If the user switches to a
+  // different template and saves, we fork a NEW résumé instead of overwriting the existing
+  // one — so each template keeps its own saved version. (BG_052)
+  const [savedTpl, setSavedTpl] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
 
@@ -137,22 +149,51 @@ export const ResumeBuilder = ({
 
   const T2 = TEMPLATES.find((t) => t.k === tpl) ?? TEMPLATES[0]!;
   const AC = T2.accent;
+  // Only offer the templates the BACKEND actually ships (it builds the PDF) — don't show
+  // styles it can't generate. Falls back to all while the template list is still loading.
+  const matchesBackend = (key: string): boolean => {
+    const k = key.toLowerCase();
+    const lc = (s?: string): string => (s ?? '').toLowerCase();
+    return templates.some(
+      (t) =>
+        lc(t.category) === k ||
+        lc(t.template_key).includes(k) ||
+        lc(t.name).includes(k) ||
+        lc(t.name).replace(/[\s_]/g, '').includes(k),
+    );
+  };
+  const matchedTemplates = TEMPLATES.filter((t) => matchesBackend(t.k));
+  const shownTemplates = matchedTemplates.length ? matchedTemplates : TEMPLATES;
   const has = (k: string): boolean => on.has(k);
-  const toggleSection = (k: string): void =>
+  const setSectionOn = (k: string, v: boolean): void =>
     setOn((s) => {
       const n = new Set(s);
-      if (n.has(k)) n.delete(k);
-      else n.add(k);
+      if (v) n.add(k);
+      else n.delete(k);
       return n;
     });
-  const toggleItem = (k: string, i: number): void =>
-    setPick((prev) => {
-      const arr = [...(prev[k] ?? [])];
-      arr[i] = !arr[i];
-      return { ...prev, [k]: arr };
-    });
-  const setAll = (k: string, v: boolean): void =>
+  const toggleSection = (k: string): void => {
+    const turningOn = !on.has(k);
+    setSectionOn(k, turningOn);
+    // Turning a section on with no items selected → include all of them (so it's never
+    // "on" with nothing inside). (BG_045)
+    const sec = SECTIONS.find((x) => x.k === k);
+    if (turningOn && sec?.items && !(pick[k] ?? []).some(Boolean)) {
+      setPick((prev) => ({ ...prev, [k]: (sec.items ?? []).map(() => true) }));
+    }
+  };
+  // Toggling items keeps the parent section in sync: any item on → section on; the last
+  // item off → section off. (BG_045)
+  const toggleItem = (k: string, i: number): void => {
+    const arr = [...(pick[k] ?? [])];
+    arr[i] = !arr[i];
+    setPick((prev) => ({ ...prev, [k]: arr }));
+    setSectionOn(k, arr.some(Boolean));
+  };
+  const setAll = (k: string, v: boolean): void => {
     setPick((prev) => ({ ...prev, [k]: (prev[k] ?? []).map(() => v) }));
+    setSectionOn(k, v);
+  };
   const selCount = (k: string): number => {
     const a = pick[k];
     return a ? a.filter(Boolean).length : 0;
@@ -164,6 +205,7 @@ export const ResumeBuilder = ({
 
   const startNew = (): void => {
     setResumeId(null);
+    setSavedTpl(null);
     setName('');
     setTpl('classic');
     setOn(new Set(SECTIONS.map((s) => s.k)));
@@ -174,6 +216,9 @@ export const ResumeBuilder = ({
     setName(r.name);
     const t = TEMPLATES.find((x) => x.label === r.template);
     if (t) setTpl(t.k);
+    // Remember this résumé's template so re-saving with the same template updates it, but
+    // switching templates forks a new version. (BG_052)
+    setSavedTpl(t ? t.k : null);
     // Restore the saved selection (which sections + items were included).
     const sel = r.selection;
     if (sel) {
@@ -205,8 +250,24 @@ export const ResumeBuilder = ({
     setStep('preview');
   };
   const removeResume = (r: ResumeEntry): void => {
-    if (r.resumeId != null) void onDelete(r.resumeId);
+    if (r.resumeId == null) return;
+    const id = r.resumeId;
+    // Confirm before deleting — avoids accidental loss. (BG_056)
+    showConfirm({
+      title: 'Delete résumé',
+      message: `Delete "${r.name}"? This can't be undone.`,
+      confirmText: 'Delete',
+      cancelText: 'Cancel',
+      destructive: true,
+      onConfirm: () => void onDelete(id),
+    });
   };
+
+  // A change to the template or selection makes any prior "Downloaded ✓" stale → reset
+  // the download state so it reflects the current choice. (BG_050)
+  useEffect(() => {
+    setDone(false);
+  }, [tpl, on, pick]);
 
   // Documented `selection` schema (RESUME_API_HANDOFF.md): flat include_* flags plus
   // *_ids per section. The pick[] booleans line up with each P array (same order), so
@@ -253,18 +314,27 @@ export const ResumeBuilder = ({
     return m?.id ?? templates[0]?.id ?? 1;
   };
 
+  // Send the existing id to UPDATE the same résumé — UNLESS the template changed since it
+  // was last saved, in which case omit the id so the backend creates a NEW version and the
+  // previous template's résumé is preserved. (BG_052)
+  const persistId = (): number | undefined => {
+    const forkNew = resumeId != null && savedTpl != null && savedTpl !== tpl;
+    return forkNew ? undefined : (resumeId ?? undefined);
+  };
+
   const persist = async (status: 'saved' | 'draft'): Promise<void> => {
     if (saving) return;
     setSaving(true);
     try {
       const res = await onPersist({
-        resumeId: resumeId ?? undefined,
+        resumeId: persistId(),
         templateId: resolveTemplateId(),
         title: name.trim() || 'My Resume',
         selection: buildSelection(),
         draft: status === 'draft',
       });
       if (res?.resumeId != null) setResumeId(res.resumeId);
+      setSavedTpl(tpl);
       setSavedMsg(status === 'draft' ? 'Saved to drafts' : 'Résumé saved');
       setTimeout(() => setSavedMsg(''), 2200);
     } catch {
@@ -284,25 +354,36 @@ export const ResumeBuilder = ({
       // Regenerate on the backend so the PDF reflects the current template/selection,
       // then open the returned S3 url (the real templated PDF).
       const res = await onPersist({
-        resumeId: resumeId ?? undefined,
+        resumeId: persistId(),
         templateId: resolveTemplateId(),
         title: name.trim() || 'My Resume',
         selection: buildSelection(),
         draft: true,
       });
       if (res?.resumeId != null) setResumeId(res.resumeId);
+      setSavedTpl(tpl);
       setDone(true);
+      // A nice filename for the saved PDF.
+      const fileName = `${(name.trim() || 'My Resume').replace(/[^\w.-]+/g, '_')}.pdf`;
+      // Use the REAL backend PDF for the chosen template; only render locally if the
+      // backend didn't return one.
+      let uri: string;
       if (res?.pdfUrl) {
-        await Linking.openURL(res.pdfUrl);
+        const dl = await FileSystem.downloadAsync(res.pdfUrl, FileSystem.cacheDirectory + fileName);
+        uri = dl.uri;
       } else {
-        // Fallback: local render if the backend didn't return a url.
-        const { uri } = await Print.printToFileAsync({
+        const printed = await Print.printToFileAsync({
           html: buildHtml(P, T2, has, keep, selCount),
         });
-        if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(uri);
+        uri = printed.uri;
       }
+      // Save to a real device location (Android: chosen folder / Downloads via SAF;
+      // iOS: Save to Files). Shared with the document preview so downloads behave the
+      // same everywhere — never a browser redirect. (BG_046)
+      const ok = await saveLocalFile(uri, fileName, 'application/pdf');
+      showToast(ok ? 'Saved to your device' : 'Download was cancelled');
     } catch {
-      showToast('Could not open the PDF');
+      showToast('Could not download the PDF');
     } finally {
       setSaving(false);
     }
@@ -416,7 +497,7 @@ export const ResumeBuilder = ({
                                 <Text style={styles.resumeName} numberOfLines={1}>
                                   {r.name}
                                 </Text>
-                                <Text style={styles.resumeMeta}>
+                                <Text style={styles.resumeMeta} numberOfLines={1}>
                                   {r.template} · {r.updated}
                                   {r.status === 'draft' ? ' · draft' : ''}
                                 </Text>
@@ -441,7 +522,9 @@ export const ResumeBuilder = ({
                       </View>
                     );
                   })}
-                  {resumes.length === 0 ? (
+                  {resumesLoading && resumes.length === 0 ? (
+                    <ResumeListSkeleton />
+                  ) : resumes.length === 0 ? (
                     <Text style={styles.emptyText}>
                       No résumés yet. Create your first one above.
                     </Text>
@@ -460,7 +543,7 @@ export const ResumeBuilder = ({
                     showsHorizontalScrollIndicator={false}
                     contentContainerStyle={{ gap: 12 }}
                   >
-                    {TEMPLATES.map((t) => {
+                    {shownTemplates.map((t) => {
                       const sel = tpl === t.k;
                       return (
                         <Touchable
@@ -509,9 +592,7 @@ export const ResumeBuilder = ({
                       );
                     })}
                   </ScrollView>
-                  <Text style={styles.tplCount}>
-                    {TEMPLATES.length} templates · more added regularly
-                  </Text>
+                  <Text style={styles.tplCount}>{shownTemplates.length} templates</Text>
                 </>
               ) : null}
 
@@ -633,13 +714,15 @@ export const ResumeBuilder = ({
                       {P.identity.name}
                     </Text>
                     <Text style={styles.pvContact}>
-                      {P.contact.collegeEmail} · {P.contact.phone}
+                      {joinR([P.contact.collegeEmail, P.contact.phone], ' · ')}
                     </Text>
-                    <Text style={[styles.pvLinks, { color: AC.ink }]}>
-                      {P.links.github} · {P.links.linkedin}
-                    </Text>
+                    {joinR([P.links.github, P.links.linkedin], ' · ') ? (
+                      <Text style={[styles.pvLinks, { color: AC.ink }]}>
+                        {joinR([P.links.github, P.links.linkedin], ' · ')}
+                      </Text>
+                    ) : null}
                   </View>
-                  {has('summary') ? (
+                  {has('summary') && joinR([P.summary], '') ? (
                     <PvBlock title="Summary" ink={AC.ink}>
                       <Text style={styles.pvBody}>{P.summary}</Text>
                     </PvBlock>
@@ -659,12 +742,14 @@ export const ResumeBuilder = ({
                     <PvBlock title="Experience" ink={AC.ink}>
                       {keep('experience', P.experience).map((e, i) => (
                         <View key={i} style={{ marginBottom: 6 }}>
-                          <Text style={styles.pvItemTitle}>
-                            {e.role} · {e.org}
+                          <Text style={styles.pvItemTitle} numberOfLines={2}>
+                            {joinR([e.role, e.org], ' · ')}
                           </Text>
-                          <Text style={styles.pvItemMeta}>
-                            {e.from} – {e.to} · {e.location}
-                          </Text>
+                          {joinR([joinR([e.from, e.to], ' – '), e.location], ' · ') ? (
+                            <Text style={styles.pvItemMeta}>
+                              {joinR([joinR([e.from, e.to], ' – '), e.location], ' · ')}
+                            </Text>
+                          ) : null}
                           {(e.bullets ?? []).map((b, bi) => (
                             <Text key={bi} style={styles.pvBullet}>
                               • {b}
@@ -678,8 +763,11 @@ export const ResumeBuilder = ({
                     <PvBlock title="Projects" ink={AC.ink}>
                       {keep('projects', P.projects).map((pr, i) => (
                         <View key={i} style={{ marginBottom: 6 }}>
-                          <Text style={styles.pvItemTitle}>
-                            {pr.name} <Text style={styles.pvItemMeta}>· {pr.tech}</Text>
+                          <Text style={styles.pvItemTitle} numberOfLines={2}>
+                            {pr.name}
+                            {pr.tech && pr.tech !== '—' ? (
+                              <Text style={styles.pvItemMeta}> · {pr.tech}</Text>
+                            ) : null}
                           </Text>
                           {(pr.bullets ?? []).map((b, bi) => (
                             <Text key={bi} style={styles.pvBullet}>
@@ -694,10 +782,14 @@ export const ResumeBuilder = ({
                     <PvBlock title="Education" ink={AC.ink}>
                       {keep('education', P.education).map((e, i) => (
                         <View key={i} style={{ marginBottom: 4 }}>
-                          <Text style={styles.pvItemTitle}>{e.institution}</Text>
-                          <Text style={styles.pvItemMeta}>
-                            {e.detail} · {e.meta} · {e.period}
+                          <Text style={styles.pvItemTitle} numberOfLines={2}>
+                            {e.institution}
                           </Text>
+                          {joinR([e.detail, e.meta, e.period], ' · ') ? (
+                            <Text style={styles.pvItemMeta}>
+                              {joinR([e.detail, e.meta, e.period], ' · ')}
+                            </Text>
+                          ) : null}
                         </View>
                       ))}
                     </PvBlock>
@@ -706,7 +798,7 @@ export const ResumeBuilder = ({
                     <PvBlock title="Certifications" ink={AC.ink}>
                       {keep('certs', P.achievements.certifications).map((c, i) => (
                         <Text key={i} style={styles.pvBullet}>
-                          • {c.name} — {c.score} ({c.when})
+                          • {joinR([c.name, c.score, c.when], ' — ')}
                         </Text>
                       ))}
                     </PvBlock>
@@ -715,7 +807,7 @@ export const ResumeBuilder = ({
                     <PvBlock title="Achievements" ink={AC.ink}>
                       {keep('achievements', P.achievements.awards).map((a, i) => (
                         <Text key={i} style={styles.pvBullet}>
-                          • {a.title} — {a.org} ({a.year})
+                          • {joinR([a.title, a.org, a.year], ' — ')}
                         </Text>
                       ))}
                     </PvBlock>
@@ -823,7 +915,26 @@ const PvBlock = ({
   </View>
 );
 
-// Minimal HTML for the printed PDF — selected sections only.
+// Placeholder rows shaped like résumé list items, shown while the list loads.
+const ResumeListSkeleton = (): JSX.Element => (
+  <View style={{ gap: 9 }}>
+    <Skeleton width={90} height={11} radius={4} color={T.surfaceAlt} style={{ marginBottom: 2 }} />
+    {[0, 1, 2].map((i) => (
+      <View key={i} style={styles.resumeRow}>
+        <Skeleton width={38} height={38} radius={10} color={T.surfaceAlt} />
+        <View style={{ flex: 1, gap: 7 }}>
+          <Skeleton width={`${62 - i * 8}%`} height={13} radius={4} color={T.surfaceAlt} />
+          <Skeleton width={`${42 - i * 6}%`} height={10} radius={3} color={T.surfaceAlt} />
+        </View>
+      </View>
+    ))}
+  </View>
+);
+
+// Printed-PDF HTML, styled PER TEMPLATE so each downloaded résumé looks distinct
+// (the backend returns the same PDF for every template). Differences: font (serif/sans),
+// accent colour, header treatment, section-heading style, and a sidebar layout for
+// two-column. (BG_053 / BG_055)
 const buildHtml = (
   P: StudentProfile,
   tpl: Template,
@@ -835,78 +946,113 @@ const buildHtml = (
   const esc = (s: string): string =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const ac = tpl.accent.solid;
-  const parts: string[] = [];
-  parts.push(
-    `<h1 style="margin:0;color:#1A1622;font-family:${tpl.serif ? 'Georgia,serif' : 'Arial,sans-serif'}">${esc(P.identity.name)}</h1>`,
-  );
-  parts.push(
-    `<div style="font-size:12px;color:#6B6478">${esc(P.contact.collegeEmail)} · ${esc(P.contact.phone)}</div>`,
-  );
-  parts.push(
-    `<div style="font-size:11px;color:${ac}">${esc(P.links.github)} · ${esc(P.links.linkedin)}</div><hr/>`,
-  );
-  const head = (t: string): string =>
-    `<h3 style="color:${ac};text-transform:uppercase;font-size:12px;margin:12px 0 4px">${t}</h3>`;
-  if (has('summary'))
-    parts.push(head('Summary') + `<p style="font-size:12px">${esc(P.summary)}</p>`);
-  if (has('skills') && selCount('skills') > 0)
-    parts.push(
-      head('Skills') +
-        `<p style="font-size:12px">${keep('skills', flatSkills)
-          .map((s) => esc(s.name))
-          .join(', ')}</p>`,
-    );
-  if (has('experience') && selCount('experience') > 0)
-    parts.push(
-      head('Experience') +
-        keep('experience', P.experience)
-          .map(
-            (e) =>
-              `<div style="margin-bottom:6px"><b>${esc(e.role)} · ${esc(e.org)}</b><br/><span style="font-size:11px;color:#6B6478">${esc(e.from)} – ${esc(e.to)} · ${esc(e.location)}</span>${(e.bullets ?? []).map((b) => `<div style="font-size:12px">• ${esc(b)}</div>`).join('')}</div>`,
-          )
-          .join(''),
-    );
-  if (has('projects') && selCount('projects') > 0)
-    parts.push(
-      head('Projects') +
-        keep('projects', P.projects)
-          .map(
-            (p) =>
-              `<div style="margin-bottom:6px"><b>${esc(p.name)}</b> <span style="font-size:11px;color:#6B6478">· ${esc(p.tech)}</span>${(p.bullets ?? []).map((b) => `<div style="font-size:12px">• ${esc(b)}</div>`).join('')}</div>`,
-          )
-          .join(''),
-    );
-  if (has('education') && selCount('education') > 0)
-    parts.push(
-      head('Education') +
-        keep('education', P.education)
-          .map(
-            (e) =>
-              `<div style="margin-bottom:4px"><b>${esc(e.institution)}</b><br/><span style="font-size:11px;color:#6B6478">${esc(e.detail)} · ${esc(e.meta)} · ${esc(e.period)}</span></div>`,
-          )
-          .join(''),
-    );
-  if (has('certs') && selCount('certs') > 0)
-    parts.push(
-      head('Certifications') +
-        keep('certs', P.achievements.certifications)
-          .map(
-            (c) =>
-              `<div style="font-size:12px">• ${esc(c.name)} — ${esc(c.score)} (${esc(c.when)})</div>`,
-          )
-          .join(''),
-    );
-  if (has('achievements') && selCount('achievements') > 0)
-    parts.push(
-      head('Achievements') +
-        keep('achievements', P.achievements.awards)
-          .map(
-            (a) =>
-              `<div style="font-size:12px">• ${esc(a.title)} — ${esc(a.org)} (${esc(a.year)})</div>`,
-          )
-          .join(''),
-    );
-  return `<html><head><meta name="viewport" content="width=device-width"/></head><body style="font-family:Arial,sans-serif;padding:28px;color:#33303B">${parts.join('')}</body></html>`;
+  const acInk = tpl.accent.ink;
+  const k = tpl.k;
+  const font = tpl.serif ? 'Georgia, "Times New Roman", serif' : 'Helvetica, Arial, sans-serif';
+
+  // ── section content (inner HTML, no heading) ──
+  const cSummary = (): string =>
+    `<div style="font-size:12px;line-height:1.5">${esc(P.summary)}</div>`;
+  const cSkills = (): string =>
+    `<div style="font-size:12px;line-height:1.6">${keep('skills', flatSkills)
+      .map((s) => esc(s.name))
+      .join(', ')}</div>`;
+  const cExp = (): string =>
+    keep('experience', P.experience)
+      .map((e) => {
+        const meta = joinR([joinR([e.from, e.to], ' – '), e.location], ' · ');
+        return `<div style="margin-bottom:7px"><div style="font-weight:700">${esc(joinR([e.role, e.org], ' · '))}</div>${meta ? `<div style="font-size:11px;color:#6B6478">${esc(meta)}</div>` : ''}${(e.bullets ?? []).map((b) => `<div style="font-size:12px;margin-left:8px">• ${esc(b)}</div>`).join('')}</div>`;
+      })
+      .join('');
+  const cProj = (): string =>
+    keep('projects', P.projects)
+      .map(
+        (p) =>
+          `<div style="margin-bottom:7px"><div style="font-weight:700">${esc(p.name)}${p.tech && p.tech !== '—' ? ` <span style="font-weight:400;font-size:11px;color:#6B6478">· ${esc(p.tech)}</span>` : ''}</div>${(p.bullets ?? []).map((b) => `<div style="font-size:12px;margin-left:8px">• ${esc(b)}</div>`).join('')}</div>`,
+      )
+      .join('');
+  const cEdu = (): string =>
+    keep('education', P.education)
+      .map((e) => {
+        const meta = joinR([e.detail, e.meta, e.period], ' · ');
+        return `<div style="margin-bottom:5px"><div style="font-weight:700">${esc(e.institution)}</div>${meta ? `<div style="font-size:11px;color:#6B6478">${esc(meta)}</div>` : ''}</div>`;
+      })
+      .join('');
+  const cCerts = (): string =>
+    keep('certs', P.achievements.certifications)
+      .map(
+        (c) =>
+          `<div style="font-size:12px;margin-bottom:2px">• ${esc(joinR([c.name, c.score, c.when], ' — '))}</div>`,
+      )
+      .join('');
+  const cAchv = (): string =>
+    keep('achievements', P.achievements.awards)
+      .map(
+        (a) =>
+          `<div style="font-size:12px;margin-bottom:2px">• ${esc(joinR([a.title, a.org, a.year], ' — '))}</div>`,
+      )
+      .join('');
+
+  // ── per-template section heading ──
+  const sh = (t: string): string => {
+    if (k === 'modern')
+      return `<h3 style="color:${ac};font-size:12px;letter-spacing:.5px;margin:14px 0 5px;border-left:3px solid ${ac};padding-left:7px;text-transform:uppercase">${t}</h3>`;
+    if (k === 'minimal')
+      return `<h3 style="color:#444;font-size:11px;letter-spacing:2px;font-weight:600;margin:16px 0 6px;text-transform:uppercase">${t}</h3>`;
+    if (k === 'academic')
+      return `<h3 style="color:${acInk};font-size:13px;text-align:center;font-variant:small-caps;letter-spacing:1px;margin:14px 0 5px;border-bottom:1px solid ${ac}33;padding-bottom:2px">${t}</h3>`;
+    if (k === 'compact')
+      return `<h3 style="color:${ac};font-size:11px;letter-spacing:.5px;margin:9px 0 3px;text-transform:uppercase">${t}</h3>`;
+    return `<h3 style="color:${ac};font-size:12px;text-transform:uppercase;letter-spacing:.5px;margin:13px 0 4px;border-bottom:2px solid ${ac};padding-bottom:2px">${t}</h3>`;
+  };
+  const sec = (key: string, t: string, content: () => string): string =>
+    has(key) && (key === 'summary' ? !!joinR([P.summary], '') : selCount(key) > 0)
+      ? sh(t) + content()
+      : '';
+
+  // ── per-template header ──
+  const name = esc(P.identity.name);
+  const contact = esc(joinR([P.contact.collegeEmail, P.contact.phone], ' · '));
+  const links = joinR([P.links.github, P.links.linkedin], ' · ');
+  const linksHtml = links ? esc(links) : '';
+  let header: string;
+  if (k === 'modern') {
+    header = `<div style="background:${ac};color:#fff;padding:20px 24px;margin:-28px -28px 16px"><h1 style="margin:0;font-size:26px">${name}</h1><div style="font-size:12px;opacity:.92;margin-top:3px">${contact}${linksHtml ? ` · ${linksHtml}` : ''}</div></div>`;
+  } else if (k === 'compact') {
+    header = `<div style="border-bottom:1.5px solid ${ac};padding-bottom:6px;margin-bottom:8px"><h1 style="margin:0;font-size:20px">${name}</h1><div style="font-size:11px;color:#6B6478">${contact}${linksHtml ? ` · ${linksHtml}` : ''}</div></div>`;
+  } else if (k === 'minimal') {
+    header = `<div style="margin-bottom:20px"><h1 style="margin:0;font-size:28px;font-weight:400;letter-spacing:1px">${name}</h1><div style="font-size:11px;color:#888;margin-top:6px">${contact}${linksHtml ? ` · ${linksHtml}` : ''}</div></div>`;
+  } else if (k === 'academic') {
+    header = `<div style="text-align:center;border-bottom:3px double ${ac};padding-bottom:10px;margin-bottom:14px"><h1 style="margin:0;font-size:25px">${name}</h1><div style="font-size:12px;color:#6B6478;margin-top:4px">${contact}</div>${linksHtml ? `<div style="font-size:11px;color:${ac}">${linksHtml}</div>` : ''}</div>`;
+  } else {
+    header = `<div style="text-align:center;border-bottom:2px solid ${ac};padding-bottom:10px;margin-bottom:14px"><h1 style="margin:0;font-size:26px">${name}</h1><div style="font-size:12px;color:#6B6478;margin-top:4px">${contact}</div>${linksHtml ? `<div style="font-size:11px;color:${ac}">${linksHtml}</div>` : ''}</div>`;
+  }
+
+  // ── body layout ──
+  let body: string;
+  if (k === 'twocol') {
+    const left =
+      sec('skills', 'Skills', cSkills) +
+      sec('education', 'Education', cEdu) +
+      sec('certs', 'Certifications', cCerts);
+    const right =
+      sec('summary', 'Summary', cSummary) +
+      sec('experience', 'Experience', cExp) +
+      sec('projects', 'Projects', cProj) +
+      sec('achievements', 'Achievements', cAchv);
+    body = `<table style="width:100%;border-collapse:collapse"><tr><td style="width:34%;vertical-align:top;padding-right:18px">${left}</td><td style="vertical-align:top">${right}</td></tr></table>`;
+  } else {
+    body =
+      sec('summary', 'Summary', cSummary) +
+      sec('skills', 'Skills', cSkills) +
+      sec('experience', 'Experience', cExp) +
+      sec('projects', 'Projects', cProj) +
+      sec('education', 'Education', cEdu) +
+      sec('certs', 'Certifications', cCerts) +
+      sec('achievements', 'Achievements', cAchv);
+  }
+
+  return `<html><head><meta name="viewport" content="width=device-width"/></head><body style="font-family:${font};padding:28px;color:#2B2833;max-width:760px;margin:0 auto">${header}${body}</body></html>`;
 };
 
 const styles = StyleSheet.create({

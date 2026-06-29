@@ -1,15 +1,14 @@
 // Server state for the Case Study module.
 //  • useAssignmentDetail  — one-shot read for the launch tile (studentViewCaseStudies)
-//  • useGroupDetails      — the polled (15s) source of truth that drives the whole
-//                           flow (viewGroupDetails). refetch() forces an immediate
-//                           poll and resets the interval timer.
+//  • useGroupDetails      — viewGroupDetails, the source of truth for the flow. The old
+//                           recurring 15s poll is removed; it now refreshes on demand
+//                           (initial load, reconnect, after submit) and is bridged from
+//                           the websocket `status` events (see CaseStudyScreen).
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 
 import { adaptStudentView } from '../data/adapters';
 import { caseStudyApi, type RawActivity, type RawGroupDetails } from '../services/caseStudyApi';
 import type { CaseItem } from '../types';
-
-export const POLL_MS = 15_000;
 
 export const caseStudyKeys = {
   all: ['casestudy'] as const,
@@ -30,17 +29,24 @@ export const useAssignmentDetail = (assignmentId: number): UseQueryResult<CaseIt
     queryKey: caseStudyKeys.detail(assignmentId),
     queryFn: async (): Promise<CaseItem[]> =>
       adaptStudentView(await caseStudyApi.assignmentDetail(assignmentId)),
+    // Open the case study → always hit studentViewCaseStudies fresh, never the 15s-stale
+    // cache. Each entry mounts this query anew, so 'always' fires the API on every open.
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
 
 export const useGroupDetails = (
   assignmentId: number,
   enabled: boolean,
-  polling: boolean,
 ): UseQueryResult<RawGroupDetails> =>
   useQuery({
     queryKey: caseStudyKeys.group(assignmentId),
     queryFn: () => caseStudyApi.viewGroupDetails(assignmentId),
     enabled,
-    refetchInterval: polling ? POLL_MS : false,
+    // Open the case study → always hit viewGroupDetails fresh on entry (not the 15s-stale
+    // cache), in addition to the targeted refetch()/websocket-driven refreshes.
+    staleTime: 0,
+    refetchOnMount: 'always',
+    // No recurring poll — refreshed via refetch() at targeted points + websocket events.
     refetchIntervalInBackground: false,
   });

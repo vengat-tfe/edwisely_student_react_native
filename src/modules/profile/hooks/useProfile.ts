@@ -26,6 +26,16 @@ export const profileKeys = {
 export const useProfile = () =>
   useQuery({ queryKey: profileKeys.detail(), queryFn: profileApi.getProfile });
 
+// Master language list (for the searchable Language dropdown). Rarely changes →
+// cache for an hour. Silent so a hiccup doesn't pop up while editing.
+export const useAllLanguages = () =>
+  useQuery({
+    queryKey: [...profileKeys.all, 'allLanguages'],
+    queryFn: profileApi.listAllLanguages,
+    staleTime: 60 * 60 * 1000,
+    meta: { silent: true },
+  });
+
 export const useSaveProfile = () => {
   const qc = useQueryClient();
   return useMutation({
