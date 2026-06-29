@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Keyboard, StyleSheet, Text, type TextInput, View } from 'react-native';
 
+import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
 import { secondsUntilIST, showToast } from '@core/utils';
 
@@ -135,7 +136,8 @@ export const PasswordReset = ({
       } else {
         showError(res.message);
       }
-    } catch {
+    } catch (e) {
+      if (isOfflineError(e)) return; // the api layer already showed the offline alert
       showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);
@@ -198,7 +200,8 @@ export const PasswordReset = ({
       // Keep the entered code on screen after an error so the user can fix a digit
       // instead of re-typing all six.
       showError(message);
-    } catch {
+    } catch (e) {
+      if (isOfflineError(e)) return; // the api layer already showed the offline alert
       showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);
@@ -261,7 +264,8 @@ export const PasswordReset = ({
         return;
       }
       showError(message);
-    } catch {
+    } catch (e) {
+      if (isOfflineError(e)) return; // the api layer already showed the offline alert
       showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);
@@ -529,7 +533,14 @@ export const PasswordReset = ({
 };
 
 const styles = StyleSheet.create({
-  backLink: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 14 },
+  // alignSelf:'flex-start' keeps the tap target to the icon + text (not the full row).
+  backLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    marginBottom: 14,
+  },
   backText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: T.muted },
   h2: { fontFamily: FONTS.serif, fontSize: 26, color: T.ink, marginBottom: 4 },
   sub: { fontFamily: FONTS.sans, fontSize: 13, color: T.muted, marginBottom: 18 },

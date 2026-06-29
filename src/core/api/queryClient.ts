@@ -17,7 +17,9 @@ import { ApiError, normalizeError } from './errors';
 
 const shouldPopup = (error: unknown, meta?: Record<string, unknown>): boolean => {
   if (meta?.silent === true) return false;
-  if (error instanceof ApiError) return error.kind !== 'unauthorized';
+  // Offline is owned by the api request layer (it alerts on action calls; reads fall back
+  // to the offline banner) — never double-popup it here. Auth → redirect, not a popup.
+  if (error instanceof ApiError) return error.kind !== 'unauthorized' && error.kind !== 'offline';
   return true; // non-ApiError (unexpected) -> still surface it
 };
 

@@ -12,20 +12,23 @@ import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
 import { appConfig } from '@core/config/appConfig';
 import { env } from '@core/config/env';
-import { secondsUntilIST, showAlert, showToast } from '@core/utils';
+import { ensureOnline, secondsUntilIST, showAlert, showToast } from '@core/utils';
 
 import { Icon } from '../Icons';
 import { OTP_EXPIRY_SECONDS, OTP_MAX_RESENDS, OTP_RESEND_SECONDS } from '../constants';
 import { useCountdown } from '../hooks/useCountdown';
+import { useKeyboardAwareScroll } from '../hooks/useKeyboardAwareScroll';
 import { useEstablishSession, useFakeLogin } from '../hooks/useLogin';
 import { authApi } from '../services/authApi';
 import { FONTS, ST, T, TONE, inkOn } from '../theme';
 import type { AuthEnvelope, OtpChannel, UserNameType } from '../types';
 import {
   AlertRow,
+  AutoScrollProvider,
   Field,
   FilteredField,
   HeroBg,
@@ -62,6 +65,11 @@ type ResetCtx = {
 export const LoginScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
+
+  // Keeps the focused field above the keyboard (first focus AND re-focus), iOS + Android.
+  // See useKeyboardAwareScroll for the why; reused by every auth screen via these refs +
+  // the AutoScrollProvider below.
+  const { scrollRef, contentRef, onFieldFocus } = useKeyboardAwareScroll();
   const establish = useEstablishSession();
   const fakeLogin = useFakeLogin();
 
@@ -176,6 +184,8 @@ export const LoginScreen = (): JSX.Element => {
       : maskEmail(otpEmail);
 
   const openWeb = (title: string, url: string): void => {
+    // Opening the WebView needs the internet — block + alert when offline.
+    if (!ensureOnline()) return;
     const root = navigation.getParent() as
       | { navigate: (name: string, params: { title: string; url: string }) => void }
       | undefined;
@@ -248,7 +258,8 @@ export const LoginScreen = (): JSX.Element => {
         password: pwd,
       });
       await handleLoginResult(res, { userName: roll.trim(), userNameType: 'roll_number' });
-    } catch {
+    } catch (e) {
+      if (isOfflineError(e)) return; // the api layer already showed the offline alert
       showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);
@@ -312,7 +323,8 @@ export const LoginScreen = (): JSX.Element => {
       } else {
         showError(res.message);
       }
-    } catch {
+    } catch (e) {
+      if (isOfflineError(e)) return; // the api layer already showed the offline alert
       showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);
@@ -339,7 +351,8 @@ export const LoginScreen = (): JSX.Element => {
       await handleLoginResult(res, id, { otpVerified: true });
       // Keep the entered code on screen after an error so the user can fix a digit
       // instead of re-typing all six.
-    } catch {
+    } catch (e) {
+      if (isOfflineError(e)) return; // the api layer already showed the offline alert
       showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);
@@ -378,412 +391,416 @@ export const LoginScreen = (): JSX.Element => {
 
   return (
     <KeyboardAwareScrollView
+      ref={scrollRef}
       style={styles.root}
       keyboardShouldPersistTaps="handled"
-      // Extra gap so the focused field (incl. the lower reset/password fields) is
-      // lifted clear of the keyboard, not flush against it.
       bottomOffset={90}
     >
-      {/* Hero — no back button, shifted up */}
-      <View
-        style={[styles.hero, { paddingTop: insets.top + 18 }]}
-        onLayout={(e) => {
-          const { width, height } = e.nativeEvent.layout;
-          setHeroSize((p) => (p.w === width && p.h === height ? p : { w: width, h: height }));
-        }}
-      >
-        <HeroBg width={heroSize.w} height={heroSize.h} />
-        <View style={styles.heroTopRow}>
-          <View style={styles.logoBox}>
-            <Text style={styles.logoLetter}>{logoLetter}</Text>
-          </View>
-          <View>
-            <Text style={styles.appName}>
-              {appName}
-              <Text style={styles.appNameSuffix}>.ai</Text>
-            </Text>
-            <Text style={styles.poweredBy}>Powered by Edwisely</Text>
-          </View>
-        </View>
-        <View style={styles.tagBadge}>
-          <View style={styles.tagDot} />
-          <Text style={styles.tagText}>INTELLIGENT LEARNING INFRASTRUCTURE</Text>
-        </View>
-        <Text style={styles.heroTitle}>Learning that understands you.</Text>
-        <Text style={styles.heroSub}>
-          A complete picture of you — knowledge, skills, personality, aptitude and career, in one
-          place.
-        </Text>
-      </View>
-
-      {/* Form section */}
-      <View style={styles.section}>
-        <View style={styles.secureBadge}>
-          <Icon.shield size={12} color={ST.success} />
-          <Text style={styles.secureText}>Secure sign-in · {brand.domain}</Text>
-        </View>
-
-        {resetCtx ? (
-          <PasswordReset
-            variant={resetCtx.variant}
-            preVerified={resetCtx.preVerified}
-            identifier={
-              resetCtx.userName && resetCtx.userNameType
-                ? { userName: resetCtx.userName, userNameType: resetCtx.userNameType }
-                : undefined
-            }
-            onBack={() => setResetCtx(null)}
-            onDone={() => setResetCtx(null)}
-            onRelogin={(id, message) => {
-              // Re-login for security: land on the password sign-in screen with
-              // the roll prefilled + an inline success banner; the user signs in
-              // again with the new password.
-              setResetCtx(null);
-              setMode('password');
-              setOtpSent(false);
-              if (id?.userNameType === 'roll_number') setRoll(id.userName.toUpperCase());
-              setPwd('');
-              setNotice(message ?? 'Password updated. Please sign in with your new password.');
+      <AutoScrollProvider value={onFieldFocus}>
+        <View ref={contentRef}>
+          {/* Hero — no back button, shifted up */}
+          <View
+            style={[styles.hero, { paddingTop: insets.top + 18 }]}
+            onLayout={(e) => {
+              const { width, height } = e.nativeEvent.layout;
+              setHeroSize((p) => (p.w === width && p.h === height ? p : { w: width, h: height }));
             }}
-          />
-        ) : (
-          <>
-            <Text style={styles.h2}>Sign in</Text>
-            <Text style={styles.sub}>Welcome back. Choose how you&apos;d like to sign in.</Text>
-
-            {notice && mode === 'password' ? (
-              <View style={{ marginTop: 14 }}>
-                <AlertRow kind="success">{notice}</AlertRow>
+          >
+            <HeroBg width={heroSize.w} height={heroSize.h} />
+            <View style={styles.heroTopRow}>
+              <View style={styles.logoBox}>
+                <Text style={styles.logoLetter}>{logoLetter}</Text>
               </View>
-            ) : null}
+              <View>
+                <Text style={styles.appName}>
+                  {appName}
+                  <Text style={styles.appNameSuffix}>.ai</Text>
+                </Text>
+                <Text style={styles.poweredBy}>Powered by Edwisely</Text>
+              </View>
+            </View>
+            <View style={styles.tagBadge}>
+              <View style={styles.tagDot} />
+              <Text style={styles.tagText}>INTELLIGENT LEARNING INFRASTRUCTURE</Text>
+            </View>
+            <Text style={styles.heroTitle}>Learning that understands you.</Text>
+            <Text style={styles.heroSub}>
+              A complete picture of you — knowledge, skills, personality, aptitude and career, in
+              one place.
+            </Text>
+          </View>
 
-            {mode !== 'password' ? (
-              <Touchable
-                accessibilityLabel="Back to password sign-in"
-                onPress={() => switchMode('password')}
-                style={styles.backToPwd}
-              >
-                <Icon.chevronLeft size={15} color={T.muted} />
-                <Text style={styles.backToPwdText}>Back to password sign-in</Text>
-              </Touchable>
-            ) : null}
+          {/* Form section */}
+          <View style={styles.section}>
+            <View style={styles.secureBadge}>
+              <Icon.shield size={12} color={ST.success} />
+              <Text style={styles.secureText}>Secure sign-in · {brand.domain}</Text>
+            </View>
 
-            {/* Lock / error banner — top of the form, shared across all modes (1:1
-                with the prototype: after the back link, before the fields). */}
-            {bannerNode}
+            {resetCtx ? (
+              <PasswordReset
+                variant={resetCtx.variant}
+                preVerified={resetCtx.preVerified}
+                identifier={
+                  resetCtx.userName && resetCtx.userNameType
+                    ? { userName: resetCtx.userName, userNameType: resetCtx.userNameType }
+                    : undefined
+                }
+                onBack={() => setResetCtx(null)}
+                onDone={() => setResetCtx(null)}
+                onRelogin={(id, message) => {
+                  // Re-login for security: land on the password sign-in screen with
+                  // the roll prefilled + an inline success banner; the user signs in
+                  // again with the new password.
+                  setResetCtx(null);
+                  setMode('password');
+                  setOtpSent(false);
+                  if (id?.userNameType === 'roll_number') setRoll(id.userName.toUpperCase());
+                  setPwd('');
+                  setNotice(message ?? 'Password updated. Please sign in with your new password.');
+                }}
+              />
+            ) : (
+              <>
+                <Text style={styles.h2}>Sign in</Text>
+                <Text style={styles.sub}>Welcome back. Choose how you&apos;d like to sign in.</Text>
 
-            {mode === 'password' ? (
-              <View style={styles.form}>
-                <Field label="Roll number">
-                  <FilteredField
-                    value={roll}
-                    transform={(v) => v.toUpperCase().replace(/\s/g, '')}
-                    onChangeText={setRoll}
-                    editable={!locked}
-                    autoCapitalize="characters"
-                    placeholder="e.g. 21CSE042"
-                    returnKeyType="next"
-                    blurOnSubmit={false}
-                    onSubmitEditing={() => pwdRef.current?.focus()}
-                  />
-                </Field>
-                <Field
-                  label="Password"
-                  right={
-                    <Touchable
-                      accessibilityLabel="Forgot password"
-                      onPress={() => setResetCtx({ variant: 'reset' })}
-                    >
-                      <Text style={styles.forgot}>Forgot password?</Text>
-                    </Touchable>
-                  }
-                >
-                  <View>
-                    <SecureTextField
-                      ref={pwdRef}
-                      value={pwd}
-                      onChangeText={setPwd}
-                      editable={!locked}
-                      secureTextEntry={!showPwd}
-                      placeholder="Your password"
-                      style={{ paddingRight: 44 }}
-                      returnKeyType="done"
-                      onSubmitEditing={() => Keyboard.dismiss()}
-                    />
-                    <Touchable
-                      accessibilityLabel={showPwd ? 'Hide password' : 'Show password'}
-                      onPress={() => setShowPwd((v) => !v)}
-                      style={styles.eyeBtn}
-                    >
-                      {showPwd ? (
-                        <Icon.eyeOff size={16} color={T.muted} />
-                      ) : (
-                        <Icon.eye size={16} color={T.muted} />
-                      )}
-                    </Touchable>
+                {notice && mode === 'password' ? (
+                  <View style={{ marginTop: 14 }}>
+                    <AlertRow kind="success">{notice}</AlertRow>
                   </View>
-                </Field>
-                {SHOW_CAPTCHA ? (
+                ) : null}
+
+                {mode !== 'password' ? (
                   <Touchable
-                    accessibilityLabel="I am not a robot"
-                    onPress={() => setCaptchaOk((v) => !v)}
-                    style={[
-                      styles.captcha,
-                      {
-                        borderColor: captchaOk ? ST.success : T.line,
-                        backgroundColor: captchaOk ? ST.successSoft : T.surface,
-                      },
-                    ]}
+                    accessibilityLabel="Back to password sign-in"
+                    onPress={() => switchMode('password')}
+                    style={styles.backToPwd}
                   >
-                    <View
-                      style={[
-                        styles.captchaBox,
-                        captchaOk
-                          ? { backgroundColor: ST.success, borderWidth: 0 }
-                          : { borderWidth: 1.5, borderColor: T.line },
-                      ]}
-                    >
-                      {captchaOk ? <Icon.check size={12} color="#fff" /> : null}
-                    </View>
-                    <Text style={styles.captchaText}>I&apos;m not a robot</Text>
-                    <Icon.shield size={15} color={T.mutedSoft} />
+                    <Icon.chevronLeft size={15} color={T.muted} />
+                    <Text style={styles.backToPwdText}>Back to password sign-in</Text>
                   </Touchable>
                 ) : null}
-                <Touchable
-                  accessibilityLabel="Trust this device for 30 days"
-                  onPress={() => setRemember((v) => !v)}
-                  style={styles.rememberRow}
-                >
-                  <View
-                    style={[
-                      styles.rememberBox,
-                      remember
-                        ? { backgroundColor: TONE.solid, borderWidth: 0 }
-                        : { borderWidth: 1.5, borderColor: T.line },
-                    ]}
-                  >
-                    {remember ? <Icon.check size={11} color={inkOn(TONE.solid)} /> : null}
-                  </View>
-                  <Text style={styles.rememberText}>Trust this device for 30 days</Text>
-                </Touchable>
-                <PrimaryButton
-                  label={busy ? 'Signing in…' : 'Sign in'}
-                  arrow={!busy}
-                  loading={busy}
-                  disabled={actionDisabled}
-                  onPress={submitPassword}
-                />
-                <View style={styles.divider}>
-                  <View style={styles.dividerLine} />
-                  <Text style={styles.dividerText}>or</Text>
-                  <View style={styles.dividerLine} />
-                </View>
-                <View style={styles.altRow}>
-                  <Touchable
-                    accessibilityLabel="Mobile or email OTP"
-                    disabled={locked}
-                    onPress={() => switchMode('otp')}
-                    style={[styles.altBtn, locked ? styles.altBtnDisabled : null]}
-                  >
-                    <Icon.phone size={15} color={TONE.solid} />
-                    <Text style={styles.altText}>Mobile / Email OTP</Text>
-                  </Touchable>
-                  <Touchable
-                    accessibilityLabel="College SSO"
-                    disabled={locked}
-                    onPress={() => switchMode('sso')}
-                    style={[styles.altBtn, locked ? styles.altBtnDisabled : null]}
-                  >
-                    <Icon.shield size={15} color={TONE.solid} />
-                    <Text style={styles.altText}>College SSO</Text>
-                  </Touchable>
-                </View>
-              </View>
-            ) : null}
 
-            {mode === 'otp' ? (
-              <View style={styles.form}>
-                {!otpSent ? (
-                  <>
-                    <View style={styles.segment}>
-                      {[
-                        { k: 'sms' as const, l: 'Mobile', I: Icon.phone },
-                        { k: 'email' as const, l: 'Email', I: Icon.mail },
-                      ].map((o) => {
-                        const on = otpChannel === o.k;
-                        return (
-                          <Touchable
-                            key={o.k}
-                            accessibilityLabel={o.l}
-                            onPress={() => setOtpChannel(o.k)}
-                            style={[styles.segmentBtn, on ? styles.segmentBtnOn : null]}
-                          >
-                            <o.I size={14} color={on ? TONE.solid : T.muted} />
-                            <Text style={[styles.segmentText, { color: on ? T.ink : T.muted }]}>
-                              {o.l}
-                            </Text>
-                          </Touchable>
-                        );
-                      })}
-                    </View>
-                    {otpChannel === 'sms' ? (
-                      <Field label="Registered mobile number">
-                        <View style={styles.phoneRow}>
-                          <View style={styles.ccBox}>
-                            <Text style={styles.ccText}>+91</Text>
-                          </View>
-                          <FilteredField
-                            value={mobile}
-                            transform={(v) => v.replace(/\D/g, '').slice(0, 10)}
-                            onChangeText={(v) => {
-                              setMobile(v);
-                              setDirtySinceLock(true); // identity edit re-enables Send OTP
-                            }}
-                            keyboardType="number-pad"
-                            placeholder="10-digit number"
-                            style={{ flex: 1 }}
-                            returnKeyType="done"
-                            onSubmitEditing={() => Keyboard.dismiss()}
-                          />
-                        </View>
-                      </Field>
-                    ) : (
-                      <Field label="Registered email">
-                        <FilteredField
-                          value={otpEmail}
-                          transform={(v) => v.replace(/\s/g, '')}
-                          onChangeText={(v) => {
-                            setOtpEmail(v);
-                            setDirtySinceLock(true); // identity edit re-enables Send OTP
-                          }}
-                          keyboardType="email-address"
-                          autoCapitalize="none"
-                          placeholder="you@college.edu"
+                {/* Lock / error banner — top of the form, shared across all modes (1:1
+                with the prototype: after the back link, before the fields). */}
+                {bannerNode}
+
+                {mode === 'password' ? (
+                  <View style={styles.form}>
+                    <Field label="Roll number">
+                      <FilteredField
+                        value={roll}
+                        transform={(v) => v.toUpperCase().replace(/\s/g, '')}
+                        onChangeText={setRoll}
+                        editable={!locked}
+                        autoCapitalize="characters"
+                        placeholder="e.g. 21CSE042"
+                        returnKeyType="next"
+                        blurOnSubmit={false}
+                        onSubmitEditing={() => pwdRef.current?.focus()}
+                      />
+                    </Field>
+                    <Field
+                      label="Password"
+                      right={
+                        <Touchable
+                          accessibilityLabel="Forgot password"
+                          onPress={() => setResetCtx({ variant: 'reset' })}
+                        >
+                          <Text style={styles.forgot}>Forgot password?</Text>
+                        </Touchable>
+                      }
+                    >
+                      <View>
+                        <SecureTextField
+                          ref={pwdRef}
+                          value={pwd}
+                          onChangeText={setPwd}
+                          editable={!locked}
+                          secureTextEntry={!showPwd}
+                          placeholder="Your password"
+                          style={{ paddingRight: 44 }}
                           returnKeyType="done"
                           onSubmitEditing={() => Keyboard.dismiss()}
                         />
-                      </Field>
-                    )}
-                    <PrimaryButton
-                      label={busy ? 'Sending…' : 'Send OTP'}
-                      loading={busy}
-                      disabled={actionDisabled || rateLimited}
-                      onPress={sendOtp}
-                    />
-                    <Text style={styles.centerHint}>
-                      {otpChannel === 'sms'
-                        ? 'A 6-digit code will be sent by SMS. Standard rates may apply.'
-                        : 'A 6-digit code will be emailed to your registered address.'}
-                    </Text>
-                  </>
-                ) : (
-                  <>
-                    <Text style={styles.bodyMuted}>
-                      Enter the 6-digit code sent to <Text style={styles.mono}>{otpDest()}</Text>.{' '}
-                      <Text style={styles.changeLink} onPress={() => setOtpSent(false)}>
-                        Change
-                      </Text>
-                    </Text>
-                    <OtpRow value={otp} onChange={setOtp} refs={otpRefs} />
-                    <View style={styles.otpMeta}>
-                      <Text style={styles.metaText}>
-                        {otpExpiry > 0 ? (
-                          <>
-                            Code expires in{' '}
-                            <Text
-                              style={[
-                                styles.metaMono,
-                                { color: otpExpiry <= 20 ? ST.danger : T.muted },
-                              ]}
-                            >
-                              {fmt(otpExpiry)}
-                            </Text>
-                          </>
-                        ) : (
-                          <Text style={{ color: ST.danger }}>Code expired</Text>
-                        )}
-                      </Text>
-                      {otpLeft > 0 ? (
-                        <Text style={styles.metaText}>Resend in {otpLeft}s</Text>
-                      ) : (
                         <Touchable
-                          accessibilityLabel="Resend code"
-                          disabled={resendDisabled}
-                          onPress={sendOtp}
+                          accessibilityLabel={showPwd ? 'Hide password' : 'Show password'}
+                          onPress={() => setShowPwd((v) => !v)}
+                          style={styles.eyeBtn}
                         >
-                          <Text
-                            style={[
-                              styles.linkText,
-                              { color: resendDisabled ? T.mutedSoft : TONE.ink },
-                            ]}
-                          >
-                            Resend code
-                          </Text>
+                          {showPwd ? (
+                            <Icon.eyeOff size={16} color={T.muted} />
+                          ) : (
+                            <Icon.eye size={16} color={T.muted} />
+                          )}
                         </Touchable>
-                      )}
-                    </View>
+                      </View>
+                    </Field>
+                    {SHOW_CAPTCHA ? (
+                      <Touchable
+                        accessibilityLabel="I am not a robot"
+                        onPress={() => setCaptchaOk((v) => !v)}
+                        style={[
+                          styles.captcha,
+                          {
+                            borderColor: captchaOk ? ST.success : T.line,
+                            backgroundColor: captchaOk ? ST.successSoft : T.surface,
+                          },
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.captchaBox,
+                            captchaOk
+                              ? { backgroundColor: ST.success, borderWidth: 0 }
+                              : { borderWidth: 1.5, borderColor: T.line },
+                          ]}
+                        >
+                          {captchaOk ? <Icon.check size={12} color="#fff" /> : null}
+                        </View>
+                        <Text style={styles.captchaText}>I&apos;m not a robot</Text>
+                        <Icon.shield size={15} color={T.mutedSoft} />
+                      </Touchable>
+                    ) : null}
+                    <Touchable
+                      accessibilityLabel="Trust this device for 30 days"
+                      onPress={() => setRemember((v) => !v)}
+                      style={styles.rememberRow}
+                    >
+                      <View
+                        style={[
+                          styles.rememberBox,
+                          remember
+                            ? { backgroundColor: TONE.solid, borderWidth: 0 }
+                            : { borderWidth: 1.5, borderColor: T.line },
+                        ]}
+                      >
+                        {remember ? <Icon.check size={11} color={inkOn(TONE.solid)} /> : null}
+                      </View>
+                      <Text style={styles.rememberText}>Trust this device for 30 days</Text>
+                    </Touchable>
                     <PrimaryButton
-                      label={busy ? 'Verifying…' : 'Verify & sign in'}
+                      label={busy ? 'Signing in…' : 'Sign in'}
                       arrow={!busy}
                       loading={busy}
-                      // Disable once the code has expired — no point hitting verify.
-                      disabled={actionDisabled || otpExpiry <= 0}
-                      onPress={verifyOtp}
+                      disabled={actionDisabled}
+                      onPress={submitPassword}
                     />
-                    <Text style={styles.centerHint}>
-                      Never share this code. Our staff will never ask for it.
-                    </Text>
-                  </>
-                )}
-              </View>
-            ) : null}
-
-            {mode === 'sso' ? (
-              <View style={styles.formGap}>
-                {SSO.map((s) => (
-                  <Touchable
-                    key={s.id}
-                    accessibilityLabel={s.label}
-                    onPress={() => void fakeLogin()}
-                    style={styles.ssoBtn}
-                  >
-                    <View style={styles.ssoIcon}>
-                      <s.I size={16} color={TONE.solid} />
+                    <View style={styles.divider}>
+                      <View style={styles.dividerLine} />
+                      <Text style={styles.dividerText}>or</Text>
+                      <View style={styles.dividerLine} />
                     </View>
-                    <Text style={styles.ssoText}>{s.label}</Text>
-                    <Icon.arrowRight size={15} color={T.mutedSoft} />
-                  </Touchable>
-                ))}
-                <Text style={styles.centerHint}>
-                  You&apos;ll be redirected to your institution&apos;s secure identity provider. We
-                  never see your SSO password.
-                </Text>
-              </View>
-            ) : null}
-          </>
-        )}
+                    <View style={styles.altRow}>
+                      <Touchable
+                        accessibilityLabel="Mobile or email OTP"
+                        disabled={locked}
+                        onPress={() => switchMode('otp')}
+                        style={[styles.altBtn, locked ? styles.altBtnDisabled : null]}
+                      >
+                        <Icon.phone size={15} color={TONE.solid} />
+                        <Text style={styles.altText}>Mobile / Email OTP</Text>
+                      </Touchable>
+                      <Touchable
+                        accessibilityLabel="College SSO"
+                        disabled={locked}
+                        onPress={() => switchMode('sso')}
+                        style={[styles.altBtn, locked ? styles.altBtnDisabled : null]}
+                      >
+                        <Icon.shield size={15} color={TONE.solid} />
+                        <Text style={styles.altText}>College SSO</Text>
+                      </Touchable>
+                    </View>
+                  </View>
+                ) : null}
 
-        {/* Terms / Privacy */}
-        <View style={styles.legal}>
-          <Text style={styles.legalText}>
-            By signing in you agree to the{' '}
-            <Text
-              style={styles.legalLink}
-              onPress={() => openWeb('Terms', appConfig.legal.termsUrl)}
-            >
-              Terms
-            </Text>{' '}
-            and{' '}
-            <Text
-              style={styles.legalLink}
-              onPress={() => openWeb('Privacy Policy', appConfig.legal.privacyUrl)}
-            >
-              Privacy Policy
-            </Text>
-            . This is a private system; unauthorised access is prohibited and monitored.
-          </Text>
+                {mode === 'otp' ? (
+                  <View style={styles.form}>
+                    {!otpSent ? (
+                      <>
+                        <View style={styles.segment}>
+                          {[
+                            { k: 'sms' as const, l: 'Mobile', I: Icon.phone },
+                            { k: 'email' as const, l: 'Email', I: Icon.mail },
+                          ].map((o) => {
+                            const on = otpChannel === o.k;
+                            return (
+                              <Touchable
+                                key={o.k}
+                                accessibilityLabel={o.l}
+                                onPress={() => setOtpChannel(o.k)}
+                                style={[styles.segmentBtn, on ? styles.segmentBtnOn : null]}
+                              >
+                                <o.I size={14} color={on ? TONE.solid : T.muted} />
+                                <Text style={[styles.segmentText, { color: on ? T.ink : T.muted }]}>
+                                  {o.l}
+                                </Text>
+                              </Touchable>
+                            );
+                          })}
+                        </View>
+                        {otpChannel === 'sms' ? (
+                          <Field label="Registered mobile number">
+                            <View style={styles.phoneRow}>
+                              <View style={styles.ccBox}>
+                                <Text style={styles.ccText}>+91</Text>
+                              </View>
+                              <FilteredField
+                                value={mobile}
+                                transform={(v) => v.replace(/\D/g, '').slice(0, 10)}
+                                onChangeText={(v) => {
+                                  setMobile(v);
+                                  setDirtySinceLock(true); // identity edit re-enables Send OTP
+                                }}
+                                keyboardType="number-pad"
+                                placeholder="10-digit number"
+                                style={{ flex: 1 }}
+                                returnKeyType="done"
+                                onSubmitEditing={() => Keyboard.dismiss()}
+                              />
+                            </View>
+                          </Field>
+                        ) : (
+                          <Field label="Registered email">
+                            <FilteredField
+                              value={otpEmail}
+                              transform={(v) => v.replace(/\s/g, '')}
+                              onChangeText={(v) => {
+                                setOtpEmail(v);
+                                setDirtySinceLock(true); // identity edit re-enables Send OTP
+                              }}
+                              keyboardType="email-address"
+                              autoCapitalize="none"
+                              placeholder="you@college.edu"
+                              returnKeyType="done"
+                              onSubmitEditing={() => Keyboard.dismiss()}
+                            />
+                          </Field>
+                        )}
+                        <PrimaryButton
+                          label={busy ? 'Sending…' : 'Send OTP'}
+                          loading={busy}
+                          disabled={actionDisabled || rateLimited}
+                          onPress={sendOtp}
+                        />
+                        <Text style={styles.centerHint}>
+                          {otpChannel === 'sms'
+                            ? 'A 6-digit code will be sent by SMS. Standard rates may apply.'
+                            : 'A 6-digit code will be emailed to your registered address.'}
+                        </Text>
+                      </>
+                    ) : (
+                      <>
+                        <Text style={styles.bodyMuted}>
+                          Enter the 6-digit code sent to{' '}
+                          <Text style={styles.mono}>{otpDest()}</Text>.{' '}
+                          <Text style={styles.changeLink} onPress={() => setOtpSent(false)}>
+                            Change
+                          </Text>
+                        </Text>
+                        <OtpRow value={otp} onChange={setOtp} refs={otpRefs} />
+                        <View style={styles.otpMeta}>
+                          <Text style={styles.metaText}>
+                            {otpExpiry > 0 ? (
+                              <>
+                                Code expires in{' '}
+                                <Text
+                                  style={[
+                                    styles.metaMono,
+                                    { color: otpExpiry <= 20 ? ST.danger : T.muted },
+                                  ]}
+                                >
+                                  {fmt(otpExpiry)}
+                                </Text>
+                              </>
+                            ) : (
+                              <Text style={{ color: ST.danger }}>Code expired</Text>
+                            )}
+                          </Text>
+                          {otpLeft > 0 ? (
+                            <Text style={styles.metaText}>Resend in {otpLeft}s</Text>
+                          ) : (
+                            <Touchable
+                              accessibilityLabel="Resend code"
+                              disabled={resendDisabled}
+                              onPress={sendOtp}
+                            >
+                              <Text
+                                style={[
+                                  styles.linkText,
+                                  { color: resendDisabled ? T.mutedSoft : TONE.ink },
+                                ]}
+                              >
+                                Resend code
+                              </Text>
+                            </Touchable>
+                          )}
+                        </View>
+                        <PrimaryButton
+                          label={busy ? 'Verifying…' : 'Verify & sign in'}
+                          arrow={!busy}
+                          loading={busy}
+                          // Disable once the code has expired — no point hitting verify.
+                          disabled={actionDisabled || otpExpiry <= 0}
+                          onPress={verifyOtp}
+                        />
+                        <Text style={styles.centerHint}>
+                          Never share this code. Our staff will never ask for it.
+                        </Text>
+                      </>
+                    )}
+                  </View>
+                ) : null}
+
+                {mode === 'sso' ? (
+                  <View style={styles.formGap}>
+                    {SSO.map((s) => (
+                      <Touchable
+                        key={s.id}
+                        accessibilityLabel={s.label}
+                        onPress={() => void fakeLogin()}
+                        style={styles.ssoBtn}
+                      >
+                        <View style={styles.ssoIcon}>
+                          <s.I size={16} color={TONE.solid} />
+                        </View>
+                        <Text style={styles.ssoText}>{s.label}</Text>
+                        <Icon.arrowRight size={15} color={T.mutedSoft} />
+                      </Touchable>
+                    ))}
+                    <Text style={styles.centerHint}>
+                      You&apos;ll be redirected to your institution&apos;s secure identity provider.
+                      We never see your SSO password.
+                    </Text>
+                  </View>
+                ) : null}
+              </>
+            )}
+
+            {/* Terms / Privacy */}
+            <View style={styles.legal}>
+              <Text style={styles.legalText}>
+                By signing in you agree to the{' '}
+                <Text
+                  style={styles.legalLink}
+                  onPress={() => openWeb('Terms', appConfig.legal.termsUrl)}
+                >
+                  Terms
+                </Text>{' '}
+                and{' '}
+                <Text
+                  style={styles.legalLink}
+                  onPress={() => openWeb('Privacy Policy', appConfig.legal.privacyUrl)}
+                >
+                  Privacy Policy
+                </Text>
+                . This is a private system; unauthorised access is prohibited and monitored.
+              </Text>
+            </View>
+          </View>
         </View>
-      </View>
+      </AutoScrollProvider>
     </KeyboardAwareScrollView>
   );
 };
@@ -851,7 +868,14 @@ const styles = StyleSheet.create({
   sub: { fontFamily: FONTS.sans, fontSize: 13, color: T.muted, marginBottom: 20 },
   form: { gap: 13 },
   formGap: { gap: 10 },
-  backToPwd: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 16 },
+  // alignSelf:'flex-start' keeps the tap target to the icon + text (not the full row).
+  backToPwd: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    marginBottom: 16,
+  },
   backToPwdText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: T.muted },
   forgot: { fontFamily: FONTS.sansSemibold, fontSize: 11.5, color: TONE.ink },
   eyeBtn: {

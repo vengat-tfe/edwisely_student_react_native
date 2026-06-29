@@ -102,6 +102,20 @@ cancelText?, destructive?, onConfirm?, onCancel? })` from `@core/utils`.
     `elevation`** (dims unevenly over SVG/gradient headers), and **dismisses the
     keyboard on show**. Caveat (same on both platforms): JS overlays render below
     native `Modal`s — fire a toast/alert _after_ a native modal closes.
+- **Offline handling is AUTOMATIC for API calls — don't re-implement per screen.** The
+  `@core/api` `request()` chokepoint blocks every call while offline: an **action** call
+  (POST/PUT/PATCH/DELETE — save/submit/send/delete/log) shows the shared **"No internet
+  connection…"** alert and aborts; a **read** (GET) aborts silently (the global "You are
+  offline" banner + each screen's retry/error state already cover loads — so no popup spam
+  on every screen). The thrown `offlineError` flows through normal error handling, so
+  loaders clean up. For any **non-API** internet action (open a WebView, a download, a
+  gated refresh), call `if (!ensureOnline()) return;` from `@core/utils` BEFORE it (also
+  call it before `showLoader` if you want to avoid a brief loader flash on an offline
+  action). Never roll your own NetInfo check / offline popup — use `ensureOnline()` /
+  `isOnline()` / `showOfflineAlert()`. If a screen catches its OWN errors into an inline
+  banner / "something went wrong", skip the offline one so it isn't double-messaged:
+  `catch (e) { if (isOfflineError(e)) return; …inline error… }` (`isOfflineError` from
+  `@core/api`). The global popup handler already skips offline automatically.
 - **"Press back again to exit"** on a root/home screen → `useDoubleBackExit()` from
   `@core/hooks` (Android-only by design; no-op on iOS). Attach it on the home screen
   only; it's scoped via `useFocusEffect` so deeper screens keep normal back nav.
