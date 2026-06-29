@@ -33,6 +33,15 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       bundleIdentifier: native.ios.bundleIdentifier,
       buildNumber: native.ios.buildNumber,
       supportsTablet: true,
+      // Expose the app's Documents folder so files saved there (react-native-blob-util →
+      // DocumentDir, used by Projects + Case Study downloads) are visible/accessible in the
+      // Files app under "On My iPhone › <App>". iOS has no public Downloads folder; these
+      // two keys are the platform-standard way to make sandbox downloads user-accessible.
+      // Declared here (not the raw Info.plist) so they survive `expo prebuild --clean`.
+      infoPlist: {
+        UIFileSharingEnabled: true,
+        LSSupportsOpeningDocumentsInPlace: true,
+      },
     },
     android: {
       package: native.android.package,

@@ -72,6 +72,11 @@ export interface MemberStatusPayload {
   name?: string;
   assignment_status?: string;
   group_id?: number;
+  // A typed status broadcast. `assessment_closed` means the faculty closed the case study
+  // while students are still in the group phase → the app runs the group evaluation/report.
+  type?: string;
+  assignment_id?: number;
+  message?: string;
   [key: string]: unknown;
 }
 
