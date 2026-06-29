@@ -40,6 +40,9 @@ export const useProctoring = (
   startEpoch: number,
   /** Reports a proctoring violation (tab switch / full screen exit) to the backend. */
   onAction?: (action: ProctorAction) => void,
+  /** When true (proctoring_config.disable_tab_switch), tab switching is allowed:
+   *  no warn popup, no event log, no recordProctorAction (and so no auto-submit). */
+  disableTabSwitch = false,
 ): ProctorState => {
   const [events, setEvents] = useState<IntegrityEvent[]>([]);
   const [online, setOnline] = useState(true);
@@ -49,6 +52,8 @@ export const useProctoring = (
   // Latest onAction without resubscribing the AppState listener each render.
   const onActionRef = useRef(onAction);
   onActionRef.current = onAction;
+  const disableTabSwitchRef = useRef(disableTabSwitch);
+  disableTabSwitchRef.current = disableTabSwitch;
   // True while the app is in the background/inactive, so one switch-away (which
   // can emit inactive→background) reports a single tab_switch.
   const away = useRef(false);
@@ -87,6 +92,9 @@ export const useProctoring = (
         return;
       }
       if (state === 'background' || state === 'inactive') {
+        // Tab-switch monitoring disabled by config → allow switching silently
+        // (no popup, no event log, no recordProctorAction → no auto-submit).
+        if (disableTabSwitchRef.current) return;
         // Report once per away period (iOS can emit inactive then background).
         if (!away.current) {
           away.current = true;

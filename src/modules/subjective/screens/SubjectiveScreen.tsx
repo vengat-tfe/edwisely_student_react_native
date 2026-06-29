@@ -215,11 +215,15 @@ const SubjectiveFlow = ({
   // Report each distraction (tab switch / app left / call) to the backend, then
   // enforce the configured tab-switch threshold from the returned counts.
   const enforcedRef = useRef(false);
-  const proctor = useProctoring(screen === 'test', startEpoch.current, (action) =>
-    recordProctor.mutate(
-      { questionnaireId, action },
-      { onSuccess: (res) => enforceProctorLimit(action, res.data) },
-    ),
+  const proctor = useProctoring(
+    screen === 'test',
+    startEpoch.current,
+    (action) =>
+      recordProctor.mutate(
+        { questionnaireId, action },
+        { onSuccess: (res) => enforceProctorLimit(action, res.data) },
+      ),
+    exam.disableTabSwitch,
   );
 
   // Status bar: plum bar + light icons for the instructions hero; white bar + dark
@@ -254,7 +258,8 @@ const SubjectiveFlow = ({
   useEffect(() => {
     if (screen !== 'test') return;
     if (secs <= 0) {
-      finalizeTest(SubmissionType.timerExpired);
+      if (mode === 'perq') void finalizePerQ(SubmissionType.timerExpired);
+      else finalizeTest(SubmissionType.timerExpired);
       return;
     }
     const t = setTimeout(() => setSecs((s) => s - 1), 1000);
@@ -424,6 +429,26 @@ const SubjectiveFlow = ({
     );
   };
 
+  // Per-question FINAL submit. The backend's submit logic depends on the time-spent
+  // record, so always send updateSubjectiveTimespent FIRST (awaited so it lands
+  // before the final submit). Save the current answer (submitSubjectiveTestQuestion)
+  // only when the student typed/attached something — otherwise just finalize. This
+  // also fixes the last question never being saved (it has no "Save & next").
+  const finalizePerQ = async (type: SubmissionTypeValue): Promise<void> => {
+    const q = exam.questions[qi];
+    if (q?.id) {
+      const spent = Math.max(1, Math.round((Date.now() - qShownAt.current) / 1000));
+      try {
+        await timeSpent.mutateAsync({ questionnaireId, questionId: q.id, timetaken: spent });
+      } catch {
+        // Telemetry is best-effort — never block the submit on it.
+      }
+    }
+    const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
+    if (q?.id && hasInput) saveCurrentQuestion(() => finalizeTest(type));
+    else finalizeTest(type);
+  };
+
   // Tab-switch threshold enforcement: warn as the student nears the limit, and
   // auto-submit (system) once the cumulative count reaches it. tab_switch_threshold
   // of 0 disables enforcement; full_screen events don't count toward this limit.
@@ -438,7 +463,8 @@ const SubjectiveFlow = ({
         undefined,
         'Test auto-submitted',
       );
-      finalizeTest(SubmissionType.systemAuto);
+      if (mode === 'perq') void finalizePerQ(SubmissionType.systemAuto);
+      else finalizeTest(SubmissionType.systemAuto);
     } else {
       const left = threshold - count;
       showToast(
@@ -578,9 +604,7 @@ const SubjectiveFlow = ({
               </Touchable>
               <View>
                 <Text style={styles.eyebrow}>Subjective Test</Text>
-                <Text style={styles.eyebrowSub}>
-                  {exam.course} · {exam.code}
-                </Text>
+                <Text style={styles.eyebrowSub}>{exam.course}</Text>
               </View>
             </View>
             <Text style={styles.gradEyebrow}>ASSESSMENT</Text>
@@ -1016,10 +1040,10 @@ const SubjectiveFlow = ({
                   accessibilityLabel="Submit now"
                   onPress={() => {
                     setSubmitOpen(false);
-                    // Bulk: upload the added files first, then finalize. Per-Q:
-                    // answers were already submitted via Save & next, so just finalize.
+                    // Bulk: upload the added files, then finalize. Per-Q: record time
+                    // + save the current answer (if any), then finalize.
                     if (mode === 'bulk') void submitBulk();
-                    else finalizeTest(SubmissionType.manual);
+                    else void finalizePerQ(SubmissionType.manual);
                   }}
                   style={[styles.sheetPrimary, { flex: 1 }]}
                 >
@@ -1087,9 +1111,7 @@ const SubjectiveFlow = ({
           </Touchable>
           <View style={{ flex: 1 }}>
             <Text style={styles.headTitle}>Submission received</Text>
-            <Text style={styles.headSub}>
-              {exam.title} · {exam.code}
-            </Text>
+            <Text style={styles.headSub}>{exam.title}</Text>
           </View>
         </View>
         <ScrollView contentContainerStyle={{ padding: 16, gap: 15 }}>

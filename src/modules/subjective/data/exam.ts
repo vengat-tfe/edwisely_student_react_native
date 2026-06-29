@@ -146,6 +146,7 @@ export const buildExam = (count: 5 | 20): Exam => {
     scored,
     mode: 'perq',
     tabSwitchThreshold: 0,
+    disableTabSwitch: false,
     resume: false,
     remainingSec: (count === 5 ? 90 : 150) * 60,
     upload: { maxFiles: 3, maxSizeMB: 10, formats: ['PDF', 'DOCX', 'PNG', 'JPG'] },
@@ -285,6 +286,8 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
   // submission_mode 'one_go' → single combined upload; anything else → per-question.
   const mode: AnswerMode = data.submission_mode === 'one_go' ? 'bulk' : 'perq';
   const tabSwitchThreshold = data.proctoring_config?.tab_switch_threshold ?? 0;
+  // Backend sends this as either `true` (boolean) or `1` (number) — accept both.
+  const disableTabSwitch = Boolean(data.proctoring_config?.disable_tab_switch);
   // Resume when the backend marks the attempt in-progress (resume_test) OR a
   // question already has a saved answer/file. Honoring resume_test keeps the
   // "Resume" label consistent with the activity wall, which uses the same flag.
@@ -339,6 +342,7 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
     instructions,
     mode,
     tabSwitchThreshold,
+    disableTabSwitch,
     resume,
     remainingSec,
     upload,

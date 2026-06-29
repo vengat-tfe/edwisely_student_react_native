@@ -62,6 +62,8 @@ export interface Exam {
   mode: AnswerMode;
   /** Max allowed tab switches before auto-submit (0 = no limit). From proctoring_config. */
   tabSwitchThreshold: number;
+  /** True → tab-switch monitoring is off (no warn popup / record / auto-submit). */
+  disableTabSwitch: boolean;
   /** True when the student has prior progress and is resuming a started attempt. */
   resume: boolean;
   /** Seconds left on the whole-test timer (== full duration on a fresh start). */
@@ -162,6 +164,8 @@ export interface ApiProctoringConfig {
   mode?: string;
   tab_switch_threshold?: number;
   webcam_snapshots?: number;
+  /** Truthy (the backend sends `true` or `1`) = tab-switch monitoring off. */
+  disable_tab_switch?: number | boolean;
 }
 
 /** getSubjectiveTest payload (flat — no envelope). */
