@@ -31,6 +31,12 @@ export const Icon = {
   check: make(p('M5 12l4 4 10-10')),
   x: make(p('M6 6l12 12M18 6L6 18')),
   plus: make(p('M12 5v14M5 12h14')),
+  search: make((c, sw) => (
+    <>
+      <Circle cx={11} cy={11} r={7} stroke={c} strokeWidth={sw} />
+      {s('M21 21l-5-5', c, sw)}
+    </>
+  )),
   arrowRight: make(p('M5 12h14M13 6l6 6-6 6')),
   arrowDown: make(p('M12 5v14M6 13l6 6 6-6')),
   zap: make(p('M13 2L4 14h7l-1 8 9-12h-7z')),
