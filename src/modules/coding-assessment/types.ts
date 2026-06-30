@@ -1,0 +1,117 @@
+// Domain types for the coding-assessment module + its navigation param list.
+
+export type Difficulty = 'Easy' | 'Medium' | 'Hard';
+export type Language = 'JavaScript' | 'Python' | 'Java' | 'C++' | 'C';
+export type TestTab = 'problem' | 'code' | 'result';
+export type ResultSubTab = 'result' | 'custom' | 'subs';
+export type ResultProblemTab = 'problem' | 'code' | 'result';
+
+export interface Example {
+  in: string;
+  out: string;
+  note?: string;
+}
+
+export interface TestCase {
+  in: string;
+  exp: string;
+}
+
+export interface RubricCriterion {
+  c: string;
+  m: number;
+  lv: [string, string, string];
+}
+
+export interface GradedData {
+  rubric: RubricCriterion[];
+  strengths: string[];
+  improve: string[];
+}
+
+export interface Problem {
+  id: string;
+  title: string;
+  // Sphere Engine identifiers (required for run/submit API calls)
+  sphereEngineProblemId: number;
+  languageId: number;
+  difficulty: Difficulty;
+  marks: number;
+  topic: string;
+  statement: string;
+  tests: TestCase[];
+  // Optional — not returned by the real API; present in mock/dev data only
+  acceptance?: string;
+  constraints?: string[];
+  examples?: Example[];
+  starter?: Partial<Record<Language, string>>;
+  hiddenCount?: number;
+  hint?: string;
+  graded?: GradedData;
+}
+
+export interface TestCaseOutcome {
+  in: string;
+  exp: string;
+  pass: boolean;
+  num?: number; // Sphere Engine testcase number — used to map run results to the correct sample test row
+}
+
+export interface CustomResult {
+  input: string;
+  output: string | null;
+  simulated: boolean;
+  needsCode: boolean;
+}
+
+export interface ProblemResult {
+  submitted: boolean;
+  passed: number;
+  total: number;
+  runtimeMs?: number;
+  memMb?: number;
+  mode: 'run' | 'submit' | 'custom';
+  ran?: TestCaseOutcome[];
+  custom?: CustomResult;
+}
+
+export interface SubmissionRecord {
+  id: string;
+  lang: Language;
+  passed: number;
+  total: number;
+  runtimeMs: number;
+  memMb: number;
+  code: string;
+}
+
+export interface CodingTestItem {
+  id: string;
+  title: string;
+  course: string;
+  code: string;
+  durationMin: number;
+  totalMarks: number;
+  totalProblems: number;
+  languages: Language[];
+  collegeSubjectMappingId?: number;
+}
+
+export interface CodingTest extends CodingTestItem {
+  instructions: string[];
+  problems: Problem[];
+  alreadyStarted?: boolean; // true when getTestDetails returns "Student has already started this test!"
+}
+
+export type CodingAssessmentStackParamList = {
+  CodingAssessmentList: undefined;
+  CodingAssessmentInstructions: { id: string };
+  CodingAssessmentTest: { id: string };
+  CodingAssessmentResult: { id: string };
+  CodingAssessmentResultProblem: {
+    id: string;
+    problemIndex: number; // index in test.problems — used for data/session lookup only
+    sortedIndex: number; // position in sorted display order — used for numbering and prev/next
+    sortedTestIndices: number[]; // sortedTestIndices[sortedIdx] = test.problems index
+  };
+};
