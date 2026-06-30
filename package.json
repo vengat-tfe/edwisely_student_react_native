@@ -25,7 +25,6 @@
     "scaffold": "plop",
     "module": "plop module",
     "prepare": "husky",
-    "postinstall": "patch-package",
     "eas-build-post-install": "ts-node ./scripts/switch-brand.ts"
   },
   "dependencies": {

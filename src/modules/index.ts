@@ -10,6 +10,7 @@ import type { ModuleDefinition } from '@core/module';
 import activitywallModule from '@modules/activitywall';
 import aroundModule from '@modules/around';
 import assessmentsModule from '@modules/assessments';
+import codingAssessmentModule from '@modules/coding-assessment';
 import attendanceModule from '@modules/attendance';
 import assignmentModule from '@modules/assignment';
 import authModule from '@modules/auth';
@@ -46,6 +47,7 @@ export const ALL_MODULES: ModuleDefinition[] = [
   timetableModule,
   aroundModule,
   assessmentsModule,
+  codingAssessmentModule,
   activitywallModule,
   sampleModule,
 ];
