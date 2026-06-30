@@ -223,7 +223,7 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
               onPress={() =>
                 navigation.navigate('CodingAssessmentResultProblem', {
                   id,
-                  problemIndex: sortedTestIndices[i],
+                  problemIndex: sortedTestIndices[i] ?? 0,
                   sortedIndex: i,
                   sortedTestIndices,
                 })

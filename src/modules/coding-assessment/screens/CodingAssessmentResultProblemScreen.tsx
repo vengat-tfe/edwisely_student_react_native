@@ -594,7 +594,7 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
           onPress={() =>
             navigation.replace('CodingAssessmentResultProblem', {
               id,
-              problemIndex: sortedTestIndices[sortedIndex - 1],
+              problemIndex: sortedTestIndices[sortedIndex - 1] ?? 0,
               sortedIndex: sortedIndex - 1,
               sortedTestIndices,
             })
@@ -611,7 +611,7 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
           onPress={() =>
             navigation.replace('CodingAssessmentResultProblem', {
               id,
-              problemIndex: sortedTestIndices[sortedIndex + 1],
+              problemIndex: sortedTestIndices[sortedIndex + 1] ?? 0,
               sortedIndex: sortedIndex + 1,
               sortedTestIndices,
             })
