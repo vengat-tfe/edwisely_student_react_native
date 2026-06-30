@@ -30,6 +30,8 @@ export const useCodingAssessmentDetail = (id: string) =>
     queryKey: codingAssessmentKeys.detail(id),
     queryFn: () => codingAssessmentApi.detail(id),
     enabled: Boolean(id),
+    retry: false,
+    meta: { silent: true },
   });
 
 export const useCodingAssessmentResult = (testId: string) =>

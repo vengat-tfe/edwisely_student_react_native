@@ -70,7 +70,9 @@ function htmlToText(html: string): string {
 }
 
 interface ProblemsData {
+  message?: string;
   problems: ApiProblem[];
+  status?: string;
 }
 
 export interface SubmitCodeParams {
@@ -99,7 +101,7 @@ export interface SubmitCodeResult {
 }
 
 // Update this to switch which test the list screen shows.
-export const TEST_ID = '780';
+export const TEST_ID = '809';
 
 // ─── Default starter templates ────────────────────────────────────────────────
 
@@ -205,7 +207,11 @@ export const codingAssessmentApi = {
     const alreadyStarted = rawData?.message === 'Student has already started this test!';
     const details = alreadyStarted ? undefined : (rawData as TestDetailsData | undefined);
 
-    const problems = problemsEnv.data?.problems ?? [];
+    const problemsData = problemsEnv.data;
+    if (problemsData?.status && problemsData.status !== '200') {
+      throw new Error(problemsData.message ?? 'Failed to load problems');
+    }
+    const problems = problemsData?.problems ?? [];
 
     const languages: Language[] = ['JavaScript', 'Python', 'Java', 'C++', 'C'];
 

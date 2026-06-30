@@ -1,10 +1,11 @@
 // Test overview: stats, problem list, instructions, agree checkbox, start CTA.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
 import { useTranslation } from '@core/i18n';
+import { showToast } from '@core/utils';
 import { useAppDispatch } from '@store/hooks';
 
 import { Icon } from '../components/icons';
@@ -19,10 +20,17 @@ type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAsses
 
 export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props): JSX.Element => {
   const { id } = route.params;
-  const { data: test, isLoading } = useCodingAssessmentDetail(id);
+  const { data: test, isLoading, error } = useCodingAssessmentDetail(id);
   const dispatch = useAppDispatch();
   const { t } = useTranslation();
   const [agreed, setAgreed] = useState(false);
+
+  useEffect(() => {
+    if (error) {
+      showToast(error instanceof Error ? error.message : 'Failed to load assessment');
+      navigation.goBack();
+    }
+  }, [error, navigation]);
   const [preflightChecking, setPreflightChecking] = useState(false);
   const [preflightFailures, setPreflightFailures] = useState<PreFlightFailure[]>([]);
 
