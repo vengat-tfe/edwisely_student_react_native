@@ -29,6 +29,7 @@ export const Icon = {
   x: make(p('M6 6l12 12M18 6L6 18')),
   arrowRight: make(p('M5 12h14M13 6l6 6-6 6')),
   arrowUp: make(p('M12 19V5M6 11l6-6 6 6')),
+  arrowDown: make(p('M12 5v14M6 13l6 6 6-6')),
   chevronLeft: make(p('M15 6l-6 6 6 6')),
   chevronRight: make(p('M9 6l6 6-6 6')),
   play: make(p('M7 4l13 8-13 8V4z')),

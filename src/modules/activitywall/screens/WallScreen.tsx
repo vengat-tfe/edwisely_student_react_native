@@ -153,7 +153,13 @@ export function WallScreen(): JSX.Element {
   // Open the activity in its own flow. Subjective (feature 3) and Case Studies
   // (feature 34) are wired; other features toast until their flows exist.
   const onAction = (a: FacultyItem): void => {
-    const actionable = a.action === 'Start' || a.action === 'Resume' || a.action === 'View Result';
+    const actionable =
+      a.action === 'Start' ||
+      a.action === 'Resume' ||
+      a.action === 'View Result' ||
+      // A submitted case study resolves to "Open" — open it so its own flow resumes to the
+      // report (CaseStudyScreen runs studentViewCaseStudies + viewGroupDetails on entry).
+      (a.featureId === 34 && a.action === 'Open');
     if (!actionable) {
       showToast(a.phaseLabel || a.action);
       return;

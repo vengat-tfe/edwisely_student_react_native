@@ -8,9 +8,14 @@ import { ApiError, apiFor } from '@core/api';
 
 const ROOT = 'https://dmj2bmy0id.execute-api.ap-south-1.amazonaws.com/test';
 const v3 = apiFor(`${ROOT}/v3`);
-const base = apiFor(ROOT); // generateReport lives at /test/generateReport (no /v3)
 // Activity wall (case-study list) lives on a different gateway.
 const wall = apiFor('https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com/test');
+
+// AI-backed calls (Socratic dialogue replies, evaluations, report generation) can take
+// far longer than the global 15s axios timeout — Bedrock generation routinely runs 10–30s
+// and was timing out with ECONNABORTED. Give these a generous per-request timeout; the
+// fast read endpoints keep the global default so genuine failures still surface quickly.
+const AI_TIMEOUT = { timeout: 90_000 };
 
 // ─────────────────────────── shared ───────────────────────────
 export interface RawTopic {
@@ -173,6 +178,9 @@ export interface RawGroupDetails {
     report_exists: boolean;
     report_url: string | null;
     report_title: string | null;
+    report_name?: string | null; // suggested filename for the downloaded PDF
+    report_size?: string | null;
+    report_id?: number;
   };
   group_evaluation?: RawEvaluation | null;
   group_rubric_exists?: boolean;
@@ -208,6 +216,10 @@ export interface RawDialogueReply {
   };
   is_conclusion?: boolean;
   id?: number | null;
+  // true when the faculty closed the case study (or the timer ended) and the backend
+  // force-submitted this student's individual phase — the app then runs the evaluation/
+  // report sequence and shows the Time Out UI.
+  force_submit?: boolean;
 }
 
 export interface RawSubmitIndividual {
@@ -316,34 +328,37 @@ export const caseStudyApi = {
     case_study_id: number;
     role_id: number; // group = the member's role id; solo = sentinel -1
   }): Promise<RawConversationCreated> => {
-    const res = await v3.post<Envelope<RawConversationCreated>>('/socraticDialogue', {
-      interaction_type: 'create_conversation',
-      ...body,
-    });
+    const res = await v3.post<Envelope<RawConversationCreated>>(
+      '/socraticDialogue',
+      { interaction_type: 'create_conversation', ...body },
+      AI_TIMEOUT,
+    );
     return res.data;
   },
   individualDialogue: async (body: {
     conversation_id: string;
     message: string;
   }): Promise<RawDialogueReply> => {
-    const res = await v3.post<Envelope<RawDialogueReply>>('/socraticDialogue', {
-      interaction_type: 'individual_dialogue',
-      ...body,
-    });
+    const res = await v3.post<Envelope<RawDialogueReply>>(
+      '/socraticDialogue',
+      { interaction_type: 'individual_dialogue', ...body },
+      AI_TIMEOUT,
+    );
     return res.data;
   },
   submitIndividual: async (body: { conversation_id: string }): Promise<RawSubmitIndividual> => {
-    const res = await v3.post<Envelope<RawSubmitIndividual>>('/socraticDialogue', {
-      interaction_type: 'submit_individual_dialogue',
-      ...body,
-    });
+    const res = await v3.post<Envelope<RawSubmitIndividual>>(
+      '/socraticDialogue',
+      { interaction_type: 'submit_individual_dialogue', ...body },
+      AI_TIMEOUT,
+    );
     return res.data;
   },
   generateIndividualEvaluation: async (body: {
     student_id: number;
     group_id: number;
   }): Promise<unknown> => {
-    const res = await v3.post<Envelope<unknown>>('/generateIndividualEvaluation', body);
+    const res = await v3.post<Envelope<unknown>>('/generateIndividualEvaluation', body, AI_TIMEOUT);
     return res.data;
   },
 
@@ -352,10 +367,11 @@ export const caseStudyApi = {
     group_id: number;
     case_study_id: number;
   }): Promise<RawGroupConversationCreated> => {
-    const res = await v3.post<Envelope<RawGroupConversationCreated>>('/socraticDialogue', {
-      interaction_type: 'create_group_conversation',
-      ...body,
-    });
+    const res = await v3.post<Envelope<RawGroupConversationCreated>>(
+      '/socraticDialogue',
+      { interaction_type: 'create_group_conversation', ...body },
+      AI_TIMEOUT,
+    );
     return res.data;
   },
   groupDialogue: async (body: {
@@ -363,21 +379,23 @@ export const caseStudyApi = {
     message: string;
     ai_enabled: boolean;
   }): Promise<RawGroupDialogueReply> => {
-    const res = await v3.post<Envelope<RawGroupDialogueReply>>('/socraticDialogue', {
-      interaction_type: 'group_dialogue',
-      ...body,
-    });
+    const res = await v3.post<Envelope<RawGroupDialogueReply>>(
+      '/socraticDialogue',
+      { interaction_type: 'group_dialogue', ...body },
+      AI_TIMEOUT,
+    );
     return res.data;
   },
   submitGroup: async (body: { group_id: number }): Promise<RawSubmitGroup> => {
-    const res = await v3.post<Envelope<RawSubmitGroup>>('/socraticDialogue', {
-      interaction_type: 'submit_group_dialogue',
-      ...body,
-    });
+    const res = await v3.post<Envelope<RawSubmitGroup>>(
+      '/socraticDialogue',
+      { interaction_type: 'submit_group_dialogue', ...body },
+      AI_TIMEOUT,
+    );
     return res.data;
   },
   generateGroupEvaluation: async (body: { group_id: number }): Promise<unknown> => {
-    const res = await v3.post<Envelope<unknown>>('/generateGroupEvaluation', body);
+    const res = await v3.post<Envelope<unknown>>('/generateGroupEvaluation', body, AI_TIMEOUT);
     return res.data;
   },
   generateReport: async (body: {
@@ -385,7 +403,7 @@ export const caseStudyApi = {
     student_id?: number;
     assignment_id?: number;
   }): Promise<unknown> => {
-    const res = await base.post<Envelope<unknown>>('/generateReport', body);
+    const res = await v3.post<Envelope<unknown>>('/generateReport', body, AI_TIMEOUT);
     return res.data;
   },
 };
