@@ -29,14 +29,28 @@ import {
   PeersSection,
   WellbeingSection,
 } from '../components/HomeSections2';
-import { HomeSkeleton } from '../components/HomeSkeleton';
+import { HomeSkeleton, SectionSkeleton } from '../components/HomeSkeleton';
 import { NavDrawer } from '../components/NavDrawer';
+import { FALLBACK_STUDENT } from '../services/dashboardApi';
 import { dashboardRemote } from '../services/dashboardRemote';
 import { GradientFill, HexDecor, Ring, SubHead } from '../components/primitives';
-import { useHome } from '../hooks/useDashboard';
+import {
+  useChallenge,
+  useCourses,
+  useDashboardLayout,
+  useFaculty,
+  useGames,
+  useInsights,
+  useKnowledge,
+  useLive,
+  usePeers,
+  usePlanner,
+  useStats,
+  useTimetable,
+} from '../hooks/useDashboard';
 import { Icon, type IconProps } from '../Icons';
 import { C, FONTS, ST, T, type Tone } from '../theme';
-import type { Course, FacultyItem, HomeData, KnowledgeReader, Kpi } from '../types';
+import type { Course, FacultyItem, KnowledgeReader, Kpi } from '../types';
 
 type IconCmp = (p: IconProps) => JSX.Element;
 
@@ -119,7 +133,8 @@ const SECTION_TITLES: Record<string, string> = {
 export const HomeScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
-  const { data, isLoading } = useHome();
+  // Layout first — decides section order/visibility. The skeleton waits only on THIS.
+  const layoutQ = useDashboardLayout();
   // Student identity comes from the auth session (already fetched via getProfile at login /
   // bootstrap and stored in Redux) — no extra getProfile call. Only gamification is faked.
   const authProfile = useSelector(selectAuthProfile);
@@ -131,6 +146,24 @@ export const HomeScreen = (): JSX.Element => {
   // Local override of the server order while customizing (null = use the fetched order).
   const [localOrder, setLocalOrder] = useState<string[] | null>(null);
   const logout = useLogout();
+
+  // Section order from the layout, and a per-section query for each. `stats` is pinned →
+  // always fetched; every other section fetches only once the layout confirms it's present
+  // (so each streams in independently, no 6-10s wait on all of them together).
+  const order: string[] = layoutQ.data?.order ?? [];
+  const defaultOrder: string[] = layoutQ.data?.defaultOrder ?? [];
+  const has = (k: string): boolean => order.includes(k);
+  const statsQ = useStats();
+  const liveQ = useLive(has('live_activity'));
+  const timetableQ = useTimetable(has('today_timetable'));
+  const facultyQ = useFaculty(has('faculty_feed'));
+  const challengeQ = useChallenge(has('challenges'));
+  const plannerQ = usePlanner(has('my_planner'));
+  const coursesQ = useCourses(has('my_courses'));
+  const insightsQ = useInsights(has('insights_actions'));
+  const gamesQ = useGames(has('play_learn'));
+  const knowledgeQ = useKnowledge(has('knowledge_bytes'));
+  const peersQ = usePeers(has('around_you'));
   // Same confirm dialog as the existing dashboard's Log out.
   const confirmLogout = (): void =>
     showConfirm({
@@ -211,7 +244,9 @@ export const HomeScreen = (): JSX.Element => {
     </View>
   );
 
-  if (isLoading || !data) {
+  // Skeleton shows ONLY while the layout is loading (fast). Once it's in, sections render and
+  // each streams its own data with a per-section loader — no full-screen wait on every API.
+  if (layoutQ.isPending) {
     return (
       <View style={styles.root}>
         {topBar}
@@ -221,26 +256,9 @@ export const HomeScreen = (): JSX.Element => {
     );
   }
 
-  const {
-    student: baseStudent,
-    kpis,
-    today,
-    faculty,
-    courses,
-    challenge,
-    plan,
-    insights,
-    games,
-    knowledge,
-    knowledgeBytes,
-    peers,
-    liveActivity,
-    order,
-    defaultOrder,
-  }: HomeData = data;
-
   // Header identity from the auth-session profile (ProfileData). xp/level/streak/rank have no
   // endpoint yet, so they stay on the fake base. Falls back to base until the session loads.
+  const baseStudent = FALLBACK_STUDENT;
   const student = authProfile
     ? {
         ...baseStudent,
@@ -342,29 +360,13 @@ export const HomeScreen = (): JSX.Element => {
     showToast('Home reset to default');
   };
 
-  const ongoing = today.find(
-    (c) => nowMin >= c.start && nowMin <= c.start + (c.mode === 'Lab' ? 100 : 50),
-  );
-  const upcoming = today.find((c) => c.start > nowMin);
-  const focus = ongoing ?? upcoming ?? today[0]!;
-  const minsTo = focus.start - nowMin;
-  const countdown = ongoing
-    ? 'Happening now'
-    : minsTo <= 0
-      ? 'Earlier today'
-      : minsTo < 60
-        ? `in ${minsTo} min`
-        : `in ${Math.floor(minsTo / 60)}h ${minsTo % 60 > 0 ? `${minsTo % 60}m` : ''}`.trim();
-  const modeTone = focus.mode === 'Lab' ? C.teal : C.orange;
-  const modeChipFg = focus.mode === 'Tutorial' ? ST.warning : modeTone.ink;
-  const modeChipBg =
-    focus.mode === 'Lab' ? C.teal.soft : focus.mode === 'Tutorial' ? ST.warningSoft : C.orange.soft;
-
-  // Render one section by its layout `section_key`. Order/visibility come from `order`
-  // (driven by getDashboardLayout); unknown keys render nothing.
+  // Render one section by its layout `section_key`. Each reads its OWN query — while pending it
+  // shows a per-section loader (<SectionPending>); app-only sections (wellbeing / personality)
+  // have no query and render instantly.
   const renderSection = (key: string): JSX.Element | null => {
     switch (key) {
       case 'stats':
+        if (statsQ.isPending || !statsQ.data) return <SectionSkeleton sectionKey="stats" />;
         return (
           <View>
             <SubHead label="Quick stats" />
@@ -373,7 +375,7 @@ export const HomeScreen = (): JSX.Element => {
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.kpiRow}
             >
-              {kpis.map((k, i) => (
+              {statsQ.data.map((k, i) => (
                 <KpiCard key={i} k={k} />
               ))}
             </ScrollView>
@@ -384,16 +386,41 @@ export const HomeScreen = (): JSX.Element => {
       case 'personality':
         return <PersonalitySection go={go} />;
       case 'live_activity':
+        // Optional banner — no loader; renders null until live data arrives (or if none).
         return (
           <SurveySection
-            live={liveActivity}
+            live={liveQ.data ?? null}
             go={go}
             onOpen={() =>
-              liveActivity && openActivity(liveActivity.activityId, liveActivity.featureId, 'Start')
+              liveQ.data && openActivity(liveQ.data.activityId, liveQ.data.featureId, 'Start')
             }
           />
         );
-      case 'today_timetable':
+      case 'today_timetable': {
+        if (timetableQ.isPending || !timetableQ.data)
+          return <SectionSkeleton sectionKey="today_timetable" />;
+        const today = timetableQ.data;
+        const ongoing = today.find(
+          (c) => nowMin >= c.start && nowMin <= c.start + (c.mode === 'Lab' ? 100 : 50),
+        );
+        const focus = ongoing ?? today.find((c) => c.start > nowMin) ?? today[0];
+        if (!focus) return null;
+        const minsTo = focus.start - nowMin;
+        const countdown = ongoing
+          ? 'Happening now'
+          : minsTo <= 0
+            ? 'Earlier today'
+            : minsTo < 60
+              ? `in ${minsTo} min`
+              : `in ${Math.floor(minsTo / 60)}h ${minsTo % 60 > 0 ? `${minsTo % 60}m` : ''}`.trim();
+        const modeTone = focus.mode === 'Lab' ? C.teal : C.orange;
+        const modeChipFg = focus.mode === 'Tutorial' ? ST.warning : modeTone.ink;
+        const modeChipBg =
+          focus.mode === 'Lab'
+            ? C.teal.soft
+            : focus.mode === 'Tutorial'
+              ? ST.warningSoft
+              : C.orange.soft;
         return (
           <View>
             <SubHead label="Up next" action="Timetable" onAction={() => go('timetable')} />
@@ -439,7 +466,11 @@ export const HomeScreen = (): JSX.Element => {
             </Touchable>
           </View>
         );
-      case 'faculty_feed':
+      }
+      case 'faculty_feed': {
+        if (facultyQ.isPending || !facultyQ.data)
+          return <SectionSkeleton sectionKey="faculty_feed" />;
+        const faculty = facultyQ.data;
         return (
           <View>
             <SubHead label="From your Faculty" action="See all" onAction={() => go('wall')} />
@@ -462,11 +493,19 @@ export const HomeScreen = (): JSX.Element => {
             </Touchable>
           </View>
         );
+      }
       case 'challenges':
-        return <ChallengeSection challenge={challenge} go={go} />;
+        if (challengeQ.isPending || !challengeQ.data)
+          return <SectionSkeleton sectionKey="challenges" />;
+        return <ChallengeSection challenge={challengeQ.data} go={go} />;
       case 'my_planner':
-        return <PlanSection plan={plan} go={go} />;
-      case 'my_courses':
+        if (plannerQ.isPending || !plannerQ.data)
+          return <SectionSkeleton sectionKey="my_planner" />;
+        return <PlanSection plan={plannerQ.data} go={go} />;
+      case 'my_courses': {
+        if (coursesQ.isPending || !coursesQ.data)
+          return <SectionSkeleton sectionKey="my_courses" />;
+        const courses = coursesQ.data;
         return (
           <View>
             <SubHead label="Your courses" action="See all" onAction={() => go('course')} />
@@ -486,14 +525,27 @@ export const HomeScreen = (): JSX.Element => {
             </ScrollView>
           </View>
         );
+      }
       case 'insights_actions':
-        return <InsightsSection insights={insights} go={go} />;
+        if (insightsQ.isPending || !insightsQ.data)
+          return <SectionSkeleton sectionKey="insights_actions" />;
+        return <InsightsSection insights={insightsQ.data} go={go} />;
       case 'play_learn':
-        return <GamesSection games={games} go={go} />;
+        if (gamesQ.isPending || !gamesQ.data) return <SectionSkeleton sectionKey="play_learn" />;
+        return <GamesSection games={gamesQ.data} go={go} />;
       case 'knowledge_bytes':
-        return <KnowledgeSection cards={knowledge} bytes={knowledgeBytes} onOpen={setOpenByte} />;
+        if (knowledgeQ.isPending || !knowledgeQ.data)
+          return <SectionSkeleton sectionKey="knowledge_bytes" />;
+        return (
+          <KnowledgeSection
+            cards={knowledgeQ.data.cards}
+            bytes={knowledgeQ.data.bytes}
+            onOpen={setOpenByte}
+          />
+        );
       case 'around_you':
-        return <PeersSection peers={peers} go={go} />;
+        if (peersQ.isPending || !peersQ.data) return <SectionSkeleton sectionKey="around_you" />;
+        return <PeersSection peers={peersQ.data} go={go} />;
       default:
         return null;
     }

@@ -1,27 +1,25 @@
-// Dashboard Home data. MOSTLY LIVE from the Student Dashboard V2 API (mapped from raw →
-// view-model below), each section with a per-section fallback to the static data so the Home
-// never breaks when a section is empty/unavailable. LIVE: insights, knowledge, around-you,
-// planner, challenges, live_activity, today_timetable, faculty_feed, my_courses, play_learn,
-// stats (Quick stats); header identity comes from getProfile (in HomeScreen). Still FAKE (no
-// endpoint yet): resume, student gamification (xp/level/streak/rank). Momentum was removed from
-// the design per backend. Search "FAKE" for swap points.
+// Dashboard Home data — the LAYOUT and each SECTION are separate queries (see dashboardApi
+// below), so the screen loads the layout first and then streams each section in independently
+// rather than waiting on all of them. Every section is mapped from the live Student Dashboard
+// V2 API and falls back to the static data when empty. Still FAKE (no endpoint): student
+// gamification (xp/level/streak/rank). Momentum + resume were removed from the design.
 import type {
   ChallengeItem,
   ClassSlot,
   Course,
   FacultyItem,
   Game,
-  HomeData,
   Insight,
   InsightKind,
   KnowledgeByte,
   KnowledgeReader,
   Kpi,
+  LiveActivity,
   Peer,
   PlanData,
   StudentHeader,
 } from '../types';
-import { dashboardRemote, type Feature, type SectionView } from './dashboardRemote';
+import { dashboardRemote, type Feature } from './dashboardRemote';
 
 const STUDENT: StudentHeader = {
   name: 'Aarav Menon',
@@ -934,75 +932,75 @@ const weaveOrder = (serverOrder: string[] | null): string[] => {
   return order;
 };
 
+// Layout order (visible section keys) for the render, plus the default layout (Reset target).
+export interface DashboardOrder {
+  order: string[];
+  defaultOrder: string[];
+}
+
+// The fake header base (gamification stats have no endpoint yet). The screen merges the real
+// identity from the auth session over this.
+export const FALLBACK_STUDENT: StudentHeader = STUDENT;
+
+// Each section is its OWN endpoint + query now — the screen fetches the layout first, then
+// each section independently so they stream in one-by-one (no 6-10s wait on all of them). Every
+// getter maps the live response and falls back to the static data when the section is empty.
 export const dashboardApi = {
-  getHome: async (): Promise<HomeData> => {
-    // Layout first — it decides which sections exist. The backend 400s ("Section X does not
-    // exist in this layout") on a section that isn't in the user's layout, so we must fetch
-    // section-data ONLY for the keys the layout actually contains.
-    const [layout, features] = await Promise.all([
-      safe(dashboardRemote.getLayout('mobile'), null),
+  getLayout: async (): Promise<DashboardOrder> => {
+    const layout = await safe(dashboardRemote.getLayout('mobile'), null);
+    return {
+      order: weaveOrder(layoutOrder(layout?.user_layout)),
+      defaultOrder: weaveOrder(layoutOrder(layout?.default_layout)),
+    };
+  },
+
+  getStats: async (): Promise<Kpi[]> => {
+    const raw = await safe(dashboardRemote.getSection<RawStats>('stats'), {} as RawStats);
+    return Object.keys(raw).length ? mapStats(raw) : KPIS;
+  },
+  getTimetable: async (): Promise<ClassSlot[]> => {
+    const raw = await safe(dashboardRemote.getSection<RawTimetable[]>('today_timetable'), []);
+    return raw.length ? mapTimetable(raw) : TODAY;
+  },
+  getFaculty: async (): Promise<FacultyItem[]> => {
+    const raw = await safe(dashboardRemote.getSection<RawFaculty[]>('faculty_feed'), []);
+    return raw.length ? mapFaculty(raw) : FACULTY;
+  },
+  getCourses: async (): Promise<Course[]> => {
+    const raw = await safe(dashboardRemote.getSection<RawCourse[]>('my_courses'), []);
+    return raw.length ? mapCourses(raw) : COURSES;
+  },
+  getGames: async (): Promise<Game[]> => {
+    const raw = await safe(dashboardRemote.getSection<RawGame[]>('play_learn'), []);
+    return raw.length ? mapGames(raw) : GAMES;
+  },
+  getInsights: async (): Promise<Insight[]> => {
+    const raw = await safe(dashboardRemote.getSection<RawInsight[]>('insights_actions'), []);
+    return raw.length ? mapInsights(raw) : INSIGHTS;
+  },
+  getKnowledge: async (): Promise<{ cards: KnowledgeByte[]; bytes: KnowledgeReader[] }> => {
+    const raw = await safe(dashboardRemote.getSection<RawKnowledge[]>('knowledge_bytes'), []);
+    return raw.length
+      ? { cards: mapKnowledgeCards(raw), bytes: mapKnowledgeBytes(raw) }
+      : { cards: KNOWLEDGE, bytes: KNOWLEDGE_BYTES };
+  },
+  getPeers: async (): Promise<Peer[]> => {
+    const raw = await safe(dashboardRemote.getSection<RawPeer[]>('around_you'), []);
+    return raw.length ? mapPeers(raw) : PEERS;
+  },
+  getPlanner: async (): Promise<PlanData> => {
+    const raw = await safe(dashboardRemote.getSection<RawPlanner | null>('my_planner'), null);
+    return raw ? mapPlanner(raw) : PLAN;
+  },
+  getChallenge: async (): Promise<ChallengeItem> => {
+    const raw = await safe(dashboardRemote.getSection<RawChallenges | null>('challenges'), null);
+    return raw ? mapChallenge(raw) : CHALLENGE;
+  },
+  getLive: async (): Promise<LiveActivity | null> => {
+    const [raw, features] = await Promise.all([
+      safe(dashboardRemote.getSection<RawLiveActivity | null>('live_activity', 'preview'), null),
       safe(dashboardRemote.getFeatures(), [] as Feature[]),
     ]);
-    const visible: Set<string> | null = layout?.user_layout?.length
-      ? new Set(layout.user_layout.filter((s) => s.is_visible).map((s) => s.section_key))
-      : null;
-    // Fetch a section only when the layout has it; otherwise resolve to the fallback WITHOUT a
-    // network call (no wasted request, no 400 popup). When there's no layout at all (offline /
-    // layout call failed) we best-effort fetch everything so the Home still populates.
-    const sec = <T>(key: string, fallback: T, view: SectionView = 'full'): Promise<T> =>
-      visible && !visible.has(key)
-        ? Promise.resolve(fallback)
-        : safe(dashboardRemote.getSection<T>(key, view), fallback);
-
-    const [
-      insightsRaw,
-      knowledgeRaw,
-      peersRaw,
-      plannerRaw,
-      challengesRaw,
-      liveRaw,
-      todayRaw,
-      facultyRaw,
-      coursesRaw,
-      gamesRaw,
-      statsRaw,
-    ] = await Promise.all([
-      sec<RawInsight[]>('insights_actions', []),
-      sec<RawKnowledge[]>('knowledge_bytes', []),
-      sec<RawPeer[]>('around_you', []),
-      sec<RawPlanner | null>('my_planner', null),
-      sec<RawChallenges | null>('challenges', null),
-      sec<RawLiveActivity | null>('live_activity', null, 'preview'),
-      sec<RawTimetable[]>('today_timetable', []),
-      sec<RawFaculty[]>('faculty_feed', []),
-      sec<RawCourse[]>('my_courses', []),
-      sec<RawGame[]>('play_learn', []),
-      // `stats` is pinned at the top and NOT in the layout, so fetch it unconditionally
-      // (not via `sec`, which would skip it for not being in the layout).
-      safe(dashboardRemote.getSection<RawStats>('stats'), {} as RawStats),
-    ]);
-    const order = weaveOrder(layoutOrder(layout?.user_layout));
-    // The server-side default layout — the target for the "Reset" control in Customize.
-    const defaultOrder = weaveOrder(layoutOrder(layout?.default_layout));
-    return {
-      order,
-      defaultOrder,
-      // LIVE (mapped) — fall back to fake if the section is empty/unavailable.
-      insights: insightsRaw.length ? mapInsights(insightsRaw) : INSIGHTS,
-      knowledge: knowledgeRaw.length ? mapKnowledgeCards(knowledgeRaw) : KNOWLEDGE,
-      knowledgeBytes: knowledgeRaw.length ? mapKnowledgeBytes(knowledgeRaw) : KNOWLEDGE_BYTES,
-      peers: peersRaw.length ? mapPeers(peersRaw) : PEERS,
-      plan: plannerRaw ? mapPlanner(plannerRaw) : PLAN,
-      challenge: challengesRaw ? mapChallenge(challengesRaw) : CHALLENGE,
-      liveActivity: mapLive(liveRaw, features),
-      // LIVE (mapped) — fall back to fake when the section returns empty.
-      today: todayRaw.length ? mapTimetable(todayRaw) : TODAY,
-      faculty: facultyRaw.length ? mapFaculty(facultyRaw) : FACULTY,
-      courses: coursesRaw.length ? mapCourses(coursesRaw) : COURSES,
-      games: gamesRaw.length ? mapGames(gamesRaw) : GAMES,
-      kpis: Object.keys(statsRaw).length ? mapStats(statsRaw) : KPIS,
-      // FAKE — no endpoint yet (student gamification header).
-      student: STUDENT,
-    };
+    return mapLive(raw, features);
   },
 };
