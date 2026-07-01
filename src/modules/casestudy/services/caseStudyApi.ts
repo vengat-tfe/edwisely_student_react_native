@@ -8,7 +8,6 @@ import { ApiError, apiFor } from '@core/api';
 
 const ROOT = 'https://dmj2bmy0id.execute-api.ap-south-1.amazonaws.com/test';
 const v3 = apiFor(`${ROOT}/v3`);
-const base = apiFor(ROOT); // generateReport lives at /test/generateReport (no /v3)
 // Activity wall (case-study list) lives on a different gateway.
 const wall = apiFor('https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com/test');
 
@@ -404,7 +403,7 @@ export const caseStudyApi = {
     student_id?: number;
     assignment_id?: number;
   }): Promise<unknown> => {
-    const res = await base.post<Envelope<unknown>>('/generateReport', body, AI_TIMEOUT);
+    const res = await v3.post<Envelope<unknown>>('/generateReport', body, AI_TIMEOUT);
     return res.data;
   },
 };
