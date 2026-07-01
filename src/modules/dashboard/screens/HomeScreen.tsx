@@ -1,0 +1,1247 @@
+// Student Home — the dashboard LANDING screen (replaced the old DashboardScreen).
+// 1:1 from Student_Mobile_HomePage_Updated.html: fixed top bar + scrolling hero, quick
+// actions, and the layout-driven sections (pinned Quick stats + the getDashboardLayout
+// sections). Data comes from the live Student Dashboard V2 API via useHome(), with a
+// per-section fake fallback. As the root screen it owns the Android double-back-to-exit.
+import { useState, type ReactNode } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import { useSelector } from 'react-redux';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { flavorConfig } from '@brand';
+import { Touchable } from '@core/components';
+import { useDoubleBackExit } from '@core/hooks';
+import { showConfirm, showToast } from '@core/utils';
+import { selectAuthProfile, useLogout } from '@modules/auth';
+
+import {
+  ChallengeSection,
+  PersonalitySection,
+  PlanSection,
+  SurveySection,
+} from '../components/HomeSections';
+import {
+  GamesSection,
+  InsightsSection,
+  KnowledgeByteReader,
+  KnowledgeSection,
+  PeersSection,
+  WellbeingSection,
+} from '../components/HomeSections2';
+import { HomeSkeleton } from '../components/HomeSkeleton';
+import { NavDrawer } from '../components/NavDrawer';
+import { dashboardRemote } from '../services/dashboardRemote';
+import { GradientFill, HexDecor, Ring, SubHead } from '../components/primitives';
+import { useHome } from '../hooks/useDashboard';
+import { Icon, type IconProps } from '../Icons';
+import { C, FONTS, ST, T, type Tone } from '../theme';
+import type { Course, FacultyItem, HomeData, KnowledgeReader, Kpi } from '../types';
+
+type IconCmp = (p: IconProps) => JSX.Element;
+
+// Root-stack route names for the modules we can navigate to (others → toast).
+const ROUTE: Record<string, string> = {
+  course: 'course',
+  timetable: 'timetable',
+  planner: 'planner',
+  challenges: 'challenges',
+  wall: 'activitywall',
+  around: 'around',
+  personality: 'personality',
+  projects: 'projects',
+  attendance: 'attendance',
+  gocode: 'gocode',
+  profile: 'profile',
+};
+
+const QUICK: { label: string; icon: IconCmp; k: string; m?: string }[] = [
+  { label: 'Ask AI', icon: Icon.sparkles, k: 'ai', m: 'Ask AI tutor — coming soon' },
+  { label: 'Join code', icon: Icon.chat, k: 'join', m: 'Join a live session — coming soon' },
+  { label: 'Timetable', icon: Icon.calendar, k: 'timetable' },
+  { label: 'Planner', icon: Icon.list, k: 'planner' },
+  { label: 'Discussions', icon: Icon.chat, k: 'discussions', m: 'Discussions — coming soon' },
+  { label: 'Challenges', icon: Icon.flame, k: 'challenges' },
+];
+
+const toneFor = (accent?: 'orange' | 'teal'): Tone => (accent === 'teal' ? C.teal : C.orange);
+
+// First two initials of a name → avatar text (e.g. "Aarav Menon" → "AM").
+const initialsOf = (name?: string): string =>
+  (name ?? '')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0] ?? '')
+    .join('')
+    .toUpperCase();
+// The backend `section` may already include "Section" — don't double-prefix it.
+const sectionLabel = (section: string): string =>
+  /^section/i.test(section.trim()) ? section.trim() : `Section ${section.trim()}`;
+
+// Header brand: name from the active brand config, ".ai" is a static suffix (Edwisely → Edwisely.ai).
+const BRAND_NAME = flavorConfig.login.displayName;
+const APP_NAME = `${BRAND_NAME}.ai`;
+const BRAND_LETTER = BRAND_NAME.charAt(0).toUpperCase();
+
+// Sections that can be hidden/re-added in Customize (the API-backed, layout-tracked ones).
+// `stats` is intentionally absent — it's pinned at the top and not customizable (backend rule).
+const ADDABLE = [
+  'wellness_checkin',
+  'live_activity',
+  'today_timetable',
+  'faculty_feed',
+  'challenges',
+  'my_planner',
+  'my_courses',
+  'insights_actions',
+  'play_learn',
+  'knowledge_bytes',
+  'around_you',
+];
+const SECTION_TITLES: Record<string, string> = {
+  stats: 'Quick stats',
+  wellness_checkin: 'How are you doing?',
+  personality: 'Personality',
+  live_activity: 'Live activity',
+  today_timetable: "Today's timetable",
+  faculty_feed: 'From your Faculty',
+  challenges: 'Challenges',
+  my_planner: 'My planner',
+  my_courses: 'My courses',
+  insights_actions: 'Insights & actions',
+  play_learn: 'Play & learn',
+  knowledge_bytes: 'Knowledge bytes',
+  around_you: 'Around you',
+};
+// (resume / "Continue learning" removed from the dashboard — it lives on the course page now.)
+
+export const HomeScreen = (): JSX.Element => {
+  const insets = useSafeAreaInsets();
+  const navigation = useNavigation();
+  const { data, isLoading } = useHome();
+  // Student identity comes from the auth session (already fetched via getProfile at login /
+  // bootstrap and stored in Redux) — no extra getProfile call. Only gamification is faked.
+  const authProfile = useSelector(selectAuthProfile);
+  // Root/landing screen → Android "press back again to exit" (no-op on iOS).
+  useDoubleBackExit();
+  const [drawer, setDrawer] = useState(false);
+  const [openByte, setOpenByte] = useState<KnowledgeReader | null>(null);
+  const [customize, setCustomize] = useState(false);
+  // Local override of the server order while customizing (null = use the fetched order).
+  const [localOrder, setLocalOrder] = useState<string[] | null>(null);
+  const logout = useLogout();
+  // Same confirm dialog as the existing dashboard's Log out.
+  const confirmLogout = (): void =>
+    showConfirm({
+      title: 'Log out',
+      message: 'Do you want to logout?',
+      confirmText: 'Logout',
+      cancelText: 'Close',
+      destructive: true,
+      onConfirm: () => void logout(),
+    });
+
+  // Navigate to a real module if we have one, else toast.
+  const go = (target: string, msg?: string): void => {
+    const route = ROUTE[target];
+    if (route)
+      (navigation.getParent() as { navigate: (n: string) => void } | undefined)?.navigate(route);
+    else showToast(msg ?? 'Coming soon');
+  };
+
+  // Open an activity straight in its own flow (mirrors the Activity Wall): Subjective
+  // (feature 3) → the subjective test; Case Studies (feature 34) → the case-study flow.
+  // Anything else (or missing ids) falls back to the full Activity Wall list.
+  const openActivity = (activityId?: number, featureId?: number, action?: string): void => {
+    const parent = navigation.getParent() as
+      | { navigate: (n: string, p?: unknown) => void }
+      | undefined;
+    const wantsResult = action === 'View Result' || action === 'Review';
+    if (activityId && featureId === 3) {
+      parent?.navigate('subjective', {
+        screen: 'Subjective',
+        params: { questionnaireId: activityId, view: wantsResult ? 'result' : undefined },
+      });
+      return;
+    }
+    if (activityId && featureId === 34) {
+      parent?.navigate('casestudy', { screen: 'CaseStudy', params: { assignmentId: activityId } });
+      return;
+    }
+    go('wall');
+  };
+
+  const now = new Date();
+  const hr = now.getHours();
+  const greeting = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
+  const dateStr = now.toLocaleDateString('en-US', {
+    weekday: 'long',
+    month: 'short',
+    day: 'numeric',
+  });
+  const nowMin = hr * 60 + now.getMinutes();
+
+  const topBar = (
+    <View style={[styles.topBar, { paddingTop: insets.top + 9 }]}>
+      <Touchable accessibilityLabel="Menu" onPress={() => setDrawer(true)} style={styles.iconBtn}>
+        <Icon.menu size={19} color="#fff" />
+      </Touchable>
+      <View style={styles.brand}>
+        <View style={styles.logoBadge}>
+          <Text style={styles.logoLetter}>{BRAND_LETTER}</Text>
+        </View>
+        <Text style={styles.appName}>{APP_NAME}</Text>
+      </View>
+      <View style={{ flex: 1 }} />
+      <Touchable
+        accessibilityLabel="Customize home"
+        onPress={() => setCustomize((c) => !c)}
+        style={[styles.iconBtn, customize ? styles.iconBtnActive : null]}
+      >
+        <Icon.grid size={17} color={customize ? C.orange.ink : '#fff'} />
+      </Touchable>
+      <Touchable
+        accessibilityLabel="Notifications"
+        onPress={() => showToast('Notifications — coming soon')}
+        style={styles.iconBtn}
+      >
+        <Icon.bell size={17} color="#fff" />
+      </Touchable>
+    </View>
+  );
+
+  if (isLoading || !data) {
+    return (
+      <View style={styles.root}>
+        {topBar}
+        <HomeSkeleton />
+        <NavDrawer open={drawer} onClose={() => setDrawer(false)} go={go} />
+      </View>
+    );
+  }
+
+  const {
+    student: baseStudent,
+    kpis,
+    today,
+    faculty,
+    courses,
+    challenge,
+    plan,
+    insights,
+    games,
+    knowledge,
+    knowledgeBytes,
+    peers,
+    liveActivity,
+    order,
+    defaultOrder,
+  }: HomeData = data;
+
+  // Header identity from the auth-session profile (ProfileData). xp/level/streak/rank have no
+  // endpoint yet, so they stay on the fake base. Falls back to base until the session loads.
+  const student = authProfile
+    ? {
+        ...baseStudent,
+        name: authProfile.name || baseStudent.name,
+        first: (authProfile.name || baseStudent.name).trim().split(/\s+/)[0] || baseStudent.first,
+        avatar: initialsOf(authProfile.name) || baseStudent.avatar,
+        program:
+          [authProfile.course_title, authProfile.department_full || authProfile.department]
+            .filter(Boolean)
+            .join(' · ') || baseStudent.program,
+        meta:
+          [
+            authProfile.semester ? `Semester ${authProfile.semester}` : '',
+            authProfile.section ? sectionLabel(authProfile.section) : '',
+          ]
+            .filter(Boolean)
+            .join(' · ') || baseStudent.meta,
+        roll: authProfile.roll_number || baseStudent.roll,
+      }
+    : baseStudent;
+
+  // ── Customize: order is server-driven; edits persist via updateDashboardLayout ──
+  const effectiveOrder = localOrder ?? order;
+  const hiddenSections = ADDABLE.filter((k) => !effectiveOrder.includes(k));
+  // Only the API-backed (ADDABLE) sections go to the backend — app-only keys (personality /
+  // resume) aren't registered server-side, so sending them would 404.
+  const persistReorder = (arr: string[]): void => {
+    const sections = arr
+      .filter((k) => ADDABLE.includes(k))
+      .map((k, i) => ({ section_key: k, display_order: i + 1 }));
+    void dashboardRemote
+      .updateLayout({
+        dashboard_type: 'student_home',
+        op: 'reorder',
+        device_type: 'mobile',
+        sections,
+      })
+      .catch(() => {});
+  };
+  const moveSection = (key: string, dir: -1 | 1): void => {
+    const arr = effectiveOrder.slice();
+    const i = arr.indexOf(key);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= arr.length) return;
+    [arr[i], arr[j]] = [arr[j]!, arr[i]!];
+    setLocalOrder(arr);
+    persistReorder(arr);
+  };
+  const hideSection = (key: string): void => {
+    setLocalOrder(effectiveOrder.filter((k) => k !== key));
+    // Only layout-tracked sections persist server-side; app-only keys aren't registered.
+    if (!ADDABLE.includes(key)) return;
+    void dashboardRemote
+      .updateLayout({ dashboard_type: 'student_home', op: 'remove', section_key: key })
+      .catch(() => {});
+  };
+  const addSection = (key: string): void => {
+    setLocalOrder([...effectiveOrder, key]);
+    if (!ADDABLE.includes(key)) return;
+    void dashboardRemote
+      .updateLayout({ dashboard_type: 'student_home', op: 'add', section_key: key })
+      .catch(() => {});
+  };
+  // Restore the server default layout (no `reset` op exists, so reconcile via add/remove/
+  // reorder over the API-backed sections): re-add any default section currently hidden, remove
+  // any extra, then reorder to the default. App-only keys are positioned locally only.
+  const resetHome = (): void => {
+    setLocalOrder(defaultOrder);
+    const defServer = defaultOrder.filter((k) => ADDABLE.includes(k));
+    const curServer = effectiveOrder.filter((k) => ADDABLE.includes(k));
+    const toAdd = defServer.filter((k) => !curServer.includes(k));
+    const toRemove = curServer.filter((k) => !defServer.includes(k));
+    void (async () => {
+      try {
+        for (const k of toAdd) {
+          await dashboardRemote.updateLayout({
+            dashboard_type: 'student_home',
+            op: 'add',
+            section_key: k,
+          });
+        }
+        for (const k of toRemove) {
+          await dashboardRemote.updateLayout({
+            dashboard_type: 'student_home',
+            op: 'remove',
+            section_key: k,
+          });
+        }
+        await dashboardRemote.updateLayout({
+          dashboard_type: 'student_home',
+          op: 'reorder',
+          device_type: 'mobile',
+          sections: defServer.map((k, i) => ({ section_key: k, display_order: i + 1 })),
+        });
+      } catch {
+        /* best-effort; the optimistic local order already updated the UI */
+      }
+    })();
+    showToast('Home reset to default');
+  };
+
+  const ongoing = today.find(
+    (c) => nowMin >= c.start && nowMin <= c.start + (c.mode === 'Lab' ? 100 : 50),
+  );
+  const upcoming = today.find((c) => c.start > nowMin);
+  const focus = ongoing ?? upcoming ?? today[0]!;
+  const minsTo = focus.start - nowMin;
+  const countdown = ongoing
+    ? 'Happening now'
+    : minsTo <= 0
+      ? 'Earlier today'
+      : minsTo < 60
+        ? `in ${minsTo} min`
+        : `in ${Math.floor(minsTo / 60)}h ${minsTo % 60 > 0 ? `${minsTo % 60}m` : ''}`.trim();
+  const modeTone = focus.mode === 'Lab' ? C.teal : C.orange;
+  const modeChipFg = focus.mode === 'Tutorial' ? ST.warning : modeTone.ink;
+  const modeChipBg =
+    focus.mode === 'Lab' ? C.teal.soft : focus.mode === 'Tutorial' ? ST.warningSoft : C.orange.soft;
+
+  // Render one section by its layout `section_key`. Order/visibility come from `order`
+  // (driven by getDashboardLayout); unknown keys render nothing.
+  const renderSection = (key: string): JSX.Element | null => {
+    switch (key) {
+      case 'stats':
+        return (
+          <View>
+            <SubHead label="Quick stats" />
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.kpiRow}
+            >
+              {kpis.map((k, i) => (
+                <KpiCard key={i} k={k} />
+              ))}
+            </ScrollView>
+          </View>
+        );
+      case 'wellness_checkin':
+        return <WellbeingSection first={student.first} go={go} />;
+      case 'personality':
+        return <PersonalitySection go={go} />;
+      case 'live_activity':
+        return (
+          <SurveySection
+            live={liveActivity}
+            go={go}
+            onOpen={() =>
+              liveActivity && openActivity(liveActivity.activityId, liveActivity.featureId, 'Start')
+            }
+          />
+        );
+      case 'today_timetable':
+        return (
+          <View>
+            <SubHead label="Up next" action="Timetable" onAction={() => go('timetable')} />
+            <Touchable
+              accessibilityLabel={focus.course}
+              onPress={() => go('timetable')}
+              style={styles.card}
+            >
+              <View style={styles.upnextRow}>
+                <View style={styles.upnextTime}>
+                  <Text style={styles.upnextStart}>{focus.time}</Text>
+                  <Text style={styles.upnextEnd}>{focus.end}</Text>
+                </View>
+                <View style={styles.upnextDivider} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.upnextCourse} numberOfLines={1}>
+                    {focus.course}
+                  </Text>
+                  <View style={styles.upnextMeta}>
+                    <Text
+                      style={[styles.modeChip, { color: modeChipFg, backgroundColor: modeChipBg }]}
+                    >
+                      {focus.mode}
+                    </Text>
+                    <View style={styles.roomRow}>
+                      <Icon.flag size={11} color={T.mutedSoft} />
+                      <Text style={styles.roomText}>{focus.room}</Text>
+                    </View>
+                  </View>
+                </View>
+                <Text
+                  style={[
+                    styles.countdown,
+                    {
+                      color: ongoing ? ST.success : C.orange.ink,
+                      backgroundColor: ongoing ? ST.successSoft : C.orange.soft,
+                    },
+                  ]}
+                >
+                  {countdown}
+                </Text>
+              </View>
+            </Touchable>
+          </View>
+        );
+      case 'faculty_feed':
+        return (
+          <View>
+            <SubHead label="From your Faculty" action="See all" onAction={() => go('wall')} />
+            <View style={{ gap: 9 }}>
+              {faculty.slice(0, 4).map((a) => (
+                <FacultyCard
+                  key={a.id}
+                  a={a}
+                  onPress={() => openActivity(a.activityId, a.featureId, a.action)}
+                />
+              ))}
+            </View>
+            <Touchable
+              accessibilityLabel="View all activities"
+              onPress={() => go('wall')}
+              style={styles.facMoreBtn}
+            >
+              <Text style={styles.facMoreText}>View all {faculty.length} activities</Text>
+              <Icon.arrowRight size={12} color={T.mutedSoft} />
+            </Touchable>
+          </View>
+        );
+      case 'challenges':
+        return <ChallengeSection challenge={challenge} go={go} />;
+      case 'my_planner':
+        return <PlanSection plan={plan} go={go} />;
+      case 'my_courses':
+        return (
+          <View>
+            <SubHead label="Your courses" action="See all" onAction={() => go('course')} />
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.courseRow}
+            >
+              {courses.map((c, i) => (
+                <CourseCard
+                  key={c.code}
+                  c={c}
+                  tone={i % 2 === 0 ? C.orange : C.teal}
+                  onPress={() => go('course')}
+                />
+              ))}
+            </ScrollView>
+          </View>
+        );
+      case 'insights_actions':
+        return <InsightsSection insights={insights} go={go} />;
+      case 'play_learn':
+        return <GamesSection games={games} go={go} />;
+      case 'knowledge_bytes':
+        return <KnowledgeSection cards={knowledge} bytes={knowledgeBytes} onOpen={setOpenByte} />;
+      case 'around_you':
+        return <PeersSection peers={peers} go={go} />;
+      default:
+        return null;
+    }
+  };
+
+  return (
+    <View style={styles.root}>
+      {topBar}
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* ── Hero greeting ── */}
+        <View style={styles.hero}>
+          <GradientFill colors={[C.orange.ink, C.orange.solid, C.teal.solid]} dir={165} />
+          <HexDecor size={150} top={-30} right={-26} opacity={0.09} />
+          <HexDecor size={110} bottom={-26} left={-30} opacity={0.07} />
+          <Text style={styles.heroDate}>{dateStr.toUpperCase()}</Text>
+          <Text style={styles.heroGreeting}>
+            {greeting}, {student.first}.
+          </Text>
+          <View style={styles.pointsRow}>
+            <Touchable
+              accessibilityLabel="Your points"
+              onPress={() => showToast('Points & progress — coming soon')}
+              style={styles.pointsPill}
+            >
+              <View style={styles.pointsZap}>
+                <Icon.zap size={14} color="#FFD27A" />
+              </View>
+              <Text style={styles.pointsValue}>{student.xp.toLocaleString()}</Text>
+              <Text style={styles.pointsLabel}>points</Text>
+              <Icon.chevronRight size={14} color="rgba(255,255,255,0.85)" />
+            </Touchable>
+          </View>
+        </View>
+
+        {/* ── Quick actions ── */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.quickRow}
+        >
+          {QUICK.map((q) => {
+            const QI = q.icon;
+            return (
+              <Touchable
+                key={q.k}
+                accessibilityLabel={q.label}
+                onPress={() => go(q.k, q.m)}
+                style={styles.quickPill}
+              >
+                <View style={styles.quickIcon}>
+                  <QI size={14} color={C.orange.solid} />
+                </View>
+                <Text style={styles.quickLabel}>{q.label}</Text>
+              </Touchable>
+            );
+          })}
+        </ScrollView>
+
+        <View style={styles.sections}>
+          {/* Quick stats — pinned at the top, NOT customizable (backend: fixed, not in layout). */}
+          {renderSection('stats')}
+          {customize ? (
+            <View style={styles.customizeBar}>
+              <Icon.grid size={15} color={C.orange.solid} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.customizeTitle}>Arranging your home</Text>
+                <Text style={styles.customizeSub}>
+                  Reorder with the arrows, × to hide. Saved automatically.
+                </Text>
+              </View>
+              <Touchable
+                accessibilityLabel="Reset to default"
+                onPress={resetHome}
+                style={styles.customizeReset}
+              >
+                <Icon.refresh size={12} color={T.muted} />
+                <Text style={styles.customizeResetText}>Reset</Text>
+              </Touchable>
+              <Touchable
+                accessibilityLabel="Done"
+                onPress={() => setCustomize(false)}
+                style={styles.customizeDone}
+              >
+                <Text style={styles.customizeDoneText}>Done</Text>
+              </Touchable>
+            </View>
+          ) : null}
+          {effectiveOrder
+            .filter((k) => k !== 'stats')
+            .map((k, i, arr) => (
+              <SectionSlot
+                key={k}
+                customize={customize}
+                title={SECTION_TITLES[k] ?? k}
+                first={i === 0}
+                last={i === arr.length - 1}
+                onUp={() => moveSection(k, -1)}
+                onDown={() => moveSection(k, 1)}
+                onHide={() => hideSection(k)}
+              >
+                {renderSection(k)}
+              </SectionSlot>
+            ))}
+          {customize && hiddenSections.length ? (
+            <View style={styles.addTray}>
+              <Text style={styles.addTrayLabel}>ADD A SECTION</Text>
+              <View style={styles.addTrayRow}>
+                {hiddenSections.map((k) => (
+                  <Touchable
+                    key={k}
+                    accessibilityLabel={`Add ${SECTION_TITLES[k] ?? k}`}
+                    onPress={() => addSection(k)}
+                    style={styles.addChip}
+                  >
+                    <Icon.plus size={12} color={C.orange.solid} />
+                    <Text style={styles.addChipText}>{SECTION_TITLES[k] ?? k}</Text>
+                  </Touchable>
+                ))}
+              </View>
+            </View>
+          ) : null}
+        </View>
+      </ScrollView>
+
+      <NavDrawer
+        open={drawer}
+        onClose={() => setDrawer(false)}
+        go={go}
+        student={student}
+        onLogout={confirmLogout}
+      />
+      {/* Full-screen bottom-sheet reader — rendered at the root so it covers the screen. */}
+      {openByte ? <KnowledgeByteReader byte={openByte} onClose={() => setOpenByte(null)} /> : null}
+    </View>
+  );
+};
+
+// Wraps a section in Customize mode with reorder/hide controls; renders children plainly
+// otherwise. While arranging, the section itself is non-interactive (pointerEvents off).
+const SectionSlot = ({
+  customize,
+  title,
+  first,
+  last,
+  onUp,
+  onDown,
+  onHide,
+  children,
+}: {
+  customize: boolean;
+  title: string;
+  first: boolean;
+  last: boolean;
+  onUp: () => void;
+  onDown: () => void;
+  onHide: () => void;
+  children: ReactNode;
+}): JSX.Element => {
+  if (!customize) return <>{children}</>;
+  return (
+    <View style={styles.slot}>
+      <View style={styles.slotBar}>
+        <Text style={styles.slotTitle} numberOfLines={1}>
+          {title}
+        </Text>
+        <Touchable
+          accessibilityLabel="Move up"
+          disabled={first}
+          onPress={onUp}
+          style={styles.slotBtn}
+        >
+          <Icon.arrowUp size={14} color={first ? T.line : T.muted} />
+        </Touchable>
+        <Touchable
+          accessibilityLabel="Move down"
+          disabled={last}
+          onPress={onDown}
+          style={styles.slotBtn}
+        >
+          <Icon.arrowDown size={14} color={last ? T.line : T.muted} />
+        </Touchable>
+        <Touchable accessibilityLabel="Hide" onPress={onHide} style={styles.slotBtn}>
+          <Icon.x size={14} color={ST.danger} />
+        </Touchable>
+      </View>
+      <View pointerEvents="none">{children}</View>
+    </View>
+  );
+};
+
+// ── KPI card ──
+const KpiCard = ({ k }: { k: Kpi }): JSX.Element => {
+  const KI = Icon[k.iconKey] as IconCmp;
+  const tone = k.accent ? toneFor(k.accent) : null;
+  return (
+    <View style={styles.kpiCard}>
+      <View style={styles.kpiHead}>
+        <View style={[styles.kpiIcon, { backgroundColor: tone ? tone.soft : T.surfaceAlt }]}>
+          <KI size={14} color={tone ? tone.solid : T.muted} />
+        </View>
+        <Text style={styles.kpiLabel}>{k.label}</Text>
+      </View>
+      <View style={styles.kpiValueRow}>
+        <Text style={styles.kpiValue}>{k.value}</Text>
+        {k.sub ? <Text style={styles.kpiSub}>{k.sub}</Text> : null}
+        {k.trend ? (
+          <View style={styles.kpiTrend}>
+            {k.good ? (
+              <Icon.arrowUp size={10} color={ST.success} />
+            ) : (
+              <Icon.arrowDown size={10} color={ST.danger} />
+            )}
+            <Text style={[styles.kpiTrendText, { color: k.good ? ST.success : ST.danger }]}>
+              {k.trend}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+};
+
+// ── Faculty (From your Faculty) card ──
+const FAC_ICON: Record<string, IconCmp> = {
+  Announcement: Icon.flag,
+  'Live class': Icon.play,
+  Quiz: Icon.target,
+  'Objective Test': Icon.target,
+  'Coding Test': Icon.code,
+  'Subjective Test': Icon.docs,
+  Assignment: Icon.docs,
+  Material: Icon.book,
+  'Curiosity Check': Icon.sparkles,
+  'Doubt reply': Icon.chat,
+};
+const FacultyCard = ({ a, onPress }: { a: FacultyItem; onPress: () => void }): JSX.Element => {
+  const TI = FAC_ICON[a.type] ?? Icon.docs;
+  const tone = a.type === 'Live class' || a.type === 'Coding Test' ? C.teal : C.orange;
+  const important = a.status === 'pinned';
+  const live = a.status === 'live';
+  const open = a.status === 'open' || (a.due ?? '').toLowerCase().includes('open now');
+  const ring = live ? ST.success : open ? ST.warning : null;
+  // Time pill
+  let timeText: string | null = null;
+  let timeFg: string = tone.ink;
+  let timeBg: string = tone.soft;
+  if (live) {
+    timeText = a.start && a.end ? `Live now · ${a.start}–${a.end}` : 'Live now';
+    timeFg = ST.success;
+    timeBg = ST.successSoft;
+  } else if (open) {
+    timeText = a.due ?? 'Open now';
+    timeFg = ST.warning;
+    timeBg = ST.warningSoft;
+  } else if (a.due) {
+    timeText = a.due;
+  }
+  return (
+    <Touchable
+      accessibilityLabel={a.title}
+      onPress={onPress}
+      style={[
+        styles.facCard,
+        {
+          borderLeftColor: important ? C.orange.solid : tone.solid,
+          borderColor: important ? `${C.orange.solid}55` : live ? `${ST.success}66` : T.line,
+          backgroundColor: important ? `${C.orange.solid}0A` : T.surface,
+        },
+      ]}
+    >
+      <View
+        style={[
+          styles.facIcon,
+          {
+            backgroundColor: tone.soft,
+            borderColor: ring ?? 'transparent',
+            borderWidth: ring ? 1.5 : 0,
+          },
+        ]}
+      >
+        <TI size={17} color={tone.solid} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <View style={styles.facTopRow}>
+          <Text style={[styles.facType, { color: tone.ink }]}>{a.type.toUpperCase()}</Text>
+          <Text style={styles.facCourse}>· {a.course}</Text>
+        </View>
+        <Text style={styles.facTitle}>{a.title}</Text>
+        {timeText ? (
+          <View style={[styles.facTime, { backgroundColor: timeBg }]}>
+            <Icon.clock size={11} color={timeFg} />
+            <Text style={[styles.facTimeText, { color: timeFg }]}>{timeText}</Text>
+          </View>
+        ) : null}
+        <View style={styles.facMetaRow}>
+          {a.mins != null ? (
+            <View style={styles.facMeta}>
+              <Icon.refresh size={10} color={T.mutedSoft} />
+              <Text style={styles.facMetaText}>{a.mins} min</Text>
+            </View>
+          ) : null}
+          {a.questions != null ? (
+            <View style={styles.facMeta}>
+              <Icon.docs size={10} color={T.mutedSoft} />
+              <Text style={styles.facMetaText}>{a.questions} questions</Text>
+            </View>
+          ) : null}
+          <Text style={styles.facFrom}>{a.from}</Text>
+        </View>
+      </View>
+      <View style={[styles.facAction, { backgroundColor: live ? ST.success : C.orange.solid }]}>
+        {live ? <Icon.play size={11} color="#fff" /> : null}
+        <Text style={styles.facActionText}>{a.action}</Text>
+      </View>
+    </Touchable>
+  );
+};
+
+// ── Course card ──
+const CourseCard = ({
+  c,
+  tone,
+  onPress,
+}: {
+  c: Course;
+  tone: Tone;
+  onPress: () => void;
+}): JSX.Element => {
+  const initials = c.name
+    .split(' ')
+    .slice(0, 2)
+    .map((w) => w[0])
+    .join('')
+    .toUpperCase();
+  return (
+    <Touchable accessibilityLabel={c.name} onPress={onPress} style={styles.courseCard}>
+      <View style={styles.courseHeader}>
+        <GradientFill colors={[tone.solid, tone.ink]} />
+        <HexDecor size={64} top={-14} right={-8} opacity={0.12} />
+        <View style={styles.courseInitials}>
+          <Text style={styles.courseInitialsText}>{initials}</Text>
+        </View>
+        <Ring value={c.progress} size={38} stroke={4.5} color="#fff" track="rgba(255,255,255,0.3)">
+          <Text style={styles.courseRingText}>{c.progress}%</Text>
+        </Ring>
+      </View>
+      <View style={styles.courseBody}>
+        <Text style={styles.courseCode}>{c.code}</Text>
+        <Text style={styles.courseName} numberOfLines={1}>
+          {c.name}
+        </Text>
+        <View style={styles.courseNext}>
+          <Icon.arrowRight size={11} color={tone.solid} />
+          <Text style={styles.courseNextText}>{c.next}</Text>
+        </View>
+      </View>
+    </Touchable>
+  );
+};
+
+const card: ViewStyleCard = {
+  backgroundColor: T.surface,
+  borderWidth: 1,
+  borderColor: T.line,
+  borderRadius: 16,
+};
+type ViewStyleCard = {
+  backgroundColor: string;
+  borderWidth: number;
+  borderColor: string;
+  borderRadius: number;
+};
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: T.bg },
+  loading: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 60 },
+  // top bar
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    paddingHorizontal: 14,
+    paddingBottom: 9,
+    backgroundColor: C.orange.ink,
+  },
+  iconBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.25)',
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconBtnActive: {
+    backgroundColor: 'rgba(255,255,255,0.92)',
+    borderColor: 'rgba(255,255,255,0.92)',
+  },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  logoBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  logoLetter: { fontFamily: FONTS.serif, fontSize: 18, color: '#fff' },
+  appName: { fontSize: 16, fontFamily: FONTS.sansBold, color: '#fff', letterSpacing: -0.3 },
+  // hero
+  hero: { overflow: 'hidden', paddingTop: 16, paddingHorizontal: 18, paddingBottom: 22 },
+  heroDate: {
+    fontSize: 11,
+    fontFamily: FONTS.mono,
+    color: 'rgba(255,255,255,0.8)',
+    letterSpacing: 0.3,
+  },
+  heroGreeting: {
+    fontFamily: FONTS.serif,
+    fontSize: 27,
+    lineHeight: 30,
+    letterSpacing: -0.4,
+    color: '#fff',
+    marginTop: 2,
+  },
+  pointsRow: { flexDirection: 'row', marginTop: 14 },
+  pointsPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+    borderRadius: 999,
+    paddingVertical: 7,
+    paddingLeft: 9,
+    paddingRight: 12,
+  },
+  pointsZap: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pointsValue: { fontSize: 14, fontFamily: FONTS.monoBold, color: '#fff', letterSpacing: -0.3 },
+  pointsLabel: { fontSize: 10.5, color: 'rgba(255,255,255,0.85)' },
+  // quick actions
+  quickRow: {
+    flexDirection: 'row',
+    gap: 9,
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 4,
+  },
+  quickPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 999,
+    paddingVertical: 8,
+    paddingLeft: 9,
+    paddingRight: 13,
+  },
+  quickIcon: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    backgroundColor: C.orange.soft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickLabel: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: T.ink },
+  // sections
+  sections: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 16, gap: 18 },
+  // ── Customize mode ──
+  customizeBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: C.orange.solid,
+    backgroundColor: C.orange.soft,
+  },
+  customizeTitle: { fontFamily: FONTS.sansBold, fontSize: 13.5, color: C.orange.ink },
+  customizeSub: { fontFamily: FONTS.sans, fontSize: 11, color: T.muted, marginTop: 1 },
+  customizeDone: {
+    paddingHorizontal: 14,
+    height: 32,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.orange.solid,
+  },
+  customizeDoneText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: '#fff' },
+  customizeReset: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    height: 32,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  customizeResetText: { fontFamily: FONTS.sansSemibold, fontSize: 12, color: T.ink },
+  slot: {
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: T.lineSoft,
+    borderStyle: 'dashed',
+    padding: 8,
+    gap: 8,
+    backgroundColor: T.chip,
+  },
+  slotBar: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  slotTitle: {
+    flex: 1,
+    fontFamily: FONTS.sansSemibold,
+    fontSize: 12,
+    color: T.ink,
+    letterSpacing: 0.2,
+  },
+  slotBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: '#fff',
+  },
+  addTray: {
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: T.lineSoft,
+    borderStyle: 'dashed',
+    padding: 12,
+    gap: 10,
+  },
+  addTrayLabel: {
+    fontFamily: FONTS.sansSemibold,
+    fontSize: 10.5,
+    letterSpacing: 0.6,
+    color: T.muted,
+  },
+  addTrayRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  addChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 1,
+    borderColor: C.orange.solid,
+    backgroundColor: C.orange.soft,
+  },
+  addChipText: { fontFamily: FONTS.sansSemibold, fontSize: 12, color: C.orange.ink },
+  card: { ...card, paddingVertical: 15, paddingHorizontal: 16 },
+  // kpi
+  kpiRow: { flexDirection: 'row', gap: 9, paddingHorizontal: 0, paddingBottom: 4 },
+  kpiCard: { ...card, minWidth: 126, paddingVertical: 12, paddingHorizontal: 13 },
+  kpiHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  kpiIcon: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  kpiLabel: {
+    fontSize: 9.5,
+    fontFamily: FONTS.monoBold,
+    color: T.mutedSoft,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+  },
+  kpiValueRow: { flexDirection: 'row', alignItems: 'baseline', gap: 5, marginTop: 9 },
+  kpiValue: { fontSize: 20, fontFamily: FONTS.monoBold, color: T.ink, letterSpacing: -0.4 },
+  kpiSub: { fontSize: 10.5, color: T.mutedSoft },
+  kpiTrend: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  kpiTrendText: { fontSize: 11, fontFamily: FONTS.monoBold },
+  // up next
+  upnextRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  upnextTime: { alignItems: 'center' },
+  upnextStart: { fontSize: 19, fontFamily: FONTS.monoBold, color: T.ink, lineHeight: 20 },
+  upnextEnd: { fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 2 },
+  upnextDivider: { width: 1, alignSelf: 'stretch', backgroundColor: T.lineSoft },
+  upnextCourse: { fontSize: 14.5, fontFamily: FONTS.sansBold, color: T.ink },
+  upnextMeta: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
+  modeChip: {
+    fontSize: 8.5,
+    fontFamily: FONTS.monoBold,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderRadius: 5,
+    overflow: 'hidden',
+  },
+  roomRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  roomText: { fontSize: 11.5, color: T.muted },
+  countdown: {
+    fontSize: 10.5,
+    fontFamily: FONTS.monoBold,
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  // faculty
+  facCard: {
+    ...card,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 11,
+    paddingVertical: 12,
+    paddingHorizontal: 13,
+    borderLeftWidth: 3,
+  },
+  facIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  facTopRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  facType: { fontSize: 8.5, fontFamily: FONTS.monoBold, letterSpacing: 0.3 },
+  facCourse: { fontSize: 10, color: T.mutedSoft },
+  facTitle: {
+    fontSize: 13,
+    fontFamily: FONTS.sansSemibold,
+    color: T.ink,
+    lineHeight: 17,
+    marginTop: 3,
+  },
+  facTime: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    alignSelf: 'flex-start',
+    marginTop: 7,
+    paddingVertical: 3,
+    paddingHorizontal: 9,
+    borderRadius: 7,
+  },
+  facTimeText: { fontSize: 10.5, fontFamily: FONTS.monoBold },
+  facMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 7,
+    flexWrap: 'wrap',
+  },
+  facMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: T.surfaceAlt,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderRadius: 6,
+  },
+  facMetaText: { fontSize: 10, fontFamily: FONTS.monoMedium, color: T.muted },
+  facFrom: { fontSize: 10, color: T.mutedSoft, marginLeft: 'auto' },
+  facAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 30,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+    alignSelf: 'flex-start',
+  },
+  facActionText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: '#fff' },
+  facMoreBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    marginTop: 10,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    borderRadius: 10,
+    paddingVertical: 9,
+  },
+  facMoreText: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: T.muted },
+  // courses
+  courseRow: { flexDirection: 'row', gap: 11, paddingBottom: 4 },
+  courseCard: {
+    width: 172,
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 15,
+    overflow: 'hidden',
+  },
+  courseHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    paddingHorizontal: 13,
+    overflow: 'hidden',
+  },
+  courseInitials: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255,255,255,0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  courseInitialsText: { fontFamily: FONTS.monoBold, fontSize: 12, color: '#fff' },
+  courseRingText: { fontSize: 9.5, fontFamily: FONTS.monoBold, color: '#fff' },
+  courseBody: { paddingTop: 11, paddingHorizontal: 13, paddingBottom: 13 },
+  courseCode: {
+    fontSize: 9,
+    fontFamily: FONTS.monoBold,
+    letterSpacing: 0.4,
+    color: T.mutedSoft,
+    textTransform: 'uppercase',
+  },
+  courseName: {
+    fontSize: 13.5,
+    fontFamily: FONTS.sansBold,
+    color: T.ink,
+    lineHeight: 16,
+    marginTop: 1,
+  },
+  courseNext: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 6 },
+  courseNextText: { fontSize: 10.5, color: T.muted },
+});
