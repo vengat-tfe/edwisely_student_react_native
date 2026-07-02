@@ -15,17 +15,18 @@ import {
   View,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import { useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 
 import { Touchable } from '@core/components';
 import { showToast } from '@core/utils';
+import { selectAuthProfile } from '@modules/auth';
 
 import { FacultyActivity, PageHeader, WallDropdown } from '../components';
 import { Icon } from '../Icons';
 import {
   fetchActivityWall,
-  fetchCurrentSemester,
   fetchFeatures,
   markSeenResults,
   type FeatureOpt,
@@ -58,13 +59,9 @@ export function WallScreen(): JSX.Element {
   // Local "add to my plan" (no backend yet) — keyed by activity id.
   const [plan, setPlan] = useState<Set<number>>(new Set());
 
-  // Current semester from getProfile (student_profile.semester_id). The dropdown is
-  // Semester 1…current, defaulting to current.
-  const semQuery = useQuery({
-    queryKey: ['activitywall', 'currentSemester'],
-    queryFn: fetchCurrentSemester,
-  });
-  const currentSem = semQuery.data ?? 0;
+  // Current semester from the login session (getProfile already ran at login and stored it in
+  // Redux) — no extra getProfile call here. The dropdown is Semester 1…current.
+  const currentSem = useSelector(selectAuthProfile)?.semester ?? 0;
   // Descending so the current semester is first (e.g. 8, 7, … 1) and visible at the
   // top of the dropdown rather than scrolled off the bottom.
   const semOptions = useMemo(
@@ -117,9 +114,11 @@ export function WallScreen(): JSX.Element {
 
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
 
-  // Filter-bar facets come from a request that is NOT filtered by course/phase, so the
-  // subject chips + their counts stay stable when a subject is picked (the main feed's
-  // counts are scoped to the active filter). Keyed by semester + search only.
+  // Filter-bar facets must NOT be scoped by the active course/type/phase, so the subject chips
+  // + counts stay stable when a filter is picked. When the feed itself is UNFILTERED, its own
+  // counts already ARE the full facets → reuse them and skip this extra request. Only when a
+  // filter is active do we fetch the unfiltered facets separately (page_size=1, just the counts).
+  const feedUnfiltered = phase === 'all' && courseSel === 'all' && typeSel === 'all';
   const facetsQuery = useQuery({
     queryKey: ['activitywall', 'facets', semId, debounced],
     queryFn: () =>
@@ -130,9 +129,9 @@ export function WallScreen(): JSX.Element {
         semesterId: semId,
         search: debounced,
       }),
-    enabled: semId != null,
+    enabled: semId != null && !feedUnfiltered,
   });
-  const counts = facetsQuery.data?.counts;
+  const counts = feedUnfiltered ? query.data?.pages[0]?.counts : facetsQuery.data?.counts;
   const subjects: SubjectCount[] = counts?.subjects ?? [];
   const miscCount = counts?.misc?.count ?? 0;
   const phaseCounts = counts?.phase ?? { all: 0, to_do: 0, graded: 0 };

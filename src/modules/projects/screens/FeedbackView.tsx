@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Eyebrow, FileRow, Ring, SubHeader } from '../components';
+import { RichTextView } from '../RichTextView';
 import { FONTS, PT, ST, T } from '../theme';
 import type { ProjFile, Project, Step, StepSub } from '../types';
 
@@ -122,7 +123,8 @@ export const FeedbackView = ({
           <View>
             <Eyebrow style={{ marginBottom: 9 }}>Your written submission</Eyebrow>
             <View style={[styles.card, { padding: 16 }]}>
-              <Text style={styles.submissionText}>{sub.text}</Text>
+              {/* Response is stored as HTML (rich text) — render it (plain text renders too). */}
+              <RichTextView html={sub.text} />
             </View>
           </View>
         ) : null}
@@ -170,5 +172,4 @@ const styles = StyleSheet.create({
   },
   levelTag: { fontSize: 9, fontFamily: FONTS.monoBold, marginBottom: 2 },
   levelDesc: { fontSize: 10.5, textAlign: 'center', lineHeight: 14 },
-  submissionText: { fontSize: 13.5, color: T.ink, lineHeight: 23 },
 });

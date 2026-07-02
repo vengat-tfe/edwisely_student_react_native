@@ -1,25 +1,20 @@
 // Submit a step — written response + real file attachments + rubric preview.
 import { useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { StyleSheet, Text, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
-import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
+import { showToast } from '@core/utils';
 
-import { Eyebrow, SubHeader } from '../components';
+import { Eyebrow, FileRow, SubHeader } from '../components';
 import { prFmtDate, prRelDue } from '../data/projects';
 import { Icon } from '../Icons';
 import { promptAttach } from '../pickers';
-import { FONTS, inkOn, PT, ST, T, TEXT_MAX } from '../theme';
+import { RichTextEditor } from '../RichTextEditor';
+import { RichTextView } from '../RichTextView';
+import { FONTS, inkOn, PT, ST, T } from '../theme';
 import type { ProjFile, Project, Step } from '../types';
-
-// Written-response field: holds a static minimum height; the user drags the corner
-// grip to resize it (mirrors the prototype's CSS `resize: vertical`). Bounded between
-// the min and a cap; text scrolls inside once it overflows the chosen height.
-const INPUT_MIN_H = 110;
-const INPUT_MAX_H = 420;
 
 export const SubmitView = ({
   p,
@@ -28,6 +23,8 @@ export const SubmitView = ({
   stepTotal,
   onBack,
   onSubmit,
+  readOnly = false,
+  onViewFile,
 }: {
   p: Project;
   step: Step;
@@ -35,44 +32,57 @@ export const SubmitView = ({
   stepTotal: number;
   onBack: () => void;
   onSubmit: (out: { files: ProjFile[]; text: string; late: boolean }) => void;
+  /** View-only mode: the checkpoint's submission window has closed, so the student can
+   *  read what they submitted but can no longer edit or re-submit it. */
+  readOnly?: boolean;
+  onViewFile?: (f: ProjFile) => void;
 }): JSX.Element => {
   const insets = useSafeAreaInsets();
   const [files, setFiles] = useState<ProjFile[]>(step.sub?.files ?? []);
+  // Written response is now rich text (HTML). `text` holds that HTML.
   const [text, setText] = useState(step.sub?.text ?? '');
-
-  // Manual resize: the corner grip drives the field height on the UI thread, clamped
-  // between the static min and the cap. The pan activating cancels the surrounding
-  // scroll view, so dragging the grip never fights the scroll.
-  const inputH = useSharedValue(INPUT_MIN_H);
-  const dragStartH = useSharedValue(INPUT_MIN_H);
-  const resizeGesture = Gesture.Pan()
-    .activeOffsetY([-6, 6])
-    .onStart(() => {
-      dragStartH.value = inputH.value;
-    })
-    .onUpdate((e) => {
-      inputH.value = Math.min(
-        INPUT_MAX_H,
-        Math.max(INPUT_MIN_H, dragStartH.value + e.translationY),
-      );
-    });
-  const inputAnimStyle = useAnimatedStyle(() => ({ height: inputH.value }));
 
   const late = prRelDue(step.dueISO).includes('ago');
   const lateDays = late
     ? Math.max(1, Math.abs(Math.round((new Date(step.dueISO).getTime() - Date.now()) / 864e5)))
     : 0;
   const penalty = late ? Math.min(100, lateDays * (p.timeline.penaltyPctPerDay || 0)) : 0;
-  const canSubmit = files.length > 0 || text.trim().length > 0;
-  const charsLeft = TEXT_MAX - text.length;
-  const charsWarn = charsLeft <= 150;
+  // Strip tags/entities to tell whether the rich response actually has content (an empty
+  // editor still emits markup like `<p></p>`), so we don't enable submit on empty HTML.
+  const responseEmpty =
+    text
+      .replace(/<[^>]*>/g, '')
+      .replace(/&nbsp;/gi, '')
+      .trim().length === 0;
+  const canSubmit = files.length > 0 || !responseEmpty;
+
+  // Duplicate = same file NAME (case-insensitive). Name is the reliable signal for both
+  // freshly-picked files AND files restored from a prior submission: their size strings
+  // are formatted differently (backend "210.65 KB" vs the picker's rounded "211 KB"), so
+  // a name+size check would miss a file that was already submitted. `files` is seeded
+  // from the previous submission, so this also blocks re-attaching an already-submitted
+  // file (unless the user first removes it from the list).
+  const sameName = (a: string, b: string): boolean =>
+    a.trim().toLowerCase() === b.trim().toLowerCase();
 
   const addFile = (): void => {
     if (files.length >= step.maxFiles) return;
-    promptAttach((f) => setFiles((arr) => (arr.length >= step.maxFiles ? arr : [...arr, f])), {
-      formats: step.formats,
-      maxMB: step.maxMB,
-    });
+    promptAttach(
+      (f) => {
+        // Reject a duplicate before it's added, with a clear notice — previously the
+        // same file could be attached any number of times with no validation.
+        if (files.some((x) => sameName(x.name, f.name))) {
+          showToast(`“${f.name}” is already attached.`);
+          return;
+        }
+        setFiles((arr) =>
+          arr.length >= step.maxFiles || arr.some((x) => sameName(x.name, f.name))
+            ? arr
+            : [...arr, f],
+        );
+      },
+      { formats: step.formats, maxMB: step.maxMB },
+    );
   };
 
   return (
@@ -107,7 +117,16 @@ export const SubmitView = ({
           )}
         </View>
 
-        {late ? (
+        {readOnly ? (
+          <View style={styles.viewOnlyBox}>
+            <Icon.shield size={16} color={T.muted} style={{ marginTop: 1 }} />
+            <Text style={styles.viewOnlyText}>
+              <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>View only. </Text>
+              The submission window for this checkpoint has closed — you can review what you
+              submitted, but it can no longer be edited or re-submitted.
+            </Text>
+          </View>
+        ) : late ? (
           <View style={styles.lateBox}>
             <Icon.clock size={16} color={ST.danger} style={{ marginTop: 1 }} />
             <Text style={styles.lateText}>
@@ -121,95 +140,80 @@ export const SubmitView = ({
           </View>
         ) : null}
 
-        {/* written response */}
+        {/* written response — editable rich text (HTML → `text`), or read-only view */}
         <View>
           <View style={styles.labelRow}>
             <Eyebrow>Written response</Eyebrow>
-            <Text style={styles.optional}>optional</Text>
+            {readOnly ? null : <Text style={styles.optional}>optional</Text>}
           </View>
-          <Animated.View style={[styles.textAreaWrap, inputAnimStyle]}>
-            <TextInput
-              value={text}
-              onChangeText={(v) => setText(v.slice(0, TEXT_MAX))}
-              multiline
-              placeholder="Type your response, notes, or explanation…"
-              placeholderTextColor={T.mutedSoft}
-              textAlignVertical="top"
-              style={styles.textArea}
-            />
-            <GestureDetector gesture={resizeGesture}>
-              <View style={styles.resizeHandle} accessibilityLabel="Resize response field">
-                <View style={styles.gripLine1} />
-                <View style={styles.gripLine2} />
+          {readOnly ? (
+            step.sub?.text ? (
+              <View style={styles.responseCard}>
+                <RichTextView html={step.sub.text} />
               </View>
-            </GestureDetector>
-          </Animated.View>
-          <View style={styles.counterRow}>
-            <View style={styles.counterTrack}>
-              <View
-                style={{
-                  height: '100%',
-                  width: `${Math.min(100, (text.length / TEXT_MAX) * 100)}%`,
-                  backgroundColor: charsLeft <= 0 ? ST.danger : charsWarn ? ST.warning : PT.solid,
-                }}
-              />
-            </View>
-            <Text
-              style={[
-                styles.counterText,
-                {
-                  color: charsLeft <= 0 ? ST.danger : charsWarn ? ST.warning : T.mutedSoft,
-                  fontFamily: charsWarn ? FONTS.monoBold : FONTS.mono,
-                },
-              ]}
-            >
-              {text.length.toLocaleString()} / {TEXT_MAX.toLocaleString()}
-            </Text>
-          </View>
+            ) : (
+              <Text style={styles.emptyHint}>No written response was submitted.</Text>
+            )
+          ) : (
+            <RichTextEditor initialHtml={step.sub?.text} onChange={setText} />
+          )}
         </View>
 
-        {/* attachments */}
+        {/* attachments — editable picker, or a read-only list of the submitted files */}
         <View>
-          <Eyebrow style={{ marginBottom: 8 }}>
-            Attachments · up to {step.maxFiles} file{step.maxFiles > 1 ? 's' : ''} · {step.maxMB} MB
-            each
-          </Eyebrow>
-          <View style={styles.formatRow}>
-            {step.formats.map((f) => (
-              <View key={f} style={styles.formatChip}>
-                <Text style={styles.formatChipText}>.{f}</Text>
+          {readOnly ? (
+            <>
+              <Eyebrow style={{ marginBottom: 8 }}>Attached files</Eyebrow>
+              {files.length > 0 ? (
+                files.map((f, i) => <FileRow key={i} f={f} onView={(x) => onViewFile?.(x)} />)
+              ) : (
+                <Text style={styles.emptyHint}>No files were attached.</Text>
+              )}
+            </>
+          ) : (
+            <>
+              <Eyebrow style={{ marginBottom: 8 }}>
+                Attachments · up to {step.maxFiles} file{step.maxFiles > 1 ? 's' : ''} ·{' '}
+                {step.maxMB} MB each
+              </Eyebrow>
+              <View style={styles.formatRow}>
+                {step.formats.map((f) => (
+                  <View key={f} style={styles.formatChip}>
+                    <Text style={styles.formatChipText}>.{f}</Text>
+                  </View>
+                ))}
               </View>
-            ))}
-          </View>
-          {files.map((f, i) => (
-            <View key={i} style={styles.fileItem}>
-              <View style={styles.fileIcon}>
-                <Icon.docs size={14} color={PT.solid} />
-              </View>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.fileName} numberOfLines={1}>
-                  {f.name}
-                </Text>
-                {f.size ? <Text style={styles.fileSize}>{f.size}</Text> : null}
-              </View>
-              <Touchable
-                accessibilityLabel={`Remove ${f.name}`}
-                onPress={() => setFiles((arr) => arr.filter((_, k) => k !== i))}
-              >
-                <Icon.x size={14} color={T.mutedSoft} />
-              </Touchable>
-            </View>
-          ))}
-          {files.length < step.maxFiles ? (
-            <Touchable
-              accessibilityLabel="Attach a file"
-              onPress={addFile}
-              style={styles.attachBtn}
-            >
-              <Icon.plus size={16} color={PT.solid} />
-              <Text style={styles.attachText}>Attach a file</Text>
-            </Touchable>
-          ) : null}
+              {files.map((f, i) => (
+                <View key={i} style={styles.fileItem}>
+                  <View style={styles.fileIcon}>
+                    <Icon.docs size={14} color={PT.solid} />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.fileName} numberOfLines={1}>
+                      {f.name}
+                    </Text>
+                    {f.size ? <Text style={styles.fileSize}>{f.size}</Text> : null}
+                  </View>
+                  <Touchable
+                    accessibilityLabel={`Remove ${f.name}`}
+                    onPress={() => setFiles((arr) => arr.filter((_, k) => k !== i))}
+                  >
+                    <Icon.x size={14} color={T.mutedSoft} />
+                  </Touchable>
+                </View>
+              ))}
+              {files.length < step.maxFiles ? (
+                <Touchable
+                  accessibilityLabel="Attach a file"
+                  onPress={addFile}
+                  style={styles.attachBtn}
+                >
+                  <Icon.plus size={16} color={PT.solid} />
+                  <Text style={styles.attachText}>Attach a file</Text>
+                </Touchable>
+              ) : null}
+            </>
+          )}
         </View>
 
         {/* rubric preview */}
@@ -229,20 +233,32 @@ export const SubmitView = ({
       </KeyboardAwareScrollView>
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
-        <Touchable accessibilityLabel="Cancel" onPress={onBack} style={styles.cancelBtn}>
-          <Text style={styles.cancelText}>Cancel</Text>
-        </Touchable>
-        <Touchable
-          accessibilityLabel="Submit step"
-          disabled={!canSubmit}
-          onPress={() => onSubmit({ files, text, late })}
-          style={[styles.submitBtn, { opacity: canSubmit ? 1 : 0.5 }]}
-        >
-          <Icon.check size={16} color={inkOn(PT.solid)} />
-          <Text style={[styles.submitText, { color: inkOn(PT.solid) }]}>
-            {late ? `Submit late (−${penalty}%)` : 'Submit step'}
-          </Text>
-        </Touchable>
+        {readOnly ? (
+          <Touchable
+            accessibilityLabel="Close"
+            onPress={onBack}
+            style={[styles.cancelBtn, { flex: 1 }]}
+          >
+            <Text style={styles.cancelText}>Close</Text>
+          </Touchable>
+        ) : (
+          <>
+            <Touchable accessibilityLabel="Cancel" onPress={onBack} style={styles.cancelBtn}>
+              <Text style={styles.cancelText}>Cancel</Text>
+            </Touchable>
+            <Touchable
+              accessibilityLabel="Submit step"
+              disabled={!canSubmit}
+              onPress={() => onSubmit({ files, text, late })}
+              style={[styles.submitBtn, { opacity: canSubmit ? 1 : 0.5 }]}
+            >
+              <Icon.check size={16} color={inkOn(PT.solid)} />
+              <Text style={[styles.submitText, { color: inkOn(PT.solid) }]}>
+                {late ? `Submit late (−${penalty}%)` : 'Submit step'}
+              </Text>
+            </Touchable>
+          </>
+        )}
       </View>
     </View>
   );
@@ -269,64 +285,26 @@ const styles = StyleSheet.create({
     padding: 13,
   },
   lateText: { flex: 1, fontSize: 12.5, color: T.ink, lineHeight: 19 },
-  labelRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, marginBottom: 8 },
-  optional: { fontSize: 11, color: T.mutedSoft },
-  textAreaWrap: { position: 'relative' },
-  textArea: {
-    flex: 1,
-    borderWidth: 1.5,
+  viewOnlyBox: {
+    flexDirection: 'row',
+    gap: 10,
+    backgroundColor: T.surfaceAlt,
+    borderWidth: 1,
     borderColor: T.line,
     borderRadius: 12,
-    paddingHorizontal: 13,
-    paddingTop: 12,
-    paddingBottom: 12,
-    fontFamily: FONTS.sans,
-    fontSize: 13.5,
-    color: T.ink,
+    padding: 13,
+  },
+  viewOnlyText: { flex: 1, fontSize: 12.5, color: T.muted, lineHeight: 19 },
+  responseCard: {
     backgroundColor: T.surface,
-    lineHeight: 21,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 12,
+    padding: 14,
   },
-  // Drag-to-resize grip in the bottom-right corner (the two diagonal strokes mimic the
-  // browser's native `resize: vertical` handle).
-  resizeHandle: {
-    position: 'absolute',
-    right: 1.5,
-    bottom: 1.5,
-    width: 32,
-    height: 32,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderBottomRightRadius: 12,
-  },
-  gripLine1: {
-    position: 'absolute',
-    right: 5,
-    bottom: 9,
-    width: 13,
-    height: 1.5,
-    borderRadius: 1,
-    backgroundColor: T.mutedSoft,
-    transform: [{ rotate: '-45deg' }],
-  },
-  gripLine2: {
-    position: 'absolute',
-    right: 3,
-    bottom: 5,
-    width: 8,
-    height: 1.5,
-    borderRadius: 1,
-    backgroundColor: T.mutedSoft,
-    transform: [{ rotate: '-45deg' }],
-  },
-  counterRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 5 },
-  counterTrack: {
-    flex: 1,
-    height: 3,
-    borderRadius: 3,
-    backgroundColor: T.lineSoft,
-    overflow: 'hidden',
-  },
-  counterText: { fontSize: 11, fontFamily: FONTS.mono },
+  emptyHint: { fontSize: 12.5, color: T.mutedSoft, fontStyle: 'italic' },
+  labelRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, marginBottom: 8 },
+  optional: { fontSize: 11, color: T.mutedSoft },
   formatRow: { flexDirection: 'row', gap: 7, flexWrap: 'wrap', marginBottom: 10 },
   formatChip: {
     backgroundColor: PT.soft,
