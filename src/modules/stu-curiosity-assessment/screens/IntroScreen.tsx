@@ -1,4 +1,5 @@
 // Intro — details + instructions before starting (prototype "Intro").
+import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -9,7 +10,7 @@ import { Loader, Touchable } from '@core/components';
 import { Eyebrow, HeroBackground, cardStyle } from '../components';
 import { useCuriosityAssessment } from '../hooks/useStuCuriosityAssessment';
 import { Icon, type IconProps } from '../Icons';
-import { FONTS, PRIMARY, T } from '../theme';
+import { FONTS, PRIMARY, ST, T } from '../theme';
 import type { StuCuriosityAssessmentStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<StuCuriosityAssessmentStackParamList, 'Intro'>;
@@ -43,6 +44,7 @@ export const IntroScreen = (): JSX.Element => {
   const { params } = useRoute<Route>();
   const insets = useSafeAreaInsets();
   const { data, isLoading } = useCuriosityAssessment(params.assessmentId);
+  const [agreed, setAgreed] = useState(false);
 
   if (isLoading || !data) {
     return (
@@ -143,20 +145,36 @@ export const IntroScreen = (): JSX.Element => {
           </View>
         </View>
 
-        <View style={[cardStyle({ backgroundColor: T.surfaceAlt }), styles.infoRow]}>
-          <Icon.info size={15} color={T.muted} style={{ marginTop: 2 }} />
-          <Text style={styles.infoText}>
-            The countdown starts when you open the passage and runs until you submit. There&rsquo;s
-            no pause — end the assessment when you&rsquo;re ready.
+        <View style={styles.warnBanner}>
+          <Icon.info size={15} color={ST.warning} style={{ marginTop: 2 }} />
+          <Text style={styles.warnText}>
+            The countdown starts when you open the passage and runs until you submit.{' '}
+            <Text style={styles.warnTextBold}>There&rsquo;s no pause</Text> — end the assessment
+            when you&rsquo;re ready.
           </Text>
         </View>
+
+        <Touchable
+          accessibilityLabel="Agree to the instructions"
+          onPress={() => setAgreed((v) => !v)}
+          style={[styles.agreeRow, agreed && styles.agreeRowOn]}
+        >
+          <View style={[styles.checkbox, agreed && styles.checkboxOn]}>
+            {agreed ? <Icon.check size={13} color="#fff" /> : null}
+          </View>
+          <Text style={styles.agreeText}>
+            I&rsquo;ve read the instructions and am ready to begin this assessment. I understand
+            that a live countdown timer will start when I proceed.
+          </Text>
+        </Touchable>
       </ScrollView>
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <Touchable
           accessibilityLabel="Start assessment"
+          disabled={!agreed}
           onPress={() => navigation.navigate('Assessment', { assessmentId: data.id })}
-          style={styles.startBtn}
+          style={[styles.startBtn, !agreed && styles.startBtnDisabled]}
         >
           <Icon.play size={15} color="#fff" />
           <Text style={styles.startBtnText}>Start assessment</Text>
@@ -254,8 +272,41 @@ const styles = StyleSheet.create({
   stepIndexText: { fontFamily: FONTS.monoBold, fontSize: 12, color: PRIMARY.ink },
   stepTitle: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink },
   stepBody: { fontSize: 12.5, color: T.muted, marginTop: 2, lineHeight: 18 },
-  infoRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
-  infoText: { flex: 1, fontSize: 12, color: T.muted, lineHeight: 18 },
+  warnBanner: {
+    flexDirection: 'row',
+    gap: 11,
+    backgroundColor: `${ST.warning}1A`,
+    borderWidth: 1,
+    borderColor: `${ST.warning}52`,
+    borderRadius: 12,
+    padding: 12,
+  },
+  warnText: { flex: 1, fontSize: 12.5, color: T.ink, lineHeight: 19 },
+  warnTextBold: { fontFamily: FONTS.sansBold },
+  agreeRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 11,
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 13,
+    padding: 13,
+  },
+  agreeRowOn: { borderColor: PRIMARY.solid, backgroundColor: PRIMARY.soft },
+  checkbox: {
+    width: 22,
+    height: 22,
+    borderRadius: 7,
+    marginTop: 1,
+    borderWidth: 1.5,
+    borderColor: T.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  checkboxOn: { backgroundColor: PRIMARY.solid, borderWidth: 0 },
+  agreeText: { flex: 1, fontSize: 12.5, color: T.ink, lineHeight: 19 },
   footer: {
     paddingHorizontal: 16,
     paddingTop: 12,
@@ -272,5 +323,6 @@ const styles = StyleSheet.create({
     borderRadius: 9,
     backgroundColor: PRIMARY.solid,
   },
+  startBtnDisabled: { opacity: 0.55 },
   startBtnText: { fontFamily: FONTS.sansSemibold, fontSize: 15, color: '#fff' },
 });

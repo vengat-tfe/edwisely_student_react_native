@@ -14,7 +14,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Loader, Touchable } from '@core/components';
 import { showConfirm } from '@core/utils';
 
-import { Bar, GradingCard, HexIcon, Passage, QCard, Spinner } from '../components';
+import {
+  Bar,
+  GradingCard,
+  HexIcon,
+  Passage,
+  QCard,
+  Spinner,
+  TimeWarningToast,
+} from '../components';
 import {
   useAskQuestion,
   useCuriosityAssessment,
@@ -22,7 +30,7 @@ import {
 } from '../hooks/useStuCuriosityAssessment';
 import { Icon } from '../Icons';
 import { SCRIPTED_QUESTION_COUNT } from '../services/stuCuriosityAssessmentApi';
-import { FONTS, PRIMARY, T } from '../theme';
+import { FONTS, PRIMARY, ST, T } from '../theme';
 import type { CuriosityQuestionResult, StuCuriosityAssessmentStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<StuCuriosityAssessmentStackParamList, 'Assessment'>;
@@ -45,7 +53,9 @@ export const AssessmentScreen = (): JSX.Element => {
   const [draft, setDraft] = useState('');
   const [pendingText, setPendingText] = useState('');
   const [sec, setSec] = useState<number | null>(null);
+  const [showTimeWarning, setShowTimeWarning] = useState(false);
   const finishedRef = useRef(false);
+  const timeWarnedRef = useRef(false);
   const scrollRef = useRef<ScrollView>(null);
 
   // Start the countdown once the assessment (and its duration) is loaded.
@@ -99,6 +109,15 @@ export const AssessmentScreen = (): JSX.Element => {
     const t = setTimeout(() => setSec((s) => (s ?? 1) - 1), 1000);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sec]);
+
+  // One-time "1 minute left" notice — fires the instant the countdown crosses
+  // under 60s, not on every tick while it stays there.
+  useEffect(() => {
+    if (sec !== null && sec <= 60 && !timeWarnedRef.current) {
+      timeWarnedRef.current = true;
+      setShowTimeWarning(true);
+    }
   }, [sec]);
 
   if (!data || sec === null) {
@@ -160,6 +179,12 @@ export const AssessmentScreen = (): JSX.Element => {
 
   return (
     <KeyboardAvoidingView style={styles.screen} behavior="padding" keyboardVerticalOffset={0}>
+      <TimeWarningToast
+        visible={showTimeWarning}
+        message="Only 1 minute left — wrap up your question."
+        topInset={insets.top}
+        onDismiss={() => setShowTimeWarning(false)}
+      />
       <View style={[styles.topBar, { paddingTop: insets.top + 10 }]}>
         <View style={styles.topBarRow}>
           <View style={{ flex: 1, minWidth: 0 }}>
@@ -170,9 +195,9 @@ export const AssessmentScreen = (): JSX.Element => {
               {data.course} · {data.chapter}
             </Text>
           </View>
-          <View style={[styles.clockPill, lowTime && { backgroundColor: `${T.mutedSoft}22` }]}>
-            <Icon.clock size={13} color={lowTime ? '#D83A2A' : T.muted} />
-            <Text style={[styles.clockText, lowTime && { color: '#D83A2A' }]}>{fmtClock(sec)}</Text>
+          <View style={[styles.clockPill, lowTime && { backgroundColor: ST.dangerSoft }]}>
+            <Icon.clock size={13} color={lowTime ? ST.danger : T.muted} />
+            <Text style={[styles.clockText, lowTime && { color: ST.danger }]}>{fmtClock(sec)}</Text>
           </View>
           <Touchable accessibilityLabel="End assessment" onPress={confirmEnd} style={styles.endBtn}>
             <Icon.flag size={13} color={T.muted} />
@@ -201,9 +226,12 @@ export const AssessmentScreen = (): JSX.Element => {
             ['questions', `Questions · ${asked.length}/${target}`],
           ] as const
         ).map(([id, label]) => (
-          <Touchable key={id} onPress={() => setTab(id)} style={styles.tabBtn}>
+          <Touchable
+            key={id}
+            onPress={() => setTab(id)}
+            style={[styles.tabBtn, tab === id && styles.tabBtnActive]}
+          >
             <Text style={[styles.tabLabel, tab === id && styles.tabLabelActive]}>{label}</Text>
-            {tab === id ? <View style={styles.tabUnderline} /> : null}
           </Touchable>
         ))}
       </View>
@@ -346,18 +374,16 @@ const styles = StyleSheet.create({
   progressRow: { flexDirection: 'row', alignItems: 'center', gap: 9, marginTop: 10 },
   progressLabel: { fontSize: 11, fontFamily: FONTS.monoBold, color: T.muted },
   tabsRow: { flexDirection: 'row', gap: 3, paddingHorizontal: 16, paddingTop: 8 },
-  tabBtn: { flex: 1, alignItems: 'center', paddingVertical: 9 },
+  tabBtn: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderBottomWidth: 2,
+    borderBottomColor: 'transparent',
+  },
+  tabBtnActive: { borderBottomColor: PRIMARY.solid },
   tabLabel: { fontSize: 13, color: T.muted, fontFamily: FONTS.sansMedium },
   tabLabelActive: { color: T.ink, fontFamily: FONTS.sansBold },
-  tabUnderline: {
-    position: 'absolute',
-    bottom: -1,
-    left: 6,
-    right: 6,
-    height: 2,
-    backgroundColor: PRIMARY.solid,
-    borderRadius: 1,
-  },
   tabsDivider: { height: 1, backgroundColor: T.line },
   body: { padding: 16, paddingBottom: 24 },
   readingCta: {

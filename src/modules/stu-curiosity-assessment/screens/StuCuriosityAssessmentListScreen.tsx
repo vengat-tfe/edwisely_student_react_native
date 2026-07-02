@@ -3,14 +3,21 @@
 // custom chrome (not <Screen>) so the hero gradient can bleed under the status
 // bar — same approach as src/modules/subjective/screens/SubjectiveListScreen.tsx.
 import type { ReactNode } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Loader, Touchable } from '@core/components';
+import { Skeleton, Touchable } from '@core/components';
 
-import { Chip, Eyebrow, HeroBackground, HexIcon, cardStyle } from '../components';
+import {
+  Chip,
+  Eyebrow,
+  HeroBackground,
+  HexIcon,
+  StuCuriosityInboxSkeleton,
+  cardStyle,
+} from '../components';
 import { useCuriosityInbox } from '../hooks/useStuCuriosityAssessment';
 import { Icon } from '../Icons';
 import { FONTS, PRIMARY, ST, T } from '../theme';
@@ -24,7 +31,7 @@ type Nav = NativeStackNavigationProp<
 export const StuCuriosityAssessmentListScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
-  const { data, isLoading } = useCuriosityInbox();
+  const { data, isLoading, isRefetching, refetch } = useCuriosityInbox();
 
   const assigned = (data ?? []).filter((a) => a.status === 'assigned');
   const resultsReady = (data ?? []).filter((a) => a.status === 'resultsReady');
@@ -56,28 +63,43 @@ export const StuCuriosityAssessmentListScreen = (): JSX.Element => {
           </View>
           <Text style={styles.heroLabel}>Assessments</Text>
         </View>
-        <Text style={styles.heroHeadline}>
-          {assigned.length > 0 ? (
-            <>
-              One new assessment <Text style={styles.heroHeadlineItalic}>arrived.</Text>
-            </>
-          ) : (
-            "You're all caught up."
-          )}
-        </Text>
+        {isLoading ? (
+          <Skeleton
+            width={190}
+            height={24}
+            radius={6}
+            color="rgba(255,255,255,0.22)"
+            highlight="rgba(255,255,255,0.5)"
+            style={{ marginTop: 2 }}
+          />
+        ) : (
+          <Text style={styles.heroHeadline}>
+            {assigned.length > 0 ? (
+              <>
+                One new assessment <Text style={styles.heroHeadlineItalic}>arrived.</Text>
+              </>
+            ) : (
+              "You're all caught up."
+            )}
+          </Text>
+        )}
       </View>
 
       {isLoading ? (
-        <Loader
-          label="Loading assessments…"
-          color={PRIMARY.solid}
-          labelStyle={{ fontFamily: FONTS.serif }}
-        />
+        <StuCuriosityInboxSkeleton />
       ) : (
         <ScrollView
           style={styles.flex1}
           contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 28, gap: 14 }}
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefetching}
+              onRefresh={() => void refetch()}
+              tintColor={PRIMARY.solid}
+              colors={[PRIMARY.solid]}
+            />
+          }
         >
           {assigned.length > 0 ? (
             <>

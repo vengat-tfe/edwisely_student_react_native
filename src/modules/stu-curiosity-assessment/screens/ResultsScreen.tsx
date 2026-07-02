@@ -116,9 +116,12 @@ export const ResultsScreen = (): JSX.Element => {
             ['questions', `Your questions · ${attempt.asked}`],
           ] as const
         ).map(([id, label]) => (
-          <Touchable key={id} onPress={() => setTab(id)} style={styles.tabBtn}>
+          <Touchable
+            key={id}
+            onPress={() => setTab(id)}
+            style={[styles.tabBtn, tab === id && styles.tabBtnActive]}
+          >
             <Text style={[styles.tabLabel, tab === id && styles.tabLabelActive]}>{label}</Text>
-            {tab === id ? <View style={styles.tabUnderline} /> : null}
           </Touchable>
         ))}
       </View>
@@ -299,18 +302,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 8,
   },
-  tabBtn: { flex: 1, alignItems: 'center', paddingVertical: 9 },
+  tabBtn: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderBottomWidth: 2,
+    borderBottomColor: 'transparent',
+  },
+  tabBtnActive: { borderBottomColor: PRIMARY.solid },
   tabLabel: { fontSize: 13, color: T.muted, fontFamily: FONTS.sansMedium },
   tabLabelActive: { color: T.ink, fontFamily: FONTS.sansBold },
-  tabUnderline: {
-    position: 'absolute',
-    bottom: -1,
-    left: 6,
-    right: 6,
-    height: 2,
-    backgroundColor: PRIMARY.solid,
-    borderRadius: 1,
-  },
   tabsDivider: { height: 1, backgroundColor: T.lineSoft },
   body: { padding: 16, paddingBottom: 28 },
   insightText: { fontFamily: FONTS.serif, fontSize: 16, color: T.ink, lineHeight: 22 },

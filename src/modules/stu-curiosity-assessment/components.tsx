@@ -22,10 +22,10 @@ import {
 } from 'react-native';
 import Svg, { Circle, Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
-import { Touchable } from '@core/components';
+import { Skeleton, Touchable } from '@core/components';
 
 import { Icon } from './Icons';
-import { BLOOM_LABEL, FONTS, HERO_GRADIENT, PRIMARY, T, TEAL, scoreTone } from './theme';
+import { BLOOM_LABEL, FONTS, HERO_GRADIENT, PRIMARY, ST, T, TEAL, scoreTone } from './theme';
 import type { PassageBlock, PassageRun } from './types';
 
 // ── card + eyebrow + chip ───────────────────────────────────────────────────
@@ -533,6 +533,157 @@ export const ReadingDrawer = ({
   );
 };
 
+// ── top warning toast (1-minute-left notice) ────────────────────────────────
+// Not the shared showToast() (@core/utils) — that's a fixed-duration, bottom,
+// plain-text pill (see ToastHost.tsx). This is a top-anchored banner with a
+// manual dismiss AND a ring that fills over `duration` ms to auto-dismiss —
+// a distinct shape none of the shared global overlays cover, so per
+// CONVENTIONS.md ("build LOCAL by default") it lives here, module-only.
+const AnimatedCircle = Animated.createAnimatedComponent(Circle);
+
+const CountdownRing = ({
+  size = 24,
+  stroke = 2,
+  duration = 3000,
+  color,
+  track,
+  onComplete,
+}: {
+  size?: number;
+  stroke?: number;
+  duration?: number;
+  color: string;
+  track?: string;
+  onComplete: () => void;
+}): JSX.Element => {
+  const progress = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const anim = Animated.timing(progress, {
+      toValue: 1,
+      duration,
+      easing: Easing.linear,
+      useNativeDriver: false,
+    });
+    anim.start(({ finished }) => {
+      if (finished) onComplete();
+    });
+    return () => anim.stop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- run the fill once per mount
+  }, []);
+  const r = (size - stroke) / 2;
+  const circumference = 2 * Math.PI * r;
+  const strokeDashoffset = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [circumference, 0],
+  });
+  return (
+    <Svg width={size} height={size} style={{ transform: [{ rotate: '-90deg' }] }}>
+      <Circle
+        cx={size / 2}
+        cy={size / 2}
+        r={r}
+        stroke={track ?? `${color}33`}
+        strokeWidth={stroke}
+        fill="none"
+      />
+      <AnimatedCircle
+        cx={size / 2}
+        cy={size / 2}
+        r={r}
+        stroke={color}
+        strokeWidth={stroke}
+        strokeDasharray={circumference}
+        strokeDashoffset={strokeDashoffset}
+        strokeLinecap="round"
+        fill="none"
+      />
+    </Svg>
+  );
+};
+
+export const TimeWarningToast = ({
+  visible,
+  message,
+  topInset,
+  onDismiss,
+}: {
+  visible: boolean;
+  message: string;
+  topInset: number;
+  onDismiss: () => void;
+}): JSX.Element | null => {
+  const translateY = useRef(new Animated.Value(-80)).current;
+  useEffect(() => {
+    if (visible) {
+      translateY.setValue(-80);
+      Animated.spring(translateY, { toValue: 0, useNativeDriver: true, friction: 8 }).start();
+    }
+  }, [visible, translateY]);
+  if (!visible) return null;
+  return (
+    <Animated.View style={[styles.warnToast, { top: topInset + 10, transform: [{ translateY }] }]}>
+      <Icon.clock size={15} color={ST.warning} />
+      <Text style={styles.warnToastText}>{message}</Text>
+      <Touchable accessibilityLabel="Dismiss" onPress={onDismiss} style={styles.warnToastClose}>
+        <CountdownRing size={24} duration={5000} color={ST.warning} onComplete={onDismiss} />
+        <View style={[StyleSheet.absoluteFill, styles.warnToastCloseIcon]}>
+          <Icon.x size={11} color={ST.warning} />
+        </View>
+      </Touchable>
+    </Animated.View>
+  );
+};
+
+// ── inbox skeleton (first paint) ────────────────────────────────────────────
+// Mirrors StuCuriosityAssessmentListScreen's real section layout (assigned card +
+// results-ready/earlier/other-assessment rows) so there's no layout jump when the
+// inbox query resolves — same approach as casestudy's `CaseStudyListSkeleton`.
+const SkelAssignedCard = (): JSX.Element => (
+  <View style={styles.skelAssignedCard}>
+    <View style={styles.skelAssignedStripe} />
+    <View style={{ padding: 15, gap: 13 }}>
+      <View style={styles.skelHeadRow}>
+        <Skeleton width={46} height={46} radius={14} color={T.surfaceAlt} />
+        <View style={{ flex: 1, gap: 7 }}>
+          <Skeleton width={80} height={10} radius={4} color={T.surfaceAlt} />
+          <Skeleton width="85%" height={18} radius={5} color={T.surfaceAlt} />
+          <Skeleton width="55%" height={11} radius={4} color={T.surfaceAlt} />
+        </View>
+      </View>
+      <View style={styles.skelInfoRow}>
+        <Skeleton width={78} height={10} radius={4} color={T.surfaceAlt} />
+        <Skeleton width={62} height={10} radius={4} color={T.surfaceAlt} />
+        <Skeleton width={96} height={10} radius={4} color={T.surfaceAlt} />
+      </View>
+      <Skeleton width="100%" height={42} radius={9} color={T.surfaceAlt} />
+    </View>
+  </View>
+);
+
+const SkelRow = ({ chip }: { chip?: boolean }): JSX.Element => (
+  <View style={[cardStyle(), styles.skelRow]}>
+    <Skeleton width={40} height={40} radius={11} color={T.surfaceAlt} />
+    <View style={{ flex: 1, gap: 7 }}>
+      <Skeleton width="65%" height={14} radius={5} color={T.surfaceAlt} />
+      <Skeleton width="42%" height={10} radius={4} color={T.surfaceAlt} />
+    </View>
+    {chip ? <Skeleton width={64} height={20} radius={999} color={T.surfaceAlt} /> : null}
+  </View>
+);
+
+export const StuCuriosityInboxSkeleton = (): JSX.Element => (
+  <View style={styles.skelScreen}>
+    <Skeleton width={110} height={11} radius={4} color={T.surfaceAlt} />
+    <SkelAssignedCard />
+    <Skeleton width={100} height={11} radius={4} color={T.surfaceAlt} style={{ marginTop: 4 }} />
+    <SkelRow chip />
+    <Skeleton width={70} height={11} radius={4} color={T.surfaceAlt} style={{ marginTop: 4 }} />
+    <SkelRow chip />
+    <Skeleton width={132} height={11} radius={4} color={T.surfaceAlt} style={{ marginTop: 4 }} />
+    <SkelRow />
+  </View>
+);
+
 // Renders one inline run inside a heading/paragraph — plain, italic, or an
 // inline `<code>` chip (CONVENTIONS.md: transcribe the prototype, don't
 // approximate — the prototype mixes these within a single line of text).
@@ -780,4 +931,39 @@ const styles = StyleSheet.create({
     lineHeight: 19.5,
   },
   passageListTitle: { fontFamily: FONTS.sansBold },
+  skelScreen: { padding: 16, gap: 14 },
+  skelAssignedCard: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  skelAssignedStripe: { height: 5, backgroundColor: T.surfaceAlt },
+  skelHeadRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
+  skelInfoRow: { flexDirection: 'row', gap: 14 },
+  skelRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  warnToast: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    zIndex: 150,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: `${ST.warning}52`,
+    borderRadius: 13,
+    paddingVertical: 11,
+    paddingHorizontal: 13,
+    shadowColor: '#000',
+    shadowOpacity: 0.12,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  warnToastText: { flex: 1, fontSize: 12.5, fontFamily: FONTS.sansMedium, color: T.ink },
+  warnToastClose: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
+  warnToastCloseIcon: { alignItems: 'center', justifyContent: 'center' },
 });
