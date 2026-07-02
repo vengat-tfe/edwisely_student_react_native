@@ -25,6 +25,10 @@ export interface FacultyItem {
   start: string | null;
   /** end_time, "YYYY-MM-DD HH:MM:SS" (local). */
   end: string | null;
+  /** Case Study selection window start — non-null only for the 'student_choose' picker. */
+  selectionStart: string | null;
+  /** Case Study selection window end — non-null only for the 'student_choose' picker. */
+  selectionEnd: string | null;
   /** time_limit ÷ 60, in minutes. */
   mins: number | null;
   questions: number | null;

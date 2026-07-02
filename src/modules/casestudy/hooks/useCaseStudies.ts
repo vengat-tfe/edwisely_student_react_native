@@ -24,11 +24,18 @@ export const useCaseStudyList = (): UseQueryResult<RawActivity[]> =>
     queryFn: () => caseStudyApi.listCaseStudies(),
   });
 
-export const useAssignmentDetail = (assignmentId: number): UseQueryResult<CaseItem[]> =>
+export const useAssignmentDetail = (
+  assignmentId: number,
+  enabled = true,
+): UseQueryResult<CaseItem[]> =>
   useQuery({
     queryKey: caseStudyKeys.detail(assignmentId),
     queryFn: async (): Promise<CaseItem[]> =>
       adaptStudentView(await caseStudyApi.assignmentDetail(assignmentId)),
+    // Gated: the picker (student_choose) only calls studentViewCaseStudies while the
+    // selection window is open. Once the selection deadline passes (or for faculty-allotted
+    // cases), the flow uses viewGroupDetails instead and this stays disabled.
+    enabled,
     // Open the case study → always hit studentViewCaseStudies fresh, never the 15s-stale
     // cache. Each entry mounts this query anew, so 'always' fires the API on every open.
     staleTime: 0,
