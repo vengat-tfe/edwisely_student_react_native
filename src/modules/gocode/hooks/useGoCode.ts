@@ -15,10 +15,10 @@ import type {
   GoCodeCategoryType,
   GoCodeDashboard,
   GoCodeQuestionDetails,
+  GoCodeReferenceSolution,
   LeaderboardData,
   RecentActivitiesData,
   RunResult,
-  SolutionApproach,
   SubmissionHistoryItem,
   SubmitGoCodeBody,
   SubmitResult,
@@ -37,7 +37,7 @@ export const gocodeKeys = {
   leaderboard: () => [...gocodeKeys.all, 'leaderboard'] as const,
   wizardGoals: () => [...gocodeKeys.all, 'wizard', 'goals'] as const,
   wizardTopics: () => [...gocodeKeys.all, 'wizard', 'topics'] as const,
-  solution: (qid: number) => [...gocodeKeys.all, 'solution', qid] as const,
+  solution: (clid: number, qid: number) => [...gocodeKeys.all, 'solution', clid, qid] as const,
 };
 
 export const useDashboard = (): UseQueryResult<GoCodeDashboard, Error> =>
@@ -116,10 +116,11 @@ export const useWizardTopics = (): UseQueryResult<WizardTopic[], Error> =>
   useQuery({ queryKey: gocodeKeys.wizardTopics(), queryFn: fakeGoCode.getWizardTopics });
 
 export const useReferenceSolution = (
+  categoryLevelId: number,
   questionId: number,
-): UseQueryResult<SolutionApproach[], Error> =>
+): UseQueryResult<GoCodeReferenceSolution, Error> =>
   useQuery({
-    queryKey: gocodeKeys.solution(questionId),
-    queryFn: () => fakeGoCode.getReferenceSolution(questionId),
-    enabled: Boolean(questionId),
+    queryKey: gocodeKeys.solution(categoryLevelId, questionId),
+    queryFn: () => gocodeApi.getReferenceSolution(categoryLevelId, questionId),
+    enabled: Boolean(categoryLevelId && questionId),
   });

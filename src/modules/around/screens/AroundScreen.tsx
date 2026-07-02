@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 
 import { Touchable } from '@core/components';
@@ -58,6 +59,7 @@ export function AroundScreen(): JSX.Element {
   const [pickerFor, setPickerFor] = useState<string | null>(null);
   const [profile, setProfile] = useState<Peer | null>(null);
   const [query, setQuery] = useState('');
+  const insets = useSafeAreaInsets();
 
   const pick = (id: string, e: string): void =>
     setReactions((r) => ({ ...r, [id]: r[id] === e ? undefined : e }));
@@ -74,6 +76,7 @@ export function AroundScreen(): JSX.Element {
         title="Around you"
         subtitle="What your classmates are up to — tap to visit, tap to cheer"
         onBack={() => navigation.goBack()}
+        topInset={insets.top}
       />
       <KeyboardAwareScrollView
         bottomOffset={24}
@@ -251,6 +254,7 @@ export function AroundScreen(): JSX.Element {
 
 // ── Peer profile (inline sub-view) ──────────────────────────────────────────
 function PeerProfileView({ p, onBack }: { p: Peer; onBack: () => void }): JSX.Element {
+  const insets = useSafeAreaInsets();
   const tone = toneOf(p.tone);
   const theirs = PEERS.filter((x) => x.who === p.who);
   const [cheered, setCheered] = useState(false);
@@ -269,7 +273,7 @@ function PeerProfileView({ p, onBack }: { p: Peer; onBack: () => void }): JSX.El
 
   return (
     <View style={styles.root}>
-      <View style={pp.header}>
+      <View style={[pp.header, { paddingTop: insets.top + 12 }]}>
         <Touchable onPress={onBack} style={pp.backBtn}>
           <Icon.chevronLeft size={16} color={T.muted} />
         </Touchable>

@@ -15,17 +15,18 @@ import {
   View,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import { useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 
 import { Touchable } from '@core/components';
 import { showToast } from '@core/utils';
+import { selectAuthProfile } from '@modules/auth';
 
 import { FacultyActivity, PageHeader, WallDropdown } from '../components';
 import { Icon } from '../Icons';
 import {
   fetchActivityWall,
-  fetchCurrentSemester,
   fetchFeatures,
   markSeenResults,
   type FeatureOpt,
@@ -58,13 +59,9 @@ export function WallScreen(): JSX.Element {
   // Local "add to my plan" (no backend yet) — keyed by activity id.
   const [plan, setPlan] = useState<Set<number>>(new Set());
 
-  // Current semester from getProfile (student_profile.semester_id). The dropdown is
-  // Semester 1…current, defaulting to current.
-  const semQuery = useQuery({
-    queryKey: ['activitywall', 'currentSemester'],
-    queryFn: fetchCurrentSemester,
-  });
-  const currentSem = semQuery.data ?? 0;
+  // Current semester from the login session (getProfile already ran at login and stored it in
+  // Redux) — no extra getProfile call here. The dropdown is Semester 1…current.
+  const currentSem = useSelector(selectAuthProfile)?.semester ?? 0;
   // Descending so the current semester is first (e.g. 8, 7, … 1) and visible at the
   // top of the dropdown rather than scrolled off the bottom.
   const semOptions = useMemo(
@@ -117,9 +114,11 @@ export function WallScreen(): JSX.Element {
 
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
 
-  // Filter-bar facets come from a request that is NOT filtered by course/phase, so the
-  // subject chips + their counts stay stable when a subject is picked (the main feed's
-  // counts are scoped to the active filter). Keyed by semester + search only.
+  // Filter-bar facets must NOT be scoped by the active course/type/phase, so the subject chips
+  // + counts stay stable when a filter is picked. When the feed itself is UNFILTERED, its own
+  // counts already ARE the full facets → reuse them and skip this extra request. Only when a
+  // filter is active do we fetch the unfiltered facets separately (page_size=1, just the counts).
+  const feedUnfiltered = phase === 'all' && courseSel === 'all' && typeSel === 'all';
   const facetsQuery = useQuery({
     queryKey: ['activitywall', 'facets', semId, debounced],
     queryFn: () =>
@@ -130,9 +129,9 @@ export function WallScreen(): JSX.Element {
         semesterId: semId,
         search: debounced,
       }),
-    enabled: semId != null,
+    enabled: semId != null && !feedUnfiltered,
   });
-  const counts = facetsQuery.data?.counts;
+  const counts = feedUnfiltered ? query.data?.pages[0]?.counts : facetsQuery.data?.counts;
   const subjects: SubjectCount[] = counts?.subjects ?? [];
   const miscCount = counts?.misc?.count ?? 0;
   const phaseCounts = counts?.phase ?? { all: 0, to_do: 0, graded: 0 };
@@ -153,7 +152,13 @@ export function WallScreen(): JSX.Element {
   // Open the activity in its own flow. Subjective (feature 3) and Case Studies
   // (feature 34) are wired; other features toast until their flows exist.
   const onAction = (a: FacultyItem): void => {
-    const actionable = a.action === 'Start' || a.action === 'Resume' || a.action === 'View Result';
+    const actionable =
+      a.action === 'Start' ||
+      a.action === 'Resume' ||
+      a.action === 'View Result' ||
+      // A submitted case study resolves to "Open" — open it so its own flow resumes to the
+      // report (CaseStudyScreen runs studentViewCaseStudies + viewGroupDetails on entry).
+      (a.featureId === 34 && a.action === 'Open');
     if (!actionable) {
       showToast(a.phaseLabel || a.action);
       return;
@@ -162,6 +167,20 @@ export function WallScreen(): JSX.Element {
       | { navigate: (n: string, p?: unknown) => void }
       | undefined;
     if (a.action === 'View Result') void markSeenResults(a.activityId, a.featureId).catch(() => {});
+    if (a.featureId === 1) {
+      // Objective test → the answering flow. `actionable` already limited this to
+      // Start/Resume (backend phase 'ongoing' = now within start_time..end_time); the
+      // Intro re-checks test_status server-side. Objective results aren't wired yet.
+      if (a.action === 'View Result') {
+        showToast('Results coming soon');
+        return;
+      }
+      parent?.navigate('assessments', {
+        screen: 'AssessmentsIntro',
+        params: { kind: 'obj', testId: a.activityId },
+      });
+      return;
+    }
     if (a.featureId === 3) {
       parent?.navigate('subjective', {
         screen: 'Subjective',
@@ -174,10 +193,19 @@ export function WallScreen(): JSX.Element {
     }
     if (a.featureId === 34) {
       // The case-study flow drives Start / Resume / View Result from its own
-      // viewGroupDetails state, so it just needs the activity (assignment) id.
+      // viewGroupDetails state. The selection window + start time gate WHICH API it calls
+      // and WHEN: student_choose picker (studentViewCaseStudies) until selectionEnd, then
+      // viewGroupDetails; the pre-start Hang Tight / Group-forming screens until startTime.
+      // selectionStart/End are non-null only for choosers.
       parent?.navigate('casestudy', {
         screen: 'CaseStudy',
-        params: { assignmentId: a.activityId },
+        params: {
+          assignmentId: a.activityId,
+          selectionStart: a.selectionStart,
+          selectionEnd: a.selectionEnd,
+          startTime: a.start,
+          endTime: a.end,
+        },
       });
       return;
     }

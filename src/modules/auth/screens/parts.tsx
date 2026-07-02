@@ -205,12 +205,16 @@ export const securePasswordProps: Partial<TextInputProps> = {
  * still moves freely. No-op on Android.
  */
 export const SecureTextField = forwardRef<TextInput, React.ComponentProps<typeof TextField>>(
-  ({ value, onChangeText, onFocus, onSelectionChange, ...props }, ref) => {
-    const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(
-      undefined,
-    );
+  ({ value, onChangeText, onFocus, ...props }, ref) => {
+    // iOS selects the WHOLE value when a secureTextEntry field regains focus, so the next
+    // Backspace deletes everything. Fix: while "pinned" (from focus until the first edit)
+    // keep the caret controlled at the END of the current text — recomputed each render so
+    // it can't be a stale range. Releasing only on the first edit (not on selectionChange)
+    // keeps the lock in place through iOS's late auto-select. No-op on Android.
+    const [pinned, setPinned] = useState(false);
     const [, force] = useState(0);
     const ios = Platform.OS === 'ios';
+    const end = (value ?? '').length;
 
     const handleChange = (text: string): void => {
       // Passwords never contain whitespace — strip it everywhere (start/middle/end).
@@ -219,6 +223,7 @@ export const SecureTextField = forwardRef<TextInput, React.ComponentProps<typeof
       // no-op → no re-render → a typed space would linger in the native field. Force
       // a render so RN reconciles the controlled value back onto the native text.
       force((n) => n + 1);
+      if (pinned) setPinned(false); // first edit done → let the caret move freely
     };
 
     return (
@@ -228,19 +233,12 @@ export const SecureTextField = forwardRef<TextInput, React.ComponentProps<typeof
         {...securePasswordProps}
         {...props}
         onChangeText={handleChange}
-        // Controlled only on iOS, and only for the render right after focus.
-        selection={ios ? selection : undefined}
+        // Caret pinned to the end on iOS from focus until the first edit (overrides iOS's
+        // select-all-on-refocus); uncontrolled otherwise so the caret moves normally.
+        selection={ios && pinned ? { start: end, end } : undefined}
         onFocus={(e) => {
-          if (ios) {
-            const end = (value ?? '').length;
-            setSelection({ start: end, end });
-          }
+          if (ios) setPinned(true);
           onFocus?.(e);
-        }}
-        onSelectionChange={(e) => {
-          // Release our forced caret once it's applied so the user can move freely.
-          if (ios && selection) setSelection(undefined);
-          onSelectionChange?.(e);
         }}
       />
     );
@@ -476,11 +474,11 @@ const styles = StyleSheet.create({
     color: T.ink,
     backgroundColor: T.surface,
   },
-  // System font for hidden password fields on Android (see TextField) — overrides
-  // the asset font that triggers the backspace-clears-everything bug. The system
-  // font's masking dot renders smaller than iOS at 14.5, so bump the size a little
-  // (applies only while hidden; the shown text reverts to the normal field size).
-  secureFix: { fontFamily: 'sans-serif', fontSize: 18 },
+  // Password field uses the SAME font as the username field (Inter). Size stays inherited
+  // from `input` (14.5). ⚠️ Historically the asset font on an Android secureTextEntry field
+  // triggered a "backspace clears everything" bug — if that resurfaces on Android, revert
+  // this family to a system font ('sans-serif').
+  secureFix: { fontFamily: FONTS.sans },
   otpRow: { flexDirection: 'row', justifyContent: 'space-between' },
   otpCell: {
     width: 46,

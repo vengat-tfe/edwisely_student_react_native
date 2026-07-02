@@ -91,8 +91,13 @@ const refreshTokens = async (): Promise<AuthTokens | null> => {
 
   refreshInFlight = (async () => {
     const current = await tokenStorage.getTokens();
-    // No csrf token -> cannot refresh; caller logs the user out.
-    if (!current?.csrfToken) return null;
+    // No csrf token -> cannot refresh; caller logs the user out. (Dev trace: this is why
+    // /auth/v2/refresh is NOT called on a single-token session.)
+    if (!current?.csrfToken) {
+      logger.api('↻ REFRESH  SKIPPED — no csrfToken stored → /auth/v2/refresh NOT called (logout)');
+      return null;
+    }
+    logger.api(`↻ REFRESH  → POST ${env.apiBaseUrl}/auth/v2/refresh`);
     try {
       // Bare client — no interceptors — to avoid a refresh loop. withCredentials so
       // the refresh_token cookie is included.
@@ -107,6 +112,7 @@ const refreshTokens = async (): Promise<AuthTokens | null> => {
       );
       const accessToken = data?.data?.access_token;
       if (!accessToken) {
+        logger.api('↻ REFRESH  ✗ response had NO access_token → clearing session (logout)');
         await tokenStorage.clearTokens();
         return null;
       }
@@ -115,8 +121,13 @@ const refreshTokens = async (): Promise<AuthTokens | null> => {
         csrfToken: data?.data?.csrf_token ?? current.csrfToken,
       };
       await tokenStorage.setTokens(tokens);
+      logger.api('↻ REFRESH  ✓ SUCCESS — new access_token stored, retrying original request', {
+        csrfRenewed: data?.data?.csrf_token != null,
+        refreshTokenRenewed: data?.data?.refresh_token_renewed ?? false,
+      });
       return tokens;
     } catch (error) {
+      logger.api('↻ REFRESH  ✗ request FAILED → clearing session (logout)');
       logger.error(error, { scope: 'refreshTokens' });
       await tokenStorage.clearTokens();
       return null;
@@ -183,6 +194,9 @@ apiClient.interceptors.response.use(
         // On 401, try a token refresh + retry the original request ONCE; only log
         // the user out if the refresh fails.
         const original = response.config as RetriableConfig;
+        logger.api(
+          `⚠ AUTH 401 (in-body) ${method} ${fullUrl(config)} → ${original._retry ? 'already retried, logging out' : 'triggering refresh'}`,
+        );
         if (!original._retry) {
           original._retry = true;
           const refreshed = await refreshTokens();
@@ -214,6 +228,11 @@ apiClient.interceptors.response.use(
       message: error.message,
       responseBody: error.response?.data,
     });
+    if (error.response?.status === 401) {
+      logger.api(
+        `⚠ AUTH 401 (http) ${method} ${url} → ${original?._retry ? 'already retried, logging out' : original ? 'triggering refresh' : 'no config, cannot retry'}`,
+      );
+    }
     if (error.response?.status === 401 && original && !original._retry) {
       original._retry = true;
       const tokens = await refreshTokens();

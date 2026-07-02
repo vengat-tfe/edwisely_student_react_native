@@ -8,7 +8,7 @@
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
-import { setStatusBarStyle } from 'expo-status-bar';
+import { SystemBars } from 'react-native-edge-to-edge';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { WebView } from 'react-native-webview';
@@ -47,7 +47,7 @@ export const WebViewScreen = (): JSX.Element => {
   // The return route's bar is reset by syncStatusBar when we navigate back.
   useFocusEffect(
     useCallback(() => {
-      setStatusBarStyle('dark');
+      SystemBars.setStyle({ statusBar: 'dark' });
     }, []),
   );
 
