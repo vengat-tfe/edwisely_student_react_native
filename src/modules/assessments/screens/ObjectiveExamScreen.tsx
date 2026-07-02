@@ -3,17 +3,18 @@
 // question palette, mark-for-review, per-answer save, and submit/exit confirm sheets.
 // Tab-switch / app-background is logged; exceeding the threshold force-submits.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, BackHandler, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { isOfflineError } from '@core/api';
-import { ErrorState, Loader, Touchable } from '@core/components';
+import { Loader, Touchable } from '@core/components';
 import { ensureOnline, hideLoader, showAlert, showLoader } from '@core/utils';
 
 import { Bar, PrimaryButton } from '../components';
-import { useObjectiveDetails, useObjectiveExam } from '../hooks/useObjectiveTest';
+import { objErrorMessage, useObjectiveExam } from '../hooks/useObjectiveTest';
+import { ImageViewer, isRichContent, RichText } from '../RichContent';
 import { Icon } from '../Icons';
 import type { AssessmentsStackParamList, ObjAnswerPayload, ObjQuestionVM } from '../types';
 import { clockOf, FONTS, inkOn, ORANGE, REVIEW, ST, T } from '../theme';
@@ -35,7 +36,6 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'ObjectiveExam'>>();
   const testId = params.testId;
   const exam = useObjectiveExam(testId);
-  const detailsQ = useObjectiveDetails(testId); // cached from IntroScreen — for the title
   const tone = ORANGE;
 
   const questions: ObjQuestionVM[] = useMemo(
@@ -43,7 +43,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     [exam.questionsQ.data],
   );
   const N = questions.length;
-  const title = detailsQ.data?.title ?? 'Assessment';
+  const title = params.title ?? 'Assessment'; // passed from the Intro (no re-fetch)
 
   const [idx, setIdx] = useState(0);
   const [answers, setAnswers] = useState<(number | null)[]>([]);
@@ -51,9 +51,11 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const [visited, setVisited] = useState<boolean[]>([]);
   const [secs, setSecs] = useState<number | null>(null);
   const [sheet, setSheet] = useState<'palette' | 'submit' | 'exit' | null>(null);
+  const [viewer, setViewer] = useState<string | null>(null); // full-screen image uri
 
   const doneRef = useRef(false);
   const seededRef = useRef(false);
+  const qAlertedRef = useRef(false); // guard: show the questions-error alert once
   const timerIdRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const submitRef = useRef<(type: number, reason?: string) => void>(() => {});
   const ansRef = useRef(answers);
@@ -83,7 +85,15 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     const v = Array(N).fill(false);
     v[0] = true;
     setVisited(v);
-    setSecs(Math.max(0, exam.questionsQ.data?.remainingSec ?? 0));
+    // Effective time = min(remaining test duration, time until the deadline `doe`). Even
+    // with test time left, the test closes at `doe`, so cap the countdown to whichever is
+    // sooner. `doe` is "YYYY-MM-DD HH:mm:ss" (local); Infinity when absent (no cap).
+    const remaining = Math.max(0, exam.questionsQ.data?.remainingSec ?? 0);
+    const doeMs = params.doe ? new Date(params.doe.replace(' ', 'T')).getTime() : NaN;
+    const untilDoe = Number.isFinite(doeMs)
+      ? Math.max(0, Math.floor((doeMs - Date.now()) / 1000))
+      : Infinity;
+    setSecs(Math.min(remaining, untilDoe));
     exam.enterQuestion(questions[0]!.id);
     timerIdRef.current = setInterval(() => {
       setSecs((s) => {
@@ -96,7 +106,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         return s - 1;
       });
     }, 1000);
-  }, [N, questions, exam]);
+  }, [N, questions, exam, params.doe]);
 
   // Clear the countdown on unmount.
   useEffect(
@@ -179,16 +189,36 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     return () => sub.remove();
   }, []);
 
-  // ── loading / error gates (all hooks are above) ──
-  if (exam.questionsQ.isError) {
-    return (
-      <View style={styles.screen}>
-        <View style={{ paddingTop: insets.top + 12 }} />
-        <ErrorState error={exam.questionsQ.error} onRetry={() => void exam.questionsQ.refetch()} />
-      </View>
-    );
-  }
-  if (!exam.questionsQ.data || secs == null) {
+  // ⚠️ PLATFORM: Android-only — hardware/gesture back. Mirror the in-app back button: if a
+  // bottom sheet is open, close it; otherwise open the exit-warning sheet (never leave the
+  // test silently). iOS has no hardware back; its swipe-back is disabled on this route
+  // (routes.tsx gestureEnabled:false) so the test can't be swiped away either.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (doneRef.current) return false; // already submitting/leaving → let it proceed
+      if (sheet) {
+        setSheet(null);
+        return true;
+      }
+      setSheet('exit');
+      return true;
+    });
+    return () => sub.remove();
+  }, [sheet]);
+
+  // ANY open-session error (closed / no access / attempts / offline) is terminal → show
+  // the backend/offline message and close the page on OK. No inline "something went wrong".
+  const qErr = exam.questionsQ.isError;
+  const qErrObj = exam.questionsQ.error;
+  useEffect(() => {
+    if (!qErr || qAlertedRef.current) return;
+    qAlertedRef.current = true;
+    showAlert(objErrorMessage(qErrObj), () => navigation.goBack());
+  }, [qErr, qErrObj, navigation]);
+
+  // ── loading / error gates (all hooks are above) ── both show the loader; on error the
+  // alert above closes the page.
+  if (!exam.questionsQ.data || secs == null || exam.questionsQ.isError) {
     return (
       <View style={styles.screen}>
         <View style={{ paddingTop: insets.top + 12 }} />
@@ -202,29 +232,30 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const markedCount = marked.filter(Boolean).length;
   const notAnswered = N - answeredCount;
 
-  const pick = (oi: number): void => {
+  // Selecting / clearing only updates LOCAL state — no API call (a Clear right after a
+  // select would double-hit). The answer is persisted when the student LEAVES the
+  // question (Save & Next / Prev / palette), and the final submit re-sends everything.
+  const pick = (oi: number): void =>
     setAnswers((a) => {
       const n = [...a];
       n[idx] = oi;
       return n;
     });
-    saveOne(idx, oi, 1);
-  };
-  const clearResp = (): void => {
+  const clearResp = (): void =>
     setAnswers((a) => {
       const n = [...a];
       n[idx] = null;
       return n;
     });
-    saveOne(idx, null, 1);
-  };
   const toggleMark = (): void =>
     setMarked((m) => {
       const n = [...m];
       n[idx] = !n[idx];
       return n;
     });
-  const goq = (i: number): void => {
+  // Persist the CURRENT question's answer, then move. action_type: 1 Next · 4 Prev · 3 nav.
+  const goq = (i: number, actionType = 3): void => {
+    saveOne(idx, ansRef.current[idx] ?? null, actionType);
     setIdx(Math.max(0, Math.min(N - 1, i)));
     setSheet(null);
   };
@@ -305,7 +336,24 @@ export const ObjectiveExamScreen = (): JSX.Element => {
             </View>
           ) : null}
         </View>
-        <Text style={styles.qText}>{q.text}</Text>
+        {/* question text — HTML/LaTeX via RichText, plain <Text> otherwise */}
+        {isRichContent(q.text) ? (
+          <View style={styles.qTextRich}>
+            <RichText value={q.text} fontSize={16} />
+          </View>
+        ) : (
+          <Text style={styles.qText}>{q.text}</Text>
+        )}
+        {/* question image (below the question) — tap to view full-screen */}
+        {q.image ? (
+          <Touchable
+            accessibilityLabel="View question image"
+            onPress={() => setViewer(q.image)}
+            style={styles.qImageWrap}
+          >
+            <Image source={{ uri: q.image }} style={styles.qImage} resizeMode="contain" />
+          </Touchable>
+        ) : null}
         <View style={{ gap: 10 }}>
           {q.options.map((opt, k) => {
             const on = answers[idx] === k;
@@ -329,7 +377,23 @@ export const ObjectiveExamScreen = (): JSX.Element => {
                     {String.fromCharCode(65 + k)}
                   </Text>
                 </View>
-                <Text style={styles.optText}>{opt.text}</Text>
+                <View style={styles.optBody}>
+                  {isRichContent(opt.text) ? (
+                    <RichText value={opt.text} />
+                  ) : (
+                    <Text style={styles.optText}>{opt.text}</Text>
+                  )}
+                </View>
+                {/* option image (to the right) — tap to view full-screen */}
+                {opt.image ? (
+                  <Touchable
+                    accessibilityLabel="View option image"
+                    onPress={() => setViewer(opt.image)}
+                    style={styles.optThumbWrap}
+                  >
+                    <Image source={{ uri: opt.image }} style={styles.optThumb} resizeMode="cover" />
+                  </Touchable>
+                ) : null}
               </Touchable>
             );
           })}
@@ -375,7 +439,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         <Touchable
           accessibilityLabel="Previous"
           onPress={() => {
-            if (idx > 0) goq(idx - 1);
+            if (idx > 0) goq(idx - 1, 4);
           }}
           style={[styles.prevBtn, { opacity: idx === 0 ? 0.4 : 1 }]}
         >
@@ -390,7 +454,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
             fontSize={14.5}
             style={{ flex: 1 }}
             trailing={<Icon.chevronRight size={15} color={inkOn(tone.solid)} />}
-            onPress={() => goq(idx + 1)}
+            onPress={() => goq(idx + 1, 1)}
           />
         ) : (
           <PrimaryButton
@@ -626,6 +690,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
           </View>
         </>
       ) : null}
+
+      {/* full-screen image viewer (above the sheets) */}
+      {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
     </View>
   );
 };
@@ -698,6 +765,16 @@ const styles = StyleSheet.create({
     marginBottom: 18,
     fontFamily: FONTS.sansMedium,
   },
+  qTextRich: { marginBottom: 18 },
+  qImageWrap: {
+    marginBottom: 18,
+    borderRadius: 10,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  qImage: { width: '100%', height: 200 },
   opt: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -715,7 +792,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   optLetterText: { fontFamily: FONTS.monoBold, fontSize: 12.5 },
-  optText: { flex: 1, fontSize: 14.5, color: T.ink, lineHeight: 21, paddingTop: 2 },
+  optBody: { flex: 1, paddingTop: 2 },
+  optText: { fontSize: 14.5, color: T.ink, lineHeight: 21 },
+  optThumbWrap: { marginLeft: 4 },
+  optThumb: { width: 46, height: 46, borderRadius: 8, backgroundColor: T.surfaceAlt },
   qActions: { flexDirection: 'row', gap: 9, marginTop: 18 },
   qActionBtn: {
     flex: 1,

@@ -8,6 +8,7 @@
 import { useCallback, useMemo, useRef } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 
+import { ApiError } from '@core/api';
 import { isOnline } from '@core/utils';
 
 import { objectiveApi } from '../services/objectiveApi';
@@ -29,7 +30,33 @@ export const useObjectiveDetails = (testId: number) =>
     queryKey: objectiveKeys.details(testId),
     queryFn: () => objectiveApi.getDetails(testId),
     enabled: testId > 0,
+    // 409 maps to kind 'unknown', which the global policy would retry 2× (3 hits). These
+    // are hard "can't open" errors (attempts exceeded / closed / not found) — never retry.
+    retry: false,
+    // Test flow → NEVER serve cached/stale data: fetch fresh every time the screen opens,
+    // and don't refetch in the background mid-flow.
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnReconnect: false,
+    // The screen surfaces the API message itself (popup → close), so skip the global popup.
+    meta: { silent: true },
   });
+
+/** User-facing message from an objective API error — the backend message when present.
+ *  In-body errors carry `details` as the message STRING; real HTTP errors carry the raw
+ *  body OBJECT ({ status, message, data }) — handle both so we never fall back for a
+ *  message the backend actually sent (e.g. "Test is already closed!"). */
+export const objErrorMessage = (e: unknown): string => {
+  if (e instanceof ApiError) {
+    const d = e.details;
+    if (typeof d === 'string' && d.trim()) return d.trim();
+    if (d && typeof d === 'object') {
+      const m = (d as { message?: unknown }).message;
+      if (typeof m === 'string' && m.trim()) return m.trim();
+    }
+  }
+  return 'Something went wrong. Please try again.';
+};
 
 // ── time helpers ─────────────────────────────────────────────────────────────
 const pad = (n: number): string => String(n).padStart(2, '0');
@@ -46,18 +73,22 @@ interface Timing {
 }
 
 /**
- * Exam controller. Opens the session (getQuestions) once, keyed by testId with an
- * infinite staleTime so a remount doesn't re-open the session. `enterQuestion` starts
- * a timing interval; `buildAnswer` closes+snapshots it into an API-3 payload.
+ * Exam controller. Opens the session (getQuestions) on mount and returns the questions +
+ * resume state. Test flow → no caching: fresh fetch every entry (a resume re-opens and
+ * restores prior answers, per the API), but NO background refetch mid-test — the exam runs
+ * on that one fetch + local answer state, so a reconnect won't re-open the session or wipe
+ * progress. `enterQuestion` starts a timing interval; `buildAnswer` snapshots it.
  */
 export const useObjectiveExam = (testId: number) => {
   const questionsQ = useQuery({
     queryKey: objectiveKeys.questions(testId),
     queryFn: () => objectiveApi.getQuestions(testId),
     enabled: testId > 0,
-    staleTime: Infinity, // opening the session has side effects — don't refetch
-    gcTime: Infinity,
+    staleTime: 0, // never serve stale — always the live session state
+    gcTime: 0, // drop on unmount so the next entry re-opens fresh
     retry: false,
+    refetchOnReconnect: false, // don't re-open the session / disturb progress on reconnect
+    meta: { silent: true }, // the exam screen surfaces the API message itself (popup → close)
   });
 
   const t = useRef<Timing>({

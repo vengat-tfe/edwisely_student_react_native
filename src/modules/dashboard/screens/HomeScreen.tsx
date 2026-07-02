@@ -191,6 +191,19 @@ export const HomeScreen = (): JSX.Element => {
       | { navigate: (n: string, p?: unknown) => void }
       | undefined;
     const wantsResult = action === 'View Result' || action === 'Review';
+    if (activityId && featureId === 1) {
+      // Objective test → the answering flow (Intro gates Start on test_status === 'live',
+      // i.e. now within start_time..end_time). Objective results aren't wired yet.
+      if (wantsResult) {
+        showToast('Results coming soon');
+        return;
+      }
+      parent?.navigate('assessments', {
+        screen: 'AssessmentsIntro',
+        params: { kind: 'obj', testId: activityId },
+      });
+      return;
+    }
     if (activityId && featureId === 3) {
       parent?.navigate('subjective', {
         screen: 'Subjective',

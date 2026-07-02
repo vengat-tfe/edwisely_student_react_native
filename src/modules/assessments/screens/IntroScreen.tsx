@@ -2,17 +2,18 @@
 // sections (objective) / adaptive note, instructions, monitored warning, agree gate.
 // Objective tests with a `testId` load real metadata (getObjectiveTestDetails) and
 // gate Start on test/student status; the adaptive flow stays on fake data.
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { ErrorState, Loader, Touchable } from '@core/components';
+import { Loader, Touchable } from '@core/components';
+import { showAlert } from '@core/utils';
 
 import { cardStyle, Eyebrow, GradientHeader, PrimaryButton, SecHead } from '../components';
 import { ADP, OBJ } from '../data/assessments';
-import { useObjectiveDetails } from '../hooks/useObjectiveTest';
+import { objErrorMessage, useObjectiveDetails } from '../hooks/useObjectiveTest';
 import { Icon, type IconName } from '../Icons';
 import type { AssessmentsStackParamList, ObjTestVM } from '../types';
 import { FONTS, inkOn, ST, T, toneOf } from '../theme';
@@ -141,6 +142,17 @@ export const IntroScreen = (): JSX.Element => {
 
   const heroTitle = isRealObjective ? (detailsQ.data?.title ?? 'Assessment') : undefined;
 
+  // ANY error opening the test (403/404/409/422 — attempts exceeded, closed, not found,
+  // …, or offline) is terminal: the student can't proceed. Show the backend/offline
+  // message in an OK alert and CLOSE the page on OK — no inline "something went wrong".
+  // Guarded so it fires once.
+  const alertedRef = useRef(false);
+  useEffect(() => {
+    if (!isRealObjective || !detailsQ.isError || alertedRef.current) return;
+    alertedRef.current = true;
+    showAlert(objErrorMessage(detailsQ.error), () => navigation.goBack());
+  }, [isRealObjective, detailsQ.isError, detailsQ.error, navigation]);
+
   const hero = (
     <GradientHeader
       from={tone.ink}
@@ -164,16 +176,13 @@ export const IntroScreen = (): JSX.Element => {
     </GradientHeader>
   );
 
-  // Loading / error only apply to the real-objective fetch.
+  // Loading / error only apply to the real-objective fetch. Both just show the loader —
+  // on error the alert above closes the page, so there's no inline error state.
   if (isRealObjective && (detailsQ.isPending || detailsQ.isError)) {
     return (
       <View style={styles.screen}>
         {hero}
-        {detailsQ.isPending ? (
-          <Loader />
-        ) : (
-          <ErrorState error={detailsQ.error} onRetry={() => void detailsQ.refetch()} />
-        )}
+        <Loader />
       </View>
     );
   }
@@ -184,7 +193,14 @@ export const IntroScreen = (): JSX.Element => {
   const start = (): void => {
     if (!v.startEnabled || (v.gate == null && !agreed)) return;
     if (params.kind === 'adp') navigation.navigate('AdaptiveExam');
-    else navigation.navigate('ObjectiveExam', { testId });
+    // REPLACE (not navigate) so the instructions screen is removed from the stack — coming
+    // back from the test (submit / exit / a "closed" error) skips the Intro entirely.
+    else
+      navigation.replace('ObjectiveExam', {
+        testId,
+        title: detailsQ.data?.title,
+        doe: detailsQ.data?.doe,
+      });
   };
 
   return (

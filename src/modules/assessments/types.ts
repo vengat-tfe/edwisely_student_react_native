@@ -129,7 +129,10 @@ export type AssessmentsStackParamList = {
   // `testId` present for real objective tests (from an external list); the fake
   // adaptive flow omits it.
   AssessmentsIntro: { kind: AssessKind; testId?: number };
-  ObjectiveExam: { testId: number };
+  // `title` + `doe` (deadline) passed from the Intro (already fetched) so the exam doesn't
+  // re-fetch details. `doe` caps the timer: effective time = min(remaining_test_duration,
+  // time-until-doe).
+  ObjectiveExam: { testId: number; title?: string; doe?: string };
   AdaptiveExam: undefined;
   AssessmentsSubmitted: { kind: AssessKind; answered: number };
   ObjectiveResults: undefined;

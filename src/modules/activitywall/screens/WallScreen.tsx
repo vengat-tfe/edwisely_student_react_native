@@ -168,6 +168,20 @@ export function WallScreen(): JSX.Element {
       | { navigate: (n: string, p?: unknown) => void }
       | undefined;
     if (a.action === 'View Result') void markSeenResults(a.activityId, a.featureId).catch(() => {});
+    if (a.featureId === 1) {
+      // Objective test → the answering flow. `actionable` already limited this to
+      // Start/Resume (backend phase 'ongoing' = now within start_time..end_time); the
+      // Intro re-checks test_status server-side. Objective results aren't wired yet.
+      if (a.action === 'View Result') {
+        showToast('Results coming soon');
+        return;
+      }
+      parent?.navigate('assessments', {
+        screen: 'AssessmentsIntro',
+        params: { kind: 'obj', testId: a.activityId },
+      });
+      return;
+    }
     if (a.featureId === 3) {
       parent?.navigate('subjective', {
         screen: 'Subjective',
