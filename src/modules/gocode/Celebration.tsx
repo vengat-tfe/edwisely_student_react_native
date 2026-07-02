@@ -24,15 +24,19 @@ const ConfettiPiece = ({ index }: { index: number }): JSX.Element => {
   const color = CONFETTI[index % CONFETTI.length];
   const round = index % 4 === 0;
   useEffect(() => {
-    Animated.loop(
-      Animated.timing(fall, {
-        toValue: 1,
-        duration: 1600 + (index % 5) * 260,
-        delay: (index % 9) * 60,
-        easing: Easing.in(Easing.quad),
-        useNativeDriver: true,
-      }),
-    ).start();
+    // Fall ONCE, then stop. A perpetual Animated.loop here kept all 30 pieces
+    // animating forever while the modal was open — continuous view invalidation that
+    // pins the UI thread and ANRs on slower devices/emulators long after the confetti
+    // has visually fallen away.
+    const anim = Animated.timing(fall, {
+      toValue: 1,
+      duration: 1600 + (index % 5) * 260,
+      delay: (index % 9) * 60,
+      easing: Easing.in(Easing.quad),
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
   }, [fall, index]);
   return (
     <Animated.View

@@ -6,7 +6,7 @@ import type { NativeSyntheticEvent, TextInputSelectionChangeEventData } from 're
 import { Touchable } from '@core/components';
 
 import { EDITOR_KEYS } from './constants';
-import { EDITOR, FONTS, TONE } from './theme';
+import { EDITOR, FONTS, T, TONE } from './theme';
 
 export interface Selection {
   start: number;
@@ -67,6 +67,10 @@ export const DarkCodeEditor = ({
             autoComplete="off"
             textAlignVertical="top"
             selectionColor={TONE.solid}
+            // Anti-cheat (#13): hide the selection context menu (Cut/Copy/Paste).
+            // Works on iOS, but is unreliable on Android multiline inputs — the real
+            // paste block is the multi-char reject in EditorScreen.onChangeCode.
+            contextMenuHidden
             style={[styles.codeText, styles.input]}
           />
         )}
@@ -136,13 +140,15 @@ const styles = StyleSheet.create({
   codeText: { fontFamily: FONTS.mono, fontSize: 12.5, lineHeight: 20, color: EDITOR.text },
   input: { flex: 1, paddingVertical: 12, paddingHorizontal: 14 },
   toolbar: { flexDirection: 'row', gap: 6, paddingVertical: 4 },
+  // Light surfaceAlt keys (prototype) — the previous dark chrome made the strip
+  // below the editor look like a second panel (#11).
   key: {
     paddingVertical: 7,
     paddingHorizontal: 11,
     borderRadius: 8,
-    backgroundColor: EDITOR.chrome,
+    backgroundColor: T.surfaceAlt,
     borderWidth: 1,
-    borderColor: EDITOR.border,
+    borderColor: T.line,
   },
-  keyText: { fontFamily: FONTS.mono, fontSize: 12, color: EDITOR.text },
+  keyText: { fontFamily: FONTS.mono, fontSize: 12, color: T.muted },
 });
