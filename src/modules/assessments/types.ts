@@ -126,10 +126,190 @@ export interface AdaResultData {
 
 export type AssessmentsStackParamList = {
   AssessmentsHome: undefined;
-  AssessmentsIntro: { kind: AssessKind };
-  ObjectiveExam: undefined;
+  // `testId` present for real objective tests (from an external list); the fake
+  // adaptive flow omits it.
+  AssessmentsIntro: { kind: AssessKind; testId?: number };
+  ObjectiveExam: { testId: number };
   AdaptiveExam: undefined;
   AssessmentsSubmitted: { kind: AssessKind; answered: number };
   ObjectiveResults: undefined;
   AdaptiveResults: undefined;
 };
+
+// ───────────────────────────────────────────────────────────────────────────
+// Objective test API (OBJECTIVE_TEST_API_HANDOFF). DTOs mirror the saved response
+// bodies; VMs are what the screens consume. Mappers (in services) MUST be null-safe.
+// ───────────────────────────────────────────────────────────────────────────
+export interface ObjEnvelope<T> {
+  status: number;
+  message: string;
+  data: T;
+}
+
+export interface ObjProctoringDTO {
+  mode: string;
+  lock_tab: number;
+  disable_copy_paste: number;
+  force_fullscreen: number;
+  webcam_snapshots: number;
+  similarity_detection: number;
+  tab_switch_threshold: number;
+}
+export interface ObjSectionDTO {
+  id: number;
+  name: string;
+  marks: number;
+  negative_marks: number;
+  instructions: string | null;
+  partial_credit?: number;
+  question_count?: number;
+  total_questions?: number;
+}
+/** GET /getObjectiveTestDetails → data */
+export interface ObjDetailsDTO {
+  test_id: number;
+  name: string;
+  description: string;
+  subject_name: string;
+  faculty_name: string;
+  start_time: string | null;
+  doe: string;
+  timelimit: number;
+  effective_timelimit: number;
+  total_marks: number;
+  attempts: string;
+  partial_credit: number;
+  test_status: string; // draft | scheduled | live | ended | released
+  student_status: string; // not_started | in_progress | submitted
+  resume_test: number;
+  remaining_test_duration: number;
+  already_submitted: boolean;
+  sections: ObjSectionDTO[];
+  total_sections: number;
+  total_questions: number;
+  proctoring: ObjProctoringDTO;
+}
+
+export interface ObjOptionDTO {
+  id: number;
+  name: string;
+  media: number;
+  option_img: string;
+  is_answer: number; // always 0 (correct answer never sent)
+  question_id: number;
+  selected_option: number; // 1 if previously chosen (resume)
+}
+export interface ObjQuestionDTO {
+  id: number;
+  name: string;
+  math_type: number;
+  field_type: number; // 1 MCQ · 2 multi-select · 3 ordering
+  media: number;
+  question_img: string;
+  section_id: number;
+  section_name: string;
+  marks: number;
+  negative_marks: number;
+  order: number;
+  option_order: number;
+  test_questions_options: ObjOptionDTO[];
+}
+/** GET /getObjectiveTestQuestions → top-level (NOT wrapped in `data`) */
+export interface ObjQuestionsDTO {
+  status: number;
+  message: string;
+  test_id: number;
+  resume_test: number;
+  remaining_test_duration: number;
+  total_questions: number;
+  sections: ObjSectionDTO[];
+  questions: ObjQuestionDTO[];
+}
+
+/** POST /logTabSwitch → data */
+export interface ObjTabSwitchDTO {
+  student_id: number;
+  test_id: number;
+  tab_switch_count: number;
+  threshold: number;
+  allow_test: number; // 1 continue · 0 force-submit
+}
+
+/** POST /testsubmission → top-level */
+export interface ObjSubmitResponseDTO {
+  status: number;
+  message: string;
+  submission_id: string;
+  submitted_questions_count: number;
+  test_submission_type: number;
+}
+
+// ── view models ──
+export interface ObjTestVM {
+  testId: number;
+  title: string;
+  subject: string;
+  faculty: string;
+  description: string;
+  durationSec: number; // effective_timelimit
+  remainingSec: number; // remaining_test_duration
+  totalMarks: number;
+  totalQuestions: number;
+  attempts: number;
+  testStatus: string;
+  studentStatus: string;
+  resume: boolean;
+  alreadySubmitted: boolean;
+  startTime: string | null;
+  doe: string;
+  sections: {
+    id: number;
+    name: string;
+    marks: number;
+    negativeMarks: number;
+    questionCount: number;
+  }[];
+  proctoring: { lockTab: boolean; forceFullscreen: boolean; tabSwitchThreshold: number };
+}
+export interface ObjOptionVM {
+  id: number;
+  text: string;
+  image: string | null;
+}
+export interface ObjQuestionVM {
+  id: number;
+  text: string;
+  image: string | null;
+  fieldType: number; // 1 = MCQ (2/3 not supported by the UI yet)
+  sectionId: number;
+  sectionName: string;
+  marks: number;
+  negativeMarks: number;
+  options: ObjOptionVM[];
+  /** 0-based option index the student had selected (resume), or null. */
+  selectedIndex: number | null;
+}
+export interface ObjQuestionsVM {
+  testId: number;
+  resume: boolean;
+  remainingSec: number;
+  totalQuestions: number;
+  questions: ObjQuestionVM[];
+}
+
+/** One answer save (API 3 body row); also reused inside the final submission. */
+export interface ObjAnswerPayload {
+  question_id: number;
+  question_option_id: number[];
+  field_type: number;
+  option_order: number;
+  total_timetaken: number;
+  timetaken: string; // JSON.stringify([[start,end,secs],...])
+  action_type: number; // 1 Next · 2 Submit · 3 nav/timeout · 4 Prev
+  internet_speed: number;
+  screenshot: number;
+  question_section_id: number;
+  question_section_marks: number;
+  started_time: string;
+  isBookMarked: boolean;
+}
