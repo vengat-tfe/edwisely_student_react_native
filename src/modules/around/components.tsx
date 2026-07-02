@@ -14,13 +14,17 @@ export function PageHeader({
   title,
   subtitle,
   onBack,
+  topInset = 0,
 }: {
   title: string;
   subtitle?: string;
   onBack: () => void;
+  /** Safe-area top inset — the bar is transparent (edge-to-edge), so the header must
+   *  pad below it. Added on top of the base 14px. */
+  topInset?: number;
 }): JSX.Element {
   return (
-    <View style={styles.header}>
+    <View style={[styles.header, { paddingTop: 14 + topInset }]}>
       <Touchable onPress={onBack} style={styles.backBtn}>
         <Icon.chevronLeft size={17} color={T.muted} />
       </Touchable>

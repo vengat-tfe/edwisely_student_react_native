@@ -33,6 +33,15 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       bundleIdentifier: native.ios.bundleIdentifier,
       buildNumber: native.ios.buildNumber,
       supportsTablet: true,
+      // Expose the app's Documents folder so files saved there (react-native-blob-util →
+      // DocumentDir, used by Projects + Case Study downloads) are visible/accessible in the
+      // Files app under "On My iPhone › <App>". iOS has no public Downloads folder; these
+      // two keys are the platform-standard way to make sandbox downloads user-accessible.
+      // Declared here (not the raw Info.plist) so they survive `expo prebuild --clean`.
+      infoPlist: {
+        UIFileSharingEnabled: true,
+        LSSupportsOpeningDocumentsInPlace: true,
+      },
     },
     android: {
       package: native.android.package,
@@ -50,6 +59,14 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       'expo-secure-store',
       'expo-localization',
       'expo-asset',
+      // TRUE edge-to-edge (SDK 52 needs this lib — RN 0.76 isn't edge-to-edge by default).
+      // Makes the app draw behind a transparent status + navigation bar so each screen's own
+      // header paints the status-bar area and SLIDES with the navigation transition (native
+      // feel). `Light` parent theme keeps a light window bg (the app is light-only). Bar ICON
+      // style is driven at runtime via SystemBars.setStyle (NOT expo-status-bar, which uses
+      // deprecated APIs under edge-to-edge). enforceNavigationBarContrast default (true) keeps
+      // the nav bar readable without per-screen management.
+      ['react-native-edge-to-edge', { android: { parentTheme: 'Light' } }],
       [
         'expo-font',
         {

@@ -6,7 +6,7 @@
 // deferred so a sibling screen's focus increment is counted first.
 import { useCallback } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
-import { setStatusBarStyle } from 'expo-status-bar';
+import { SystemBars } from 'react-native-edge-to-edge';
 
 let activeScreens = 0;
 
@@ -14,13 +14,13 @@ export const useDarkStatusBar = (): void => {
   useFocusEffect(
     useCallback(() => {
       activeScreens += 1;
-      setStatusBarStyle('dark');
+      SystemBars.setStyle({ statusBar: 'dark' });
       return () => {
         activeScreens -= 1;
         // Defer: if we're navigating to another Case Study screen, its focus has
         // already re-incremented the count by the time this runs → stay dark.
         setTimeout(() => {
-          if (activeScreens === 0) setStatusBarStyle('light');
+          if (activeScreens === 0) SystemBars.setStyle({ statusBar: 'light' });
         }, 0);
       };
     }, []),

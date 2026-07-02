@@ -200,6 +200,33 @@ export const LbRow = ({ r, last }: { r: LeaderboardRow; last?: boolean }): JSX.E
   );
 };
 
+/** Row-shaped placeholder for the full-leaderboard sheet's first load — mirrors
+ *  `LbRow`'s geometry (rank · avatar · name · streak · xp) so there's no layout jump
+ *  when the real rows arrive. `rows` defaults to a sheet-height-ish count. */
+export const LeaderboardSkeleton = ({ rows = 8 }: { rows?: number }): JSX.Element => {
+  const base = T.surfaceAlt;
+  return (
+    <View pointerEvents="none">
+      {Array.from({ length: rows }).map((_, i) => (
+        <View key={i} style={[styles.lbRow, { borderBottomWidth: i === rows - 1 ? 0 : 1 }]}>
+          {/* rank (width 26) */}
+          <Skeleton width={18} height={13} color={base} />
+          {/* avatar (30 circle) */}
+          <Skeleton width={30} height={30} radius={30} color={base} />
+          {/* name — varied widths so it reads as a list, not a block */}
+          <View style={{ flex: 1 }}>
+            <Skeleton width={`${55 + ((i * 7) % 30)}%`} height={13} color={base} />
+          </View>
+          {/* streak */}
+          <Skeleton width={26} height={12} color={base} />
+          {/* xp */}
+          <Skeleton width={38} height={12} color={base} />
+        </View>
+      ))}
+    </View>
+  );
+};
+
 const CONFETTI = ['#7E4A8E', '#9A6AA8', '#B98FC4', '#1A9462', '#C2810C', '#6B3E78'];
 
 const ConfettiPiece = ({ index }: { index: number }): JSX.Element => {
