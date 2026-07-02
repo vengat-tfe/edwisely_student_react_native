@@ -29,7 +29,7 @@ import {
   PeersSection,
   WellbeingSection,
 } from '../components/HomeSections2';
-import { HomeSkeleton, SectionSkeleton } from '../components/HomeSkeleton';
+import { SectionSkeleton } from '../components/HomeSkeleton';
 import { NavDrawer } from '../components/NavDrawer';
 import { FALLBACK_STUDENT } from '../services/dashboardApi';
 import { dashboardRemote } from '../services/dashboardRemote';
@@ -244,17 +244,11 @@ export const HomeScreen = (): JSX.Element => {
     </View>
   );
 
-  // Skeleton shows ONLY while the layout is loading (fast). Once it's in, sections render and
-  // each streams its own data with a per-section loader — no full-screen wait on every API.
-  if (layoutQ.isPending) {
-    return (
-      <View style={styles.root}>
-        {topBar}
-        <HomeSkeleton />
-        <NavDrawer open={drawer} onClose={() => setDrawer(false)} go={go} />
-      </View>
-    );
-  }
+  // NO full-screen skeleton: the header (greeting), quick actions and pinned Quick stats render
+  // immediately (identity is already in the session from login, stats loads first). Only the
+  // layout-driven sections BELOW show skeletons — a placeholder set while the layout loads, then
+  // each real section skeletons its own data.
+  const layoutPending = layoutQ.isPending;
 
   // Header identity from the auth-session profile (ProfileData). xp/level/streak/rank have no
   // endpoint yet, so they stay on the fake base. Falls back to base until the session loads.
@@ -611,6 +605,16 @@ export const HomeScreen = (): JSX.Element => {
         <View style={styles.sections}>
           {/* Quick stats — pinned at the top, NOT customizable (backend: fixed, not in layout). */}
           {renderSection('stats')}
+          {/* While the layout is still loading, the sections below are unknown — show a few
+              placeholder skeletons (header + quick actions + stats above already render). */}
+          {layoutPending ? (
+            <>
+              <SectionSkeleton sectionKey="today_timetable" />
+              <SectionSkeleton sectionKey="faculty_feed" />
+              <SectionSkeleton sectionKey="my_courses" />
+              <SectionSkeleton sectionKey="insights_actions" />
+            </>
+          ) : null}
           {customize ? (
             <View style={styles.customizeBar}>
               <Icon.grid size={15} color={C.orange.solid} />
@@ -752,22 +756,17 @@ const KpiCard = ({ k }: { k: Kpi }): JSX.Element => {
         </View>
         <Text style={styles.kpiLabel}>{k.label}</Text>
       </View>
-      <View style={styles.kpiValueRow}>
+      {/* Single inline Text line (value + sub + trend) so the green trend never wraps to a
+          2nd row — nested Texts baseline-align by font size automatically. */}
+      <Text style={styles.kpiValueRow} numberOfLines={1}>
         <Text style={styles.kpiValue}>{k.value}</Text>
-        {k.sub ? <Text style={styles.kpiSub}>{k.sub}</Text> : null}
+        {k.sub ? <Text style={styles.kpiSub}>{`  ${k.sub}`}</Text> : null}
         {k.trend ? (
-          <View style={styles.kpiTrend}>
-            {k.good ? (
-              <Icon.arrowUp size={10} color={ST.success} />
-            ) : (
-              <Icon.arrowDown size={10} color={ST.danger} />
-            )}
-            <Text style={[styles.kpiTrendText, { color: k.good ? ST.success : ST.danger }]}>
-              {k.trend}
-            </Text>
-          </View>
+          <Text style={[styles.kpiTrendText, { color: k.good ? ST.success : ST.danger }]}>
+            {`  ${k.good ? '↑' : '↓'} ${k.trend}`}
+          </Text>
         ) : null}
-      </View>
+      </Text>
     </View>
   );
 };
@@ -1118,7 +1117,9 @@ const styles = StyleSheet.create({
   card: { ...card, paddingVertical: 15, paddingHorizontal: 16 },
   // kpi
   kpiRow: { flexDirection: 'row', gap: 9, paddingHorizontal: 0, paddingBottom: 4 },
-  kpiCard: { ...card, minWidth: 126, paddingVertical: 12, paddingHorizontal: 13 },
+  // flexShrink:0 (matches the prototype) — the card grows to fit value+sub+trend on one line
+  // instead of being pinned to minWidth (which wrapped the green trend to a 2nd line).
+  kpiCard: { ...card, flexShrink: 0, minWidth: 126, paddingVertical: 12, paddingHorizontal: 13 },
   kpiHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   kpiIcon: {
     width: 28,
@@ -1134,10 +1135,9 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.3,
   },
-  kpiValueRow: { flexDirection: 'row', alignItems: 'baseline', gap: 5, marginTop: 9 },
+  kpiValueRow: { marginTop: 9 },
   kpiValue: { fontSize: 20, fontFamily: FONTS.monoBold, color: T.ink, letterSpacing: -0.4 },
   kpiSub: { fontSize: 10.5, color: T.mutedSoft },
-  kpiTrend: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   kpiTrendText: { fontSize: 11, fontFamily: FONTS.monoBold },
   // up next
   upnextRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
