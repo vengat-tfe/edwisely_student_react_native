@@ -6,6 +6,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
+import { useAppDispatch } from '@store/hooks';
 
 import { GoCodeHomeSkeleton } from '../skeletons';
 import {
@@ -15,6 +16,7 @@ import {
   Eyebrow,
   HexIcon,
   HeroHeader,
+  OutlineButton,
   PrimaryButton,
   SecHead,
   StatusChip,
@@ -23,6 +25,7 @@ import {
 import { Icon } from '../Icons';
 import { langMeta } from '../constants';
 import { useDashboard, useRecentActivities } from '../hooks/useGoCode';
+import { setExplorePill } from '../store/slice';
 import { FONTS, ST, T, TONE, TONE2 } from '../theme';
 import type { CategoryTypeName, GoCodeCategory, GoCodeStackParamList } from '../types';
 import { bestLevel, diffFromLevel, formatNumber, groupTracks, sumLevels } from '../utils';
@@ -49,9 +52,17 @@ const RECIPE_EMOJI: Partial<Record<CategoryTypeName, string>> = {
 export const GoCodeHomeScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
+  const dispatch = useAppDispatch();
   const dashboard = useDashboard();
   // Resume card only — the dashboard has no per-question "last activity".
   const recent = useRecentActivities();
+
+  // "Browse all tracks" / language "See all" → Explore. The latter preselects
+  // the Language pill so it lands on the language list (#2).
+  const goExplore = (pill?: 'language'): void => {
+    if (pill) dispatch(setExplorePill(pill));
+    navigation.navigate('GoCodeExplore');
+  };
 
   if (dashboard.isLoading) {
     // Initial fetch — keep the hero chrome and show a screen-shaped skeleton
@@ -94,11 +105,21 @@ export const GoCodeHomeScreen = (): JSX.Element => {
     variant: 'starter' | 'learning',
     source: GoCodeCategory[],
     limit?: number,
+    onSeeAll?: () => void,
   ): JSX.Element => {
     const list = limit ? source.slice(0, limit) : source;
     return (
       <View>
-        <SecHead label={title} eyebrow={variant === 'starter' ? 'see all' : undefined} />
+        <SecHead
+          label={title}
+          cta={
+            onSeeAll ? (
+              <Touchable accessibilityLabel="See all tracks" onPress={onSeeAll}>
+                <Text style={styles.seeAllText}>See all</Text>
+              </Touchable>
+            ) : undefined
+          }
+        />
         {list.length === 0 ? (
           <Text style={styles.emptyLine}>No tracks yet.</Text>
         ) : (
@@ -255,13 +276,14 @@ export const GoCodeHomeScreen = (): JSX.Element => {
               </View>
             ) : null}
 
-            {languageSection('Start with a language', 'starter', languageStarters)}
+            {languageSection('Start with a language', 'starter', languageStarters, undefined, () =>
+              goExplore('language'),
+            )}
 
-            <PrimaryButton
+            <OutlineButton
               label="Browse all tracks"
               leftIcon="search"
-              tone={TONE2}
-              onPress={() => navigation.navigate('GoCodeExplore')}
+              onPress={() => goExplore()}
               height={46}
             />
 
@@ -401,11 +423,11 @@ export const GoCodeHomeScreen = (): JSX.Element => {
 
             {languageSection('Currently learning', 'learning', currentlyLearning, 3)}
 
-            <PrimaryButton
+            <OutlineButton
               label="Browse all tracks"
               leftIcon="search"
-              tone={TONE2}
-              onPress={() => navigation.navigate('GoCodeExplore')}
+              rightIcon="chevronRight"
+              onPress={() => goExplore()}
               height={46}
             />
           </>
@@ -441,6 +463,7 @@ const StatCol = ({
 const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: T.bg },
   emptyLine: { fontSize: 13, color: T.muted, paddingVertical: 8 },
+  seeAllText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: TONE.solid },
   aiCta: {
     flexDirection: 'row',
     alignItems: 'flex-start',

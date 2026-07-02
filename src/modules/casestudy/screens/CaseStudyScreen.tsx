@@ -90,10 +90,23 @@ const parseDate = (s?: string): number | null => {
   const ms = new Date(s.replace(' ', 'T')).getTime();
   return Number.isFinite(ms) ? ms : null;
 };
-// "2026-06-16 13:05:00" → "13:05" (24-hour, time only, no timezone conversion).
-const hhmm = (s?: string): string => {
-  const m = (s ?? '').replace('T', ' ').match(/(\d{1,2}):(\d{2})/);
-  return m ? `${(m[1] ?? '').padStart(2, '0')}:${m[2] ?? ''}` : '';
+const MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// "2026-07-02 10:00:00" → "2 Jul · 10:00 AM" (date + 12-hour time). '' when absent.
+const dateTimeLabel = (s?: string): string => {
+  const ms = parseDate(s);
+  if (ms === null) return '';
+  const d = new Date(ms);
+  const ap = d.getHours() >= 12 ? 'PM' : 'AM';
+  const h = d.getHours() % 12 || 12;
+  return `${d.getDate()} ${MON3[d.getMonth()]} · ${h}:${String(d.getMinutes()).padStart(2, '0')} ${ap}`;
+};
+// seconds → "HH:MM:SS" (drops the hours group when zero). For the pre-start countdown.
+const fmtCountdown = (secs: number): string => {
+  const s = Math.max(0, secs);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s % 60)}` : `${pad(m)}:${pad(s % 60)}`;
 };
 const initialsOf = (name: string): string =>
   name
@@ -118,10 +131,39 @@ export const CaseStudyScreen = (): JSX.Element => {
 
   const [phase, setPhase] = useState<CasePhase>('select');
   const [caseId, setCaseId] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now()); // ticks every second (countdowns + gating)
 
-  // Pickable cases come entirely from the API (called once). One for an assigned
-  // case, several for a "student chooses" assignment. No mock data.
-  const detailQ = useAssignmentDetail(assignmentId);
+  // ── entry gating (Activity Wall params) ──
+  // The selection window + start time decide WHICH API runs and WHEN:
+  //  • non-null selection window ⇒ a 'student_choose' picker → call studentViewCaseStudies
+  //    until selectionEnd; after that (and for faculty-allotted cases whose window is null)
+  //    the flow uses viewGroupDetails.
+  //  • viewGroupDetails may 202 before startTime → the Hang Tight / Group-forming pre-start
+  //    screens, which auto-advance to the flow once startTime passes.
+  // Legacy entry points (CaseStudyList — no params) keep the old always-both behavior.
+  const { selectionStart, selectionEnd, startTime, endTime } = route.params;
+  const newFlow =
+    selectionStart !== undefined || selectionEnd !== undefined || startTime !== undefined;
+  const paramSelStartMs = parseDate(selectionStart ?? undefined);
+  const paramSelEndMs = parseDate(selectionEnd ?? undefined);
+  const paramStartMs = parseDate(startTime ?? undefined);
+  const paramEndMs = parseDate(endTime ?? undefined);
+  const hasWindow = paramSelEndMs !== null;
+  // Picker is live only while the selection window is open (chooser, before the deadline).
+  const pickerActive = newFlow && hasWindow && now < paramSelEndMs;
+  const detailEnabled = newFlow ? pickerActive : true;
+  const gdEnabled = newFlow ? !pickerActive : true;
+  // Live mirrors for the focus effect (which has [] deps and would otherwise capture stale
+  // values): refetch ONLY the query that's currently enabled, so viewGroupDetails isn't
+  // hit during the picker window and studentViewCaseStudies isn't hit after the deadline.
+  const detailEnabledRef = useRef(detailEnabled);
+  detailEnabledRef.current = detailEnabled;
+  const gdEnabledRef = useRef(gdEnabled);
+  gdEnabledRef.current = gdEnabled;
+
+  // Pickable cases come entirely from the API. One for an assigned case, several for a
+  // "student chooses" assignment. Gated: only fetched while the picker is live.
+  const detailQ = useAssignmentDetail(assignmentId, detailEnabled);
   const cases: CaseItem[] = useMemo(() => detailQ.data ?? [], [detailQ.data]);
   const headCase = cases[0] ?? null; // assignment-level info (subject, dates) is shared
   // allocation_mode routes the entry:
@@ -140,9 +182,10 @@ export const CaseStudyScreen = (): JSX.Element => {
   // True after "Confirm this case" (selectCaseStudy) until viewGroupDetails reports a
   // formed group — we stay on the picker and poll meanwhile.
   const [confirming, setConfirming] = useState(false);
-  // Always fetched (incl. the select phase) so we can detect a student who already
-  // selected/started — a group exists — and skip the picker for them. Refreshed on demand.
-  const gdQ = useGroupDetails(assignmentId, true);
+  // The flow's source of truth. Gated OFF while the picker window is open (studentViewCase-
+  // Studies drives the picker); enabled once the selection deadline passes / for allotted
+  // cases. Refreshed on demand + on focus.
+  const gdQ = useGroupDetails(assignmentId, gdEnabled);
   const gd = gdQ.data ?? null;
   // The picked/active case. Prefer the full case from studentViewCaseStudies (the picker
   // source); once a group exists, fall back to one built from viewGroupDetails so the flow
@@ -309,8 +352,6 @@ export const CaseStudyScreen = (): JSX.Element => {
     return c?.report ?? null;
   })();
 
-  const [now, setNow] = useState(() => Date.now()); // ticks every second for the countdown
-
   const [iMsgs, setIMsgs] = useState<ChatMsg[]>([]);
   const [iInput, setIInput] = useState('');
   const [gMsgs, setGMsgs] = useState<ChatMsg[]>([]);
@@ -378,14 +419,20 @@ export const CaseStudyScreen = (): JSX.Element => {
   const selStartMs = parseDate(headCase?.selectionStartAt);
   const selEndMs = parseDate(headCase?.selectionEndAt);
 
-  // Timer source depends on the screen:
+  // Timer source depends on the screen (driven by the Activity Wall params — the
+  // authoritative source — with fallbacks):
   //  • picker (select): the SELECTION window — selection_deadline_start ("starts in")
   //    then selection_deadline_end ("closes in").
-  //  • in-flow: assignment start_date ("starts in") then the end time
-  //    (viewGroupDetails time_info.end_time, falling back to expiry_date).
-  const tStart = phase === 'select' ? selStartMs : parseDate((c ?? headCase)?.startAt);
+  //  • in-flow (Individual Chat / Group Phase Start Waiting / Group Chat / Group Phase
+  //    Completed Waiting): start_time ("starts in") then end_time ("closes in").
+  const tStart =
+    phase === 'select'
+      ? (paramSelStartMs ?? selStartMs)
+      : (paramStartMs ?? parseDate((c ?? headCase)?.startAt));
   const tEnd =
-    phase === 'select' ? selEndMs : parseDate(gd?.time_info?.end_time ?? (c ?? headCase)?.endAt);
+    phase === 'select'
+      ? (paramSelEndMs ?? selEndMs) // selection_deadline_end
+      : (paramEndMs ?? parseDate(gd?.time_info?.end_time ?? (c ?? headCase)?.endAt)); // end_time
   let timerLabel = 'closes in';
   let timerSecs = 0;
   if (tStart !== null && now < tStart) {
@@ -400,13 +447,13 @@ export const CaseStudyScreen = (): JSX.Element => {
     selStartMs !== null && now < selStartMs
       ? {
           pre: 'Selection is not opened yet — you can pick the case study from ',
-          bold: hhmm(headCase?.selectionStartAt),
+          bold: dateTimeLabel(headCase?.selectionStartAt),
           post: '. Your role is revealed when the case begins.',
         }
       : selEndMs !== null && now < selEndMs
         ? {
             pre: 'Selection is open — you can change your pick until ',
-            bold: hhmm(headCase?.selectionEndAt),
+            bold: dateTimeLabel(headCase?.selectionEndAt),
             post: '. Your role is revealed when the case begins.',
           }
         : { pre: 'Your role is revealed when the case begins.', bold: '', post: '' };
@@ -462,8 +509,10 @@ export const CaseStudyScreen = (): JSX.Element => {
       preselected.current = false;
       settledRef.current = false;
       gConcludeShownRef.current = false;
-      void gdQ.refetch();
-      void detailQ.refetch();
+      // Only refetch the enabled query (picker window → studentViewCaseStudies; after the
+      // deadline / allotted → viewGroupDetails), so gating is honored on re-entry too.
+      if (detailEnabledRef.current) void detailQ.refetch();
+      if (gdEnabledRef.current) void gdQ.refetch();
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []),
   );
@@ -674,6 +723,10 @@ export const CaseStudyScreen = (): JSX.Element => {
   // Once a case is selected (server is_selected === 1), don't show the picker again —
   // open its brief directly.
   useEffect(() => {
+    // Legacy-only picker-skip. In newFlow, ALL select→next routing is handled by the
+    // pre-start + resume effects (the picker is gated by the selection window, never by this
+    // auto-advance), so it must not fire here.
+    if (newFlow) return;
     // Self-limiting via `phase !== 'select'` — once we set phase to 'brief', the next run
     // of this effect bails. No ref guard needed (refs survive re-entry if the screen stays
     // mounted, which would short-circuit the dispatcher on the second visit).
@@ -726,6 +779,50 @@ export const CaseStudyScreen = (): JSX.Element => {
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [confirming, gd?.group_id]);
+
+  // ── pre-start gate: Hang Tight / Group-forming until the case starts (newFlow only) ──
+  // On the viewGroupDetails path (not the picker window), hold a pre-start screen while the
+  // backend 202s (group forming / not yet started) OR the clock hasn't reached startTime.
+  // The 1s tick + the poll below re-evaluate this, so it auto-advances to the flow the
+  // moment the case starts — and re-resolves on every re-entry (focus resets phase→select).
+  useEffect(() => {
+    if (!newFlow) return;
+    if (phase !== 'select' && phase !== 'hangtight' && phase !== 'groupforming') return;
+    if (pickerActive) return; // chooser still inside the selection window → picker handles it
+    if (!gd) return; // wait for the first viewGroupDetails result
+    const beforeStart = paramStartMs !== null && now < paramStartMs;
+    const gd202 = gd.forming === true || gd.notStarted === true;
+    if (beforeStart || gd202) {
+      // "Groups are being formed" → group-forming screen; anything else (solo not-started,
+      // or a group already formed but not yet started) → Hang Tight.
+      const t: CasePhase = gd.forming === true ? 'groupforming' : 'hangtight';
+      if (phase !== t) setPhase(t);
+      return;
+    }
+    // Started AND real data is available → hand off to the flow. If the server implies a
+    // resume target (ongoing chat / report / waiting), nudge to 'select' and let the resume
+    // effect route there. Otherwise (nothing started yet) go straight to the Individual Phase
+    // Start (brief) — the legacy picker-skip that used to do this is disabled in newFlow.
+    if (resumeTarget()) {
+      if (phase !== 'select') setPhase('select');
+      return;
+    }
+    if (!caseId) {
+      const gdCaseId = gd.case_study?.id != null ? String(gd.case_study.id) : null;
+      setCaseId(gdCaseId ?? cases[0]?.id ?? null);
+    }
+    setPhase('brief');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newFlow, phase, pickerActive, gd, now, paramStartMs, caseId, cases]);
+
+  // While on a pre-start screen, poll viewGroupDetails so it advances on its own when the
+  // group forms / the case starts (no need to leave and re-enter).
+  useEffect(() => {
+    if (phase !== 'hangtight' && phase !== 'groupforming') return undefined;
+    const id = setInterval(() => void gdQ.refetch(), 5000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
 
   // ── resume: on entering a case, jump to the screen the server state implies ──
   // (runs once per case entry; manual back-navigation afterwards is respected).
@@ -973,7 +1070,16 @@ export const CaseStudyScreen = (): JSX.Element => {
         case_study_id: Number(caseId),
         student_id: studentId,
       });
-      setPolling(true);
+      if (newFlow) {
+        // Selection-window flow: the case is only SELECTED now — the actual case study
+        // starts after the selection deadline. Re-pull studentViewCaseStudies so is_selected
+        // reflects the server, then STAY on the picker (the student can still change their
+        // pick until the deadline). No group-formation poll here.
+        await detailQ.refetch();
+        setConfirming(false);
+      } else {
+        setPolling(true); // legacy: wait for the group to form, then brief
+      }
     } catch (e) {
       setConfirming(false); // allow retry
       alertError(e);
@@ -1546,26 +1652,68 @@ export const CaseStudyScreen = (): JSX.Element => {
       );
     }
 
+    // ════════════ PRE-START: GROUP FORMING ════════════
+    // viewGroupDetails 202 "Groups are being formed" (before the case starts).
+    if (phase === 'groupforming') {
+      return (
+        <View style={[styles.screen, { paddingTop: insets.top }]}>
+          <PageHeader title="Case study" onBack={onBack} />
+          <View style={styles.formingFull}>
+            <View style={styles.formingIcon}>
+              <Icon.refresh size={26} color={TONE.solid} />
+            </View>
+            <Text style={styles.formingTitle}>Groups are being formed</Text>
+          </View>
+        </View>
+      );
+    }
+
+    // ════════════ PRE-START: HANG TIGHT ════════════
+    // Case study selected/formed but not yet started → countdown to start_time. Auto-advances
+    // to the Individual Phase Start when the clock reaches start_time (see the pre-start gate).
+    if (phase === 'hangtight') {
+      const secs = paramStartMs !== null ? Math.max(0, Math.floor((paramStartMs - now) / 1000)) : 0;
+      return (
+        <View style={[styles.screen, { paddingTop: insets.top }]}>
+          <PageHeader title="Case study" onBack={onBack} />
+          <View style={styles.hangWrap}>
+            <View style={styles.hangIcon}>
+              <Icon.clock size={30} color={TONE.solid} />
+            </View>
+            <Text style={styles.hangTitle}>Hang tight!</Text>
+            <Text style={styles.hangBody}>
+              Your case study hasn&apos;t started yet. It will begin automatically at the start time
+              — please wait.
+            </Text>
+            <View style={styles.hangTimer}>
+              <Text style={styles.hangTimerLabel}>STARTS IN</Text>
+              <Text style={styles.hangTimerValue}>{fmtCountdown(secs)}</Text>
+            </View>
+          </View>
+        </View>
+      );
+    }
+
     // ════════════ SELECT ════════════
     if (phase === 'select') {
-      // Don't flash the picker chrome (the "Choose your case" header + "closes in"
-      // timer) while the assignment detail is still loading, or for an allotted/
-      // single-case assignment that immediately auto-advances to the brief. Show a
-      // clean full loader instead — it matches the brief's pre-content loader, so the
-      // hand-off is seamless. For a chooser, additionally hold ONLY while gd has already
-      // resolved with a group_id (or a flagged selection) — i.e. an already-started
-      // student about to auto-advance — so they don't flash the picker. We deliberately
-      // do NOT block on `gdQ.isLoading` here: viewGroupDetails errors on a fresh Start
-      // and retries with backoff, which would otherwise leave Start sitting on a blank
-      // loader for many seconds.
-      if (
-        detailQ.isLoading ||
-        // Already started → the resume effect is about to route to the flow screen; hold a
-        // clean loader through the hand-off instead of flashing the picker (or an empty one).
-        (!!gd?.group_id && resumeTarget() !== null) ||
-        (!studentsChoose && cases.length > 0) ||
-        (studentsChoose && (!!cases.find((x) => x.selected) || !!gd?.group_id))
-      ) {
+      // Whether to hold a loader instead of the picker chrome.
+      const holdLoader = newFlow
+        ? // newFlow: 'select' is EITHER the picker (window open) or a transient routing state
+          // on the viewGroupDetails path. Show the picker as soon as the case list has
+          // loaded — do NOT apply the legacy auto-advance holds (chooser-with-selection /
+          // allotted), which never resolve here because the picker-skip effect is disabled in
+          // newFlow, and would otherwise pin the loader forever (esp. on revisit once a case
+          // is already selected).
+          !pickerActive || detailQ.isLoading
+        : // Legacy: hold while loading, or while about to auto-advance off 'select' (an
+          // allotted case, or a chooser whose selection/group means we jump to the brief).
+          // We deliberately do NOT block on `gdQ.isLoading` (viewGroupDetails errors+retries
+          // on a fresh Start, which would leave Start on a blank loader for many seconds).
+          detailQ.isLoading ||
+          (!!gd?.group_id && resumeTarget() !== null) ||
+          (!studentsChoose && cases.length > 0) ||
+          (studentsChoose && (!!cases.find((x) => x.selected) || !!gd?.group_id));
+      if (holdLoader) {
         return (
           <View style={[styles.screen, { paddingTop: insets.top }]}>
             <PageHeader title="Case study" onBack={onBack} />
@@ -1574,13 +1722,22 @@ export const CaseStudyScreen = (): JSX.Element => {
         );
       }
 
-      const available = cases.filter((x) => x.status !== 'completed');
+      const available = cases
+        .filter((x) => x.status !== 'completed')
+        // Pin the confirmed selection (student_selection.is_selected === 1) to the top.
+        .sort((a, b) => Number(!!b.selected) - Number(!!a.selected));
       const completed = cases.filter((x) => x.status === 'completed');
       // Selection can't begin until the selection window opens.
       const selectionNotOpen = selStartMs !== null && now < selStartMs;
       const renderCard = (x: CaseItem, done: boolean): JSX.Element => {
         const picked = x.id === caseId;
-        const locked = done || selectionNotOpen || confirming;
+        // The already-confirmed selection is non-actionable (matches iOS); non-selected cases
+        // stay tappable so the student can change their pick until the deadline.
+        const isConfirmedPick = newFlow && !!x.selected;
+        const locked = done || selectionNotOpen || confirming || isConfirmedPick;
+        // Fade genuinely unavailable cards (completed / window-closed / mid-confirm) — but NOT
+        // the confirmed selection: it's the highlighted pick, so it stays full-opacity.
+        const faded = done || selectionNotOpen || confirming;
         return (
           <Touchable
             key={x.id}
@@ -1591,7 +1748,7 @@ export const CaseStudyScreen = (): JSX.Element => {
               styles.caseCard,
               {
                 borderColor: picked ? TONE.solid : T.line,
-                opacity: locked ? (done ? 0.85 : 0.55) : 1,
+                opacity: faded ? (done ? 0.85 : 0.55) : 1,
               },
             ]}
           >
@@ -2160,7 +2317,9 @@ export const CaseStudyScreen = (): JSX.Element => {
             title="Your individual report"
             subtitle={myRole.name ? `${c.title} · ${myRole.name}` : c.title}
             onBack={onBack}
-            right={preGroup ? <TimerPill secs={timerSecs} label={timerLabel} /> : undefined}
+            // Both waiting screens (Group Phase Start Waiting = pre-group, Group Phase
+            // Completed Waiting = pre-final) show the end_time countdown.
+            right={<TimerPill secs={timerSecs} label={timerLabel} />}
           />
           <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 13 }}>
             <View style={styles.gateCard}>
@@ -2618,6 +2777,42 @@ const styles = StyleSheet.create({
     maxWidth: 340,
   },
   timeoutInfoText: { fontSize: 12.5, color: T.ink, lineHeight: 18, textAlign: 'center' },
+  // pre-start "Hang Tight" (waiting for start_time)
+  hangWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
+  hangIcon: {
+    width: 66,
+    height: 66,
+    borderRadius: 19,
+    backgroundColor: TONE.soft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  hangTitle: { fontFamily: FONTS.serif, fontSize: 21, color: T.ink, textAlign: 'center' },
+  hangBody: {
+    fontSize: 13.5,
+    color: T.muted,
+    marginTop: 8,
+    lineHeight: 21,
+    textAlign: 'center',
+    maxWidth: 340,
+  },
+  hangTimer: {
+    alignItems: 'center',
+    backgroundColor: TONE.soft,
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 26,
+    marginTop: 22,
+  },
+  hangTimerLabel: {
+    fontFamily: FONTS.sansSemibold,
+    fontSize: 11,
+    letterSpacing: 1,
+    color: TONE.ink,
+    marginBottom: 4,
+  },
+  hangTimerValue: { fontFamily: FONTS.mono, fontSize: 30, color: TONE.solid },
   // download report
   dlRow: { flexDirection: 'row', gap: 8 },
   dlBtn: {

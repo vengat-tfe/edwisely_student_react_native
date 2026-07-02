@@ -12,6 +12,7 @@ import type {
   GoCodeCategoryType,
   GoCodeDashboard,
   GoCodeQuestionDetails,
+  GoCodeReferenceSolution,
   LeaderboardData,
   RecentActivitiesData,
   SubmissionHistoryItem,
@@ -75,6 +76,17 @@ export const gocodeApi = {
           question_id: questionId,
           assignment_type_id: ASSIGNMENT_TYPE_ID,
         },
+      })
+      .then(unwrap),
+
+  /** Model solution + the student's own submitted source for a question. */
+  getReferenceSolution: (
+    categoryLevelId: number,
+    questionId: number,
+  ): Promise<GoCodeReferenceSolution> =>
+    gc
+      .get<ApiEnvelope<GoCodeReferenceSolution>>('/getGoCodeReferenceSolution', {
+        params: { category_level_id: categoryLevelId, question_id: questionId },
       })
       .then(unwrap),
 };

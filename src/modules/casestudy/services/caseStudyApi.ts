@@ -165,6 +165,7 @@ export interface RawGroupMember {
 
 export interface RawGroupDetails {
   forming?: boolean; // synthesized client-side from the 202 "Groups are being formed" response
+  notStarted?: boolean; // synthesized from the 202 "Case study not yet started" response
   group_id?: number | null;
   group_name?: string;
   assignment_id: number;
@@ -313,10 +314,17 @@ export const caseStudyApi = {
       });
       return res.data;
     } catch (e) {
-      // 202 "Groups are being formed" (data: null) — the client throws on any
-      // non-200 in-body status, so map it to a forming marker instead.
+      // Two 202 shapes (both data: null; the client throws on any non-200 in-body status):
+      //   • "Groups are being formed."                         → group formation screen
+      //   • "Case study not yet started. Please wait…"         → Hang Tight (pre-start)
+      // Distinguish by the message (the only signal — data is null), and map to a marker
+      // the screen can branch on. Anything not clearly "forming" is treated as not-started.
       if (e instanceof ApiError && e.status === 202) {
-        return { assignment_id: assignmentId, forming: true };
+        const msg = String(e.message ?? '').toLowerCase();
+        const forming = msg.includes('groups are being formed') || msg.includes('being formed');
+        return forming
+          ? { assignment_id: assignmentId, forming: true }
+          : { assignment_id: assignmentId, notStarted: true };
       }
       throw e;
     }

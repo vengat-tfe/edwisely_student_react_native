@@ -382,11 +382,57 @@ export function FacultyActivity({
   const ring = a.status === 'ongoing' ? ST.warning : null;
   const showStatus = a.status !== 'ongoing';
 
+  // ── Case Study selection-window override ──
+  // For a case study with a non-null selection window, the card text / button / status
+  // follow the SELECTION timing (not the backend phase). Ticks every second so it flips
+  // live at the window boundaries.
+  const csWindow = a.featureId === 34 && !!a.selectionStart && !!a.selectionEnd;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!csWindow) return undefined;
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [csWindow]);
+  const csSel = ((): { open: boolean; timeText: string; action: string; show: boolean } | null => {
+    if (!csWindow) return null;
+    const ss = parseDT(a.selectionStart);
+    const se = parseDT(a.selectionEnd);
+    if (!ss || !se) return null;
+    // Before the window opens → "Selection Starts …", Upcoming (non-actionable, status shown).
+    if (nowMs < ss.getTime()) {
+      return {
+        open: false,
+        timeText: `Selection Starts ${dayLabel(ss)} · ${timeLabel(ss)}`,
+        action: 'Upcoming',
+        show: true,
+      };
+    }
+    // Window open → "Selection Ends …", Open (actionable → picker, status removed).
+    if (nowMs < se.getTime()) {
+      return {
+        open: true,
+        timeText: `Selection Ends ${dayLabel(se)} · ${timeLabel(se)}`,
+        action: 'Open',
+        show: false,
+      };
+    }
+    // Window closed (before start_time) → existing behavior: the backend phase drives the
+    // card and the student cannot open it yet.
+    return null;
+  })();
+  const displayTime = csSel
+    ? { text: csSel.timeText, label: 'Scheduled', fg: tone.ink, bg: tone.soft, pulse: false }
+    : time;
+  const displayShowStatus = csSel ? csSel.show : showStatus;
+
   const metaBits: { icon: IconName; text: string }[] = [];
   if (a.mins != null) metaBits.push({ icon: 'clock', text: `${a.mins} min` });
   if (a.questions != null) metaBits.push({ icon: 'docs', text: `${a.questions} Qs` });
 
-  const actionable = ACTIONABLE.includes(a.action);
+  // In the open selection window the button is "Open" (actionable → navigate to the picker);
+  // otherwise the normal navigating actions style as primary.
+  const displayAction = csSel ? csSel.action : a.action;
+  const actionable = csSel ? csSel.open : ACTIONABLE.includes(a.action);
   const actionTone = actionable ? PRIMARY : T.surfaceAlt;
   const actionColor = actionable ? inkOn(PRIMARY) : T.muted;
 
@@ -426,20 +472,20 @@ export function FacultyActivity({
           </View>
           <Text style={styles.title}>{a.title}</Text>
         </View>
-        {showStatus ? <StatusPill phase={a.status} label={a.phaseLabel} /> : null}
+        {displayShowStatus ? <StatusPill phase={a.status} label={a.phaseLabel} /> : null}
       </View>
 
       {/* time pill */}
-      {time ? (
-        <View style={[styles.timePill, { backgroundColor: time.bg }]}>
-          {time.pulse ? (
-            <PulseDot size={9} color={time.fg} />
+      {displayTime ? (
+        <View style={[styles.timePill, { backgroundColor: displayTime.bg }]}>
+          {displayTime.pulse ? (
+            <PulseDot size={9} color={displayTime.fg} />
           ) : (
-            <Icon.clock size={15} color={time.fg} />
+            <Icon.clock size={15} color={displayTime.fg} />
           )}
           <View style={styles.flex1}>
-            <Text style={[styles.timeLabel, { color: time.fg }]}>{time.label}</Text>
-            <Text style={[styles.timeText, { color: time.fg }]}>{time.text}</Text>
+            <Text style={[styles.timeLabel, { color: displayTime.fg }]}>{displayTime.label}</Text>
+            <Text style={[styles.timeText, { color: displayTime.fg }]}>{displayTime.text}</Text>
           </View>
         </View>
       ) : null}
@@ -474,10 +520,10 @@ export function FacultyActivity({
             )
           ) : null}
           <Touchable
-            onPress={() => onAction(a)}
+            onPress={() => onAction(csSel?.open ? { ...a, action: 'Open' } : a)}
             style={[styles.actionBtn, { backgroundColor: actionTone }]}
           >
-            <Text style={[styles.actionText, { color: actionColor }]}>{a.action}</Text>
+            <Text style={[styles.actionText, { color: actionColor }]}>{displayAction}</Text>
           </Touchable>
         </View>
       </View>

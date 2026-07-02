@@ -180,10 +180,19 @@ export function WallScreen(): JSX.Element {
     }
     if (a.featureId === 34) {
       // The case-study flow drives Start / Resume / View Result from its own
-      // viewGroupDetails state, so it just needs the activity (assignment) id.
+      // viewGroupDetails state. The selection window + start time gate WHICH API it calls
+      // and WHEN: student_choose picker (studentViewCaseStudies) until selectionEnd, then
+      // viewGroupDetails; the pre-start Hang Tight / Group-forming screens until startTime.
+      // selectionStart/End are non-null only for choosers.
       parent?.navigate('casestudy', {
         screen: 'CaseStudy',
-        params: { assignmentId: a.activityId },
+        params: {
+          assignmentId: a.activityId,
+          selectionStart: a.selectionStart,
+          selectionEnd: a.selectionEnd,
+          startTime: a.start,
+          endTime: a.end,
+        },
       });
       return;
     }
