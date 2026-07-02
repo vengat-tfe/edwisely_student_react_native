@@ -10,6 +10,7 @@ import type { AttendanceStackParamList } from '@modules/attendance';
 import type { AssignmentStackParamList } from '@modules/assignment';
 import type { AroundStackParamList } from '@modules/around';
 import type { AssessmentsStackParamList } from '@modules/assessments';
+import type { CodingAssessmentStackParamList } from '@modules/coding-assessment';
 import type { AuthStackParamList } from '@modules/auth';
 import type { CaseStudyStackParamList } from '@modules/casestudy';
 import type { ChallengesStackParamList } from '@modules/challenges';
@@ -39,6 +40,7 @@ export type RootStackParamList = {
   around: NavigatorScreenParams<AroundStackParamList>;
   activitywall: NavigatorScreenParams<ActivitywallStackParamList>;
   assessments: NavigatorScreenParams<AssessmentsStackParamList>;
+  'coding-assessment': NavigatorScreenParams<CodingAssessmentStackParamList>;
   profile: NavigatorScreenParams<ProfileStackParamList>;
   attendance: NavigatorScreenParams<AttendanceStackParamList>;
   gocode: NavigatorScreenParams<GoCodeStackParamList>;

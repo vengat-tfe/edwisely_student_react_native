@@ -73,6 +73,25 @@ export const en = {
     emptyTracks: 'Nothing to explore yet',
     emptySubmissions: 'No submissions yet — start coding to see them here.',
   },
+  codingAssessment: {
+    loading: 'Loading test…',
+    listTitle: 'Coding Tests',
+    listEmpty: 'No coding tests available.',
+    problems: 'Problems',
+    totalMarks: 'Total marks',
+    duration: 'Duration',
+    min: 'min',
+    languages: 'Languages',
+    pts: 'pts',
+    codingTest: 'Coding Test',
+    instructionsSubtitle: 'Instructions',
+    howItWorks: 'How it works',
+    readBefore: 'Read before starting',
+    agree:
+      'I have read and understood the instructions. I agree to complete this test honestly and without external assistance.',
+    startCodingTest: 'Start coding test',
+    submissions: 'Submissions',
+  },
 } as const;
 
 export type AppResources = typeof en;

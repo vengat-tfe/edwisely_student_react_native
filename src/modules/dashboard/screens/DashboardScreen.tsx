@@ -201,7 +201,7 @@ export const DashboardScreen = (): JSX.Element => {
         {/* Assessments — primary entry card (same layout as Projects, kept at top). */}
         <Touchable
           accessibilityLabel="Assessments"
-          onPress={() => openModule('assessments')}
+          onPress={() => openModule('coding-assessment')}
           style={styles.projectsCard}
           pressedStyle={{ opacity: 0.92 }}
         >
