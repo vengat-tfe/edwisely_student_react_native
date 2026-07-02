@@ -35,15 +35,19 @@ const PLUM_ROUTES = new Set(['auth', 'dashboard', 'assignment', 'profile', 'proj
 // The assessments module mixes dark-hero screens (plum bar) with white exam runners
 // (white bar), so we drill into its nested route — these sub-routes keep the plum bar.
 const ASSESSMENTS_PLUM = new Set(['AssessmentsHome', 'AssessmentsIntro', 'AssessmentsSubmitted']);
+// stu-curiosity-assessment mirrors the prototype's own `DARK` set (inbox / intro /
+// results / submitted are dark-hero; the Assessment runner itself is white-topped).
+const CURIOSITY_PLUM = new Set(['StuCuriosityAssessmentList', 'Intro', 'Submitted', 'Results']);
 const syncStatusBar = (): void => {
   const root = navigationRef.getRootState();
   const top = root?.routes?.[root.index ?? 0];
   const name = top?.name;
   let plum = !!name && PLUM_ROUTES.has(name);
-  if (name === 'assessments') {
+  if (name === 'assessments' || name === 'stu-curiosity-assessment') {
     const nested = top?.state as { index?: number; routes?: { name: string }[] } | undefined;
     const sub = nested?.routes?.[nested.index ?? 0]?.name;
-    plum = !!sub && ASSESSMENTS_PLUM.has(sub);
+    const plumSet = name === 'assessments' ? ASSESSMENTS_PLUM : CURIOSITY_PLUM;
+    plum = !!sub && plumSet.has(sub);
   }
   setStatusBarStyle(plum ? 'light' : 'dark');
   setStatusBarBackgroundColor(plum ? '#5A3066' : '#FFFFFF', false);

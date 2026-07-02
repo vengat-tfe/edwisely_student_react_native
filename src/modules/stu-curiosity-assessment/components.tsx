@@ -1,0 +1,783 @@
+// Shared local pieces for the Curiosity Assessment screens — pixel-transcribed
+// from the prototype's small primitives (card/Eyebrow/Chip/HexIcon/Bar/Ring/
+// QCard/GradingCard) plus a hero gradient background and a right-side reading
+// drawer, both copied from established in-repo patterns:
+//   - hero gradient via react-native-svg <LinearGradient> — see
+//     src/modules/subjective/screens/SubjectiveScreen.tsx `HeroBg`.
+//   - slide-in drawer via Animated — see
+//     src/modules/casestudy/components.tsx `SlideDrawer`.
+// Local by design (CONVENTIONS.md — single-use pieces stay in the module).
+import type { ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Animated,
+  Dimensions,
+  Easing,
+  StyleSheet,
+  Text,
+  View,
+  type StyleProp,
+  type TextStyle,
+  type ViewStyle,
+} from 'react-native';
+import Svg, { Circle, Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
+
+import { Touchable } from '@core/components';
+
+import { Icon } from './Icons';
+import { BLOOM_LABEL, FONTS, HERO_GRADIENT, PRIMARY, T, TEAL, scoreTone } from './theme';
+import type { PassageBlock, PassageRun } from './types';
+
+// ── card + eyebrow + chip ───────────────────────────────────────────────────
+export const cardStyle = (extra?: ViewStyle): ViewStyle => ({
+  backgroundColor: T.surface,
+  borderWidth: 1,
+  borderColor: T.line,
+  borderRadius: 14,
+  paddingVertical: 14,
+  paddingHorizontal: 15,
+  ...extra,
+});
+
+export const Eyebrow = ({
+  children,
+  color,
+  style,
+}: {
+  children: ReactNode;
+  color?: string;
+  style?: StyleProp<TextStyle>;
+}): JSX.Element => (
+  <Text style={[styles.eyebrow, { color: color ?? T.muted }, style]}>{children}</Text>
+);
+
+export const Chip = ({
+  children,
+  color,
+  bg,
+  mono,
+}: {
+  children: ReactNode;
+  color?: string;
+  bg?: string;
+  mono?: boolean;
+}): JSX.Element => (
+  <View style={[styles.chip, { backgroundColor: bg ?? 'transparent' }]}>
+    <Text
+      style={[
+        styles.chipText,
+        { color: color ?? T.ink, fontFamily: mono ? FONTS.monoBold : FONTS.sansSemibold },
+      ]}
+    >
+      {children}
+    </Text>
+  </View>
+);
+
+// ── hexagon icon badge ──────────────────────────────────────────────────────
+const hexPoints = (size: number): string =>
+  [
+    [0.25 * size, 0.04 * size],
+    [0.75 * size, 0.04 * size],
+    [size, 0.5 * size],
+    [0.75 * size, 0.96 * size],
+    [0.25 * size, 0.96 * size],
+    [0, 0.5 * size],
+  ]
+    .map(([x, y]) => `${x ?? 0},${y ?? 0}`)
+    .join(' ');
+
+export const HexIcon = ({
+  size = 46,
+  colors,
+  children,
+}: {
+  size?: number;
+  /** [start, end] fill a diagonal gradient; a single color fills flat. */
+  colors: [string, string] | string;
+  children: ReactNode;
+}): JSX.Element => {
+  const gid = `hex-${size}-${typeof colors === 'string' ? colors.replace('#', '') : colors[0].replace('#', '')}`;
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      <Svg style={StyleSheet.absoluteFill} width={size} height={size}>
+        {typeof colors !== 'string' && (
+          <Defs>
+            <LinearGradient
+              id={gid}
+              x1="0"
+              y1="0"
+              x2={size}
+              y2={size}
+              gradientUnits="userSpaceOnUse"
+            >
+              <Stop offset="0" stopColor={colors[0]} />
+              <Stop offset="1" stopColor={colors[1]} />
+            </LinearGradient>
+          </Defs>
+        )}
+        <Polygon
+          points={hexPoints(size)}
+          fill={typeof colors === 'string' ? colors : `url(#${gid})`}
+        />
+      </Svg>
+      <View>{children}</View>
+    </View>
+  );
+};
+
+// ── progress bar + ring ──────────────────────────────────────────────────────
+export const Bar = ({
+  value,
+  max = 100,
+  color,
+  height = 6,
+  track,
+}: {
+  value: number;
+  max?: number;
+  color: string;
+  height?: number;
+  track?: string;
+}): JSX.Element => (
+  <View
+    style={{
+      height,
+      borderRadius: height,
+      backgroundColor: track ?? 'rgba(0,0,0,0.06)',
+      overflow: 'hidden',
+    }}
+  >
+    <View
+      style={{
+        width: `${Math.min(100, (value / max) * 100)}%`,
+        height: '100%',
+        borderRadius: height,
+        backgroundColor: color,
+      }}
+    />
+  </View>
+);
+
+export const Ring = ({
+  value,
+  size = 74,
+  stroke = 8,
+  color,
+  track,
+  children,
+}: {
+  value: number;
+  size?: number;
+  stroke?: number;
+  color: string;
+  track?: string;
+  children?: ReactNode;
+}): JSX.Element => {
+  const r = (size - stroke) / 2;
+  const c = 2 * Math.PI * r;
+  const off = c - (Math.min(100, value) / 100) * c;
+  return (
+    <View style={{ width: size, height: size }}>
+      <Svg width={size} height={size} style={{ transform: [{ rotate: '-90deg' }] }}>
+        <Circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={track ?? 'rgba(0,0,0,0.08)'}
+          strokeWidth={stroke}
+        />
+        <Circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={color}
+          strokeWidth={stroke}
+          strokeDasharray={c}
+          strokeDashoffset={off}
+          strokeLinecap="round"
+        />
+      </Svg>
+      <View style={StyleSheet.absoluteFill}>
+        <View style={styles.ringCenter}>{children}</View>
+      </View>
+    </View>
+  );
+};
+
+// Decorative hex outline in the hero's top-right corner (matches the prototype's
+// `hexPoints` helper — see subjective/screens/SubjectiveScreen.tsx `HeroBg`).
+const heroDecorationPoints = (heroWidth: number): string => {
+  const [bx, by, w, h] = [heroWidth - 148, -28, 180, 180];
+  return [
+    [bx + 0.25 * w, by + 0.04 * h],
+    [bx + 0.75 * w, by + 0.04 * h],
+    [bx + w, by + 0.5 * h],
+    [bx + 0.75 * w, by + 0.96 * h],
+    [bx + 0.25 * w, by + 0.96 * h],
+    [bx, by + 0.5 * h],
+  ]
+    .map(([x, y]) => `${x ?? 0},${y ?? 0}`)
+    .join(' ');
+};
+
+// ── hero gradient background (fills its parent) ─────────────────────────────
+export const HeroBackground = (): JSX.Element => {
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  return (
+    <View
+      style={StyleSheet.absoluteFill}
+      onLayout={(e) => {
+        const { width, height } = e.nativeEvent.layout;
+        setSize((s) => (s.w === width && s.h === height ? s : { w: width, h: height }));
+      }}
+    >
+      {size.w > 0 && size.h > 0 ? (
+        <Svg style={StyleSheet.absoluteFill} width={size.w} height={size.h}>
+          <Defs>
+            <LinearGradient
+              id="ca-hero"
+              x1="0"
+              y1="0"
+              x2={size.w}
+              y2={size.h}
+              gradientUnits="userSpaceOnUse"
+            >
+              <Stop offset="0" stopColor={HERO_GRADIENT[0]} />
+              <Stop offset="0.55" stopColor={HERO_GRADIENT[1]} />
+              <Stop offset="1" stopColor={HERO_GRADIENT[2]} />
+            </LinearGradient>
+          </Defs>
+          <Rect x="0" y="0" width={size.w} height={size.h} fill="url(#ca-hero)" />
+          <Polygon points={heroDecorationPoints(size.w)} fill="rgba(255,255,255,0.09)" />
+        </Svg>
+      ) : null}
+    </View>
+  );
+};
+
+// ── metric bar + bloom dots ─────────────────────────────────────────────────
+export const MetricBar = ({
+  label,
+  value,
+  max = 10,
+}: {
+  label: string;
+  value: number;
+  max?: number;
+}): JSX.Element => {
+  const tone = scoreTone(value);
+  return (
+    <View>
+      <View style={styles.metricRow}>
+        <Text style={styles.metricLabel}>{label}</Text>
+        <Text style={[styles.metricValue, { color: tone.fg }]}>
+          {value.toFixed(1)}
+          <Text style={styles.metricMax}> / {max}</Text>
+        </Text>
+      </View>
+      <Bar value={(value / max) * 100} color={tone.fg} track={T.surfaceAlt} />
+    </View>
+  );
+};
+
+export const BloomDots = ({ level }: { level: number }): JSX.Element => (
+  <View>
+    <View style={styles.metricRow}>
+      <Text style={styles.metricLabel}>Bloom level</Text>
+      <Text style={[styles.metricValue, { color: PRIMARY.ink }]}>
+        L{level} · {BLOOM_LABEL[level]}
+      </Text>
+    </View>
+    <View style={styles.bloomRow}>
+      {[1, 2, 3, 4, 5, 6].map((i) => (
+        <View
+          key={i}
+          style={[styles.bloomDot, { backgroundColor: i <= level ? PRIMARY.solid : T.surfaceAlt }]}
+        />
+      ))}
+    </View>
+  </View>
+);
+
+// ── expandable question card ────────────────────────────────────────────────
+export interface QCardQuestion {
+  id: number;
+  text: string;
+  score: number;
+  top?: boolean;
+  verdict: string;
+  relevance: number;
+  depth: number;
+  bloom: number;
+  nudge: string;
+  stronger: string;
+}
+
+export const QCard = ({
+  q,
+  n,
+  open,
+  onToggle,
+  coaching,
+}: {
+  q: QCardQuestion;
+  n: number;
+  open: boolean;
+  onToggle: () => void;
+  coaching: boolean;
+}): JSX.Element => {
+  const tone = scoreTone(q.score);
+  return (
+    <Touchable
+      onPress={onToggle}
+      style={cardStyle({
+        padding: 0,
+        overflow: 'hidden',
+        borderColor: q.top ? `${PRIMARY.solid}40` : T.line,
+      })}
+    >
+      <View style={styles.qHeadRow}>
+        <View style={[styles.qIndex, { backgroundColor: q.top ? PRIMARY.soft : T.surfaceAlt }]}>
+          <Text style={[styles.qIndexText, { color: q.top ? PRIMARY.ink : T.muted }]}>{n}</Text>
+        </View>
+        <View style={styles.qBody}>
+          <Text style={styles.qText}>{q.text}</Text>
+          {q.top ? (
+            <View style={styles.topBadge}>
+              <Icon.trophy size={10} color={PRIMARY.solid} />
+              <Text style={styles.topBadgeText}>TOP QUESTION</Text>
+            </View>
+          ) : null}
+        </View>
+        <View style={{ alignItems: 'flex-end' }}>
+          <Text style={[styles.qScore, { color: tone.fg }]}>{q.score.toFixed(2)}</Text>
+          <Text style={styles.qScoreMax}>/ 10</Text>
+        </View>
+        <Icon.chevronDown
+          size={16}
+          color={T.mutedSoft}
+          style={{ marginTop: 3, transform: [{ rotate: open ? '180deg' : '0deg' }] }}
+        />
+      </View>
+      {open ? (
+        <View style={styles.qExpanded}>
+          <Text style={styles.qVerdict}>{q.verdict}</Text>
+          <Eyebrow>Breakdown</Eyebrow>
+          <View style={{ gap: 11, marginTop: 10 }}>
+            <MetricBar label="Relevance" value={q.relevance} />
+            <MetricBar label="Depth" value={q.depth} />
+            <BloomDots level={q.bloom} />
+          </View>
+          {coaching ? (
+            <>
+              <Eyebrow style={{ marginTop: 16 }}>Coach</Eyebrow>
+              <View
+                style={[
+                  cardStyle({ backgroundColor: PRIMARY.soft, borderColor: `${PRIMARY.solid}33` }),
+                  styles.coachRow,
+                ]}
+              >
+                <Icon.sparkles size={15} color={PRIMARY.solid} style={{ marginTop: 2 }} />
+                <Text style={styles.coachText}>
+                  <Text style={styles.coachBold}>Try next → </Text>
+                  {q.nudge}
+                </Text>
+              </View>
+              <Eyebrow style={{ marginTop: 16 }}>Stronger phrasing</Eyebrow>
+              <View style={cardStyle({ backgroundColor: T.surfaceAlt, marginTop: 9 })}>
+                <Text style={styles.strongerText}>&ldquo;{q.stronger}&rdquo;</Text>
+              </View>
+            </>
+          ) : null}
+        </View>
+      ) : null}
+    </Touchable>
+  );
+};
+
+// ── spinner (shared by the grading card + the composer's send button) ──────
+export const Spinner = ({
+  size = 14,
+  color = PRIMARY.solid,
+  track,
+}: {
+  size?: number;
+  color?: string;
+  track?: string;
+}): JSX.Element => {
+  const spin = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.timing(spin, {
+        toValue: 1,
+        duration: 800,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [spin]);
+  const rotate = spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
+  // An SVG arc, not a per-side `borderTopColor` ring: RN/Android doesn't reliably
+  // rasterize a distinctly-colored border side on a circular (fully-rounded)
+  // border — it renders as a plain uniform ring, so a spin transform on it looks
+  // frozen (a symmetric circle is identical at every rotation angle). `Ring`
+  // elsewhere in this file already uses the SVG-stroke technique for the same
+  // reason; this is the same fix.
+  const stroke = 2;
+  const r = (size - stroke) / 2;
+  const circumference = 2 * Math.PI * r;
+  const arcLength = circumference * 0.28;
+  return (
+    <Animated.View style={{ width: size, height: size, transform: [{ rotate }] }}>
+      <Svg width={size} height={size}>
+        <Circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          stroke={track ?? 'rgba(255,255,255,0.4)'}
+          strokeWidth={stroke}
+          fill="none"
+        />
+        <Circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          stroke={color}
+          strokeWidth={stroke}
+          strokeDasharray={`${arcLength} ${circumference - arcLength}`}
+          strokeLinecap="round"
+          fill="none"
+        />
+      </Svg>
+    </Animated.View>
+  );
+};
+
+// ── grading animation card ──────────────────────────────────────────────────
+const GRADING_PHASES = [
+  'Reading your question',
+  'Checking the passage',
+  'Scoring relevance · Bloom · depth',
+];
+
+export const GradingCard = ({ text }: { text: string }): JSX.Element => {
+  const [phase, setPhase] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setPhase((p) => (p + 1) % GRADING_PHASES.length), 620);
+    return () => clearInterval(id);
+  }, []);
+  return (
+    <View style={cardStyle({ backgroundColor: PRIMARY.soft, borderColor: `${PRIMARY.solid}33` })}>
+      <View style={styles.gradingHead}>
+        <Spinner size={14} color={PRIMARY.solid} track={`${PRIMARY.solid}33`} />
+        <Eyebrow color={PRIMARY.ink}>Grading</Eyebrow>
+      </View>
+      <Text style={styles.gradingQuestion}>&ldquo;{text}&rdquo;</Text>
+      <Text style={styles.gradingPhase}>› {GRADING_PHASES[phase]}…</Text>
+    </View>
+  );
+};
+
+// ── right-side reading drawer ───────────────────────────────────────────────
+const SCREEN_W = Dimensions.get('window').width;
+
+export const ReadingDrawer = ({
+  open,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}): JSX.Element | null => {
+  const [mounted, setMounted] = useState(open);
+  const tx = useRef(new Animated.Value(SCREEN_W)).current;
+  const backdrop = useRef(new Animated.Value(0)).current;
+  const retained = useRef<ReactNode>(null);
+  if (open) retained.current = children;
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      Animated.parallel([
+        Animated.timing(tx, { toValue: 0, duration: 260, useNativeDriver: true }),
+        Animated.timing(backdrop, { toValue: 1, duration: 260, useNativeDriver: true }),
+      ]).start();
+    } else {
+      Animated.parallel([
+        Animated.timing(tx, { toValue: SCREEN_W, duration: 220, useNativeDriver: true }),
+        Animated.timing(backdrop, { toValue: 0, duration: 220, useNativeDriver: true }),
+      ]).start(({ finished }) => {
+        if (finished) setMounted(false);
+      });
+    }
+  }, [open, tx, backdrop]);
+  if (!mounted) return null;
+  return (
+    <View style={styles.drawerOverlay}>
+      <Animated.View
+        style={[StyleSheet.absoluteFill, styles.drawerBackdrop, { opacity: backdrop }]}
+      >
+        <Touchable accessibilityLabel="Close" onPress={onClose} style={StyleSheet.absoluteFill}>
+          <View style={StyleSheet.absoluteFill} />
+        </Touchable>
+      </Animated.View>
+      <Animated.View style={[styles.drawerPanel, { transform: [{ translateX: tx }] }]}>
+        {open ? children : retained.current}
+      </Animated.View>
+    </View>
+  );
+};
+
+// Renders one inline run inside a heading/paragraph — plain, italic, or an
+// inline `<code>` chip (CONVENTIONS.md: transcribe the prototype, don't
+// approximate — the prototype mixes these within a single line of text).
+const PassageRunText = ({ run }: { run: PassageRun }): JSX.Element => {
+  if (run.code) {
+    return <Text style={styles.passageInlineCode}>{run.text}</Text>;
+  }
+  if (run.italic) {
+    // InstrumentSerif's italic cut has tight, near-touching letterforms at body
+    // text sizes with zero tracking — readable on the web prototype (browser
+    // hinting opens it up slightly) but cramped as rendered on-device here.
+    // A touch of positive letterSpacing restores legibility without visibly
+    // changing the look of the face.
+    return <Text style={styles.italicRun}>{run.text}</Text>;
+  }
+  return <Text>{run.text}</Text>;
+};
+
+// ── reading passage renderer ────────────────────────────────────────────────
+export const Passage = ({ blocks }: { blocks: PassageBlock[] }): JSX.Element => (
+  <View>
+    <Eyebrow color={PRIMARY.ink}>The passage</Eyebrow>
+    {blocks.map((block, i) => {
+      switch (block.type) {
+        case 'heading':
+          return (
+            <Text key={i} style={block.level === 1 ? styles.passageH1 : styles.passageH2}>
+              {block.runs.map((run, j) => (
+                <PassageRunText key={j} run={run} />
+              ))}
+            </Text>
+          );
+        case 'code':
+          return (
+            <View key={i} style={styles.passageCode}>
+              <Text style={styles.passageCodeText}>
+                {block.runs.map((run, j) =>
+                  run.highlight ? (
+                    <Text key={j} style={styles.passageCodeHighlight}>
+                      {run.text}
+                    </Text>
+                  ) : (
+                    <Text key={j}>{run.text}</Text>
+                  ),
+                )}
+              </Text>
+            </View>
+          );
+        case 'list':
+          return (
+            <View key={i} style={{ gap: 8 }}>
+              {block.items.map((item) => (
+                <View key={item.title} style={styles.passageListRow}>
+                  <View style={styles.passageListDot} />
+                  <Text style={styles.passageListText}>
+                    <Text style={styles.passageListTitle}>{item.title}</Text> — {item.body}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          );
+        case 'paragraph':
+        default:
+          return (
+            <Text
+              key={i}
+              style={[
+                styles.passageParagraph,
+                block.muted && styles.passageParagraphMuted,
+                block.tight && styles.passageParagraphTight,
+              ]}
+            >
+              {block.runs.map((run, j) => (
+                <PassageRunText key={j} run={run} />
+              ))}
+            </Text>
+          );
+      }
+    })}
+  </View>
+);
+
+const styles = StyleSheet.create({
+  eyebrow: {
+    fontFamily: FONTS.monoBold,
+    fontSize: 10.5,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 2,
+    paddingHorizontal: 9,
+    borderRadius: 999,
+  },
+  chipText: { fontSize: 11, lineHeight: 15 },
+  ringCenter: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  metricRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'baseline',
+    marginBottom: 5,
+  },
+  metricLabel: { fontSize: 11, color: T.muted },
+  metricValue: { fontSize: 11.5, fontFamily: FONTS.monoBold, fontWeight: '700' },
+  metricMax: { color: T.mutedSoft, fontFamily: FONTS.mono, fontWeight: '400' },
+  bloomRow: { flexDirection: 'row', gap: 5 },
+  bloomDot: { flex: 1, height: 6, borderRadius: 3 },
+  qHeadRow: { flexDirection: 'row', gap: 11, alignItems: 'flex-start', padding: 5 },
+  qIndex: {
+    width: 24,
+    height: 24,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  qIndexText: { fontFamily: FONTS.monoBold, fontSize: 11.5, fontWeight: '700' },
+  qBody: { flex: 1, minWidth: 0 },
+  qText: { fontSize: 14, color: T.ink, lineHeight: 19.6, fontFamily: FONTS.sansMedium },
+  topBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 6,
+    alignSelf: 'flex-start',
+    backgroundColor: PRIMARY.soft,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderRadius: 5,
+  },
+  topBadgeText: { fontFamily: FONTS.monoBold, fontSize: 9, color: PRIMARY.ink, letterSpacing: 0.4 },
+  qScore: { fontFamily: FONTS.monoBold, fontSize: 16, fontWeight: '800' },
+  qScoreMax: { fontSize: 8.5, fontFamily: FONTS.mono, color: T.mutedSoft, letterSpacing: 0.3 },
+  qExpanded: {
+    paddingHorizontal: 5,
+    paddingBottom: 5,
+    borderTopWidth: 1,
+    borderTopColor: T.lineSoft,
+  },
+  qVerdict: {
+    fontFamily: FONTS.serifItalic,
+    fontSize: 15,
+    color: T.ink,
+    paddingVertical: 9,
+    letterSpacing: 0.3,
+  },
+  coachRow: { flexDirection: 'row', gap: 9, marginTop: 9 },
+  coachText: { flex: 1, fontSize: 13, color: T.ink, lineHeight: 19.5, fontFamily: FONTS.sans },
+  coachBold: { fontFamily: FONTS.sansBold, color: PRIMARY.ink },
+  strongerText: {
+    fontFamily: FONTS.serifItalic,
+    fontSize: 14,
+    color: T.ink,
+    lineHeight: 21,
+    letterSpacing: 0.3,
+  },
+  gradingHead: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  gradingQuestion: {
+    fontFamily: FONTS.serifItalic,
+    fontSize: 15,
+    color: T.ink,
+    marginVertical: 10,
+    lineHeight: 21,
+    letterSpacing: 0.3,
+  },
+  gradingPhase: {
+    fontFamily: FONTS.monoBold,
+    fontSize: 11.5,
+    color: PRIMARY.ink,
+    letterSpacing: 0.3,
+  },
+  drawerOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 130,
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+  },
+  drawerBackdrop: { backgroundColor: 'rgba(18,16,14,0.5)' },
+  drawerPanel: { width: '92%', maxWidth: 380, height: '100%', backgroundColor: T.bg },
+  passageH1: {
+    fontFamily: FONTS.serif,
+    fontSize: 24,
+    lineHeight: 28,
+    letterSpacing: -0.4,
+    color: T.ink,
+    marginTop: 8,
+  },
+  passageH2: {
+    fontFamily: FONTS.serif,
+    fontSize: 17,
+    color: T.ink,
+    marginTop: 22,
+    marginBottom: 8,
+  },
+  passageParagraph: {
+    fontFamily: FONTS.sans,
+    fontSize: 14,
+    color: T.ink,
+    lineHeight: 23,
+    marginTop: 12,
+  },
+  passageParagraphMuted: { color: T.muted },
+  passageParagraphTight: { marginTop: 0 },
+  italicRun: { fontFamily: FONTS.serifItalic, fontSize: 14, letterSpacing: 1.2 },
+  passageInlineCode: {
+    fontFamily: FONTS.mono,
+    fontSize: 12.5,
+    color: T.ink,
+    backgroundColor: T.surfaceAlt,
+    paddingHorizontal: 5,
+    borderRadius: 4,
+  },
+  passageCode: {
+    backgroundColor: '#1E1B26',
+    borderRadius: 10,
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    marginTop: 10,
+  },
+  passageCodeText: { fontFamily: FONTS.mono, fontSize: 12, lineHeight: 19, color: '#E8E3F2' },
+  passageCodeHighlight: {
+    fontFamily: FONTS.mono,
+    fontSize: 12,
+    color: TEAL.soft,
+    backgroundColor: 'rgba(154,106,168,0.3)',
+    borderRadius: 3,
+    paddingHorizontal: 2,
+  },
+  passageListRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
+  passageListDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: PRIMARY.solid,
+    marginTop: 7,
+  },
+  passageListText: {
+    flex: 1,
+    fontFamily: FONTS.sans,
+    fontSize: 13.5,
+    color: T.ink,
+    lineHeight: 19.5,
+  },
+  passageListTitle: { fontFamily: FONTS.sansBold },
+});
