@@ -1,15 +1,15 @@
 // Submit screen — checkpoint submission for one step. Owns the submit mutation;
 // pops back to Detail on success. Reuses the cached detail query (no extra spinner).
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
-import { LoadingOverlay } from '@core/components';
-import { showToast } from '@core/utils';
+import { hideLoader, showLoader, showToast } from '@core/utils';
 
+import { prDerive, prStepClosed } from '../data/projects';
 import { useProjectActions, useProjectDetail } from '../hooks/useProjects';
-import { PT } from '../theme';
-import type { ProjectsStackParamList, Step } from '../types';
+import type { ProjFile, ProjectsStackParamList, Step } from '../types';
+import { FilePreview } from './sheets';
 import { Centered, useProjectsStatusBar } from './shared';
 import { SubmitView } from './SubmitView';
 
@@ -20,6 +20,8 @@ export const ProjectsSubmitScreen = (): JSX.Element => {
   const { projectId, stepId } =
     useRoute<RouteProp<ProjectsStackParamList, 'ProjectsSubmit'>>().params;
   useProjectsStatusBar(true); // dark icons over the light surface
+
+  const [previewFile, setPreviewFile] = useState<ProjFile | null>(null);
 
   const detailQuery = useProjectDetail(projectId); // cached from Detail → immediate
   const actions = useProjectActions(projectId);
@@ -32,7 +34,35 @@ export const ProjectsSubmitScreen = (): JSX.Element => {
     if (p && !step) navigation.goBack();
   }, [p, step, navigation]);
 
+  // Block the screen behind the shared global loader while the submission uploads
+  // (a labeled overlay so a slow attachment upload reads as progress, not a freeze).
+  // Uses showLoader/hideLoader rather than the New-Arch-flaky <LoadingOverlay/> Modal.
+  const submitting = actions.submit.isPending;
+  const loaderShown = useRef(false);
+  useEffect(() => {
+    if (submitting && !loaderShown.current) {
+      loaderShown.current = true;
+      showLoader('Submitting…');
+    } else if (!submitting && loaderShown.current) {
+      loaderShown.current = false;
+      hideLoader();
+    }
+  }, [submitting]);
+  useEffect(
+    () => () => {
+      if (loaderShown.current) {
+        loaderShown.current = false;
+        hideLoader();
+      }
+    },
+    [],
+  );
+
   if (!p || !step) return <Centered loading />;
+
+  // A submitted checkpoint whose own window has closed (or whose project has closed) is
+  // view-only — the student can read their submission but can't edit or re-submit it.
+  const readOnly = !!step.sub && (prStepClosed(p, step) || prDerive(p) === 'closed');
 
   return (
     <>
@@ -41,6 +71,8 @@ export const ProjectsSubmitScreen = (): JSX.Element => {
         step={step}
         stepNo={stepNo}
         stepTotal={p.steps.length}
+        readOnly={readOnly}
+        onViewFile={(f) => setPreviewFile(f)}
         onBack={() => navigation.goBack()}
         onSubmit={({ files, text, late }) => {
           const title = `${p.title} – ${step.title}`.slice(0, 180);
@@ -53,8 +85,12 @@ export const ProjectsSubmitScreen = (): JSX.Element => {
             .catch(() => undefined);
         }}
       />
-      {/* Block the screen while the submission is uploading. */}
-      <LoadingOverlay visible={actions.submit.isPending} color={PT.solid} />
+      <FilePreview
+        visible={previewFile != null}
+        file={previewFile}
+        onClose={() => setPreviewFile(null)}
+        onToast={showToast}
+      />
     </>
   );
 };
