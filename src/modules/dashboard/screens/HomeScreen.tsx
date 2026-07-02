@@ -204,6 +204,14 @@ export const HomeScreen = (): JSX.Element => {
       });
       return;
     }
+    if (activityId && featureId === 4) {
+      // Coding assessment. Result on View/Review, else the instructions/test flow.
+      parent?.navigate('coding-assessment', {
+        screen: wantsResult ? 'CodingAssessmentResult' : 'CodingAssessmentInstructions',
+        params: { id: String(activityId) },
+      });
+      return;
+    }
     if (activityId && featureId === 3) {
       parent?.navigate('subjective', {
         screen: 'Subjective',

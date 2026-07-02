@@ -181,6 +181,16 @@ export function WallScreen(): JSX.Element {
       });
       return;
     }
+    if (a.featureId === 4) {
+      // Coding assessment. Start/Resume → the instructions/test flow; View Result → the
+      // results screen. Both take a string id (= the activity/test id).
+      parent?.navigate('coding-assessment', {
+        screen:
+          a.action === 'View Result' ? 'CodingAssessmentResult' : 'CodingAssessmentInstructions',
+        params: { id: String(a.activityId) },
+      });
+      return;
+    }
     if (a.featureId === 3) {
       parent?.navigate('subjective', {
         screen: 'Subjective',
