@@ -2,7 +2,7 @@
 // injection + the in-body-status error handling come for free from @core/api
 // (response envelope is { status, message, data }). All API→view-model mapping
 // lives in ONE place (`map`), so any backend shape drift is a one-function fix.
-import { api, apiFor } from '@core/api';
+import { apiFor } from '@core/api';
 
 import type { ActivityStatus, FacultyItem } from '../types';
 
@@ -190,12 +190,5 @@ export const fetchFeatures = (): Promise<FeatureOpt[]> =>
     .get<Envelope<{ feature_id: number; display_name: string }[]>>('/getFeaturesList')
     .then((res) => (res.data ?? []).map((f) => ({ id: f.feature_id, name: f.display_name })));
 
-/**
- * The student's CURRENT semester number, from getProfile (`student_profile.
- * semester_id`). The dropdown is then Semester 1…current, defaulting to current.
- * On the DEFAULT host (not the wall gateway); response is flat (no { data }).
- */
-export const fetchCurrentSemester = (): Promise<number> =>
-  api
-    .get<{ student_profile?: { semester_id?: number } }>('/user/v3/getProfile')
-    .then((res) => Number(res.student_profile?.semester_id) || 0);
+// NOTE: current semester now comes from the auth session (selectAuthProfile.semester), which is
+// already populated from getProfile at login — the wall no longer calls getProfile itself.

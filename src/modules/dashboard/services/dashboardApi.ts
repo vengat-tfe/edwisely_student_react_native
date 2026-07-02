@@ -19,7 +19,7 @@ import type {
   PlanData,
   StudentHeader,
 } from '../types';
-import { dashboardRemote, type Feature } from './dashboardRemote';
+import { dashboardRemote } from './dashboardRemote';
 
 const STUDENT: StudentHeader = {
   name: 'Aarav Menon',
@@ -493,12 +493,14 @@ interface RawInsight {
 }
 interface RawKnowledge {
   id: number;
-  category: string;
   title: string;
-  description: string;
-  source: string;
-  read_time_min: number;
-  thumbnail: string | null;
+  content: string;
+  image?: string | null;
+  source_url?: string | null;
+  category: string;
+  search_words?: string | null;
+  seen?: 0 | 1;
+  position?: number;
 }
 interface RawPeer {
   student_id: number | null;
@@ -560,22 +562,34 @@ const mapInsights = (raw: RawInsight[]): Insight[] =>
     }));
 
 const knAccent = (i: number): 'orange' | 'teal' => (i % 2 === 0 ? 'orange' : 'teal');
+// "https://www.dataversity.net/ai…" → "dataversity.net" (card's source label).
+const domainOf = (url?: string | null): string => {
+  const m = /^https?:\/\/(?:www\.)?([^/?#]+)/i.exec(url ?? '');
+  return m?.[1] ?? '';
+};
+// No read_time in the API → rough estimate from the content length (~200 wpm, min 1).
+const readMins = (text?: string | null): number =>
+  Math.max(1, Math.round((text ?? '').trim().split(/\s+/).filter(Boolean).length / 200));
+// Order by `position` (defensive — response is usually already ordered).
+const byPosition = (a: RawKnowledge, b: RawKnowledge): number =>
+  (a.position ?? 0) - (b.position ?? 0);
+
 const mapKnowledgeCards = (raw: RawKnowledge[]): KnowledgeByte[] =>
-  raw.map((r, i) => ({
+  [...raw].sort(byPosition).map((r, i) => ({
     tag: r.category,
     title: r.title,
-    excerpt: r.description,
-    source: `${r.source} · ${r.read_time_min} min`,
+    excerpt: r.content,
+    source: domainOf(r.source_url),
     accent: knAccent(i),
   }));
-// Reader content (body/tags) isn't in the API yet → summary = description, body/tags empty.
+// Reader body/tags aren't in the API → summary = content, body/tags empty; mins estimated.
 const mapKnowledgeBytes = (raw: RawKnowledge[]): KnowledgeReader[] =>
-  raw.map((r, i) => ({
+  [...raw].sort(byPosition).map((r, i) => ({
     title: r.title,
     cat: r.category,
-    mins: r.read_time_min,
+    mins: readMins(r.content),
     accent: knAccent(i),
-    summary: r.description,
+    summary: r.content,
     body: [],
     tags: [],
   }));
@@ -638,17 +652,12 @@ interface RawLiveActivity {
   questions_count?: number | null;
   marks?: number | null;
 }
-const mapLive = (
-  r: RawLiveActivity | null,
-  features: Feature[] = [],
-): import('../types').LiveActivity | null =>
+const mapLive = (r: RawLiveActivity | null): import('../types').LiveActivity | null =>
   r
     ? {
         activityId: r.activity_id,
         featureId: r.feature_id,
-        // Prefer the section's own display_name; fall back to getFeaturesList by feature_id.
-        kind:
-          r.display_name || features.find((f) => f.feature_id === r.feature_id)?.display_name || '',
+        kind: r.display_name ?? '',
         title: r.activity_name ?? '',
         subject: r.subject_name ?? '',
         faculty: (r.faculty_name ?? '').trim(),
@@ -997,10 +1006,11 @@ export const dashboardApi = {
     return raw ? mapChallenge(raw) : CHALLENGE;
   },
   getLive: async (): Promise<LiveActivity | null> => {
-    const [raw, features] = await Promise.all([
-      safe(dashboardRemote.getSection<RawLiveActivity | null>('live_activity', 'preview'), null),
-      safe(dashboardRemote.getFeatures(), [] as Feature[]),
-    ]);
-    return mapLive(raw, features);
+    // The live_activity response already carries `display_name` → no getFeaturesList call needed.
+    const raw = await safe(
+      dashboardRemote.getSection<RawLiveActivity | null>('live_activity', 'preview'),
+      null,
+    );
+    return mapLive(raw);
   },
 };
