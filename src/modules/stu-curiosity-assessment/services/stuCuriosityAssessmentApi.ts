@@ -34,11 +34,7 @@ const ASSESSMENT: CuriosityAssessmentDetail = {
     {
       type: 'heading',
       level: 1,
-      runs: [
-        { text: 'What an attacker sees when they look at ' },
-        { text: 'your login form', italic: true },
-        { text: '.' },
-      ],
+      runs: [{ text: 'What an attacker sees when they look at your login form.' }],
     },
     {
       type: 'paragraph',
