@@ -77,7 +77,9 @@ export const SubmitView = ({
 
   return (
     <View style={styles.screen}>
-      <View style={{ paddingTop: insets.top }}>
+      {/* White fills the status-bar inset so the transparent (edge-to-edge) bar shows the
+          header's own white, not a cream T.bg seam above it. */}
+      <View style={{ paddingTop: insets.top, backgroundColor: T.surface }}>
         <SubHeader
           title={`Submit · ${step.title}`}
           sub={`Step ${stepNo} of ${stepTotal} · ${step.maxMarks} marks · due ${prFmtDate(step.dueISO)}`}

@@ -878,12 +878,7 @@ const CourseCard = ({
   tone: Tone;
   onPress: () => void;
 }): JSX.Element => {
-  const initials = c.name
-    .split(' ')
-    .slice(0, 2)
-    .map((w) => w[0])
-    .join('')
-    .toUpperCase();
+  const initials = initialsOf(c.name); // null-safe (course name can be missing from live data)
   return (
     <Touchable accessibilityLabel={c.name} onPress={onPress} style={styles.courseCard}>
       <View style={styles.courseHeader}>

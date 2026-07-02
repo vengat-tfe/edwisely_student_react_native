@@ -1,14 +1,14 @@
 // Home sections (set 2): Personality nudge, Live survey, Daily challenge, Your
 // momentum, Your plan — transcribed 1:1 from the prototype. Each takes `go` for
 // navigation/toast; data comes from the FAKE dashboardApi via props.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { Touchable } from '@core/components';
-import { showToast } from '@core/utils';
+import { ensureOnline, hideLoader, showLoader, showToast } from '@core/utils';
+import { plannerApi } from '@modules/planner';
 
 import { GradientFill, HexDecor, HexIcon, Ring, SubHead } from './primitives';
-import { dashboardRemote } from '../services/dashboardRemote';
 import { Icon } from '../Icons';
 import { C, FONTS, inkOn, ST, T } from '../theme';
 import type { ChallengeItem, LiveActivity, MomentumItem, PlanData, PlanTask } from '../types';
@@ -175,18 +175,36 @@ export const PlanSection = ({ plan, go }: { plan: PlanData; go: Go }): JSX.Eleme
   const [done, setDone] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(plan.tasks.map((t) => [t.id, t.done])),
   );
-  // Optimistic toggle → persist via updateToDo (op_type 4); revert + toast on failure.
+  // Re-sync local checkbox state when the server task set/flags change (e.g. pull-to-
+  // refresh) so a refetch doesn't leave the checkboxes stale. Keyed on a signature of
+  // the tasks (id + done) — an optimistic toggle only mutates `done`, not `plan.tasks`,
+  // so it survives until a real refetch confirms it.
+  const taskSig = plan.tasks.map((t) => `${t.id}:${t.done ? 1 : 0}`).join(',');
+  useEffect(() => {
+    setDone(Object.fromEntries(plan.tasks.map((t) => [t.id, t.done])));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- resync only on server-data change
+  }, [taskSig]);
+  // Optimistic toggle → persist via the SAME endpoint MyPlanner uses to mark a task
+  // completed/incomplete (/my-planner/postTask, action:"updateStatus"). A global
+  // blocking loader ("Completing…" / "Reverting…") holds the UI during the call;
+  // revert + toast on failure. Reused from the planner module's public API so the
+  // request/behaviour matches MyPlanner exactly.
   const toggleTask = (t: PlanTask): void => {
+    const taskId = Number(t.id);
+    if (!Number.isFinite(taskId)) return; // guard before the optimistic flip
+    // Gate offline BEFORE the loader so there's no loader flash + no double offline
+    // message (the API layer would also block, but this avoids the flicker).
+    if (!ensureOnline()) return;
     const next = !done[t.id];
     setDone((d) => ({ ...d, [t.id]: next }));
-    const taskId = Number(t.id);
-    if (!Number.isFinite(taskId)) return;
-    void dashboardRemote
-      .updateToDo({ op_type: 4, task_id: taskId, task_status: next ? 1 : 0 })
+    showLoader(next ? 'Completing…' : 'Reverting…');
+    plannerApi
+      .updateTaskStatus(taskId, next ? 'completed' : 'incomplete')
       .catch(() => {
         setDone((d) => ({ ...d, [t.id]: !next }));
         showToast('Could not update the task');
-      });
+      })
+      .finally(() => hideLoader());
   };
   return (
     <View>
@@ -194,7 +212,7 @@ export const PlanSection = ({ plan, go }: { plan: PlanData; go: Go }): JSX.Eleme
       <View style={styles.card}>
         <View style={styles.planGoalRow}>
           <Ring
-            value={Math.round((plan.weekDone / plan.weekGoal) * 100)}
+            value={plan.weekGoal > 0 ? Math.round((plan.weekDone / plan.weekGoal) * 100) : 0}
             size={50}
             stroke={6}
             color={C.orange.solid}
