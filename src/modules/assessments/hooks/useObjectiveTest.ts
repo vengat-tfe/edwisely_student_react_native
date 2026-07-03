@@ -23,7 +23,21 @@ export const objectiveKeys = {
   all: ['objective'] as const,
   details: (id: number) => [...objectiveKeys.all, 'details', id] as const,
   questions: (id: number) => [...objectiveKeys.all, 'questions', id] as const,
+  results: (id: number) => [...objectiveKeys.all, 'results', id] as const,
 };
+
+export const useObjectiveResults = (testId: number) =>
+  useQuery({
+    queryKey: objectiveKeys.results(testId),
+    queryFn: () => objectiveApi.getResults(testId),
+    enabled: testId > 0,
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnReconnect: false,
+    // The screen surfaces the API message itself (403 not-released → popup → close).
+    meta: { silent: true },
+  });
 
 export const useObjectiveDetails = (testId: number) =>
   useQuery({

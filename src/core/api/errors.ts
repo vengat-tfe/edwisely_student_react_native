@@ -1,5 +1,6 @@
 import axios from 'axios';
 
+import { getNetworkSnapshot } from '../hooks/useNetwork';
 import { OFFLINE_MESSAGE } from '../utils/offline';
 
 /** Normalized error every API call throws — modules switch on `kind`, never status codes. */
@@ -103,9 +104,7 @@ export const normalizeError = (error: unknown): ApiError => {
   if (error instanceof ApiError) return error;
 
   if (axios.isAxiosError(error)) {
-    if (error.code === 'ECONNABORTED') {
-      return new ApiError({ kind: 'timeout', messageKey: messageKeyFor.timeout });
-    }
+    // A response came back → classify by status (5xx → server, 4xx → …).
     if (error.response) {
       const kind = kindFromStatus(error.response.status);
       return new ApiError({
@@ -115,7 +114,18 @@ export const normalizeError = (error: unknown): ApiError => {
         details: error.response.data,
       });
     }
-    return new ApiError({ kind: 'network', messageKey: messageKeyFor.network });
+    // NO response: a timeout (ECONNABORTED — how iOS surfaces a hung request) or a network
+    // error (how Android surfaces the same). SAME underlying cause = "server didn't answer".
+    // Keep the kinds distinct for logging, but pick the USER message by whether the DEVICE
+    // has usable internet — never blame the user's connection when it's our server that's
+    // down/slow.
+    const kind: ApiErrorKind = error.code === 'ECONNABORTED' ? 'timeout' : 'network';
+    const net = getNetworkSnapshot();
+    // Covers "no interface" AND "connected to Wi-Fi with no real WAN" (probe → false).
+    const deviceOffline = !net.isConnected || net.isInternetReachable === false;
+    return deviceOffline
+      ? new ApiError({ kind, messageKey: messageKeyFor.offline, details: OFFLINE_MESSAGE })
+      : new ApiError({ kind, messageKey: 'errors.serverUnreachable' });
   }
 
   return new ApiError({ kind: 'unknown', messageKey: messageKeyFor.unknown, details: error });

@@ -137,9 +137,11 @@ export const InboxScreen = (): JSX.Element => {
           <Touchable
             key={A.kind}
             accessibilityLabel={`${A.kindLabel} results`}
-            onPress={() =>
-              navigation.navigate(A.kind === 'obj' ? 'ObjectiveResults' : 'AdaptiveResults')
-            }
+            onPress={() => {
+              if (A.kind === 'obj')
+                navigation.navigate('ObjectiveResults', { testId: DEV_OBJECTIVE_TEST_ID });
+              else navigation.navigate('AdaptiveResults');
+            }}
             style={[styles.resultTile, { borderColor: `${ST.success}40` }]}
           >
             <View style={styles.resultIcon}>

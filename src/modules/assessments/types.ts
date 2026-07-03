@@ -135,7 +135,7 @@ export type AssessmentsStackParamList = {
   ObjectiveExam: { testId: number; title?: string; doe?: string };
   AdaptiveExam: undefined;
   AssessmentsSubmitted: { kind: AssessKind; answered: number };
-  ObjectiveResults: undefined;
+  ObjectiveResults: { testId: number };
   AdaptiveResults: undefined;
 };
 
@@ -315,4 +315,81 @@ export interface ObjAnswerPayload {
   question_section_marks: number;
   started_time: string;
   isBookMarked: boolean;
+}
+
+// ── GET /getObjectiveTestResults (results scorecard) ──
+export type ObjShowAnswers = 'none' | 'score_only' | 'with_answers';
+
+export interface ObjResultOptionDTO {
+  id: number;
+  text: string;
+  is_correct: boolean | null; // null when show_answers = score_only/none
+  is_selected: boolean;
+}
+export interface ObjResultQuestionDTO {
+  order: number;
+  question_id: number;
+  question_text: string;
+  question_img: string;
+  section_id: number;
+  section_name: string;
+  blooms_level: number;
+  blooms_label: string;
+  difficulty_level: number;
+  answer_status: number; // 1 correct · 0 wrong · -1 skipped
+  time_spent: number;
+  marks_scored: number;
+  selected_option_id: string | number | null;
+  options: ObjResultOptionDTO[];
+  solution: string;
+  solution_image: string;
+}
+export interface ObjResultsDTO {
+  test: {
+    id: number;
+    name: string;
+    total_marks: number;
+    timelimit: number;
+    pass_pct: number;
+    show_answers: string;
+  };
+  summary: {
+    score: number;
+    total: number;
+    score_pct: number;
+    label: string;
+    correct: number;
+    wrong: number;
+    skipped: number;
+    penalty: number;
+    accuracy_pct: number;
+    time_spent: number;
+    flags: number;
+  };
+  sections: {
+    id: number;
+    name: string;
+    correct: number;
+    wrong: number;
+    skipped: number;
+    total: number;
+    pct: number;
+    time: number;
+  }[];
+  topics: {
+    topic_id: number;
+    topic_name: string;
+    correct: number;
+    total: number;
+    unanswered: number;
+    pct: number;
+  }[];
+  blooms: { level: number; label: string; correct: number; total: number; pct: number }[];
+  questions: ObjResultQuestionDTO[];
+  time: {
+    total: number;
+    avg_per_question: number;
+    fastest: { order: number; time: number; question_id: number };
+    slowest: { order: number; time: number; question_id: number };
+  };
 }

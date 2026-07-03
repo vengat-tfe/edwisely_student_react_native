@@ -168,11 +168,15 @@ export function WallScreen(): JSX.Element {
       | undefined;
     if (a.action === 'View Result') void markSeenResults(a.activityId, a.featureId).catch(() => {});
     if (a.featureId === 1) {
-      // Objective test → the answering flow. `actionable` already limited this to
-      // Start/Resume (backend phase 'ongoing' = now within start_time..end_time); the
-      // Intro re-checks test_status server-side. Objective results aren't wired yet.
+      // Objective test. View Result → the results scorecard (gated server-side by the
+      // results-release check). Otherwise the answering flow — `actionable` already limited
+      // this to Start/Resume (backend phase 'ongoing' = now within start_time..end_time);
+      // the Intro re-checks test_status server-side.
       if (a.action === 'View Result') {
-        showToast('Results coming soon');
+        parent?.navigate('assessments', {
+          screen: 'ObjectiveResults',
+          params: { testId: a.activityId },
+        });
         return;
       }
       parent?.navigate('assessments', {

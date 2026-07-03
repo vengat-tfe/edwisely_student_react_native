@@ -197,7 +197,9 @@ export const CaseStudyScreen = (): JSX.Element => {
   );
   // Network state: gate sends + re-pull the transcript when the connection returns.
   const net = useNetwork();
-  const online = net.isConnected && net.isInternetReachable;
+  // Gate on isConnected only — isInternetReachable is a heuristic that false-blocks a
+  // working connection (see @core/hooks/useNetwork).
+  const online = net.isConnected;
   const members = gd?.members ?? [];
   const me = members.find((m) => m.is_current_user) ?? null;
   const myName = me?.name ?? '';

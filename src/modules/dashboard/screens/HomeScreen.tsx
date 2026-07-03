@@ -192,10 +192,13 @@ export const HomeScreen = (): JSX.Element => {
       | undefined;
     const wantsResult = action === 'View Result' || action === 'Review';
     if (activityId && featureId === 1) {
-      // Objective test → the answering flow (Intro gates Start on test_status === 'live',
-      // i.e. now within start_time..end_time). Objective results aren't wired yet.
+      // Objective test. View Result/Review → the results scorecard (server-gated by the
+      // results-release check); else the answering flow (Intro gates Start on test_status).
       if (wantsResult) {
-        showToast('Results coming soon');
+        parent?.navigate('assessments', {
+          screen: 'ObjectiveResults',
+          params: { testId: activityId },
+        });
         return;
       }
       parent?.navigate('assessments', {

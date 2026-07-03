@@ -20,7 +20,11 @@ export const request = async <TResponse>(config: AxiosRequestConfig): Promise<TR
   // alert the user; the thrown offlineError flows through normal error handling so loaders
   // clean up. (`getNetworkSnapshot` is the cheap module-level NetInfo mirror.)
   const net = getNetworkSnapshot();
-  if (!net.isConnected || !net.isInternetReachable) {
+  // Gate on isConnected ONLY. isInternetReachable is a heuristic probe (to general internet,
+  // not our API) that false-negatives on a good connection — blocking on it kills working
+  // requests. A connected-but-no-WAN case falls through and is classified AFTER it fails
+  // (see normalizeError).
+  if (!net.isConnected) {
     if (ACTION_METHODS.has((config.method ?? 'GET').toUpperCase())) showOfflineAlert();
     throw offlineError();
   }

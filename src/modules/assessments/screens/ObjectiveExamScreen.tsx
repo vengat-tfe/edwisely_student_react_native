@@ -62,6 +62,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   ansRef.current = answers;
   const markRef = useRef(marked);
   markRef.current = marked;
+  // Question indices whose answer is currently SAVED to the server (non-empty). Lets Clear
+  // decide whether to also clear it server-side (only if it had been submitted).
+  const savedRef = useRef<Set<number>>(new Set());
 
   // Contiguous sections (questions are server-ordered; a change in section_id starts one).
   const sections = useMemo<Section[]>(() => {
@@ -81,6 +84,10 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     if (seededRef.current || N === 0) return;
     seededRef.current = true;
     setAnswers(questions.map((q) => q.selectedIndex));
+    // Resume selections are already on the server → they count as "saved" for Clear.
+    questions.forEach((q, i) => {
+      if (q.selectedIndex != null) savedRef.current.add(i);
+    });
     setMarked(Array(N).fill(false));
     const v = Array(N).fill(false);
     v[0] = true;
@@ -122,6 +129,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
       const q = questions[i];
       if (!q) return;
       exam.saveAnswer(exam.buildAnswer(q, index, actionType, markRef.current[i] ?? false));
+      // Track server state: a non-empty save marks it saved; an empty save clears it.
+      if (index != null) savedRef.current.add(i);
+      else savedRef.current.delete(i);
     },
     [questions, exam],
   );
@@ -232,21 +242,24 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const markedCount = marked.filter(Boolean).length;
   const notAnswered = N - answeredCount;
 
-  // Selecting / clearing only updates LOCAL state — no API call (a Clear right after a
-  // select would double-hit). The answer is persisted when the student LEAVES the
-  // question (Save & Next / Prev / palette), and the final submit re-sends everything.
+  // Selecting only updates LOCAL state — it's persisted when the student LEAVES the question
+  // (Save & Next / Prev / palette), and the final submit re-sends everything.
   const pick = (oi: number): void =>
     setAnswers((a) => {
       const n = [...a];
       n[idx] = oi;
       return n;
     });
-  const clearResp = (): void =>
+  // Clearing updates local state AND, if this answer was already submitted to the server,
+  // clears it there too (question_option_id: []). A pick that was never saved → local only.
+  const clearResp = (): void => {
     setAnswers((a) => {
       const n = [...a];
       n[idx] = null;
       return n;
     });
+    if (savedRef.current.has(idx)) saveOne(idx, null, 3);
+  };
   const toggleMark = (): void =>
     setMarked((m) => {
       const n = [...m];
