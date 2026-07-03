@@ -280,6 +280,7 @@ export const HomeScreen = (): JSX.Element => {
         name: authProfile.name || baseStudent.name,
         first: (authProfile.name || baseStudent.name).trim().split(/\s+/)[0] || baseStudent.first,
         avatar: initialsOf(authProfile.name) || baseStudent.avatar,
+        photo: authProfile.profile_pic || null,
         program:
           [authProfile.course_title, authProfile.department_full || authProfile.department]
             .filter(Boolean)
@@ -381,7 +382,8 @@ export const HomeScreen = (): JSX.Element => {
   const renderSection = (key: string): JSX.Element | null => {
     switch (key) {
       case 'stats':
-        if (statsQ.isPending || !statsQ.data) return <SectionSkeleton sectionKey="stats" />;
+        if (statsQ.isPending) return <SectionSkeleton sectionKey="stats" />;
+        if (!statsQ.data?.length) return null;
         return (
           <View>
             <SubHead label="Quick stats" />
@@ -483,8 +485,8 @@ export const HomeScreen = (): JSX.Element => {
         );
       }
       case 'faculty_feed': {
-        if (facultyQ.isPending || !facultyQ.data)
-          return <SectionSkeleton sectionKey="faculty_feed" />;
+        if (facultyQ.isPending) return <SectionSkeleton sectionKey="faculty_feed" />;
+        if (!facultyQ.data?.length) return null;
         const faculty = facultyQ.data;
         return (
           <View>
@@ -510,16 +512,16 @@ export const HomeScreen = (): JSX.Element => {
         );
       }
       case 'challenges':
-        if (challengeQ.isPending || !challengeQ.data)
-          return <SectionSkeleton sectionKey="challenges" />;
+        if (challengeQ.isPending) return <SectionSkeleton sectionKey="challenges" />;
+        if (!challengeQ.data) return null;
         return <ChallengeSection challenge={challengeQ.data} go={go} />;
       case 'my_planner':
-        if (plannerQ.isPending || !plannerQ.data)
-          return <SectionSkeleton sectionKey="my_planner" />;
+        if (plannerQ.isPending) return <SectionSkeleton sectionKey="my_planner" />;
+        if (!plannerQ.data) return null;
         return <PlanSection plan={plannerQ.data} go={go} />;
       case 'my_courses': {
-        if (coursesQ.isPending || !coursesQ.data)
-          return <SectionSkeleton sectionKey="my_courses" />;
+        if (coursesQ.isPending) return <SectionSkeleton sectionKey="my_courses" />;
+        if (!coursesQ.data?.length) return null;
         const courses = coursesQ.data;
         return (
           <View>
@@ -544,13 +546,14 @@ export const HomeScreen = (): JSX.Element => {
       case 'insights_actions':
         if (insightsQ.isPending || !insightsQ.data)
           return <SectionSkeleton sectionKey="insights_actions" />;
-        return <InsightsSection insights={insightsQ.data} go={go} />;
+        return <InsightsSection deck={insightsQ.data} go={go} />;
       case 'play_learn':
-        if (gamesQ.isPending || !gamesQ.data) return <SectionSkeleton sectionKey="play_learn" />;
+        if (gamesQ.isPending) return <SectionSkeleton sectionKey="play_learn" />;
+        if (!gamesQ.data?.length) return null;
         return <GamesSection games={gamesQ.data} go={go} />;
       case 'knowledge_bytes':
-        if (knowledgeQ.isPending || !knowledgeQ.data)
-          return <SectionSkeleton sectionKey="knowledge_bytes" />;
+        if (knowledgeQ.isPending) return <SectionSkeleton sectionKey="knowledge_bytes" />;
+        if (!knowledgeQ.data?.cards.length) return null;
         return (
           <KnowledgeSection
             cards={knowledgeQ.data.cards}
@@ -559,7 +562,8 @@ export const HomeScreen = (): JSX.Element => {
           />
         );
       case 'around_you':
-        if (peersQ.isPending || !peersQ.data) return <SectionSkeleton sectionKey="around_you" />;
+        if (peersQ.isPending) return <SectionSkeleton sectionKey="around_you" />;
+        if (!peersQ.data?.length) return null;
         return <PeersSection peers={peersQ.data} go={go} />;
       default:
         return null;
@@ -581,8 +585,10 @@ export const HomeScreen = (): JSX.Element => {
           <HexDecor size={110} bottom={-26} left={-30} opacity={0.07} />
           <Text style={styles.heroDate}>{dateStr.toUpperCase()}</Text>
           <Text style={styles.heroGreeting}>
-            {greeting}, {student.first}.
+            {greeting}
+            {student.first ? `, ${student.first}` : ''}.
           </Text>
+          {/* Points/XP pill — DUMMY data (no gamification endpoint yet). */}
           <View style={styles.pointsRow}>
             <Touchable
               accessibilityLabel="Your points"

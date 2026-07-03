@@ -16,6 +16,8 @@ export interface StudentHeader {
   name: string;
   first: string;
   avatar: string;
+  /** Profile photo URL (getProfile.profile_pic); avatar initials are the fallback. */
+  photo?: string | null;
   program: string;
   meta: string;
   roll: string;
@@ -92,7 +94,9 @@ export interface ChallengeItem {
   kind: string;
   xp: number;
   difficulty: string;
-  streak: number;
+  daysLeft: number;
+  solved: number;
+  answered: boolean;
 }
 
 export interface PlanTask {
@@ -109,13 +113,44 @@ export interface PlanData {
 }
 
 export type InsightKind = 'urgent' | 'attention' | 'opportunity' | 'good';
+// The card's primary action — `dest` decides where the button routes; `payload` is the
+// deep-link pre-state. label '' → no button (a recognition card).
+export interface InsightAction {
+  label: string;
+  dest: string;
+  payload: Record<string, unknown>;
+}
+export interface InsightEvidence {
+  label: string;
+  value: string;
+}
 export interface Insight {
-  id: string;
+  id: number; // card integer id (act / plan / dismiss key)
   kind: InsightKind;
   title: string;
-  meta: string;
-  cta: string;
-  plannable: boolean;
+  sub: string;
+  impactScore: number;
+  isUrgent: boolean;
+  isFresh: boolean;
+  action: InsightAction | null;
+  evidence: InsightEvidence[];
+  acted: boolean;
+  planned: boolean;
+  targetDate: string | null;
+}
+export interface InsightsCounts {
+  total: number;
+  urgent: number;
+  attention: number;
+  opportunity: number;
+  good: number;
+  planned: number;
+}
+// The whole deck: `cards` are pre-ordered (urgent→attention→opportunity→good).
+export interface InsightsDeck {
+  doneForDay: boolean;
+  counts: InsightsCounts;
+  cards: Insight[];
 }
 
 export interface Game {
