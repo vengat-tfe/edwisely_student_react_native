@@ -3,9 +3,10 @@
 // actions, and the layout-driven sections (pinned Quick stats + the getDashboardLayout
 // sections). Data comes from the live Student Dashboard V2 API via useHome(), with a
 // per-section fake fallback. As the root screen it owns the Android double-back-to-exit.
-import { useState, type ReactNode } from 'react';
+import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -34,6 +35,7 @@ import { FALLBACK_STUDENT } from '../services/dashboardApi';
 import { dashboardRemote } from '../services/dashboardRemote';
 import { GradientFill, HexDecor, Ring, SubHead } from '../components/primitives';
 import {
+  dashboardKeys,
   useChallenge,
   useCourses,
   useDashboardLayout,
@@ -66,6 +68,18 @@ const ROUTE: Record<string, string> = {
   attendance: 'attendance',
   gocode: 'gocode',
   profile: 'profile',
+};
+
+// Which Home section(s) a visit to a given target can change → refetched (silently) ONLY
+// when the student comes back from that specific target. Targets not listed here (personality,
+// projects, profile, …) have no matching Home section, so returning refetches nothing.
+const ROUTE_SECTION: Record<string, string[]> = {
+  planner: ['my_planner'],
+  wall: ['faculty_feed', 'live_activity'],
+  challenges: ['challenges'],
+  timetable: ['today_timetable'],
+  course: ['my_courses'],
+  around: ['around_you'],
 };
 
 const QUICK: { label: string; icon: IconCmp; k: string; m?: string }[] = [
@@ -162,6 +176,23 @@ export const HomeScreen = (): JSX.Element => {
   const gamesQ = useGames(has('play_learn'));
   const knowledgeQ = useKnowledge(has('knowledge_bytes'));
   const peersQ = usePeers(has('around_you'));
+
+  // Returning to Home → silently refetch ONLY the section(s) for wherever the student just
+  // went (marked in `pendingRef` when navigating away — see `go`/`openActivity`). So opening
+  // the Planner refetches only `my_planner`; the Activity Wall / an activity refetches only
+  // the faculty feed; an OS-level tab-back (no in-app navigation) refetches nothing. Silent
+  // (stale-while-revalidate → no loader flicker); mounted sections only.
+  const qc = useQueryClient();
+  const pendingRef = useRef<Set<string>>(new Set());
+  useFocusEffect(
+    useCallback(() => {
+      const pending = pendingRef.current;
+      if (pending.size === 0) return;
+      pending.forEach((k) => void qc.invalidateQueries({ queryKey: dashboardKeys.section(k) }));
+      pending.clear();
+    }, [qc]),
+  );
+
   // Same confirm dialog as the existing dashboard's Log out.
   const confirmLogout = (): void =>
     showConfirm({
@@ -173,12 +204,14 @@ export const HomeScreen = (): JSX.Element => {
       onConfirm: () => void logout(),
     });
 
-  // Navigate to a real module if we have one, else toast.
+  // Navigate to a real module if we have one, else toast. Mark the section(s) that target
+  // can change so they refetch (only) when the student returns to Home.
   const go = (target: string, msg?: string): void => {
     const route = ROUTE[target];
-    if (route)
+    if (route) {
+      (ROUTE_SECTION[target] ?? []).forEach((k) => pendingRef.current.add(k));
       (navigation.getParent() as { navigate: (n: string) => void } | undefined)?.navigate(route);
-    else showToast(msg ?? 'Coming soon');
+    } else showToast(msg ?? 'Coming soon');
   };
 
   // Open a URL in the in-app WebView (same root route the login Terms/Privacy uses).
@@ -198,7 +231,17 @@ export const HomeScreen = (): JSX.Element => {
     const parent = navigation.getParent() as
       | { navigate: (n: string, p?: unknown) => void }
       | undefined;
+    // Opening / finishing / viewing an activity can change the faculty feed + live activity
+    // (status, "new result" badge) → refetch those when the student returns.
+    pendingRef.current.add('faculty_feed');
+    pendingRef.current.add('live_activity');
     const wantsResult = action === 'View Result' || action === 'Review';
+    // Mark the result as seen (clears the "new result" badge) — mirrors the Activity Wall,
+    // which calls this on every "View Result" tap. Fire-and-forget for any feature.
+    if (activityId && featureId != null && wantsResult)
+      void dashboardRemote
+        .markSeenResults({ activity_id: activityId, feature_id: featureId })
+        .catch(() => {});
     if (activityId && featureId === 1) {
       // Objective test. View Result/Review → the results scorecard (server-gated by the
       // results-release check); else the answering flow (Intro gates Start on test_status).
