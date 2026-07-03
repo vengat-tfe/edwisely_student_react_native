@@ -486,12 +486,10 @@ export const GamesSection = ({ games, go }: { games: Game[]; go: Go }): JSX.Elem
 // ── Knowledge bytes (carousel only; the reader is rendered at the SCREEN root) ──
 export const KnowledgeSection = ({
   cards,
-  bytes,
   onOpen,
 }: {
   cards: KnowledgeByte[];
-  bytes: KnowledgeReader[];
-  onOpen: (b: KnowledgeReader) => void;
+  onOpen: (title: string, url: string) => void;
 }): JSX.Element => (
   <View>
     <SubHead label="Knowledge bytes" />
@@ -502,15 +500,12 @@ export const KnowledgeSection = ({
     >
       {cards.map((b, i) => {
         const tn = tone(b.accent);
-        // Prototype quirk: a card opens reader `i % bytes.length` (different content).
+        // Tapping a byte opens the source article in the in-app WebView (same as login Terms/Privacy).
         return (
           <Touchable
             key={i}
             accessibilityLabel={b.title}
-            onPress={() => {
-              const r = bytes[i % bytes.length];
-              if (r) onOpen(r);
-            }}
+            onPress={() => b.url && onOpen(b.title, b.url)}
             style={styles.kbCard}
           >
             <View style={[styles.kbHeader, { backgroundColor: tn.soft }]}>

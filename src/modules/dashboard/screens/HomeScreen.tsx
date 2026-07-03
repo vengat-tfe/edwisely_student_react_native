@@ -12,7 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { flavorConfig } from '@brand';
 import { Touchable } from '@core/components';
 import { useDoubleBackExit } from '@core/hooks';
-import { showConfirm, showToast } from '@core/utils';
+import { ensureOnline, showConfirm, showToast } from '@core/utils';
 import { selectAuthProfile, useLogout } from '@modules/auth';
 
 import {
@@ -24,7 +24,6 @@ import {
 import {
   GamesSection,
   InsightsSection,
-  KnowledgeByteReader,
   KnowledgeSection,
   PeersSection,
   WellbeingSection,
@@ -50,7 +49,7 @@ import {
 } from '../hooks/useDashboard';
 import { Icon, type IconProps } from '../Icons';
 import { C, FONTS, ST, T, type Tone } from '../theme';
-import type { Course, FacultyItem, KnowledgeReader, Kpi } from '../types';
+import type { Course, FacultyItem, Kpi } from '../types';
 
 type IconCmp = (p: IconProps) => JSX.Element;
 
@@ -141,7 +140,6 @@ export const HomeScreen = (): JSX.Element => {
   // Root/landing screen → Android "press back again to exit" (no-op on iOS).
   useDoubleBackExit();
   const [drawer, setDrawer] = useState(false);
-  const [openByte, setOpenByte] = useState<KnowledgeReader | null>(null);
   const [customize, setCustomize] = useState(false);
   // Local override of the server order while customizing (null = use the fetched order).
   const [localOrder, setLocalOrder] = useState<string[] | null>(null);
@@ -181,6 +179,16 @@ export const HomeScreen = (): JSX.Element => {
     if (route)
       (navigation.getParent() as { navigate: (n: string) => void } | undefined)?.navigate(route);
     else showToast(msg ?? 'Coming soon');
+  };
+
+  // Open a URL in the in-app WebView (same root route the login Terms/Privacy uses).
+  const openWeb = (title: string, url: string): void => {
+    if (!ensureOnline()) return;
+    (
+      navigation.getParent() as
+        | { navigate: (n: string, p: { title: string; url: string }) => void }
+        | undefined
+    )?.navigate('WebView', { title, url });
   };
 
   // Open an activity straight in its own flow (mirrors the Activity Wall): Subjective
@@ -554,13 +562,7 @@ export const HomeScreen = (): JSX.Element => {
       case 'knowledge_bytes':
         if (knowledgeQ.isPending) return <SectionSkeleton sectionKey="knowledge_bytes" />;
         if (!knowledgeQ.data?.cards.length) return null;
-        return (
-          <KnowledgeSection
-            cards={knowledgeQ.data.cards}
-            bytes={knowledgeQ.data.bytes}
-            onOpen={setOpenByte}
-          />
-        );
+        return <KnowledgeSection cards={knowledgeQ.data.cards} onOpen={openWeb} />;
       case 'around_you':
         if (peersQ.isPending) return <SectionSkeleton sectionKey="around_you" />;
         if (!peersQ.data?.length) return null;
@@ -712,8 +714,6 @@ export const HomeScreen = (): JSX.Element => {
         student={student}
         onLogout={confirmLogout}
       />
-      {/* Full-screen bottom-sheet reader — rendered at the root so it covers the screen. */}
-      {openByte ? <KnowledgeByteReader byte={openByte} onClose={() => setOpenByte(null)} /> : null}
     </View>
   );
 };

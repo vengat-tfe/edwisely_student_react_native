@@ -169,6 +169,7 @@ const mapKnowledgeCards = (raw: RawKnowledge[]): KnowledgeByte[] =>
     excerpt: r.content,
     source: domainOf(r.source_url),
     accent: knAccent(i),
+    url: r.source_url ?? '',
   }));
 // Reader body/tags aren't in the API → summary = content, body/tags empty; mins estimated.
 const mapKnowledgeBytes = (raw: RawKnowledge[]): KnowledgeReader[] =>

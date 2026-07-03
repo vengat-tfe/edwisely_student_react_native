@@ -168,6 +168,8 @@ export interface KnowledgeByte {
   excerpt: string;
   source: string;
   accent: AccentKey;
+  /** source_url — tapping the card opens this (no in-app full article). */
+  url: string;
 }
 // The READER content opened from a card — a SEPARATE set in the prototype (card `i`
 // opens reader `i % readers.length`), so the titles intentionally differ.
