@@ -117,16 +117,16 @@ export const ChallengeSection = ({
           <Text style={styles.diffBadge}>{challenge.difficulty}</Text>
         </View>
         <Text style={styles.challengeMeta}>
-          {challenge.kind} · +{challenge.xp} XP · keep your {challenge.streak}-day challenge streak
-          alive
+          {challenge.kind} · +{challenge.xp} XP · {challenge.solved} solved
+          {challenge.daysLeft > 0 ? ` · ${challenge.daysLeft}d left` : ''}
         </Text>
       </View>
       <Touchable
-        accessibilityLabel="Solve"
+        accessibilityLabel={challenge.answered ? 'Solved' : 'Solve'}
         onPress={() => go('challenges', 'Starting daily challenge')}
         style={styles.solveBtn}
       >
-        <Text style={styles.solveText}>Solve</Text>
+        <Text style={styles.solveText}>{challenge.answered ? 'Solved' : 'Solve'}</Text>
         <Icon.arrowRight size={14} color={inkOn(C.teal.solid)} />
       </Touchable>
     </View>

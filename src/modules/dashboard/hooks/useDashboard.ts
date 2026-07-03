@@ -3,9 +3,10 @@
 // in independently (per-section loader) instead of blocking on all of them together.
 // NB: each hook annotates its `UseQueryResult<T>` return type — this repo's useQuery doesn't
 // surface the queryFn's data type at call sites otherwise (matches the casestudy/gocode hooks).
-import { useQuery, type UseQueryResult } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 
 import { dashboardApi, type DashboardOrder } from '../services/dashboardApi';
+import { dashboardRemote } from '../services/dashboardRemote';
 import type {
   ChallengeItem,
   ClassSlot,
@@ -13,6 +14,7 @@ import type {
   FacultyItem,
   Game,
   Insight,
+  InsightsDeck,
   KnowledgeByte,
   KnowledgeReader,
   Kpi,
@@ -54,13 +56,13 @@ export const useFaculty = (enabled: boolean): UseQueryResult<FacultyItem[]> =>
     queryFn: dashboardApi.getFaculty,
     enabled,
   });
-export const useChallenge = (enabled: boolean): UseQueryResult<ChallengeItem> =>
+export const useChallenge = (enabled: boolean): UseQueryResult<ChallengeItem | null> =>
   useQuery({
     queryKey: dashboardKeys.section('challenges'),
     queryFn: dashboardApi.getChallenge,
     enabled,
   });
-export const usePlanner = (enabled: boolean): UseQueryResult<PlanData> =>
+export const usePlanner = (enabled: boolean): UseQueryResult<PlanData | null> =>
   useQuery({
     queryKey: dashboardKeys.section('my_planner'),
     queryFn: dashboardApi.getPlanner,
@@ -72,12 +74,44 @@ export const useCourses = (enabled: boolean): UseQueryResult<Course[]> =>
     queryFn: dashboardApi.getCourses,
     enabled,
   });
-export const useInsights = (enabled: boolean): UseQueryResult<Insight[]> =>
+export const useInsights = (enabled: boolean): UseQueryResult<InsightsDeck> =>
   useQuery({
     queryKey: dashboardKeys.section('insights_actions'),
     queryFn: dashboardApi.getInsights,
     enabled,
   });
+
+// Insights card writes (act / plan / dismiss). Each updates the cached deck OPTIMISTICALLY,
+// then fires the API (best-effort) — the deck is refetched on the next natural refresh.
+export const useInsightActions = (): {
+  act: (id: number) => void;
+  plan: (id: number, targetDate: string | null) => void;
+  dismiss: (id: number) => void;
+} => {
+  const qc = useQueryClient();
+  const key = dashboardKeys.section('insights_actions');
+  const patch = (id: number, p: Partial<Insight>): void => {
+    qc.setQueryData<InsightsDeck>(key, (d: InsightsDeck | undefined) =>
+      d ? { ...d, cards: d.cards.map((c: Insight) => (c.id === id ? { ...c, ...p } : c)) } : d,
+    );
+  };
+  return {
+    act: (id) => {
+      patch(id, { acted: true });
+      void dashboardRemote.actCard(id).catch(() => {});
+    },
+    plan: (id, targetDate) => {
+      patch(id, { planned: targetDate != null, targetDate });
+      void dashboardRemote.planCard(id, targetDate).catch(() => {});
+    },
+    dismiss: (id) => {
+      qc.setQueryData<InsightsDeck>(key, (d: InsightsDeck | undefined) =>
+        d ? { ...d, cards: d.cards.filter((c: Insight) => c.id !== id) } : d,
+      );
+      void dashboardRemote.dismissCard(id).catch(() => {});
+    },
+  };
+};
 export const useGames = (enabled: boolean): UseQueryResult<Game[]> =>
   useQuery({
     queryKey: dashboardKeys.section('play_learn'),

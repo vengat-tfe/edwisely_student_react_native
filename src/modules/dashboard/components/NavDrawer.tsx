@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Animated,
   BackHandler,
+  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -120,7 +121,7 @@ export const NavDrawer = ({
   open: boolean;
   onClose: () => void;
   go: (target: string, msg?: string) => void;
-  student?: { name: string; avatar: string; program: string; meta: string };
+  student?: { name: string; avatar: string; program: string; meta: string; photo?: string | null };
   onLogout?: () => void;
 }): JSX.Element | null => {
   const insets = useSafeAreaInsets();
@@ -168,7 +169,11 @@ export const NavDrawer = ({
           <GradientFill colors={[C.orange.ink, C.orange.solid, C.teal.solid]} dir={135} />
           <View style={styles.headerTop}>
             <View style={styles.headerAvatar}>
-              <Text style={styles.headerAvatarText}>{student?.avatar ?? 'ST'}</Text>
+              {student?.photo ? (
+                <Image source={{ uri: student.photo }} style={styles.headerAvatarImg} />
+              ) : (
+                <Text style={styles.headerAvatarText}>{student?.avatar ?? 'ST'}</Text>
+              )}
             </View>
             <Touchable accessibilityLabel="Close menu" onPress={onClose} style={styles.headerClose}>
               <Icon.x size={16} color="#fff" />
@@ -325,6 +330,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   headerAvatarText: { fontSize: 16, fontFamily: FONTS.sansBold, color: C.orange.ink },
+  headerAvatarImg: { width: 44, height: 44, borderRadius: 44 },
   headerClose: {
     width: 32,
     height: 32,

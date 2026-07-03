@@ -12,7 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { flavorConfig } from '@brand';
 import { Touchable } from '@core/components';
 import { useDoubleBackExit } from '@core/hooks';
-import { showConfirm, showToast } from '@core/utils';
+import { ensureOnline, showConfirm, showToast } from '@core/utils';
 import { selectAuthProfile, useLogout } from '@modules/auth';
 
 import {
@@ -24,7 +24,6 @@ import {
 import {
   GamesSection,
   InsightsSection,
-  KnowledgeByteReader,
   KnowledgeSection,
   PeersSection,
   WellbeingSection,
@@ -50,7 +49,7 @@ import {
 } from '../hooks/useDashboard';
 import { Icon, type IconProps } from '../Icons';
 import { C, FONTS, ST, T, type Tone } from '../theme';
-import type { Course, FacultyItem, KnowledgeReader, Kpi } from '../types';
+import type { Course, FacultyItem, Kpi } from '../types';
 
 type IconCmp = (p: IconProps) => JSX.Element;
 
@@ -141,7 +140,6 @@ export const HomeScreen = (): JSX.Element => {
   // Root/landing screen → Android "press back again to exit" (no-op on iOS).
   useDoubleBackExit();
   const [drawer, setDrawer] = useState(false);
-  const [openByte, setOpenByte] = useState<KnowledgeReader | null>(null);
   const [customize, setCustomize] = useState(false);
   // Local override of the server order while customizing (null = use the fetched order).
   const [localOrder, setLocalOrder] = useState<string[] | null>(null);
@@ -181,6 +179,16 @@ export const HomeScreen = (): JSX.Element => {
     if (route)
       (navigation.getParent() as { navigate: (n: string) => void } | undefined)?.navigate(route);
     else showToast(msg ?? 'Coming soon');
+  };
+
+  // Open a URL in the in-app WebView (same root route the login Terms/Privacy uses).
+  const openWeb = (title: string, url: string): void => {
+    if (!ensureOnline()) return;
+    (
+      navigation.getParent() as
+        | { navigate: (n: string, p: { title: string; url: string }) => void }
+        | undefined
+    )?.navigate('WebView', { title, url });
   };
 
   // Open an activity straight in its own flow (mirrors the Activity Wall): Subjective
@@ -283,6 +291,7 @@ export const HomeScreen = (): JSX.Element => {
         name: authProfile.name || baseStudent.name,
         first: (authProfile.name || baseStudent.name).trim().split(/\s+/)[0] || baseStudent.first,
         avatar: initialsOf(authProfile.name) || baseStudent.avatar,
+        photo: authProfile.profile_pic || null,
         program:
           [authProfile.course_title, authProfile.department_full || authProfile.department]
             .filter(Boolean)
@@ -384,7 +393,8 @@ export const HomeScreen = (): JSX.Element => {
   const renderSection = (key: string): JSX.Element | null => {
     switch (key) {
       case 'stats':
-        if (statsQ.isPending || !statsQ.data) return <SectionSkeleton sectionKey="stats" />;
+        if (statsQ.isPending) return <SectionSkeleton sectionKey="stats" />;
+        if (!statsQ.data?.length) return null;
         return (
           <View>
             <SubHead label="Quick stats" />
@@ -486,8 +496,8 @@ export const HomeScreen = (): JSX.Element => {
         );
       }
       case 'faculty_feed': {
-        if (facultyQ.isPending || !facultyQ.data)
-          return <SectionSkeleton sectionKey="faculty_feed" />;
+        if (facultyQ.isPending) return <SectionSkeleton sectionKey="faculty_feed" />;
+        if (!facultyQ.data?.length) return null;
         const faculty = facultyQ.data;
         return (
           <View>
@@ -513,16 +523,16 @@ export const HomeScreen = (): JSX.Element => {
         );
       }
       case 'challenges':
-        if (challengeQ.isPending || !challengeQ.data)
-          return <SectionSkeleton sectionKey="challenges" />;
+        if (challengeQ.isPending) return <SectionSkeleton sectionKey="challenges" />;
+        if (!challengeQ.data) return null;
         return <ChallengeSection challenge={challengeQ.data} go={go} />;
       case 'my_planner':
-        if (plannerQ.isPending || !plannerQ.data)
-          return <SectionSkeleton sectionKey="my_planner" />;
+        if (plannerQ.isPending) return <SectionSkeleton sectionKey="my_planner" />;
+        if (!plannerQ.data) return null;
         return <PlanSection plan={plannerQ.data} go={go} />;
       case 'my_courses': {
-        if (coursesQ.isPending || !coursesQ.data)
-          return <SectionSkeleton sectionKey="my_courses" />;
+        if (coursesQ.isPending) return <SectionSkeleton sectionKey="my_courses" />;
+        if (!coursesQ.data?.length) return null;
         const courses = coursesQ.data;
         return (
           <View>
@@ -547,22 +557,18 @@ export const HomeScreen = (): JSX.Element => {
       case 'insights_actions':
         if (insightsQ.isPending || !insightsQ.data)
           return <SectionSkeleton sectionKey="insights_actions" />;
-        return <InsightsSection insights={insightsQ.data} go={go} />;
+        return <InsightsSection deck={insightsQ.data} go={go} />;
       case 'play_learn':
-        if (gamesQ.isPending || !gamesQ.data) return <SectionSkeleton sectionKey="play_learn" />;
+        if (gamesQ.isPending) return <SectionSkeleton sectionKey="play_learn" />;
+        if (!gamesQ.data?.length) return null;
         return <GamesSection games={gamesQ.data} go={go} />;
       case 'knowledge_bytes':
-        if (knowledgeQ.isPending || !knowledgeQ.data)
-          return <SectionSkeleton sectionKey="knowledge_bytes" />;
-        return (
-          <KnowledgeSection
-            cards={knowledgeQ.data.cards}
-            bytes={knowledgeQ.data.bytes}
-            onOpen={setOpenByte}
-          />
-        );
+        if (knowledgeQ.isPending) return <SectionSkeleton sectionKey="knowledge_bytes" />;
+        if (!knowledgeQ.data?.cards.length) return null;
+        return <KnowledgeSection cards={knowledgeQ.data.cards} onOpen={openWeb} />;
       case 'around_you':
-        if (peersQ.isPending || !peersQ.data) return <SectionSkeleton sectionKey="around_you" />;
+        if (peersQ.isPending) return <SectionSkeleton sectionKey="around_you" />;
+        if (!peersQ.data?.length) return null;
         return <PeersSection peers={peersQ.data} go={go} />;
       default:
         return null;
@@ -584,8 +590,10 @@ export const HomeScreen = (): JSX.Element => {
           <HexDecor size={110} bottom={-26} left={-30} opacity={0.07} />
           <Text style={styles.heroDate}>{dateStr.toUpperCase()}</Text>
           <Text style={styles.heroGreeting}>
-            {greeting}, {student.first}.
+            {greeting}
+            {student.first ? `, ${student.first}` : ''}.
           </Text>
+          {/* Points/XP pill — DUMMY data (no gamification endpoint yet). */}
           <View style={styles.pointsRow}>
             <Touchable
               accessibilityLabel="Your points"
@@ -709,8 +717,6 @@ export const HomeScreen = (): JSX.Element => {
         student={student}
         onLogout={confirmLogout}
       />
-      {/* Full-screen bottom-sheet reader — rendered at the root so it covers the screen. */}
-      {openByte ? <KnowledgeByteReader byte={openByte} onClose={() => setOpenByte(null)} /> : null}
     </View>
   );
 };

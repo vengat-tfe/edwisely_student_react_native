@@ -8,6 +8,8 @@ import { apiFor } from '@core/api';
 // From the "Student Dashboard V2" Postman collection.
 const dash = apiFor('https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/test');
 const todo = apiFor('https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com/test');
+// Insights & Actions WRITE gateway (act / plan / dismiss a card).
+const insights = apiFor('https://ak9s4kzi0c.execute-api.ap-south-1.amazonaws.com/test');
 
 interface Envelope<T> {
   status: number;
@@ -101,4 +103,14 @@ export const dashboardRemote = {
     title?: string;
     task_status?: 0 | 1;
   }): Promise<unknown> => todo.post('/updateToDo', body),
+
+  // ── Insights & Actions card writes (separate gateway) ──
+  // Student opened the card's destination.
+  actCard: (cardId: number): Promise<unknown> => insights.post('/actCard', { card_id: cardId }),
+  // +Plan: schedule for a date (YYYY-MM-DD); pass null to unplan.
+  planCard: (cardId: number, targetDate: string | null): Promise<unknown> =>
+    insights.post('/planCard', { card_id: cardId, target_date: targetDate }),
+  // Dismiss: removes it, won't resurface for a window.
+  dismissCard: (cardId: number): Promise<unknown> =>
+    insights.post('/dismissCard', { card_id: cardId }),
 };

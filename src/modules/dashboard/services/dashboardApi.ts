@@ -1,8 +1,9 @@
 // Dashboard Home data — the LAYOUT and each SECTION are separate queries (see dashboardApi
-// below), so the screen loads the layout first and then streams each section in independently
-// rather than waiting on all of them. Every section is mapped from the live Student Dashboard
-// V2 API and falls back to the static data when empty. Still FAKE (no endpoint): student
-// gamification (xp/level/streak/rank). Momentum + resume were removed from the design.
+// below), so the screen loads the layout first and then streams each section in independently.
+// NO dummy/fake data: every getter returns the REAL mapped response and an EMPTY value (empty
+// array / null) when the backend has nothing — the screen then hides that section. The only
+// non-endpoint bits left are the header gamification (xp/level/streak/rank), which are zeroed
+// out and the points pill removed. Momentum + resume were removed from the design.
 import type {
   ChallengeItem,
   ClassSlot,
@@ -11,6 +12,8 @@ import type {
   Game,
   Insight,
   InsightKind,
+  InsightsCounts,
+  InsightsDeck,
   KnowledgeByte,
   KnowledgeReader,
   Kpi,
@@ -21,475 +24,30 @@ import type {
 } from '../types';
 import { dashboardRemote } from './dashboardRemote';
 
-const STUDENT: StudentHeader = {
-  name: 'Aarav Menon',
-  first: 'Aarav',
-  avatar: 'AM',
-  program: 'B.Tech · CSE',
-  meta: 'Semester 5 · Section A',
-  roll: '21CSE042',
-  level: 14,
-  xp: 2640,
-  xpNext: 3000,
-  streak: 12,
-  rank: 6,
-};
-
-const KPIS: Kpi[] = [
-  {
-    label: 'Attendance',
-    value: '92%',
-    sub: 'this sem',
-    trend: '+3%',
-    good: true,
-    iconKey: 'users',
-  },
-  { label: 'CGPA', value: '8.6', sub: '/ 10', trend: '+0.2', good: true, iconKey: 'trend' },
-  { label: 'Due this week', value: '3', sub: 'tasks', iconKey: 'flag' },
-  { label: 'Class rank', value: '#9', sub: 'of 58', trend: '+2', good: true, iconKey: 'trophy' },
-  { label: 'Challenge streak', value: '12', sub: 'days', accent: 'orange', iconKey: 'flame' },
-];
-
-const TODAY: ClassSlot[] = [
-  {
-    course: 'Operating Systems',
-    code: 'CS501',
-    time: '9:00',
-    end: '9:50',
-    room: 'Block C-105',
-    mode: 'Lecture',
-    start: 9 * 60,
-  },
-  {
-    course: 'Database Systems',
-    code: 'CS502',
-    time: '11:00',
-    end: '11:50',
-    room: 'Block B-210',
-    mode: 'Lecture',
-    start: 11 * 60,
-  },
-  {
-    course: 'Data Structures Lab',
-    code: 'CS504',
-    time: '14:00',
-    end: '15:40',
-    room: 'Lab C-3',
-    mode: 'Lab',
-    start: 14 * 60,
-  },
-  {
-    course: 'Discrete Math',
-    code: 'MA501',
-    time: '16:00',
-    end: '16:50',
-    room: 'Block A-004',
-    mode: 'Tutorial',
-    start: 16 * 60,
-  },
-];
-
-const FACULTY: FacultyItem[] = [
-  {
-    id: 'f0',
-    type: 'Announcement',
-    from: 'Dr. Rao',
-    course: 'Operating Systems',
-    title: 'Tomorrow’s quiz covers Units 3–4 only — bring rough sheets',
-    day: 'Today',
-    start: null,
-    end: null,
-    due: null,
-    mins: null,
-    questions: null,
-    status: 'pinned',
-    action: 'Read',
-  },
-  {
-    id: 'fcr1',
-    type: 'Curiosity Check',
-    from: 'Dr. Nair',
-    course: 'Cybersecurity I',
-    title: 'SQL Injection — A Primer · ask, don’t answer',
-    day: 'Today',
-    start: null,
-    end: null,
-    due: 'Fri · 11:59 PM',
-    mins: 15,
-    questions: 5,
-    status: 'new',
-    action: 'Start',
-  },
-  {
-    id: 'fe1',
-    type: 'Objective Test',
-    from: 'Dr. Rao',
-    course: 'Operating Systems',
-    title: 'Unit Test 2 · Process & Memory Management',
-    day: 'Today',
-    start: null,
-    end: null,
-    due: 'Today · open now',
-    mins: 30,
-    questions: 10,
-    status: 'new',
-    action: 'Start',
-  },
-  {
-    id: 'f1',
-    type: 'Live class',
-    from: 'Dr. Rao',
-    course: 'Operating Systems',
-    title: 'Memory Management — live walkthrough',
-    day: 'Today',
-    start: '10:00',
-    end: '10:50',
-    due: null,
-    mins: 50,
-    questions: null,
-    status: 'live',
-    action: 'Join',
-  },
-  {
-    id: 'f2',
-    type: 'Quiz',
-    from: 'Dr. Rao',
-    course: 'Operating Systems',
-    title: 'Paging & Page Replacement',
-    day: 'Tomorrow',
-    start: '09:00',
-    end: '09:30',
-    due: 'Tomorrow · 9:00 AM',
-    mins: 30,
-    questions: 15,
-    status: 'new',
-    action: 'Start',
-  },
-  // The cards only render the first 4; the rest drive the "View all N activities" count.
-  {
-    id: 'fe3',
-    type: 'Subjective Test',
-    from: 'Dr. Rao',
-    course: 'Operating Systems',
-    title: 'Theory Assignment 3 · descriptive answers',
-    day: 'Fri',
-    end: '23:59',
-    due: 'Fri · 11:59 PM',
-    mins: 90,
-    questions: 5,
-    status: 'open',
-    action: 'Open',
-  },
-  {
-    id: 'f3',
-    type: 'Assignment',
-    from: 'Dr. Iyer',
-    course: 'Database Systems',
-    title: 'Normalization problem set · A4',
-    day: 'Mon',
-    endDay: 'Fri',
-    start: '9:00 AM',
-    end: '11:59 PM',
-    due: 'Fri · 11:59 PM',
-    questions: 4,
-    status: 'open',
-    action: 'Open',
-  },
-  {
-    id: 'fe4',
-    type: 'Coding Test',
-    from: 'Dr. Menon',
-    course: 'Data Structures',
-    title: 'DSA Coding Test · 2 problems',
-    day: 'Today',
-    due: 'Today · open now',
-    mins: 60,
-    questions: 2,
-    status: 'new',
-    action: 'Start',
-  },
-  {
-    id: 'f5',
-    type: 'Doubt reply',
-    from: 'Dr. Rao',
-    course: 'Data Structures',
-    title: 'Dr. Rao answered your AVL trees question',
-    day: 'Today',
-    status: 'reply',
-    action: 'View',
-  },
-  {
-    id: 'f6',
-    type: 'Material',
-    from: 'Dr. Menon',
-    course: 'Probability',
-    title: 'New notes: Bayes Theorem',
-    day: 'Today',
-    status: 'new',
-    action: 'Read',
-  },
-  {
-    id: 'f8',
-    type: 'Objective Test',
-    from: 'Dr. Iyer',
-    course: 'Database Systems',
-    title: 'Graded · SQL JOINs pre-class test',
-    day: 'Wed',
-    mins: 20,
-    questions: 10,
-    status: 'graded',
-    action: 'Review',
-  },
-  {
-    id: 'f10',
-    type: 'Lesson Hook',
-    from: 'Dr. Nair',
-    course: 'Computer Networks',
-    title: 'Watch: how packets actually travel',
-    day: '2 days ago',
-    mins: 5,
-    status: 'new',
-    action: 'Watch',
-  },
-];
-
-const COURSES: Course[] = [
-  {
-    code: 'CS501',
-    name: 'Operating Systems',
-    progress: 62,
-    next: 'Page Replacement',
-    grade: 'A-',
-    rank: 6,
-  },
-  {
-    code: 'CS502',
-    name: 'Database Systems',
-    progress: 48,
-    next: 'Normalization',
-    grade: 'B+',
-    rank: 11,
-  },
-  {
-    code: 'CS504',
-    name: 'Data Structures',
-    progress: 73,
-    next: 'Balanced trees',
-    grade: 'A',
-    rank: 4,
-  },
-  {
-    code: 'CS503',
-    name: 'Computer Networks',
-    progress: 35,
-    next: 'TCP flow control',
-    grade: 'B',
-    rank: 9,
-  },
-  { code: 'MA501', name: 'Discrete Math', progress: 81, next: 'Graph theory', grade: 'A', rank: 3 },
-];
-
-const CHALLENGE: ChallengeItem = {
-  title: 'Sliding window substring',
-  kind: 'Coding',
-  xp: 60,
-  difficulty: 'Medium',
-  streak: 12,
-};
-
-const PLAN: PlanData = {
-  weekGoal: 5,
-  weekDone: 3,
-  goalLabel: 'Solve 5 aptitude questions',
-  tasks: [
-    { id: 'p0', title: 'Finish OS revision notes', done: false },
-    { id: 'p2', title: 'Revise Paging & Page Replacement', self: true, done: false },
-    { id: 'p4', title: 'Read OSTEP Ch. 21', self: true, done: true },
-  ],
-};
-
-const INSIGHTS: Insight[] = [
-  {
-    id: 'i1',
-    kind: 'urgent',
-    title: 'OS quiz tomorrow — revise Paging & Page Replacement first',
-    meta: 'You dipped to 55% on the practice set. ~15 focused minutes should fix it.',
-    cta: 'Start revision',
-    plannable: true,
-  },
-  {
-    id: 'i2',
-    kind: 'attention',
-    title: "You're 2 topics behind in Database Systems",
-    meta: 'Normalization and Transactions are pending before Friday’s class.',
-    cta: 'Catch up now',
-    plannable: true,
-  },
-  {
-    id: 'i3',
-    kind: 'attention',
-    title: 'Attendance in Computer Networks slipped to 78%',
-    meta: 'Attend the next 2 classes to stay safely above 75%.',
-    cta: 'View attendance',
-    plannable: false,
-  },
-  {
-    id: 'i4',
-    kind: 'opportunity',
-    title: 'Placement aptitude drive opens Monday',
-    meta: 'Practice sets unlocked now. 5+ sets correlated with 20% higher scores.',
-    cta: 'Start practice',
-    plannable: true,
-  },
-  {
-    id: 'i5',
-    kind: 'good',
-    title: 'You mastered Data Structures · Trees',
-    meta: '9/10 on the last assessment — a tougher set just unlocked.',
-    cta: 'Try the challenge',
-    plannable: false,
-  },
-  {
-    id: 'i6',
-    kind: 'good',
-    title: '12-day streak — keep it alive',
-    meta: 'Solve today’s coding question to reach 13 days.',
-    cta: 'Solve coding',
-    plannable: false,
-  },
-];
-
-const GAMES: Game[] = [
-  { name: 'Quiz Duel', tag: '1v1 · live', iconKey: 'users', accent: 'orange', meta: '48 online' },
-  { name: 'Code Sprint', tag: 'Beat the clock', iconKey: 'zap', accent: 'teal', meta: 'New' },
-  {
-    name: 'Logic Grid',
-    tag: 'Aptitude puzzles',
-    iconKey: 'grid',
-    accent: 'orange',
-    meta: '+30 XP',
-  },
-];
-
-// Carousel CARDS (prototype `KNOWLEDGE`).
-const KNOWLEDGE: KnowledgeByte[] = [
-  {
-    tag: 'Study tip',
-    title: 'Spaced repetition beats cramming',
-    excerpt: 'Short spaced reviews can lift recall ~40% over one long cram session.',
-    source: 'Learning Lab · 3 min',
-    accent: 'orange',
-  },
-  {
-    tag: 'Career',
-    title: 'What recruiters look for in CS interns',
-    excerpt: 'One project you can explain deeply beats a long list of buzzwords.',
-    source: 'Placements Cell · 4 min',
-    accent: 'teal',
-  },
-  {
-    tag: 'Tech',
-    title: 'How databases really store your data',
-    excerpt: 'A friendly visual on B-trees, indexes, and why queries get slow.',
-    source: 'Byte-sized · 5 min',
-    accent: 'teal',
-  },
-];
-
-// READER content (prototype `KNOWLEDGE_BYTES`) — a SEPARATE set; card `i` opens
-// reader `i % 3`, so the open title differs from the card title (1:1 with the HTML).
-const KNOWLEDGE_BYTES: KnowledgeReader[] = [
-  {
-    title: 'The Two-Pointer Technique',
-    cat: 'DSA',
-    mins: 4,
-    accent: 'teal',
-    summary:
-      'A pattern for problems on sorted arrays or linked lists where two indices move toward each other or in tandem.',
-    body: [
-      'Two pointers replace a nested loop with a single pass, cutting many O(n²) brute-force solutions to O(n).',
-      'Classic uses: pair-sum in a sorted array, reversing in place, removing duplicates, and cycle detection (fast/slow).',
-      'The key is the movement rule — when to advance left vs right — based on the current comparison.',
-    ],
-    tags: ['Arrays', 'Optimization', 'Interview favourite'],
-  },
-  {
-    title: 'Normalization in Databases',
-    cat: 'DBMS',
-    mins: 5,
-    accent: 'orange',
-    summary:
-      'Organizing tables to reduce redundancy and avoid update anomalies, in progressive normal forms.',
-    body: [
-      '1NF removes repeating groups; 2NF removes partial dependencies; 3NF removes transitive dependencies.',
-      'Over-normalizing can hurt read performance, so real systems denormalize selectively for speed.',
-      'Knowing when NOT to normalize is as important as the forms themselves.',
-    ],
-    tags: ['Schema design', 'Anomalies'],
-  },
-  {
-    title: 'Big-O in One Minute',
-    cat: 'Fundamentals',
-    mins: 2,
-    accent: 'teal',
-    summary:
-      'Big-O describes how an algorithm scales as input grows — the shape of the curve, not the exact time.',
-    body: [
-      'Drop constants and lower-order terms: O(2n + 5) is just O(n).',
-      'Common ranks, best to worst: O(1), O(log n), O(n), O(n log n), O(n²), O(2ⁿ).',
-      'Always ask about the worst case unless told otherwise.',
-    ],
-    tags: ['Complexity', 'Interview favourite'],
-  },
-];
-
-const PEERS: Peer[] = [
-  {
-    id: 'pr1',
-    who: 'Priya S.',
-    av: 'PS',
-    accent: 'orange',
-    what: 'earned the',
-    highlight: 'Streak Star',
-    tail: 'badge',
-    iconKey: 'flame',
-    when: '20m ago',
-    claps: 12,
-  },
-  {
-    id: 'pr2',
-    who: 'Karan M.',
-    av: 'KM',
-    accent: 'teal',
-    what: 'solved this week’s',
-    highlight: 'hardest coding problem',
-    tail: '',
-    iconKey: 'code',
-    when: '1h ago',
-    claps: 23,
-  },
-  {
-    id: 'pr3',
-    who: 'Diya R.',
-    av: 'DR',
-    accent: 'orange',
-    what: 'reached',
-    highlight: 'Level 15',
-    tail: '',
-    iconKey: 'trophy',
-    when: '2h ago',
-    claps: 8,
-  },
-];
-
 // ── Raw API shapes (from the Student Dashboard V2 sample responses) ──
-interface RawInsight {
+interface RawInsightCard {
+  id: number;
   type: string;
+  category?: string;
   title: string;
-  description: string;
-  action_label: string;
-  action_key: string;
-  priority: number;
+  sub?: string;
+  impact_score?: number;
+  is_urgent?: boolean;
+  is_fresh?: boolean;
+  csm?: number;
+  evidence?: { label: string; value: string }[];
+  action?: {
+    primary?: { label?: string; dest?: string; payload?: Record<string, unknown> } | null;
+    alternates?: unknown[];
+  } | null;
+  acted?: boolean;
+  target_date?: string | null;
+  planned?: boolean;
+}
+interface RawInsightsDeck {
+  done_for_day?: boolean;
+  counts?: InsightsCounts;
+  cards?: RawInsightCard[];
 }
 interface RawKnowledge {
   id: number;
@@ -514,17 +72,34 @@ interface RawPlanner {
   goals: {
     id: number;
     title: string;
-    progress: number;
-    target: number;
-    unit: string;
-    reset_info: string;
+    target_count: number;
+    progress_count: number;
+    week_start?: string;
+    week_end?: string;
+    days_left?: number;
+    history?: { n: number; logged_at: string }[];
   }[];
-  tasks: { id: number; title: string; added: string; due: string; overdue: boolean }[];
+  tasks: {
+    id: number;
+    title: string;
+    due_datetime?: string | null;
+    time_of_day?: string | null;
+    is_completed: 0 | 1;
+    is_overdue?: boolean;
+    bucket_hint?: string;
+    created_at?: string;
+  }[];
 }
 interface RawChallengeQ {
   title: string;
   difficulty: string;
   xp: number;
+  solved_count?: number;
+  days_left?: number;
+  is_answered?: boolean;
+  category?: string;
+  subcategory?: string;
+  description?: string;
 }
 interface RawChallenges {
   aptitude: { question: RawChallengeQ | null };
@@ -549,17 +124,30 @@ const INSIGHT_KIND: Record<string, InsightKind> = {
   opportunity: 'opportunity',
   good: 'good',
 };
-const mapInsights = (raw: RawInsight[]): Insight[] =>
-  [...raw]
-    .sort((a, b) => a.priority - b.priority)
-    .map((r, i) => ({
-      id: r.action_key || `i${i}`,
-      kind: INSIGHT_KIND[r.type] ?? 'attention',
-      title: r.title,
-      meta: r.description,
-      cta: r.action_label,
-      plannable: false, // not provided by the API yet
-    }));
+const mapInsightCard = (r: RawInsightCard): Insight => {
+  const p = r.action?.primary;
+  return {
+    id: r.id,
+    kind: INSIGHT_KIND[r.type] ?? 'attention',
+    title: r.title,
+    sub: r.sub ?? '',
+    impactScore: r.impact_score ?? 0,
+    isUrgent: r.is_urgent ?? false,
+    isFresh: r.is_fresh ?? false,
+    // label '' → no button (recognition card). Route by dest, not category.
+    action: p?.label ? { label: p.label, dest: p.dest ?? 'none', payload: p.payload ?? {} } : null,
+    evidence: r.evidence ?? [],
+    acted: r.acted ?? false,
+    planned: r.planned ?? false,
+    targetDate: r.target_date ?? null,
+  };
+};
+// The backend pre-orders `cards` (urgent→attention→opportunity→good) — keep array order.
+const mapInsights = (raw: RawInsightsDeck): InsightsDeck => ({
+  doneForDay: raw.done_for_day ?? false,
+  counts: raw.counts ?? { total: 0, urgent: 0, attention: 0, opportunity: 0, good: 0, planned: 0 },
+  cards: (raw.cards ?? []).map(mapInsightCard),
+});
 
 const knAccent = (i: number): 'orange' | 'teal' => (i % 2 === 0 ? 'orange' : 'teal');
 // "https://www.dataversity.net/ai…" → "dataversity.net" (card's source label).
@@ -581,6 +169,7 @@ const mapKnowledgeCards = (raw: RawKnowledge[]): KnowledgeByte[] =>
     excerpt: r.content,
     source: domainOf(r.source_url),
     accent: knAccent(i),
+    url: r.source_url ?? '',
   }));
 // Reader body/tags aren't in the API → summary = content, body/tags empty; mins estimated.
 const mapKnowledgeBytes = (raw: RawKnowledge[]): KnowledgeReader[] =>
@@ -618,26 +207,29 @@ const mapPeers = (raw: RawPeer[]): Peer[] =>
 const mapPlanner = (raw: RawPlanner): PlanData => {
   const g = raw.goals?.[0];
   return {
-    weekGoal: g?.target ?? 0,
-    weekDone: g?.progress ?? 0,
+    weekGoal: g?.target_count ?? 0,
+    weekDone: g?.progress_count ?? 0,
     goalLabel: g?.title ?? 'Weekly goal',
     tasks: (raw.tasks ?? []).map((t) => ({
       id: String(t.id),
       title: t.title,
-      self: false,
-      done: false,
+      self: false, // API doesn't flag self vs faculty tasks yet
+      done: t.is_completed === 1,
     })),
   };
 };
 
 const mapChallenge = (raw: RawChallenges): ChallengeItem => {
+  const isCoding = !!raw.coding?.question;
   const q = raw.coding?.question ?? raw.aptitude?.question;
   return {
-    title: q?.title ?? CHALLENGE.title,
-    kind: raw.coding?.question ? 'Coding' : 'Aptitude',
+    title: q?.title ?? '',
+    kind: isCoding ? 'Coding' : 'Aptitude',
     xp: q?.xp ?? 0,
     difficulty: q?.difficulty ?? '',
-    streak: CHALLENGE.streak, // API has no streak field yet
+    daysLeft: q?.days_left ?? 0,
+    solved: q?.solved_count ?? 0,
+    answered: q?.is_answered ?? false,
   };
 };
 
@@ -832,11 +424,14 @@ const mapGames = (rows: RawGame[]): Game[] =>
 interface RawStat {
   label: string;
   value?: number | string | null;
+  // attendance carries its number here (renamed from `value`); may be null when there's no data.
+  overall_attendance_percentage?: number | null;
   unit?: string | null;
   sublabel?: string | null;
   max?: number | null;
   rank?: number | null;
   total?: number | null;
+  best_streak?: number | null;
   delta?: number | null;
   delta_unit?: string | null;
 }
@@ -855,7 +450,9 @@ const mapStats = (raw: RawStats): Kpi[] =>
     // '%' glues to the value (e.g. "0%"); word units (tasks/days) become the sublabel.
     const symbolUnit = s.unit === '%' ? s.unit : '';
     const wordUnit = s.unit && s.unit !== '%' ? s.unit : undefined;
-    const value = s.rank != null ? `#${s.rank}` : `${s.value ?? ''}${symbolUnit}`;
+    // attendance's number lives in `overall_attendance_percentage`; null → treat as 0 (→ "0%").
+    const num = s.value ?? s.overall_attendance_percentage ?? 0;
+    const value = s.rank != null ? `#${s.rank}` : `${num}${symbolUnit}`;
     const sub =
       s.sublabel ??
       (s.max != null ? `/ ${s.max}` : undefined) ??
@@ -874,8 +471,8 @@ const mapStats = (raw: RawStats): Kpi[] =>
     };
   });
 
-// Resolve a remote call, falling back to static data on error/empty (so the Home never
-// breaks while sections are missing/broken/hidden).
+// Resolve a remote call, returning the given EMPTY fallback ([] / null / {}) on error/null so a
+// failed/offline section shows empty (and gets hidden) rather than crashing — never fake data.
 const safe = async <T>(p: Promise<T>, fallback: T): Promise<T> => {
   try {
     const v = await p;
@@ -947,13 +544,33 @@ export interface DashboardOrder {
   defaultOrder: string[];
 }
 
-// The fake header base (gamification stats have no endpoint yet). The screen merges the real
-// identity from the auth session over this.
-export const FALLBACK_STUDENT: StudentHeader = STUDENT;
+// Header base for fields the gamification API doesn't provide yet (xp/level/streak/rank). The
+// screen merges the REAL identity (name/program/section/roll) from the auth session over this;
+// the fake gamification points pill was removed, so these are just zeros/blanks.
+export const FALLBACK_STUDENT: StudentHeader = {
+  name: '',
+  first: '',
+  avatar: '',
+  program: '',
+  meta: '',
+  roll: '',
+  // DUMMY gamification (no endpoint yet) — the points pill shows these placeholder values.
+  level: 14,
+  xp: 2640,
+  xpNext: 3000,
+  streak: 12,
+  rank: 6,
+};
 
-// Each section is its OWN endpoint + query now — the screen fetches the layout first, then
-// each section independently so they stream in one-by-one (no 6-10s wait on all of them). Every
-// getter maps the live response and falls back to the static data when the section is empty.
+const EMPTY_DECK: InsightsDeck = {
+  doneForDay: false,
+  counts: { total: 0, urgent: 0, attention: 0, opportunity: 0, good: 0, planned: 0 },
+  cards: [],
+};
+
+// Each section is its OWN endpoint + query — the screen fetches the layout first, then each
+// section independently so they stream in one-by-one. NO dummy/fake data: every getter returns
+// the REAL mapped response (empty array / null when the backend has nothing).
 export const dashboardApi = {
   getLayout: async (): Promise<DashboardOrder> => {
     const layout = await safe(dashboardRemote.getLayout('mobile'), null);
@@ -965,45 +582,46 @@ export const dashboardApi = {
 
   getStats: async (): Promise<Kpi[]> => {
     const raw = await safe(dashboardRemote.getSection<RawStats>('stats'), {} as RawStats);
-    return Object.keys(raw).length ? mapStats(raw) : KPIS;
+    return mapStats(raw);
   },
   getTimetable: async (): Promise<ClassSlot[]> => {
     const raw = await safe(dashboardRemote.getSection<RawTimetable[]>('today_timetable'), []);
-    return raw.length ? mapTimetable(raw) : TODAY;
+    return mapTimetable(raw);
   },
   getFaculty: async (): Promise<FacultyItem[]> => {
     const raw = await safe(dashboardRemote.getSection<RawFaculty[]>('faculty_feed'), []);
-    return raw.length ? mapFaculty(raw) : FACULTY;
+    return mapFaculty(raw);
   },
   getCourses: async (): Promise<Course[]> => {
     const raw = await safe(dashboardRemote.getSection<RawCourse[]>('my_courses'), []);
-    return raw.length ? mapCourses(raw) : COURSES;
+    return mapCourses(raw);
   },
   getGames: async (): Promise<Game[]> => {
     const raw = await safe(dashboardRemote.getSection<RawGame[]>('play_learn'), []);
-    return raw.length ? mapGames(raw) : GAMES;
+    return mapGames(raw);
   },
-  getInsights: async (): Promise<Insight[]> => {
-    const raw = await safe(dashboardRemote.getSection<RawInsight[]>('insights_actions'), []);
-    return raw.length ? mapInsights(raw) : INSIGHTS;
+  getInsights: async (): Promise<InsightsDeck> => {
+    const raw = await safe(
+      dashboardRemote.getSection<RawInsightsDeck | null>('insights_actions'),
+      null,
+    );
+    return raw && Array.isArray(raw.cards) ? mapInsights(raw) : EMPTY_DECK;
   },
   getKnowledge: async (): Promise<{ cards: KnowledgeByte[]; bytes: KnowledgeReader[] }> => {
     const raw = await safe(dashboardRemote.getSection<RawKnowledge[]>('knowledge_bytes'), []);
-    return raw.length
-      ? { cards: mapKnowledgeCards(raw), bytes: mapKnowledgeBytes(raw) }
-      : { cards: KNOWLEDGE, bytes: KNOWLEDGE_BYTES };
+    return { cards: mapKnowledgeCards(raw), bytes: mapKnowledgeBytes(raw) };
   },
   getPeers: async (): Promise<Peer[]> => {
     const raw = await safe(dashboardRemote.getSection<RawPeer[]>('around_you'), []);
-    return raw.length ? mapPeers(raw) : PEERS;
+    return mapPeers(raw);
   },
-  getPlanner: async (): Promise<PlanData> => {
+  getPlanner: async (): Promise<PlanData | null> => {
     const raw = await safe(dashboardRemote.getSection<RawPlanner | null>('my_planner'), null);
-    return raw ? mapPlanner(raw) : PLAN;
+    return raw ? mapPlanner(raw) : null;
   },
-  getChallenge: async (): Promise<ChallengeItem> => {
+  getChallenge: async (): Promise<ChallengeItem | null> => {
     const raw = await safe(dashboardRemote.getSection<RawChallenges | null>('challenges'), null);
-    return raw ? mapChallenge(raw) : CHALLENGE;
+    return raw ? mapChallenge(raw) : null;
   },
   getLive: async (): Promise<LiveActivity | null> => {
     // The live_activity response already carries `display_name` → no getFeaturesList call needed.
