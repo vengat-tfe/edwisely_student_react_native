@@ -923,13 +923,18 @@ const FacultyCard = ({ a, onPress }: { a: FacultyItem; onPress: () => void }): J
               <Text style={styles.facMetaText}>{a.mins} min</Text>
             </View>
           ) : null}
-          {a.questions != null ? (
+          {/* CSM-S01: Case Studies (feature 34) have no questions — hide the count for them. */}
+          {a.questions != null && a.featureId !== 34 ? (
             <View style={styles.facMeta}>
               <Icon.docs size={10} color={T.mutedSoft} />
               <Text style={styles.facMetaText}>{a.questions} questions</Text>
             </View>
           ) : null}
-          <Text style={styles.facFrom}>{a.from}</Text>
+          {/* CSM-S01: Case Studies drop the meta chips, so lead the faculty name left
+              (below the status tile) instead of stranding it on the right. */}
+          <Text style={[styles.facFrom, a.featureId === 34 ? styles.facFromLead : null]}>
+            {a.from}
+          </Text>
         </View>
       </View>
       <View style={[styles.facAction, { backgroundColor: live ? ST.success : C.orange.solid }]}>
@@ -1296,6 +1301,8 @@ const styles = StyleSheet.create({
   },
   facMetaText: { fontSize: 10, fontFamily: FONTS.monoMedium, color: T.muted },
   facFrom: { fontSize: 10, color: T.mutedSoft, marginLeft: 'auto' },
+  // CSM-S01: Case Studies have no meta chips → keep the faculty name left-aligned (leading).
+  facFromLead: { marginLeft: 0 },
   facAction: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -427,7 +427,9 @@ export function FacultyActivity({
 
   const metaBits: { icon: IconName; text: string }[] = [];
   if (a.mins != null) metaBits.push({ icon: 'clock', text: `${a.mins} min` });
-  if (a.questions != null) metaBits.push({ icon: 'docs', text: `${a.questions} Qs` });
+  // CSM-S01: Case Studies (feature 34) have no questions — hide the count for them.
+  if (a.questions != null && a.featureId !== 34)
+    metaBits.push({ icon: 'docs', text: `${a.questions} Qs` });
 
   // In the open selection window the button is "Open" (actionable → navigate to the picker);
   // otherwise the normal navigating actions style as primary.
