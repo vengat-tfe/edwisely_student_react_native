@@ -85,6 +85,16 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       infoPlist: {
         UIFileSharingEnabled: true,
         LSSupportsOpeningDocumentsInPlace: true,
+        // Export compliance: the app uses only standard/exempt encryption (HTTPS/TLS,
+        // OS Keychain via expo-secure-store, Firebase over TLS) — no custom crypto. This
+        // declares the exemption so App Store Connect stops flagging "Missing Compliance"
+        // on every upload. Set to true only if proprietary/non-exempt encryption is added.
+        ITSAppUsesNonExemptEncryption: false,
+        // Bluetooth purpose string. react-native-permissions compiles its CoreBluetooth
+        // handler into the binary, so App Store review requires this key (ITMS-90683)
+        // even though it's referenced via that SDK. Declared here so it survives prebuild.
+        NSBluetoothAlwaysUsageDescription:
+          'Edwisely Student uses Bluetooth to connect with nearby devices.',
         // Let FCM deliver data pushes while backgrounded.
         ...(fb ? { UIBackgroundModes: ['remote-notification'] } : {}),
       },
