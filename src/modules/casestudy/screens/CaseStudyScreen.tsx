@@ -390,6 +390,9 @@ export const CaseStudyScreen = (): JSX.Element => {
   // evaluation/report sequence. timeoutEvaluating gates the "View my report" button until
   // the report is generated; the ref keeps the one-shot trigger idempotent.
   const [timedOut, setTimedOut] = useState(false);
+  // CSM-S06: true when the timeout screen was triggered by a faculty force-close (before the
+  // case's end_time), false for a genuine timer expiry. Drives which end screen renders.
+  const [closedByFaculty, setClosedByFaculty] = useState(false);
   const [timeoutEvaluating, setTimeoutEvaluating] = useState(false);
   const timedOutRef = useRef(false);
   // Individual AI credits exhausted → auto-submit the individual phase (no manual button).
@@ -497,6 +500,7 @@ export const CaseStudyScreen = (): JSX.Element => {
     useCallback(() => {
       setPhase('select');
       setTimedOut(false);
+      setClosedByFaculty(false);
       setTimeoutEvaluating(false);
       setIConcluded(false);
       setGConcluded(false);
@@ -965,6 +969,10 @@ export const CaseStudyScreen = (): JSX.Element => {
     if (timedOutRef.current) return;
     timedOutRef.current = true;
     groupStarting.current = true; // our sequence owns create_group_conversation now
+    // CSM-S06: "Time's up" is ONLY for a genuine end_time expiry. Any trigger that fires
+    // before end_time (the assessment_closed socket status or a force_submit reply) is a
+    // faculty force-close → render the web-parity "Assessment closed" screen instead.
+    setClosedByFaculty(!(tEnd !== null && Date.now() >= tEnd));
     setTimedOut(true);
     void runTimeoutEval(timedOutPhase);
   };
@@ -1616,29 +1624,40 @@ export const CaseStudyScreen = (): JSX.Element => {
     // them, then navigates to the report on tap.
     if (timedOut) {
       const grp = phase === 'group';
+      // CSM-S06: a faculty force-close (fired before end_time) shows the web-parity
+      // "Assessment closed" screen; a genuine end_time expiry keeps the "Time's up" screen.
+      const heading = closedByFaculty ? 'Assessment closed' : "Time's up";
       return (
         <View style={[styles.screen, { paddingTop: insets.top }]}>
           <PageHeader
-            title="Time's up"
+            title={heading}
             subtitle={c ? `${c.title} · ${grp ? 'group' : 'individual'} phase` : undefined}
             onBack={onBack}
           />
           <View style={styles.timeoutWrap}>
-            <View style={styles.timeoutIcon}>
-              <Icon.clock size={30} color={ST.warning} />
+            <View
+              style={[
+                styles.timeoutIcon,
+                closedByFaculty ? { backgroundColor: T.surfaceAlt } : null,
+              ]}
+            >
+              {closedByFaculty ? (
+                <Icon.lock size={30} color={T.muted} />
+              ) : (
+                <Icon.clock size={30} color={ST.warning} />
+              )}
             </View>
-            <Text style={styles.timeoutTitle}>Time&apos;s up</Text>
+            <Text style={styles.timeoutTitle}>{heading}</Text>
             <Text style={styles.timeoutBody}>
-              The case timer ran out, so your {grp ? 'group' : 'individual'} phase was submitted
-              automatically. Everything you contributed has been saved.
+              {closedByFaculty
+                ? 'Faculty has ended this assessment. Your responses have been saved.'
+                : `The case timer ran out, so your ${grp ? 'group' : 'individual'} phase was submitted automatically. Everything you contributed has been saved.`}
             </Text>
             <View style={styles.timeoutInfo}>
               <Text style={styles.timeoutInfoText}>
                 {timeoutEvaluating
                   ? 'Generating your report — this takes a few seconds.'
-                  : isSolo
-                    ? 'Your report is ready.'
-                    : 'Your report is ready.'}
+                  : 'Your report is ready.'}
               </Text>
             </View>
             <PrimaryButton
@@ -1729,6 +1748,10 @@ export const CaseStudyScreen = (): JSX.Element => {
         // Pin the confirmed selection (student_selection.is_selected === 1) to the top.
         .sort((a, b) => Number(!!b.selected) - Number(!!a.selected));
       const completed = cases.filter((x) => x.status === 'completed');
+      // CSM-S07: the case the server already has on record (student_selection). The Confirm
+      // button must stay disabled while the current pick equals it — it only re-enables once
+      // the student taps a DIFFERENT case to update their selection.
+      const confirmedId = cases.find((x) => x.selected)?.id ?? null;
       // Selection can't begin until the selection window opens.
       const selectionNotOpen = selStartMs !== null && now < selStartMs;
       const renderCard = (x: CaseItem, done: boolean): JSX.Element => {
@@ -1852,9 +1875,15 @@ export const CaseStudyScreen = (): JSX.Element => {
           )}
           <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
             <PrimaryButton
-              label={caseId ? 'Confirm this case' : 'Pick a case to continue'}
+              label={
+                !caseId
+                  ? 'Pick a case to continue'
+                  : caseId === confirmedId
+                    ? 'Case confirmed'
+                    : 'Confirm this case'
+              }
               icon={caseId ? 'check' : null}
-              disabled={!caseId || confirming}
+              disabled={!caseId || confirming || caseId === confirmedId}
               loading={confirming}
               onPress={() => void doConfirm()}
             />
@@ -2233,6 +2262,12 @@ export const CaseStudyScreen = (): JSX.Element => {
                   onChangeText={(v) => setInput(v.slice(0, CS_MAX))}
                   maxLength={CS_MAX}
                   multiline
+                  // CSM-S03: no autocorrect / autocomplete / spellcheck suggestions while attempting.
+                  autoCorrect={false}
+                  spellCheck={false}
+                  autoComplete="off"
+                  // CSM-S04: hide the cut/copy/paste context menu (both platforms).
+                  contextMenuHidden
                   editable={!aiTyping && !gNoCreditBlock}
                   placeholder={
                     aiTyping
@@ -2261,8 +2296,10 @@ export const CaseStudyScreen = (): JSX.Element => {
               <View style={styles.rowBetween}>
                 <Touchable
                   accessibilityLabel={`Submit ${isI ? 'individual' : 'group'}`}
+                  // Disable Submit while the AI reply is being fetched, mirroring the send button.
+                  disabled={aiTyping}
                   onPress={() => setConfirmSubmit(isI ? 'individual' : 'group')}
-                  style={styles.submitChip}
+                  style={[styles.submitChip, aiTyping ? { opacity: 0.5 } : null]}
                 >
                   <Icon.check size={13} color={TONE.solid} />
                   <Text style={styles.submitChipText}>Submit {isI ? 'individual' : 'group'}</Text>

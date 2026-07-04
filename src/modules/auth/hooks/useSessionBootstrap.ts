@@ -4,6 +4,11 @@
 //   getProfile network-fails -> fall back to cached profile (offline), else guest
 //   no token -> guest
 // RootNavigator shows the Splash while status is 'unknown'.
+//
+// INVARIANT (auth flows never cache): profile is ALWAYS fetched fresh on launch — the
+// stored (MMKV) profile is an OFFLINE-ONLY fallback and is NEVER served while online. Don't
+// add a staleTime/optimistic-cached-render path here. If auth reads ever move to React Query,
+// use staleTime:0 + gcTime:0 + refetchOnReconnect:false (see [[auth-no-cache]]).
 import { useEffect } from 'react';
 
 import { ApiError } from '@core/api';
