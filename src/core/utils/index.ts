@@ -15,6 +15,8 @@ export {
 export type { DialogRequest, DialogButton, DialogRole, ConfirmOptions } from './alert';
 export { showLoader, hideLoader, withLoader, registerLoaderHandler } from './loader';
 export type { LoaderCommand } from './loader';
+export { showNotification, setNotificationHandler } from './notification';
+export type { InAppNotification } from './notification';
 export { ensureOnline, isOnline, showOfflineAlert, OFFLINE_MESSAGE } from './offline';
 export { downloadToDevice } from './download';
 export type { DownloadToDeviceOptions } from './download';

@@ -153,5 +153,7 @@ stubs (`auth`, `firestore`, `messaging`, `analytics`, `crashlytics`,
 - `ADDING_A_FEATURE.md` — **the playbook for building a feature** from a prototype +
   API doc (every developer follows this exactly).
 - `LOCAL_BUILD.md` — **new-machine setup → run → signed release** (Android, full detail).
+- `FIREBASE.md` — **Firebase setup & usage** (FCM · Crashlytics · Firestore): console
+  steps for Android + iOS, where the config files go, and how modules use the seam.
 - `CONVENTIONS.md` — the rules every module follows (read first).
 - `MODULE_PROMPT.md` — paste-in prompt for generating a module outside Claude Code.

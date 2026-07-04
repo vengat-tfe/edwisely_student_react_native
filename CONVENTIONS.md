@@ -211,6 +211,29 @@ Every failed `useQuery`/`useMutation` is normalized to an `ApiError` and shown
   `useQuery({ queryKey, queryFn, meta: { silent: true } })` — then render your own
   `<ErrorState error onRetry />`. Use this rarely; the global popup is the default.
 
+## Firebase — one seam, `@core/firebase`, no duplication
+
+All Firebase (FCM messaging, Crashlytics, Firestore read/write/**listen**) is defined
+ONCE behind typed wrappers in `src/core/firebase`. Modules call
+`firebase.<service>.<method>()` from `@core/firebase`; importing a
+`@react-native-firebase/*` SDK inside a module is **banned by ESLint**. Any
+Firestore/Firebase task — in any module, by any developer — uses this seam. There is
+exactly one implementation of each Firebase concern; never add a second call path.
+
+- **Firestore**: `getDoc / setDoc / deleteDoc / queryCollection` (one-shot) +
+  `onDoc / onCollection` (real-time listeners → return the unsubscribe from the effect
+  cleanup).
+- **Crashlytics**: tracks **fatal crashes + ANRs only** (automatic). Non-fatal reporting
+  is intentionally OFF — `logger.error` logs but does not forward to Crashlytics; don't
+  add `recordError` calls. `setUserId` is wired once in `RootNavigator`.
+- **Messaging**: `requestPermission / getToken / onMessage`.
+- **Need a method the wrapper lacks?** Extend the seam (interface in `types.ts` → real
+  impl in `*.rnfb.ts` with the lazy-require guard → no-op in the stub). Don't reach
+  around it.
+
+Console setup (Android + iOS), where the per-brand `google-services.json` /
+`GoogleService-Info.plist` go, and full usage examples: **`FIREBASE.md`**.
+
 ## Loading states — one standard loader, follow it in every module
 
 Use the shared `@core/components` loaders. **Never** build a per-module loader/overlay
