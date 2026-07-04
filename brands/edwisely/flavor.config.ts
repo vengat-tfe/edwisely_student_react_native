@@ -30,6 +30,8 @@ export const flavorConfig = defineFlavor({
     'profile',
     'attendance',
     'gocode',
+    'catchup',
+    'outcomes',
     'course',
     'assignment',
     'planner',
@@ -38,6 +40,7 @@ export const flavorConfig = defineFlavor({
     'assessments',
     'coding-assessment',
     'activitywall',
+    'help',
   ],
   // NOTE: base URL is environment-driven (see @core/config/environments), not here.
   featureFlags: { biometricLogin: true, offlineBanner: true },

@@ -98,13 +98,8 @@ const GROUPS: NavGroup[] = [
     label: 'Insights',
     icon: Icon.bulb,
     items: [
-      { label: 'Catch up tracks', icon: Icon.bulb, k: 'catchup', m: soon('Catch up tracks') },
-      {
-        label: 'Remedial outcomes',
-        icon: Icon.target,
-        k: 'remedial',
-        m: soon('Remedial outcomes'),
-      },
+      { label: 'Catch up tracks', icon: Icon.bulb, k: 'catchup' },
+      { label: 'Logs & outcomes', icon: Icon.target, k: 'outcomes' },
     ],
   },
 ];
@@ -245,11 +240,7 @@ export const NavDrawer = ({
             icon={Icon.sparkles}
             onPress={() => pick('whatsnew', soon("What's new"))}
           />
-          <Flat
-            label="Help center"
-            icon={Icon.info}
-            onPress={() => pick('help', soon('Help center'))}
-          />
+          <Flat label="Help center" icon={Icon.info} onPress={() => pick('help')} />
           <Flat
             label="Log out"
             icon={Icon.shield}

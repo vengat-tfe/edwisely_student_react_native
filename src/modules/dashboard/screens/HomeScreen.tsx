@@ -67,7 +67,10 @@ const ROUTE: Record<string, string> = {
   projects: 'projects',
   attendance: 'attendance',
   gocode: 'gocode',
+  catchup: 'catchup',
+  outcomes: 'outcomes',
   profile: 'profile',
+  help: 'help',
 };
 
 // Which Home section(s) a visit to a given target can change → refetched (silently) ONLY
