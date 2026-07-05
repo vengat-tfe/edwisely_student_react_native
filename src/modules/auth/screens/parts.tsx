@@ -205,16 +205,17 @@ export const securePasswordProps: Partial<TextInputProps> = {
  * still moves freely. No-op on Android.
  */
 export const SecureTextField = forwardRef<TextInput, React.ComponentProps<typeof TextField>>(
-  ({ value, onChangeText, onFocus, ...props }, ref) => {
-    // iOS selects the WHOLE value when a secureTextEntry field regains focus, so the next
-    // Backspace deletes everything. Fix: while "pinned" (from focus until the first edit)
-    // keep the caret controlled at the END of the current text — recomputed each render so
-    // it can't be a stale range. Releasing only on the first edit (not on selectionChange)
-    // keeps the lock in place through iOS's late auto-select. No-op on Android.
-    const [pinned, setPinned] = useState(false);
+  ({ value, onChangeText, onFocus, onSelectionChange, ...props }, ref) => {
+    // iOS-only bug: when a `secureTextEntry` field REGAINS focus, iOS selects the ENTIRE
+    // value, so the next Backspace deletes everything instead of one character. Fix: force
+    // the caret to the END of the text on focus (nothing selected), then release control on
+    // the first selectionChange so the cursor still moves freely afterwards. No-op on Android
+    // (selection is only controlled while `ios`, so normal typing/backspace is untouched).
+    const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(
+      undefined,
+    );
     const [, force] = useState(0);
     const ios = Platform.OS === 'ios';
-    const end = (value ?? '').length;
 
     const handleChange = (text: string): void => {
       // Passwords never contain whitespace — strip it everywhere (start/middle/end).
@@ -223,7 +224,6 @@ export const SecureTextField = forwardRef<TextInput, React.ComponentProps<typeof
       // no-op → no re-render → a typed space would linger in the native field. Force
       // a render so RN reconciles the controlled value back onto the native text.
       force((n) => n + 1);
-      if (pinned) setPinned(false); // first edit done → let the caret move freely
     };
 
     return (
@@ -233,12 +233,19 @@ export const SecureTextField = forwardRef<TextInput, React.ComponentProps<typeof
         {...securePasswordProps}
         {...props}
         onChangeText={handleChange}
-        // Caret pinned to the end on iOS from focus until the first edit (overrides iOS's
-        // select-all-on-refocus); uncontrolled otherwise so the caret moves normally.
-        selection={ios && pinned ? { start: end, end } : undefined}
+        // Controlled only on iOS, and only for the render right after focus.
+        selection={ios ? selection : undefined}
         onFocus={(e) => {
-          if (ios) setPinned(true);
+          if (ios) {
+            const end = (value ?? '').length;
+            setSelection({ start: end, end });
+          }
           onFocus?.(e);
+        }}
+        onSelectionChange={(e) => {
+          // Release our forced caret once it's applied so the user can move freely.
+          if (ios && selection) setSelection(undefined);
+          onSelectionChange?.(e);
         }}
       />
     );
