@@ -1,16 +1,21 @@
 // Ticket detail — status + message thread + reply bar (open tickets only).
-// 1:1 with the prototype (`view === 'ticket'`); reply uses local echo (no API).
+// 1:1 with the prototype (`view === 'ticket'`); now Freshdesk-backed: the thread
+// polls, reply/close go through the real API (with optimistic updates).
 import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Touchable } from '@core/components';
+import { showToast } from '@core/utils';
+
 import { Avatar, PageHeader, SendButton, StatusPill } from '../components';
-import { HELP_TICKETS } from '../data/help';
-import { FONTS, inkOn, T, TONE, TONE2, ticketStatusMeta } from '../theme';
-import type { HelpStackParamList, TicketMessage } from '../types';
+import { useCloseTicket, useReplyTicket, useTicketDetail } from '../hooks/useTickets';
+import { Icon } from '../Icons';
+import { FONTS, inkOn, PRIMARY, T, TONE, TONE2, ticketStatusMeta } from '../theme';
+import type { HelpStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<HelpStackParamList, 'TicketDetail'>;
 type Rt = RouteProp<HelpStackParamList, 'TicketDetail'>;
@@ -18,22 +23,58 @@ type Rt = RouteProp<HelpStackParamList, 'TicketDetail'>;
 export const TicketDetailScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
-  const { ticketId } = useRoute<Rt>().params;
-  const ticket = HELP_TICKETS.find((t) => t.id === ticketId);
+  const { numericId, subject } = useRoute<Rt>().params;
 
-  const [messages, setMessages] = useState<TicketMessage[]>(() => ticket?.messages ?? []);
+  // Poll every 15s so agent replies show up without leaving the screen.
+  const { data: ticket, isLoading } = useTicketDetail(numericId, { refetchInterval: 15_000 });
+  const replyMutation = useReplyTicket(numericId);
+  const closeMutation = useCloseTicket(numericId);
   const [reply, setReply] = useState('');
-
-  if (!ticket) return <View style={styles.fill} />;
-
-  const st = ticketStatusMeta(ticket.status);
 
   const send = (): void => {
     const body = reply.trim();
     if (!body) return;
-    setMessages((prev) => [...prev, { who: 'You', when: 'now', body }]);
     setReply('');
+    replyMutation.mutate(
+      { body, requesterId: ticket?.requesterId },
+      { onError: () => showToast('Reply failed to send. Please try again.') },
+    );
   };
+
+  if (isLoading && !ticket) {
+    return (
+      <View style={styles.fill}>
+        <PageHeader
+          topInset={insets.top}
+          title={`TK-${numericId}`}
+          subtitle={subject}
+          onBack={() => navigation.goBack()}
+        />
+        <View style={styles.center}>
+          <ActivityIndicator color={PRIMARY} />
+        </View>
+      </View>
+    );
+  }
+
+  if (!ticket) {
+    return (
+      <View style={styles.fill}>
+        <PageHeader
+          topInset={insets.top}
+          title={`TK-${numericId}`}
+          subtitle={subject}
+          onBack={() => navigation.goBack()}
+        />
+        <View style={styles.center}>
+          <Text style={styles.emptyText}>This ticket could not be loaded.</Text>
+        </View>
+      </View>
+    );
+  }
+
+  const st = ticketStatusMeta(ticket.status);
+  const isOpen = ticket.status !== 'resolved';
 
   return (
     <KeyboardAvoidingView style={styles.fill} behavior="padding">
@@ -52,16 +93,30 @@ export const TicketDetailScreen = (): JSX.Element => {
           <Text style={styles.metaText}>
             {ticket.cat} · updated {ticket.updated}
           </Text>
+          {isOpen ? (
+            <Touchable
+              accessibilityLabel="Close ticket"
+              onPress={() =>
+                closeMutation.mutate(undefined, {
+                  onError: () => showToast('Could not close the ticket.'),
+                })
+              }
+              style={styles.closeChip}
+            >
+              <Icon.check size={13} color={T.muted} />
+              <Text style={styles.closeChipText}>Close</Text>
+            </Touchable>
+          ) : null}
         </View>
 
-        {messages.map((m, i) => {
+        {ticket.messages.map((m, i) => {
           const staff = !!m.staff;
           return (
             <View
               key={`${m.who}-${i}`}
               style={[styles.msgRow, { flexDirection: staff ? 'row' : 'row-reverse' }]}
             >
-              <Avatar initials={staff ? 'SP' : 'AM'} size={32} tone={staff ? TONE2 : TONE} />
+              <Avatar initials={staff ? 'SP' : 'ME'} size={32} tone={staff ? TONE2 : TONE} />
               <View style={styles.msgBody}>
                 <View style={[styles.msgHead, { flexDirection: staff ? 'row' : 'row-reverse' }]}>
                   <Text style={styles.msgWho}>{m.who}</Text>
@@ -85,7 +140,7 @@ export const TicketDetailScreen = (): JSX.Element => {
         })}
       </ScrollView>
 
-      {ticket.status === 'open' ? (
+      {isOpen ? (
         <View style={[styles.replyBar, { paddingBottom: 10 + insets.bottom }]}>
           <TextInput
             value={reply}
@@ -105,8 +160,22 @@ export const TicketDetailScreen = (): JSX.Element => {
 
 const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: T.bg },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
+  emptyText: { fontFamily: FONTS.sans, fontSize: 13.5, color: T.muted, textAlign: 'center' },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  metaText: { fontFamily: FONTS.mono, fontSize: 11.5, color: T.mutedSoft },
+  metaText: { flex: 1, fontFamily: FONTS.mono, fontSize: 11.5, color: T.mutedSoft },
+  closeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 999,
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    backgroundColor: T.surface,
+  },
+  closeChipText: { fontFamily: FONTS.sansSemibold, fontSize: 11.5, color: T.muted },
   msgRow: { alignItems: 'flex-start', gap: 10 },
   msgBody: { maxWidth: '80%' },
   msgHead: { alignItems: 'center', gap: 7, marginBottom: 3 },

@@ -1,6 +1,6 @@
-// Fake Help Center data — transcribed 1:1 from the prototype (NO API yet).
-// Replace with a service (services/helpApi.ts) once endpoints exist.
-import type { HelpDoc, HelpFaq, HelpTicket } from '../types';
+// Fake Help Center data — FAQs + feature-guide docs only (still local, no API).
+// Tickets are now real (Freshdesk): see hooks/useTickets.ts + services/.
+import type { HelpDoc, HelpFaq } from '../types';
 
 export const HELP_FAQS: HelpFaq[] = [
   {
@@ -101,48 +101,5 @@ export const HELP_DOCS: HelpDoc[] = [
     desc: 'Setting weekly goals and tracking tasks.',
     icon: 'calendarCheck',
     cat: 'Your account',
-  },
-];
-
-export const HELP_TICKETS: HelpTicket[] = [
-  {
-    id: 'TK-1042',
-    subject: 'Marksheet not showing for Sem 4',
-    status: 'open',
-    updated: '2h ago',
-    cat: 'Academics',
-    messages: [
-      {
-        who: 'You',
-        when: '1d ago',
-        body: 'My Semester 4 marksheet is missing from the documents section.',
-      },
-      {
-        who: 'Support',
-        when: '2h ago',
-        body: 'Thanks for reporting — we have escalated this to the examination cell and will update you shortly.',
-        staff: true,
-      },
-    ],
-  },
-  {
-    id: 'TK-1031',
-    subject: 'Unable to join Robotics Workshop channel',
-    status: 'resolved',
-    updated: '3d ago',
-    cat: 'Discussions',
-    messages: [
-      {
-        who: 'You',
-        when: '4d ago',
-        body: 'I requested to join the Robotics Workshop channel but cannot see it.',
-      },
-      {
-        who: 'Support',
-        when: '3d ago',
-        body: 'Your request was approved — the channel should now appear under Discussions.',
-        staff: true,
-      },
-    ],
   },
 ];

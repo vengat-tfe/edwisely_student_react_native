@@ -59,10 +59,19 @@ export const inkOn = (hex: string): string => {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.3 ? '#1A1A17' : '#FFFFFF';
 };
 
-/** Ticket status → pill color pair + label (prototype `stMeta`). */
+/** Ticket status → pill color pair + label (prototype `stMeta`, extended for the
+ *  Freshdesk statuses: pending / waiting map onto the "open" plum look). */
 export const ticketStatusMeta = (
-  status: 'open' | 'resolved',
-): { fg: string; bg: string; label: string } =>
-  status === 'resolved'
-    ? { fg: ST.success, bg: ST.successSoft, label: 'Resolved' }
-    : { fg: TONE.ink, bg: TONE.soft, label: 'Open' };
+  status: 'open' | 'pending' | 'waiting' | 'resolved',
+): { fg: string; bg: string; label: string } => {
+  switch (status) {
+    case 'resolved':
+      return { fg: ST.success, bg: ST.successSoft, label: 'Resolved' };
+    case 'pending':
+      return { fg: ST.warning, bg: ST.warningSoft, label: 'Pending' };
+    case 'waiting':
+      return { fg: TONE.ink, bg: TONE.soft, label: 'Waiting' };
+    default:
+      return { fg: TONE.ink, bg: TONE.soft, label: 'Open' };
+  }
+};

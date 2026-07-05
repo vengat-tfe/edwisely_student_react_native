@@ -125,6 +125,17 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       appBrand: brand,
       appEnv: process.env.APP_ENV ?? 'staging', // 'staging' | 'production'
       eas: { projectId: process.env.EAS_PROJECT_ID ?? '' },
+      // Freshdesk Help Center creds (from .env / EAS secrets). Direct-from-app,
+      // so these are embedded in the bundle. Consumed via @core/config/env.
+      freshdesk: {
+        domain: process.env.FRESHDESK_DOMAIN ?? '',
+        apiKey: process.env.FRESHDESK_API_KEY ?? '',
+      },
+      // Freshchat webchat widget ("Chat with us"). Consumed via @core/config/env.
+      freshchat: {
+        scriptSrc: process.env.FRESHCHAT_SCRIPT_SRC ?? '',
+        widgetId: process.env.FRESHCHAT_WIDGET_ID ?? '',
+      },
     },
   };
 };

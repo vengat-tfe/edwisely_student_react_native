@@ -1,18 +1,22 @@
 // Help Center home — quick actions, search, feature guides (by category) and an
 // FAQ accordion. 1:1 with the prototype (section 15, `view === 'home'`).
 import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
+import { showToast } from '@core/utils';
 
+import { ChatDialog } from '../components/ChatDialog';
 import { PageHeader, SecHead } from '../components';
-import { HELP_DOCS, HELP_FAQS, HELP_TICKETS } from '../data/help';
+import { HELP_DOCS, HELP_FAQS } from '../data/help';
+import { useCreateTicket, useTicketsList } from '../hooks/useTickets';
 import { Icon } from '../Icons';
+import { RaiseTicketModal } from '../RaiseTicketModal';
 import { FONTS, PRIMARY, T, TONE, TONE2, type Tone } from '../theme';
-import type { HelpStackParamList } from '../types';
+import type { HelpStackParamList, RaiseTicketDraft } from '../types';
 
 type Nav = NativeStackNavigationProp<HelpStackParamList, 'HelpHome'>;
 
@@ -27,8 +31,22 @@ interface QuickAction {
 export const HelpHomeScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
+  const { tickets } = useTicketsList();
+  const createTicket = useCreateTicket();
   const [q, setQ] = useState('');
   const [openFaq, setOpenFaq] = useState<string | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  // Freshchat widget as a floating overlay popup (Faculty parity) — kept mounted so
+  // the WebView PRELOADS in the background and opening is instant.
+  const [chatOpen, setChatOpen] = useState(false);
+
+  const handleRaise = (draft: RaiseTicketDraft): void => {
+    setFormOpen(false);
+    createTicket.mutate(draft, {
+      onSuccess: (t) => navigation.navigate('TicketList', { raisedId: t.id }),
+      onError: () => showToast('Could not raise the ticket. Please try again.'),
+    });
+  };
 
   const ql = q.trim().toLowerCase();
   const docs = ql
@@ -43,18 +61,18 @@ export const HelpHomeScreen = (): JSX.Element => {
       sub: 'Online now',
       icon: 'chat',
       tone: TONE2,
-      onPress: () => navigation.navigate('SupportChat'),
+      onPress: () => setChatOpen(true),
     },
     {
       label: 'Raise a ticket',
       sub: 'Track to resolution',
       icon: 'docs',
       tone: TONE,
-      onPress: () => navigation.navigate('TicketList'),
+      onPress: () => setFormOpen(true),
     },
     {
       label: 'My tickets',
-      sub: `${HELP_TICKETS.length} active`,
+      sub: `${tickets.length} active`,
       icon: 'bell',
       tone: TONE2,
       onPress: () => navigation.navigate('TicketList'),
@@ -203,12 +221,47 @@ export const HelpHomeScreen = (): JSX.Element => {
           </View>
         ) : null}
       </ScrollView>
+      <RaiseTicketModal
+        visible={formOpen}
+        onClose={() => setFormOpen(false)}
+        onSubmit={handleRaise}
+      />
+      {/* Persistent floating chat launcher — fixed bottom-right, doesn't scroll (Faculty parity). */}
+      <Touchable
+        accessibilityLabel="Chat with us"
+        onPress={() => setChatOpen(true)}
+        style={[styles.fab, { bottom: insets.bottom + 20 }]}
+      >
+        <Icon.chat size={24} color="#FFFFFF" />
+      </Touchable>
+
+      {/* Freshchat widget — floating popup overlay (last child = on top), Faculty parity. */}
+      <ChatDialog visible={chatOpen} onClose={() => setChatOpen(false)} />
     </View>
   );
 };
 
 const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: T.bg },
+  fab: {
+    position: 'absolute',
+    right: 18,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: PRIMARY,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Platform.select({
+      android: { elevation: 6 },
+      ios: {
+        shadowColor: '#000',
+        shadowOpacity: 0.2,
+        shadowRadius: 8,
+        shadowOffset: { width: 0, height: 3 },
+      },
+    }),
+  },
   actionRow: { flexDirection: 'row', gap: 10 },
   actionCard: {
     flex: 1,

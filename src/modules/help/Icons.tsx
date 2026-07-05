@@ -32,6 +32,8 @@ export const Icon = {
   chevronDown: make(p('M6 9l6 6 6-6')),
   arrowRight: make(p('M5 12h14M13 6l6 6-6 6')),
   plus: make(p('M12 5v14M5 12h14')),
+  x: make(p('M6 6l12 12M18 6l-12 12')),
+  check: make(p('M20 6L9 17l-5-5')),
   search: make((c, sw) => (
     <>
       <Circle cx={11} cy={11} r={7} stroke={c} strokeWidth={sw} />
