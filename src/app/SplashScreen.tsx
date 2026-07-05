@@ -38,7 +38,9 @@ export const SplashScreen = (): JSX.Element => {
       <View style={styles.center}>
         <Image source={brandLogo} style={styles.logo} resizeMode="contain" />
       </View>
-      {fcmToken ? (
+      {/* DEV-ONLY: the FCM token is shown (selectable) so it can be copied on-device during
+          development. NEVER shown in a production/release build — __DEV__ is false there. */}
+      {__DEV__ && fcmToken ? (
         <Text selectable style={[styles.fcm, { color: theme.colors.textMuted }]}>
           FCM: {fcmToken}
         </Text>
