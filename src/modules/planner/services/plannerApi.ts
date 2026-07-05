@@ -228,6 +228,26 @@ export const plannerApi = {
       return [...active, ...completed];
     }),
 
+  /**
+   * Keys (`"<activity_type>:<activity_id>"`) of every task that was created FROM an activity —
+   * so a caller (e.g. the Activity Wall) can mark those activities as already-planned (✓, not +)
+   * and block duplicate adds. Reads the same getTasksData; only tasks carrying BOTH ids count.
+   */
+  getPlannedActivityKeys: (): Promise<string[]> =>
+    api.get<Envelope<TasksDataDTO>>('/my-planner/getTasksData').then((res) => {
+      const d = res?.data;
+      const all: (TaskDTO | CompletedTaskDTO)[] = [
+        ...(d?.tasks?.today ?? []),
+        ...(d?.tasks?.tomorrow ?? []),
+        ...(d?.tasks?.this_week ?? []),
+        ...(d?.tasks?.later ?? []),
+        ...(d?.completed ?? []),
+      ];
+      return all
+        .filter((t) => t?.activity_type != null && t?.activity_id != null)
+        .map((t) => `${t.activity_type}:${t.activity_id}`);
+    }),
+
   /** action:"insert" — create (no taskId) or edit (taskId). Returns the PlanItem. */
   insertTask: (input: TaskInsertInput): Promise<{ item: PlanItem; message: string }> =>
     api
@@ -239,6 +259,14 @@ export const plannerApi = {
         ...(input.taskId != null ? { task_id: input.taskId } : {}),
         // bucket_hint only applies to a fresh insert (edit/task_id doesn't save it).
         ...(input.taskId == null && input.bucketHint ? { bucket_hint: input.bucketHint } : {}),
+        // Activity backlink — only on a fresh insert FROM an activity (features.id + activity PK).
+        // Backend stamps student_activity_tracker.task_id off these.
+        ...(input.taskId == null && input.activityType != null
+          ? { activity_type: input.activityType }
+          : {}),
+        ...(input.taskId == null && input.activityId != null
+          ? { activity_id: input.activityId }
+          : {}),
       })
       .then((res) => ({ item: mapTaskResponse(res.data), message: res?.message ?? '' })),
 

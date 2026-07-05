@@ -25,8 +25,9 @@ import { FONTS, inkOn, ORANGE, PRIMARY, ST, T, TEAL, toneOf, type ToneKey } from
 
 const lh = (size: number, ratio: number): number => Math.round(size * ratio);
 
-// Fixed width of the WallDropdown menu (used to right-align it under its trigger).
-const MENU_WIDTH = 220;
+// Fixed width of the WallDropdown menu (used to right-align it under its trigger). Wide enough
+// to show full type/test names on one line (was 220 → some names wrapped/looked truncated).
+const MENU_WIDTH = 268;
 
 /* ───────────────────────── Page header ───────────────────────── */
 export function PageHeader({

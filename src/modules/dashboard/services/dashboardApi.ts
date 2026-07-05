@@ -245,7 +245,9 @@ interface RawLiveActivity {
   marks?: number | null;
 }
 const mapLive = (r: RawLiveActivity | null): import('../types').LiveActivity | null =>
-  r
+  // An empty object `{}` (no activity_id) means "no live activity" → null (hide the banner),
+  // not an empty "ONGOING · tap to open" card.
+  r && r.activity_id
     ? {
         activityId: r.activity_id,
         featureId: r.feature_id,

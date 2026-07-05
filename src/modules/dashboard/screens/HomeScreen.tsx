@@ -77,7 +77,10 @@ const ROUTE: Record<string, string> = {
 // when the student comes back from that specific target. Targets not listed here (personality,
 // projects, profile, …) have no matching Home section, so returning refetches nothing.
 const ROUTE_SECTION: Record<string, string[]> = {
-  planner: ['my_planner'],
+  // Adding/completing a task in the planner changes both the planner list AND the `tasks_due`
+  // KPI in the stats row → refetch both silently on return (else the count stayed stale until
+  // the app was restarted).
+  planner: ['my_planner', 'stats'],
   wall: ['faculty_feed', 'live_activity'],
   challenges: ['challenges'],
   timetable: ['today_timetable'],
@@ -509,7 +512,7 @@ export const HomeScreen = (): JSX.Element => {
                   <Text style={styles.upnextEnd}>{focus.end}</Text>
                 </View>
                 <View style={styles.upnextDivider} />
-                <View style={{ flex: 1 }}>
+                <View style={styles.upnextMid}>
                   <Text style={styles.upnextCourse} numberOfLines={1}>
                     {focus.course}
                   </Text>
@@ -521,7 +524,9 @@ export const HomeScreen = (): JSX.Element => {
                     </Text>
                     <View style={styles.roomRow}>
                       <Icon.flag size={11} color={T.mutedSoft} />
-                      <Text style={styles.roomText}>{focus.room}</Text>
+                      <Text style={styles.roomText} numberOfLines={1}>
+                        {focus.room}
+                      </Text>
                     </View>
                   </View>
                 </View>
@@ -1226,6 +1231,10 @@ const styles = StyleSheet.create({
   upnextStart: { fontSize: 19, fontFamily: FONTS.monoBold, color: T.ink, lineHeight: 20 },
   upnextEnd: { fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 2 },
   upnextDivider: { width: 1, alignSelf: 'stretch', backgroundColor: T.lineSoft },
+  // minWidth:0 lets this flex column actually shrink (RN flex children default to min-width:auto,
+  // which was pushing the course/room past the countdown pill → overlap). Pairs with countdown's
+  // flexShrink:0 so the pill always keeps its full width and the middle yields instead.
+  upnextMid: { flex: 1, minWidth: 0 },
   upnextCourse: { fontSize: 14.5, fontFamily: FONTS.sansBold, color: T.ink },
   upnextMeta: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
   modeChip: {
@@ -1238,8 +1247,8 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     overflow: 'hidden',
   },
-  roomRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  roomText: { fontSize: 11.5, color: T.muted },
+  roomRow: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1, minWidth: 0 },
+  roomText: { fontSize: 11.5, color: T.muted, flexShrink: 1 },
   countdown: {
     fontSize: 10.5,
     fontFamily: FONTS.monoBold,
@@ -1247,6 +1256,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     borderRadius: 999,
     overflow: 'hidden',
+    flexShrink: 0,
   },
   // faculty
   facCard: {

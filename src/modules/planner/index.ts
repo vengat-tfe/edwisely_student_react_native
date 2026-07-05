@@ -14,4 +14,4 @@ export default plannerModule;
 // the dashboard Home to check/uncheck its "Today's to-do" tasks against the same backend.
 export { plannerApi } from './services/plannerApi';
 
-export type { PlannerStackParamList } from './types';
+export type { PlannerStackParamList, BucketHint } from './types';

@@ -1,6 +1,7 @@
 // Home sections (set 2): Personality nudge, Live survey, Daily challenge, Your
 // momentum, Your plan — transcribed 1:1 from the prototype. Each takes `go` for
 // navigation/toast; data comes from the FAKE dashboardApi via props.
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
@@ -9,6 +10,7 @@ import { ensureOnline, hideLoader, showLoader, showToast } from '@core/utils';
 import { plannerApi } from '@modules/planner';
 
 import { GradientFill, HexDecor, HexIcon, Ring, SubHead } from './primitives';
+import { dashboardKeys } from '../hooks/useDashboard';
 import { Icon } from '../Icons';
 import { C, FONTS, inkOn, ST, T } from '../theme';
 import type { ChallengeItem, LiveActivity, MomentumItem, PlanData, PlanTask } from '../types';
@@ -172,6 +174,7 @@ export const MomentumSection = ({ items }: { items: MomentumItem[] }): JSX.Eleme
 
 // ── Your plan & today's to-do ──
 export const PlanSection = ({ plan, go }: { plan: PlanData; go: Go }): JSX.Element => {
+  const qc = useQueryClient();
   const [done, setDone] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(plan.tasks.map((t) => [t.id, t.done])),
   );
@@ -200,6 +203,12 @@ export const PlanSection = ({ plan, go }: { plan: PlanData; go: Go }): JSX.Eleme
     showLoader(next ? 'Completing…' : 'Reverting…');
     plannerApi
       .updateTaskStatus(taskId, next ? 'completed' : 'incomplete')
+      .then(() => {
+        // Completing/reverting a task changes the planner ring AND the `tasks_due` KPI in the
+        // stats row → silently revalidate both so the count updates without an app restart.
+        void qc.invalidateQueries({ queryKey: dashboardKeys.section('my_planner') });
+        void qc.invalidateQueries({ queryKey: dashboardKeys.section('stats') });
+      })
       .catch(() => {
         setDone((d) => ({ ...d, [t.id]: !next }));
         showToast('Could not update the task');

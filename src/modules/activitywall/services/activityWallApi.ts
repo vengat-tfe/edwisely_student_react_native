@@ -88,7 +88,10 @@ const mapCounts = (c?: RawCounts): WallCounts => ({
 const actionFor = (a: RawActivity): string => {
   switch (a.phase) {
     case 'ongoing':
-      return a.attempted && !a.submitted ? 'Resume' : 'Start';
+      // Already submitted while the window is still open → not "Start" (bug: Start stayed enabled
+      // after completing/submitting). Attempted-but-not-submitted → Resume; else Start.
+      if (a.submitted) return 'Submitted';
+      return a.attempted ? 'Resume' : 'Start';
     case 'upcoming':
       return 'Upcoming';
     case 'pending_review':
