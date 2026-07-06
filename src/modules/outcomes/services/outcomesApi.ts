@@ -5,7 +5,7 @@
 import { apiFor } from '@core/api';
 import { pickByEnv } from '@core/config/env';
 
-import type { ApiEnvelope, ImproveLogData } from '../types';
+import type { ApiEnvelope, ImproveLogData, LogTab } from '../types';
 
 // STUDENT remediation Lambda. Only the trailing stage differs (/test vs /prod).
 const STUDENT_BASE_URL = pickByEnv({
@@ -18,7 +18,14 @@ const sc = apiFor(STUDENT_BASE_URL);
 const unwrap = <T>(envelope: ApiEnvelope<T>): T => envelope.data;
 
 export const outcomesApi = {
-  /** GET /getImproveLog — stats + the student's remediation-track outcome log. */
-  getImproveLog: (): Promise<ImproveLogData> =>
-    sc.get<ApiEnvelope<ImproveLogData>>('/getImproveLog').then(unwrap),
+  /**
+   * GET /getImproveLog[?tab=] — stats + the outcome log. The web app omits the
+   * param for 'all' and sends tab=from_insights / tab=my_practice for the filters.
+   */
+  getImproveLog: (tab: LogTab = 'all'): Promise<ImproveLogData> =>
+    sc
+      .get<
+        ApiEnvelope<ImproveLogData>
+      >('/getImproveLog', tab === 'all' ? undefined : { params: { tab } })
+      .then(unwrap),
 };

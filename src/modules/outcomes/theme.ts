@@ -73,5 +73,7 @@ export const LOG_STATUS: Record<string, StatusMeta> = {
   in_progress: { label: 'In progress', color: C.orange.solid, soft: C.orange.soft, icon: 'clock' },
   'no-change': { label: 'No change', color: T.muted, soft: T.surfaceAlt, icon: 'minus' },
   pending: { label: 'Pending', color: T.muted, soft: T.surfaceAlt, icon: 'flag' },
-  declined: { label: 'Dismissed', color: ST.danger, soft: `${ST.danger}14`, icon: 'x' },
+  declined: { label: 'Declined', color: ST.danger, soft: `${ST.danger}14`, icon: 'arrowDown' },
+  /** Insight raised but never acted on (web shows NOT ACTED). */
+  not_acted: { label: 'Not acted', color: T.mutedSoft, soft: T.surfaceAlt, icon: 'clock' },
 };

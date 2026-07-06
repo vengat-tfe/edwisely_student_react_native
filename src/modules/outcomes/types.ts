@@ -3,7 +3,8 @@ export type OutcomesStackParamList = {
   OutcomesHome: undefined;
 };
 
-// ── Student remediation API (FRONTEND_HANDOFF §S7 getImproveLog) ─────
+// ── Student remediation API — GET /getImproveLog (shape verified against the
+// web app: rows are `track` (catch-ups run) and `insight` (things raised)) ──
 /** Every response is wrapped; services unwrap `.data`. Branch on `status`, not HTTP. */
 export interface ApiEnvelope<T> {
   status: number;
@@ -25,24 +26,47 @@ export type TrackProgressStatus =
   | 'completed'
   | 'stuck'
   | (string & {});
-export type LogSource = 'self' | 'faculty';
 
-export interface ImproveLogRow {
-  track_id: number;
-  title: string;
-  status: TrackProgressStatus;
-  shape: string;
-  outcome: TrackOutcome;
-  topics: TopicRef[];
-  /** Mastery before/after the track; null until the recheck lands. */
+/** The API's log tabs — the web maps its All / From faculty / Self filters onto these. */
+export type LogTab = 'all' | 'from_insights' | 'my_practice';
+
+export interface OutcomeDetail {
   before: number | null;
   after: number | null;
   lift: number | null;
-  /** NOT sent by getImproveLog yet — backend adding later (drives the source filter). */
-  source?: LogSource;
+}
+
+export interface ImproveLogRow {
+  /** 'track' = a catch-up the student ran; 'insight' = something the system raised. */
+  kind: 'track' | 'insight' | (string & {});
+  id: number;
+  title: string;
+  csm?: number;
+  topics: TopicRef[];
+  status: TrackProgressStatus;
+  outcome: TrackOutcome | null;
+  outcome_detail: OutcomeDetail | null;
+  acted: boolean;
+  improved: boolean;
+  /** 'YYYY-MM-DD HH:MM:SS' */
+  when: string;
+  // track rows
+  shape?: string;
+  // insight rows
+  sub?: string;
+  type?: string;
+  category?: string;
+  remediation_id?: number | null;
+}
+
+export interface ImproveLogStats {
+  raised: number;
+  acted_on: number;
+  improved: number;
 }
 
 export interface ImproveLogData {
-  stats: { tracks: number; completed: number; improved: number };
+  tab: string;
+  stats: ImproveLogStats;
   log: ImproveLogRow[];
 }

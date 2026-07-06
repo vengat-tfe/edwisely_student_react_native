@@ -58,6 +58,7 @@ export const Celebration = ({
   visible,
   onClose,
   xp,
+  unit = 'XP',
   title = 'Catch-up complete!',
   subtitle,
   streak,
@@ -65,7 +66,10 @@ export const Celebration = ({
 }: {
   visible: boolean;
   onClose: () => void;
-  xp: number;
+  /** Count-up value (XP, or the measured lift %). null hides the pill. */
+  xp: number | null;
+  /** Pill unit label — 'XP' by default, '% lift' for API outcomes. */
+  unit?: string;
   title?: string;
   subtitle?: string;
   streak?: number | null;
@@ -73,7 +77,7 @@ export const Celebration = ({
 }): JSX.Element | null => {
   const [n, setN] = useState(0);
   useEffect(() => {
-    if (!visible) {
+    if (!visible || xp == null) {
       setN(0);
       return;
     }
@@ -101,11 +105,16 @@ export const Celebration = ({
           </View>
           <Text style={styles.title}>{title}</Text>
           {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
-          <View style={[styles.xpPill, { backgroundColor: accent.soft }]}>
-            <Icon.zap size={17} color={accent.solid} />
-            <Text style={[styles.xpValue, { color: accent.ink }]}>+{n}</Text>
-            <Text style={[styles.xpUnit, { color: accent.ink }]}>XP</Text>
-          </View>
+          {xp != null ? (
+            <View style={[styles.xpPill, { backgroundColor: accent.soft }]}>
+              <Icon.zap size={17} color={accent.solid} />
+              <Text style={[styles.xpValue, { color: accent.ink }]}>
+                {n >= 0 ? '+' : ''}
+                {n}
+              </Text>
+              <Text style={[styles.xpUnit, { color: accent.ink }]}>{unit}</Text>
+            </View>
+          ) : null}
           {streak != null ? (
             <View style={styles.streakRow}>
               <Icon.flame size={15} color={TONE.solid} />

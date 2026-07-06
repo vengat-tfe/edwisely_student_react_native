@@ -21,7 +21,14 @@ export type TrackShape =
   | 'quick-refresh'
   | 'stretch'
   | (string & {});
-export type TrackProgressStatus = 'not_started' | 'in_progress' | 'completed' | 'stuck';
+/** getTrack returns 'active' for a live runner (verified against the web app). */
+export type TrackProgressStatus =
+  | 'not_started'
+  | 'in_progress'
+  | 'active'
+  | 'completed'
+  | 'stuck'
+  | (string & {});
 export type TrackOutcome = 'improved' | 'no-change' | 'declined' | 'pending';
 export type TrackSource = 'self' | 'faculty';
 
@@ -37,19 +44,56 @@ export interface TrackSummary {
   total: number;
   pct: number;
   lift: number | null;
+  /** Urgency chip on the card ('urgent' | 'attention' — web shows URGENT / NEEDS ATTENTION). */
+  flag?: 'urgent' | 'attention' | (string & {}) | null;
 }
 export interface MyTracks {
   active: TrackSummary[];
   completed: TrackSummary[];
 }
 
-// ── Subject list (reused from the v2 dashboard /getActivityWall counts) ──
-// The remediation handoff has no getSubjects; the student's subjects-with-csm come
-// from the Activity Wall facet counts (the one common source in the app).
+// ── Subject list (v2 dashboard GET /getCourses — the source the web app uses) ──
 export interface Subject {
   /** college_subject_mapping_id — what getWeakTopics / buildTrack need. */
   csm: number;
   name: string;
+}
+
+// ── getCourseInsights?csm= — the Course insights tab (verified from the web app) ──
+export interface InsightAction {
+  dest: 'remediation' | (string & {});
+  label: string;
+  params: BuildTrackBody;
+}
+export interface FocusArea {
+  unit: string | null;
+  level: 'topic' | (string & {});
+  topic: TopicRef;
+  action?: InsightAction;
+  /** 'deep_weak' | 'weak' | 'declining' | 'higher_order' | 'stale' | 'cohort_gap' */
+  reason: string;
+  evidence?: { mastery?: number; series?: number[] };
+  /** e.g. 'Weak - 0%', '95% -> 87% -> 79% over last 3 checks' — the signal line. */
+  headline: string;
+  severity: number;
+}
+/** Strengths / opportunities / watch-outs rows (flat mastery, no action). */
+export interface InsightHighlight {
+  topic: TopicRef;
+  /** e.g. 'top_quartile', 'near_threshold' */
+  reason: string;
+  mastery?: number;
+  headline: string;
+}
+export interface CourseInsightsData {
+  csm: number;
+  headline: string;
+  focus_areas: FocusArea[];
+  strengths: InsightHighlight[];
+  opportunities: InsightHighlight[];
+  watch_outs: InsightHighlight[];
+  action_all?: InsightAction;
+  computed_at?: string;
 }
 
 // ── S1 getWeakTopics — the picker ───────────────────────────────────
@@ -79,11 +123,15 @@ export interface StepResource {
 export interface StepQuestionOption {
   id: number;
   text: string;
+  /** 1 on the correct option — powers the per-question "Check answer" reveal (as on web). */
+  is_answer?: 0 | 1;
 }
 export interface StepQuestion {
   ref_id: number;
   text: string;
   options: StepQuestionOption[];
+  /** The saved pick after a submit — lets a done step reopen in review mode. */
+  chosen_option_id?: number | null;
 }
 export interface RunnerStep {
   id: number;
