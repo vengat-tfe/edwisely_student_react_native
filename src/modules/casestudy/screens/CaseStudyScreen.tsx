@@ -24,7 +24,7 @@ import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-
 // RN's KeyboardAvoidingView no-ops on Android (behavior=undefined); the keyboard-
 // controller one avoids the keyboard correctly on both platforms (KeyboardProvider is
 // mounted in AppProviders).
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { KeyboardAvoidingView, KeyboardEvents } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { normalizeError } from '@core/api';
@@ -49,7 +49,6 @@ import {
   RubricRows,
   SecHead,
   SlideDrawer,
-  Stars,
   TimerPill,
   TypingBubble,
 } from '../components';
@@ -82,8 +81,6 @@ import type {
   ChatMsg,
 } from '../types';
 
-const diffMeta = (d: number): string =>
-  d >= 5 ? 'Advanced' : d >= 4 ? 'Challenging' : d >= 3 ? 'Intermediate' : 'Foundational';
 // "2026-06-15 11:25:00" → epoch ms (parsed as local time). null when absent.
 const parseDate = (s?: string): number | null => {
   if (!s) return null;
@@ -238,6 +235,10 @@ export const CaseStudyScreen = (): JSX.Element => {
     const reportExists = gd.report?.report_exists === true;
     const isGroupPhase = gd.is_group_phase === true;
     const groupConvId = gd.group_conversation?.conversation_id;
+    // The individual conversation EXISTING is the reliable "individual phase is under way"
+    // signal — assignment_status can still read 'pending' just after create_conversation, which
+    // used to bounce a resuming student back to the Individual Phase Start screen.
+    const indivStarted = me?.individual_conversation?.exists === true;
 
     // ── SOLO ──
     if (isSolo) {
@@ -254,19 +255,31 @@ export const CaseStudyScreen = (): JSX.Element => {
         gd.is_case_study_completed === true ||
         me?.your_rubric_exists === true;
       if (soloDone) return 'soloreport';
-      if (status === 'ongoing') return 'individual';
-      return null; // pending → Individual Phase Start Screen (brief launch)
+      // Resume the chat whenever the individual phase is under way (conversation exists), not
+      // only when assignment_status has flipped to 'ongoing'.
+      if (status === 'ongoing' || indivStarted) return 'individual';
+      return null; // truly not started → Individual Phase Start Screen (brief launch)
     }
 
     // ── GROUP ──
+    // Faculty closed: resume straight to the Report once a report/eval has been produced. This
+    // also covers an individual-only close (group phase never happened) — its Group tab shows
+    // the "not completed" empty state. A student still ACTIVELY in a chat (no report/eval yet)
+    // falls through below and resumes that chat so they can complete it.
+    if (gd.is_faculty_closed === true) {
+      if (reportExists || groupEval) return 'greport';
+      // Individual done, group phase never started → the individual report (your_rubric_exists
+      // covers the brief gap before report_exists lands).
+      if (!isGroupPhase && me?.your_rubric_exists === true) return 'greport';
+    }
     // Report (only once is_group_phase is true and the evaluation has landed)
     if (isGroupPhase && reportExists && groupEval) return 'greport';
 
     // Pre-group-phase
     if (!isGroupPhase) {
-      if (status === 'ongoing') return 'individual';
-      if (status === 'individual_completed') return 'ireport'; // pre-group · waiting
-      return null; // pending → brief launch
+      if (status === 'individual_completed') return 'ireport'; // finished individual → waiting
+      if (status === 'ongoing' || indivStarted) return 'individual'; // in the individual chat
+      return null; // truly not started → brief launch
     }
 
     // is_group_phase === true
@@ -395,6 +408,15 @@ export const CaseStudyScreen = (): JSX.Element => {
   const [closedByFaculty, setClosedByFaculty] = useState(false);
   const [timeoutEvaluating, setTimeoutEvaluating] = useState(false);
   const timedOutRef = useRef(false);
+  // Faculty-close · Rule 1: the student never started (pending, no conversation) AND faculty
+  // closed the assessment → a static "Assessment closed" screen (lock, no report, no APIs).
+  // Set from the create_conversation faculty_closed response and from is_faculty_closed on load.
+  const [facultyClosedBlocked, setFacultyClosedBlocked] = useState(false);
+  // Group mode: the assessment_closed socket arrived on the group chat/waiting screen. On the
+  // chat, the student is allowed to finish; this flag tells "Submit group phase" (doSubmitG) to
+  // run the submit → evaluate → report sequence and end at the Assessment Closed screen (rather
+  // than the normal "wait for teammates" path, which would never resolve once faculty closed).
+  const [facultyClosedLive, setFacultyClosedLive] = useState(false);
   // Individual AI credits exhausted → auto-submit the individual phase (no manual button).
   // Solo: submit → indEval → report (auto-navigates). Group: submit → indEval, then show
   // "Move to group phase". `noCreditMoveReady` flips once the group submit/eval finishes.
@@ -502,6 +524,8 @@ export const CaseStudyScreen = (): JSX.Element => {
       setTimedOut(false);
       setClosedByFaculty(false);
       setTimeoutEvaluating(false);
+      setFacultyClosedBlocked(false);
+      setFacultyClosedLive(false);
       setIConcluded(false);
       setGConcluded(false);
       setNoCreditMoveReady(false);
@@ -523,6 +547,21 @@ export const CaseStudyScreen = (): JSX.Element => {
     }, []),
   );
 
+  // Faculty-close · Rule 1: block a NOT-STARTED student the moment we learn the assessment was
+  // faculty-closed — on the picker (studentViewCaseStudies assignment.is_faculty_closed) or on
+  // reopen/resume (viewGroupDetails is_faculty_closed + pending, no individual conversation).
+  // Students who already started keep going; their close is handled in-flow (force_submit /
+  // the socket allow_in_progress branch). Only sets true here — the focus effect resets it.
+  useEffect(() => {
+    const hasStarted =
+      me?.individual_conversation?.exists === true ||
+      (!!me?.assignment_status && me.assignment_status !== 'pending') ||
+      ['individual', 'ireport', 'group', 'greport', 'soloreport'].includes(phase);
+    const closed = gd?.is_faculty_closed === true || headCase?.facultyClosed === true;
+    if (closed && !hasStarted) setFacultyClosedBlocked(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gd, me, headCase, phase]);
+
   // On reconnect, re-pull viewGroupDetails so the latest messages/state load (a send
   // that happened — or was attempted — while offline is reconciled here).
   useEffect(() => {
@@ -537,11 +576,12 @@ export const CaseStudyScreen = (): JSX.Element => {
     const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
     const show = Keyboard.addListener(showEvt, () => setKeyboardOpen(true));
     const hide = Keyboard.addListener(hideEvt, () => setKeyboardOpen(false));
-    // Pin the chat to the bottom AFTER the keyboard has fully shown (didShow fires
-    // post-animation), so the KeyboardAvoidingView has already reflowed the list to its
-    // shorter height — otherwise scrollToEnd runs against the pre-keyboard layout and the
-    // newest messages stay hidden. One ref is null (inactive phase) → a harmless no-op.
-    const didShow = Keyboard.addListener('keyboardDidShow', () => {
+    // Pin the chat to the bottom AFTER the keyboard has fully shown. Use the keyboard-controller
+    // event (NOT RN's Keyboard) — it's synced with the KeyboardAvoidingView's reflow, so the
+    // list has already shrunk to its shorter height when we scroll. RN's keyboardDidShow fires a
+    // beat earlier (against the pre-reflow layout), leaving the newest messages hidden behind the
+    // keyboard. One ref is null (inactive phase) → a harmless no-op.
+    const didShow = KeyboardEvents.addListener('keyboardDidShow', () => {
       iScrollRef.current?.scrollToEnd({ animated: true });
       gScrollRef.current?.scrollToEnd({ animated: true });
     });
@@ -664,13 +704,24 @@ export const CaseStudyScreen = (): JSX.Element => {
       setGMsgs((prev) => [...prev, { from: 'member', who, text }]);
     },
     onMemberStatus: (data: MemberStatusPayload) => {
-      // Faculty closed the assessment while we're connected (group chat or the group-phase
-      // waiting screen) → show the Time Out UI and run the sequence for the current phase
-      // (group chat → grpEval+report; waiting screen → create+submit group, then grpEval+
-      // report). Students still in the individual phase reach the same end via force_submit
-      // on their next socraticDialogue reply.
+      // Faculty closed the assessment while we're connected (the socket only runs on the group-
+      // phase screens: ireport waiting + group chat). Faculty close always ends at the report:
+      //   • Group CHAT → let the student finish; their "Submit group phase" (doSubmitG) runs the
+      //     submit → evaluate → report sequence. Just a soft toast here, no kick.
+      //   • Group WAITING (ireport) → nothing left to submit, so run the report sequence now
+      //     (pre-group: report only; pre-final: group-eval + report), show the Assessment Closed
+      //     screen until generateReport responds, then auto-navigate to the report.
+      // Individual-phase students reach the same end via force_submit on their next dialogue reply.
       if (data.type === 'assessment_closed') {
-        triggerTimeout(phase);
+        setFacultyClosedLive(true); // so doSubmitG runs submit → eval → report and ends at Closed
+        if (phase === 'group') {
+          showToast(
+            data.message ??
+              'Faculty has closed this assessment. Submit the group phase to finish your case study.',
+          );
+          return;
+        }
+        triggerTimeout(phase); // ireport waiting → generate the report, then navigate to it
         return;
       }
       // Patch the live status map straight from the event — the roster/gate read statusOf()
@@ -685,6 +736,11 @@ export const CaseStudyScreen = (): JSX.Element => {
       // advance to the report). Status itself stays socket-driven via statusOf().
       void gdQ.refetch();
     },
+    // On (re)connect — revisit, app foreground, network recovery — pull the latest state. The
+    // socket only delivers LIVE events; anything that fired while we were disconnected (a faculty
+    // close, a teammate finishing) is NOT replayed, so we catch up via viewGroupDetails. The
+    // status-driven effect below then resolves a faculty close learned this way.
+    onConnect: () => void gdQ.refetch(),
   });
 
   // When group AI credits run out, force the composer back to "Message team" — the AI is no
@@ -796,6 +852,10 @@ export const CaseStudyScreen = (): JSX.Element => {
     if (phase !== 'select' && phase !== 'hangtight' && phase !== 'groupforming') return;
     if (pickerActive) return; // chooser still inside the selection window → picker handles it
     if (!gd) return; // wait for the first viewGroupDetails result
+    // Only route from data fetched THIS mount. On re-open, React Query serves the previously
+    // cached (stale) gd instantly; routing on it would flash an intermediate screen (e.g. Hang
+    // Tight) before the fresh fetch corrects it. Hold on `select` (loader) until fresh data.
+    if (!gdQ.isFetchedAfterMount) return;
     const beforeStart = paramStartMs !== null && now < paramStartMs;
     const gd202 = gd.forming === true || gd.notStarted === true;
     if (beforeStart || gd202) {
@@ -819,7 +879,7 @@ export const CaseStudyScreen = (): JSX.Element => {
     }
     setPhase('brief');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [newFlow, phase, pickerActive, gd, now, paramStartMs, caseId, cases]);
+  }, [newFlow, phase, pickerActive, gd, gdQ.isFetchedAfterMount, now, paramStartMs, caseId, cases]);
 
   // While on a pre-start screen, poll viewGroupDetails so it advances on its own when the
   // group forms / the case starts (no need to leave and re-enter).
@@ -844,6 +904,9 @@ export const CaseStudyScreen = (): JSX.Element => {
     // the condition fails on the next run.
     if (phase !== 'select' && phase !== 'brief') return;
     if (!gd?.group_id) return;
+    // Decide only from data fetched THIS mount — never a stale cached snapshot served instantly
+    // on re-open (which would latch us on the wrong screen for a frame before the fresh fetch).
+    if (!gdQ.isFetchedAfterMount) return;
     const target = resumeTarget();
     if (!target) return; // nothing started → let auto-advance show the brief launch
     if (target === 'greport') setRepTab('group');
@@ -864,7 +927,7 @@ export const CaseStudyScreen = (): JSX.Element => {
     setPolling(true);
     setPhase(target);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, gd, me, groupEval, caseId, cases]);
+  }, [phase, gd, gdQ.isFetchedAfterMount, me, groupEval, caseId, cases]);
 
   // ── flow advance: the group report opens once group_evaluation lands ──
   useEffect(() => {
@@ -913,7 +976,7 @@ export const CaseStudyScreen = (): JSX.Element => {
   //   Group · individual:   submit_individual → indEval → create_group → submit_group → grpEval → report
   //   Group · waiting (ireport): create_group → submit_group → grpEval → report
   //   Group · group chat:                                      grpEval → report
-  const runTimeoutEval = async (timedOutPhase: CasePhase): Promise<void> => {
+  const runTimeoutEval = async (timedOutPhase: CasePhase, byFaculty: boolean): Promise<void> => {
     const groupId = gd?.group_id;
     const sid = me?.student_id;
     const csId = gd?.case_study?.id;
@@ -939,7 +1002,26 @@ export const CaseStudyScreen = (): JSX.Element => {
       await generateReportAndSyncGd({ group_id: groupId });
     };
     try {
-      if (isSolo) {
+      if (byFaculty && !isSolo) {
+        // ── FACULTY CLOSE (group mode) — complete ONLY the current phase, then the report.
+        // No phase advancement: an individual-phase close never enters the group phase (its
+        // Group report tab then shows the "not completed" empty state). Every branch ends with
+        // generateReport; the Assessment Closed screen stays up until it responds, then the
+        // report opens (auto-navigate).
+        if (timedOutPhase === 'individual') {
+          await submitIndividualThenEval(); // submit_individual → generateIndividualEvaluation
+          await generateReportAndSyncGd({ group_id: groupId }); // generateReport
+        } else if (timedOutPhase === 'group') {
+          await caseStudyApi.submitGroup({ group_id: groupId }); // submit_group
+          await groupEvalThenReport(); // generateGroupEvaluation → generateReport
+        } else if (gate === 'pre-final') {
+          // Group Phase Completed Waiting: group already submitted → evaluate + report.
+          await groupEvalThenReport();
+        } else {
+          // Group Phase Start Waiting: individual done, group never happened → report only.
+          await generateReportAndSyncGd({ group_id: groupId });
+        }
+      } else if (isSolo) {
         await submitIndividualThenEval();
         await generateReportAndSyncGd({ group_id: groupId });
       } else if (timedOutPhase === 'individual') {
@@ -972,9 +1054,15 @@ export const CaseStudyScreen = (): JSX.Element => {
     // CSM-S06: "Time's up" is ONLY for a genuine end_time expiry. Any trigger that fires
     // before end_time (the assessment_closed socket status or a force_submit reply) is a
     // faculty force-close → render the web-parity "Assessment closed" screen instead.
-    setClosedByFaculty(!(tEnd !== null && Date.now() >= tEnd));
+    const byFaculty = !(tEnd !== null && Date.now() >= tEnd);
+    setClosedByFaculty(byFaculty);
     setTimedOut(true);
-    void runTimeoutEval(timedOutPhase);
+    // Mark the eval as running up-front so the faculty-close auto-navigate effect (which fires
+    // when timeoutEvaluating flips back to false) can't run in the gap before runTimeoutEval's
+    // own setState lands.
+    setTimeoutEvaluating(true);
+    // Pass byFaculty explicitly — runTimeoutEval runs async and can't read the just-set state.
+    void runTimeoutEval(timedOutPhase, byFaculty);
   };
 
   // Detect time-out while actively working. Fires once; shows the time-out screen and runs
@@ -995,10 +1083,31 @@ export const CaseStudyScreen = (): JSX.Element => {
     if (isSolo) {
       setPhase('soloreport');
     } else {
-      setRepTab('group');
+      // When there's no group report (individual-only faculty close), open the Individual tab so
+      // the student sees their report rather than the empty "group not completed" Group tab.
+      setRepTab(groupEval ? 'group' : 'individual');
       setPhase('greport');
     }
   };
+
+  // Faculty force-close: no "View my report" button — navigate to the report automatically the
+  // moment the evaluation/report sequence finishes (a genuine "Time's up" keeps the button).
+  useEffect(() => {
+    if (timedOut && closedByFaculty && !timeoutEvaluating) viewTimeoutReport();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timedOut, closedByFaculty, timeoutEvaluating]);
+
+  // Faculty close learned from viewGroupDetails (revisit / socket reconnect / refetch) rather
+  // than the live socket event — the socket never replays a close that fired while we were away.
+  // On a group-phase screen this drives the SAME end as the live handler: a waiting screen runs
+  // the report sequence now; the group chat arms doSubmitG so the student's submit runs it. The
+  // timedOutRef guard makes this idempotent with the live socket path, so they never double-run.
+  useEffect(() => {
+    if (isSolo || gd?.is_faculty_closed !== true || timedOutRef.current) return;
+    if (phase === 'ireport') triggerTimeout('ireport');
+    else if (phase === 'group') setFacultyClosedLive(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gd?.is_faculty_closed, phase, isSolo]);
 
   // ── individual AI credits ran out → auto-submit the individual phase ──
   // Solo:  submit_individual → generateIndividualEvaluation → generateReport → soloreport.
@@ -1109,7 +1218,18 @@ export const CaseStudyScreen = (): JSX.Element => {
         case_study_id: csId,
         role_id: isSolo ? -1 : (roleId as number), // solo has no role → sentinel -1
       });
-      setIConvId(res.conversation_id);
+      // Faculty-close · Rule 1: this student never started and faculty closed the assessment.
+      // The API returns status 200 with no conversation → show the Assessment Closed screen and
+      // stop. No conversation, no report generation, no follow-up API calls.
+      if (
+        res.assessment_closed === true ||
+        res.conclusion_reason === 'faculty_closed' ||
+        res.can_access === false
+      ) {
+        setFacultyClosedBlocked(true);
+        return;
+      }
+      setIConvId(res.conversation_id ?? null);
       if (res.response) setIMsgs([{ from: 'ai', text: res.response }]);
       setPolling(true); // arm the flow-advance effects (report-open / group-eval gates)
       setPhase('individual');
@@ -1281,6 +1401,13 @@ export const CaseStudyScreen = (): JSX.Element => {
     setConfirmSubmit(null);
     const groupId = gd?.group_id;
     if (!groupId) return;
+    // Faculty closed while in the group chat: submit → evaluate → report NOW (don't wait for
+    // teammates — that "pre-final" wait would never resolve once faculty closed), show the
+    // Assessment Closed screen until generateReport responds, then navigate to the report.
+    if (facultyClosedLive || gd?.is_faculty_closed === true) {
+      triggerTimeout('group');
+      return;
+    }
     setProcessing(true); // blocking loader through submit → evaluate → report
     setGroupSubmitted(true);
     let evaluated = false;
@@ -1352,7 +1479,23 @@ export const CaseStudyScreen = (): JSX.Element => {
 
   // ════════════ REPORT SUB-VIEWS ════════════
   const renderIndividualReport = (): JSX.Element | null => {
-    if (!rep) return null;
+    // No individual evaluation for this student (e.g. a group case faculty-closed after the
+    // group phase, where only the group report was generated) → `rep` carries just the group
+    // data, so dimensions/rubric/strengths are absent. Show an empty state instead of crashing
+    // on the missing fields (indexing `rep.dimensions[i]` on undefined throws).
+    if (!rep || !rep.dimensions) {
+      return (
+        <View style={styles.groupEmptyWrap}>
+          <View style={styles.groupEmptyIcon}>
+            <Icon.docs size={24} color={T.mutedSoft} />
+          </View>
+          <Text style={styles.groupEmptyTitle}>Nothing to show here</Text>
+          <Text style={styles.groupEmptyBody}>
+            Your individual report isn&apos;t available for this case study.
+          </Text>
+        </View>
+      );
+    }
     return (
       <>
         <PerfHero score={rep.individualScore} label="Individual score" />
@@ -1402,7 +1545,23 @@ export const CaseStudyScreen = (): JSX.Element => {
     );
   };
   const renderGroupReport = (): JSX.Element | null => {
-    if (!rep?.group) return null;
+    // No group_evaluation → the group phase wasn't completed in the given time (timer expired /
+    // faculty closed before the group finished), so no group report was generated. Show a
+    // friendly empty state instead of a blank tab. (The Individual tab still shows their report.)
+    if (!rep?.group) {
+      return (
+        <View style={styles.groupEmptyWrap}>
+          <View style={styles.groupEmptyIcon}>
+            <Icon.docs size={24} color={T.mutedSoft} />
+          </View>
+          <Text style={styles.groupEmptyTitle}>Nothing to show here</Text>
+          <Text style={styles.groupEmptyBody}>
+            The group phase wasn&apos;t completed within the given time, so a group report
+            couldn&apos;t be generated.
+          </Text>
+        </View>
+      );
+    }
     const g = rep.group;
     return (
       <>
@@ -1618,10 +1777,32 @@ export const CaseStudyScreen = (): JSX.Element => {
   // Each phase returns its own screen; renderBody() picks one and the wrapper below
   // animates the transition between them.
   const renderBody = (): JSX.Element => {
+    // ════════════ FACULTY CLOSED · NOT STARTED (Rule 1) ════════════
+    // Static, read-only block for a student who never started once faculty closed the
+    // assessment (create_conversation faculty_closed, or is_faculty_closed on load). No report,
+    // no follow-up API calls — they simply cannot begin.
+    if (facultyClosedBlocked) {
+      return (
+        <View style={[styles.screen, { paddingTop: insets.top }]}>
+          <PageHeader title="Assessment closed" onBack={onBack} />
+          <View style={styles.timeoutWrap}>
+            <View style={[styles.timeoutIcon, { backgroundColor: T.surfaceAlt }]}>
+              <Icon.lock size={30} color={T.muted} />
+            </View>
+            <Text style={styles.timeoutTitle}>Assessment closed</Text>
+            <Text style={styles.timeoutBody}>
+              Your faculty has closed this assessment. You are no longer able to begin this case
+              study.
+            </Text>
+          </View>
+        </View>
+      );
+    }
+
     // ════════════ TIME'S UP ════════════
     // Shown over both modes the moment the case timer hits zero in an active phase. The
-    // evaluation/report APIs are already running (runTimeoutEval); the button waits for
-    // them, then navigates to the report on tap.
+    // evaluation/report APIs are already running (runTimeoutEval); a genuine timeout waits for
+    // the button tap, while a faculty force-close auto-navigates to the report (no button).
     if (timedOut) {
       const grp = phase === 'group';
       // CSM-S06: a faculty force-close (fired before end_time) shows the web-parity
@@ -1660,14 +1841,18 @@ export const CaseStudyScreen = (): JSX.Element => {
                   : 'Your report is ready.'}
               </Text>
             </View>
-            <PrimaryButton
-              label={timeoutEvaluating ? 'Preparing your report…' : 'View my report'}
-              icon={timeoutEvaluating ? null : 'arrowRight'}
-              disabled={timeoutEvaluating}
-              loading={timeoutEvaluating}
-              height={46}
-              onPress={viewTimeoutReport}
-            />
+            {/* Faculty force-close auto-navigates to the report when the sequence finishes, so
+                no button is shown; a genuine "Time's up" keeps the manual "View my report". */}
+            {closedByFaculty ? null : (
+              <PrimaryButton
+                label={timeoutEvaluating ? 'Preparing your report…' : 'View my report'}
+                icon={timeoutEvaluating ? null : 'arrowRight'}
+                disabled={timeoutEvaluating}
+                loading={timeoutEvaluating}
+                height={46}
+                onPress={viewTimeoutReport}
+              />
+            )}
           </View>
         </View>
       );
@@ -1759,10 +1944,14 @@ export const CaseStudyScreen = (): JSX.Element => {
         // The already-confirmed selection is non-actionable (matches iOS); non-selected cases
         // stay tappable so the student can change their pick until the deadline.
         const isConfirmedPick = newFlow && !!x.selected;
-        const locked = done || selectionNotOpen || confirming || isConfirmedPick;
-        // Fade genuinely unavailable cards (completed / window-closed / mid-confirm) — but NOT
-        // the confirmed selection: it's the highlighted pick, so it stays full-opacity.
-        const faded = done || selectionNotOpen || confirming;
+        // No slots left (selection_info.available_slots === 0) → the case is full and can't be
+        // picked. Guard on !x.selected so a case the student already confirmed never locks even
+        // if its slots hit 0. (Assigned-case shape leaves availableSlots undefined → never full.)
+        const soldOut = !done && x.availableSlots === 0 && !x.selected;
+        const locked = done || selectionNotOpen || confirming || isConfirmedPick || soldOut;
+        // Fade genuinely unavailable cards (completed / window-closed / mid-confirm / full) — but
+        // NOT the confirmed selection: it's the highlighted pick, so it stays full-opacity.
+        const faded = done || selectionNotOpen || confirming || soldOut;
         return (
           <Touchable
             key={x.id}
@@ -1796,7 +1985,7 @@ export const CaseStudyScreen = (): JSX.Element => {
                   <Icon.check size={10} color={inkOn(TONE.solid)} />
                   <Text style={[styles.statusText, { color: inkOn(TONE.solid) }]}>SELECTED</Text>
                 </View>
-              ) : (
+              ) : soldOut ? null : (
                 <Text style={styles.availText}>AVAILABLE</Text>
               )}
             </View>
@@ -1806,12 +1995,6 @@ export const CaseStudyScreen = (): JSX.Element => {
               {x.scenario}
             </Text>
             <View style={styles.caseMeta}>
-              {x.difficulty > 0 ? (
-                <View style={styles.row2}>
-                  <Stars n={x.difficulty} max={5} color={TONE.solid} />
-                  <Text style={styles.metaMuted}>{diffMeta(x.difficulty)}</Text>
-                </View>
-              ) : null}
               {x.durationMins > 0 ? (
                 <View style={styles.row2}>
                   <Icon.clock size={12} color={T.mutedSoft} />
@@ -1826,7 +2009,7 @@ export const CaseStudyScreen = (): JSX.Element => {
                 ) : null
               ) : picked ? (
                 <Text style={[styles.pickRight, { color: TONE.ink }]}>Your pick</Text>
-              ) : (
+              ) : soldOut ? null : (
                 <View style={[styles.row2, styles.pickRightWrap]}>
                   <Text style={[styles.pickRight, { color: TONE.ink }]}>Pick this</Text>
                   <Icon.arrowRight size={12} color={TONE.solid} />
@@ -1926,7 +2109,7 @@ export const CaseStudyScreen = (): JSX.Element => {
       // Hold a loader while gd is missing, or while we're about to jump to a resume target
       // (the resume effect fires immediately next; this just prevents a 1-frame flash of
       // the brief launch screen before the jump).
-      if (!gd || resumeTarget() !== null) {
+      if (!gd || !gdQ.isFetchedAfterMount || resumeTarget() !== null) {
         return (
           <View style={[styles.screen, { paddingTop: insets.top }]}>
             <PageHeader title="Case study" onBack={onBack} />
@@ -2345,6 +2528,18 @@ export const CaseStudyScreen = (): JSX.Element => {
 
     // ════════════ INDIVIDUAL REPORT + GATE ════════════
     if (phase === 'ireport') {
+      // Faculty closed: the status-driven effect is about to run the report sequence and flip to
+      // the Assessment Closed screen. Hold the loader instead of painting the waiting screen for
+      // a frame first (that one-frame flash is the "blink" on iOS). Once a report exists, resume
+      // lands on greport instead, so we only reach here in the brief pre-report window.
+      if (!isSolo && gd?.is_faculty_closed === true) {
+        return (
+          <View style={[styles.screen, { paddingTop: insets.top }]}>
+            <PageHeader title="Case study" onBack={onBack} />
+            <Loader />
+          </View>
+        );
+      }
       const preGroup = gate === 'pre-group';
       const total = c.groupMembers.length;
       const doneN = preGroup ? indivDoneCount : groupDoneCount;
@@ -2495,8 +2690,9 @@ export const CaseStudyScreen = (): JSX.Element => {
           </View>
           <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 13 }}>
             {repTab === 'group' ? renderGroupReport() : renderIndividualReport()}
-            {/* The report PDF is the group report → only offer it on the Group tab. */}
-            {repTab === 'group' ? renderDownloadReport() : null}
+            {/* The report PDF is the group report → only offer it on the Group tab, and only when
+                a group report actually exists (hide it under the "nothing to show" empty state). */}
+            {repTab === 'group' && rep?.group ? renderDownloadReport() : null}
           </ScrollView>
           <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
             <PrimaryButton label="Done" height={46} onPress={onBack} />
@@ -2991,6 +3187,25 @@ const styles = StyleSheet.create({
   briefTitle: { fontFamily: FONTS.sansBold, fontSize: 16, color: T.ink, lineHeight: 21 },
   bgBox: { marginTop: 10, padding: 12, backgroundColor: T.surfaceAlt, borderRadius: 11 },
   emptyMsg: { fontSize: 12.5, color: T.mutedSoft, textAlign: 'center', paddingVertical: 30 },
+  // Group report tab empty state (group phase not completed in time → no report generated).
+  groupEmptyWrap: { alignItems: 'center', paddingVertical: 48, paddingHorizontal: 12, gap: 10 },
+  groupEmptyIcon: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: T.surfaceAlt,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  groupEmptyTitle: { fontFamily: FONTS.sansBold, fontSize: 16, color: T.ink },
+  groupEmptyBody: {
+    fontFamily: FONTS.sans,
+    fontSize: 13,
+    lineHeight: 20,
+    color: T.muted,
+    textAlign: 'center',
+    maxWidth: 300,
+  },
   modalOverlay: {
     ...StyleSheet.absoluteFillObject,
     zIndex: 140,
