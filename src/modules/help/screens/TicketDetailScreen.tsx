@@ -11,10 +11,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Touchable } from '@core/components';
 import { showToast } from '@core/utils';
 
-import { Avatar, PageHeader, SendButton, StatusPill } from '../components';
+import { Avatar, MessageBody, PageHeader, SendButton, StatusPill } from '../components';
 import { useCloseTicket, useReplyTicket, useTicketDetail } from '../hooks/useTickets';
 import { Icon } from '../Icons';
-import { FONTS, inkOn, PRIMARY, T, TONE, TONE2, ticketStatusMeta } from '../theme';
+import { FONTS, PRIMARY, T, TONE, TONE2, ticketStatusMeta } from '../theme';
 import type { HelpStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<HelpStackParamList, 'TicketDetail'>;
@@ -149,9 +149,7 @@ export const TicketDetailScreen = (): JSX.Element => {
                       : { backgroundColor: TONE.solid },
                   ]}
                 >
-                  <Text style={[styles.bubbleText, { color: staff ? T.ink : inkOn(TONE.solid) }]}>
-                    {m.body}
-                  </Text>
+                  <MessageBody body={m.body} isHtml={m.isHtml} staff={staff} />
                 </View>
               </View>
             </View>
@@ -202,7 +200,6 @@ const styles = StyleSheet.create({
   msgWho: { fontFamily: FONTS.sansBold, fontSize: 12.5, color: T.ink },
   msgWhen: { fontFamily: FONTS.mono, fontSize: 10.5, color: T.mutedSoft },
   bubble: { borderRadius: 13, paddingVertical: 10, paddingHorizontal: 13 },
-  bubbleText: { fontFamily: FONTS.sans, fontSize: 13.5, lineHeight: 20 },
   replyBar: {
     flexShrink: 0,
     borderTopWidth: 1,

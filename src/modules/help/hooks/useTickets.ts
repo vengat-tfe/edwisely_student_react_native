@@ -35,8 +35,11 @@ export interface RequesterIdentity {
 export const useRequesterIdentity = (): RequesterIdentity => {
   const profile = useAppSelector(selectAuthProfile);
   return {
-    email: profile?.email ?? '',
-    name: profile?.name ?? '',
+    // Trim a stray trailing newline/space in the stored profile email — Freshdesk
+    // 400s ("no contact matching the given email") on an inexact match, and the
+    // encoded value showed a trailing %0A (\n).
+    email: (profile?.email ?? '').trim(),
+    name: (profile?.name ?? '').trim(),
   };
 };
 

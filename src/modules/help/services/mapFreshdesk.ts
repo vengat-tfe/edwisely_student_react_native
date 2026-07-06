@@ -44,17 +44,6 @@ export const relativeTime = (iso: string): string => {
   return `${Math.floor(mon / 12)}y ago`;
 };
 
-const stripHtml = (html: string): string =>
-  html
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li)>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .trim();
-
 const escapeHtml = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -76,17 +65,20 @@ export const mapTicketListItem = (fd: FdTicket): HelpTicket => ({
 });
 
 /** The display thread: original issue (description) then non-private replies.
- * Bodies are rendered as plain text (a WebView collapses inside a chat bubble),
- * so HTML is stripped here — prefer the API's plain-text field, else strip tags. */
+ * Bodies keep their original HTML (rendered by <MessageBody>) so the thread
+ * matches the email — paragraphs, bold, links; the plain-text field is only a
+ * fallback for the rare message that carries no HTML. */
 export const buildThread = (fd: FdTicket): TicketMessage[] => {
   const messages: TicketMessage[] = [];
 
-  const descText = fd.description_text?.trim() || stripHtml(fd.description ?? '');
-  if (descText) {
+  const descHtml = fd.description?.trim();
+  const descText = fd.description_text?.trim();
+  if (descHtml || descText) {
     messages.push({
       who: 'You',
       when: relativeTime(fd.created_at),
-      body: descText,
+      body: descHtml || descText || '',
+      isHtml: Boolean(descHtml),
       staff: false,
     });
   }
@@ -97,12 +89,14 @@ export const buildThread = (fd: FdTicket): TicketMessage[] => {
   for (const conv of convs) {
     if (conv.private === true) continue; // internal agent note — never shown
     const staff = conv.incoming === false;
-    const body = conv.body_text?.trim() || stripHtml(conv.body ?? '');
-    if (!body) continue;
+    const html = conv.body?.trim();
+    const text = conv.body_text?.trim();
+    if (!html && !text) continue;
     messages.push({
       who: staff ? 'Support' : 'You',
       when: relativeTime(conv.created_at),
-      body,
+      body: html || text || '',
+      isHtml: Boolean(html),
       staff,
     });
   }
