@@ -198,32 +198,50 @@ export const securePasswordProps: Partial<TextInputProps> = {
 };
 
 /**
- * Password input. Applies `securePasswordProps` AND fixes an iOS-only bug: when a
- * `secureTextEntry` field regains focus, iOS selects the ENTIRE value, so the next
- * Backspace deletes everything instead of one character. We force the caret to the
- * end of the text on focus (nothing selected), then release control so the cursor
- * still moves freely. No-op on Android.
+ * Password input. Applies `securePasswordProps` AND fixes the iOS bug where a
+ * `secureTextEntry` field WIPES its whole value on the first edit after it regains focus.
+ *
+ * Verified via on-device logging: on refocus iOS internally treats the masked text as
+ * selected but (in bridgeless RN) never emits an `onSelectionChange` for it — so there is
+ * no selection event to catch. Instead the first `onChangeText` after focus arrives with
+ * the ENTIRE field replaced: one Backspace comes through as `""` (not `"abc"`), and one
+ * keystroke comes through as just that char. We reconstruct the user's real single edit
+ * against the previous value. A well-behaved edit (appends to / pares one char from the
+ * previous value) falls through untouched, so this is inert where the bug doesn't occur.
  */
 export const SecureTextField = forwardRef<TextInput, React.ComponentProps<typeof TextField>>(
-  ({ value, onChangeText, onFocus, onSelectionChange, ...props }, ref) => {
-    // iOS-only bug: when a `secureTextEntry` field REGAINS focus, iOS selects the ENTIRE
-    // value, so the next Backspace deletes everything instead of one character. Fix: force
-    // the caret to the END of the text on focus (nothing selected), then release control on
-    // the first selectionChange so the cursor still moves freely afterwards. No-op on Android
-    // (selection is only controlled while `ios`, so normal typing/backspace is untouched).
-    const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(
-      undefined,
-    );
+  ({ value, onChangeText, onFocus, ...props }, ref) => {
     const [, force] = useState(0);
-    const ios = Platform.OS === 'ios';
+    // Latest committed value, read inside handleChange without a stale closure.
+    const valueRef = useRef(value ?? '');
+    valueRef.current = value ?? '';
+    // True from focus until the first edit — the window where iOS mis-fires (see above).
+    const firstEditAfterFocus = useRef(false);
 
-    const handleChange = (text: string): void => {
+    const commit = (text: string): void => {
       // Passwords never contain whitespace — strip it everywhere (start/middle/end).
       onChangeText?.(text.replace(/\s/g, ''));
-      // If the stripped result equals the current value, the parent's setState is a
-      // no-op → no re-render → a typed space would linger in the native field. Force
-      // a render so RN reconciles the controlled value back onto the native text.
+      // If the result equals the current value, the parent's setState is a no-op → no
+      // re-render → the rejected/adjusted text would linger on the native field. Force a
+      // render so RN reconciles the controlled value back onto it.
       force((n) => n + 1);
+    };
+
+    const handleChange = (text: string): void => {
+      const prev = valueRef.current;
+      if (firstEditAfterFocus.current) {
+        firstEditAfterFocus.current = false;
+        const paredOneFromEnd = prev.length > 0 && text === prev.slice(0, -1);
+        const appended = text.startsWith(prev);
+        if (!paredOneFromEnd && !appended) {
+          // iOS replaced the whole (internally-selected) value on this first edit.
+          // Rebuild the intended single edit: "" = a Backspace → drop one char; anything
+          // else = a keystroke → append it to what was already there.
+          commit(text === '' ? prev.slice(0, -1) : prev + text);
+          return;
+        }
+      }
+      commit(text);
     };
 
     return (
@@ -232,21 +250,11 @@ export const SecureTextField = forwardRef<TextInput, React.ComponentProps<typeof
         value={value}
         {...securePasswordProps}
         {...props}
-        onChangeText={handleChange}
-        // Controlled only on iOS, and only for the render right after focus.
-        selection={ios ? selection : undefined}
         onFocus={(e) => {
-          if (ios) {
-            const end = (value ?? '').length;
-            setSelection({ start: end, end });
-          }
+          firstEditAfterFocus.current = true;
           onFocus?.(e);
         }}
-        onSelectionChange={(e) => {
-          // Release our forced caret once it's applied so the user can move freely.
-          if (ios && selection) setSelection(undefined);
-          onSelectionChange?.(e);
-        }}
+        onChangeText={handleChange}
       />
     );
   },
@@ -481,11 +489,12 @@ const styles = StyleSheet.create({
     color: T.ink,
     backgroundColor: T.surface,
   },
-  // Password field uses the SAME font as the username field (Inter). Size stays inherited
-  // from `input` (14.5). ⚠️ Historically the asset font on an Android secureTextEntry field
-  // triggered a "backspace clears everything" bug — if that resurfaces on Android, revert
-  // this family to a system font ('sans-serif').
-  secureFix: { fontFamily: FONTS.sans },
+  // ⚠️ PLATFORM: Android — a custom asset fontFamily on a `secureTextEntry` field triggers
+  // the long-standing RN bug where every backspace clears the WHOLE value, so we fall back
+  // to the system font ('sans-serif') here. Applied ONLY while hidden (field shows dots), so
+  // there's no visible difference from the Inter username field. Do NOT set this back to an
+  // asset font (e.g. FONTS.sans) — that reintroduces the backspace-clears-everything bug.
+  secureFix: { fontFamily: 'sans-serif' },
   otpRow: { flexDirection: 'row', justifyContent: 'space-between' },
   otpCell: {
     width: 46,
