@@ -266,7 +266,8 @@ export const HomeScreen = (): JSX.Element => {
       }
       parent?.navigate('assessments', {
         screen: 'AssessmentsIntro',
-        params: { kind: 'obj', testId: activityId },
+        // origin → Submitted's "Back to assessments" returns here (the dashboard).
+        params: { kind: 'obj', testId: activityId, origin: 'dashboard' },
       });
       return;
     }
