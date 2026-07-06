@@ -71,6 +71,8 @@ const ROUTE: Record<string, string> = {
   outcomes: 'outcomes',
   profile: 'profile',
   help: 'help',
+  // "Join code" quick action → Live Interactive Teaching (lands on its JoinSession screen).
+  join: 'live-interactive-teaching',
 };
 
 // Which Home section(s) a visit to a given target can change → refetched (silently) ONLY
@@ -90,7 +92,7 @@ const ROUTE_SECTION: Record<string, string[]> = {
 
 const QUICK: { label: string; icon: IconCmp; k: string; m?: string }[] = [
   { label: 'Ask AI', icon: Icon.sparkles, k: 'ai', m: 'Ask AI tutor — coming soon' },
-  { label: 'Join code', icon: Icon.chat, k: 'join', m: 'Join a live session — coming soon' },
+  { label: 'Join code', icon: Icon.chat, k: 'join' },
   { label: 'Timetable', icon: Icon.calendar, k: 'timetable' },
   { label: 'Planner', icon: Icon.list, k: 'planner' },
   { label: 'Discussions', icon: Icon.chat, k: 'discussions', m: 'Discussions — coming soon' },
