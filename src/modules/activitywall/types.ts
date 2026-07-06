@@ -1,8 +1,21 @@
 // Activity Wall data model — view-model the card renders, mapped 1:1 from the
 // backend's getActivityWall `activity` object (see services/activityWallApi.ts).
 
-/** Backend activity phase — drives the status pill + the All/To-do/Graded tabs. */
-export type ActivityStatus = 'upcoming' | 'ongoing' | 'completed' | 'pending_review' | 'graded';
+/**
+ * Backend ACTIVITY-lifecycle phase (student-independent) — drives the status pill.
+ * The phase model was split into activity_phase / student_phase / button_phase; this is the
+ * activity_phase side. Legacy `pending_review`/`graded` kept for the transition window.
+ */
+export type ActivityStatus =
+  | 'upcoming'
+  | 'ongoing'
+  | 'awaiting_results'
+  | 'completed'
+  | 'pending_review'
+  | 'graded';
+
+/** Backend button_phase — the ONE actionable CTA, or null (no button). */
+export type ButtonPhase = 'start_test' | 'resume_test' | 'view_results';
 
 export interface FacultyItem {
   /** String form of activity_id (FlatList key). */
@@ -32,14 +45,24 @@ export interface FacultyItem {
   /** time_limit ÷ 60, in minutes. */
   mins: number | null;
   questions: number | null;
+  /** activity_phase — the activity's own lifecycle. Drives the status pill + timing. */
   status: ActivityStatus;
-  /** phase_label, e.g. "Pending Review" — the status-pill text. */
+  /** activity_phase_label, e.g. "Completed" — the status-pill text (activity lifecycle). */
   phaseLabel: string;
   attempted: boolean;
   submitted: boolean;
   graded: boolean;
   resultsReleased: boolean;
-  /** CTA label resolved from phase + flags: Start / Resume / View Result / Submitted / Missed / Upcoming. */
+  /**
+   * button_phase — backend-computed CTA (start_test / resume_test / view_results) or null when
+   * there is no actionable button. Routing + "is this tappable?" both key off this.
+   */
+  buttonPhase: ButtonPhase | null;
+  /**
+   * The button's TEXT. For an actionable card = button_phase_label ("Start Test" / "Resume Test" /
+   * "View Results"); otherwise the student's state label ("Submitted" / "Not Attempted") so the
+   * muted button still reads sensibly.
+   */
   action: string;
 }
 
