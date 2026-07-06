@@ -169,15 +169,19 @@ export const freshdesk = {
   createTicket: (body: CreateTicketBody): Promise<FdTicket> =>
     fdFetch<FdTicket>('/tickets', { method: 'POST', body: JSON.stringify(body) }),
 
-  /** Adds a student reply via the notes endpoint (incoming, non-private). */
-  replyToTicket: (numericId: number, htmlBody: string, requesterId?: number): Promise<boolean> =>
+  /**
+   * Adds a student reply via the notes endpoint (incoming, non-private).
+   * No `user_id`: that field means "post as this Freshdesk agent" and only
+   * accepts agent ids — our users are contacts, so it always fails. With
+   * `incoming: true` Freshdesk attributes the note to the ticket requester.
+   */
+  replyToTicket: (numericId: number, htmlBody: string): Promise<boolean> =>
     fdFetch<unknown>(`/tickets/${numericId}/notes`, {
       method: 'POST',
       body: JSON.stringify({
         body: htmlBody,
         incoming: true,
         private: false,
-        ...(requesterId != null ? { user_id: requesterId } : {}),
       }),
     }).then(() => true),
 

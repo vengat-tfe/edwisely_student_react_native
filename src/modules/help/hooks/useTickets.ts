@@ -117,8 +117,8 @@ export const useCreateTicket = () => {
 export const useReplyTicket = (numericId: number) => {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ body, requesterId }: { body: string; requesterId?: number }) =>
-      freshdesk.replyToTicket(numericId, htmlBodyFrom(body), requesterId),
+    mutationFn: ({ body }: { body: string }) =>
+      freshdesk.replyToTicket(numericId, htmlBodyFrom(body)),
     onMutate: async ({ body }) => {
       await qc.cancelQueries({ queryKey: qk.ticket(numericId) });
       const prev = qc.getQueryData<HelpTicket>(qk.ticket(numericId));
