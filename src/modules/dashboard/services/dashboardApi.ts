@@ -240,6 +240,7 @@ interface RawLiveActivity {
   activity_name?: string | null;
   subject_name?: string | null;
   faculty_name?: string | null;
+  activity_phase_label?: string | null;
   phase_label?: string | null;
   questions_count?: number | null;
   marks?: number | null;
@@ -255,7 +256,7 @@ const mapLive = (r: RawLiveActivity | null): import('../types').LiveActivity | n
         title: r.activity_name ?? '',
         subject: r.subject_name ?? '',
         faculty: (r.faculty_name ?? '').trim(),
-        phaseLabel: r.phase_label ?? 'Ongoing',
+        phaseLabel: r.activity_phase_label ?? r.phase_label ?? 'Ongoing',
         questions: r.questions_count ?? null,
         marks: r.marks ?? null,
       }
@@ -272,8 +273,13 @@ interface RawFaculty {
   end_time: string;
   time_limit: number | null;
   questions_count: number | null;
-  phase: string;
-  phase_label: string;
+  // Phase split (getDashboardActivityWall) — activity lifecycle / student progress / CTA. Legacy
+  // single `phase`/`phase_label` kept optional for the transition.
+  activity_phase?: string;
+  student_phase?: string | null;
+  button_phase?: 'start_test' | 'resume_test' | 'view_results' | null;
+  phase?: string;
+  phase_label?: string;
   attempted: boolean;
   results_released: boolean;
   faculty_name: string;
@@ -298,24 +304,59 @@ const fmtWhen = (s: string): string => {
 };
 const mapFaculty = (rows: RawFaculty[]): FacultyItem[] =>
   rows.map((r) => {
+    // Prefer the split phase fields; fall back to the legacy single `phase` during the transition.
+    const aphase = r.activity_phase ?? r.phase;
+    const sphase = r.student_phase;
+    // The student-facing state is keyed off student_phase (NOT results_released alone — a
+    // not-attempted activity can have results released and must still read "Missed", not "Review").
+    const attempted =
+      r.attempted || sphase === 'resume' || sphase === 'submitted' || sphase === 'view_results';
+    const hasResults =
+      sphase === 'view_results' || (sphase == null && r.attempted && r.results_released);
+    const submittedAwaiting =
+      sphase === 'submitted' || (sphase == null && r.phase === 'pending_review');
     let status: FacultyItem['status'];
     let action: string;
     let due: string | null;
-    if (r.phase === 'ongoing') {
-      status = 'open';
-      action = r.attempted ? 'Resume' : 'Start';
+    if (aphase === 'ongoing') {
       due = `Ends ${fmtWhen(r.end_time)}`;
-    } else if (r.phase === 'pending_review') {
+      // Respect button_phase: the window may be open but this student can be past Start —
+      // submitted while it's still ongoing (e.g. a reopened test) → "Submitted", NOT "Start".
+      // Only Start/Resume get the live "open" ring; a submitted/review card is calm ('active').
+      if (r.button_phase === 'resume_test' || sphase === 'resume') {
+        action = 'Resume';
+        status = 'open';
+      } else if (r.button_phase === 'start_test' || (sphase == null && !r.attempted)) {
+        action = 'Start';
+        status = 'open';
+      } else if (sphase === 'view_results') {
+        action = 'Review';
+        status = 'graded';
+      } else if (sphase === 'submitted') {
+        action = 'Submitted';
+        status = 'active';
+      } else {
+        action = 'Start';
+        status = 'open';
+      }
+    } else if (aphase === 'upcoming') {
       status = 'active';
-      action = 'View';
-      due = 'Pending review';
-    } else if (r.results_released) {
+      action = 'Upcoming';
+      due = `Starts ${fmtWhen(r.start_time)}`;
+    } else if (hasResults) {
       status = 'graded';
       action = 'Review';
       due = 'Results out';
-    } else {
+    } else if (submittedAwaiting) {
+      // Submitted, results not out yet → "Submitted" (tap-guarded to a toast; there's nothing to
+      // open until results release, and it must NOT re-enter the answering flow).
       status = 'active';
-      action = r.attempted ? 'View' : 'Closed';
+      action = 'Submitted';
+      due = 'Pending review';
+    } else {
+      // completed / awaiting_results with no attempt by this student → missed.
+      status = 'active';
+      action = attempted ? 'View' : 'Closed';
       due = `Closed ${fmtWhen(r.end_time)}`;
     }
     return {
