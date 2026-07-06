@@ -187,10 +187,14 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   // Proctoring: app background/inactive → log the tab switch; over threshold → force-submit.
   const tabRef = useRef<() => void>(() => {});
   tabRef.current = () => {
-    if (doneRef.current) return;
-    void exam.logTab().then((res) => {
-      if (res && res.allow_test === 0) void doSubmit(4, 'Tab-switch limit exceeded');
-    });
+    // ⛔ TEMP (flagged): tab-switch logging is DISABLED for now — do NOT hit
+    // /test/logTabSwitch (per request). Re-enable by uncommenting the block below; it logs
+    // the switch and force-submits when the server returns allow_test === 0 (proctoring
+    // threshold). Tracked in TODO.md → Assessments.
+    // if (doneRef.current) return;
+    // void exam.logTab().then((res) => {
+    //   if (res && res.allow_test === 0) void doSubmit(4, 'Tab-switch limit exceeded');
+    // });
   };
   useEffect(() => {
     const sub = AppState.addEventListener('change', (s) => {
@@ -564,7 +568,10 @@ export const ObjectiveExamScreen = (): JSX.Element => {
                               {
                                 backgroundColor: p.bg,
                                 borderWidth: cur || st === 'unseen' ? (cur ? 2 : 1) : 0,
-                                borderColor: cur ? tone.solid : T.line,
+                                // Use the ring colour for borderColor too: on Android the
+                                // shorthand borderColor overrides a per-side borderBottomColor,
+                                // which made the green "answered & marked" ring render grey.
+                                borderColor: cur ? tone.solid : (p.ring ?? T.line),
                               },
                               p.ring ? { borderBottomWidth: 3, borderBottomColor: p.ring } : null,
                             ]}
@@ -586,7 +593,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
                         {
                           backgroundColor: PAL[k].bg,
                           borderWidth: k === 'unseen' || k === 'seen' ? 1 : 0,
-                          borderColor: k === 'seen' ? `${ST.danger}55` : T.line,
+                          // Ring colour on borderColor too, so the green "answered & marked"
+                          // ring isn't overridden to grey by the shorthand on Android.
+                          borderColor: k === 'seen' ? `${ST.danger}55` : (PAL[k].ring ?? T.line),
                         },
                         PAL[k].ring
                           ? { borderBottomWidth: 3, borderBottomColor: PAL[k].ring }
