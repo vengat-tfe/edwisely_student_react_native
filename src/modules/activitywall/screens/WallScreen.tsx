@@ -405,7 +405,15 @@ export function WallScreen(): JSX.Element {
               style={styles.searchInput}
             />
             {search ? (
-              <Touchable onPress={() => setSearch('')}>
+              // Clear the search. Fire on press-IN + a generous hitSlop so the first tap
+              // registers on iOS even while the keyboard is up (a tap-to-release onPress
+              // gets swallowed resigning the keyboard). onPress kept for Android/a11y.
+              <Touchable
+                accessibilityLabel="Clear search"
+                hitSlop={12}
+                onPressIn={() => setSearch('')}
+                onPress={() => setSearch('')}
+              >
                 <Icon.x size={14} color={T.muted} />
               </Touchable>
             ) : null}

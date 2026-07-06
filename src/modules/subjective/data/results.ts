@@ -8,6 +8,7 @@
 import type {
   ApiResultQuestion,
   ApiSubjectiveResultsData,
+  ProctorLogEntry,
   ResultQuestion,
   ResultSection,
   SubjectiveEnvelope,
@@ -30,6 +31,25 @@ const formatDate = (s?: string): string => {
   const mi = Number(m) - 1;
   if (!y || !d || Number.isNaN(mi) || mi < 0 || mi > 11) return '';
   return `${Number(d)} ${MONTHS[mi]} ${y}`;
+};
+
+/** Human-readable label for a proctoring action code. */
+const PROCTOR_LABELS: Record<string, string> = {
+  tab_switch: 'Switched away from the test',
+  full_screen: 'Exited full screen',
+  full_screen_exit: 'Exited full screen',
+};
+const proctorLabel = (action?: string): string =>
+  !action
+    ? 'Proctoring event'
+    : (PROCTOR_LABELS[action] ?? action.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()));
+
+/** "2026-07-06 11:54:51" → "6 Jul 2026 · 11:54" (drops seconds; '' if unparseable). */
+const formatProctorTime = (s?: string): string => {
+  const [datePart, timePart] = (s ?? '').trim().split(/[ T]/);
+  const date = formatDate(datePart);
+  const hm = timePart ? timePart.slice(0, 5) : '';
+  return [date, hm].filter(Boolean).join(' · ');
 };
 
 const toResultQuestion = (q: ApiResultQuestion, sectionName: string): ResultQuestion => ({
@@ -79,6 +99,12 @@ export const mapApiToResult = (
   const pct = totalMarks > 0 ? Math.round((scored / totalMarks) * 100) : 0;
   const grade = !graded ? null : pct >= 80 ? 'A' : pct >= 70 ? 'A−' : pct >= 60 ? 'B+' : 'B';
 
+  const proctorActions: ProctorLogEntry[] = (data.proctor_actions ?? []).map((p) => ({
+    action: p.action ?? '',
+    label: proctorLabel(p.action),
+    at: formatProctorTime(p.time_stamp),
+  }));
+
   return {
     testId: data.test_id ?? 0,
     title: data.test_name ?? 'Subjective Test',
@@ -94,5 +120,6 @@ export const mapApiToResult = (
     totalMarks,
     grade,
     sections,
+    proctorActions,
   };
 };

@@ -147,6 +147,8 @@ export const buildExam = (count: 5 | 20): Exam => {
     mode: 'perq',
     tabSwitchThreshold: 0,
     disableTabSwitch: false,
+    disableCopyPaste: false,
+    monitored: true,
     resume: false,
     remainingSec: (count === 5 ? 90 : 150) * 60,
     upload: { maxFiles: 3, maxSizeMB: 10, formats: ['PDF', 'DOCX', 'PNG', 'JPG'] },
@@ -180,6 +182,13 @@ export const buildExam = (count: 5 | 20): Exam => {
 
 /** Default config — detailed feedback, 5 questions, integrity on. */
 export const DEFAULT_CONFIG: SubjectiveConfig = { count: 5, feedback: 'detailed', integ: 'on' };
+
+/** Normalize the API's answer_url (array of uploaded-file URLs, or a single string,
+ *  or null) into a clean string[] — drops empties/non-strings. */
+export const toUrlList = (v: string[] | string | null | undefined): string[] =>
+  (Array.isArray(v) ? v : v == null ? [] : [v]).filter(
+    (u): u is string => typeof u === 'string' && u.trim().length > 0,
+  );
 
 /** Strip the simple <b> markers the prototype embeds in question text. */
 export const stripTags = (html: string): string => html.replace(/<\/?[^>]+>/g, '');
@@ -260,7 +269,7 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
       topic: aq.section_name ?? aq.difficulty_level ?? tmpl.topic,
       part: aq.section_name ?? tmpl.part,
       savedAnswer: aq.answer ?? undefined,
-      savedFileUrl: aq.answer_url ?? undefined,
+      savedFileUrls: toUrlList(aq.answer_url),
     };
   });
 
@@ -288,12 +297,18 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
   const tabSwitchThreshold = data.proctoring_config?.tab_switch_threshold ?? 0;
   // Backend sends this as either `true` (boolean) or `1` (number) — accept both.
   const disableTabSwitch = Boolean(data.proctoring_config?.disable_tab_switch);
+  // When set, copy/paste is blocked in the answer field (contextMenuHidden).
+  const disableCopyPaste = Boolean(data.proctoring_config?.disable_copy_paste);
+  // The app's only proctoring is tab-switch/focus logging, gated on disableTabSwitch.
+  // So "monitored" == that monitoring is active. Open-book assessments (disable_tab_switch)
+  // are NOT monitored — don't tell the student their tab switches are logged.
+  const monitored = !disableTabSwitch;
   // Resume when the backend marks the attempt in-progress (resume_test) OR a
   // question already has a saved answer/file. Honoring resume_test keeps the
   // "Resume" label consistent with the activity wall, which uses the same flag.
   const resume =
     data.resume_test === 1 ||
-    questions.some((q) => Boolean(q.savedAnswer?.trim()) || Boolean(q.savedFileUrl));
+    questions.some((q) => Boolean(q.savedAnswer?.trim()) || (q.savedFileUrls?.length ?? 0) > 0);
 
   // Upload rules from the faculty config. formats MUST mirror what the backend
   // accepts on submit — so we use the API's list verbatim and fall back to PDF
@@ -321,12 +336,17 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
     mode === 'bulk'
       ? 'Answer on paper, then upload one combined file covering the whole paper at the end.'
       : 'Answer question by question — type your answer and/or attach a scan for each.';
+  // The timing line drops the "full screen and monitored" claim for open-book
+  // (unmonitored) assessments, keeping only the accurate deadline reminder.
+  const timingLine = monitored
+    ? base.instructions[4]
+    : 'Submit before the timer ends; late submissions are not accepted.';
   const instructions = [
     `This is a subjective (descriptive) assessment with ${questions.length} questions totalling ${totalMarks} marks.`,
     modeLine,
     base.instructions[2],
     uploadLine,
-    base.instructions[4],
+    timingLine,
   ].filter((line): line is string => Boolean(line));
 
   return {
@@ -343,6 +363,8 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
     mode,
     tabSwitchThreshold,
     disableTabSwitch,
+    disableCopyPaste,
+    monitored,
     resume,
     remainingSec,
     upload,
