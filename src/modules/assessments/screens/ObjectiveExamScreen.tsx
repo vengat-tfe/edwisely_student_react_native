@@ -160,6 +160,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         navigation.replace('AssessmentsSubmitted', {
           kind: 'obj',
           answered: res?.submitted_questions_count ?? built.length,
+          origin: params.origin,
         });
       } catch (e) {
         doneRef.current = false;
@@ -168,7 +169,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         hideLoader();
       }
     },
-    [questions, exam, navigation],
+    [questions, exam, navigation, params.origin],
   );
   submitRef.current = doSubmit; // keep the timer/tab-switch handlers on the latest closure
 

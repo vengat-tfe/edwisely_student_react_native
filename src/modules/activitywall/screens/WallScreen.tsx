@@ -221,7 +221,8 @@ export function WallScreen(): JSX.Element {
       }
       parent?.navigate('assessments', {
         screen: 'AssessmentsIntro',
-        params: { kind: 'obj', testId: a.activityId },
+        // origin → Submitted's "Back to assessments" returns here (the activity wall).
+        params: { kind: 'obj', testId: a.activityId, origin: 'activitywall' },
       });
       return;
     }
