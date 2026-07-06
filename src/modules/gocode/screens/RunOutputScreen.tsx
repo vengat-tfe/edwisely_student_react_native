@@ -1,6 +1,7 @@
 // Run output — a submission_type=1 response has NO test_results, only raw
 // output/stderr/cmpinfo + metrics. We show exactly that (the prototype's per-case
 // grid only applies to a graded Submit), keeping the UI honest.
+import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -11,12 +12,12 @@ import { useAppSelector } from '@store/hooks';
 
 import { Eyebrow, PageHeader, PrimaryButton, cardStyle } from '../components';
 import { Icon } from '../Icons';
-import { STATUS_ACCEPTED } from '../constants';
-import { useQuestionDetails } from '../hooks/useGoCode';
-import { selectRunResult } from '../store/slice';
+import { STATUS_ACCEPTED, SUBMISSION_TYPE } from '../constants';
+import { useQuestionDetails, useSubmitQuestion } from '../hooks/useGoCode';
+import { selectGoCodeState, selectRunResult } from '../store/slice';
 import { FONTS, ST, T, TONE } from '../theme';
 import type { GoCodeStackParamList } from '../types';
-import { verdictMeta } from '../utils';
+import { buildSubmitBody, verdictMeta } from '../utils';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
 type Rt = RouteProp<GoCodeStackParamList, 'RunOutput'>;
@@ -27,9 +28,48 @@ export const RunOutputScreen = (): JSX.Element => {
   const { params } = useRoute<Rt>();
   const result = useAppSelector(selectRunResult(params.questionId));
   const details = useQuestionDetails(params.categoryLevelId, params.questionId);
+  const submit = useSubmitQuestion(params.categoryLevelId, params.questionId);
+  const { draftByQuestion, languageByQuestion, editorStartedAt } =
+    useAppSelector(selectGoCodeState);
+  const [submitting, setSubmitting] = useState(false);
 
   const accepted = result?.status_code === STATUS_ACCEPTED;
   const m = result ? verdictMeta(result.status_name, accepted) : null;
+
+  // The code/language/timer come from the editor's draft (Redux), so Submit here
+  // grades exactly what was run — it no longer just returns to the editor (#14).
+  const d = details.data;
+  const language =
+    d?.languages.find((l) => l.se_language_id === languageByQuestion[params.questionId]) ??
+    d?.languages[0];
+  const code =
+    draftByQuestion[params.questionId] ?? d?.last_submitted_source ?? language?.boiler_plate ?? '';
+  const startedAt = editorStartedAt[params.questionId];
+
+  const onSubmit = (): void => {
+    if (!d) return;
+    setSubmitting(true);
+    submit.mutate(
+      buildSubmitBody({
+        submissionType: SUBMISSION_TYPE.Submit,
+        inputData: '',
+        source: code,
+        details: d,
+        language,
+        categoryLevelId: params.categoryLevelId,
+        questionId: params.questionId,
+        timeSpent: startedAt ? Math.max(0, Math.round((Date.now() - startedAt) / 1000)) : 0,
+      }),
+      {
+        onSuccess: () =>
+          navigation.navigate('SubmitSuccess', {
+            categoryLevelId: params.categoryLevelId,
+            questionId: params.questionId,
+          }),
+        onSettled: () => setSubmitting(false),
+      },
+    );
+  };
 
   return (
     <View style={styles.fill}>
@@ -73,7 +113,7 @@ export const RunOutputScreen = (): JSX.Element => {
               </Text>
             </View>
 
-            <OutBlock label="Input" value={details.data?.sample_input || '(none)'} tone="neutral" />
+            <OutBlock label="Input" value={d?.sample_input || '(none)'} tone="neutral" />
             <OutBlock
               label="Output"
               value={result.output || '(no output)'}
@@ -89,15 +129,18 @@ export const RunOutputScreen = (): JSX.Element => {
             <Touchable
               accessibilityLabel="Run again"
               onPress={() => navigation.goBack()}
-              style={styles.runAgain}
+              disabled={submitting}
+              style={[styles.runAgain, { opacity: submitting ? 0.6 : 1 }]}
             >
               <Icon.refresh size={13} color={TONE.solid} />
-              <Text style={styles.runAgainText}>Back to editor</Text>
+              <Text style={styles.runAgainText}>Run again</Text>
             </Touchable>
             <PrimaryButton
-              label="Submit"
+              label={submitting ? 'Submitting…' : 'Submit'}
               leftIcon="check"
-              onPress={() => navigation.goBack()}
+              onPress={onSubmit}
+              disabled={submitting || !d}
+              loading={submitting}
               height={46}
               style={{ flex: 1.4 }}
             />

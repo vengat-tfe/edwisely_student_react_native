@@ -1,3 +1,8 @@
+// ⚠️ RETIRED / UNROUTED — replaced by HomeScreen as the dashboard landing screen
+// (see routes.tsx). This file is kept on disk for reference only; it is NOT registered
+// in the navigator and is unreachable at runtime. Safe to delete once the new Home is
+// fully validated. (The "New home" pill below is dead — Home is now the landing route.)
+//
 // Dashboard = the prototype Launcher hero (greeting + streak/level) with a Logout
 // action. The feature list is intentionally dropped until student modules exist.
 // Greeting name comes from the session; program/streak/level are placeholders
@@ -176,6 +181,15 @@ export const DashboardScreen = (): JSX.Element => {
             <Icon.zap size={13} color="#fff" />
             <Text style={styles.pillText}>Level {PLACEHOLDER.level}</Text>
           </View>
+          {/* TEMP (Phase 1): opens the redesigned Home for preview; remove once it ships. */}
+          <Touchable
+            accessibilityLabel="Preview new home"
+            onPress={() => (navigation as { navigate: (n: string) => void }).navigate('Home')}
+            style={styles.pill}
+          >
+            <Icon.sparkles size={13} color="#fff" />
+            <Text style={styles.pillText}>New home</Text>
+          </Touchable>
         </View>
       </View>
 

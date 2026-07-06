@@ -293,16 +293,15 @@ export interface GeneratedTrack {
   topics: string[];
   problems: GeneratedProblem[];
 }
-export interface SolutionApproach {
-  id: string;
-  label: string;
-  title: string;
-  complexity: string;
-  time: string;
-  space: string;
-  explanation: string;
-  code: string;
-  walkthrough: { title: string; sub: string }[];
+/** getGoCodeReferenceSolution — the model solution + the student's own submission. */
+export interface GoCodeReferenceSolution {
+  reference_solution: { source: string; language: string } | null;
+  submitted_solution: {
+    source: string;
+    compiler_id: number;
+    compiler_name: string;
+    compiler_version_name: string;
+  } | null;
 }
 export interface HintTier {
   n: number;
@@ -322,11 +321,24 @@ export type GoCodeStackParamList = {
     levelName?: string;
     tab?: 'desc' | 'hints' | 'subs';
   };
-  Editor: { categoryLevelId: number; questionId: number; readOnly?: boolean; source?: string };
+  Editor: {
+    categoryLevelId: number;
+    questionId: number;
+    readOnly?: boolean;
+    source?: string;
+    /** Read-only "My code" result summary (#28) — derived from a past submission. */
+    passedTests?: number;
+    totalTests?: number;
+    accepted?: boolean;
+    runtimeMs?: number;
+    memoryKb?: number;
+    /** Submission datetime ("YYYY-MM-DD HH:mm:ss") → shown as "2 HR AGO" in read-only mode. */
+    submittedAt?: string;
+  };
   RunOutput: { categoryLevelId: number; questionId: number };
   SubmitSuccess: { categoryLevelId: number; questionId: number };
   Leaderboard: undefined;
-  Solution: { questionId: number };
+  Solution: { categoryLevelId: number; questionId: number };
   // Wizard (MOCK) — selections carried in the slice, not params.
   WizardGoal: undefined;
   WizardTopics: undefined;

@@ -41,9 +41,16 @@ export interface RawSubmission {
   attachments: (RawAttachment | string)[];
   is_late: number; // 0 | 1
   submitted_at: string;
-  /** Echo of what submit_checkpoint sent (title + written response). */
+  /** Echo of what submit_checkpoint sent (title + written response). The written
+   *  response was sent as `abstract`; get_project_details has been observed to echo
+   *  it back under different keys depending on the build, so the adapter reads any of
+   *  these (first non-empty wins). */
   title?: string | null;
   abstract?: string | null;
+  written_response?: string | null;
+  response?: string | null;
+  text?: string | null;
+  answer?: string | null;
 }
 
 /** Rubric criterion — verified live shape: { criterion_name, id, weight,

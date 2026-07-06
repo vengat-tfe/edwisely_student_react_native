@@ -2,13 +2,14 @@
 // transparent-modal group; selections are carried in the slice. "Start track"
 // returns to Home (no real generated track id exists). 4 steps total (Goal=1,
 // Topics=3, Review=4) to mirror the prototype's stepper (Generating is an overlay).
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
+import { showToast } from '@core/utils';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { AiPill, Bar, Diff, Eyebrow, PrimaryButton, Stepper, cardStyle } from '../components';
@@ -43,7 +44,9 @@ const Shell = ({
       <Touchable accessibilityLabel="Close" onPress={onClose} style={StyleSheet.absoluteFill}>
         <View />
       </Touchable>
-      <View style={[styles.panel, { maxHeight: `${maxHeightPct}%`, paddingBottom: insets.bottom }]}>
+      <View
+        style={[styles.panel, { maxHeight: `${maxHeightPct}%`, paddingBottom: insets.bottom + 12 }]}
+      >
         <View style={styles.handle} />
         <View style={styles.headRow}>
           <View style={styles.headLeft}>
@@ -284,6 +287,7 @@ export const WizardReviewScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const dispatch = useAppDispatch();
   const wizard = useAppSelector(selectGoCodeState).wizard;
+  const [showAllProblems, setShowAllProblems] = useState(false);
   const goalLabel = WIZARD_GOALS.find((g) => g.id === wizard.goal)?.label ?? 'Learn a New Language';
   const topicLabels = wizard.topics.map(
     (id) => WIZARD_TOPICS.find((t) => t.id === id)?.label ?? id,
@@ -295,9 +299,17 @@ export const WizardReviewScreen = (): JSX.Element => {
     { n: 4, name: 'Quick Sort', d: 'Medium' },
     { n: 5, name: 'Search in Rotated Array', d: 'Hard' },
     { n: 6, name: 'Kth Largest Element', d: 'Medium' },
+    { n: 7, name: 'Find Peak Element', d: 'Medium' },
+    { n: 8, name: 'Search a 2D Matrix', d: 'Medium' },
+    { n: 9, name: 'Median of Two Sorted Arrays', d: 'Hard' },
+    { n: 10, name: 'Sort Colors', d: 'Easy' },
   ];
+  const visibleProblems = showAllProblems ? problems : problems.slice(0, 6);
   const finish = (): void => {
     dispatch(resetWizard());
+    // Adaptive tracks aren't persisted yet (needs the Adaptive Track API, #A) — there
+    // is no generated problem list to open, so explain and return home for now.
+    showToast('Adaptive tracks are coming soon — browse a live track meanwhile.');
     navigation.popToTop();
   };
   return (
@@ -354,17 +366,25 @@ export const WizardReviewScreen = (): JSX.Element => {
         </View>
         <Eyebrow style={{ paddingTop: 2 }}>Generated problems</Eyebrow>
         <View style={[cardStyle, { padding: 0, overflow: 'hidden' }]}>
-          {problems.map((p, i) => (
+          {visibleProblems.map((p, i) => (
             <View
               key={p.n}
-              style={[styles.probRow, i < problems.length - 1 ? styles.probDivider : null]}
+              style={[styles.probRow, i < visibleProblems.length - 1 ? styles.probDivider : null]}
             >
               <Text style={styles.probNum}>{String(p.n).padStart(2, '0')}</Text>
               <Text style={styles.probName}>{p.name}</Text>
               <Diff d={p.d} />
             </View>
           ))}
-          <Text style={styles.probMore}>+ 4 MORE</Text>
+          {!showAllProblems && problems.length > visibleProblems.length ? (
+            <Touchable
+              accessibilityLabel="Show all problems"
+              onPress={() => setShowAllProblems(true)}
+              style={styles.probMoreDivider}
+            >
+              <Text style={styles.probMore}>+ {problems.length - visibleProblems.length} MORE</Text>
+            </Touchable>
+          ) : null}
         </View>
       </ScrollView>
     </Shell>
@@ -536,11 +556,12 @@ const styles = StyleSheet.create({
   probDivider: { borderBottomWidth: 1, borderBottomColor: T.lineSoft },
   probNum: { fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft, minWidth: 20 },
   probName: { flex: 1, fontFamily: FONTS.serif, fontSize: 14.5, color: T.ink },
+  probMoreDivider: { borderTopWidth: 1, borderTopColor: T.lineSoft },
   probMore: {
     textAlign: 'center',
     fontSize: 10.5,
-    fontFamily: FONTS.mono,
-    color: T.mutedSoft,
+    fontFamily: FONTS.monoBold,
+    color: TONE.ink,
     paddingVertical: 12,
     letterSpacing: 0.5,
   },

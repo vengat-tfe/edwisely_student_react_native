@@ -16,6 +16,11 @@ import { FONTS, inkOn, ORANGE, ST, T, TEAL, toneOf } from '../theme';
 
 const STUDENT = { program: 'B.Tech · Computer Science', meta: 'Semester 5 · Section A' };
 
+// ⚠️ DEV placeholder — the objective list API isn't in this handoff, so the Inbox is
+// still fake. The REAL flow passes the actual questionnaire id here (from wherever
+// assessments are listed — activity wall / dashboard). Swap this for a live test_id.
+const DEV_OBJECTIVE_TEST_ID = 61294;
+
 export const InboxScreen = (): JSX.Element => {
   const navigation = useNavigation<NativeStackNavigationProp<AssessmentsStackParamList>>();
   const insets = useSafeAreaInsets();
@@ -30,7 +35,11 @@ export const InboxScreen = (): JSX.Element => {
     { A: ADP, badge: 'New', meta: ['ADAPTIVE', `${ADP.durationMin} MIN`], icon: 'zap' },
   ];
 
-  const open = (kind: AssessKind): void => navigation.navigate('AssessmentsIntro', { kind });
+  const open = (kind: AssessKind): void =>
+    navigation.navigate(
+      'AssessmentsIntro',
+      kind === 'obj' ? { kind, testId: DEV_OBJECTIVE_TEST_ID } : { kind },
+    );
 
   return (
     <View style={styles.screen}>

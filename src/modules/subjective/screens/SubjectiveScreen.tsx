@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
-import { setStatusBarBackgroundColor, setStatusBarStyle } from 'expo-status-bar';
+import { SystemBars } from 'react-native-edge-to-edge';
 import * as Sharing from 'expo-sharing';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -226,13 +226,13 @@ const SubjectiveFlow = ({
     exam.disableTabSwitch,
   );
 
-  // Status bar: plum bar + light icons for the instructions hero; white bar + dark
-  // icons for every other screen (test / receipt / results all have white headers).
-  // Driven by the internal screen state, so it stays correct across the flow.
+  // Status bar ICON style: light icons for the plum instructions hero; dark icons for
+  // every other screen (test / receipt / results all have white headers). The bar is
+  // transparent (edge-to-edge) — each screen's own header paints behind it. Driven by
+  // the internal screen state, so it stays correct across the flow.
   useEffect(() => {
     const plum = screen === 'instructions';
-    setStatusBarStyle(plum ? 'light' : 'dark');
-    setStatusBarBackgroundColor(plum ? HERO_GRADIENT[0] : '#FFFFFF', false);
+    SystemBars.setStyle({ statusBar: plum ? 'light' : 'dark' });
   }, [screen]);
 
   // Per-question stopwatch (per-Q mode). The elapsed time is only SENT (via

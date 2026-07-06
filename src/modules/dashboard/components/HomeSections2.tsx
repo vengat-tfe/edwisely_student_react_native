@@ -1,0 +1,876 @@
+// Home sections (final set): Wellbeing check-in, Insights & actions, Play & learn,
+// Knowledge bytes (+ reader), Around you — transcribed 1:1 from the prototype.
+import { useEffect, useRef, useState } from 'react';
+import {
+  Animated,
+  BackHandler,
+  Easing,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+
+import { Touchable } from '@core/components';
+
+import { Avatar, GradientFill, HexIcon, SubHead } from './primitives';
+import { Icon, type IconProps } from '../Icons';
+import { C, FONTS, inkOn, PRIMARY, ST, T, type Tone } from '../theme';
+import type { Game, Insight, InsightKind, KnowledgeByte, KnowledgeReader, Peer } from '../types';
+
+type Go = (target: string, msg?: string) => void;
+type IconCmp = (p: IconProps) => JSX.Element;
+const tone = (a: 'orange' | 'teal'): Tone => (a === 'teal' ? C.teal : C.orange);
+const INSIGHT_DOT: Record<InsightKind, string> = {
+  urgent: ST.danger,
+  attention: ST.warning,
+  opportunity: C.orange.solid,
+  good: ST.success,
+};
+
+// ── Wellbeing (How are you doing) ──
+const MOODS = [
+  { key: 'great', label: 'On top of it', emoji: '😄', tone: C.teal, score: 4 },
+  { key: 'ok', label: 'Managing', emoji: '🙂', tone: C.teal, score: 3 },
+  { key: 'meh', label: 'A bit much', emoji: '😕', tone: C.orange, score: 2 },
+  { key: 'stressed', label: 'Overwhelmed', emoji: '😣', tone: C.orange, score: 1 },
+] as const;
+const MOOD_HISTORY = [
+  { day: 'Mon', key: 'ok' },
+  { day: 'Tue', key: 'meh' },
+  { day: 'Wed', key: 'stressed' },
+  { day: 'Thu', key: 'meh' },
+  { day: 'Fri', key: 'ok' },
+];
+const scoreOf = (k: string): number => MOODS.find((x) => x.key === k)?.score ?? 0;
+const toneOf = (k: string): Tone => MOODS.find((x) => x.key === k)?.tone ?? C.teal;
+
+export const WellbeingSection = ({ first, go }: { first: string; go: Go }): JSX.Element => {
+  const [open, setOpen] = useState(false);
+  const [mood, setMood] = useState<string | null>(null);
+
+  if (mood == null && !open) {
+    return (
+      <Touchable
+        accessibilityLabel="Wellbeing check-in"
+        onPress={() => setOpen(true)}
+        style={[styles.wbCollapsed, { borderColor: `${C.orange.solid}33` }]}
+      >
+        <GradientFill colors={[C.orange.solid, C.teal.solid]} />
+        <Text style={styles.wave}>👋</Text>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.wbTitle}>How are you doing, {first}?</Text>
+          <Text style={styles.wbSub}>Tap for a quick, private check-in</Text>
+        </View>
+        <Icon.chevronRight size={18} color="rgba(255,255,255,0.9)" />
+      </Touchable>
+    );
+  }
+
+  const picked = MOODS.find((m) => m.key === mood);
+  return (
+    <View style={[styles.wbBox, { borderColor: `${C.orange.solid}33` }]}>
+      <View style={styles.wbHeader}>
+        <GradientFill colors={[C.orange.solid, C.teal.solid]} />
+        <Text style={styles.waveSm}>👋</Text>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.wbTitle}>How are you doing, {first}?</Text>
+          <Text style={styles.wbSub}>A quick, private check-in — only you see this</Text>
+        </View>
+        {mood == null ? (
+          <Touchable
+            accessibilityLabel="Collapse"
+            onPress={() => setOpen(false)}
+            style={styles.wbCollapseBtn}
+          >
+            <Icon.chevronDown
+              size={15}
+              color="#fff"
+              style={{ transform: [{ rotate: '180deg' }] }}
+            />
+          </Touchable>
+        ) : null}
+      </View>
+      <View style={styles.wbBody}>
+        {mood == null ? (
+          <View style={styles.moodGrid}>
+            {MOODS.map((m) => (
+              <Touchable
+                key={m.key}
+                accessibilityLabel={m.label}
+                onPress={() => {
+                  setMood(m.key);
+                  go('', 'Thanks for checking in');
+                }}
+                style={styles.moodBtn}
+              >
+                <Text style={styles.moodEmoji}>{m.emoji}</Text>
+                <Text style={styles.moodLabel}>{m.label}</Text>
+              </Touchable>
+            ))}
+          </View>
+        ) : (
+          (() => {
+            const series = [...MOOD_HISTORY, { day: 'Today', key: mood }];
+            const avg = (a: number[]): number => a.reduce((s, x) => s + x, 0) / a.length;
+            const trendUp =
+              avg(series.slice(-3).map((d) => scoreOf(d.key))) >
+              avg(series.slice(0, -3).map((d) => scoreOf(d.key)));
+            const stressDays = series.filter((d) => scoreOf(d.key) <= 2).length;
+            const stressed = mood === 'meh' || mood === 'stressed';
+            return (
+              <View style={{ gap: 12 }}>
+                <View style={styles.wbThanksRow}>
+                  <Text style={styles.moodEmojiLg}>{picked?.emoji}</Text>
+                  <Text style={styles.wbThanks}>Thanks for sharing — noted for today.</Text>
+                </View>
+                {/* Your week's pulse — a 6-day mood bar chart with a trend label */}
+                <View style={styles.pulseCard}>
+                  <View style={styles.pulseHead}>
+                    <Text style={styles.pulseLabel}>Your week&apos;s pulse</Text>
+                    <View style={styles.pulseTrend}>
+                      {trendUp ? (
+                        <Icon.arrowUp size={11} color={ST.success} />
+                      ) : (
+                        <Icon.arrowDown size={11} color={ST.warning} />
+                      )}
+                      <Text
+                        style={[
+                          styles.pulseTrendText,
+                          { color: trendUp ? ST.success : ST.warning },
+                        ]}
+                      >
+                        {trendUp ? 'Lifting' : 'Dipping'}
+                      </Text>
+                    </View>
+                  </View>
+                  <View style={styles.pulseBars}>
+                    {series.map((d, i) => {
+                      const sc = scoreOf(d.key);
+                      const mt = toneOf(d.key);
+                      const isToday = d.day === 'Today';
+                      return (
+                        <View key={i} style={styles.pulseCol}>
+                          <View
+                            style={{
+                              width: '100%',
+                              maxWidth: 20,
+                              height: (sc / 4) * 36 + 6,
+                              borderRadius: 5,
+                              backgroundColor: isToday ? mt.solid : mt.soft,
+                              borderWidth: 1,
+                              borderColor: isToday ? mt.solid : `${mt.solid}55`,
+                            }}
+                          />
+                          <Text
+                            style={[
+                              styles.pulseDay,
+                              {
+                                color: isToday ? T.ink : T.mutedSoft,
+                                fontFamily: isToday ? FONTS.monoBold : FONTS.mono,
+                              },
+                            ]}
+                          >
+                            {isToday ? '•' : d.day[0]}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                  <Text style={styles.pulseMsg}>
+                    {stressDays >= 3
+                      ? `This has been a heavier week — ${stressDays} tougher days. ${trendUp ? 'Today’s a step up, though.' : 'Be gentle with your workload.'}`
+                      : `Overall a steady week. ${trendUp ? 'You’re trending up — nice momentum.' : 'A small dip today; rest counts too.'}`}
+                  </Text>
+                </View>
+                <View
+                  style={[
+                    styles.wbAdvice,
+                    stressed
+                      ? {
+                          backgroundColor: `${C.orange.solid}0A`,
+                          borderColor: `${C.orange.solid}33`,
+                        }
+                      : null,
+                  ]}
+                >
+                  <Text style={styles.wbAdviceText}>
+                    {stressed
+                      ? 'Consider trimming your plan to the 2 most important tasks today. Your mentor and the student wellness desk are a tap away in Help.'
+                      : 'Love that energy — your daily-challenge streak is at 12 days. Maybe take on this week’s coding challenge while you’re in the zone?'}
+                  </Text>
+                </View>
+                <Touchable
+                  accessibilityLabel="Change answer"
+                  onPress={() => setMood(null)}
+                  style={styles.wbChange}
+                >
+                  <Text style={styles.wbChangeText}>Change answer</Text>
+                </Touchable>
+              </View>
+            );
+          })()
+        )}
+      </View>
+    </View>
+  );
+};
+
+// ── Insights & actions ──
+const RANK: Record<InsightKind, number> = { urgent: 0, attention: 1, opportunity: 2, good: 3 };
+export const InsightsSection = ({ insights, go }: { insights: Insight[]; go: Go }): JSX.Element => {
+  const [done, setDone] = useState<string[]>([]);
+  const [added, setAdded] = useState<string[]>([]);
+  const [expanded, setExpanded] = useState(false);
+  const toggle = (id: string): void =>
+    setDone((d) => (d.includes(id) ? d.filter((x) => x !== id) : [...d, id]));
+  const act = (ins: Insight): void => {
+    if (!done.includes(ins.id)) {
+      setDone((d) => [...d, ins.id]);
+      go('', 'Nice! +15 XP');
+    }
+  };
+  const active = insights
+    .filter((x) => !done.includes(x.id))
+    .sort((a, b) => RANK[a.kind] - RANK[b.kind]);
+  const ordered = [...active, ...insights.filter((x) => done.includes(x.id))];
+  const VISIBLE = 2;
+  const list = expanded ? ordered : ordered.slice(0, VISIBLE);
+  return (
+    <View style={styles.insCard}>
+      <View style={styles.insHead}>
+        <View style={styles.insDotWrap}>
+          <View style={styles.insDot} />
+        </View>
+        <Text style={styles.insTitle}>Insights &amp; actions</Text>
+        <Text style={styles.insCount}>{active.length}</Text>
+      </View>
+      <View style={{ gap: 8 }}>
+        {list.map((ins) => {
+          const isDone = done.includes(ins.id);
+          const isAdded = added.includes(ins.id);
+          return (
+            <View
+              key={ins.id}
+              style={[
+                styles.insItem,
+                {
+                  borderLeftColor: INSIGHT_DOT[ins.kind],
+                  opacity: isDone ? 0.6 : 1,
+                  backgroundColor: isDone ? T.surfaceAlt : T.surface,
+                },
+              ]}
+            >
+              <Touchable
+                accessibilityLabel="Done"
+                onPress={() => toggle(ins.id)}
+                style={[
+                  styles.insCheck,
+                  isDone ? { backgroundColor: PRIMARY, borderColor: PRIMARY } : null,
+                ]}
+              >
+                {isDone ? <Icon.check size={11} color="#fff" /> : null}
+              </Touchable>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.insItemTitle, isDone ? styles.strike : null]}>
+                  {ins.title}
+                </Text>
+                {!isDone ? <Text style={styles.insItemMeta}>{ins.meta}</Text> : null}
+                {!isDone ? (
+                  <View style={styles.insActions}>
+                    <Touchable
+                      accessibilityLabel={ins.cta}
+                      onPress={() => act(ins)}
+                      style={styles.insCta}
+                    >
+                      <Text style={styles.insCtaText}>{ins.cta}</Text>
+                      <Icon.arrowRight size={11} color={inkOn(PRIMARY)} />
+                    </Touchable>
+                    {ins.plannable ? (
+                      isAdded ? (
+                        <View style={styles.insPlanned}>
+                          <Icon.check size={12} color={ST.success} />
+                          <Text style={styles.insPlannedText}>In plan</Text>
+                        </View>
+                      ) : (
+                        <Touchable
+                          accessibilityLabel="Plan"
+                          onPress={() => {
+                            setAdded((a) => [...a, ins.id]);
+                            go('', 'Added to your plan');
+                          }}
+                          style={styles.insPlanBtn}
+                        >
+                          <Icon.plus size={11} color={T.muted} />
+                          <Text style={styles.insPlanText}>Plan</Text>
+                        </Touchable>
+                      )
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
+            </View>
+          );
+        })}
+      </View>
+      {ordered.length > VISIBLE ? (
+        <Touchable
+          accessibilityLabel="Toggle"
+          onPress={() => setExpanded((x) => !x)}
+          style={styles.insMore}
+        >
+          <Text style={styles.insMoreText}>
+            {expanded ? 'Show less' : `+${ordered.length - VISIBLE} more`}
+          </Text>
+          <Icon.chevronDown
+            size={12}
+            color={T.muted}
+            style={expanded ? { transform: [{ rotate: '180deg' }] } : undefined}
+          />
+        </Touchable>
+      ) : null}
+      <Touchable
+        accessibilityLabel="Insights log"
+        onPress={() => go('', 'Insights log & outcomes — coming soon')}
+        style={styles.insLog}
+      >
+        <Icon.trend size={12} color={T.muted} />
+        <Text style={styles.insLogText}>See insights log &amp; outcomes</Text>
+      </Touchable>
+    </View>
+  );
+};
+
+// ── Play & learn (games) ──
+export const GamesSection = ({ games, go }: { games: Game[]; go: Go }): JSX.Element => (
+  <View>
+    <SubHead
+      label="Play & learn"
+      action="All games"
+      onAction={() => go('games', 'Play & learn — coming soon')}
+    />
+    <View style={{ gap: 9 }}>
+      {games.map((g, i) => {
+        const GI = Icon[g.iconKey] as IconCmp;
+        const tn = tone(g.accent);
+        return (
+          <Touchable
+            key={i}
+            accessibilityLabel={g.name}
+            onPress={() => go('games', `${g.name} — coming soon`)}
+            style={styles.gameCard}
+          >
+            <HexIcon size={40} colors={[tn.solid, tn.ink]}>
+              <GI size={17} color="#fff" />
+            </HexIcon>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.gameName}>{g.name}</Text>
+              <Text style={styles.gameTag}>{g.tag}</Text>
+            </View>
+            <Text style={[styles.gameMeta, { color: tn.ink, backgroundColor: tn.soft }]}>
+              {g.meta}
+            </Text>
+          </Touchable>
+        );
+      })}
+    </View>
+  </View>
+);
+
+// ── Knowledge bytes (carousel only; the reader is rendered at the SCREEN root) ──
+export const KnowledgeSection = ({
+  cards,
+  bytes,
+  onOpen,
+}: {
+  cards: KnowledgeByte[];
+  bytes: KnowledgeReader[];
+  onOpen: (b: KnowledgeReader) => void;
+}): JSX.Element => (
+  <View>
+    <SubHead label="Knowledge bytes" />
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={styles.kbRow}
+    >
+      {cards.map((b, i) => {
+        const tn = tone(b.accent);
+        // Prototype quirk: a card opens reader `i % bytes.length` (different content).
+        return (
+          <Touchable
+            key={i}
+            accessibilityLabel={b.title}
+            onPress={() => {
+              const r = bytes[i % bytes.length];
+              if (r) onOpen(r);
+            }}
+            style={styles.kbCard}
+          >
+            <View style={[styles.kbHeader, { backgroundColor: tn.soft }]}>
+              <Icon.bulb size={24} color={tn.solid} />
+            </View>
+            <View style={styles.kbBody}>
+              <Text style={[styles.kbTag, { color: tn.ink }]}>{b.tag.toUpperCase()}</Text>
+              <Text style={styles.kbTitle}>{b.title}</Text>
+              <Text style={styles.kbExcerpt}>{b.excerpt}</Text>
+              <View style={styles.kbFooter}>
+                <Text style={styles.kbSource}>{b.source}</Text>
+                <View style={styles.kbRead}>
+                  <Text style={[styles.kbReadText, { color: tn.ink }]}>Read</Text>
+                  <Icon.arrowRight size={11} color={tn.solid} />
+                </View>
+              </View>
+            </View>
+          </Touchable>
+        );
+      })}
+    </ScrollView>
+  </View>
+);
+
+// Full-screen bottom-sheet reader. Rendered at the HomeScreen root (NOT inside the
+// section) so it covers the whole screen and slides up from the bottom — same as the
+// prototype's absolute overlay. (the inline-in-section bug fix)
+export const KnowledgeByteReader = ({
+  byte,
+  onClose,
+}: {
+  byte: KnowledgeReader;
+  onClose: () => void;
+}): JSX.Element => {
+  const tn = tone(byte.accent);
+  const anim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(anim, {
+      toValue: 1,
+      duration: 280,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [anim]);
+  // ⚠️ PLATFORM: Android hardware back closes the reader; no-op on iOS.
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [onClose]);
+  const translateY = anim.interpolate({ inputRange: [0, 1], outputRange: [700, 0] });
+  return (
+    <View style={styles.readerOverlay}>
+      <Animated.View style={[styles.readerBackdrop, { opacity: anim }]}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+      </Animated.View>
+      <Animated.View style={[styles.readerSheet, { transform: [{ translateY }] }]}>
+        {/* gradient header band */}
+        <View style={styles.readerBand}>
+          <GradientFill colors={[tn.solid, tn.ink]} />
+          <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.readerClose}>
+            <Icon.x size={15} color="#fff" />
+          </Touchable>
+          <View style={styles.readerKicker}>
+            <Icon.bulb size={12} color="#fff" />
+            <Text style={styles.readerKickerText}>
+              {byte.cat} · {byte.mins} min read
+            </Text>
+          </View>
+          <Text style={styles.readerTitle}>{byte.title}</Text>
+        </View>
+        <ScrollView
+          style={{ maxHeight: 360 }}
+          contentContainerStyle={{ paddingHorizontal: 18, paddingTop: 16, paddingBottom: 24 }}
+          showsVerticalScrollIndicator={false}
+        >
+          <Text style={styles.readerSummary}>{byte.summary}</Text>
+          <View style={{ gap: 11 }}>
+            {byte.body.map((p, i) => (
+              <Text key={i} style={styles.readerPara}>
+                {p}
+              </Text>
+            ))}
+          </View>
+          <View style={styles.readerTags}>
+            {byte.tags.map((t, i) => (
+              <Text key={i} style={[styles.readerTag, { color: tn.ink, backgroundColor: tn.soft }]}>
+                {t}
+              </Text>
+            ))}
+          </View>
+        </ScrollView>
+      </Animated.View>
+    </View>
+  );
+};
+
+// ── Around you (peers) ──
+export const PeersSection = ({ peers, go }: { peers: Peer[]; go: Go }): JSX.Element => (
+  <View>
+    <SubHead label="Around you" action="See all" onAction={() => go('around')} />
+    <View style={styles.peersCard}>
+      {peers.slice(0, 3).map((p, i) => {
+        const PI = Icon[p.iconKey] as IconCmp;
+        const tn = tone(p.accent);
+        return (
+          <Touchable
+            key={p.id}
+            accessibilityLabel={p.who}
+            onPress={() => go('around')}
+            style={[styles.peerRow, i ? { borderTopWidth: 1, borderTopColor: T.lineSoft } : null]}
+          >
+            <View>
+              <Avatar initials={p.av} size={34} colors={[tn.solid, tn.ink]} />
+              <View style={styles.peerBadge}>
+                <PI size={9} color={tn.solid} />
+              </View>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.peerText}>
+                <Text style={styles.peerWho}>{p.who}</Text> {p.what}{' '}
+                <Text style={[styles.peerHi, { color: tn.ink }]}>{p.highlight}</Text>
+                {p.tail ? ` ${p.tail}` : ''}
+              </Text>
+              <Text style={styles.peerWhen}>
+                {p.when} · {p.claps} reactions
+              </Text>
+            </View>
+          </Touchable>
+        );
+      })}
+    </View>
+  </View>
+);
+
+const styles = StyleSheet.create({
+  // wellbeing
+  wbCollapsed: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    overflow: 'hidden',
+  },
+  wbBox: { borderRadius: 16, borderWidth: 1, overflow: 'hidden' },
+  wbHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    overflow: 'hidden',
+  },
+  wbBody: { backgroundColor: T.surface, paddingVertical: 14, paddingHorizontal: 15 },
+  wave: { fontSize: 22 },
+  waveSm: { fontSize: 20 },
+  wbTitle: { fontSize: 14.5, fontFamily: FONTS.sansBold, color: '#fff' },
+  wbSub: { fontSize: 11, color: 'rgba(255,255,255,0.92)' },
+  wbCollapseBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  moodGrid: { flexDirection: 'row', gap: 8 },
+  moodBtn: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    paddingHorizontal: 3,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  moodEmoji: { fontSize: 24 },
+  moodEmojiLg: { fontSize: 26 },
+  moodLabel: {
+    fontSize: 9.5,
+    fontFamily: FONTS.sansSemibold,
+    color: T.ink,
+    textAlign: 'center',
+    lineHeight: 12,
+  },
+  wbThanksRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  wbThanks: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: T.ink, flex: 1 },
+  wbAdvice: {
+    borderRadius: 10,
+    padding: 12,
+    backgroundColor: `${C.teal.solid}0A`,
+    borderWidth: 1,
+    borderColor: `${C.teal.solid}33`,
+  },
+  wbAdviceText: { fontSize: 12, color: T.muted, lineHeight: 18 },
+  wbChange: { alignSelf: 'flex-start' },
+  wbChangeText: { fontSize: 12, color: T.muted },
+  // week's pulse chart
+  pulseCard: {
+    backgroundColor: T.surfaceAlt,
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 13,
+  },
+  pulseHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 9,
+  },
+  pulseLabel: {
+    fontSize: 10.5,
+    fontFamily: FONTS.monoBold,
+    color: T.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  pulseTrend: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  pulseTrendText: { fontSize: 11.5, fontFamily: FONTS.sansBold },
+  pulseBars: { flexDirection: 'row', alignItems: 'flex-end', gap: 6, height: 50 },
+  pulseCol: { flex: 1, alignItems: 'center', gap: 4 },
+  pulseDay: { fontSize: 8.5 },
+  pulseMsg: { fontSize: 11.5, color: T.muted, lineHeight: 17, marginTop: 9 },
+  // insights
+  insCard: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 16,
+    paddingVertical: 14,
+    paddingHorizontal: 15,
+  },
+  insHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 },
+  insDotWrap: { width: 8, height: 8, alignItems: 'center', justifyContent: 'center' },
+  insDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: PRIMARY },
+  insTitle: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink },
+  insCount: {
+    fontSize: 10.5,
+    fontFamily: FONTS.monoBold,
+    color: PRIMARY,
+    backgroundColor: `${PRIMARY}18`,
+    paddingVertical: 1,
+    paddingHorizontal: 7,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  insItem: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderLeftWidth: 3,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  insCheck: {
+    width: 18,
+    height: 18,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    borderColor: T.line,
+    marginTop: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  insItemTitle: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: T.ink, lineHeight: 18 },
+  strike: { textDecorationLine: 'line-through', color: T.muted },
+  insItemMeta: { fontSize: 11.5, color: T.muted, lineHeight: 16, marginTop: 3 },
+  insActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+    marginTop: 9,
+  },
+  insCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 30,
+    paddingHorizontal: 13,
+    borderRadius: 9,
+    backgroundColor: PRIMARY,
+  },
+  insCtaText: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: inkOn(PRIMARY) },
+  insPlanBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 30,
+    paddingHorizontal: 11,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  insPlanText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: T.muted },
+  insPlanned: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  insPlannedText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: ST.success },
+  insMore: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    marginTop: 10,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 9,
+    paddingVertical: 8,
+  },
+  insMoreText: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: T.muted },
+  insLog: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    marginTop: 8,
+    paddingVertical: 4,
+  },
+  insLogText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: T.muted },
+  // games
+  gameCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 16,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+  },
+  gameName: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
+  gameTag: { fontSize: 11, color: T.muted, marginTop: 1 },
+  gameMeta: {
+    fontSize: 10,
+    fontFamily: FONTS.monoBold,
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  // knowledge
+  kbRow: { flexDirection: 'row', gap: 11, paddingBottom: 4 },
+  kbCard: {
+    width: 214,
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  kbHeader: {
+    height: 60,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderBottomWidth: 1,
+    borderBottomColor: T.lineSoft,
+  },
+  kbBody: { paddingTop: 11, paddingHorizontal: 13, paddingBottom: 13 },
+  kbTag: { fontSize: 9.5, fontFamily: FONTS.monoBold, letterSpacing: 0.4, marginBottom: 4 },
+  kbTitle: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 17 },
+  kbExcerpt: { fontSize: 11.5, color: T.muted, marginTop: 5, lineHeight: 16 },
+  kbFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 9,
+  },
+  kbSource: { fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft },
+  kbRead: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  kbReadText: { fontSize: 11, fontFamily: FONTS.sansSemibold },
+  // reader
+  readerOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 100, justifyContent: 'flex-end' },
+  readerBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(18,16,14,0.5)' },
+  readerSheet: {
+    maxHeight: '92%',
+    backgroundColor: T.surface,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    overflow: 'hidden',
+  },
+  readerBand: { paddingTop: 18, paddingHorizontal: 18, paddingBottom: 20, overflow: 'hidden' },
+  readerClose: {
+    position: 'absolute',
+    top: 14,
+    right: 14,
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.3)',
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 1,
+  },
+  readerKicker: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  readerKickerText: {
+    fontSize: 10,
+    fontFamily: FONTS.monoBold,
+    letterSpacing: 0.5,
+    color: 'rgba(255,255,255,0.95)',
+    textTransform: 'uppercase',
+  },
+  readerTitle: {
+    fontSize: 20,
+    fontFamily: FONTS.serif,
+    color: '#fff',
+    letterSpacing: -0.3,
+    marginTop: 6,
+    paddingRight: 30,
+  },
+  readerSummary: {
+    fontSize: 14,
+    fontFamily: FONTS.sansMedium,
+    color: T.ink,
+    lineHeight: 22,
+    marginBottom: 13,
+  },
+  readerPara: { fontSize: 13, color: T.muted, lineHeight: 21 },
+  readerTags: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 15 },
+  readerTag: {
+    fontSize: 11,
+    fontFamily: FONTS.sansSemibold,
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  // peers
+  peersCard: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+  },
+  peerRow: { flexDirection: 'row', alignItems: 'center', gap: 11, paddingVertical: 11 },
+  peerBadge: {
+    position: 'absolute',
+    bottom: -2,
+    right: -2,
+    width: 17,
+    height: 17,
+    borderRadius: 9,
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  peerText: { fontSize: 12.5, color: T.ink, lineHeight: 18 },
+  peerWho: { fontFamily: FONTS.sansBold },
+  peerHi: { fontFamily: FONTS.sansSemibold },
+  peerWhen: { fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 1 },
+});

@@ -1,18 +1,22 @@
-// Objective exam runner — 1:1 with the prototype's ObjectiveExam. Timed, sectioned
-// MCQ with a question palette, mark-for-review, and submit/exit confirm sheets.
-// Separate screen from the adaptive runner (by design).
-import { useEffect, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+// Objective exam runner — 1:1 with the prototype's ObjectiveExam, wired to the
+// objective test APIs. Timed (server remaining_test_duration), sectioned MCQ with a
+// question palette, mark-for-review, per-answer save, and submit/exit confirm sheets.
+// Tab-switch / app-background is logged; exceeding the threshold force-submits.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, BackHandler, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Touchable } from '@core/components';
+import { isOfflineError } from '@core/api';
+import { Loader, Touchable } from '@core/components';
+import { ensureOnline, hideLoader, showAlert, showLoader } from '@core/utils';
 
 import { Bar, PrimaryButton } from '../components';
-import { OBJ } from '../data/assessments';
+import { objErrorMessage, useObjectiveExam } from '../hooks/useObjectiveTest';
+import { ImageViewer, isRichContent, RichText } from '../RichContent';
 import { Icon } from '../Icons';
-import type { AssessmentsStackParamList } from '../types';
+import type { AssessmentsStackParamList, ObjAnswerPayload, ObjQuestionVM } from '../types';
 import { clockOf, FONTS, inkOn, ORANGE, REVIEW, ST, T } from '../theme';
 
 type PalKey = 'answered' | 'marked' | 'markans' | 'seen' | 'unseen';
@@ -24,56 +28,213 @@ const PAL: Record<PalKey, { bg: string; fg: string; ring?: string; l: string }> 
   unseen: { bg: T.surface, fg: T.muted, l: 'Not visited' },
 };
 
+type Section = { name: string; sectionId: number; from: number; to: number };
+
 export const ObjectiveExamScreen = (): JSX.Element => {
   const navigation = useNavigation<NativeStackNavigationProp<AssessmentsStackParamList>>();
   const insets = useSafeAreaInsets();
-  const A = OBJ;
+  const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'ObjectiveExam'>>();
+  const testId = params.testId;
+  const exam = useObjectiveExam(testId);
   const tone = ORANGE;
-  const N = A.questions.length;
+
+  const questions: ObjQuestionVM[] = useMemo(
+    () => exam.questionsQ.data?.questions ?? [],
+    [exam.questionsQ.data],
+  );
+  const N = questions.length;
+  const title = params.title ?? 'Assessment'; // passed from the Intro (no re-fetch)
 
   const [idx, setIdx] = useState(0);
-  const [answers, setAnswers] = useState<(number | null)[]>(Array(N).fill(null));
-  const [marked, setMarked] = useState<boolean[]>(Array(N).fill(false));
-  const [visited, setVisited] = useState<boolean[]>(() => {
-    const v = Array(N).fill(false);
-    v[0] = true;
-    return v;
-  });
-  const [secs, setSecs] = useState(A.durationMin * 60);
+  const [answers, setAnswers] = useState<(number | null)[]>([]);
+  const [marked, setMarked] = useState<boolean[]>([]);
+  const [visited, setVisited] = useState<boolean[]>([]);
+  const [secs, setSecs] = useState<number | null>(null);
   const [sheet, setSheet] = useState<'palette' | 'submit' | 'exit' | null>(null);
+  const [viewer, setViewer] = useState<string | null>(null); // full-screen image uri
+
   const doneRef = useRef(false);
+  const seededRef = useRef(false);
+  const qAlertedRef = useRef(false); // guard: show the questions-error alert once
+  const timerIdRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const submitRef = useRef<(type: number, reason?: string) => void>(() => {});
   const ansRef = useRef(answers);
   ansRef.current = answers;
+  const markRef = useRef(marked);
+  markRef.current = marked;
 
-  const finish = (): void => {
-    if (doneRef.current) return;
-    doneRef.current = true;
-    const answered = ansRef.current.filter((a) => a != null).length;
-    navigation.replace('AssessmentsSubmitted', { kind: 'obj', answered });
-  };
+  // Contiguous sections (questions are server-ordered; a change in section_id starts one).
+  const sections = useMemo<Section[]>(() => {
+    const out: Section[] = [];
+    questions.forEach((q, i) => {
+      const last = out[out.length - 1];
+      if (last && last.sectionId === q.sectionId) last.to = i;
+      else out.push({ name: q.sectionName, sectionId: q.sectionId, from: i, to: i });
+    });
+    return out;
+  }, [questions]);
 
+  // Seed local state once the session's questions arrive (restores resume selections),
+  // and start ONE countdown interval. The interval is decoupled from render (functional
+  // setSecs + a ref-held submit), so re-renders during the test never reset the clock.
   useEffect(() => {
-    if (secs <= 0) {
-      finish();
-      return undefined;
-    }
-    const t = setTimeout(() => setSecs((s) => s - 1), 1000);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- mirror the prototype's per-tick effect
-  }, [secs]);
+    if (seededRef.current || N === 0) return;
+    seededRef.current = true;
+    setAnswers(questions.map((q) => q.selectedIndex));
+    setMarked(Array(N).fill(false));
+    const v = Array(N).fill(false);
+    v[0] = true;
+    setVisited(v);
+    // Effective time = min(remaining test duration, time until the deadline `doe`). Even
+    // with test time left, the test closes at `doe`, so cap the countdown to whichever is
+    // sooner. `doe` is "YYYY-MM-DD HH:mm:ss" (local); Infinity when absent (no cap).
+    const remaining = Math.max(0, exam.questionsQ.data?.remainingSec ?? 0);
+    const doeMs = params.doe ? new Date(params.doe.replace(' ', 'T')).getTime() : NaN;
+    const untilDoe = Number.isFinite(doeMs)
+      ? Math.max(0, Math.floor((doeMs - Date.now()) / 1000))
+      : Infinity;
+    setSecs(Math.min(remaining, untilDoe));
+    exam.enterQuestion(questions[0]!.id);
+    timerIdRef.current = setInterval(() => {
+      setSecs((s) => {
+        if (s == null) return s;
+        if (s <= 1) {
+          if (timerIdRef.current) clearInterval(timerIdRef.current);
+          submitRef.current(1, 'Timer expired'); // auto-submit
+          return 0;
+        }
+        return s - 1;
+      });
+    }, 1000);
+  }, [N, questions, exam, params.doe]);
+
+  // Clear the countdown on unmount.
+  useEffect(
+    () => () => {
+      if (timerIdRef.current) clearInterval(timerIdRef.current);
+    },
+    [],
+  );
+
+  // Save a single question's answer in the background (silent; skipped while offline).
+  const saveOne = useCallback(
+    (i: number, index: number | null, actionType: number): void => {
+      const q = questions[i];
+      if (!q) return;
+      exam.saveAnswer(exam.buildAnswer(q, index, actionType, markRef.current[i] ?? false));
+    },
+    [questions, exam],
+  );
+
+  // Final submission (type: 1 timer · 2 interruption · 3 manual · 4 tab-switch).
+  const doSubmit = useCallback(
+    async (type: number, reason?: string): Promise<void> => {
+      if (doneRef.current) return;
+      if (!ensureOnline()) return; // offline → alert; answers stay safe locally
+      doneRef.current = true;
+      const built: ObjAnswerPayload[] = [];
+      questions.forEach((q, i) => {
+        if (ansRef.current[i] != null)
+          built.push(exam.buildAnswer(q, ansRef.current[i]!, 2, markRef.current[i] ?? false));
+      });
+      // API 4 rejects an empty answer set — send at least the first question (cleared).
+      const payload =
+        built.length > 0 ? built : [exam.buildAnswer(questions[0]!, null, type, false)];
+      showLoader('Submitting…');
+      try {
+        const res = await exam.submitMut.mutateAsync({
+          submissionType: type,
+          answers: payload,
+          reason,
+        });
+        navigation.replace('AssessmentsSubmitted', {
+          kind: 'obj',
+          answered: res?.submitted_questions_count ?? built.length,
+        });
+      } catch (e) {
+        doneRef.current = false;
+        if (!isOfflineError(e)) showAlert('Could not submit the test. Please try again.');
+      } finally {
+        hideLoader();
+      }
+    },
+    [questions, exam, navigation],
+  );
+  submitRef.current = doSubmit; // keep the timer/tab-switch handlers on the latest closure
+
+  // Mark visited + start the timing interval whenever the shown question changes.
   useEffect(() => {
+    if (!seededRef.current || !questions[idx]) return;
     setVisited((v) => {
       if (v[idx]) return v;
       const n = [...v];
       n[idx] = true;
       return n;
     });
-  }, [idx]);
+    exam.enterQuestion(questions[idx]!.id);
+  }, [idx, questions, exam]);
+
+  // Proctoring: app background/inactive → log the tab switch; over threshold → force-submit.
+  const tabRef = useRef<() => void>(() => {});
+  tabRef.current = () => {
+    if (doneRef.current) return;
+    void exam.logTab().then((res) => {
+      if (res && res.allow_test === 0) void doSubmit(4, 'Tab-switch limit exceeded');
+    });
+  };
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'background' || s === 'inactive') tabRef.current();
+    });
+    return () => sub.remove();
+  }, []);
+
+  // ⚠️ PLATFORM: Android-only — hardware/gesture back. Mirror the in-app back button: if a
+  // bottom sheet is open, close it; otherwise open the exit-warning sheet (never leave the
+  // test silently). iOS has no hardware back; its swipe-back is disabled on this route
+  // (routes.tsx gestureEnabled:false) so the test can't be swiped away either.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (doneRef.current) return false; // already submitting/leaving → let it proceed
+      if (sheet) {
+        setSheet(null);
+        return true;
+      }
+      setSheet('exit');
+      return true;
+    });
+    return () => sub.remove();
+  }, [sheet]);
+
+  // ANY open-session error (closed / no access / attempts / offline) is terminal → show
+  // the backend/offline message and close the page on OK. No inline "something went wrong".
+  const qErr = exam.questionsQ.isError;
+  const qErrObj = exam.questionsQ.error;
+  useEffect(() => {
+    if (!qErr || qAlertedRef.current) return;
+    qAlertedRef.current = true;
+    showAlert(objErrorMessage(qErrObj), () => navigation.goBack());
+  }, [qErr, qErrObj, navigation]);
+
+  // ── loading / error gates (all hooks are above) ── both show the loader; on error the
+  // alert above closes the page.
+  if (!exam.questionsQ.data || secs == null || exam.questionsQ.isError) {
+    return (
+      <View style={styles.screen}>
+        <View style={{ paddingTop: insets.top + 12 }} />
+        <Loader />
+      </View>
+    );
+  }
 
   const lowTime = secs <= 30;
   const answeredCount = answers.filter((a) => a != null).length;
   const markedCount = marked.filter(Boolean).length;
   const notAnswered = N - answeredCount;
+
+  // Selecting / clearing only updates LOCAL state — no API call (a Clear right after a
+  // select would double-hit). The answer is persisted when the student LEAVES the
+  // question (Save & Next / Prev / palette), and the final submit re-sends everything.
   const pick = (oi: number): void =>
     setAnswers((a) => {
       const n = [...a];
@@ -92,13 +253,15 @@ export const ObjectiveExamScreen = (): JSX.Element => {
       n[idx] = !n[idx];
       return n;
     });
-  const goq = (i: number): void => {
+  // Persist the CURRENT question's answer, then move. action_type: 1 Next · 4 Prev · 3 nav.
+  const goq = (i: number, actionType = 3): void => {
+    saveOne(idx, ansRef.current[idx] ?? null, actionType);
     setIdx(Math.max(0, Math.min(N - 1, i)));
     setSheet(null);
   };
 
-  const q = A.questions[idx]!;
-  const sec = A.sections.find((s) => idx >= s.from && idx <= s.to);
+  const q = questions[idx]!;
+  const sec = sections.find((s) => idx >= s.from && idx <= s.to);
   const palState = (i: number): PalKey => {
     if (marked[i] && answers[i] != null) return 'markans';
     if (marked[i]) return 'marked';
@@ -121,7 +284,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
           </Touchable>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.topTitle} numberOfLines={1}>
-              {A.title}
+              {title}
             </Text>
             <Text style={styles.topSub}>
               {sec ? sec.name : ''} · Q{idx + 1}/{N}
@@ -163,7 +326,8 @@ export const ObjectiveExamScreen = (): JSX.Element => {
             <Text style={[styles.qNumText, { color: tone.ink }]}>{idx + 1}</Text>
           </View>
           <Text style={styles.qMeta}>
-            {q.topic} · +{A.marksPerQ} / −{A.negativeMark}
+            {q.sectionName} · +{q.marks}
+            {q.negativeMarks ? ` / −${Math.abs(q.negativeMarks)}` : ''}
           </Text>
           {marked[idx] ? (
             <View style={styles.markedPill}>
@@ -172,14 +336,31 @@ export const ObjectiveExamScreen = (): JSX.Element => {
             </View>
           ) : null}
         </View>
-        <Text style={styles.qText}>{q.q}</Text>
+        {/* question text — HTML/LaTeX via RichText, plain <Text> otherwise */}
+        {isRichContent(q.text) ? (
+          <View style={styles.qTextRich}>
+            <RichText value={q.text} fontSize={16} />
+          </View>
+        ) : (
+          <Text style={styles.qText}>{q.text}</Text>
+        )}
+        {/* question image (below the question) — tap to view full-screen */}
+        {q.image ? (
+          <Touchable
+            accessibilityLabel="View question image"
+            onPress={() => setViewer(q.image)}
+            style={styles.qImageWrap}
+          >
+            <Image source={{ uri: q.image }} style={styles.qImage} resizeMode="contain" />
+          </Touchable>
+        ) : null}
         <View style={{ gap: 10 }}>
           {q.options.map((opt, k) => {
             const on = answers[idx] === k;
             return (
               <Touchable
-                key={k}
-                accessibilityLabel={opt}
+                key={opt.id}
+                accessibilityLabel={opt.text}
                 onPress={() => pick(k)}
                 style={[
                   styles.opt,
@@ -196,7 +377,23 @@ export const ObjectiveExamScreen = (): JSX.Element => {
                     {String.fromCharCode(65 + k)}
                   </Text>
                 </View>
-                <Text style={styles.optText}>{opt}</Text>
+                <View style={styles.optBody}>
+                  {isRichContent(opt.text) ? (
+                    <RichText value={opt.text} />
+                  ) : (
+                    <Text style={styles.optText}>{opt.text}</Text>
+                  )}
+                </View>
+                {/* option image (to the right) — tap to view full-screen */}
+                {opt.image ? (
+                  <Touchable
+                    accessibilityLabel="View option image"
+                    onPress={() => setViewer(opt.image)}
+                    style={styles.optThumbWrap}
+                  >
+                    <Image source={{ uri: opt.image }} style={styles.optThumb} resizeMode="cover" />
+                  </Touchable>
+                ) : null}
               </Touchable>
             );
           })}
@@ -242,7 +439,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         <Touchable
           accessibilityLabel="Previous"
           onPress={() => {
-            if (idx > 0) goq(idx - 1);
+            if (idx > 0) goq(idx - 1, 4);
           }}
           style={[styles.prevBtn, { opacity: idx === 0 ? 0.4 : 1 }]}
         >
@@ -257,7 +454,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
             fontSize={14.5}
             style={{ flex: 1 }}
             trailing={<Icon.chevronRight size={15} color={inkOn(tone.solid)} />}
-            onPress={() => goq(idx + 1)}
+            onPress={() => goq(idx + 1, 1)}
           />
         ) : (
           <PrimaryButton
@@ -320,13 +517,13 @@ export const ObjectiveExamScreen = (): JSX.Element => {
             <ScrollView
               contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: insets.bottom + 18 }}
             >
-              {A.sections.map((s) => {
+              {sections.map((s) => {
                 const total = s.to - s.from + 1;
-                const ans = A.questions
+                const ans = questions
                   .slice(s.from, s.to + 1)
                   .filter((_, j) => answers[s.from + j] != null).length;
                 return (
-                  <View key={s.name} style={{ marginBottom: 16 }}>
+                  <View key={`${s.name}-${s.from}`} style={{ marginBottom: 16 }}>
                     <View style={styles.palSecHead}>
                       <Text style={styles.palSecName}>{s.name}</Text>
                       <Text
@@ -339,7 +536,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
                       </Text>
                     </View>
                     <View style={styles.palGrid}>
-                      {A.questions.slice(s.from, s.to + 1).map((_, j) => {
+                      {questions.slice(s.from, s.to + 1).map((_, j) => {
                         const i = s.from + j;
                         const st = palState(i);
                         const p = PAL[st];
@@ -442,7 +639,10 @@ export const ObjectiveExamScreen = (): JSX.Element => {
                 height={46}
                 fontSize={13.5}
                 style={{ flex: 1 }}
-                onPress={finish}
+                onPress={() => {
+                  setSheet(null);
+                  void doSubmit(3);
+                }}
               />
             </View>
           </View>
@@ -490,6 +690,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
           </View>
         </>
       ) : null}
+
+      {/* full-screen image viewer (above the sheets) */}
+      {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
     </View>
   );
 };
@@ -562,6 +765,16 @@ const styles = StyleSheet.create({
     marginBottom: 18,
     fontFamily: FONTS.sansMedium,
   },
+  qTextRich: { marginBottom: 18 },
+  qImageWrap: {
+    marginBottom: 18,
+    borderRadius: 10,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  qImage: { width: '100%', height: 200 },
   opt: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -579,7 +792,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   optLetterText: { fontFamily: FONTS.monoBold, fontSize: 12.5 },
-  optText: { flex: 1, fontSize: 14.5, color: T.ink, lineHeight: 21, paddingTop: 2 },
+  optBody: { flex: 1, paddingTop: 2 },
+  optText: { fontSize: 14.5, color: T.ink, lineHeight: 21 },
+  optThumbWrap: { marginLeft: 4 },
+  optThumb: { width: 46, height: 46, borderRadius: 8, backgroundColor: T.surfaceAlt },
   qActions: { flexDirection: 'row', gap: 9, marginTop: 18 },
   qActionBtn: {
     flex: 1,
@@ -613,7 +829,6 @@ const styles = StyleSheet.create({
     backgroundColor: T.surface,
   },
   prevText: { fontFamily: FONTS.sansSemibold, fontSize: 14, color: T.ink },
-  // sheets
   backdrop: {
     position: 'absolute',
     top: 0,

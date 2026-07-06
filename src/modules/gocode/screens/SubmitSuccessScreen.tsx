@@ -11,17 +11,7 @@ import { EmptyState, Touchable } from '@core/components';
 import { useAppSelector } from '@store/hooks';
 
 import { Celebration } from '../Celebration';
-import {
-  Bar,
-  Chip,
-  Diff,
-  Eyebrow,
-  PrimaryButton,
-  SecHead,
-  TestCaseCard,
-  cardStyle,
-  submitMetric,
-} from '../components';
+import { Bar, Chip, Diff, Eyebrow, PrimaryButton, SecHead, cardStyle } from '../components';
 import { Icon } from '../Icons';
 import { STATUS_ACCEPTED } from '../constants';
 import { useCategoryQuestions } from '../hooks/useGoCode';
@@ -42,24 +32,35 @@ export const SubmitSuccessScreen = (): JSX.Element => {
   const accepted = result?.status_code === STATUS_ACCEPTED && (result?.all_tests_passed ?? false);
   const [celebrate, setCelebrate] = useState(accepted);
 
+  // Next problem = the first UNLOCKED question after the current one by order_index.
+  // Only resolve once the list is loaded AND the current question is in it — never
+  // guess an earlier problem when the list is missing (the cause of #15).
   const upNext = useMemo(() => {
     const list = questions.data?.questions ?? [];
     const cur = list.find((q) => q.question_id === params.questionId);
-    if (!cur) return list.find((q) => q.score <= 0);
+    if (!cur) return undefined;
     return list
-      .filter((q) => q.order_index > cur.order_index)
+      .filter((q) => q.order_index > cur.order_index && q.is_locked !== 1)
       .sort((a, b) => a.order_index - b.order_index)[0];
   }, [questions.data, params.questionId]);
+
+  // Close / end-of-track returns to the level's problem list, not the GoCode home (#20).
+  // Reset the stack explicitly to [GoCodeHome, TrackDetail] — a plain navigate()
+  // popped past TrackDetail to the home on a deep stack, so set the stack directly.
+  const goToTrack = (): void =>
+    navigation.reset({
+      index: 1,
+      routes: [
+        { name: 'GoCodeHome' },
+        { name: 'TrackDetail', params: { categoryLevelId: params.categoryLevelId } },
+      ],
+    });
 
   if (!result) {
     return (
       <View style={styles.fill}>
         <View style={[styles.closeBar, { paddingTop: insets.top + 12 }]}>
-          <Touchable
-            accessibilityLabel="Close"
-            onPress={() => navigation.popToTop()}
-            style={styles.closeBtn}
-          >
+          <Touchable accessibilityLabel="Close" onPress={goToTrack} style={styles.closeBtn}>
             <Icon.x size={16} color={T.muted} />
           </Touchable>
         </View>
@@ -87,11 +88,7 @@ export const SubmitSuccessScreen = (): JSX.Element => {
       />
 
       <View style={[styles.closeBar, { paddingTop: insets.top + 12 }]}>
-        <Touchable
-          accessibilityLabel="Close"
-          onPress={() => navigation.popToTop()}
-          style={styles.closeBtn}
-        >
+        <Touchable accessibilityLabel="Close" onPress={goToTrack} style={styles.closeBtn}>
           <Icon.x size={16} color={T.muted} />
         </Touchable>
       </View>
@@ -135,6 +132,9 @@ export const SubmitSuccessScreen = (): JSX.Element => {
               </View>
             ))}
           </View>
+          {accepted && Math.round(result.points_earned) === 0 ? (
+            <Text style={styles.noPointsNote}>No additional points for this submission.</Text>
+          ) : null}
         </View>
 
         <View style={cardStyle}>
@@ -161,21 +161,8 @@ export const SubmitSuccessScreen = (): JSX.Element => {
           </View>
         </View>
 
-        {result.test_results.length ? (
-          <View>
-            <SecHead label={`Test cases · ${result.test_results.length}`} />
-            <View style={{ gap: 8 }}>
-              {result.test_results.map((t) => (
-                <TestCaseCard
-                  key={t.test_case_no}
-                  index={t.test_case_no + 1}
-                  passed={t.passed}
-                  metrics={submitMetric(t)}
-                />
-              ))}
-            </View>
-          </View>
-        ) : null}
+        {/* Per-case test list intentionally omitted to match the design (#27) — the
+            accepted screen shows the pass count + performance, not each case. */}
 
         {/* MOCK — no achievements endpoint. */}
         <View style={cardStyle}>
@@ -230,7 +217,12 @@ export const SubmitSuccessScreen = (): JSX.Element => {
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <Touchable
           accessibilityLabel="See solution"
-          onPress={() => navigation.navigate('Solution', { questionId: params.questionId })}
+          onPress={() =>
+            navigation.navigate('Solution', {
+              categoryLevelId: params.categoryLevelId,
+              questionId: params.questionId,
+            })
+          }
           style={styles.solutionBtn}
         >
           <Text style={styles.solutionText}>See solution</Text>
@@ -244,7 +236,7 @@ export const SubmitSuccessScreen = (): JSX.Element => {
                   categoryLevelId: params.categoryLevelId,
                   questionId: upNext.question_id,
                 })
-              : navigation.popToTop()
+              : goToTrack()
           }
           height={46}
           style={{ flex: 1.4 }}
@@ -299,6 +291,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   statTileValue: { fontFamily: FONTS.monoBold, fontSize: 17, color: T.ink, marginTop: 4 },
+  noPointsNote: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 12 },
   perfRow: { flexDirection: 'row', gap: 16, marginTop: 12 },
   perfHead: { flexDirection: 'row', justifyContent: 'space-between' },
   perfLabel: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft },

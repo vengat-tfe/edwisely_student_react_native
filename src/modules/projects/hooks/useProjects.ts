@@ -19,7 +19,7 @@ import {
 } from '../data/adapters';
 import { isGroupP, mentorMode, prDerive } from '../data/projects';
 import { projectsApi } from '../services/projectsApi';
-import type { Classmate, FacultyDir, MentorPoolItem, Project, ProjFile } from '../types';
+import type { Classmate, FacultyDir, Mentor, MentorPoolItem, Project, ProjFile } from '../types';
 
 const ROOT = ['projects'] as const;
 export const projectKeys = {
@@ -42,6 +42,12 @@ export const useFaculties = (enabled: boolean) =>
 export const useProjectsList = () =>
   useQuery({
     queryKey: projectKeys.list,
+    // The dashboard must always reflect live get_my_projects data — never a stale
+    // cached list. Treat the data as immediately stale and always refetch on mount so
+    // every entry into the List screen hits the API (the screen also refetches on
+    // focus + pull-to-refresh).
+    staleTime: 0,
+    refetchOnMount: 'always',
     queryFn: async (): Promise<Project[]> => (await projectsApi.list()).map(adaptListItem),
   });
 
@@ -137,8 +143,12 @@ export const useProjectActions = (projectId: string | null) => {
     meta: { silent: true },
   });
   const respondInvite = useMutation({
-    mutationFn: (v: { invitationId: number | string; action: 'accept' | 'decline' }) =>
-      projectsApi.respondToInvitation(pid(), v.invitationId, v.action),
+    mutationFn: (v: {
+      invitationId: number | string;
+      action: 'accept' | 'decline';
+      /** Optional decline reason the student typed — forwarded to the backend. */
+      note?: string;
+    }) => projectsApi.respondToInvitation(pid(), v.invitationId, v.action, v.note),
     onSuccess: invalidate(kDetail, kStudents),
   });
   const exitGroup = useMutation({
@@ -156,7 +166,35 @@ export const useProjectActions = (projectId: string | null) => {
   const nominateMentor = useMutation({
     mutationFn: (v: { mentorName: string; mentorEmail: string; contextNote: string }) =>
       projectsApi.nominateMentor({ projectId: pid(), ...v }),
-    onSuccess: invalidate(kDetail), // nominations are part of the detail query
+    // Optimistically show the requested mentor with a "Pending" badge immediately, so
+    // the student never sees "No mentor yet" straight after sending a request (the
+    // confirmation toast alone isn't a persistent indication). Mirrors the prototype's
+    // applyMentor. The refetch in onSuccess then reconciles with get_nominations, which
+    // should return this pending record; if the request fails we roll the card back.
+    onMutate: async (v) => {
+      await qc.cancelQueries({ queryKey: kDetail });
+      const prevData = qc.getQueryData<Project>(kDetail);
+      qc.setQueryData<Project>(kDetail, (prev: Project | undefined) => {
+        if (!prev) return prev;
+        const pending: Mentor = {
+          name: v.mentorName || 'Nominated mentor',
+          role: 'Nominated mentor',
+          email: v.mentorEmail,
+          source: 'external',
+          status: 'pending',
+        };
+        if (isGroupP(prev)) {
+          return prev.myGroup ? { ...prev, myGroup: { ...prev.myGroup, mentor: pending } } : prev;
+        }
+        return { ...prev, soloMentor: pending };
+      });
+      return { prevData };
+    },
+    onError: (_e, _v, ctx) => {
+      const prevData = (ctx as { prevData?: Project } | undefined)?.prevData;
+      if (prevData) qc.setQueryData(kDetail, prevData);
+    },
+    onSuccess: invalidate(kDetail), // reconcile with get_nominations
   });
   const removeMentor = useMutation({
     mutationFn: () => projectsApi.removeMentor(pid()),

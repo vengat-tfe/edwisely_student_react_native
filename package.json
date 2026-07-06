@@ -28,6 +28,7 @@
     "eas-build-post-install": "ts-node ./scripts/switch-brand.ts"
   },
   "dependencies": {
+    "@10play/tentap-editor": "^1.0.1",
     "@expo-google-fonts/instrument-serif": "^0.4.1",
     "@expo-google-fonts/inter": "^0.4.2",
     "@expo-google-fonts/jetbrains-mono": "^0.4.1",
@@ -67,6 +68,7 @@
     "react-native": "0.76.9",
     "react-native-blob-util": "^0.24.9",
     "react-native-exam-guard": "file:src/modules/coding-assessment/Safe Exam App/react-native-exam-guard-v1.0.0-clean/react-native-exam-guard-v1.0.0-clean",
+    "react-native-edge-to-edge": "^1.8.1",
     "react-native-gesture-handler": "~2.20.2",
     "react-native-keyboard-controller": "^1.15.0",
     "react-native-mmkv": "^3.1.0",

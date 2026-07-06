@@ -8,7 +8,6 @@ import { ApiError, apiFor } from '@core/api';
 
 const ROOT = 'https://dmj2bmy0id.execute-api.ap-south-1.amazonaws.com/test';
 const v3 = apiFor(`${ROOT}/v3`);
-const base = apiFor(ROOT); // generateReport lives at /test/generateReport (no /v3)
 // Activity wall (case-study list) lives on a different gateway.
 const wall = apiFor('https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com/test');
 
@@ -166,6 +165,7 @@ export interface RawGroupMember {
 
 export interface RawGroupDetails {
   forming?: boolean; // synthesized client-side from the 202 "Groups are being formed" response
+  notStarted?: boolean; // synthesized from the 202 "Case study not yet started" response
   group_id?: number | null;
   group_name?: string;
   assignment_id: number;
@@ -314,10 +314,17 @@ export const caseStudyApi = {
       });
       return res.data;
     } catch (e) {
-      // 202 "Groups are being formed" (data: null) — the client throws on any
-      // non-200 in-body status, so map it to a forming marker instead.
+      // Two 202 shapes (both data: null; the client throws on any non-200 in-body status):
+      //   • "Groups are being formed."                         → group formation screen
+      //   • "Case study not yet started. Please wait…"         → Hang Tight (pre-start)
+      // Distinguish by the message (the only signal — data is null), and map to a marker
+      // the screen can branch on. Anything not clearly "forming" is treated as not-started.
       if (e instanceof ApiError && e.status === 202) {
-        return { assignment_id: assignmentId, forming: true };
+        const msg = String(e.message ?? '').toLowerCase();
+        const forming = msg.includes('groups are being formed') || msg.includes('being formed');
+        return forming
+          ? { assignment_id: assignmentId, forming: true }
+          : { assignment_id: assignmentId, notStarted: true };
       }
       throw e;
     }
@@ -404,7 +411,7 @@ export const caseStudyApi = {
     student_id?: number;
     assignment_id?: number;
   }): Promise<unknown> => {
-    const res = await base.post<Envelope<unknown>>('/generateReport', body, AI_TIMEOUT);
+    const res = await v3.post<Envelope<unknown>>('/generateReport', body, AI_TIMEOUT);
     return res.data;
   },
 };

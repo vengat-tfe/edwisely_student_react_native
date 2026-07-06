@@ -49,7 +49,7 @@ export const queryClient = new QueryClient({
   }),
   defaultOptions: {
     queries: {
-      staleTime: 15_000,
+      staleTime: 5_000,
       gcTime: 5 * 60_000,
       retry: (failureCount, error) => {
         // Never retry auth/permission/not-found errors; retry transient ones twice.

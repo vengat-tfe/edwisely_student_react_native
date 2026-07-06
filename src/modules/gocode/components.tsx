@@ -826,7 +826,16 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     backgroundColor: T.surface,
   },
-  searchInput: { flex: 1, fontFamily: FONTS.sans, fontSize: 13.5, color: T.ink, padding: 0 },
+  searchInput: {
+    flex: 1,
+    fontFamily: FONTS.sans,
+    fontSize: 13.5,
+    color: T.ink,
+    padding: 0,
+    // Android clips the placeholder vertically without these (#5). No-ops on iOS.
+    includeFontPadding: false,
+    textAlignVertical: 'center',
+  },
   segmented: {
     flexDirection: 'row',
     gap: 3,

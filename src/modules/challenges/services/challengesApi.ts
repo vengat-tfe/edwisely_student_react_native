@@ -122,7 +122,9 @@ const mapHome = (d: HomeDataDTO): HomeVM => {
           id: qod.id ?? 0,
           topic: qod.topic ?? '',
           xp: qod.xp ?? 0,
-          streak: stats?.apt_streak ?? 0,
+          // QOD card streak = the qod object's own `streak` (the daily QOD streak that
+          // increments on answering), NOT stats.apt_streak (an aptitude-wide streak).
+          streak: qod.streak ?? 0,
           bestStreak: stats?.best_streak ?? 0, // ⚠️ no QOD-specific best-streak field; reuse overall best
           isAnswered: qod.is_answered === 1,
         }
@@ -145,6 +147,11 @@ const mapHome = (d: HomeDataDTO): HomeVM => {
       bestStreak: stats?.best_streak ?? 0,
     },
     heatmap: (d?.heatmap?.days ?? []).map((x) => Math.min(2, x?.total_activity ?? 0)),
+    // Row labels = the first week's day_labels (the 4-week window can start on ANY
+    // weekday, so a hard-coded M–S strip mislabels the rows). One letter each.
+    heatDayLabels: (d?.heatmap?.days ?? [])
+      .slice(0, 7)
+      .map((x) => (x?.day_label ?? '').trim().charAt(0).toUpperCase()),
     heatActiveDays: d?.heatmap?.active_days ?? 0,
     heatBestRun: d?.heatmap?.best_run ?? 0,
     topics: (d?.accuracy_by_topic ?? []).map((t) => ({

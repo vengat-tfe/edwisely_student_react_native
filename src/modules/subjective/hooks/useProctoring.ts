@@ -1,6 +1,8 @@
 // Phase-1 proctoring for the subjective test screen (feasible, detect-and-warn):
 //  • Test chrome: hides the Android nav bar (immersive) + keep-awake. The status
-//    bar itself is owned by SubjectiveFlow (expo-status-bar).
+//    bar itself is owned by SubjectiveFlow (SystemBars). Both use react-native-edge-to-edge's
+//    SystemBars (not expo-navigation-bar / expo-status-bar, which use APIs deprecated under
+//    edge-to-edge).
 //  • Tab switch / focus loss: AppState background/inactive → logs an integrity
 //    event + blurs the screen until the student resumes.
 //  • Network: NetInfo → online/offline banner + logs drops.
@@ -10,7 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import * as NavigationBar from 'expo-navigation-bar';
+import { SystemBars } from 'react-native-edge-to-edge';
 
 import type { IntegrityEvent, ProctorAction, Severity } from '../types';
 
@@ -26,12 +28,11 @@ export interface ProctorState {
 const TAG = 'subjective-test';
 
 const enterImmersive = (): void => {
-  // Only manage the Android nav bar here. The STATUS BAR (visibility + plum/white
-  // background + icon style) is owned by SubjectiveFlow via expo-status-bar, so we
-  // don't poke react-native's StatusBar here (it caused a conflicting white patch).
+  // Only manage the Android nav bar here (hide it; swipe reveals it transiently by
+  // default under edge-to-edge). The STATUS BAR (icon style) is owned by SubjectiveFlow
+  // via SystemBars, so we don't touch it here.
   if (Platform.OS === 'android') {
-    void NavigationBar.setVisibilityAsync('hidden');
-    void NavigationBar.setBehaviorAsync('overlay-swipe');
+    SystemBars.setHidden({ navigationBar: true });
   }
 };
 
@@ -78,7 +79,7 @@ export const useProctoring = (
     void activateKeepAwakeAsync(TAG);
     return () => {
       deactivateKeepAwake(TAG);
-      if (Platform.OS === 'android') void NavigationBar.setVisibilityAsync('visible');
+      if (Platform.OS === 'android') SystemBars.setHidden({ navigationBar: false });
     };
   }, [active]);
 

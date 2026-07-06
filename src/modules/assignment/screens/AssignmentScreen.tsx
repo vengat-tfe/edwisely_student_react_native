@@ -4,6 +4,7 @@
 import { useEffect, useReducer } from 'react';
 import { BackHandler, StyleSheet, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import { SystemBars } from 'react-native-edge-to-edge';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
@@ -27,6 +28,14 @@ export const AssignmentScreen = (): JSX.Element => {
   const navigation = useNavigation();
   const [s, dispatch] = useReducer(makeReducer(A.qCount), A, initialState);
   const onHome = (): void => navigation.goBack();
+
+  // Status-bar ICON style per active view. The bar is transparent (edge-to-edge), so
+  // each view paints its own status-bar area: WorkView is a white surface (needs dark
+  // icons); every other view is a plum hero (light icons). Internal view switches don't
+  // trigger RootNavigator's route-level sync, so we assert it here.
+  useEffect(() => {
+    SystemBars.setStyle({ statusBar: s.view === 'work' ? 'dark' : 'light' });
+  }, [s.view]);
 
   // Android hardware back: close an open sheet, else step back through the flow,
   // else leave the module. (No-op on iOS — no hardware back.)

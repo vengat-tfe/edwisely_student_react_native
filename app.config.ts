@@ -59,6 +59,14 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       'expo-secure-store',
       'expo-localization',
       'expo-asset',
+      // TRUE edge-to-edge (SDK 52 needs this lib — RN 0.76 isn't edge-to-edge by default).
+      // Makes the app draw behind a transparent status + navigation bar so each screen's own
+      // header paints the status-bar area and SLIDES with the navigation transition (native
+      // feel). `Light` parent theme keeps a light window bg (the app is light-only). Bar ICON
+      // style is driven at runtime via SystemBars.setStyle (NOT expo-status-bar, which uses
+      // deprecated APIs under edge-to-edge). enforceNavigationBarContrast default (true) keeps
+      // the nav bar readable without per-screen management.
+      ['react-native-edge-to-edge', { android: { parentTheme: 'Light' } }],
       [
         'expo-font',
         {

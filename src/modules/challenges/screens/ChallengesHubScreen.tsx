@@ -4,7 +4,7 @@
 // topic, leaderboard (preview + paginated full board) and searchable past
 // questions. Coding solve still uses the existing screen (coding API deferred).
 import { useEffect, useMemo, useState } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -15,6 +15,7 @@ import {
   Bar,
   ChallengesHubSkeleton,
   LbRow,
+  LeaderboardSkeleton,
   PageHeader,
   PrimaryButton,
   SecHead,
@@ -237,9 +238,12 @@ export const ChallengesHubScreen = (): JSX.Element => {
           </View>
           <View style={styles.heatBody}>
             <View style={styles.heatDayLabels}>
-              {['M', 'W', 'F'].map((d) => (
-                <Text key={d} style={styles.heatDayLabel}>
-                  {d}
+              {home.heatDayLabels.map((d: string, i: number) => (
+                // Prototype labels only rows 1/4/7 (indices 0/3/6); the other rows keep an
+                // empty slot so the column stays aligned 1:1 with the 7 grid rows.
+                // eslint-disable-next-line react/no-array-index-key -- fixed 7 rows; labels can repeat (S/S, T/T)
+                <Text key={i} style={styles.heatDayLabel}>
+                  {i % 3 === 0 ? d : ''}
                 </Text>
               ))}
             </View>
@@ -438,13 +442,10 @@ export const ChallengesHubScreen = (): JSX.Element => {
         </View>
       </KeyboardAwareScrollView>
 
-      {/* FULL LEADERBOARD SHEET */}
-      <Modal
-        visible={fullBoard}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setFullBoard(false)}
-      >
+      {/* FULL LEADERBOARD SHEET — an absolute-fill overlay, NOT a native <Modal>. A root
+          <Modal> renders/locks up inconsistently over react-native-screens on the New
+          Architecture (the "tap → app frozen until restart" bug). */}
+      {fullBoard ? (
         <View style={styles.sheetOverlay}>
           <Touchable
             accessibilityLabel="Close"
@@ -475,9 +476,7 @@ export const ChallengesHubScreen = (): JSX.Element => {
               </Touchable>
             </View>
             {board.isLoading ? (
-              <View style={{ paddingVertical: 40 }}>
-                <Loader />
-              </View>
+              <LeaderboardSkeleton />
             ) : (
               <ScrollView
                 onScroll={({ nativeEvent }) => {
@@ -502,7 +501,7 @@ export const ChallengesHubScreen = (): JSX.Element => {
             )}
           </View>
         </View>
-      </Modal>
+      ) : null}
     </View>
   );
 };
@@ -729,8 +728,16 @@ const styles = StyleSheet.create({
   legendText: { fontFamily: FONTS.mono, fontSize: 9.5, color: T.mutedSoft },
   legendSq: { width: 9, height: 9, borderRadius: 2 },
   heatBody: { flexDirection: 'row', gap: 10 },
-  heatDayLabels: { justifyContent: 'space-between', paddingTop: 1 },
-  heatDayLabel: { fontFamily: FONTS.mono, fontSize: 8.5, color: T.mutedSoft, height: 13 },
+  // gap:4 matches the grid rows so each label sits on its own row (one per weekday).
+  heatDayLabels: { gap: 4, paddingTop: 1 },
+  heatDayLabel: {
+    fontFamily: FONTS.mono,
+    fontSize: 8.5,
+    color: T.mutedSoft,
+    height: 14,
+    lineHeight: 14,
+    textAlign: 'center',
+  },
   heatSummary: { flex: 1, justifyContent: 'center', paddingLeft: 6 },
   heatBig: { fontFamily: FONTS.monoBold, fontSize: 22, color: T.ink },
   heatBigSub: { fontFamily: FONTS.mono, fontSize: 13, color: T.mutedSoft },
@@ -889,7 +896,11 @@ const styles = StyleSheet.create({
   },
   showMoreText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: T.muted },
   // sheet
-  sheetOverlay: { flex: 1, backgroundColor: 'rgba(18,16,14,0.5)', justifyContent: 'flex-end' },
+  sheetOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(18,16,14,0.5)',
+    justifyContent: 'flex-end',
+  },
   sheet: {
     maxHeight: '82%',
     backgroundColor: T.surface,
