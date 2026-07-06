@@ -95,6 +95,7 @@ const adaptAssignedCase = (d: RawStudentView): CaseItem => {
     allocationMode: d.assignment.allocation_mode,
     selectionStartAt: d.assignment.selection_deadline_start ?? undefined,
     selectionEndAt: d.assignment.selection_deadline_end ?? undefined,
+    facultyClosed: d.assignment.is_faculty_closed === true,
   };
 };
 
@@ -123,6 +124,8 @@ const adaptChoiceCase = (cs: RawChoiceCaseStudy, a: RawAssignment, status: strin
   selectionStartAt: a.selection_deadline_start ?? undefined,
   selectionEndAt: a.selection_deadline_end ?? undefined,
   selected: cs.student_selection?.is_selected === 1,
+  availableSlots: cs.selection_info?.available_slots,
+  facultyClosed: a.is_faculty_closed === true,
 });
 
 /** studentViewCaseStudies → list of pickable cases (one for an assigned case,

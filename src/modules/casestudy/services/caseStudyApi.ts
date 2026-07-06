@@ -65,6 +65,8 @@ export interface RawAssignment {
   expiry_date: string | null;
   selection_deadline_start?: string | null; // window the student may pick a case study
   selection_deadline_end?: string | null;
+  is_faculty_closed?: boolean; // true if faculty closed the assessment early (see faculty-close handoff)
+  faculty_closed_at?: string | null;
 }
 
 export interface RawRole {
@@ -195,13 +197,21 @@ export interface RawGroupDetails {
   is_case_study_completed?: boolean;
   is_solo_mode?: boolean;
   mode?: string;
+  is_faculty_closed?: boolean; // NEW — true if faculty explicitly closed the assessment early
 }
 
 // ─────────────────────── socraticDialogue responses ───────────────────────
 export interface RawConversationCreated {
-  conversation_id: string;
-  response: string;
-  is_new: boolean;
+  conversation_id?: string;
+  response?: string;
+  is_new?: boolean;
+  // Faculty-close: create_conversation returns status 200 with NO conversation_id when the
+  // student hasn't started and faculty has closed the assessment. The screen must detect this
+  // and show the Assessment Closed screen — no report, no follow-up API calls.
+  assessment_closed?: boolean;
+  force_submit?: boolean;
+  conclusion_reason?: string; // 'faculty_closed' → blocked
+  can_access?: boolean;
 }
 
 export interface RawDialogueReply {
