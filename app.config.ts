@@ -102,9 +102,13 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Re-applies Android release signing on every prebuild (creds come from
       // Gradle properties; safe/no-op for debug builds). See LOCAL_BUILD.md.
       './plugins/withReleaseSigning',
-      // Adds exam-guard Android permissions, Device Admin receiver, and
-      // copies device_admin.xml — survives every expo prebuild.
-      './plugins/withExamGuard',
+      // DISABLED: the vendored `react-native-exam-guard` package ships no Android
+      // native code (no android/ folder, no com.examguard.ExamGuardPackage), so this
+      // plugin's Gradle project include + MainApplication import break the Android
+      // build ("No matching variant of project :react-native-exam-guard"). Re-enable
+      // once exam-guard's Android native module is implemented. Android-only plugin —
+      // iOS is unaffected either way.
+      // './plugins/withExamGuard',
       // Patches the iOS Podfile so RN 0.76's vendored `fmt` builds under
       // Xcode 26.4 / clang 21 (sets FMT_USE_CONSTEVAL=0). Remove once RN ships
       // an fmt that compiles cleanly on current Xcode.
