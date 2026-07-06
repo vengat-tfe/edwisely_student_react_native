@@ -11,7 +11,7 @@
 // One component, identical contract on both platforms: controlled `visible`, resolves
 // via onConfirm(date) or onCancel().
 import { useEffect, useState } from 'react';
-import { Modal, Platform, StyleSheet, Text, View } from 'react-native';
+import { Keyboard, Modal, Platform, StyleSheet, Text, View } from 'react-native';
 import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
 
 import { useTheme } from '@core/theme';
@@ -43,8 +43,33 @@ export const DateTimeModal = ({
   // built Date each render, so depending on `value` here would reset the user's
   // selection on any unrelated re-render while the spinner is open.
   const [temp, setTemp] = useState(value);
+  // iOS only: gate the native Modal until the keyboard has hidden (see effect). Android
+  // renders the picker immediately (no modal-presentation race), so it starts ready.
+  const [ready, setReady] = useState(Platform.OS !== 'ios');
   useEffect(() => {
-    if (visible) setTemp(value);
+    if (!visible) {
+      setReady(Platform.OS !== 'ios');
+      return undefined;
+    }
+    setTemp(value);
+    // iOS: presenting the picker's native Modal in the SAME frame as the keyboard
+    // dismissal is swallowed by UIKit → the sheet never appears (the reported
+    // "time picker doesn't open on iOS", because the add-task input is focused when you
+    // tap the field). If the keyboard is up, dismiss it and wait for it to FINISH hiding
+    // before mounting the Modal; a fallback timer covers a missed event. Android is fine.
+    if (Platform.OS !== 'ios' || !Keyboard.isVisible()) {
+      setReady(true);
+      return undefined;
+    }
+    setReady(false);
+    const open = (): void => setReady(true);
+    const sub = Keyboard.addListener('keyboardDidHide', open);
+    const timer = setTimeout(open, 400);
+    Keyboard.dismiss();
+    return () => {
+      sub.remove();
+      clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
 
@@ -57,6 +82,7 @@ export const DateTimeModal = ({
       <DateTimePicker
         value={temp}
         mode={mode}
+        is24Hour={false}
         minimumDate={minimumDate}
         maximumDate={maximumDate}
         onChange={(e: DateTimePickerEvent, d?: Date) => {
@@ -66,6 +92,10 @@ export const DateTimeModal = ({
       />
     );
   }
+
+  // iOS: don't mount the Modal until the keyboard is fully gone (see effect) — presenting
+  // it mid-dismissal is swallowed and the sheet never appears.
+  if (!ready) return null;
 
   // iOS: bottom-sheet in a native Modal so it overlays the whole screen no matter
   // where it's mounted (inline panel, inside another modal, etc.) — with a spinner
@@ -95,6 +125,7 @@ export const DateTimeModal = ({
             value={temp}
             mode={mode}
             display="spinner"
+            is24Hour={false}
             minimumDate={minimumDate}
             maximumDate={maximumDate}
             onChange={(_e, d?: Date) => {

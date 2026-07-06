@@ -153,7 +153,7 @@ export interface Classmate {
 }
 
 export type ProjDerived = 'scheduled' | 'running' | 'due-soon' | 'closed';
-export type StepAvail = 'graded' | 'submitted' | 'open' | 'upcoming' | 'locked';
+export type StepAvail = 'graded' | 'submitted' | 'open' | 'upcoming' | 'locked' | 'closed';
 
 export type ProjectsStackParamList = {
   ProjectsList: undefined;

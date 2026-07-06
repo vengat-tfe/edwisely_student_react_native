@@ -1,112 +1,98 @@
-// Solution — reference approaches + walkthrough. MOCK: there is no
-// reference-solution endpoint, so this is served from fakeData.
+// Solution — two tabs: the model "Reference Solution" and the student's own
+// "Submitted Solution", both from getGoCodeReferenceSolution.
 import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import * as Clipboard from 'expo-clipboard';
 
-import { Loader, Touchable } from '@core/components';
-import { showToast } from '@core/utils';
+import { Loader } from '@core/components';
 
-import { Chip, Eyebrow, PageHeader, Segmented, SecHead, cardStyle } from '../components';
+import { PageHeader, Segmented } from '../components';
 import { DarkCodeEditor } from '../DarkCode';
+import { Icon } from '../Icons';
 import { useReferenceSolution } from '../hooks/useGoCode';
-import { FONTS, ST, T, TONE } from '../theme';
+import { FONTS, T, TONE } from '../theme';
 import type { GoCodeStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
 type Rt = RouteProp<GoCodeStackParamList, 'Solution'>;
+type Tab = 'reference' | 'submitted';
+
+const EXT: Record<string, string> = {
+  python: 'py',
+  javascript: 'js',
+  typescript: 'ts',
+  java: 'java',
+  'c++': 'cpp',
+  c: 'c',
+  go: 'go',
+  rust: 'rs',
+};
+const fileFor = (base: string, lang: string): string =>
+  `${base}.${EXT[lang.toLowerCase()] ?? 'txt'}`;
 
 export const SolutionScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Rt>();
-  const { data, isLoading } = useReferenceSolution(params.questionId);
-  const [seg, setSeg] = useState<string>('');
+  const { data, isLoading } = useReferenceSolution(params.categoryLevelId, params.questionId);
+  const [tab, setTab] = useState<Tab>('reference');
 
-  const approaches = data ?? [];
-  const active = approaches.find((a) => a.id === seg) ?? approaches[0];
+  const ref = data?.reference_solution;
+  const sub = data?.submitted_solution;
+  const isRef = tab === 'reference';
+  const source = isRef ? ref?.source : sub?.source;
+  // Both tabs are the same question → same language; derive one label for the filename.
+  const lang = ref?.language ?? sub?.compiler_name?.split(/[\s\d.]+/)[0] ?? '';
+  const footer = isRef
+    ? (ref?.language ?? 'reference').toUpperCase()
+    : [sub?.compiler_name, sub?.compiler_version_name].filter(Boolean).join(' · ') || 'SUBMITTED';
 
   return (
     <View style={styles.fill}>
       <PageHeader
         topInset={insets.top}
         title="Solution"
-        subtitle="Reference approaches"
+        subtitle="Reference & your submission"
         onBack={() => navigation.goBack()}
       />
-      {isLoading || !active ? (
+      {isLoading ? (
         <Loader color={TONE.solid} />
       ) : (
-        <ScrollView
-          contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 24, gap: 14 }}
-          showsVerticalScrollIndicator={false}
-        >
-          <Segmented
-            options={approaches.map((a) => ({ id: a.id, label: a.label }))}
-            value={active.id}
-            onChange={setSeg}
-          />
-
-          <View style={cardStyle}>
-            <View style={styles.headRow}>
-              <Eyebrow>Approach</Eyebrow>
-              <Chip bg={ST.successSoft} color={ST.success} mono>
-                {active.complexity}
-              </Chip>
-            </View>
-            <Text style={styles.title}>{active.title}</Text>
-            <Text style={styles.body}>{active.explanation}</Text>
-            <View style={styles.complexRow}>
-              {[
-                ['Time', active.time],
-                ['Space', active.space],
-              ].map(([k, v]) => (
-                <View key={k} style={styles.complexTile}>
-                  <Eyebrow>{k}</Eyebrow>
-                  <Text style={styles.complexValue}>{v}</Text>
-                </View>
-              ))}
-            </View>
+        <View style={styles.body}>
+          <View style={styles.segWrap}>
+            <Segmented
+              options={[
+                { id: 'reference', label: 'Reference Solution' },
+                { id: 'submitted', label: 'Submitted Solution' },
+              ]}
+              value={tab}
+              onChange={(id) => setTab(id as Tab)}
+            />
           </View>
-
-          <View>
-            <View style={styles.refHead}>
-              <Eyebrow>Reference code · python</Eyebrow>
-              <Touchable
-                accessibilityLabel="Copy code"
-                onPress={() => {
-                  void Clipboard.setStringAsync(active.code);
-                  showToast('Copied to clipboard');
-                }}
-              >
-                <Text style={styles.copyText}>COPY</Text>
-              </Touchable>
+          {source ? (
+            <View style={[styles.codeWrap, { paddingBottom: insets.bottom + 16 }]}>
+              <DarkCodeEditor
+                code={source}
+                readOnly
+                fileName={fileFor(isRef ? 'reference' : 'solution', lang)}
+                footer={footer}
+              />
             </View>
-            <View style={{ height: 220 }}>
-              <DarkCodeEditor code={active.code} readOnly fileName="reference.py" />
+          ) : (
+            <View style={styles.empty}>
+              <View style={styles.emptyIcon}>
+                <Icon.code size={22} color={T.mutedSoft} />
+              </View>
+              <Text style={styles.emptyText}>
+                {isRef
+                  ? 'No reference solution is available for this problem yet.'
+                  : "You haven't submitted a solution to this problem yet."}
+              </Text>
             </View>
-          </View>
-
-          <View>
-            <SecHead label="Walkthrough" />
-            <View style={{ gap: 8 }}>
-              {active.walkthrough.map((w, i) => (
-                <View key={w.title} style={[cardStyle, styles.stepRow]}>
-                  <View style={styles.stepNum}>
-                    <Text style={styles.stepNumText}>{i + 1}</Text>
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.stepTitle}>{w.title}</Text>
-                    <Text style={styles.stepSub}>{w.sub}</Text>
-                  </View>
-                </View>
-              ))}
-            </View>
-          </View>
-        </ScrollView>
+          )}
+        </View>
       )}
     </View>
   );
@@ -114,37 +100,31 @@ export const SolutionScreen = (): JSX.Element => {
 
 const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: T.bg },
-  headRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  refHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-  },
-  copyText: { fontFamily: FONTS.monoBold, fontSize: 11, color: TONE.ink, letterSpacing: 0.4 },
-  title: { fontFamily: FONTS.serif, fontSize: 18, color: T.ink, marginTop: 6 },
-  body: { fontSize: 13.5, lineHeight: 22, color: T.ink, marginTop: 8, fontFamily: FONTS.sans },
-  complexRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
-  complexTile: {
+  body: { flex: 1 },
+  segWrap: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 4 },
+  codeWrap: { flex: 1, paddingHorizontal: 16, paddingTop: 10 },
+  empty: {
     flex: 1,
-    padding: 10,
-    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 40,
+    gap: 14,
+  },
+  emptyIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: 16,
     backgroundColor: T.surfaceAlt,
     borderWidth: 1,
     borderColor: T.line,
     alignItems: 'center',
-  },
-  complexValue: { fontFamily: FONTS.monoBold, fontSize: 16, color: T.ink, marginTop: 4 },
-  stepRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
-  stepNum: {
-    width: 26,
-    height: 26,
-    borderRadius: 8,
-    backgroundColor: TONE.soft,
-    alignItems: 'center',
     justifyContent: 'center',
   },
-  stepNumText: { fontFamily: FONTS.monoBold, fontSize: 12, color: TONE.ink },
-  stepTitle: { fontFamily: FONTS.serif, fontSize: 14.5, color: T.ink },
-  stepSub: { fontSize: 12.5, color: T.muted, marginTop: 2 },
+  emptyText: {
+    fontFamily: FONTS.sans,
+    fontSize: 13.5,
+    lineHeight: 20,
+    color: T.muted,
+    textAlign: 'center',
+  },
 });

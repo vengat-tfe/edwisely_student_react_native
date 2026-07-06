@@ -10,4 +10,8 @@ const plannerModule = defineModule({
 
 export default plannerModule;
 
-export type { PlannerStackParamList } from './types';
+// Public API — the planner's task-status endpoint (/my-planner/postTask) is reused by
+// the dashboard Home to check/uncheck its "Today's to-do" tasks against the same backend.
+export { plannerApi } from './services/plannerApi';
+
+export type { PlannerStackParamList, BucketHint } from './types';

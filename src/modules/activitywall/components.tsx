@@ -1,11 +1,11 @@
 // Shared bits for the Activity Wall flow — 1:1 with the prototype: the serif
-// PageHeader, the filter WallDropdown (anchored menu overlay, no native Modal), the
-// FacultyActivity card, the DeadlineChooser (cross-platform native date picker) and
-// the status/type/time helpers.
+// PageHeader, the filter WallDropdown (anchored menu in a transparent Modal so it
+// isn't touch-clipped by the filter bar on Android), the FacultyActivity card, the
+// DeadlineChooser (cross-platform native date picker) and the status/type/time helpers.
 import { useEffect, useRef, useState } from 'react';
 import {
   Animated,
-  BackHandler,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -24,6 +24,10 @@ import type { FacultyItem } from './types';
 import { FONTS, inkOn, ORANGE, PRIMARY, ST, T, TEAL, toneOf, type ToneKey } from './theme';
 
 const lh = (size: number, ratio: number): number => Math.round(size * ratio);
+
+// Fixed width of the WallDropdown menu (used to right-align it under its trigger). Wide enough
+// to show full type/test names on one line (was 220 → some names wrapped/looked truncated).
+const MENU_WIDTH = 268;
 
 /* ───────────────────────── Page header ───────────────────────── */
 export function PageHeader({
@@ -102,22 +106,31 @@ export function WallDropdown({
   alwaysShowValue?: boolean;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
+  // Where to anchor the menu, in window coordinates (measured from the trigger).
+  const [anchor, setAnchor] = useState({ top: 0, left: 0 });
+  const triggerRef = useRef<View>(null);
   const active = alwaysShowValue || value !== options[0];
 
-  // ⚠️ PLATFORM: Android hardware back closes the menu; no-op on iOS.
-  useEffect(() => {
-    if (!open || Platform.OS !== 'android') return;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      setOpen(false);
-      return true;
+  // The menu is a transparent Modal (not an inline absolute overlay) so it renders
+  // above everything and isn't touch-clipped by the small filter bar — on Android,
+  // a child overflowing its parent's bounds can't receive the scroll gesture.
+  const openMenu = (): void => {
+    const node = triggerRef.current;
+    if (!node) {
+      setOpen(true);
+      return;
+    }
+    node.measureInWindow((x, y, w, h) => {
+      const left = align === 'right' ? x + w - MENU_WIDTH : x;
+      setAnchor({ top: y + h + 4, left: Math.max(8, left) });
+      setOpen(true);
     });
-    return () => sub.remove();
-  }, [open]);
+  };
 
   return (
-    <View style={open ? styles.ddWrapOpen : styles.ddWrap}>
+    <View ref={triggerRef} style={styles.ddWrap}>
       <Touchable
-        onPress={() => setOpen((o) => !o)}
+        onPress={() => (open ? setOpen(false) : openMenu())}
         style={[styles.ddTrigger, active ? styles.ddTriggerActive : null]}
       >
         <Text numberOfLines={1} style={[styles.ddLabel, active ? styles.ddLabelActive : null]}>
@@ -125,13 +138,21 @@ export function WallDropdown({
         </Text>
         <Icon.chevronDown size={12} color={active ? PRIMARY : T.muted} />
       </Touchable>
-      {open ? (
-        <>
-          <Pressable style={styles.ddBackdrop} onPress={() => setOpen(false)} />
-          <View style={[styles.ddMenu, align === 'right' ? styles.ddMenuRight : styles.ddMenuLeft]}>
+      <Modal
+        transparent
+        statusBarTranslucent
+        visible={open}
+        animationType="fade"
+        onRequestClose={() => setOpen(false)}
+      >
+        <View style={StyleSheet.absoluteFill}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setOpen(false)} />
+          <View style={[styles.ddMenu, { top: anchor.top, left: anchor.left }]}>
             <ScrollView
-              showsVerticalScrollIndicator={false}
+              style={styles.ddScroll}
+              showsVerticalScrollIndicator
               keyboardShouldPersistTaps="handled"
+              nestedScrollEnabled
               bounces={false}
             >
               {options.map((o) => (
@@ -149,8 +170,8 @@ export function WallDropdown({
               ))}
             </ScrollView>
           </View>
-        </>
-      ) : null}
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -362,11 +383,59 @@ export function FacultyActivity({
   const ring = a.status === 'ongoing' ? ST.warning : null;
   const showStatus = a.status !== 'ongoing';
 
+  // ── Case Study selection-window override ──
+  // For a case study with a non-null selection window, the card text / button / status
+  // follow the SELECTION timing (not the backend phase). Ticks every second so it flips
+  // live at the window boundaries.
+  const csWindow = a.featureId === 34 && !!a.selectionStart && !!a.selectionEnd;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!csWindow) return undefined;
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [csWindow]);
+  const csSel = ((): { open: boolean; timeText: string; action: string; show: boolean } | null => {
+    if (!csWindow) return null;
+    const ss = parseDT(a.selectionStart);
+    const se = parseDT(a.selectionEnd);
+    if (!ss || !se) return null;
+    // Before the window opens → "Selection Starts …", Upcoming (non-actionable, status shown).
+    if (nowMs < ss.getTime()) {
+      return {
+        open: false,
+        timeText: `Selection Starts ${dayLabel(ss)} · ${timeLabel(ss)}`,
+        action: 'Upcoming',
+        show: true,
+      };
+    }
+    // Window open → "Selection Ends …", Open (actionable → picker, status removed).
+    if (nowMs < se.getTime()) {
+      return {
+        open: true,
+        timeText: `Selection Ends ${dayLabel(se)} · ${timeLabel(se)}`,
+        action: 'Open',
+        show: false,
+      };
+    }
+    // Window closed (before start_time) → existing behavior: the backend phase drives the
+    // card and the student cannot open it yet.
+    return null;
+  })();
+  const displayTime = csSel
+    ? { text: csSel.timeText, label: 'Scheduled', fg: tone.ink, bg: tone.soft, pulse: false }
+    : time;
+  const displayShowStatus = csSel ? csSel.show : showStatus;
+
   const metaBits: { icon: IconName; text: string }[] = [];
   if (a.mins != null) metaBits.push({ icon: 'clock', text: `${a.mins} min` });
-  if (a.questions != null) metaBits.push({ icon: 'docs', text: `${a.questions} Qs` });
+  // CSM-S01: Case Studies (feature 34) have no questions — hide the count for them.
+  if (a.questions != null && a.featureId !== 34)
+    metaBits.push({ icon: 'docs', text: `${a.questions} Qs` });
 
-  const actionable = ACTIONABLE.includes(a.action);
+  // In the open selection window the button is "Open" (actionable → navigate to the picker);
+  // otherwise the normal navigating actions style as primary.
+  const displayAction = csSel ? csSel.action : a.action;
+  const actionable = csSel ? csSel.open : ACTIONABLE.includes(a.action);
   const actionTone = actionable ? PRIMARY : T.surfaceAlt;
   const actionColor = actionable ? inkOn(PRIMARY) : T.muted;
 
@@ -406,20 +475,20 @@ export function FacultyActivity({
           </View>
           <Text style={styles.title}>{a.title}</Text>
         </View>
-        {showStatus ? <StatusPill phase={a.status} label={a.phaseLabel} /> : null}
+        {displayShowStatus ? <StatusPill phase={a.status} label={a.phaseLabel} /> : null}
       </View>
 
       {/* time pill */}
-      {time ? (
-        <View style={[styles.timePill, { backgroundColor: time.bg }]}>
-          {time.pulse ? (
-            <PulseDot size={9} color={time.fg} />
+      {displayTime ? (
+        <View style={[styles.timePill, { backgroundColor: displayTime.bg }]}>
+          {displayTime.pulse ? (
+            <PulseDot size={9} color={displayTime.fg} />
           ) : (
-            <Icon.clock size={15} color={time.fg} />
+            <Icon.clock size={15} color={displayTime.fg} />
           )}
           <View style={styles.flex1}>
-            <Text style={[styles.timeLabel, { color: time.fg }]}>{time.label}</Text>
-            <Text style={[styles.timeText, { color: time.fg }]}>{time.text}</Text>
+            <Text style={[styles.timeLabel, { color: displayTime.fg }]}>{displayTime.label}</Text>
+            <Text style={[styles.timeText, { color: displayTime.fg }]}>{displayTime.text}</Text>
           </View>
         </View>
       ) : null}
@@ -454,10 +523,10 @@ export function FacultyActivity({
             )
           ) : null}
           <Touchable
-            onPress={() => onAction(a)}
+            onPress={() => onAction(csSel?.open ? { ...a, action: 'Open' } : a)}
             style={[styles.actionBtn, { backgroundColor: actionTone }]}
           >
-            <Text style={[styles.actionText, { color: actionColor }]}>{a.action}</Text>
+            <Text style={[styles.actionText, { color: actionColor }]}>{displayAction}</Text>
           </Touchable>
         </View>
       </View>
@@ -511,7 +580,6 @@ const styles = StyleSheet.create({
 
   /* dropdown */
   ddWrap: { position: 'relative' },
-  ddWrapOpen: { position: 'relative', zIndex: 60 },
   ddTrigger: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -527,11 +595,9 @@ const styles = StyleSheet.create({
   ddTriggerActive: { borderColor: PRIMARY, backgroundColor: '#7E4A8E0E' },
   ddLabel: { flexShrink: 1, fontSize: 12.5, fontFamily: FONTS.sansMedium, color: T.ink },
   ddLabelActive: { color: PRIMARY },
-  ddBackdrop: { position: 'absolute', top: -1000, left: -1000, right: -1000, bottom: -1000 },
   ddMenu: {
     position: 'absolute',
-    top: 40,
-    width: 220,
+    width: MENU_WIDTH,
     maxHeight: 280,
     backgroundColor: T.surface,
     borderWidth: 1,
@@ -545,8 +611,9 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 14 },
     elevation: 8,
   },
-  ddMenuLeft: { left: 0 },
-  ddMenuRight: { right: 0 },
+  // Bound the ScrollView itself (not just the parent View) so the list actually
+  // scrolls when there are more types than fit — 280 (menu) minus 6+6 padding.
+  ddScroll: { maxHeight: 268 },
   ddItem: {
     flexDirection: 'row',
     alignItems: 'center',

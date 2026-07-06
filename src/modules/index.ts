@@ -10,15 +10,19 @@ import type { ModuleDefinition } from '@core/module';
 import activitywallModule from '@modules/activitywall';
 import aroundModule from '@modules/around';
 import assessmentsModule from '@modules/assessments';
+import codingAssessmentModule from '@modules/coding-assessment';
 import attendanceModule from '@modules/attendance';
 import assignmentModule from '@modules/assignment';
 import authModule from '@modules/auth';
 import caseStudyModule from '@modules/casestudy';
+import catchupModule from '@modules/catchup';
 import challengesModule from '@modules/challenges';
 import courseModule from '@modules/course';
 import dashboardModule from '@modules/dashboard';
 import gocodeModule from '@modules/gocode';
 import liveInteractiveTeachingModule from '@modules/live-interactive-teaching';
+import helpModule from '@modules/help';
+import outcomesModule from '@modules/outcomes';
 import personalityModule from '@modules/personality';
 import plannerModule from '@modules/planner';
 import profileModule from '@modules/profile';
@@ -42,12 +46,16 @@ export const ALL_MODULES: ModuleDefinition[] = [
   attendanceModule,
   courseModule,
   gocodeModule,
+  catchupModule,
+  outcomesModule,
   assignmentModule,
   plannerModule,
   timetableModule,
   aroundModule,
   assessmentsModule,
+  codingAssessmentModule,
   activitywallModule,
   liveInteractiveTeachingModule,
+  helpModule,
   sampleModule,
 ];

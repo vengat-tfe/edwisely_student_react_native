@@ -2,8 +2,9 @@
 // goals). Tasks: day buckets, add-task with native date+time pickers, check-off,
 // completed section. Goals: ring cards with log-progress, add/edit (editor box),
 // inline delete-confirm, progress log, goal activity, past goals. No API (fake).
-import { useEffect, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useRef, useState } from 'react';
 import {
+  InteractionManager,
   Keyboard,
   LayoutAnimation,
   Platform,
@@ -16,6 +17,7 @@ import {
 import { useNavigation } from '@react-navigation/native';
 import {
   KeyboardAwareScrollView,
+  KeyboardEvents,
   type KeyboardAwareScrollViewRef,
 } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -36,6 +38,7 @@ import { usePlannerMutations, useTasks, useWeeklyGoals } from '../hooks/usePlann
 import { Icon } from '../Icons';
 import { FONTS, inkOn, ORANGE, PRIMARY, ST, T } from '../theme';
 import type {
+  BucketHint,
   Goal,
   GoalDraft,
   GoalHistoryEntry,
@@ -76,6 +79,14 @@ const nowMinutes = (): number => {
   const n = new Date();
   return n.getHours() * 60 + n.getMinutes();
 };
+/** "HH:MM" (24h) → "h:mm AM/PM" for display (1:1 with the prototype's `to12`). */
+const to12 = (t: string): string => {
+  const [h, m] = t.split(':').map(Number);
+  const hr = h ?? 0;
+  const ap = hr < 12 ? 'AM' : 'PM';
+  const hh = ((hr + 11) % 12) + 1;
+  return `${hh}:${String(m ?? 0).padStart(2, '0')} ${ap}`;
+};
 /** Map a HH:MM time to the API's time_of_day enum. */
 const todFromTime = (t: string): string | null => {
   if (!t) return null;
@@ -105,17 +116,26 @@ const ErrorRetry = ({ label, onRetry }: { label: string; onRetry: () => void }):
 );
 
 const DAYS = ['Today', 'Tomorrow', 'This week', 'Later'] as const;
+// Section label → API bucket_hint (sent on insert so the server buckets by intent).
+const BUCKET_HINT: Record<string, BucketHint> = {
+  Today: 'today',
+  Tomorrow: 'tomorrow',
+  'This week': 'this_week',
+  Later: 'later',
+};
+// Amber accent for the "Beyond Goal" state (logs exceed the target).
+const BEYOND_COLOR = '#C2910C';
 const TIME_FILLS = [
   { label: 'Morning', v: '08:00' },
   { label: 'Afternoon', v: '14:00' },
   { label: 'Evening', v: '18:00' },
   { label: 'Night', v: '21:00' },
 ];
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-const dateLabel = (iso: string): string => {
-  const d = dateFromISO(iso); // parse from parts (avoids UTC off-by-one on the label)
-  return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+// "YYYY-MM-DD" → "DD-MM-YYYY" (the prototype's date input format).
+const ddmmyyyy = (iso: string): string => {
+  const [y, mo, d] = iso.split('-');
+  return `${d}-${mo}-${y}`;
 };
 const isoDate = (d: Date): string =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -142,10 +162,6 @@ const addDays = (d: Date, n: number): Date => {
   x.setDate(d.getDate() + n);
   return x;
 };
-const sameDay = (a: Date, b: Date): boolean =>
-  a.getFullYear() === b.getFullYear() &&
-  a.getMonth() === b.getMonth() &&
-  a.getDate() === b.getDate();
 /** Monday=0 … Sunday=6. */
 const monDow = (d: Date): number => (d.getDay() + 6) % 7;
 const isOverdue = (p: PlanItem): boolean => {
@@ -165,9 +181,11 @@ const LOG_BATCH = 4;
 const ProgressLog = ({
   history,
   target,
+  locked = false,
 }: {
   history: Goal['history'];
   target: number;
+  locked?: boolean; // a delete-confirm is open elsewhere → don't allow toggling
 }): JSX.Element => {
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState(LOG_BATCH);
@@ -189,7 +207,12 @@ const ProgressLog = ({
 
   return (
     <View style={styles.logWrap}>
-      <Touchable accessibilityLabel="Progress log" onPress={toggle} style={styles.logToggle}>
+      <Touchable
+        accessibilityLabel="Progress log"
+        disabled={locked}
+        onPress={toggle}
+        style={styles.logToggle}
+      >
         <Icon.clock size={12} color={T.mutedSoft} />
         <Text style={styles.logToggleText}>Progress log</Text>
         <Text style={styles.logCount}>{history.length}</Text>
@@ -301,15 +324,46 @@ export const PlannerScreen = (): JSX.Element => {
 
   // ── ui state ──
   const [tab, setTab] = useState<PlannerTab>('tasks');
+  // The tab highlight reads `tab` (flips instantly on tap); the heavy tab CONTENT reads
+  // the deferred value so React can paint the highlight + a <Loader> first, then swap in
+  // the content once it renders. `switching` is true during that catch-up window. Both
+  // queries are eager (data is already cached), so this targets the render cost, not a
+  // fetch — see the "tab/segment switch" note in the Loading-states rule.
+  const deferredTab = useDeferredValue(tab);
+  const switching = tab !== deferredTab;
+  // First render of a freshly-navigated screen competes with the nav animation, so the
+  // heavy content (rows / rings) janks the push even when data is cached. Defer it until
+  // interactions settle and show the skeleton meanwhile — same skeleton as the fetch.
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const handle = InteractionManager.runAfterInteractions(() => setReady(true));
+    return () => handle.cancel();
+  }, []);
+  const showSkeleton = switching || !ready;
   const [adding, setAdding] = useState<string | null>(null);
   const [txt, setTxt] = useState('');
   const [time, setTime] = useState('');
+  // Where `time` came from: a tod CHIP (→ send time_of_day enum) vs the time PICKER
+  // (→ attach the precise time to due_datetime, no enum). null = no time chosen.
+  const [timeSrc, setTimeSrc] = useState<'chip' | 'custom' | null>(null);
   const [date, setDate] = useState('');
   const [pick, setPick] = useState<'date' | 'time' | null>(null);
   const [showDone, setShowDone] = useState(false);
   const [adder, setAdder] = useState<GoalDraft | null>(null);
   const [gEdit, setGEdit] = useState<GoalDraft | null>(null);
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
+  // A pending goal delete-confirm locks the screen: while it's open, no new add/edit
+  // can be started (the delete is the "primary" action until Confirm/Cancel). See the
+  // open-confirm handler (closes open forms) and the disabled gates below.
+  const deleting = confirmDel !== null;
+  // Open a goal's delete-confirm AND close anything that could let an add coexist
+  // (the add-task form, the new-goal form, an open goal editor).
+  const openConfirmDel = (id: string): void => {
+    setAdding(null);
+    setAdder(null);
+    setGEdit(null);
+    setConfirmDel(id);
+  };
   const [showPast, setShowPast] = useState(false);
   const [showAllLog, setShowAllLog] = useState(false);
   const scrollRef = useRef<KeyboardAwareScrollViewRef>(null);
@@ -344,6 +398,28 @@ export const PlannerScreen = (): JSX.Element => {
     return () => clearTimeout(t);
   }, [adding, adderOpen, editingId]);
 
+  // Dismissing the keyboard (esp. the Android BACK button) while an editor is open makes the
+  // required adjustResize window-grow snap the scroll offset DOWN, pushing the form out of view
+  // (worst for the bottom "Later" form). We can't disable adjustResize (the keyboard lib needs
+  // it), and RN's `Keyboard` events don't fire under this lib — so listen via the library's own
+  // KeyboardEvents and re-pin the open form to the top after the resize settles.
+  useEffect(() => {
+    const sub = KeyboardEvents.addListener('keyboardDidHide', () => {
+      if (!adding && !adderOpen && !editingId) return;
+      setTimeout(() => {
+        const form = formRef.current;
+        const content = contentRef.current;
+        if (!form || !content) return;
+        form.measureLayout(
+          content,
+          (_x, y) => scrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true }),
+          () => undefined,
+        );
+      }, 60);
+    });
+    return () => sub.remove();
+  }, [adding, adderOpen, editingId]);
+
   // ── real-date anchors (Mon–Sun weeks; "later" = next week onward) ──
   const today0 = startOfDay(new Date());
   const tomorrow = addDays(today0, 1);
@@ -352,19 +428,10 @@ export const PlannerScreen = (): JSX.Element => {
   // "This week" starts the day AFTER tomorrow — Today/Tomorrow have their own sections.
   const thisWeekMin = addDays(today0, 2);
 
-  const bucket = (p: PlanItem): string => {
-    // Mirrors the backend rules. null due → Today; date compared by its parts only
-    // (due_datetime has no Z, so never parse it as UTC).
-    if (!p.dueISO) return 'Today';
-    const [y, mo, d] = p.dueISO.substring(0, 10).split('-').map(Number);
-    const dd = startOfDay(new Date(y ?? 1970, (mo ?? 1) - 1, d ?? 1));
-    if (dd.getTime() <= today0.getTime()) return 'Today'; // includes overdue
-    if (sameDay(dd, tomorrow)) return 'Tomorrow';
-    return dd.getTime() <= thisSunday.getTime() ? 'This week' : 'Later';
-  };
   const resetForm = (): void => {
     setTxt('');
     setTime('');
+    setTimeSrc(null);
     setDate('');
     setPick(null);
   };
@@ -381,22 +448,35 @@ export const PlannerScreen = (): JSX.Element => {
     else if (sectionDay === 'Tomorrow') setDate(isoDate(tomorrow));
     setAdding(sectionDay);
   };
-  // Add task requires text + a date (date is auto-filled for Today/Tomorrow, picked
-  // for This week/Later). Time stays optional.
-  const canAdd = !!txt.trim() && !!date;
+  // Add task requires text. Date is auto-filled for Today/Tomorrow; for This week/Later
+  // it's OPTIONAL — skip it and the server buckets by bucket_hint. Time stays optional.
+  const dateOptional = adding === 'This week' || adding === 'Later';
+  const canAdd = !!txt.trim() && (dateOptional || !!date);
   const submit = (day: string): void => {
     if (busyRef.current || !canAdd) return;
-    // Today bucket: a chosen time must be later than the current time.
-    if (day === 'Today' && time && hmMinutes(time) <= nowMinutes()) {
+    const isChip = timeSrc === 'chip' && !!time; // tod chip → time_of_day enum
+    const isCustom = timeSrc === 'custom' && !!time; // picker → precise time in due_datetime
+    // Today bucket: a chosen PRECISE time must be later than now (chips are coarse — a
+    // past preset is already blocked at the chip itself).
+    if (day === 'Today' && isCustom && hmMinutes(time) <= nowMinutes()) {
       showToast('Pick a time later than now for today');
       return;
     }
-    // due_datetime is IST-local, no Z (e.g. "2026-06-18T18:00"); time_of_day from the time.
-    const dueDatetime = date ? `${date}T${time || '23:59'}` : undefined;
+    // time_of_day enum comes ONLY from a chip. A picker time goes into due_datetime.
+    const timeOfDay = isChip ? todFromTime(time) : null;
+    // due_datetime is IST-local, no Z. With a date: attach the picked precise time, else
+    // end-of-day placeholder. No date → omit (a custom time can't reach here — the picker
+    // is gated on a date; chip/none are date-less and bucket via bucket_hint).
+    const dueDatetime = date ? `${date}T${isCustom ? time : '23:59'}` : undefined;
     run(
       'Adding task…',
       () =>
-        m.insertTask.mutateAsync({ title: txt.trim(), dueDatetime, timeOfDay: todFromTime(time) }),
+        m.insertTask.mutateAsync({
+          title: txt.trim(),
+          dueDatetime,
+          timeOfDay,
+          bucketHint: BUCKET_HINT[day] ?? 'today',
+        }),
       'Task added',
       () => {
         setAdding(null);
@@ -474,6 +554,7 @@ export const PlannerScreen = (): JSX.Element => {
         </View>
         <Touchable
           accessibilityLabel="Remove"
+          hitSlop={10}
           onPress={() =>
             showConfirm({
               title: 'Remove task',
@@ -504,45 +585,68 @@ export const PlannerScreen = (): JSX.Element => {
           // Done just closes the keyboard (no submit); text wraps to the next line.
           blurOnSubmit
           returnKeyType="done"
-          maxLength={500}
+          maxLength={250}
           placeholder="What do you want to get done?"
           placeholderTextColor={T.mutedSoft}
           style={styles.addInput}
         />
-        <Text style={styles.charCount}>{txt.length}/500</Text>
+        <Text style={styles.charCount}>{txt.length}/250</Text>
       </View>
       <View style={styles.addRow}>
         {day === 'Today' || day === 'Tomorrow' ? (
-          // Auto-filled date for these sections — fixed, no picker.
+          // Auto-filled date for these sections — fixed, no picker. Value left,
+          // calendar affordance on the right (matches the prototype's date input).
           <View style={[styles.pickBtn, styles.pickFixed]}>
-            <Icon.clock size={12} color={PRIMARY} />
-            <Text style={[styles.pickText, { color: T.ink }]}>{date ? dateLabel(date) : day}</Text>
+            <Text style={[styles.pickText, { color: date ? T.ink : T.muted }]}>
+              {date ? ddmmyyyy(date) : 'dd-mm-yyyy'}
+            </Text>
+            <Icon.calendar size={13} color={PRIMARY} />
           </View>
         ) : (
           <Touchable
             accessibilityLabel="Pick date"
-            onPress={() => setPick('date')}
+            // Close the keypad first so the native picker (and any toast) isn't hidden.
+            onPress={() => {
+              Keyboard.dismiss();
+              setPick('date');
+            }}
             style={[styles.pickBtn, { borderColor: date ? PRIMARY : T.line }]}
           >
-            <Icon.clock size={12} color={date ? PRIMARY : T.muted} />
             <Text style={[styles.pickText, { color: date ? T.ink : T.muted }]}>
-              {date ? dateLabel(date) : 'Date'}
+              {date ? ddmmyyyy(date) : 'dd-mm-yyyy'}
             </Text>
+            <Icon.calendar size={13} color={date ? PRIMARY : T.muted} />
           </Touchable>
         )}
         <Touchable
           accessibilityLabel="Pick time"
-          onPress={() => setPick('time')}
+          // A custom time must hang off a real date (server rejects a date-less time).
+          // Time-of-day chips don't need one. Today/Tomorrow auto-fill the date.
+          onPress={() => {
+            // Close the keypad first, else the toast/picker renders behind it.
+            Keyboard.dismiss();
+            // A precise time must hang off a real date (server rejects a date-less time), so
+            // require a date first — Today/Tomorrow auto-fill it; This week / Later must pick one.
+            if (!date) {
+              showToast('Please select a date first');
+              return;
+            }
+            setPick('time');
+          }}
           style={[styles.pickBtn, { borderColor: time ? PRIMARY : T.line }]}
         >
-          <Icon.clock size={12} color={time ? PRIMARY : T.muted} />
-          <Text style={[styles.pickText, { color: time ? T.ink : T.muted }]}>{time || 'Time'}</Text>
+          <Text style={[styles.pickText, { color: time ? T.ink : T.muted }]}>
+            {time ? to12(time) : '--:-- --'}
+          </Text>
+          <Icon.clock size={13} color={time ? PRIMARY : T.muted} />
         </Touchable>
-        <Text style={styles.optionalNote}>deadline optional</Text>
       </View>
+      {/* Fixed above the chips — out of the date/time row so changing cell widths
+          (e.g. "dd-mm-yyyy" → "29-06-2026") don't shift it around. */}
+      <Text style={styles.optionalNote}>deadline optional</Text>
       <View style={styles.fillRow}>
         {TIME_FILLS.map((t) => {
-          const on = time === t.v;
+          const on = timeSrc === 'chip' && time === t.v;
           // Today: a preset earlier than (or equal to) now can't be selected.
           const past = day === 'Today' && hmMinutes(t.v) <= nowMinutes();
           return (
@@ -550,7 +654,13 @@ export const PlannerScreen = (): JSX.Element => {
               key={t.v}
               accessibilityLabel={t.label}
               onPress={() => {
-                if (!past) setTime(t.v);
+                // Close the keypad (it's up from the title input) so it doesn't cover the
+                // form after picking a preset — same as the date/time fields do.
+                Keyboard.dismiss();
+                if (!past) {
+                  setTime(t.v);
+                  setTimeSrc('chip');
+                }
               }}
               style={[
                 styles.fillChip,
@@ -607,13 +717,13 @@ export const PlannerScreen = (): JSX.Element => {
           onChangeText={(v) => setState({ ...state, label: v })}
           placeholder="e.g. Revise 2 chapters of DBMS"
           placeholderTextColor={T.mutedSoft}
-          maxLength={500}
+          maxLength={250}
           multiline
           blurOnSubmit
           returnKeyType="done"
           style={styles.editorInput}
         />
-        <Text style={styles.charCount}>{state.label.length}/500</Text>
+        <Text style={styles.charCount}>{state.label.length}/250</Text>
       </View>
       <View style={styles.editorRow}>
         <View>
@@ -673,7 +783,11 @@ export const PlannerScreen = (): JSX.Element => {
               <Touchable
                 key={t.k}
                 accessibilityLabel={t.label}
-                onPress={() => setTab(t.k)}
+                // Leaving the tab resolves any dangling delete-confirm (don't strand it).
+                onPress={() => {
+                  setConfirmDel(null);
+                  setTab(t.k);
+                }}
                 style={[styles.tab, on ? styles.tabOn : null]}
               >
                 <Text style={[styles.tabText, on ? styles.tabTextOn : null]}>{t.label}</Text>
@@ -689,10 +803,21 @@ export const PlannerScreen = (): JSX.Element => {
         contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 30 }}
         keyboardShouldPersistTaps="handled"
         bottomOffset={24}
+        // Don't scroll the content back down when the keyboard hides (e.g. tapping the
+        // date/time field dismisses it) — that pushed the open add-form out of view. Reveal-
+        // on-focus (scroll when the keyboard OPENS) still works.
+        disableScrollOnKeyboardHide
       >
+        {/* contentRef wraps all content (the open editor measures against it to scroll
+            itself into view); gap moved here from contentContainerStyle. */}
         <View ref={contentRef} style={{ gap: 16 }}>
+          {/* Skeleton while the incoming tab paints OR the freshly-opened screen settles
+            (masks the nav-push render lag even when data is cached). Same skeleton as the
+            initial fetch — keeps "skeleton OR Loader, not both" for this screen. */}
+          {showSkeleton ? tab === 'tasks' ? <PlannerSkeleton /> : <PlannerSkeleton goals /> : null}
+
           {/* ════ TASKS ════ */}
-          {tab === 'tasks' ? (
+          {!showSkeleton && deferredTab === 'tasks' ? (
             tasksQ.isPending ? (
               <PlannerSkeleton />
             ) : tasksQ.isError ? (
@@ -700,7 +825,7 @@ export const PlannerScreen = (): JSX.Element => {
             ) : (
               <>
                 {DAYS.map((day) => {
-                  const items = active.filter((p) => bucket(p) === day);
+                  const items = active.filter((p) => (p.section ?? 'Today') === day);
                   const empty = items.length === 0 && adding !== day;
                   return (
                     <View key={day}>
@@ -762,7 +887,7 @@ export const PlannerScreen = (): JSX.Element => {
           ) : null}
 
           {/* ════ WEEKLY GOALS ════ */}
-          {tab === 'goals' ? (
+          {!showSkeleton && deferredTab === 'goals' ? (
             goalsQ.isPending ? (
               <PlannerSkeleton goals />
             ) : goalsQ.isError ? (
@@ -787,6 +912,8 @@ export const PlannerScreen = (): JSX.Element => {
                         setAdder({ label: '', target: 5 });
                         setGEdit(null);
                       }}
+                      // Locked while a delete-confirm is pending (delete is primary).
+                      disabled={deleting}
                       height={34}
                       fontSize={12.5}
                     />
@@ -807,6 +934,12 @@ export const PlannerScreen = (): JSX.Element => {
                   {goals.map((g) => {
                     const pct = Math.round((g.done / g.target) * 100);
                     const complete = g.done >= g.target;
+                    // Logs exceed the target (e.g. target lowered below logged count).
+                    const beyond = g.done > g.target;
+                    // This goal is the one being confirmed for delete.
+                    const isConfirming = confirmDel === g.id;
+                    // Another goal's delete-confirm is open → this goal's actions are locked.
+                    const lockedByOther = deleting && !isConfirming;
                     if (gEdit && gEdit.id === g.id) {
                       return (
                         <View key={g.id}>
@@ -819,8 +952,9 @@ export const PlannerScreen = (): JSX.Element => {
                             },
                             () => setGEdit(null),
                             'Save changes',
-                            // Can't set the weekly target below what's already logged.
-                            Math.max(1, g.done),
+                            // Target may go below the logged count (down to 1) — when it
+                            // does, the card shows "Beyond Goal" with done/target.
+                            1,
                           )}
                         </View>
                       );
@@ -862,35 +996,42 @@ export const PlannerScreen = (): JSX.Element => {
                         <View style={styles.goalActions}>
                           {complete ? (
                             <View style={styles.metaItem}>
-                              <Icon.check size={13} color={ST.success} />
-                              <Text style={styles.smashed}>Goal smashed</Text>
+                              {/* "Beyond Goal" (logs exceed target) uses amber; a plain met
+                                goal stays green. */}
+                              <Icon.check size={13} color={beyond ? BEYOND_COLOR : ST.success} />
+                              <Text
+                                style={[styles.smashed, beyond ? { color: BEYOND_COLOR } : null]}
+                              >
+                                {beyond ? 'Beyond Goal' : 'Goal smashed'}
+                              </Text>
                             </View>
                           ) : (
                             <PrimaryButton
                               label="Log progress"
                               leading={<Icon.plus size={12} color={inkOn(PRIMARY)} />}
                               onPress={() => logGoalProgress(g.id)}
-                              // No background actions while this goal's delete-confirm is open.
-                              disabled={confirmDel === g.id}
+                              // Locked while ANY delete-confirm is open (delete is primary).
+                              disabled={deleting}
                               height={30}
                               fontSize={12}
                             />
                           )}
                           <View style={styles.goalBtns}>
-                            {confirmDel === g.id ? null : (
+                            {isConfirming ? null : (
                               <Touchable
                                 accessibilityLabel="Edit goal"
+                                disabled={lockedByOther}
                                 onPress={() => {
                                   setGEdit({ id: g.id, label: g.label, target: g.target });
                                   setAdder(null);
                                 }}
-                                style={styles.ghostBtn}
+                                style={[styles.ghostBtn, lockedByOther ? styles.lockedBtn : null]}
                               >
                                 <Icon.edit size={12} color={T.muted} />
                                 <Text style={styles.ghostText}>Edit</Text>
                               </Touchable>
                             )}
-                            {confirmDel === g.id ? (
+                            {isConfirming ? (
                               <View style={styles.confirmRow}>
                                 <Touchable
                                   accessibilityLabel="Confirm delete"
@@ -913,8 +1054,9 @@ export const PlannerScreen = (): JSX.Element => {
                             ) : (
                               <Touchable
                                 accessibilityLabel="Delete goal"
-                                onPress={() => setConfirmDel(g.id)}
-                                style={styles.ghostBtn}
+                                disabled={lockedByOther}
+                                onPress={() => openConfirmDel(g.id)}
+                                style={[styles.ghostBtn, lockedByOther ? styles.lockedBtn : null]}
                               >
                                 <Icon.x size={12} color={ST.danger} />
                                 <Text style={[styles.ghostText, { color: ST.danger }]}>Delete</Text>
@@ -923,7 +1065,7 @@ export const PlannerScreen = (): JSX.Element => {
                           </View>
                         </View>
                         {g.history.length > 0 ? (
-                          <ProgressLog history={g.history} target={g.target} />
+                          <ProgressLog history={g.history} target={g.target} locked={deleting} />
                         ) : null}
                       </View>
                     );
@@ -951,11 +1093,13 @@ export const PlannerScreen = (): JSX.Element => {
                       <Touchable
                         key={i}
                         accessibilityLabel={p.label}
+                        // Locked while a delete-confirm is open (delete is primary).
+                        disabled={deleting}
                         onPress={() => {
                           setAdder({ label: p.label, target: p.target });
                           setGEdit(null);
                         }}
-                        style={styles.preset}
+                        style={[styles.preset, deleting ? styles.lockedBtn : null]}
                       >
                         <Text style={styles.presetLabel}>{p.label}</Text>
                         <View style={styles.metaItem}>
@@ -1014,8 +1158,9 @@ export const PlannerScreen = (): JSX.Element => {
                   {goalLog.length > 5 ? (
                     <Touchable
                       accessibilityLabel="Toggle all activity"
+                      disabled={deleting}
                       onPress={() => setShowAllLog((v) => !v)}
-                      style={{ marginTop: 8 }}
+                      style={[{ marginTop: 8 }, deleting ? styles.lockedBtn : null]}
                     >
                       <Text style={styles.linkText}>
                         {showAllLog ? 'Show less' : `Show all (${goalLog.length})`}
@@ -1028,8 +1173,13 @@ export const PlannerScreen = (): JSX.Element => {
                 <View>
                   <Touchable
                     accessibilityLabel="Toggle past goals"
+                    disabled={deleting}
                     onPress={() => setShowPast((v) => !v)}
-                    style={[styles.sectionToggle, { marginBottom: 9 }]}
+                    style={[
+                      styles.sectionToggle,
+                      { marginBottom: 9 },
+                      deleting ? styles.lockedBtn : null,
+                    ]}
                   >
                     <Text style={styles.eyebrow}>
                       Past goals · {pastHit}/{pastTotal} hit
@@ -1125,6 +1275,7 @@ export const PlannerScreen = (): JSX.Element => {
             setTime(
               `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
             );
+            setTimeSrc('custom'); // picker time → due_datetime, not the time_of_day enum
           }
         }}
         onCancel={() => setPick(null)}
@@ -1210,7 +1361,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  rowTitle: { fontFamily: FONTS.sansSemibold, fontSize: 13.5, color: T.ink, lineHeight: 18 },
+  // paddingRight clears the absolutely-positioned ✕ (only the title needs it — the meta
+  // row sits below the ✕ and uses the full width).
+  rowTitle: {
+    fontFamily: FONTS.sansSemibold,
+    fontSize: 13.5,
+    color: T.ink,
+    lineHeight: 18,
+    paddingRight: 26,
+  },
   rowMeta: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 4, flexWrap: 'wrap' },
   metaItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   metaClock: { fontFamily: FONTS.mono, fontSize: 11 },
@@ -1254,10 +1413,11 @@ const styles = StyleSheet.create({
     borderRadius: 5,
   },
   selfTagText: { fontFamily: FONTS.mono, fontSize: 10, color: T.mutedSoft },
-  // Bigger, thumb-friendly tap target with breathing room from the "Add" control
-  // above it (iOS: the ✕ and Add used to sit too close). No upward hitSlop — that
-  // would reach back toward the Add link; separation comes from dayHead marginBottom.
-  rowX: { padding: 10, marginLeft: 8 },
+  // Floated top-right (absolute) so it's OUT of the row's flex flow — the content column
+  // then spans the FULL width and the meta row (date · time · pending · self-set) no
+  // longer wraps. Aligns with the title; tap area comes from hitSlop. (rowTitle reserves
+  // paddingRight so a long title doesn't run under it.)
+  rowX: { position: 'absolute', top: 10, right: 12, paddingVertical: 4, paddingHorizontal: 4 },
   charCount: {
     fontFamily: FONTS.mono,
     fontSize: 10,
@@ -1370,6 +1530,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
   },
   ghostText: { fontFamily: FONTS.sansSemibold, fontSize: 11.5, color: T.muted },
+  // Greyed out while another goal's delete-confirm is open.
+  lockedBtn: { opacity: 0.4 },
   confirmRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   confirmBtn: {
     backgroundColor: ST.danger,
@@ -1417,7 +1579,9 @@ const styles = StyleSheet.create({
   editorCancel: { height: 38, justifyContent: 'center', paddingHorizontal: 4 },
   // progress log
   logWrap: { marginTop: 12, borderTopWidth: 1, borderTopColor: T.lineSoft, paddingTop: 10 },
-  logToggle: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  // alignSelf:'flex-start' shrinks the tap target to its content (clock + label + count
+  // + arrow) — otherwise the row stretches full-width and the empty area is clickable.
+  logToggle: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start' },
   logToggleText: { fontFamily: FONTS.sansSemibold, fontSize: 11.5, color: T.muted },
   logCount: { fontFamily: FONTS.mono, fontSize: 11.5, color: T.mutedSoft },
   logPoint: { flexDirection: 'row', alignItems: 'center', gap: 8 },

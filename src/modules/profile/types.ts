@@ -205,13 +205,18 @@ export interface Achievements {
 export interface Education {
   id?: number;
   institution: string;
+  /** Degree, e.g. "B.Tech" / "MSC Computer" (shown + edited). */
   detail: string;
+  /** Grade / CGPA, shown as "CGPA <meta>" (edited as a number). */
   meta: string;
   period: string;
   current?: boolean;
   file: string | null;
   fileIds?: number[];
   newFile?: PickedFile;
+  /** Backend `field` (field of study). Not shown in the UI; carried through so an
+   *  update doesn't wipe this required column. */
+  field?: string;
   /** Not shown in the edit form; carried through so updates don't wipe it. */
   description?: string;
   // Populated only while editing (split from `period`); folded back on save.

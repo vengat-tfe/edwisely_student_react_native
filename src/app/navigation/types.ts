@@ -10,6 +10,7 @@ import type { AttendanceStackParamList } from '@modules/attendance';
 import type { AssignmentStackParamList } from '@modules/assignment';
 import type { AroundStackParamList } from '@modules/around';
 import type { AssessmentsStackParamList } from '@modules/assessments';
+import type { CodingAssessmentStackParamList } from '@modules/coding-assessment';
 import type { AuthStackParamList } from '@modules/auth';
 import type { CaseStudyStackParamList } from '@modules/casestudy';
 import type { ChallengesStackParamList } from '@modules/challenges';
@@ -24,6 +25,7 @@ import type { SampleStackParamList } from '@modules/sample';
 import type { SubjectiveStackParamList } from '@modules/subjective';
 import type { TimetableStackParamList } from '@modules/timetable';
 import type { GoCodeStackParamList } from '@modules/gocode';
+import type { HelpStackParamList } from '@modules/help';
 
 export type RootStackParamList = {
   auth: NavigatorScreenParams<AuthStackParamList>;
@@ -41,9 +43,11 @@ export type RootStackParamList = {
   activitywall: NavigatorScreenParams<ActivitywallStackParamList>;
   assessments: NavigatorScreenParams<AssessmentsStackParamList>;
   'live-interactive-teaching': NavigatorScreenParams<LiveInteractiveTeachingStackParamList>;
+  'coding-assessment': NavigatorScreenParams<CodingAssessmentStackParamList>;
   profile: NavigatorScreenParams<ProfileStackParamList>;
   attendance: NavigatorScreenParams<AttendanceStackParamList>;
   gocode: NavigatorScreenParams<GoCodeStackParamList>;
+  help: NavigatorScreenParams<HelpStackParamList>;
   sample: NavigatorScreenParams<SampleStackParamList>;
   // Always-present shared route: generic in-app browser (Terms/Privacy/…).
   WebView: { title?: string; url: string };

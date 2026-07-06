@@ -1,3 +1,8 @@
+// ⚠️ RETIRED / UNROUTED — replaced by HomeScreen as the dashboard landing screen
+// (see routes.tsx). This file is kept on disk for reference only; it is NOT registered
+// in the navigator and is unreachable at runtime. Safe to delete once the new Home is
+// fully validated. (The "New home" pill below is dead — Home is now the landing route.)
+//
 // Dashboard = the prototype Launcher hero (greeting + streak/level) with a Logout
 // action. The feature list is intentionally dropped until student modules exist.
 // Greeting name comes from the session; program/streak/level are placeholders
@@ -176,6 +181,15 @@ export const DashboardScreen = (): JSX.Element => {
             <Icon.zap size={13} color="#fff" />
             <Text style={styles.pillText}>Level {PLACEHOLDER.level}</Text>
           </View>
+          {/* TEMP (Phase 1): opens the redesigned Home for preview; remove once it ships. */}
+          <Touchable
+            accessibilityLabel="Preview new home"
+            onPress={() => (navigation as { navigate: (n: string) => void }).navigate('Home')}
+            style={styles.pill}
+          >
+            <Icon.sparkles size={13} color="#fff" />
+            <Text style={styles.pillText}>New home</Text>
+          </Touchable>
         </View>
       </View>
 
@@ -200,7 +214,7 @@ export const DashboardScreen = (): JSX.Element => {
         {/* Assessments — primary entry card (same layout as Projects, kept at top). */}
         <Touchable
           accessibilityLabel="Assessments"
-          onPress={() => openModule('assessments')}
+          onPress={() => openModule('coding-assessment')}
           style={styles.projectsCard}
           pressedStyle={{ opacity: 0.92 }}
         >
@@ -286,36 +300,6 @@ export const DashboardScreen = (): JSX.Element => {
             <View style={{ flex: 1 }}>
               <Text style={styles.tileTitle}>Courses</Text>
               <Text style={styles.tileDesc}>Your subjects, study decks &amp; analytics</Text>
-            </View>
-            <Icon.chevronRight size={18} color={T.mutedSoft} />
-          </Touchable>
-          <Touchable
-            accessibilityLabel="Case studies"
-            onPress={() => openModule('casestudy')}
-            style={styles.tile}
-            pressedStyle={{ backgroundColor: T.surfaceAlt }}
-          >
-            <View style={[styles.tileIcon, { backgroundColor: TONE2.solid }]}>
-              <Icon.users size={20} color="#fff" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.tileTitle}>Case studies</Text>
-              <Text style={styles.tileDesc}>Role-based case labs with AI</Text>
-            </View>
-            <Icon.chevronRight size={18} color={T.mutedSoft} />
-          </Touchable>
-          <Touchable
-            accessibilityLabel="Subjective tests"
-            onPress={() => openModule('subjective')}
-            style={styles.tile}
-            pressedStyle={{ backgroundColor: T.surfaceAlt }}
-          >
-            <View style={[styles.tileIcon, { backgroundColor: TONE.solid }]}>
-              <Icon.docs size={20} color="#fff" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.tileTitle}>Subjective tests</Text>
-              <Text style={styles.tileDesc}>Descriptive answers, monitored</Text>
             </View>
             <Icon.chevronRight size={18} color={T.mutedSoft} />
           </Touchable>

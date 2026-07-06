@@ -7,5 +7,5 @@ export {
   handleUnauthorized,
 } from './client';
 export { queryClient } from './queryClient';
-export { ApiError, normalizeError } from './errors';
+export { ApiError, normalizeError, offlineError, isOfflineError } from './errors';
 export type { ApiErrorKind, NormalizedApiError } from './errors';

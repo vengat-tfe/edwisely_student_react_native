@@ -15,6 +15,8 @@ export const es: Translations<AppResources> = {
   },
   errors: {
     network: 'Sin conexión. Revisa tu red e inténtalo de nuevo.',
+    serverUnreachable:
+      'Estamos teniendo problemas para conectar con el servidor. Inténtalo de nuevo.',
     unauthorized: 'Tu sesión ha expirado. Inicia sesión de nuevo.',
     server: 'Algo salió mal. Inténtalo más tarde.',
   },

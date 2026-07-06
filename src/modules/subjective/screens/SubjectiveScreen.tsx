@@ -5,7 +5,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
-import { setStatusBarBackgroundColor, setStatusBarStyle } from 'expo-status-bar';
+import { SystemBars } from 'react-native-edge-to-edge';
+import * as Sharing from 'expo-sharing';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSelector } from 'react-redux';
@@ -32,7 +33,7 @@ import { useProctoring } from '../hooks/useProctoring';
 import { pickAttachment, type AttachSource, type PickedFile } from '../pickers';
 import { SubjectiveResultsScreen } from './SubjectiveResultsScreen';
 import { Icon } from '../Icons';
-import { FONTS, HERO_GRADIENT, LAV, PRIMARY, ST, T, TEAL, sevColor } from '../theme';
+import { FONTS, HERO_GRADIENT, PRIMARY, ST, T, TEAL, sevColor } from '../theme';
 import {
   SubmissionType,
   type AnswerMode,
@@ -48,6 +49,11 @@ import {
 // Hardcoded until the dashboard passes a questionnaire_id through (mirrors the
 // course module's TEST_SUBJECT). Current live test id.
 const TEST_QUESTIONNAIRE_ID = 1851;
+// Per-question (question-by-question) upload rules. Broader than the combined
+// (one_go) flow, which is PDF-only per the faculty config.
+const PERQ_MAX_FILES = 3;
+const PERQ_MAX_SIZE_MB = 10;
+const PERQ_FORMATS = ['PDF', 'DOCX', 'PNG', 'JPG', 'JPEG'];
 const fmt = (s: number): string =>
   `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 const hexPoints = (bx: number, by: number, w: number, h: number): string =>
@@ -98,7 +104,15 @@ export const SubjectiveScreen = (): JSX.Element => {
   // From the activity wall: the tapped test's id and whether to open results.
   const questionnaireId = route.params?.questionnaireId ?? TEST_QUESTIONNAIRE_ID;
   const viewResult = route.params?.view === 'result';
-  const { data: exam, isLoading, isError, error, refetch } = useSubjectiveTest(questionnaireId);
+  // Opening straight to results needs only getStudentSubjectiveTestResults — skip
+  // the getSubjectiveTest call entirely in that case.
+  const {
+    data: exam,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useSubjectiveTest(questionnaireId, !viewResult);
   const seen = useUpdateSeen();
   const session = useTrackSession();
 
@@ -167,7 +181,11 @@ const SubjectiveFlow = ({
   const timeSpent = useUpdateTimeSpent();
   const fetchToken = useSubjectiveToken();
   const recordProctor = useRecordProctorAction();
-  const submitting = submitQuestion.isPending || uploadSheet.isPending || submitTestM.isPending;
+  // Per-question save shows inline "Saving…" on the Save & next button (no blocking
+  // overlay). The blocking "Submitting…" overlay is only for the final submit / bulk
+  // upload — saving a single answer isn't submitting the assessment.
+  const saving = submitQuestion.isPending;
+  const submitting = uploadSheet.isPending || submitTestM.isPending;
 
   const [screen, setScreen] = useState<SubjectiveScreenName>('instructions');
   const [agreed, setAgreed] = useState(false);
@@ -197,20 +215,24 @@ const SubjectiveFlow = ({
   // Report each distraction (tab switch / app left / call) to the backend, then
   // enforce the configured tab-switch threshold from the returned counts.
   const enforcedRef = useRef(false);
-  const proctor = useProctoring(screen === 'test', startEpoch.current, (action) =>
-    recordProctor.mutate(
-      { questionnaireId, action },
-      { onSuccess: (res) => enforceProctorLimit(action, res.data) },
-    ),
+  const proctor = useProctoring(
+    screen === 'test',
+    startEpoch.current,
+    (action) =>
+      recordProctor.mutate(
+        { questionnaireId, action },
+        { onSuccess: (res) => enforceProctorLimit(action, res.data) },
+      ),
+    exam.disableTabSwitch,
   );
 
-  // Status bar: plum bar + light icons for the instructions hero; white bar + dark
-  // icons for every other screen (test / receipt / results all have white headers).
-  // Driven by the internal screen state, so it stays correct across the flow.
+  // Status bar ICON style: light icons for the plum instructions hero; dark icons for
+  // every other screen (test / receipt / results all have white headers). The bar is
+  // transparent (edge-to-edge) — each screen's own header paints behind it. Driven by
+  // the internal screen state, so it stays correct across the flow.
   useEffect(() => {
     const plum = screen === 'instructions';
-    setStatusBarStyle(plum ? 'light' : 'dark');
-    setStatusBarBackgroundColor(plum ? HERO_GRADIENT[0] : '#FFFFFF', false);
+    SystemBars.setStyle({ statusBar: plum ? 'light' : 'dark' });
   }, [screen]);
 
   // Per-question stopwatch (per-Q mode). The elapsed time is only SENT (via
@@ -236,7 +258,8 @@ const SubjectiveFlow = ({
   useEffect(() => {
     if (screen !== 'test') return;
     if (secs <= 0) {
-      finalizeTest(SubmissionType.timerExpired);
+      if (mode === 'perq') void finalizePerQ(SubmissionType.timerExpired);
+      else finalizeTest(SubmissionType.timerExpired);
       return;
     }
     const t = setTimeout(() => setSecs((s) => s - 1), 1000);
@@ -252,32 +275,51 @@ const SubjectiveFlow = ({
     (attachments[i]?.length ?? 0) > 0 ||
     Boolean(exam.questions[i]?.savedFileUrl);
 
-  // Enforce the one_go upload rules (format + size) on a picked file; returns an
-  // error message to show, or null when the file is acceptable.
-  const uploadError = (file: PickedFile): string | null => {
-    const allowed = exam.upload.formats.map((f) => f.toLowerCase());
+  // Upload rules differ by mode: per-question allows the broad set (PDF/DOCX/PNG/
+  // JPG/JPEG, 10 MB); combined (bulk) uses the faculty-configured one_go rules
+  // (PDF-only). Used for both validation and the on-screen hints.
+  const rulesFor = (
+    kind: 'perq' | 'bulk',
+  ): { formats: string[]; maxSizeMB: number; maxFiles: number } =>
+    kind === 'bulk'
+      ? {
+          formats: exam.upload.formats,
+          maxSizeMB: exam.upload.maxSizeMB,
+          maxFiles: exam.upload.maxFiles,
+        }
+      : { formats: PERQ_FORMATS, maxSizeMB: PERQ_MAX_SIZE_MB, maxFiles: PERQ_MAX_FILES };
+
+  // Validate a picked file against the mode's rules; returns an error message to
+  // show, or null when acceptable.
+  const uploadError = (file: PickedFile, kind: 'perq' | 'bulk'): string | null => {
+    const { formats, maxSizeMB } = rulesFor(kind);
+    const allowed = formats.map((f) => f.toLowerCase());
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     if (allowed.length > 0 && !allowed.includes(ext)) {
-      return `Only ${exam.upload.formats.join(', ')} files are allowed.`;
+      return `Only ${formats.join(', ')} files are allowed.`;
     }
-    const maxBytes = exam.upload.maxSizeMB * 1024 * 1024;
-    if (file.sizeBytes != null && file.sizeBytes > maxBytes) {
-      return `Each file must be under ${exam.upload.maxSizeMB} MB.`;
+    if (file.sizeBytes != null && file.sizeBytes > maxSizeMB * 1024 * 1024) {
+      return `Each file must be under ${maxSizeMB} MB.`;
     }
     return null;
   };
 
   // Route a picked file to its target: a per-question attachment (multiple allowed)
-  // or the bulk list (validated against the one_go upload rules).
+  // or the bulk list. Both validate format + size against the mode's rules so a
+  // file the backend would reject is blocked up front rather than failing at submit.
   const handlePicked = (kind: 'perq' | 'bulk', file: PickedFile): void => {
+    const err = uploadError(file, kind);
+    if (err) {
+      showToast(err);
+      return;
+    }
     if (kind === 'bulk') {
-      const err = uploadError(file);
-      if (err) {
-        showToast(err);
-        return;
-      }
       setBulkAttachments((b) => [...b, file]);
     } else {
+      if ((attachments[qi]?.length ?? 0) >= PERQ_MAX_FILES) {
+        showToast(`You can attach up to ${PERQ_MAX_FILES} files per question.`);
+        return;
+      }
       setAttachments((f) => f.map((arr, i) => (i === qi ? [...arr, file] : arr)));
     }
   };
@@ -287,6 +329,34 @@ const SubjectiveFlow = ({
     const kind = attachKind;
     setAttachKind(null);
     if (kind) pickAttachment(source, (file) => handlePicked(kind, file), proctor.runTrusted);
+  };
+
+  // Chooser options for the mode. Camera/gallery only appear when the allowed
+  // formats include an image type — e.g. a PDF/DOCX-only combined upload offers
+  // "Browse files" alone (no point capturing a photo it would reject).
+  const attachSources = (
+    kind: 'perq' | 'bulk',
+  ): { src: AttachSource; Icon: typeof Icon.file; label: string }[] => {
+    const formats = rulesFor(kind).formats.map((f) => f.toLowerCase());
+    const allowImages = ['png', 'jpg', 'jpeg'].some((x) => formats.includes(x));
+    const opts: { src: AttachSource; Icon: typeof Icon.file; label: string }[] = [];
+    if (allowImages) {
+      opts.push({ src: 'camera', Icon: Icon.camera, label: 'Take a photo' });
+      opts.push({ src: 'gallery', Icon: Icon.photo, label: 'Choose from gallery' });
+    }
+    opts.push({ src: 'files', Icon: Icon.file, label: 'Browse files' });
+    return opts;
+  };
+
+  // Open an attached file in the OS preview so the student can verify it. Wrapped
+  // in runTrusted so the app-background it causes isn't flagged as a tab switch.
+  const openAttachment = (file: PickedFile): void => {
+    void proctor
+      .runTrusted(async () => {
+        if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(file.uri);
+        else showToast('Can’t open this file on this device.');
+      })
+      .catch(() => showToast('Couldn’t open the file. Please try again.'));
   };
 
   const startTest = (m: AnswerMode): void => {
@@ -309,7 +379,8 @@ const SubjectiveFlow = ({
   };
 
   // Submit the CURRENT per-question answer (text as shown + any attachment), then
-  // run `after` on success. Errors surface via the global popup.
+  // run `after` on success. `expired` (in-body 204) ends the attempt → receipt.
+  // Genuine errors surface via the global popup.
   const saveCurrentQuestion = (after?: () => void): void => {
     const q = exam.questions[qi];
     if (!q?.id) {
@@ -324,11 +395,7 @@ const SubjectiveFlow = ({
         files: (attachments[qi] ?? []).map(withRollName),
       },
       {
-        onSuccess: () => after?.(),
-        onError: (err) => {
-          // 204 = test expired → end the attempt; 400 = conflict (already answered).
-          if (err instanceof ApiError && err.status === 204) goReceipt();
-        },
+        onSuccess: (res) => (res.expired ? goReceipt() : after?.()),
       },
     );
   };
@@ -344,18 +411,14 @@ const SubjectiveFlow = ({
     saveCurrentQuestion(() => setQi((i) => Math.min(exam.qCount - 1, i + 1)));
   };
 
-  // Final submission (type: 1 timer / 2 system / 3 manual). 204 = already expired
-  // → still treat as ended and show the receipt; other errors get an alert.
+  // Final submission (type: 1 timer / 2 system / 3 manual). Success and `expired`
+  // (in-body 204, already submitted) both end at the receipt; other errors alert.
   const finalizeTest = (type: SubmissionTypeValue): void => {
     submitTestM.mutate(
       { questionnaireId, submissionType: type },
       {
         onSuccess: () => goReceipt(),
         onError: (err) => {
-          if (err instanceof ApiError && err.status === 204) {
-            goReceipt();
-            return;
-          }
           const msg =
             err instanceof ApiError && typeof err.details === 'string'
               ? err.details
@@ -364,6 +427,26 @@ const SubjectiveFlow = ({
         },
       },
     );
+  };
+
+  // Per-question FINAL submit. The backend's submit logic depends on the time-spent
+  // record, so always send updateSubjectiveTimespent FIRST (awaited so it lands
+  // before the final submit). Save the current answer (submitSubjectiveTestQuestion)
+  // only when the student typed/attached something — otherwise just finalize. This
+  // also fixes the last question never being saved (it has no "Save & next").
+  const finalizePerQ = async (type: SubmissionTypeValue): Promise<void> => {
+    const q = exam.questions[qi];
+    if (q?.id) {
+      const spent = Math.max(1, Math.round((Date.now() - qShownAt.current) / 1000));
+      try {
+        await timeSpent.mutateAsync({ questionnaireId, questionId: q.id, timetaken: spent });
+      } catch {
+        // Telemetry is best-effort — never block the submit on it.
+      }
+    }
+    const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
+    if (q?.id && hasInput) saveCurrentQuestion(() => finalizeTest(type));
+    else finalizeTest(type);
   };
 
   // Tab-switch threshold enforcement: warn as the student nears the limit, and
@@ -380,7 +463,8 @@ const SubjectiveFlow = ({
         undefined,
         'Test auto-submitted',
       );
-      finalizeTest(SubmissionType.systemAuto);
+      if (mode === 'perq') void finalizePerQ(SubmissionType.systemAuto);
+      else finalizeTest(SubmissionType.systemAuto);
     } else {
       const left = threshold - count;
       showToast(
@@ -520,9 +604,7 @@ const SubjectiveFlow = ({
               </Touchable>
               <View>
                 <Text style={styles.eyebrow}>Subjective Test</Text>
-                <Text style={styles.eyebrowSub}>
-                  {exam.course} · {exam.code}
-                </Text>
+                <Text style={styles.eyebrowSub}>{exam.course}</Text>
               </View>
             </View>
             <Text style={styles.gradEyebrow}>ASSESSMENT</Text>
@@ -617,7 +699,7 @@ const SubjectiveFlow = ({
             disabled={!agreed}
             // Skip the mode picker — submission_mode decides the answer mode.
             onPress={() => agreed && startTest(exam.mode)}
-            style={[styles.startBtn, { opacity: agreed ? 1 : 0.55 }]}
+            style={[styles.startBtn, { opacity: agreed ? 1 : 0.4 }]}
           >
             <Icon.play size={15} color="#fff" />
             <Text style={styles.startText}>
@@ -666,13 +748,19 @@ const SubjectiveFlow = ({
               </Text>
               {(attachments[qi] ?? []).map((file, fi) => (
                 <View key={`${file.uri}-${fi}`} style={styles.fileChip}>
-                  <Icon.file size={16} color={ST.successInk} />
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.fileName} numberOfLines={1}>
-                      {file.name}
-                    </Text>
-                    <Text style={styles.fileMeta}>{file.size} · added</Text>
-                  </View>
+                  <Touchable
+                    accessibilityLabel={`View ${file.name}`}
+                    onPress={() => openAttachment(file)}
+                    style={styles.fileChipMain}
+                  >
+                    <Icon.file size={16} color={ST.successInk} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.fileName} numberOfLines={1}>
+                        {file.name}
+                      </Text>
+                      <Text style={styles.fileMeta}>{file.size} · tap to view</Text>
+                    </View>
+                  </Touchable>
                   <Touchable
                     accessibilityLabel="Remove file"
                     onPress={() =>
@@ -685,15 +773,22 @@ const SubjectiveFlow = ({
                   </Touchable>
                 </View>
               ))}
-              <Touchable
-                accessibilityLabel="Attach a scan"
-                onPress={() => setAttachKind('perq')}
-                style={styles.dropzone}
-              >
-                <Icon.camera size={22} color={T.mutedSoft} />
-                <Text style={styles.dzText}>Take a photo or browse files</Text>
-                <Text style={styles.dzSub}>You can attach multiple files</Text>
-              </Touchable>
+              {(attachments[qi]?.length ?? 0) < PERQ_MAX_FILES ? (
+                <Touchable
+                  accessibilityLabel="Attach a scan"
+                  onPress={() => setAttachKind('perq')}
+                  style={styles.dropzone}
+                >
+                  <Icon.camera size={22} color={T.mutedSoft} />
+                  <Text style={styles.dzText}>Take a photo or browse files</Text>
+                  <Text style={styles.dzSub}>
+                    {PERQ_FORMATS.join(', ')} · max {PERQ_MAX_SIZE_MB} MB · up to {PERQ_MAX_FILES}{' '}
+                    files
+                  </Text>
+                </Touchable>
+              ) : (
+                <Text style={styles.maxNote}>Maximum {PERQ_MAX_FILES} files reached</Text>
+              )}
             </KeyboardAwareScrollView>
             <View style={[styles.examFoot, { paddingBottom: insets.bottom + 11 }]}>
               <Touchable
@@ -723,14 +818,12 @@ const SubjectiveFlow = ({
               ) : (
                 <Touchable
                   accessibilityLabel="Save and next"
-                  disabled={submitting}
+                  disabled={saving}
                   onPress={saveAndNext}
-                  style={[styles.footPrimary, submitting ? { opacity: 0.9 } : null]}
+                  style={[styles.footPrimary, saving ? { opacity: 0.9 } : null]}
                 >
-                  <Text style={styles.footPrimaryText}>
-                    {submitting ? 'Saving…' : 'Save & next'}
-                  </Text>
-                  {submitting ? (
+                  <Text style={styles.footPrimaryText}>{saving ? 'Saving…' : 'Save & next'}</Text>
+                  {saving ? (
                     <ActivityIndicator size="small" color="#fff" />
                   ) : (
                     <Icon.chevR size={15} color="#fff" />
@@ -770,13 +863,19 @@ const SubjectiveFlow = ({
                 </Text>
                 {bulkAttachments.map((file, i) => (
                   <View key={`${file.uri}-${i}`} style={styles.fileChip}>
-                    <Icon.file size={16} color={ST.successInk} />
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={styles.fileName} numberOfLines={1}>
-                        {file.name}
-                      </Text>
-                      <Text style={styles.fileMeta}>{file.size} · added</Text>
-                    </View>
+                    <Touchable
+                      accessibilityLabel={`View ${file.name}`}
+                      onPress={() => openAttachment(file)}
+                      style={styles.fileChipMain}
+                    >
+                      <Icon.file size={16} color={ST.successInk} />
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.fileName} numberOfLines={1}>
+                          {file.name}
+                        </Text>
+                        <Text style={styles.fileMeta}>{file.size} · tap to view</Text>
+                      </View>
+                    </Touchable>
                     <Touchable
                       accessibilityLabel="Remove file"
                       onPress={() => setBulkAttachments((b) => b.filter((_, k) => k !== i))}
@@ -941,10 +1040,10 @@ const SubjectiveFlow = ({
                   accessibilityLabel="Submit now"
                   onPress={() => {
                     setSubmitOpen(false);
-                    // Bulk: upload the added files first, then finalize. Per-Q:
-                    // answers were already submitted via Save & next, so just finalize.
+                    // Bulk: upload the added files, then finalize. Per-Q: record time
+                    // + save the current answer (if any), then finalize.
                     if (mode === 'bulk') void submitBulk();
-                    else finalizeTest(SubmissionType.manual);
+                    else void finalizePerQ(SubmissionType.manual);
                   }}
                   style={[styles.sheetPrimary, { flex: 1 }]}
                 >
@@ -970,13 +1069,7 @@ const SubjectiveFlow = ({
               <View style={styles.grab} />
               <Text style={styles.sheetTitle}>Add answer scan</Text>
               <Text style={styles.sheetSub}>Choose how to attach your answer.</Text>
-              {(
-                [
-                  { src: 'camera', Icon: Icon.camera, label: 'Take a photo' },
-                  { src: 'gallery', Icon: Icon.photo, label: 'Choose from gallery' },
-                  { src: 'files', Icon: Icon.file, label: 'Browse files' },
-                ] as const
-              ).map((opt) => (
+              {attachSources(attachKind).map((opt) => (
                 <Touchable
                   key={opt.src}
                   accessibilityLabel={opt.label}
@@ -1018,9 +1111,7 @@ const SubjectiveFlow = ({
           </Touchable>
           <View style={{ flex: 1 }}>
             <Text style={styles.headTitle}>Submission received</Text>
-            <Text style={styles.headSub}>
-              {exam.title} · {exam.code}
-            </Text>
+            <Text style={styles.headSub}>{exam.title}</Text>
           </View>
         </View>
         <ScrollView contentContainerStyle={{ padding: 16, gap: 15 }}>
@@ -1241,7 +1332,9 @@ const styles = StyleSheet.create({
     gap: 8,
     height: 48,
     borderRadius: 13,
-    backgroundColor: LAV,
+    // Solid brand purple so the enabled state reads as clearly active (the lighter
+    // lavender looked disabled even when enabled). Disabled state dims via opacity.
+    backgroundColor: PRIMARY.solid,
   },
   startText: { fontFamily: FONTS.sansSemibold, fontSize: 15, color: '#fff' },
   // generic head
@@ -1364,6 +1457,7 @@ const styles = StyleSheet.create({
     padding: 10,
     marginBottom: 8,
   },
+  fileChipMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 9 },
   fileName: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: ST.successInk },
   fileMeta: { fontSize: 11, color: ST.success },
   dropzone: {

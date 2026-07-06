@@ -18,12 +18,20 @@ export const prRelDue = (iso: string): string => {
   const t = new Date(iso).getTime();
   if (Number.isNaN(t)) return 'no deadline';
   const diff = t - Date.now();
-  const days = Math.round(diff / 864e5);
   if (Math.abs(diff) < 36e5) return 'due now';
+  // Overdue: report HOURS under a day so a checkpoint due a few hours ago isn't shown
+  // as "1 day ago" (the old `Math.round(diff/day)` rounded −6h to 0 days, then the
+  // `|| 1` floor forced "1 day ago"). Only roll up to days once it's ≥ 24h overdue.
   if (diff < 0) {
-    const a = Math.abs(days) || 1;
-    return `${a} day${a > 1 ? 's' : ''} ago`;
+    const hours = Math.abs(diff) / 36e5;
+    if (hours < 24) {
+      const h = Math.max(1, Math.round(hours));
+      return `${h} hour${h > 1 ? 's' : ''} ago`;
+    }
+    const d = Math.round(hours / 24);
+    return `${d} day${d > 1 ? 's' : ''} ago`;
   }
+  const days = Math.round(diff / 864e5);
   if (days === 0) return 'due today';
   if (days === 1) return 'due tomorrow';
   return `in ${days} days`;
@@ -46,23 +54,35 @@ export const MENTOR_SCOPE: Record<MentorMode, { label: string; hint: string }> =
 
 // ── derivations ──
 // Driven by the API `status` key: ACTIVE → active, CLOSED → completed,
-// UPCOMING → upcoming (DUE_SOON honoured if the backend sends it). Falls back to
-// date logic only when no status string is present (tolerates null dates).
+// UPCOMING → upcoming (DUE_SOON honoured if the backend sends it), BUT a project whose
+// start time hasn't arrived yet is always treated as upcoming — even if the API already
+// marked it ACTIVE — so students can never submit before it opens. Falls back to pure
+// date logic when no status string is present (tolerates null dates).
 export const prDerive = (p: Project): ProjDerived => {
   const v = (p.apiStatus ?? '').toUpperCase();
-  if (v) {
-    if (v.includes('CLOS') || v.includes('COMPLET')) return 'closed';
-    if (v.includes('UPCOM') || v.includes('SCHEDUL')) return 'scheduled';
-    if (v.includes('DUE')) return 'due-soon';
-    if (v.includes('ACTIV') || v.includes('RUN') || v.includes('OPEN') || v.includes('ONGOING'))
-      return 'running';
-  }
+  // Closed/completed always wins.
+  if (v.includes('CLOS') || v.includes('COMPLET')) return 'closed';
   if (p.status === 'closed') return 'closed';
+
   const t = p.timeline;
   const now = Date.now();
   const s = t ? new Date(t.startISO).getTime() : NaN;
   const e = t ? new Date(t.endISO).getTime() : NaN;
+  // Effective deadline = end_time + late-buffer days (buffer 0 → the end_time itself).
+  // e.g. end 2026-07-01 17:00 + late_buffer 2 → 2026-07-03 17:00.
+  const refinedEnd = Number.isNaN(e) ? NaN : e + (t?.bufferDays ?? 0) * 864e5;
+
+  // Not started yet → upcoming. This overrides an early ACTIVE from the backend: the
+  // project (and its checkpoints) must not become submittable before the start time.
   if (!Number.isNaN(s) && now < s) return 'scheduled';
+
+  // Past the buffered deadline → closed, even if the backend still reports ACTIVE. This
+  // moves a finished project to "Completed" and blocks any further submission.
+  if (!Number.isNaN(refinedEnd) && now > refinedEnd) return 'closed';
+
+  if (v.includes('UPCOM') || v.includes('SCHEDUL')) return 'scheduled';
+  if (v.includes('DUE')) return 'due-soon';
+  // Past the nominal end but still inside the buffer → due-soon (late window still open).
   if (!Number.isNaN(e) && now > e) return 'due-soon';
   return 'running';
 };
@@ -85,14 +105,43 @@ export const prStatusMeta = (st: ProjDerived): StatusMeta => {
   }
 };
 
+/** A checkpoint's effective submission deadline = its OWN due_date + the project's
+ *  late-buffer days (buffer 0 → the due_date itself). e.g. due 2 Jul 16:35 with buffer 2
+ *  → 4 Jul 16:35. NaN when the checkpoint has no valid due date (→ treated as no deadline). */
+export const prStepDeadline = (p: Project, step: Step): number => {
+  const due = new Date(step.dueISO).getTime();
+  if (Number.isNaN(due)) return NaN;
+  return due + Math.max(0, p.timeline?.bufferDays ?? 0) * 864e5;
+};
+
+/** True once a checkpoint can no longer be submitted because its OWN window
+ *  (due_date + late-buffer) has elapsed — independent of the project-level window. */
+export const prStepClosed = (p: Project, step: Step): boolean => {
+  const dl = prStepDeadline(p, step);
+  return !Number.isNaN(dl) && Date.now() > dl;
+};
+
 export const prStepAvail = (p: Project, steps: Step[], i: number): StepAvail => {
   const st = steps[i];
   const ms = st?.sub?.state;
   if (ms === 'graded') return 'graded';
   if (ms === 'submitted') return 'submitted';
+  // Whole project closed (past its buffered end_time, or API CLOSED) → no more submission.
+  if (prDerive(p) === 'closed') return 'closed';
+  // This checkpoint's OWN window has elapsed → closed, even while the project is still
+  // active. Window = due_date + late-buffer days (buffer 0 → the due_date itself). e.g.
+  // Check 1 due 2 Jul 16:35 with buffer 0 is submittable only until 16:35.
+  if (st && prStepClosed(p, st)) return 'closed';
+  // A GATED earlier checkpoint blocks this one. If that gated checkpoint's own window has
+  // ALSO elapsed without a submission, its gate can never be satisfied → every checkpoint
+  // after it is permanently closed too. Otherwise this one is only locked until the gated
+  // checkpoint is submitted & graded.
   for (let k = 0; k < i; k++) {
     const sk = steps[k];
-    if (sk?.gate && sk.sub?.state !== 'graded') return 'locked';
+    if (sk?.gate && sk.sub?.state !== 'graded') {
+      if (sk.sub?.state !== 'submitted' && prStepClosed(p, sk)) return 'closed';
+      return 'locked';
+    }
   }
   if (prDerive(p) === 'scheduled') return 'upcoming';
   if (i > 0) {
@@ -123,6 +172,32 @@ export const prOpensMsg = (p: Project, steps: Step[], i: number): string | null 
   return null;
 };
 
+/** Why a checkpoint is 'closed' (shown in place of the submit button). Mirrors the
+ *  precedence in prStepAvail: whole-project close → this checkpoint's own window elapsed
+ *  → a gated earlier checkpoint that closed without a submission. */
+export const prClosedMsg = (p: Project, steps: Step[], i: number): string => {
+  if (prDerive(p) === 'closed')
+    return 'This project has closed — submissions are no longer accepted.';
+  const st = steps[i];
+  if (st && prStepClosed(p, st)) {
+    const buf = p.timeline?.bufferDays ?? 0;
+    return buf > 0
+      ? `Submission window closed — this checkpoint was due ${prFmtDate(st.dueISO)} with a ${buf}-day late buffer.`
+      : `Submission window closed — this checkpoint was due ${prFmtDate(st.dueISO)}.`;
+  }
+  for (let k = 0; k < i; k++) {
+    const sk = steps[k];
+    if (
+      sk?.gate &&
+      sk.sub?.state !== 'graded' &&
+      sk.sub?.state !== 'submitted' &&
+      prStepClosed(p, sk)
+    )
+      return `Locked — the gated checkpoint “${sk.title}” closed without a submission, so the later checkpoints can no longer be submitted.`;
+  }
+  return 'Submission is no longer allowed for this checkpoint.';
+};
+
 export interface StepMeta {
   label: string;
   c: string;
@@ -134,6 +209,7 @@ export const STEP_META: Record<StepAvail, StepMeta> = {
   open: { label: 'Open', c: ST.warning, s: ST.warningSoft },
   upcoming: { label: 'Upcoming', c: T.muted, s: T.surfaceAlt },
   locked: { label: 'Locked', c: T.mutedSoft, s: T.surfaceAlt },
+  closed: { label: 'Closed', c: T.muted, s: T.surfaceAlt },
 };
 
 // ── mentor helpers ──

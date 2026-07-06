@@ -102,6 +102,20 @@ cancelText?, destructive?, onConfirm?, onCancel? })` from `@core/utils`.
     `elevation`** (dims unevenly over SVG/gradient headers), and **dismisses the
     keyboard on show**. Caveat (same on both platforms): JS overlays render below
     native `Modal`s — fire a toast/alert _after_ a native modal closes.
+- **Offline handling is AUTOMATIC for API calls — don't re-implement per screen.** The
+  `@core/api` `request()` chokepoint blocks every call while offline: an **action** call
+  (POST/PUT/PATCH/DELETE — save/submit/send/delete/log) shows the shared **"No internet
+  connection…"** alert and aborts; a **read** (GET) aborts silently (the global "You are
+  offline" banner + each screen's retry/error state already cover loads — so no popup spam
+  on every screen). The thrown `offlineError` flows through normal error handling, so
+  loaders clean up. For any **non-API** internet action (open a WebView, a download, a
+  gated refresh), call `if (!ensureOnline()) return;` from `@core/utils` BEFORE it (also
+  call it before `showLoader` if you want to avoid a brief loader flash on an offline
+  action). Never roll your own NetInfo check / offline popup — use `ensureOnline()` /
+  `isOnline()` / `showOfflineAlert()`. If a screen catches its OWN errors into an inline
+  banner / "something went wrong", skip the offline one so it isn't double-messaged:
+  `catch (e) { if (isOfflineError(e)) return; …inline error… }` (`isOfflineError` from
+  `@core/api`). The global popup handler already skips offline automatically.
 - **"Press back again to exit"** on a root/home screen → `useDoubleBackExit()` from
   `@core/hooks` (Android-only by design; no-op on iOS). Attach it on the home screen
   only; it's scoped via `useFocusEffect` so deeper screens keep normal back nav.
@@ -208,6 +222,26 @@ compose core `<Skeleton>` blocks into a screen-shaped `…Skeleton` that mirrors
 layout (no layout jump); a screen uses skeleton **or** `<Loader>`, not both; refetch /
 pagination / unknown shape / modals always use `<Loader>`. Full rule: `CONVENTIONS.md`
 → "Loading states" → "Skeleton vs `<Loader>`".
+
+**Tab / segment switch must feel instant — flip the highlight first, loader the content.**
+Never let the heavy incoming panel block the tap. The active-tab highlight updates
+**immediately**; the incoming **content** shows a placeholder until it's ready. Pick the
+placeholder to keep "skeleton **or** `<Loader>`, not both" for that screen: if the screen
+already has a content-shaped `…Skeleton` (used for its first paint), **reuse that same
+skeleton** for the switch (e.g. `PlannerScreen` renders `<PlannerSkeleton />` /
+`<PlannerSkeleton goals />`); otherwise show a centered `<Loader>` (in a `tabLoading`
+container: `{ alignItems:'center', justifyContent:'center', paddingVertical:60 }`). Two
+cases by where the delay is:
+
+- **Lazy-data tab** (the tab's query fires on activate) → gate the `<Loader>` on that
+  query's `isPending` (e.g. `CourseDetailScreen`'s materials/practice tabs).
+- **Eager-data tab** (data already cached, so the cost is the **render**, not a fetch) →
+  drive the highlight off the urgent `tab` state but the content off
+  `const deferredTab = useDeferredValue(tab)`, and show the `<Loader>` while
+  `tab !== deferredTab` (e.g. `PlannerScreen`'s Tasks/Weekly-goals). Gate the content on
+  `!switching && deferredTab === …` so the loader replaces (not overlaps) the old panel.
+  Don't fake it with a fixed `setTimeout` — a constant delay is either still janky or
+  needlessly long.
 
 ## Build & repo gotchas (apply on every machine)
 

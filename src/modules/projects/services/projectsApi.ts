@@ -193,17 +193,20 @@ export const projectsApi = {
     projectId: number | string,
     invitationId: number | string,
     action: 'accept' | 'decline',
-  ): Promise<Envelope<unknown>> =>
-    api.post(
-      `${BASE}/respond_to_invitation`,
-      form({
-        project_id: String(projectId),
-        invitation_id: String(invitationId),
-        // Backend expects capitalized verbs: Accept / Reject (decline → "Reject").
-        action: action === 'accept' ? 'Accept' : 'Reject',
-      }),
-      { headers: FORM_HEADERS },
-    ),
+    note?: string,
+  ): Promise<Envelope<unknown>> => {
+    const fields: Record<string, string> = {
+      project_id: String(projectId),
+      invitation_id: String(invitationId),
+      // Backend expects capitalized verbs: Accept / Reject (decline → "Reject").
+      action: action === 'accept' ? 'Accept' : 'Reject',
+    };
+    // Forward the decline reason so the inviter can see why (the UI collected this note
+    // but previously dropped it). Sent only on decline and only when non-empty.
+    const trimmed = note?.trim();
+    if (action === 'decline' && trimmed) fields.note = trimmed;
+    return api.post(`${BASE}/respond_to_invitation`, form(fields), { headers: FORM_HEADERS });
+  },
 
   exitGroup: (projectId: number | string): Promise<Envelope<unknown>> =>
     api.post(`${BASE}/exit_group`, form({ project_id: String(projectId) }), {

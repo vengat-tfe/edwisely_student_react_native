@@ -17,21 +17,26 @@ import { ApiError, normalizeError } from './errors';
 
 const shouldPopup = (error: unknown, meta?: Record<string, unknown>): boolean => {
   if (meta?.silent === true) return false;
-  if (error instanceof ApiError) return error.kind !== 'unauthorized';
+  // Offline is owned by the api request layer (it alerts on action calls; reads fall back
+  // to the offline banner) — never double-popup it here. Auth → redirect, not a popup.
+  if (error instanceof ApiError) return error.kind !== 'unauthorized' && error.kind !== 'offline';
   return true; // non-ApiError (unexpected) -> still surface it
 };
 
 const present = (error: unknown, meta?: Record<string, unknown>): void => {
   const normalized = normalizeError(error);
-  const ctx = { kind: normalized.kind, status: normalized.status };
-  // Auth errors are handled by the api client's redirect — keep them out of the dev
-  // red-box. Everything else logs at error level (dev red-box + Metro), even when a
-  // screen owns the inline popup (meta.silent); only the global popup stays gated.
-  if (normalized.kind === 'unauthorized') {
-    logger.debug('API error (suppressed)', ctx);
-    return;
-  }
-  logger.error(normalized, ctx);
+  const ctx = {
+    kind: normalized.kind,
+    status: normalized.status,
+    // Surface the backend message in the Metro log (it's also what the popup shows).
+    message: typeof normalized.details === 'string' ? normalized.details : normalized.messageKey,
+  };
+  // Auth errors are handled by the api client's redirect. Every other API error is
+  // surfaced to the user — the global popup (with the backend message) or inline for
+  // `silent` calls — so log at debug only and keep them ALL out of the dev LogBox
+  // (console.error), which was just redundant noise on top of the popup.
+  logger.debug('API error', ctx);
+  if (normalized.kind === 'unauthorized') return;
   if (shouldPopup(normalized, meta)) reportApiError(normalized);
 };
 
@@ -44,7 +49,7 @@ export const queryClient = new QueryClient({
   }),
   defaultOptions: {
     queries: {
-      staleTime: 15_000,
+      staleTime: 5_000,
       gcTime: 5 * 60_000,
       retry: (failureCount, error) => {
         // Never retry auth/permission/not-found errors; retry transient ones twice.

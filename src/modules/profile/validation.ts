@@ -45,6 +45,51 @@ export const MVAL = {
     const y = new Date().getFullYear();
     return n >= 1990 && n <= y + 6 ? null : `1990–${y + 6} only`;
   },
+  // Grade/score: a number or percentage (8.79, 90, 90%, 100%) OR a letter grade
+  // (A, A+, B-) — never a mix (100A, A12, 8.3f). Optional (empty is allowed).
+  gradeOpt: (v: unknown): string | null => {
+    const s = String(v ?? '').trim();
+    if (!s) return null;
+    const numeric = /^\d{1,3}(\.\d{1,2})?%?$/.test(s);
+    const letter = /^[A-Za-z][+-]?$/.test(s);
+    return numeric || letter ? null : 'Enter a valid grade (e.g. 8.79, 90%, A+)';
+  },
+};
+
+// Live grade sanitizer for the input: keeps only a valid prefix so unsupported values
+// can't be typed. Letter grade → 1 letter + optional +/- (A, A+); number → up to 3
+// digits + optional .dd + optional % (8.79, 90%, 100%). Blocks ABSD, 1000, 100A, 8.3f.
+export const mGrade = (v: unknown): string => {
+  const s = String(v ?? '').replace(/[^a-zA-Z0-9.%+-]/g, '');
+  if (/^[a-zA-Z]/.test(s)) {
+    const m = s.match(/^([a-zA-Z])([+-]?)/);
+    return m ? `${m[1]}${m[2]}`.toUpperCase() : '';
+  }
+  const m = s.match(/^(\d{1,3})(\.\d{0,2})?(%?)/);
+  return m ? `${m[1]}${m[2] ?? ''}${m[3] ?? ''}` : '';
+};
+
+// A month+year value ("Jan 2025" / "2025") → a sortable rank (year*12 + monthIndex), or
+// null when there's no year yet or the value is 'Present'/empty.
+export const monthYearRank = (v?: string): number | null => {
+  const s = String(v ?? '').trim();
+  if (!s || s === 'Present') return null;
+  let mo = -1;
+  let yr = -1;
+  for (const p of s.split(/\s+/)) {
+    const mi = MONTHS_M.indexOf(p);
+    if (mi >= 0) mo = mi;
+    else if (/^\d{4}$/.test(p)) yr = Number(p);
+  }
+  if (yr < 0) return null;
+  return yr * 12 + (mo >= 0 ? mo : 0);
+};
+// End date must not precede the start date. Returns an error message or null.
+// Empty sides and an ongoing 'Present' end are always allowed.
+export const dateRangeError = (from?: string, to?: string): string | null => {
+  const f = monthYearRank(from);
+  const t = monthYearRank(to);
+  return f != null && t != null && t < f ? 'End date can’t be before the start date' : null;
 };
 
 export const mDigits10 = (v: unknown): string => {

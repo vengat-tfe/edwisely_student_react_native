@@ -29,6 +29,7 @@ export const Icon = {
   x: make(p('M6 6l12 12M18 6L6 18')),
   arrowRight: make(p('M5 12h14M13 6l6 6-6 6')),
   arrowUp: make(p('M12 19V5M6 11l6-6 6 6')),
+  arrowDown: make(p('M12 5v14M6 13l6 6 6-6')),
   chevronLeft: make(p('M15 6l-6 6 6 6')),
   chevronRight: make(p('M9 6l6 6-6 6')),
   play: make(p('M7 4l13 8-13 8V4z')),
@@ -36,6 +37,13 @@ export const Icon = {
     <>
       <Circle cx={12} cy={12} r={9} stroke={c} strokeWidth={sw} />
       {stroke('M12 7v5l3 2', c, sw)}
+    </>
+  )),
+  lock: make((c, sw) => (
+    <>
+      {stroke('M5.5 10.5h13v10h-13z', c, sw)}
+      {stroke('M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3', c, sw)}
+      <Circle cx={12} cy={15} r={1.4} stroke={c} strokeWidth={sw} />
     </>
   )),
   docs: make((c, sw) => (

@@ -54,7 +54,9 @@ export const AppProviders = ({ children }: AppProvidersProps): JSX.Element => (
       <KeyboardProvider>
         <ReduxProvider store={store}>
           <QueryClientProvider client={queryClient}>
-            <ThemeProvider>
+            {/* Force light mode app-wide — dark mode isn't designed/supported yet
+                (e.g. activity-wall skeletons shimmered dark on dark-mode devices). */}
+            <ThemeProvider forcedMode="light">
               <ErrorBoundary>
                 <OfflineBanner />
                 {children}

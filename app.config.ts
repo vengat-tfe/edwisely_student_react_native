@@ -33,6 +33,15 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       bundleIdentifier: native.ios.bundleIdentifier,
       buildNumber: native.ios.buildNumber,
       supportsTablet: true,
+      // Expose the app's Documents folder so files saved there (react-native-blob-util →
+      // DocumentDir, used by Projects + Case Study downloads) are visible/accessible in the
+      // Files app under "On My iPhone › <App>". iOS has no public Downloads folder; these
+      // two keys are the platform-standard way to make sandbox downloads user-accessible.
+      // Declared here (not the raw Info.plist) so they survive `expo prebuild --clean`.
+      infoPlist: {
+        UIFileSharingEnabled: true,
+        LSSupportsOpeningDocumentsInPlace: true,
+      },
     },
     android: {
       package: native.android.package,
@@ -50,6 +59,14 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       'expo-secure-store',
       'expo-localization',
       'expo-asset',
+      // TRUE edge-to-edge (SDK 52 needs this lib — RN 0.76 isn't edge-to-edge by default).
+      // Makes the app draw behind a transparent status + navigation bar so each screen's own
+      // header paints the status-bar area and SLIDES with the navigation transition (native
+      // feel). `Light` parent theme keeps a light window bg (the app is light-only). Bar ICON
+      // style is driven at runtime via SystemBars.setStyle (NOT expo-status-bar, which uses
+      // deprecated APIs under edge-to-edge). enforceNavigationBarContrast default (true) keeps
+      // the nav bar readable without per-screen management.
+      ['react-native-edge-to-edge', { android: { parentTheme: 'Light' } }],
       [
         'expo-font',
         {
@@ -85,6 +102,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Re-applies Android release signing on every prebuild (creds come from
       // Gradle properties; safe/no-op for debug builds). See LOCAL_BUILD.md.
       './plugins/withReleaseSigning',
+      // Adds exam-guard Android permissions, Device Admin receiver, and
+      // copies device_admin.xml — survives every expo prebuild.
+      './plugins/withExamGuard',
       // Patches the iOS Podfile so RN 0.76's vendored `fmt` builds under
       // Xcode 26.4 / clang 21 (sets FMT_USE_CONSTEVAL=0). Remove once RN ships
       // an fmt that compiles cleanly on current Xcode.
@@ -105,6 +125,17 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       appBrand: brand,
       appEnv: process.env.APP_ENV ?? 'staging', // 'staging' | 'production'
       eas: { projectId: process.env.EAS_PROJECT_ID ?? '' },
+      // Freshdesk Help Center creds (from .env / EAS secrets). Direct-from-app,
+      // so these are embedded in the bundle. Consumed via @core/config/env.
+      freshdesk: {
+        domain: process.env.FRESHDESK_DOMAIN ?? '',
+        apiKey: process.env.FRESHDESK_API_KEY ?? '',
+      },
+      // Freshchat webchat widget ("Chat with us"). Consumed via @core/config/env.
+      freshchat: {
+        scriptSrc: process.env.FRESHCHAT_SCRIPT_SRC ?? '',
+        widgetId: process.env.FRESHCHAT_WIDGET_ID ?? '',
+      },
     },
   };
 };

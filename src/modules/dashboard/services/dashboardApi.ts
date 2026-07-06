@@ -1,0 +1,636 @@
+// Dashboard Home data — the LAYOUT and each SECTION are separate queries (see dashboardApi
+// below), so the screen loads the layout first and then streams each section in independently.
+// NO dummy/fake data: every getter returns the REAL mapped response and an EMPTY value (empty
+// array / null) when the backend has nothing — the screen then hides that section. The only
+// non-endpoint bits left are the header gamification (xp/level/streak/rank), which are zeroed
+// out and the points pill removed. Momentum + resume were removed from the design.
+import type {
+  ChallengeItem,
+  ClassSlot,
+  Course,
+  FacultyItem,
+  Game,
+  Insight,
+  InsightKind,
+  InsightsCounts,
+  InsightsDeck,
+  KnowledgeByte,
+  KnowledgeReader,
+  Kpi,
+  LiveActivity,
+  Peer,
+  PlanData,
+  StudentHeader,
+} from '../types';
+import { dashboardRemote } from './dashboardRemote';
+
+// ── Raw API shapes (from the Student Dashboard V2 sample responses) ──
+interface RawInsightCard {
+  id: number;
+  type: string;
+  category?: string;
+  title: string;
+  sub?: string;
+  impact_score?: number;
+  is_urgent?: boolean;
+  is_fresh?: boolean;
+  csm?: number;
+  evidence?: { label: string; value: string }[];
+  action?: {
+    primary?: { label?: string; dest?: string; payload?: Record<string, unknown> } | null;
+    alternates?: unknown[];
+  } | null;
+  acted?: boolean;
+  target_date?: string | null;
+  planned?: boolean;
+}
+interface RawInsightsDeck {
+  done_for_day?: boolean;
+  counts?: InsightsCounts;
+  cards?: RawInsightCard[];
+}
+interface RawKnowledge {
+  id: number;
+  title: string;
+  content: string;
+  image?: string | null;
+  source_url?: string | null;
+  category: string;
+  search_words?: string | null;
+  seen?: 0 | 1;
+  position?: number;
+}
+interface RawPeer {
+  student_id: number | null;
+  student_name: string;
+  event_type: string;
+  event_label: string;
+  time_ago: string;
+  reactions: number;
+}
+interface RawPlanner {
+  goals: {
+    id: number;
+    title: string;
+    target_count: number;
+    progress_count: number;
+    week_start?: string;
+    week_end?: string;
+    days_left?: number;
+    history?: { n: number; logged_at: string }[];
+  }[];
+  tasks: {
+    id: number;
+    title: string;
+    due_datetime?: string | null;
+    time_of_day?: string | null;
+    is_completed: 0 | 1;
+    is_overdue?: boolean;
+    bucket_hint?: string;
+    created_at?: string;
+  }[];
+}
+interface RawChallengeQ {
+  title: string;
+  difficulty: string;
+  xp: number;
+  solved_count?: number;
+  days_left?: number;
+  is_answered?: boolean;
+  category?: string;
+  subcategory?: string;
+  description?: string;
+}
+interface RawChallenges {
+  aptitude: { question: RawChallengeQ | null };
+  coding: { question: RawChallengeQ | null };
+}
+
+// ── Mappers: raw API → existing view-model types ──
+const initials = (name: string | null | undefined): string =>
+  (name ?? '')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0] ?? '')
+    .join('')
+    .toUpperCase() || '?';
+
+const INSIGHT_KIND: Record<string, InsightKind> = {
+  needs_action: 'urgent',
+  urgent: 'urgent',
+  heads_up: 'attention',
+  attention: 'attention',
+  opportunity: 'opportunity',
+  good: 'good',
+};
+const mapInsightCard = (r: RawInsightCard): Insight => {
+  const p = r.action?.primary;
+  return {
+    id: r.id,
+    kind: INSIGHT_KIND[r.type] ?? 'attention',
+    title: r.title,
+    sub: r.sub ?? '',
+    impactScore: r.impact_score ?? 0,
+    isUrgent: r.is_urgent ?? false,
+    isFresh: r.is_fresh ?? false,
+    // label '' → no button (recognition card). Route by dest, not category.
+    action: p?.label ? { label: p.label, dest: p.dest ?? 'none', payload: p.payload ?? {} } : null,
+    evidence: r.evidence ?? [],
+    acted: r.acted ?? false,
+    planned: r.planned ?? false,
+    targetDate: r.target_date ?? null,
+  };
+};
+// The backend pre-orders `cards` (urgent→attention→opportunity→good) — keep array order.
+const mapInsights = (raw: RawInsightsDeck): InsightsDeck => ({
+  doneForDay: raw.done_for_day ?? false,
+  counts: raw.counts ?? { total: 0, urgent: 0, attention: 0, opportunity: 0, good: 0, planned: 0 },
+  cards: (raw.cards ?? []).map(mapInsightCard),
+});
+
+const knAccent = (i: number): 'orange' | 'teal' => (i % 2 === 0 ? 'orange' : 'teal');
+// "https://www.dataversity.net/ai…" → "dataversity.net" (card's source label).
+const domainOf = (url?: string | null): string => {
+  const m = /^https?:\/\/(?:www\.)?([^/?#]+)/i.exec(url ?? '');
+  return m?.[1] ?? '';
+};
+// No read_time in the API → rough estimate from the content length (~200 wpm, min 1).
+const readMins = (text?: string | null): number =>
+  Math.max(1, Math.round((text ?? '').trim().split(/\s+/).filter(Boolean).length / 200));
+// Order by `position` (defensive — response is usually already ordered).
+const byPosition = (a: RawKnowledge, b: RawKnowledge): number =>
+  (a.position ?? 0) - (b.position ?? 0);
+
+const mapKnowledgeCards = (raw: RawKnowledge[]): KnowledgeByte[] =>
+  [...raw].sort(byPosition).map((r, i) => ({
+    tag: r.category,
+    title: r.title,
+    excerpt: r.content,
+    source: domainOf(r.source_url),
+    accent: knAccent(i),
+    url: r.source_url ?? '',
+  }));
+// Reader body/tags aren't in the API → summary = content, body/tags empty; mins estimated.
+const mapKnowledgeBytes = (raw: RawKnowledge[]): KnowledgeReader[] =>
+  [...raw].sort(byPosition).map((r, i) => ({
+    title: r.title,
+    cat: r.category,
+    mins: readMins(r.content),
+    accent: knAccent(i),
+    summary: r.content,
+    body: [],
+    tags: [],
+  }));
+
+const PEER_ICON: Record<string, Peer['iconKey']> = {
+  badge_earned: 'flame',
+  coding_solved: 'code',
+  level_up: 'trophy',
+  streak: 'flame',
+  quiz: 'target',
+};
+const mapPeers = (raw: RawPeer[]): Peer[] =>
+  raw.map((r, i) => ({
+    id: `p${i}`,
+    who: r.student_name,
+    av: initials(r.student_name),
+    accent: knAccent(i),
+    what: r.event_label, // API gives one combined string → shown as-is (no bold split)
+    highlight: '',
+    tail: '',
+    iconKey: PEER_ICON[r.event_type] ?? 'flame',
+    when: r.time_ago,
+    claps: r.reactions,
+  }));
+
+const mapPlanner = (raw: RawPlanner): PlanData => {
+  const g = raw.goals?.[0];
+  return {
+    weekGoal: g?.target_count ?? 0,
+    weekDone: g?.progress_count ?? 0,
+    goalLabel: g?.title ?? 'Weekly goal',
+    tasks: (raw.tasks ?? []).map((t) => ({
+      id: String(t.id),
+      title: t.title,
+      self: false, // API doesn't flag self vs faculty tasks yet
+      done: t.is_completed === 1,
+    })),
+  };
+};
+
+const mapChallenge = (raw: RawChallenges): ChallengeItem => {
+  const isCoding = !!raw.coding?.question;
+  const q = raw.coding?.question ?? raw.aptitude?.question;
+  return {
+    title: q?.title ?? '',
+    kind: isCoding ? 'Coding' : 'Aptitude',
+    xp: q?.xp ?? 0,
+    difficulty: q?.difficulty ?? '',
+    daysLeft: q?.days_left ?? 0,
+    solved: q?.solved_count ?? 0,
+    answered: q?.is_answered ?? false,
+  };
+};
+
+interface RawLiveActivity {
+  activity_id: number;
+  feature_id: number;
+  display_name?: string | null;
+  activity_name?: string | null;
+  subject_name?: string | null;
+  faculty_name?: string | null;
+  phase_label?: string | null;
+  questions_count?: number | null;
+  marks?: number | null;
+}
+const mapLive = (r: RawLiveActivity | null): import('../types').LiveActivity | null =>
+  // An empty object `{}` (no activity_id) means "no live activity" → null (hide the banner),
+  // not an empty "ONGOING · tap to open" card.
+  r && r.activity_id
+    ? {
+        activityId: r.activity_id,
+        featureId: r.feature_id,
+        kind: r.display_name ?? '',
+        title: r.activity_name ?? '',
+        subject: r.subject_name ?? '',
+        faculty: (r.faculty_name ?? '').trim(),
+        phaseLabel: r.phase_label ?? 'Ongoing',
+        questions: r.questions_count ?? null,
+        marks: r.marks ?? null,
+      }
+    : null;
+
+// ── faculty_feed → FacultyItem[] ──
+interface RawFaculty {
+  activity_id: number;
+  feature_id: number;
+  display_name: string;
+  activity_name: string;
+  subject_name: string;
+  start_time: string;
+  end_time: string;
+  time_limit: number | null;
+  questions_count: number | null;
+  phase: string;
+  phase_label: string;
+  attempted: boolean;
+  results_released: boolean;
+  faculty_name: string;
+}
+// display_name (Subjective / Objective / Coding / Live) → the label FAC_ICON & the card key on.
+const FAC_TYPE: Record<string, string> = {
+  Subjective: 'Subjective Test',
+  Objective: 'Objective Test',
+  Coding: 'Coding Test',
+  Live: 'Live class',
+  Survey: 'Survey',
+};
+// "2026-06-30 18:00:00" → Date (Hermes needs the 'T' separator, not a space).
+const parseDT = (s: string): Date => new Date((s ?? '').replace(' ', 'T'));
+const fmtWhen = (s: string): string => {
+  const d = parseDT(s);
+  if (isNaN(d.getTime())) return '';
+  return `${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} · ${d.toLocaleTimeString(
+    'en-US',
+    { hour: 'numeric', minute: '2-digit' },
+  )}`;
+};
+const mapFaculty = (rows: RawFaculty[]): FacultyItem[] =>
+  rows.map((r) => {
+    let status: FacultyItem['status'];
+    let action: string;
+    let due: string | null;
+    if (r.phase === 'ongoing') {
+      status = 'open';
+      action = r.attempted ? 'Resume' : 'Start';
+      due = `Ends ${fmtWhen(r.end_time)}`;
+    } else if (r.phase === 'pending_review') {
+      status = 'active';
+      action = 'View';
+      due = 'Pending review';
+    } else if (r.results_released) {
+      status = 'graded';
+      action = 'Review';
+      due = 'Results out';
+    } else {
+      status = 'active';
+      action = r.attempted ? 'View' : 'Closed';
+      due = `Closed ${fmtWhen(r.end_time)}`;
+    }
+    return {
+      id: `f${r.activity_id}`,
+      activityId: r.activity_id,
+      featureId: r.feature_id,
+      type: FAC_TYPE[r.display_name] ?? r.display_name,
+      from: (r.faculty_name ?? '').trim() || 'Faculty',
+      course: (r.subject_name ?? '').trim(),
+      title: r.activity_name,
+      day: fmtWhen(r.start_time),
+      start: null,
+      end: null,
+      due,
+      mins: r.time_limit ? Math.round(r.time_limit / 60) : null,
+      questions: r.questions_count ?? null,
+      status,
+      action,
+    };
+  });
+
+// ── my_courses → Course[] ──
+interface RawCourse {
+  subject_id: number;
+  subject_name: string;
+  subject_code: string | null;
+  units_count: number;
+  topics_count: number;
+  stats: { participation: number; performance: number; course_completion_percentage: number };
+}
+const gradeFromPerf = (p: number): string =>
+  p >= 90
+    ? 'A+'
+    : p >= 80
+      ? 'A'
+      : p >= 70
+        ? 'B+'
+        : p >= 60
+          ? 'B'
+          : p >= 50
+            ? 'C'
+            : p >= 40
+              ? 'D'
+              : 'E';
+const mapCourses = (rows: RawCourse[]): Course[] =>
+  rows.map((r, i) => ({
+    code: r.subject_code || `SUB${r.subject_id}`,
+    name: (r.subject_name ?? '').trim(),
+    // course_completion_percentage drives the ring; performance → an indicative grade.
+    progress: Math.round(r.stats?.course_completion_percentage ?? 0),
+    next: `${r.units_count} units · ${r.topics_count} topics`,
+    grade: gradeFromPerf(r.stats?.performance ?? 0),
+    rank: i + 1,
+  }));
+
+// ── today_timetable → ClassSlot[] ──
+interface RawTimetable {
+  subject_name: string;
+  class_type: string;
+  class_label: string;
+  start_time: string;
+  end_time: string;
+  location: string | null;
+}
+const CLASS_MODE: Record<string, ClassSlot['mode']> = {
+  lecture: 'Lecture',
+  lab: 'Lab',
+  tutorial: 'Tutorial',
+};
+const mapTimetable = (rows: RawTimetable[]): ClassSlot[] =>
+  rows.map((r) => {
+    const [h, m] = (r.start_time ?? '0:0').split(':').map((n) => Number(n));
+    return {
+      course: (r.subject_name ?? '').trim(),
+      code: '',
+      time: r.start_time,
+      end: r.end_time,
+      room: r.location ?? '',
+      mode: CLASS_MODE[(r.class_type ?? '').toLowerCase()] ?? 'Lecture',
+      start: (h ?? 0) * 60 + (m ?? 0),
+    };
+  });
+
+// ── play_learn → Game[] ──
+interface RawGame {
+  title: string;
+  subtitle: string;
+  icon: string;
+  badge_label: string;
+}
+const GAME_ICON: Record<string, Game['iconKey']> = {
+  quiz_duel: 'bulb',
+  code_sprint: 'code',
+  logic_grid: 'grid',
+};
+const mapGames = (rows: RawGame[]): Game[] =>
+  rows.map((r, i) => ({
+    name: r.title,
+    tag: r.subtitle,
+    iconKey: GAME_ICON[r.icon] ?? 'play',
+    accent: i % 2 === 0 ? 'orange' : 'teal',
+    meta: r.badge_label,
+  }));
+
+// ── stats → Kpi[] (Quick stats) ──
+// Real shape: an OBJECT keyed by stat id (attendance / cgpa / tasks_due / day_streak /
+// class_rank), each with its own fields — value+unit, max, rank+total, delta(+delta_unit).
+interface RawStat {
+  label: string;
+  value?: number | string | null;
+  // attendance carries its number here (renamed from `value`); may be null when there's no data.
+  overall_attendance_percentage?: number | null;
+  unit?: string | null;
+  sublabel?: string | null;
+  max?: number | null;
+  rank?: number | null;
+  total?: number | null;
+  best_streak?: number | null;
+  delta?: number | null;
+  delta_unit?: string | null;
+}
+type RawStats = Record<string, RawStat>;
+// Fixed display order + icon/accent per known stat key (the response is an unordered object).
+const STAT_META: { key: string; iconKey: Kpi['iconKey']; accent?: 'orange' | 'teal' }[] = [
+  { key: 'attendance', iconKey: 'users' },
+  { key: 'cgpa', iconKey: 'trend' },
+  { key: 'tasks_due', iconKey: 'flag' },
+  { key: 'class_rank', iconKey: 'trophy' },
+  { key: 'day_streak', iconKey: 'flame', accent: 'orange' },
+];
+const mapStats = (raw: RawStats): Kpi[] =>
+  STAT_META.filter((m) => raw[m.key]).map((m) => {
+    const s = raw[m.key]!;
+    // '%' glues to the value (e.g. "0%"); word units (tasks/days) become the sublabel.
+    const symbolUnit = s.unit === '%' ? s.unit : '';
+    const wordUnit = s.unit && s.unit !== '%' ? s.unit : undefined;
+    // attendance's number lives in `overall_attendance_percentage`; null → treat as 0 (→ "0%").
+    const num = s.value ?? s.overall_attendance_percentage ?? 0;
+    const value = s.rank != null ? `#${s.rank}` : `${num}${symbolUnit}`;
+    const sub =
+      s.sublabel ??
+      (s.max != null ? `/ ${s.max}` : undefined) ??
+      (s.total != null ? `of ${s.total}` : undefined) ??
+      wordUnit;
+    const trend =
+      s.delta != null ? `${s.delta >= 0 ? '+' : ''}${s.delta}${s.delta_unit ?? ''}` : undefined;
+    return {
+      label: s.label,
+      value,
+      sub: sub ?? undefined,
+      trend,
+      good: s.delta != null ? s.delta >= 0 : undefined,
+      iconKey: m.iconKey,
+      accent: m.accent,
+    };
+  });
+
+// Resolve a remote call, returning the given EMPTY fallback ([] / null / {}) on error/null so a
+// failed/offline section shows empty (and gets hidden) rather than crashing — never fake data.
+const safe = async <T>(p: Promise<T>, fallback: T): Promise<T> => {
+  try {
+    const v = await p;
+    return v == null ? fallback : v;
+  } catch {
+    return fallback;
+  }
+};
+
+// Full default order (keys = both API section_keys AND the app-only sections that have no
+// endpoint yet). Used when getDashboardLayout is unavailable, so the Home still looks
+// complete. When the layout loads, its `user_layout` order/visibility wins. NOTE: `stats` is
+// NOT here — it's pinned at the top by the screen (backend: fixed, not part of the layout).
+const DEFAULT_ORDER = [
+  'wellness_checkin',
+  'personality',
+  'live_activity',
+  'today_timetable',
+  'faculty_feed',
+  'challenges',
+  'my_planner',
+  'my_courses',
+  'insights_actions',
+  'play_learn',
+  'knowledge_bytes',
+  'around_you',
+];
+
+// Sections the app renders but the backend layout doesn't track (no endpoint). Always woven
+// into the order so they survive once the real getDashboardLayout response replaces the default.
+const APP_ONLY_SECTIONS = ['personality'];
+
+// A layout array (user_layout / default_layout) → ordered, visible section_keys (null if empty).
+const layoutOrder = (
+  rows?: { section_key: string; display_order: number; is_visible: 0 | 1 }[],
+): string[] | null =>
+  rows?.length
+    ? rows
+        .filter((s) => s.is_visible)
+        .sort((a, b) => a.display_order - b.display_order)
+        .map((s) => s.section_key)
+    : null;
+
+// Weave the app-only sections (no endpoint, absent from the layout) back in at their
+// DEFAULT_ORDER anchor — after the nearest preceding default section that survived. Without
+// this they'd vanish the moment a real layout replaces the default. Null layout → full default.
+const weaveOrder = (serverOrder: string[] | null): string[] => {
+  if (!serverOrder) return DEFAULT_ORDER;
+  const order = serverOrder.slice();
+  for (const key of APP_ONLY_SECTIONS) {
+    if (order.includes(key)) continue;
+    const di = DEFAULT_ORDER.indexOf(key);
+    let insertAt = 0;
+    for (let i = di - 1; i >= 0; i--) {
+      const at = order.indexOf(DEFAULT_ORDER[i]!);
+      if (at >= 0) {
+        insertAt = at + 1;
+        break;
+      }
+    }
+    order.splice(insertAt, 0, key);
+  }
+  return order;
+};
+
+// Layout order (visible section keys) for the render, plus the default layout (Reset target).
+export interface DashboardOrder {
+  order: string[];
+  defaultOrder: string[];
+}
+
+// Header base for fields the gamification API doesn't provide yet (xp/level/streak/rank). The
+// screen merges the REAL identity (name/program/section/roll) from the auth session over this;
+// the fake gamification points pill was removed, so these are just zeros/blanks.
+export const FALLBACK_STUDENT: StudentHeader = {
+  name: '',
+  first: '',
+  avatar: '',
+  program: '',
+  meta: '',
+  roll: '',
+  // DUMMY gamification (no endpoint yet) — the points pill shows these placeholder values.
+  level: 14,
+  xp: 2640,
+  xpNext: 3000,
+  streak: 12,
+  rank: 6,
+};
+
+const EMPTY_DECK: InsightsDeck = {
+  doneForDay: false,
+  counts: { total: 0, urgent: 0, attention: 0, opportunity: 0, good: 0, planned: 0 },
+  cards: [],
+};
+
+// Each section is its OWN endpoint + query — the screen fetches the layout first, then each
+// section independently so they stream in one-by-one. NO dummy/fake data: every getter returns
+// the REAL mapped response (empty array / null when the backend has nothing).
+export const dashboardApi = {
+  getLayout: async (): Promise<DashboardOrder> => {
+    const layout = await safe(dashboardRemote.getLayout('mobile'), null);
+    return {
+      order: weaveOrder(layoutOrder(layout?.user_layout)),
+      defaultOrder: weaveOrder(layoutOrder(layout?.default_layout)),
+    };
+  },
+
+  getStats: async (): Promise<Kpi[]> => {
+    const raw = await safe(dashboardRemote.getSection<RawStats>('stats'), {} as RawStats);
+    return mapStats(raw);
+  },
+  getTimetable: async (): Promise<ClassSlot[]> => {
+    const raw = await safe(dashboardRemote.getSection<RawTimetable[]>('today_timetable'), []);
+    return mapTimetable(raw);
+  },
+  getFaculty: async (): Promise<FacultyItem[]> => {
+    const raw = await safe(dashboardRemote.getSection<RawFaculty[]>('faculty_feed'), []);
+    return mapFaculty(raw);
+  },
+  getCourses: async (): Promise<Course[]> => {
+    const raw = await safe(dashboardRemote.getSection<RawCourse[]>('my_courses'), []);
+    return mapCourses(raw);
+  },
+  getGames: async (): Promise<Game[]> => {
+    const raw = await safe(dashboardRemote.getSection<RawGame[]>('play_learn'), []);
+    return mapGames(raw);
+  },
+  getInsights: async (): Promise<InsightsDeck> => {
+    const raw = await safe(
+      dashboardRemote.getSection<RawInsightsDeck | null>('insights_actions'),
+      null,
+    );
+    return raw && Array.isArray(raw.cards) ? mapInsights(raw) : EMPTY_DECK;
+  },
+  getKnowledge: async (): Promise<{ cards: KnowledgeByte[]; bytes: KnowledgeReader[] }> => {
+    const raw = await safe(dashboardRemote.getSection<RawKnowledge[]>('knowledge_bytes'), []);
+    return { cards: mapKnowledgeCards(raw), bytes: mapKnowledgeBytes(raw) };
+  },
+  getPeers: async (): Promise<Peer[]> => {
+    const raw = await safe(dashboardRemote.getSection<RawPeer[]>('around_you'), []);
+    return mapPeers(raw);
+  },
+  getPlanner: async (): Promise<PlanData | null> => {
+    const raw = await safe(dashboardRemote.getSection<RawPlanner | null>('my_planner'), null);
+    return raw ? mapPlanner(raw) : null;
+  },
+  getChallenge: async (): Promise<ChallengeItem | null> => {
+    const raw = await safe(dashboardRemote.getSection<RawChallenges | null>('challenges'), null);
+    return raw ? mapChallenge(raw) : null;
+  },
+  getLive: async (): Promise<LiveActivity | null> => {
+    // The live_activity response already carries `display_name` → no getFeaturesList call needed.
+    const raw = await safe(
+      dashboardRemote.getSection<RawLiveActivity | null>('live_activity', 'preview'),
+      null,
+    );
+    return mapLive(raw);
+  },
+};

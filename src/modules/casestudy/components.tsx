@@ -10,9 +10,11 @@ import { FONTS, inkOn, ORANGE, ST, T, TONE, type Tone } from './theme';
 import type { ChatMsg, RubricRow } from './types';
 import { RUBRIC_STATUS } from './data/caseStudy';
 
-const mmss = (secs: number): string => {
+// seconds → "HH:MM:SS" (always shows the hours group, e.g. 00:07:30).
+const hhmmss = (secs: number): string => {
   const s = Math.max(0, secs);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
 };
 
 export const Chip = ({
@@ -186,7 +188,7 @@ export const TimerPill = ({ secs, label }: { secs: number; label?: string }): JS
       {label ? (
         <Text style={[styles.timerLabel, { color: col }]}>{label.toUpperCase()}</Text>
       ) : null}
-      <Text style={[styles.timerText, { color: col }]}>{mmss(s)}</Text>
+      <Text style={[styles.timerText, { color: col }]}>{hhmmss(s)}</Text>
     </View>
   );
 };

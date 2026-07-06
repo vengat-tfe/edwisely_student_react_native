@@ -23,6 +23,7 @@ import {
   cardStyle,
 } from '../components';
 import { Icon } from '../Icons';
+import { langMeta } from '../constants';
 import { useCategoryQuestions } from '../hooks/useGoCode';
 import {
   resetTrackFilters,
@@ -66,6 +67,14 @@ export const TrackDetailScreen = (): JSX.Element => {
 
   const norm = q.trim().toLowerCase();
   const all = data?.questions ?? [];
+  // #2 — when every problem is the same difficulty (e.g. a By-difficulty track),
+  // the difficulty Filter and the Easy→Hard / Hard→Easy sorts do nothing. Hide
+  // them, and neutralise any value persisted from another track so it can't
+  // silently empty this list or show a dead "applied" chip.
+  const singleDiff = new Set(all.map((x) => x.difficulty)).size <= 1;
+  const activeDiffFilter = singleDiff ? [] : trackDiffFilter;
+  const activeSort: TrackSort =
+    singleDiff && (trackSort === 'easy' || trackSort === 'hard') ? 'default' : trackSort;
   // "Up next" = first unsolved, unlocked problem (the prototype's `current`).
   const currentId = all.find((x) => !isSolved(x) && x.is_locked !== 1)?.question_id;
   let filtered = all.filter((item) => {
@@ -78,14 +87,14 @@ export const TrackDetailScreen = (): JSX.Element => {
       !item.topics.some((t) => t.toLowerCase().includes(norm))
     )
       return false;
-    if (trackDiffFilter.length > 0 && !trackDiffFilter.includes(item.difficulty)) return false;
+    if (activeDiffFilter.length > 0 && !activeDiffFilter.includes(item.difficulty)) return false;
     return true;
   });
-  if (trackSort === 'easy')
+  if (activeSort === 'easy')
     filtered = [...filtered].sort((a, b) => DIFF_RANK[a.difficulty]! - DIFF_RANK[b.difficulty]!);
-  else if (trackSort === 'hard')
+  else if (activeSort === 'hard')
     filtered = [...filtered].sort((a, b) => DIFF_RANK[b.difficulty]! - DIFF_RANK[a.difficulty]!);
-  else if (trackSort === 'acc')
+  else if (activeSort === 'acc')
     filtered = [...filtered].sort((a, b) => b.acceptance_rate - a.acceptance_rate);
 
   const solvedCount = data?.solved_questions ?? all.filter(isSolved).length;
@@ -104,6 +113,7 @@ export const TrackDetailScreen = (): JSX.Element => {
   };
   const headerName = data?.category_name ?? params.categoryName ?? 'Track';
   const headerLevel = data?.level_name ?? params.levelName ?? '';
+  const headerMeta = langMeta(headerName);
 
   const openQuestion = (item: GoCodeQuestionSummary): void => {
     if (item.is_locked === 1) return;
@@ -112,6 +122,7 @@ export const TrackDetailScreen = (): JSX.Element => {
       questionId: item.question_id,
       categoryName: headerName,
       levelName: headerLevel || undefined,
+      lockLanguage: params.lockLanguage,
     });
   };
 
@@ -160,13 +171,26 @@ export const TrackDetailScreen = (): JSX.Element => {
       <ScrollView
         contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 28, gap: 14 }}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
       >
         <View style={cardStyle}>
-          <View style={styles.progressRow}>
+          {/* Language/track identity row (#4) — the prototype's card header. */}
+          <View style={styles.trackHeadRow}>
+            <View style={styles.trackEmojiBox}>
+              <Text style={styles.trackEmoji}>{headerMeta.emoji}</Text>
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.trackName} numberOfLines={1}>
+                {headerName}
+                {headerLevel ? ` · ${headerLevel}` : ''}
+              </Text>
+              <Text style={styles.trackMeta}>{total} PROBLEMS</Text>
+            </View>
+          </View>
+          <View style={[styles.progressRow, { marginTop: 14 }]}>
             <Text style={styles.progressLeft}>
               {solvedCount} / {total} · {Math.round(pct)}%
             </Text>
-            <Text style={styles.progressRight}>{total} PROBLEMS</Text>
           </View>
           <Bar
             value={pct}
@@ -201,29 +225,36 @@ export const TrackDetailScreen = (): JSX.Element => {
           <Touchable
             accessibilityLabel="Sort"
             onPress={() => setSheet('sort')}
-            style={[styles.tool, trackSort !== 'default' ? styles.toolOn : null]}
+            style={[styles.tool, activeSort !== 'default' ? styles.toolOn : null]}
           >
             <Text
-              style={[styles.toolText, { color: trackSort !== 'default' ? TONE.ink : T.muted }]}
+              style={[styles.toolText, { color: activeSort !== 'default' ? TONE.ink : T.muted }]}
               numberOfLines={1}
             >
-              {trackSort === 'default' ? 'Sort' : SORTS.find((s) => s.id === trackSort)?.label}
+              {activeSort === 'default' ? 'Sort' : SORTS.find((s) => s.id === activeSort)?.label}
             </Text>
             <Icon.chevronDown
               size={13}
-              color={trackSort !== 'default' ? TONE.solid : T.mutedSoft}
+              color={activeSort !== 'default' ? TONE.solid : T.mutedSoft}
             />
           </Touchable>
-          <Touchable
-            accessibilityLabel="Filter"
-            onPress={() => setSheet('filter')}
-            style={[styles.tool, trackDiffFilter.length ? styles.toolOn : null]}
-          >
-            <Text style={[styles.toolText, { color: trackDiffFilter.length ? TONE.ink : T.muted }]}>
-              Filter{trackDiffFilter.length ? ` · ${trackDiffFilter.length}` : ''}
-            </Text>
-            <Icon.chevronDown size={13} color={trackDiffFilter.length ? TONE.solid : T.mutedSoft} />
-          </Touchable>
+          {!singleDiff ? (
+            <Touchable
+              accessibilityLabel="Filter"
+              onPress={() => setSheet('filter')}
+              style={[styles.tool, activeDiffFilter.length ? styles.toolOn : null]}
+            >
+              <Text
+                style={[styles.toolText, { color: activeDiffFilter.length ? TONE.ink : T.muted }]}
+              >
+                Filter{activeDiffFilter.length ? ` · ${activeDiffFilter.length}` : ''}
+              </Text>
+              <Icon.chevronDown
+                size={13}
+                color={activeDiffFilter.length ? TONE.solid : T.mutedSoft}
+              />
+            </Touchable>
+          ) : null}
         </View>
 
         <ScrollView
@@ -242,6 +273,36 @@ export const TrackDetailScreen = (): JSX.Element => {
             <FilterPill key={id} label={label} on={pill === id} onPress={() => setPill(id)} />
           ))}
         </ScrollView>
+
+        {/* Applied sort + difficulty filters as removable chips (#25). */}
+        {activeSort !== 'default' || activeDiffFilter.length > 0 ? (
+          <View style={styles.appliedRow}>
+            {activeSort !== 'default' ? (
+              <Touchable
+                accessibilityLabel="Clear sort"
+                onPress={() => dispatch(setTrackSort('default'))}
+                style={styles.appliedChip}
+              >
+                <Icon.list size={11} color={TONE.ink} />
+                <Text style={styles.appliedChipText}>
+                  {SORTS.find((sortItem) => sortItem.id === activeSort)?.label.toUpperCase()}
+                </Text>
+                <Icon.x size={10} color={TONE.ink} />
+              </Touchable>
+            ) : null}
+            {activeDiffFilter.map((d) => (
+              <Touchable
+                key={d}
+                accessibilityLabel={`Remove ${d} filter`}
+                onPress={() => dispatch(toggleTrackDiff(d))}
+                style={styles.appliedChip}
+              >
+                <Text style={styles.appliedChipText}>{d.toUpperCase()}</Text>
+                <Icon.x size={10} color={TONE.ink} />
+              </Touchable>
+            ))}
+          </View>
+        ) : null}
 
         <View>
           <SecHead label={`Problems · ${filtered.length}`} />
@@ -326,8 +387,8 @@ export const TrackDetailScreen = (): JSX.Element => {
             contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 22, gap: 8 }}
             showsVerticalScrollIndicator={false}
           >
-            {SORTS.map((s) => {
-              const on = trackSort === s.id;
+            {SORTS.filter((s) => !singleDiff || (s.id !== 'easy' && s.id !== 'hard')).map((s) => {
+              const on = activeSort === s.id;
               return (
                 <Touchable
                   key={s.id}
@@ -432,9 +493,36 @@ const styles = StyleSheet.create({
   },
   heroTitle: { fontFamily: FONTS.serif, fontSize: 18, color: '#fff' },
   diffChips: { flexDirection: 'row', gap: 6, marginTop: 12, flexWrap: 'wrap' },
+  trackHeadRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  trackEmojiBox: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: TONE2.soft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  trackEmoji: { fontSize: 22 },
+  trackName: { fontFamily: FONTS.serif, fontSize: 18, color: T.ink },
+  trackMeta: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 3 },
   progressRow: { flexDirection: 'row', justifyContent: 'space-between' },
   progressLeft: { fontSize: 11, fontFamily: FONTS.monoBold, color: T.muted },
-  progressRight: { fontSize: 11, fontFamily: FONTS.monoBold, color: TONE.ink },
+  appliedRow: { flexDirection: 'row', gap: 6, flexWrap: 'wrap', marginTop: -6 },
+  appliedChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    backgroundColor: TONE.soft,
+  },
+  appliedChipText: {
+    fontFamily: FONTS.mono,
+    fontSize: 10.5,
+    color: TONE.ink,
+    letterSpacing: 0.4,
+  },
   toolRow: { flexDirection: 'row', gap: 9 },
   tool: {
     flex: 1,

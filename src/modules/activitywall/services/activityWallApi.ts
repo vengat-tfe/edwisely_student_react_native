@@ -2,7 +2,7 @@
 // injection + the in-body-status error handling come for free from @core/api
 // (response envelope is { status, message, data }). All API→view-model mapping
 // lives in ONE place (`map`), so any backend shape drift is a one-function fix.
-import { api, apiFor } from '@core/api';
+import { apiFor } from '@core/api';
 
 import type { ActivityStatus, FacultyItem } from '../types';
 
@@ -25,6 +25,10 @@ interface RawActivity {
   college_subject_mapping_id: number;
   start_time?: string | null;
   end_time?: string | null;
+  // Case Study only: the selection window. Non-null ONLY for allocation_mode
+  // 'student_choose' (the picker); null for faculty-allotted modes.
+  selection_deadline_start?: string | null;
+  selection_deadline_end?: string | null;
   time_limit?: number | null;
   questions_count?: number | null;
   marks?: number | null;
@@ -84,7 +88,10 @@ const mapCounts = (c?: RawCounts): WallCounts => ({
 const actionFor = (a: RawActivity): string => {
   switch (a.phase) {
     case 'ongoing':
-      return a.attempted && !a.submitted ? 'Resume' : 'Start';
+      // Already submitted while the window is still open → not "Start" (bug: Start stayed enabled
+      // after completing/submitting). Attempted-but-not-submitted → Resume; else Start.
+      if (a.submitted) return 'Submitted';
+      return a.attempted ? 'Resume' : 'Start';
     case 'upcoming':
       return 'Upcoming';
     case 'pending_review':
@@ -110,6 +117,8 @@ const map = (a: RawActivity): FacultyItem => ({
   title: a.activity_name ?? '',
   start: a.start_time ?? null,
   end: a.end_time ?? null,
+  selectionStart: a.selection_deadline_start ?? null,
+  selectionEnd: a.selection_deadline_end ?? null,
   mins: a.time_limit ? Math.round(a.time_limit / 60) : null,
   questions: a.questions_count ?? null,
   status: (a.phase as ActivityStatus) ?? 'completed',
@@ -184,12 +193,5 @@ export const fetchFeatures = (): Promise<FeatureOpt[]> =>
     .get<Envelope<{ feature_id: number; display_name: string }[]>>('/getFeaturesList')
     .then((res) => (res.data ?? []).map((f) => ({ id: f.feature_id, name: f.display_name })));
 
-/**
- * The student's CURRENT semester number, from getProfile (`student_profile.
- * semester_id`). The dropdown is then Semester 1…current, defaulting to current.
- * On the DEFAULT host (not the wall gateway); response is flat (no { data }).
- */
-export const fetchCurrentSemester = (): Promise<number> =>
-  api
-    .get<{ student_profile?: { semester_id?: number } }>('/user/v3/getProfile')
-    .then((res) => Number(res.student_profile?.semester_id) || 0);
+// NOTE: current semester now comes from the auth session (selectAuthProfile.semester), which is
+// already populated from getProfile at login — the wall no longer calls getProfile itself.

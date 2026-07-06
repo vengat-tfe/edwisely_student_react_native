@@ -74,10 +74,6 @@ const diffById = <T extends WithId>(orig: T[], next: T[]): Diff<T> => {
 const runAll = (calls: Promise<unknown>[]): Promise<unknown> =>
   calls.length ? Promise.all(calls) : Promise.resolve();
 
-const splitPair = (s: string, sep = ' · '): [string, string] => {
-  const parts = String(s || '').split(sep);
-  return [(parts[0] ?? '').trim(), parts.slice(1).join(sep).trim()];
-};
 // The backend rejects empty required fields ("<field> is missing"). `ne` returns the
 // first non-empty value, falling back to '—' so a required field is never blank. Forms
 // that lack an input for a required field (education description, project dates, …) rely
@@ -87,7 +83,6 @@ const ne = (...vals: (string | undefined)[]): string =>
 
 // ── field mappers: UI item → API input ──
 const eduInput = (e: Education): EducationInput => {
-  const [field, grade] = splitPair(e.meta);
   // save() folds from/to back into `period` and drops them, so parse period here.
   let from = e.from ?? '';
   let to = e.to ?? '';
@@ -100,8 +95,10 @@ const eduInput = (e: Education): EducationInput => {
   return {
     institute: ne(e.institution),
     degree: ne(e.detail),
-    field: ne(field, e.detail),
-    grade: ne(grade, field),
+    // `field` is a hidden passthrough (not in the UI) — preserve the existing value so
+    // the update doesn't blank this required column; fall back to degree if absent.
+    field: ne(e.field, e.detail),
+    grade: ne(e.meta),
     from_date: ne(from),
     // is_present=1 → ongoing (omit `to`); is_present=0 → `to` required.
     is_present: ongoing ? 1 : 0,
@@ -116,7 +113,9 @@ const expInput = (e: Experience): ExperienceInput => {
     experience_type: e.type || 'Internship',
     company: ne(e.org),
     location: ne(e.location),
-    description: ne(e.bullets.filter(Boolean).join('\n'), e.role),
+    // Highlights only — never fall back to the role/title (that auto-filled the
+    // Highlights with the name); '—' keeps the required column non-empty. (BG_024)
+    description: ne(e.bullets.filter(Boolean).join('\n')),
     from_date: ne(e.from),
     to: ongoing ? '' : ne(e.to), // empty only when is_current=1
     is_current: ongoing ? 1 : 0,
@@ -124,7 +123,8 @@ const expInput = (e: Experience): ExperienceInput => {
 };
 const projInput = (p: Project): ProjectInput => ({
   title: ne(p.name),
-  description: ne(p.bullets.filter(Boolean).join('\n'), p.name),
+  // Highlights only — never fall back to the project name. (BG_024)
+  description: ne(p.bullets.filter(Boolean).join('\n')),
   tech_stack: (p.tech ?? '').trim(),
   link: (p.link ?? '').trim(),
   // The project form has no date / company / location inputs; API requires the dates.
@@ -242,12 +242,13 @@ export const saveLanguages = async (orig: Language[], next: Language[]): Promise
   if (!added.length && !updated.length && !removed.length) return undefined;
   // Resolve a chosen language name → master language_id.
   const masters = await profileApi.listAllLanguages();
-  const masterId = (l: Language): number | undefined =>
-    masters.find((m) => m.name.toLowerCase() === (l.name || '').toLowerCase())?.id ?? l.masterId;
+  const masterId = (name: string): number | undefined =>
+    masters.find((m) => m.name.toLowerCase() === (name || '').toLowerCase())?.id;
+  const origById = new Map(orig.filter((o) => o.id != null).map((o) => [o.id, o] as const));
   const calls: Promise<unknown>[] = [];
   const skipped: string[] = [];
   for (const l of added) {
-    const mid = masterId(l);
+    const mid = masterId(l.name) ?? l.masterId;
     if (mid == null) {
       skipped.push(l.name);
       continue;
@@ -255,9 +256,21 @@ export const saveLanguages = async (orig: Language[], next: Language[]): Promise
     calls.push(profileWriteApi.addStudentLanguage({ language_id: mid, ...langScores(l.level) }));
   }
   for (const l of updated) {
-    const mid = masterId(l);
+    const mid = masterId(l.name) ?? l.masterId;
     if (mid == null) continue;
-    calls.push(profileWriteApi.updateStudentLanguage({ language_id: mid, ...langScores(l.level) }));
+    const prev = l.id != null ? origById.get(l.id) : undefined;
+    // updateStudentLanguage is keyed by the master language_id, so it can only change
+    // the proficiency. A CHANGED language (e.g. Tamil → Telugu) has no record under the
+    // new id — so remove the old record and add the new language instead.
+    const nameChanged = !!prev && (prev.name || '').toLowerCase() !== (l.name || '').toLowerCase();
+    if (nameChanged && l.id != null) {
+      calls.push(profileWriteApi.removeStudentLanguage(l.id));
+      calls.push(profileWriteApi.addStudentLanguage({ language_id: mid, ...langScores(l.level) }));
+    } else {
+      calls.push(
+        profileWriteApi.updateStudentLanguage({ language_id: mid, ...langScores(l.level) }),
+      );
+    }
   }
   removed.forEach((id) => calls.push(profileWriteApi.removeStudentLanguage(id)));
   // Persist everything resolvable first, then flag any free-text entry we couldn't add

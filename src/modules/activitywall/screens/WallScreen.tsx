@@ -15,17 +15,21 @@ import {
   View,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import { useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
-import { showToast } from '@core/utils';
+import { ensureOnline, showAlert, showToast, withLoader } from '@core/utils';
+import { selectAuthProfile } from '@modules/auth';
+import { plannerApi } from '@modules/planner';
+import type { BucketHint } from '@modules/planner';
 
 import { FacultyActivity, PageHeader, WallDropdown } from '../components';
 import { Icon } from '../Icons';
 import {
   fetchActivityWall,
-  fetchCurrentSemester,
   fetchFeatures,
   markSeenResults,
   type FeatureOpt,
@@ -55,18 +59,18 @@ export function WallScreen(): JSX.Element {
   const [typeSel, setTypeSel] = useState<'all' | number>('all');
   const [tab, setTab] = useState<WallTab>('all');
   const [semId, setSemId] = useState<number | undefined>(undefined);
-  // Local "add to my plan" (no backend yet) — keyed by activity id.
+  // Session-local "just added" set — keyed by activity id, for instant ✓ feedback before the
+  // planner refetch lands. Persistent ✓ across refresh comes from `plannedKeys` below.
   const [plan, setPlan] = useState<Set<number>>(new Set());
+  const qc = useQueryClient();
 
-  // Current semester from getProfile (student_profile.semester_id). The dropdown is
-  // Semester 1…current, defaulting to current.
-  const semQuery = useQuery({
-    queryKey: ['activitywall', 'currentSemester'],
-    queryFn: fetchCurrentSemester,
-  });
-  const currentSem = semQuery.data ?? 0;
+  // Current semester from the login session (getProfile already ran at login and stored it in
+  // Redux) — no extra getProfile call here. The dropdown is Semester 1…current.
+  const currentSem = useSelector(selectAuthProfile)?.semester ?? 0;
+  // Descending so the current semester is first (e.g. 8, 7, … 1) and visible at the
+  // top of the dropdown rather than scrolled off the bottom.
   const semOptions = useMemo(
-    () => Array.from({ length: currentSem }, (_, i) => i + 1),
+    () => Array.from({ length: currentSem }, (_, i) => currentSem - i),
     [currentSem],
   );
   useEffect(() => {
@@ -115,25 +119,49 @@ export function WallScreen(): JSX.Element {
 
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
 
-  // Filter-bar facets come from a request that is NOT filtered by course/phase, so the
-  // subject chips + their counts stay stable when a subject is picked (the main feed's
-  // counts are scoped to the active filter). Keyed by semester + search only.
+  // Subject chips + misc = the student's FULL set of subjects for the semester. Keyed by semId
+  // ONLY (no search / course / type), so the chips stay STABLE — they don't vanish while typing
+  // in Search or when a filter is picked. (Bug: chips disappeared on search.)
   const facetsQuery = useQuery({
-    queryKey: ['activitywall', 'facets', semId, debounced],
+    queryKey: ['activitywall', 'facets', semId],
+    queryFn: () => fetchActivityWall({ phase: 'all', page: 1, pageSize: 1, semesterId: semId }),
+    enabled: semId != null,
+  });
+  const subjects: SubjectCount[] = facetsQuery.data?.counts?.subjects ?? [];
+  const miscCount = facetsQuery.data?.counts?.misc?.count ?? 0;
+
+  // Activities already in the planner (created via "Add to Planner"), keyed "<feature>:<activity>".
+  // Read from the planner's own tasks so the ✓ survives a refresh and blocks duplicate adds.
+  const plannedQuery = useQuery({
+    queryKey: ['activitywall', 'plannedKeys'],
+    queryFn: plannerApi.getPlannedActivityKeys,
+  });
+  const plannedKeys = useMemo(() => new Set(plannedQuery.data ?? []), [plannedQuery.data]);
+  const isPlanned = (a: FacultyItem): boolean =>
+    plan.has(a.activityId) || plannedKeys.has(`${a.featureId}:${a.activityId}`);
+
+  // Tab counts (All / To-do / Graded) must REFLECT the active course/type/search filter. When a
+  // filter is on, fetch the phase breakdown scoped to that filter (phase:'all' so it's the full
+  // breakdown, not just the current tab); otherwise reuse the unfiltered facets. (Bug: counts
+  // didn't update with filters.)
+  const contentFiltered = courseSel !== 'all' || typeSel !== 'all' || !!debounced;
+  const filteredCountsQuery = useQuery({
+    queryKey: ['activitywall', 'phaseCounts', semId, courseSel, featureId, debounced],
     queryFn: () =>
       fetchActivityWall({
         phase: 'all',
         page: 1,
         pageSize: 1,
         semesterId: semId,
+        courseId,
+        misc,
+        featureIds: featureId != null ? String(featureId) : undefined,
         search: debounced,
       }),
-    enabled: semId != null,
+    enabled: semId != null && contentFiltered,
   });
-  const counts = facetsQuery.data?.counts;
-  const subjects: SubjectCount[] = counts?.subjects ?? [];
-  const miscCount = counts?.misc?.count ?? 0;
-  const phaseCounts = counts?.phase ?? { all: 0, to_do: 0, graded: 0 };
+  const phaseCounts = (contentFiltered ? filteredCountsQuery.data : facetsQuery.data)?.counts
+    ?.phase ?? { all: 0, to_do: 0, graded: 0 };
 
   // Switching semester resets the course/type selection.
   useEffect(() => {
@@ -148,20 +176,53 @@ export function WallScreen(): JSX.Element {
     setSearch('');
   };
 
-  // Open the activity in its own flow. Only the Subjective flow (feature 3) exists in
-  // the app today; other features toast until their flows are wired.
+  // Open the activity in its own flow. Subjective (feature 3) and Case Studies
+  // (feature 34) are wired; other features toast until their flows exist.
   const onAction = (a: FacultyItem): void => {
-    const actionable = a.action === 'Start' || a.action === 'Resume' || a.action === 'View Result';
+    const actionable =
+      a.action === 'Start' ||
+      a.action === 'Resume' ||
+      a.action === 'View Result' ||
+      // A submitted case study resolves to "Open" — open it so its own flow resumes to the
+      // report (CaseStudyScreen runs studentViewCaseStudies + viewGroupDetails on entry).
+      (a.featureId === 34 && a.action === 'Open');
     if (!actionable) {
       showToast(a.phaseLabel || a.action);
       return;
     }
+    const parent = navigation.getParent() as
+      | { navigate: (n: string, p?: unknown) => void }
+      | undefined;
+    if (a.action === 'View Result') void markSeenResults(a.activityId, a.featureId).catch(() => {});
+    if (a.featureId === 1) {
+      // Objective test. View Result → the results scorecard (gated server-side by the
+      // results-release check). Otherwise the answering flow — `actionable` already limited
+      // this to Start/Resume (backend phase 'ongoing' = now within start_time..end_time);
+      // the Intro re-checks test_status server-side.
+      if (a.action === 'View Result') {
+        parent?.navigate('assessments', {
+          screen: 'ObjectiveResults',
+          params: { testId: a.activityId },
+        });
+        return;
+      }
+      parent?.navigate('assessments', {
+        screen: 'AssessmentsIntro',
+        params: { kind: 'obj', testId: a.activityId },
+      });
+      return;
+    }
+    if (a.featureId === 4) {
+      // Coding assessment. Start/Resume → the instructions/test flow; View Result → the
+      // results screen. Both take a string id (= the activity/test id).
+      parent?.navigate('coding-assessment', {
+        screen:
+          a.action === 'View Result' ? 'CodingAssessmentResult' : 'CodingAssessmentInstructions',
+        params: { id: String(a.activityId) },
+      });
+      return;
+    }
     if (a.featureId === 3) {
-      if (a.action === 'View Result')
-        void markSeenResults(a.activityId, a.featureId).catch(() => {});
-      const parent = navigation.getParent() as
-        | { navigate: (n: string, p?: unknown) => void }
-        | undefined;
       parent?.navigate('subjective', {
         screen: 'Subjective',
         params: {
@@ -171,12 +232,90 @@ export function WallScreen(): JSX.Element {
       });
       return;
     }
+    if (a.featureId === 34) {
+      // The case-study flow drives Start / Resume / View Result from its own
+      // viewGroupDetails state. The selection window + start time gate WHICH API it calls
+      // and WHEN: student_choose picker (studentViewCaseStudies) until selectionEnd, then
+      // viewGroupDetails; the pre-start Hang Tight / Group-forming screens until startTime.
+      // selectionStart/End are non-null only for choosers.
+      parent?.navigate('casestudy', {
+        screen: 'CaseStudy',
+        params: {
+          assignmentId: a.activityId,
+          selectionStart: a.selectionStart,
+          selectionEnd: a.selectionEnd,
+          startTime: a.start,
+          endTime: a.end,
+        },
+      });
+      return;
+    }
     showToast(`${a.type} isn't available in the app yet`);
   };
 
+  // DeadlineChooser hands back one of the quick labels ("Today" / "Tomorrow" / "This weekend")
+  // or an explicit "dd/mm/yyyy" date → resolve to the API's { dueDatetime, bucketHint }. Matches
+  // the planner's own convention: IST-local, no Z, deadline defaults to 23:59.
+  const planDeadline = (label: string): { dueISO: string | null; bucketHint: BucketHint } => {
+    const now = new Date();
+    const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const iso = (d: Date): string =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+        d.getDate(),
+      ).padStart(2, '0')}T23:59`;
+    const dow = today0.getDay(); // 0=Sun … 6=Sat
+    const daysToSun = dow === 0 ? 0 : 7 - dow; // end of THIS week
+    if (label === 'Today') return { dueISO: iso(today0), bucketHint: 'today' };
+    if (label === 'Tomorrow') {
+      const d = new Date(today0);
+      d.setDate(d.getDate() + 1);
+      return { dueISO: iso(d), bucketHint: 'tomorrow' };
+    }
+    if (label === 'This weekend') {
+      const d = new Date(today0);
+      d.setDate(d.getDate() + daysToSun);
+      return { dueISO: iso(d), bucketHint: 'this_week' };
+    }
+    // Explicit "dd/mm/yyyy" → derive the bucket from the date's distance from today.
+    const [dd, mm, yyyy] = label.split('/').map(Number);
+    if (dd && mm && yyyy) {
+      const d = new Date(yyyy, mm - 1, dd);
+      const diff = Math.round((d.getTime() - today0.getTime()) / 86400000);
+      const bucketHint: BucketHint =
+        diff <= 0 ? 'today' : diff === 1 ? 'tomorrow' : diff <= daysToSun ? 'this_week' : 'later';
+      return { dueISO: iso(d), bucketHint };
+    }
+    return { dueISO: null, bucketHint: 'today' };
+  };
+
+  // Persist the activity to My Planner (backend links it via activity_type=feature_id +
+  // activity_id, and stamps student_activity_tracker.task_id). Optimistic ✓ only AFTER a
+  // 200 — the "Added" pill is session-local for now (survives a restart once the wall's
+  // getActivityWall returns task_id).
   const addToPlan = (a: FacultyItem, target: string): void => {
-    setPlan((p) => (p.has(a.activityId) ? p : new Set(p).add(a.activityId)));
-    showToast(`Added to your plan · ${target}`);
+    if (isPlanned(a)) return; // already in the planner → no duplicate insert
+    if (!ensureOnline()) return;
+    const { dueISO, bucketHint } = planDeadline(target);
+    void withLoader('Adding…', () =>
+      plannerApi.insertTask({
+        title: a.title.slice(0, 250),
+        dueDatetime: dueISO,
+        timeOfDay: null,
+        bucketHint,
+        activityType: a.featureId,
+        activityId: a.activityId,
+      }),
+    )
+      .then((res) => {
+        setPlan((p) => new Set(p).add(a.activityId)); // instant ✓
+        // Re-read planner tasks so the ✓ persists across refresh (and other screens see it).
+        void qc.invalidateQueries({ queryKey: ['activitywall', 'plannedKeys'] });
+        showToast(res.message || 'Added to your plan');
+      })
+      .catch((e) => {
+        if (isOfflineError(e)) return;
+        showAlert('Could not add to your plan. Please try again.');
+      });
   };
 
   const loadMore = (): void => {
@@ -222,7 +361,7 @@ export function WallScreen(): JSX.Element {
               count: s.count,
               sel: s.id,
             })),
-            ...(counts?.misc
+            ...(facetsQuery.data?.counts?.misc
               ? [{ key: 'misc' as const, label: 'Misc', count: miscCount, sel: 'misc' as const }]
               : []),
           ].map((c) => {
@@ -313,12 +452,15 @@ export function WallScreen(): JSX.Element {
         </View>
       ) : (
         <FlatList
+          // Remount per tab so switching tabs resets the scroll to the top (a cached tab
+          // otherwise keeps the previous tab's scroll position).
+          key={tab}
           data={items}
           keyExtractor={(a) => a.id}
           renderItem={({ item }) => (
             <FacultyActivity
               a={item}
-              added={plan.has(item.activityId)}
+              added={isPlanned(item)}
               onAdd={addToPlan}
               onAction={onAction}
             />
@@ -326,6 +468,9 @@ export function WallScreen(): JSX.Element {
           ItemSeparatorComponent={() => <View style={styles.sep} />}
           contentContainerStyle={[styles.feed, { paddingBottom: insets.bottom + 30 }]}
           showsVerticalScrollIndicator={false}
+          // Dismiss the search keyboard when tapping a non-interactive spot in the list or on scroll.
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           onEndReached={loadMore}
           onEndReachedThreshold={0.4}
           ListFooterComponent={

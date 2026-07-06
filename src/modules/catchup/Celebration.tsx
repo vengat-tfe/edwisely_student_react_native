@@ -1,0 +1,170 @@
+// Catch-up-complete overlay: confetti + animated XP count-up (prototype Celebration).
+import { useEffect, useRef, useState } from 'react';
+import { Animated, Easing, Modal, StyleSheet, Text, View } from 'react-native';
+
+import { Icon } from './Icons';
+import { PrimaryButton } from './components';
+import { FONTS, T, TONE, type Tone } from './theme';
+
+const CONFETTI = ['#7E4A8E', '#9A6AA8', '#B98FC4', '#1A9462', '#C2810C', '#6B3E78'];
+
+const Confetti = (): JSX.Element => (
+  <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+    {Array.from({ length: 30 }).map((_, i) => (
+      <ConfettiPiece key={i} index={i} />
+    ))}
+  </View>
+);
+
+const ConfettiPiece = ({ index }: { index: number }): JSX.Element => {
+  const fall = useRef(new Animated.Value(0)).current;
+  const left = (index * 4.6 + (index % 5) * 3) % 96;
+  const size = 6 + (index % 3) * 3;
+  const color = CONFETTI[index % CONFETTI.length];
+  const round = index % 4 === 0;
+  useEffect(() => {
+    // Fall ONCE, then stop (a perpetual loop pins the UI thread and ANRs on slow devices).
+    const anim = Animated.timing(fall, {
+      toValue: 1,
+      duration: 1600 + (index % 5) * 260,
+      delay: (index % 9) * 60,
+      easing: Easing.in(Easing.quad),
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [fall, index]);
+  return (
+    <Animated.View
+      style={{
+        position: 'absolute',
+        top: -30,
+        left: `${left}%`,
+        width: size,
+        height: round ? size : size * 1.8,
+        borderRadius: round ? size : 2,
+        backgroundColor: color,
+        opacity: fall.interpolate({ inputRange: [0, 0.85, 1], outputRange: [1, 1, 0] }),
+        transform: [
+          { translateY: fall.interpolate({ inputRange: [0, 1], outputRange: [0, 560] }) },
+          { rotate: fall.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '420deg'] }) },
+        ],
+      }}
+    />
+  );
+};
+
+export const Celebration = ({
+  visible,
+  onClose,
+  xp,
+  title = 'Catch-up complete!',
+  subtitle,
+  streak,
+  accent = TONE,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  xp: number;
+  title?: string;
+  subtitle?: string;
+  streak?: number | null;
+  accent?: Tone;
+}): JSX.Element | null => {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    if (!visible) {
+      setN(0);
+      return;
+    }
+    let raf = 0;
+    let start = 0;
+    const dur = 700;
+    const tick = (t: number): void => {
+      if (!start) start = t;
+      const prog = Math.min(1, (t - start) / dur);
+      setN(Math.round(xp * (1 - (1 - prog) ** 3)));
+      if (prog < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [visible, xp]);
+
+  if (!visible) return null;
+  return (
+    <Modal transparent animationType="fade" onRequestClose={onClose}>
+      <View style={styles.overlay}>
+        <Confetti />
+        <View style={styles.card}>
+          <View style={[styles.badge, { backgroundColor: accent.solid }]}>
+            <Icon.check size={38} color="#fff" strokeWidth={2.4} />
+          </View>
+          <Text style={styles.title}>{title}</Text>
+          {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
+          <View style={[styles.xpPill, { backgroundColor: accent.soft }]}>
+            <Icon.zap size={17} color={accent.solid} />
+            <Text style={[styles.xpValue, { color: accent.ink }]}>+{n}</Text>
+            <Text style={[styles.xpUnit, { color: accent.ink }]}>XP</Text>
+          </View>
+          {streak != null ? (
+            <View style={styles.streakRow}>
+              <Icon.flame size={15} color={TONE.solid} />
+              <Text style={styles.streakText}>{streak}-day streak</Text>
+            </View>
+          ) : null}
+          <PrimaryButton
+            label="Keep going"
+            rightIcon="arrowRight"
+            tone={accent}
+            onPress={onClose}
+            height={42}
+            style={{ width: '100%', marginTop: 20 }}
+          />
+        </View>
+      </View>
+    </Modal>
+  );
+};
+
+const styles = StyleSheet.create({
+  overlay: {
+    flex: 1,
+    backgroundColor: 'rgba(18,16,14,0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 20,
+    overflow: 'hidden',
+  },
+  card: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: T.surface,
+    borderRadius: 22,
+    paddingVertical: 28,
+    paddingHorizontal: 24,
+    alignItems: 'center',
+  },
+  badge: {
+    width: 78,
+    height: 78,
+    borderRadius: 39,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  title: { fontFamily: FONTS.serif, fontSize: 22, color: T.ink, letterSpacing: -0.4 },
+  subtitle: { fontSize: 13, color: T.muted, marginTop: 5, lineHeight: 19, textAlign: 'center' },
+  xpPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 16,
+    paddingVertical: 9,
+    paddingHorizontal: 18,
+    borderRadius: 999,
+  },
+  xpValue: { fontFamily: FONTS.monoBold, fontSize: 22, letterSpacing: -0.5 },
+  xpUnit: { fontFamily: FONTS.monoBold, fontSize: 11, textTransform: 'uppercase' },
+  streakRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 13 },
+  streakText: { fontSize: 13, fontFamily: FONTS.sansBold, color: TONE.ink },
+});

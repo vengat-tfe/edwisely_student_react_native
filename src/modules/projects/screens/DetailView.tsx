@@ -10,21 +10,22 @@ import {
   canSetMentor,
   isGroupP,
   MENTOR_SCOPE,
-  mentorLogOf,
   mentorMode,
   mentorOf,
   prDerive,
   prFmtDate,
+  prClosedMsg,
   prOpensMsg,
   prRelDue,
   prStatusMeta,
   prStepAvail,
+  prStepClosed,
   srcLabelOf,
   STEP_META,
 } from '../data/projects';
 import { Icon } from '../Icons';
 import { colorForName, FONTS, inkOn, ORANGE, PT, ST, T } from '../theme';
-import type { Project } from '../types';
+import type { MentorLogEntry, Project } from '../types';
 
 /** Step-card disclosure chevron that rotates 180° between collapsed/expanded. */
 const AnimatedChevron = ({ open }: { open: boolean }): JSX.Element => {
@@ -60,15 +61,16 @@ interface Handlers {
 
 const MentorBlock = ({
   p,
+  log,
   onChoose,
   onLog,
 }: {
   p: Project;
+  log: MentorLogEntry[];
   onChoose: () => void;
   onLog: () => void;
 }): JSX.Element => {
   const m = mentorOf(p);
-  const log = mentorLogOf(p);
   const can = canSetMentor(p);
   const md = mentorMode(p);
   const scope = md ? MENTOR_SCOPE[md] : null;
@@ -182,7 +184,11 @@ const MentorBlock = ({
   );
 };
 
-export const DetailView = ({ p, ...h }: { p: Project } & Handlers): JSX.Element => {
+export const DetailView = ({
+  p,
+  mentorLog,
+  ...h
+}: { p: Project; mentorLog: MentorLogEntry[] } & Handlers): JSX.Element => {
   const insets = useSafeAreaInsets();
   const [hero, setHero] = useState({ w: 0, h: 0 });
   const [expanded, setExpanded] = useState<Set<string>>(() => {
@@ -206,6 +212,17 @@ export const DetailView = ({ p, ...h }: { p: Project } & Handlers): JSX.Element 
     p.mode.formation === 'student-formed' &&
     !p.myGroup &&
     (st === 'running' || st === 'due-soon');
+  // A group that exists but hasn't reached its minimum CONFIRMED size yet must not be
+  // able to submit — pending invitations don't count as members.
+  const minTeam = p.mode.kind === 'group' ? p.mode.groupSize.min : 1;
+  const confirmedMembers = p.myGroup ? p.myGroup.members.filter((m) => !m.pending).length : 0;
+  const groupTooSmall =
+    p.mode.kind === 'group' &&
+    p.mode.formation === 'student-formed' &&
+    !!p.myGroup &&
+    confirmedMembers < minTeam &&
+    (st === 'running' || st === 'due-soon');
+  const submitBlockedByGroup = needsGroup || groupTooSmall;
   const total = p.steps.length;
   const submittedN = p.steps.filter(
     (s) => s.sub?.state === 'submitted' || s.sub?.state === 'graded',
@@ -288,44 +305,63 @@ export const DetailView = ({ p, ...h }: { p: Project } & Handlers): JSX.Element 
           ) : null}
         </View>
 
-        {/* brief */}
-        <View style={styles.card}>
-          <Eyebrow>About this project</Eyebrow>
-          <ClampText
-            text={p.description?.trim() || 'No description provided.'}
-            lines={3}
-            style={styles.aboutText}
-          />
-          {p.instructions?.trim() ? (
-            <View style={styles.instructionsBox}>
-              <Icon.flag size={14} color={PT.solid} style={{ marginTop: 2 }} />
-              <Text style={styles.instructionsText}>
-                <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>Instructions — </Text>
-                {p.instructions}
-              </Text>
+        {/* brief — render only the parts that exist. An empty description (or an empty
+            evaluators/late-buffer row) is dropped, and the whole card is hidden when
+            there's nothing to show, so no odd empty gap is left on the screen. */}
+        {(() => {
+          const desc = p.description?.trim();
+          const hasInstr = !!p.instructions?.trim();
+          const hasMeta = p.evaluators.length > 0 || p.timeline.bufferDays > 0;
+          if (!desc && !hasInstr && !hasMeta) return null;
+          return (
+            <View style={styles.card}>
+              <Eyebrow>About this project</Eyebrow>
+              {desc ? <ClampText text={desc} lines={3} style={styles.aboutText} /> : null}
+              {hasInstr ? (
+                <View style={styles.instructionsBox}>
+                  <Icon.flag size={14} color={PT.solid} style={{ marginTop: 2 }} />
+                  <Text style={styles.instructionsText}>
+                    <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>
+                      Instructions —{' '}
+                    </Text>
+                    {p.instructions}
+                  </Text>
+                </View>
+              ) : null}
+              {hasMeta ? (
+                <View style={styles.metaRow}>
+                  {p.evaluators.length > 0 ? (
+                    <Text style={styles.metaLine}>
+                      <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>Evaluators: </Text>
+                      {p.evaluators.join(', ')}
+                    </Text>
+                  ) : null}
+                  {p.timeline.bufferDays > 0 ? (
+                    <Text style={styles.metaLine}>
+                      <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>
+                        Late buffer:{' '}
+                      </Text>
+                      {p.timeline.bufferDays}d · −{p.timeline.penaltyPctPerDay}%/day
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
             </View>
-          ) : null}
-          <View style={styles.metaRow}>
-            {p.evaluators.length > 0 ? (
-              <Text style={styles.metaLine}>
-                <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>Evaluators: </Text>
-                {p.evaluators.join(', ')}
-              </Text>
-            ) : null}
-            {p.timeline.bufferDays > 0 ? (
-              <Text style={styles.metaLine}>
-                <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>Late buffer: </Text>
-                {p.timeline.bufferDays}d · −{p.timeline.penaltyPctPerDay}%/day
-              </Text>
-            ) : null}
-          </View>
-        </View>
+          );
+        })()}
 
         {/* group / mentor */}
-        {isGroup ? <GroupSection p={p} st={st} editable={editable} h={h} /> : null}
+        {isGroup ? (
+          <GroupSection p={p} st={st} editable={editable} h={h} mentorLog={mentorLog} />
+        ) : null}
         {!isGroup && mentorMode(p) ? (
           <View style={styles.card}>
-            <MentorBlock p={p} onChoose={h.onChooseMentor} onLog={h.onOpenMentorLog} />
+            <MentorBlock
+              p={p}
+              log={mentorLog}
+              onChoose={h.onChooseMentor}
+              onLog={h.onOpenMentorLog}
+            />
           </View>
         ) : null}
 
@@ -337,7 +373,12 @@ export const DetailView = ({ p, ...h }: { p: Project } & Handlers): JSX.Element 
               const avail = prStepAvail(p, p.steps, i);
               const sm = STEP_META[avail];
               const late = prRelDue(s.dueISO).includes('ago') && avail === 'open';
-              const blockedByGroup = needsGroup && (avail === 'open' || avail === 'upcoming');
+              // A submitted step whose window (or project) has closed can only be viewed,
+              // not edited — the submit flow opens read-only.
+              const submittedViewOnly =
+                avail === 'submitted' && (prStepClosed(p, s) || st === 'closed');
+              const blockedByGroup =
+                submitBlockedByGroup && (avail === 'open' || avail === 'upcoming');
               const isOpen = expanded.has(s.id);
               return (
                 <View
@@ -355,7 +396,7 @@ export const DetailView = ({ p, ...h }: { p: Project } & Handlers): JSX.Element 
                     <View style={[styles.stepNum, { backgroundColor: sm.s }]}>
                       {avail === 'graded' || avail === 'submitted' ? (
                         <Icon.check size={14} color={sm.c} />
-                      ) : avail === 'locked' ? (
+                      ) : avail === 'locked' || avail === 'closed' ? (
                         <Icon.shield size={13} color={sm.c} />
                       ) : (
                         <Text style={[styles.stepNumText, { color: sm.c }]}>{i + 1}</Text>
@@ -363,7 +404,7 @@ export const DetailView = ({ p, ...h }: { p: Project } & Handlers): JSX.Element 
                     </View>
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <View style={styles.row1}>
-                        <Text style={styles.stepTitle} numberOfLines={1}>
+                        <Text style={styles.stepTitle} numberOfLines={2}>
                           {s.title}
                         </Text>
                         {s.gate ? (
@@ -455,11 +496,15 @@ export const DetailView = ({ p, ...h }: { p: Project } & Handlers): JSX.Element 
                             Submitted{s.sub?.late ? ' · late' : ''} — awaiting grade.
                           </Text>
                           <Touchable
-                            accessibilityLabel="View or edit"
+                            accessibilityLabel={
+                              submittedViewOnly ? 'View submission' : 'View or edit'
+                            }
                             onPress={() => h.onSubmitStep(s.id)}
                             style={{ marginLeft: 'auto' }}
                           >
-                            <Text style={styles.fbLink}>View / edit</Text>
+                            <Text style={styles.fbLink}>
+                              {submittedViewOnly ? 'View' : 'View / edit'}
+                            </Text>
                           </Touchable>
                         </View>
                       ) : null}
@@ -468,7 +513,9 @@ export const DetailView = ({ p, ...h }: { p: Project } & Handlers): JSX.Element 
                         <View style={{ marginTop: 12 }}>
                           {blockedByGroup ? (
                             <Text style={styles.blockedText}>
-                              Join or form your group above to unlock submission.
+                              {groupTooSmall
+                                ? `Your group needs at least ${minTeam} confirmed members before you can submit — pending invitations don't count yet.`
+                                : 'Join or form your group above to unlock submission.'}
                             </Text>
                           ) : (
                             <Touchable
@@ -482,6 +529,13 @@ export const DetailView = ({ p, ...h }: { p: Project } & Handlers): JSX.Element 
                               </Text>
                             </Touchable>
                           )}
+                        </View>
+                      ) : null}
+
+                      {avail === 'closed' ? (
+                        <View style={styles.closedBox}>
+                          <Icon.shield size={14} color={T.muted} style={{ marginTop: 1 }} />
+                          <Text style={styles.closedText}>{prClosedMsg(p, p.steps, i)}</Text>
                         </View>
                       ) : null}
 
@@ -513,11 +567,13 @@ const GroupSection = ({
   st,
   editable,
   h,
+  mentorLog,
 }: {
   p: Project;
   st: string;
   editable: boolean;
   h: Handlers;
+  mentorLog: MentorLogEntry[];
 }): JSX.Element | null => {
   if (p.mode.kind !== 'group') return null;
   const studentFormed = p.mode.formation === 'student-formed';
@@ -548,8 +604,10 @@ const GroupSection = ({
           {roster.map((m, i) => (
             <View key={i} style={styles.rosterMember}>
               <Avatar initials={m.av} size={30} tone={colorForName(m.name)} />
-              <View>
-                <Text style={styles.rosterName}>{m.name}</Text>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.rosterName} numberOfLines={2}>
+                  {m.name}
+                </Text>
                 {m.lead ? <Text style={styles.rosterRole}>Group creator</Text> : null}
               </View>
             </View>
@@ -620,7 +678,12 @@ const GroupSection = ({
     const g = p.myGroup;
     const gs = p.mode.kind === 'group' ? p.mode.groupSize : { min: 1, max: 1 };
     const pendingCount = g.members.filter((m) => m.pending).length;
-    const canInviteMore = studentFormed && editable && g.members.length < gs.max;
+    // Offer "Invite more" whenever the team still has a free slot (confirmed + pending
+    // < max). Multiple invitations can be outstanding at once, and when someone
+    // declines their slot frees up — so this must NOT be gated on pendingCount. The
+    // invite roster separately blocks re-inviting an already-pending student (#17).
+    const freeSlots = gs.max - g.members.length;
+    const canInviteMore = studentFormed && editable && freeSlots > 0;
     const showMentor = !!mentorOf(p) || canSetMentor(p) || mentorMode(p) === 'mapped';
     return (
       <View style={styles.card}>
@@ -681,14 +744,21 @@ const GroupSection = ({
           <View style={styles.waitingBox}>
             <Icon.clock size={14} color={ST.warning} style={{ marginTop: 1 }} />
             <Text style={styles.waitingText}>
-              Waiting for {pendingCount} classmate(s) to accept. You can invite someone else until
-              the team locks.
+              Waiting for {pendingCount} classmate(s) to respond.
+              {freeSlots > 0
+                ? ` You can still invite ${freeSlots} more, or a slot frees up if someone declines.`
+                : ' If someone declines, that slot frees up to invite another (until the team locks).'}
             </Text>
           </View>
         ) : null}
         {showMentor ? (
           <View style={styles.mentorDivider}>
-            <MentorBlock p={p} onChoose={h.onChooseMentor} onLog={h.onOpenMentorLog} />
+            <MentorBlock
+              p={p}
+              log={mentorLog}
+              onChoose={h.onChooseMentor}
+              onLog={h.onOpenMentorLog}
+            />
           </View>
         ) : null}
         {studentFormed ? (
@@ -913,7 +983,9 @@ const styles = StyleSheet.create({
   },
   inviteTitle: { flex: 1, fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 18 },
   inviteBody: { fontSize: 12.5, color: T.muted, lineHeight: 19 },
-  rosterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 12 },
+  // Column so each member gets a full-width row and its name column can wrap to two
+  // lines inside the card instead of overflowing the tile on very long names.
+  rosterRow: { gap: 10, marginTop: 12 },
   rosterMember: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   rosterName: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: T.ink },
   rosterRole: { fontSize: 10, color: T.mutedSoft },
@@ -1017,7 +1089,9 @@ const styles = StyleSheet.create({
   stepCard: { backgroundColor: T.surface, borderWidth: 1, borderRadius: 14, overflow: 'hidden' },
   stepHead: {
     flexDirection: 'row',
-    alignItems: 'center',
+    // Top-align so the status chip (e.g. GRADED) sits on the checkpoint-name line and a
+    // long name can wrap to two lines WITHOUT the chip dropping down onto the marks.
+    alignItems: 'flex-start',
     gap: 11,
     paddingVertical: 13,
     paddingHorizontal: 14,
@@ -1030,7 +1104,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   stepNumText: { fontFamily: FONTS.monoBold, fontSize: 12.5 },
-  stepTitle: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink, flexShrink: 1 },
+  stepTitle: {
+    fontSize: 14,
+    fontFamily: FONTS.sansBold,
+    color: T.ink,
+    flexShrink: 1,
+    lineHeight: 18,
+  },
   gatePill: {
     backgroundColor: ORANGE.soft,
     paddingVertical: 2,
@@ -1044,9 +1124,18 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.3,
   },
-  stepMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 9, marginTop: 3 },
+  // flexWrap + the parent's minWidth:0 keep the due/marks/score meta inside the title
+  // column so a long graded row (e.g. "112/100") wraps instead of overflowing onto the
+  // "GRADED" status pill beside it.
+  stepMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    marginTop: 3,
+    flexWrap: 'wrap',
+  },
   stepMeta: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft },
-  availPill: { paddingVertical: 3, paddingHorizontal: 8, borderRadius: 999 },
+  availPill: { flexShrink: 0, paddingVertical: 3, paddingHorizontal: 8, borderRadius: 999 },
   availPillText: {
     fontSize: 9,
     fontFamily: FONTS.monoBold,
@@ -1110,4 +1199,20 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   opensText: { flex: 1, fontSize: 11.5, color: T.muted, lineHeight: 18 },
+  closedBox: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    backgroundColor: T.surfaceAlt,
+    borderRadius: 10,
+  },
+  closedText: {
+    flex: 1,
+    fontSize: 12,
+    color: T.muted,
+    lineHeight: 18,
+    fontFamily: FONTS.sansSemibold,
+  },
 });
