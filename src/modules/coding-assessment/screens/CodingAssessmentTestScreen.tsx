@@ -455,7 +455,7 @@ const TestResultSection = ({
         r && (
           <Text style={[resStyles.resultHeading, { color: statusColor }]}>
             {r.submitted ? (ok ? 'Accepted · ' : 'Partially correct · ') : ''}
-            {passed}/{total} tests passed
+            {passed}/{total} test{total === 1 ? '' : 's'} passed
           </Text>
         )
       )}
@@ -1225,7 +1225,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
                 <Text style={{ fontFamily: FONTS.sansBold }}>
                   {submittedCount} of {test.problems.length}
                 </Text>{' '}
-                problems.
+                {test.problems.length === 1 ? 'problem.' : 'problems.'}
                 {submittedCount < test.problems.length && (
                   <Text style={{ color: T.warning }}>
                     {' '}
@@ -1276,7 +1276,9 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
               <View style={sheetStyles.grab} />
               <Text style={sheetStyles.sheetTitle}>Submit the whole test?</Text>
               <Text style={sheetStyles.sheetBody}>
-                {submittedCount} of {test.problems.length} problems submitted.
+                {`${submittedCount} of ${test.problems.length} problem${
+                  test.problems.length === 1 ? '' : 's'
+                } submitted.`}
               </Text>
               <View style={{ gap: 7, marginVertical: 14 }}>
                 {test.problems.map((p: Problem, i: number) => {

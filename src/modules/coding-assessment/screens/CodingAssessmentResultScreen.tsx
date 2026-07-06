@@ -184,7 +184,8 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
               <Text style={styles.scoreTotal}>/{result.totalMarks}</Text>
             </Text>
             <Text style={styles.scoreSub}>
-              {result.acceptedCount} of {result.totalProblems} problems accepted
+              {result.acceptedCount} of {result.totalProblems} problem
+              {result.totalProblems === 1 ? '' : 's'} accepted
             </Text>
           </View>
         </View>
@@ -193,7 +194,8 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
         {result.topicAnalysis.length > 0 && (
           <View style={styles.card}>
             <Text style={styles.cardLabel}>
-              {result.topicAnalysis.length} TOPICS COVERED · ACCURACY BY TOPIC
+              {result.topicAnalysis.length} TOPIC{result.topicAnalysis.length === 1 ? '' : 'S'}{' '}
+              COVERED · ACCURACY BY TOPIC
             </Text>
             {result.topicAnalysis.map(({ topic, percentage: tPct }) => (
               <TopicBar key={topic} topic={topic} pct={tPct} />

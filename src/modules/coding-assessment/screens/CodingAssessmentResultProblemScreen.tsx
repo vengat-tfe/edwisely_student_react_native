@@ -189,8 +189,8 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
     resultStatus === null
       ? 'This problem was not submitted during the test.'
       : allPassed
-        ? `Your solution cleared the full suite — all ${testsTotal} tests passed.`
-        : `Your solution passed ${testsPassed} of ${testsTotal} tests (${passedPct}%). Review the failing cases and edge handling.`;
+        ? `Your solution cleared the full suite — all ${testsTotal} test${testsTotal === 1 ? '' : 's'} passed.`
+        : `Your solution passed ${testsPassed} of ${testsTotal} test${testsTotal === 1 ? '' : 's'} (${passedPct}%). Review the failing cases and edge handling.`;
 
   const TABS: { id: ResultProblemTab; label: string; icon: string }[] = [
     { id: 'problem', label: 'Problem', icon: 'doc' },
@@ -253,7 +253,7 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
                     {resultStatus ?? 'Not submitted'}
                   </Text>
                   <Text style={styles.testPassTx}>
-                    {testsPassed}/{testsTotal} tests passed
+                    {testsPassed}/{testsTotal} test{testsTotal === 1 ? '' : 's'} passed
                   </Text>
                   {(runtimeMs != null || memMb != null) && (
                     <View style={styles.metricsRow}>
@@ -369,7 +369,9 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
               <View style={styles.langChip}>
                 <Text style={styles.langChipTx}>{lang}</Text>
               </View>
-              <Text style={styles.codeMetaLabel}>{code.split('\n').length} lines</Text>
+              <Text style={styles.codeMetaLabel}>
+                {code.split('\n').length} line{code.split('\n').length === 1 ? '' : 's'}
+              </Text>
             </View>
             <View style={styles.edWrap}>
               <View style={styles.gutter}>
