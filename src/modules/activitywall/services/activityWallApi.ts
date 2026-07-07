@@ -32,6 +32,8 @@ interface RawActivity {
   time_limit?: number | null;
   questions_count?: number | null;
   marks?: number | null;
+  score?: number | null;
+  score_percentage?: number | null;
   // Phase model (split): activity lifecycle · student progress · the CTA to show. Legacy single
   // `phase`/`phase_label` kept optional for the backend transition window.
   activity_phase?: string;
@@ -170,6 +172,9 @@ const map = (a: RawActivity): FacultyItem => {
     submitted: !!a.submitted,
     graded: !!a.graded,
     resultsReleased: !!a.results_released,
+    score: a.score ?? null,
+    scorePercentage: a.score_percentage ?? null,
+    marks: a.marks ?? null,
     buttonPhase,
     action,
   };

@@ -1,5 +1,7 @@
-// Subject leaderboard bottom sheet — transcribed from prototype (deterministic
-// rows from the course rank + a name list + a code hash).
+// Subject leaderboard bottom sheet — transcribed from prototype.
+// ⚠️ MOCK (approved 2026-07-07): there is no leaderboard API — rows are the same
+// deterministic seed-derived values the web app renders. Only the student's RANK
+// is real (overview stats.rank).
 import { useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { EdgeInsets } from 'react-native-safe-area-context';
@@ -8,7 +10,6 @@ import { Touchable } from '@core/components';
 
 import { Icon } from '../Icons';
 import { FONTS, serifBold, T, type Tone } from '../theme';
-import type { Course } from '../types';
 import { Avatar, GradientBg } from './atoms';
 
 const STUDENT_FIRST = 'Aarav';
@@ -43,30 +44,40 @@ const medal = (r: number): string | null =>
   r === 1 ? '#E0A100' : r === 2 ? '#9AA0A6' : r === 3 ? '#B06A2C' : null;
 
 export const LeaderboardSheet = ({
-  course,
+  name,
+  seed,
+  rank,
+  you,
   tone,
   insets,
   onClose,
 }: {
-  course: Course;
+  /** Course name (sheet title). */
+  name: string;
+  /** Deterministic seed for the ⚠️ MOCK rows — subject code or name. */
+  seed: string;
+  /** The student's REAL rank (overview stats.rank); 0/missing → prototype default. */
+  rank: number;
+  /** The student's display name for the "you" row. */
+  you?: string;
   tone: Tone;
   // Real device insets, passed from the parent (a Modal is a separate native root
   // where reading insets returns 0).
   insets: EdgeInsets;
   onClose: () => void;
 }): JSX.Element => {
-  const lbRank = course.rank || 6;
-  const h = course.code.split('').reduce((a, ch) => a + ch.charCodeAt(0), 0);
+  const lbRank = rank || 6;
+  const h = seed.split('').reduce((a, ch) => a + ch.charCodeAt(0), 0);
   const rows = Array.from({ length: LB_N }, (_, idx) => {
-    const rank = idx + 1;
-    const me = rank === lbRank;
+    const r = idx + 1;
+    const me = r === lbRank;
     return {
-      rank,
-      name: me ? `${STUDENT_FIRST} M. (you)` : NAMES[(h + rank) % NAMES.length]!,
-      pts: 1000 - rank * 11 - (h % 9),
+      rank: r,
+      name: me ? `${you?.trim() || STUDENT_FIRST} (you)` : NAMES[(h + r) % NAMES.length]!,
+      pts: 1000 - r * 11 - (h % 9),
       me,
-      solved: 60 - rank + (h % 5),
-      streak: Math.max(0, 14 - (rank % 9)),
+      solved: 60 - r + (h % 5),
+      streak: Math.max(0, 14 - (r % 9)),
     };
   });
   const [w, setW] = useState(0);
@@ -82,7 +93,9 @@ export const LeaderboardSheet = ({
               <Icon.trophy size={18} color="#fff" />
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.headTitle}>{course.name} leaderboard</Text>
+              <Text style={styles.headTitle} numberOfLines={1}>
+                {name} leaderboard
+              </Text>
               <Text style={styles.headSub}>Your section · {LB_N} ranked this month</Text>
             </View>
             <View style={styles.youPill}>

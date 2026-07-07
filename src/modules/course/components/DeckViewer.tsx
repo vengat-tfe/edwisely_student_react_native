@@ -1,76 +1,229 @@
-// Full-screen study-deck viewer — transcribed from prototype. Concept / visual+code /
-// MCQ cards, deck switcher, progress segments, prev/next across decks.
-import { useState } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+// Full-screen study-deck viewer — prototype chrome (top bar, deck switcher,
+// progress segments, prev/next) around REAL cards: each card is a complete HTML
+// document from getUnitStudyContent, rendered in a WebView inside the white card.
+// Extras (web-app parity, approved): per-card audio — language picker + Listen /
+// stop / playback speed via the concept-summary audio lambda + expo-audio.
+// Telemetry: every card change/close reports time-spent via onCardSeen (parent
+// fires trackCardProgress and invalidates the unit query on close).
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { WebView } from 'react-native-webview';
+import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import type { EdgeInsets } from 'react-native-safe-area-context';
 
-import { Touchable } from '@core/components';
+import { isOfflineError } from '@core/api';
+import { DialogHost, Touchable } from '@core/components';
+import { ensureOnline, showAlert } from '@core/utils';
 
 import { Icon } from '../Icons';
-import { DECK_CONTENT, makeDeck } from '../data/courses';
-import { FONTS, inkOn, ORANGE, serifBold, ST, T, type Tone } from '../theme';
-import type { DeckCard, TopicItem } from '../types';
+import { courseApi } from '../services/courseApi';
+import { FONTS, inkOn, ST, type Tone } from '../theme';
+import type { UnitCard, UnitTopic } from '../types';
 import { ScreenGradient } from './atoms';
 
+const LANGS = [
+  { code: 'en', label: 'English' },
+  { code: 'hi', label: 'Hindi' },
+  { code: 'te', label: 'Telugu' },
+  { code: 'ta', label: 'Tamil' },
+  { code: 'mr', label: 'Marathi' },
+  { code: 'kn', label: 'Kannada' },
+  { code: 'ml', label: 'Malayalam' },
+];
+const RATES = [1, 1.25, 1.5, 0.75];
+
 type DeckViewerProps = {
-  topics: TopicItem[];
+  topics: UnitTopic[];
   deckIndex: number;
+  /** Resume pointer — opens this card of the initial deck when present. */
+  startCardId?: number | null;
   tone: Tone;
   // Passed from the parent screen — a RN Modal is a separate native root, so reading
   // insets inside it returns 0. The parent reads the real device insets and hands
   // them down.
   insets: EdgeInsets;
+  /** Time-spent telemetry — fired for the card being LEFT (switch or close). */
+  onCardSeen: (card: UnitCard, secs: number) => void;
   onClose: () => void;
 };
+
+const orderedCards = (t: UnitTopic | undefined): UnitCard[] =>
+  [...(t?.cards ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 
 export const DeckViewer = ({
   topics,
   deckIndex,
+  startCardId,
   tone,
   insets,
+  onCardSeen,
   onClose,
-}: DeckViewerProps): JSX.Element => {
+}: DeckViewerProps): JSX.Element | null => {
   const list = topics;
   const [di, setDi] = useState(deckIndex || 0);
-  const [i, setI] = useState(0);
-  const [mcq, setMcq] = useState<Record<number, number>>({});
-  const topicName = list[di]?.name ?? '';
-  const cards: DeckCard[] = DECK_CONTENT[topicName] ?? makeDeck(topicName, list[di]?.cards ?? 5);
-  const c = cards[i]!;
+  const [i, setI] = useState(() => {
+    if (startCardId == null) return 0;
+    const idx = orderedCards(list[deckIndex || 0]).findIndex((c) => c.id === startCardId);
+    return idx < 0 ? 0 : idx;
+  });
+  const shownAtRef = useRef(Date.now());
+
+  // ── Audio (Listen) ──
+  const [lang, setLang] = useState('en');
+  const [langOpen, setLangOpen] = useState(false);
+  const [rateIdx, setRateIdx] = useState(0);
+  const [audioLoading, setAudioLoading] = useState(false);
+  // Generated urls cached per card+language for the session.
+  const audioCache = useRef<Record<string, string>>({});
+  // The player is (re)created BY SOURCE — expo-audio 0.3's native replace() uses
+  // replaceMediaItem(0, …), which silently no-ops on a player created without a
+  // source, so feeding the url through useAudioPlayer is the only reliable path.
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const pendingPlayRef = useRef(false);
+  const player = useAudioPlayer(audioUrl ? { uri: audioUrl } : null);
+  const playerStatus = useAudioPlayerStatus(player);
+  const playing = playerStatus.playing;
+
+  // A new url just produced a new player instance — start it if a play is pending.
+  useEffect(() => {
+    if (!audioUrl || !pendingPlayRef.current) return;
+    pendingPlayRef.current = false;
+    try {
+      player.shouldCorrectPitch = true;
+      // Single-arg form only — the 0.3 native impl rejects the 2-arg typed overload.
+      player.setPlaybackRate(RATES[rateIdx] ?? 1);
+      player.play();
+    } catch {
+      showAlert('Could not play the audio. Please try again.');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fire once per new player/url
+  }, [audioUrl, player]);
+
+  const topicName = list[di]?.topic_name ?? '';
+  const cards = orderedCards(list[di]);
+  const c = cards[i];
   const atFirst = i === 0;
   const atLast = i === cards.length - 1;
   const hasPrevDeck = di > 0;
   const hasNextDeck = di < list.length - 1;
 
+  const stopAudio = (): void => {
+    try {
+      player.pause();
+    } catch {
+      // player may already be released on unmount — best-effort stop
+    }
+  };
+
+  // Report the card being LEFT, reset the clock, stop any narration.
+  const leaveCard = (): void => {
+    if (c) onCardSeen(c, (Date.now() - shownAtRef.current) / 1000);
+    shownAtRef.current = Date.now();
+    stopAudio();
+  };
+
+  const goToCard = (k: number): void => {
+    if (k === i) return;
+    leaveCard();
+    setI(k);
+  };
   const goNext = (): void => {
-    if (!atLast) setI(i + 1);
+    if (!atLast) goToCard(i + 1);
     else if (hasNextDeck) {
+      leaveCard();
       setDi(di + 1);
       setI(0);
-      setMcq({});
     }
   };
   const goPrev = (): void => {
-    if (!atFirst) setI(i - 1);
+    if (!atFirst) goToCard(i - 1);
     else if (hasPrevDeck) {
-      const prev = list[di - 1]!;
-      const pc = DECK_CONTENT[prev.name] ?? makeDeck(prev.name, prev.cards ?? 5);
+      leaveCard();
+      const prevCards = orderedCards(list[di - 1]);
       setDi(di - 1);
-      setI(pc.length - 1);
-      setMcq({});
+      setI(Math.max(0, prevCards.length - 1));
     }
   };
   const openDeck = (k: number): void => {
+    if (k === di) return;
+    leaveCard();
     setDi(k);
     setI(0);
-    setMcq({});
+  };
+  const close = (): void => {
+    leaveCard();
+    onClose();
   };
 
-  const KICK = c.kind === 'mcq' ? ORANGE : tone;
-  const KickIcon = c.kind === 'mcq' ? Icon.target : c.kind === 'visual' ? Icon.layers : Icon.bulb;
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- reset the clock when the visible card changes
+  useEffect(() => {
+    shownAtRef.current = Date.now();
+  }, [di, i]);
+
+  const listen = (): void => {
+    if (!c) return;
+    if (playing) {
+      stopAudio();
+      return;
+    }
+    if (!ensureOnline()) return;
+    const key = `${c.id}:${lang}`;
+    const play = (url: string): void => {
+      if (url === audioUrl) {
+        // Same source already loaded — the player instance is reusable.
+        try {
+          void player.seekTo(0);
+          player.setPlaybackRate(RATES[rateIdx] ?? 1);
+          player.play();
+        } catch {
+          showAlert('Could not play the audio. Please try again.');
+        }
+        return;
+      }
+      pendingPlayRef.current = true;
+      setAudioUrl(url); // → new player for this source; the effect above starts it
+    };
+    const cached = audioCache.current[key];
+    if (cached) {
+      play(cached);
+      return;
+    }
+    setAudioLoading(true);
+    courseApi
+      .generateConceptSummaryAudio(c.id, lang)
+      .then((url) => {
+        if (!url) {
+          showAlert('Audio is not available for this card yet.');
+          return;
+        }
+        audioCache.current[key] = url;
+        play(url);
+      })
+      .catch((e: unknown) => {
+        if (!isOfflineError(e)) showAlert('Could not load the audio. Please try again.');
+      })
+      .finally(() => setAudioLoading(false));
+  };
+
+  const cycleRate = (): void => {
+    const next = (rateIdx + 1) % RATES.length;
+    setRateIdx(next);
+    try {
+      // Single-arg form only — see note in play().
+      player.setPlaybackRate(RATES[next] ?? 1);
+    } catch {
+      // no source loaded yet — the rate applies on the next play()
+    }
+  };
+
+  if (!c) return null;
+
+  const langLabel = LANGS.find((l) => l.code === lang)?.label ?? 'English';
+  // Simulations / cards without inline html render from their hosted url instead.
+  const webSource = c.html && c.is_simulation !== 1 ? { html: c.html } : { uri: c.card_url };
 
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible transparent animationType="fade" onRequestClose={close}>
       <View
         style={[
           styles.root,
@@ -84,7 +237,7 @@ export const DeckViewer = ({
         <ScreenGradient tone={tone} id={`deck-grad-${tone.solid.replace('#', '')}`} />
         {/* top bar */}
         <View style={styles.topBar}>
-          <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.topBtn}>
+          <Touchable accessibilityLabel="Close" onPress={close} style={styles.topBtn}>
             <Icon.x size={17} color="#fff" />
           </Touchable>
           <View style={{ flex: 1, minWidth: 0 }}>
@@ -100,6 +253,65 @@ export const DeckViewer = ({
           </Text>
         </View>
 
+        {/* audio controls — language · listen/stop · speed */}
+        <View style={styles.audioRow}>
+          <Touchable
+            accessibilityLabel="Audio language"
+            onPress={() => setLangOpen((v) => !v)}
+            style={styles.audioChip}
+          >
+            <Text style={styles.audioChipText}>{langLabel}</Text>
+            <Icon.chevronDown size={12} color="#fff" />
+          </Touchable>
+          <Touchable
+            accessibilityLabel={playing ? 'Stop audio' : 'Listen'}
+            onPress={listen}
+            style={[styles.audioChip, playing ? { backgroundColor: tone.solid } : null]}
+          >
+            {audioLoading ? (
+              <ActivityIndicator size="small" color="#fff" />
+            ) : playing ? (
+              <View style={styles.stopSquare} />
+            ) : (
+              <Icon.play size={12} color="#fff" />
+            )}
+            <Text style={styles.audioChipText}>
+              {audioLoading ? 'Preparing…' : playing ? 'Stop' : 'Listen'}
+            </Text>
+          </Touchable>
+          <Touchable
+            accessibilityLabel="Playback speed"
+            onPress={cycleRate}
+            style={styles.audioChip}
+          >
+            <Text style={styles.audioChipText}>{RATES[rateIdx]}×</Text>
+          </Touchable>
+        </View>
+        {langOpen ? (
+          <View style={styles.langMenu}>
+            {LANGS.map((l) => {
+              const on = l.code === lang;
+              return (
+                <Touchable
+                  key={l.code}
+                  accessibilityLabel={l.label}
+                  onPress={() => {
+                    setLang(l.code);
+                    setLangOpen(false);
+                    stopAudio();
+                  }}
+                  style={[styles.langItem, on ? { backgroundColor: tone.solid } : null]}
+                >
+                  <Text style={[styles.langItemText, on ? { color: inkOn(tone.solid) } : null]}>
+                    {l.label}
+                  </Text>
+                  {on ? <Icon.check size={12} color={inkOn(tone.solid)} /> : null}
+                </Touchable>
+              );
+            })}
+          </View>
+        ) : null}
+
         {/* deck switcher */}
         {list.length > 1 ? (
           <View style={styles.switcherWrap}>
@@ -112,8 +324,8 @@ export const DeckViewer = ({
                 const on = k === di;
                 return (
                   <Touchable
-                    key={k}
-                    accessibilityLabel={t.name}
+                    key={t.topic_id}
+                    accessibilityLabel={t.topic_name}
                     onPress={() => openDeck(k)}
                     style={[
                       styles.switchChip,
@@ -129,7 +341,7 @@ export const DeckViewer = ({
                       style={[styles.switchText, { color: on ? inkOn(tone.solid) : '#fff' }]}
                       numberOfLines={1}
                     >
-                      {k + 1}. {t.name}
+                      {k + 1}. {t.topic_name}
                     </Text>
                   </Touchable>
                 );
@@ -144,7 +356,7 @@ export const DeckViewer = ({
             <Touchable
               key={k}
               accessibilityLabel={`Card ${k + 1}`}
-              onPress={() => setI(k)}
+              onPress={() => goToCard(k)}
               style={styles.progSegWrap}
             >
               <View
@@ -157,91 +369,26 @@ export const DeckViewer = ({
           ))}
         </View>
 
-        {/* card */}
-        <ScrollView
-          style={styles.flex1}
-          contentContainerStyle={styles.cardScroll}
-          showsVerticalScrollIndicator={false}
-        >
+        {/* card — the HTML document scrolls INSIDE the WebView (no nested scroll) */}
+        <View style={styles.cardWrap}>
           <View style={styles.card}>
-            <View style={[styles.kicker, { backgroundColor: KICK.soft }]}>
-              <KickIcon size={11} color={KICK.solid} />
-              <Text style={[styles.kickerText, { color: KICK.ink }]}>{c.kicker}</Text>
-            </View>
-            <Text style={styles.cardTitle}>{c.title}</Text>
-            {c.body ? <Text style={styles.cardBody}>{c.body}</Text> : null}
-            {c.bullets
-              ? c.bullets.map((b, k) => (
-                  <View key={k} style={styles.bulletRow}>
-                    <View style={[styles.bulletDot, { backgroundColor: tone.solid }]} />
-                    <Text style={styles.bulletText}>{b}</Text>
-                  </View>
-                ))
-              : null}
-            {c.code ? (
-              <View style={styles.codeBlock}>
-                <Text style={styles.codeText}>{c.code}</Text>
-              </View>
-            ) : null}
-            {c.kind === 'mcq' && c.options ? (
-              <View style={{ gap: 8, marginTop: 4 }}>
-                {c.options.map((opt, k) => {
-                  const chosen = mcq[i] === k;
-                  const answered = mcq[i] != null;
-                  const isAns = k === c.answer;
-                  let bg: string = T.surface;
-                  let bd: string = T.line;
-                  if (answered) {
-                    if (isAns) {
-                      bg = ST.successSoft;
-                      bd = ST.success;
-                    } else if (chosen) {
-                      bg = `${ST.warning}14`;
-                      bd = ST.warning;
-                    }
-                  } else if (chosen) {
-                    bd = tone.solid;
-                  }
-                  const badgeBg =
-                    answered && isAns ? ST.success : chosen ? tone.solid : T.surfaceAlt;
-                  const badgeFg = (answered && isAns) || chosen ? '#fff' : T.muted;
-                  return (
-                    <Touchable
-                      key={k}
-                      accessibilityLabel={opt}
-                      disabled={answered}
-                      onPress={() => setMcq((m) => ({ ...m, [i]: k }))}
-                      style={[styles.option, { borderColor: bd, backgroundColor: bg }]}
-                    >
-                      <View style={[styles.optBadge, { backgroundColor: badgeBg }]}>
-                        {answered && isAns ? (
-                          <Icon.check size={12} color="#fff" />
-                        ) : (
-                          <Text style={[styles.optBadgeText, { color: badgeFg }]}>
-                            {String.fromCharCode(65 + k)}
-                          </Text>
-                        )}
-                      </View>
-                      <Text style={styles.optText}>{opt}</Text>
-                    </Touchable>
-                  );
-                })}
-                {mcq[i] != null ? <Text style={styles.explain}>{c.explain}</Text> : null}
-              </View>
-            ) : null}
-            {c.callout ? (
-              <View
-                style={[
-                  styles.callout,
-                  { backgroundColor: tone.soft, borderColor: `${tone.solid}33` },
-                ]}
-              >
-                <Icon.bulb size={15} color={tone.solid} style={{ marginTop: 1 }} />
-                <Text style={[styles.calloutText, { color: tone.ink }]}>{c.callout}</Text>
-              </View>
-            ) : null}
+            <WebView
+              key={`${di}-${i}`}
+              source={webSource}
+              originWhitelist={['*']}
+              style={styles.web}
+              containerStyle={styles.webContainer}
+              setSupportMultipleWindows={false}
+              allowsInlineMediaPlayback
+              startInLoadingState
+              renderLoading={() => (
+                <View style={styles.webLoading}>
+                  <ActivityIndicator size="small" color={tone.solid} />
+                </View>
+              )}
+            />
           </View>
-        </ScrollView>
+        </View>
 
         {/* footer nav */}
         <View style={styles.footer}>
@@ -257,7 +404,7 @@ export const DeckViewer = ({
           {atLast && !hasNextDeck ? (
             <Touchable
               accessibilityLabel="Finish unit"
-              onPress={onClose}
+              onPress={close}
               style={[styles.navNext, { backgroundColor: ST.success }]}
             >
               <Icon.check size={15} color="#fff" />
@@ -276,6 +423,9 @@ export const DeckViewer = ({
             </Touchable>
           )}
         </View>
+        {/* JS overlays render BELOW a native Modal — mount an extra host INSIDE so
+            audio/offline alerts show above this sheet (CLAUDE.md overlay rule). */}
+        <DialogHost />
       </View>
     </Modal>
   );
@@ -283,7 +433,6 @@ export const DeckViewer = ({
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  flex1: { flex: 1 },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -310,6 +459,41 @@ const styles = StyleSheet.create({
   },
   topicName: { fontSize: 14.5, fontFamily: FONTS.sansBold, color: '#fff' },
   cardCount: { fontFamily: FONTS.mono, fontSize: 12.5, color: 'rgba(255,255,255,0.9)' },
+  // audio controls
+  audioRow: { flexDirection: 'row', gap: 6, paddingHorizontal: 14, paddingBottom: 9 },
+  audioChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.25)',
+    backgroundColor: 'rgba(255,255,255,0.1)',
+    paddingVertical: 5,
+    paddingHorizontal: 11,
+    borderRadius: 999,
+  },
+  audioChipText: { fontSize: 11, fontFamily: FONTS.sansSemibold, color: '#fff' },
+  stopSquare: { width: 9, height: 9, borderRadius: 1.5, backgroundColor: '#fff' },
+  langMenu: {
+    position: 'absolute',
+    top: 108,
+    left: 14,
+    zIndex: 20,
+    backgroundColor: '#241b26',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.25)',
+    borderRadius: 12,
+    paddingVertical: 5,
+    width: 170,
+  },
+  langItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 8,
+    paddingHorizontal: 13,
+  },
+  langItemText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: '#fff' },
   switcherWrap: { flexShrink: 0 },
   switcher: { gap: 6, paddingHorizontal: 14, paddingBottom: 9, alignItems: 'center' },
   switchChip: { borderWidth: 1, paddingVertical: 5, paddingHorizontal: 11, borderRadius: 999 },
@@ -317,82 +501,16 @@ const styles = StyleSheet.create({
   progress: { flexDirection: 'row', gap: 4, paddingHorizontal: 14, paddingBottom: 12 },
   progSegWrap: { flex: 1 },
   progSeg: { height: 4, borderRadius: 2 },
-  cardScroll: { paddingHorizontal: 14, paddingBottom: 14 },
-  card: { backgroundColor: T.surface, borderRadius: 18, padding: 20 },
-  kicker: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    alignSelf: 'flex-start',
-    paddingVertical: 4,
-    paddingHorizontal: 10,
-    borderRadius: 999,
-    marginBottom: 12,
-  },
-  kickerText: {
-    fontSize: 9.5,
-    fontFamily: FONTS.monoBold,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-  },
-  cardTitle: {
-    fontSize: 21,
-    fontFamily: FONTS.serif,
-    color: T.ink,
-    lineHeight: 25,
-    marginBottom: 11,
-    ...serifBold(T.ink),
-  },
-  cardBody: { fontSize: 14.5, color: T.ink, lineHeight: 23, marginBottom: 13 },
-  bulletRow: { flexDirection: 'row', gap: 10, marginBottom: 9 },
-  bulletDot: { width: 6, height: 6, borderRadius: 3, marginTop: 7 },
-  bulletText: { flex: 1, fontSize: 13.5, color: T.ink, lineHeight: 20 },
-  codeBlock: {
-    backgroundColor: '#1E2230',
-    borderRadius: 11,
-    paddingVertical: 13,
-    paddingHorizontal: 14,
-    marginBottom: 13,
-    marginTop: 4,
-  },
-  codeText: { color: '#E4E7EF', fontFamily: FONTS.mono, fontSize: 12, lineHeight: 19 },
-  option: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 11,
-    paddingVertical: 12,
-    paddingHorizontal: 13,
-    borderRadius: 11,
-    borderWidth: 1.5,
-  },
-  optBadge: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
+  cardWrap: { flex: 1, minHeight: 0, paddingHorizontal: 14, paddingBottom: 14 },
+  card: { flex: 1, backgroundColor: '#fff', borderRadius: 18, overflow: 'hidden' },
+  web: { flex: 1, backgroundColor: 'transparent' },
+  webContainer: { borderRadius: 18 },
+  webLoading: {
+    ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: '#fff',
   },
-  optBadgeText: { fontFamily: FONTS.monoBold, fontSize: 11 },
-  optText: { flex: 1, fontSize: 13.5, color: T.ink },
-  explain: {
-    fontSize: 12.5,
-    color: T.muted,
-    lineHeight: 19,
-    backgroundColor: T.surfaceAlt,
-    borderRadius: 10,
-    paddingVertical: 11,
-    paddingHorizontal: 12,
-  },
-  callout: {
-    flexDirection: 'row',
-    gap: 9,
-    borderWidth: 1,
-    borderRadius: 11,
-    paddingVertical: 11,
-    paddingHorizontal: 13,
-    marginTop: 13,
-  },
-  calloutText: { flex: 1, fontSize: 13, lineHeight: 20 },
   footer: {
     flexDirection: 'row',
     alignItems: 'center',

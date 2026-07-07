@@ -1,13 +1,30 @@
 // Course detail — 1:1 with the prototype's CourseDetailPage. Hero + 5 tabs
 // (Overview / Study / Tasks / Practice / Analytics) + material/deck/leaderboard/
 // syllabus sheets. Transcribed from the prototype's inline styles.
-import { useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
+// Data: getCourseOverview / getStudyContent / getUnitStudyContent / getPracticeTestsInfo
+// + the activity wall scoped to this subject (Tasks). Cards without any backing API
+// keep the prototype's derived/mock values (approved) — marked ⚠️ MOCK below.
+import { useCallback, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import { useQueryClient } from '@tanstack/react-query';
+import { useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { isOfflineError } from '@core/api';
 import { EmptyState, Loader, Touchable } from '@core/components';
-import { showToast } from '@core/utils';
+import {
+  ensureOnline,
+  hideLoader,
+  showAlert,
+  showLoader,
+  showToast,
+  withLoader,
+} from '@core/utils';
+import { selectAuthProfile } from '@modules/auth';
+import { markSeenResults, type FacultyItem, type WallPageResult } from '@modules/activitywall';
+import { catchupApi, catchupKeys } from '@modules/catchup';
+import { plannerApi, type BucketHint } from '@modules/planner';
 
 import {
   Avatar,
@@ -25,18 +42,7 @@ import {
   DeadlineChooser,
 } from '../components';
 import type { IconProps } from '../Icons';
-import {
-  ATT_BY_COURSE,
-  COURSES,
-  COURSE_DETAIL,
-  COURSE_DETAIL_DEFAULT,
-  QUIZZES,
-  REASON_KINDS,
-  TASK_STATUS,
-  TOPIC_RESOURCES,
-  courseSwoc,
-  typeMeta,
-} from '../data/courses';
+import { featureMeta, reasonMeta, spotlightIcon, TASK_STATUS, type TaskChipKey } from '../uiMaps';
 import {
   COURSE_TONES,
   FONTS,
@@ -49,22 +55,33 @@ import {
   TEAL,
   type Tone,
 } from '../theme';
-import { TEST_SUBJECT } from '../constants';
-import { useCourseOverview, usePracticeTests, useStudyContent } from '../hooks/useCourseOverview';
+import { courseApi } from '../services/courseApi';
+import {
+  courseKeys,
+  useCourseOverview,
+  useCourseTasks,
+  usePlannedKeys,
+  usePracticeTests,
+  useStudyContent,
+  useTrackCardProgress,
+  useUnitStudyContent,
+} from '../hooks/useCourseOverview';
 import type {
   CoMaterial,
   CoPracticeTest,
+  CoSpotlight,
+  CoTopicRef,
   CourseOverview,
   CourseStackParamList,
-  Material,
   PracticeTestsInfo,
-  Quiz,
-  TopicItem,
+  SubjectRef,
+  SylUnitVM,
+  UnitStudyContent,
+  UnitTopic,
 } from '../types';
 
 type TabKey = 'overview' | 'study' | 'tasks' | 'practice' | 'grades';
 
-const STUDENT_FIRST = 'Aarav';
 const initialsOf = (name: string, strip = ''): string =>
   name
     .replace(strip, '')
@@ -74,109 +91,351 @@ const initialsOf = (name: string, strip = ''): string =>
     .join('')
     .toUpperCase();
 
-// ── API → existing-UI adapters (keep the prototype components, feed them real data) ──
-const practiceToQuizzes = (info: PracticeTestsInfo | undefined, code: string): Quiz[] => {
-  if (!info) return [];
-  const map = (t: CoPracticeTest, completed: boolean): Quiz => ({
-    id: String(t.id),
-    code,
-    title: t.name,
-    scope: t.description || t.topic_code || 'Practice',
-    qCount: t.total_questions,
-    status: completed ? 'completed' : 'active',
-    score: completed && t.performance != null ? Math.round(t.performance) : undefined,
-    correct: t.correct_questions ?? undefined,
-    total: t.total_questions,
-    when: (t.created_at || '').slice(0, 10),
-  });
-  return [
-    ...info.in_progress.map((t) => map(t, false)),
-    ...info.completed.map((t) => map(t, true)),
-  ];
+// "YYYY-MM-DD HH:MM:SS" → Date (Hermes needs the 'T' separator, not a space).
+const parseDT = (s: string): Date => new Date(s.replace(' ', 'T'));
+const fmtWhen = (s: string | null): string => {
+  if (!s) return '';
+  const d = parseDT(s);
+  if (isNaN(d.getTime())) return '';
+  return `${d.toLocaleDateString('en-US', { day: 'numeric', month: 'short' })} · ${d.toLocaleTimeString(
+    'en-US',
+    { hour: 'numeric', minute: '2-digit' },
+  )}`;
 };
 
-const apiMaterialsToMaterials = (mats: CoMaterial[] | undefined): Material[] => {
-  if (!mats) return [];
-  return mats.map((m) => {
-    const ft = (m.file_type || '').toLowerCase();
-    const isVideo = ft.includes('video');
-    return {
-      title: m.name,
-      kind: isVideo ? 'Video' : 'Document',
-      icon: isVideo ? Icon.video : Icon.docs,
-      by: m.faculty_name ?? 'Faculty',
-      mins: m.readtime,
-    };
-  });
+/** All decks (topics) of a unit, flattened across its syllabuses in order. */
+const unitTopics = (unit: UnitStudyContent | undefined): UnitTopic[] =>
+  (unit?.syllabuses ?? []).flatMap((s) => s.topics ?? []);
+
+/** The deck (topic) index inside `topics` that contains `deckId`, else -1. */
+const deckIndexOf = (topics: UnitTopic[], deckId: number | null | undefined): number =>
+  deckId == null ? -1 : topics.findIndex((t) => t.cards.some((c) => c.deck_id === deckId));
+
+// ── API → view-model helpers ──
+const materialIcon = (m: CoMaterial): ComponentType<IconProps> => {
+  const ft = (m.file_type ?? '').toLowerCase();
+  if (ft.includes('video') || ft === 'mp4' || ft === 'mov' || ft === 'webm') return Icon.play;
+  if (ft === 'pdf') return Icon.book;
+  return Icon.docs;
 };
+const materialMeta = (m: CoMaterial): string =>
+  [
+    (m.file_type ?? 'file').toUpperCase(),
+    m.readtime ? `${m.readtime} min` : null,
+    m.faculty_name?.trim() || null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+// The syllabus tree mapped for the drawer + overview syllabus card. "Topics" in the
+// UI = the syllabus_names entries (matches the web app's unit topic lists).
+const syllabusUnits = (overview: CourseOverview | undefined): SylUnitVM[] => {
+  const wl = overview?.where_u_left;
+  return (overview?.syllabus?.syllabus ?? []).map((u) => ({
+    unitId: u.unit_id,
+    name: u.unit_name,
+    pct: Math.round(u.course_completion ?? 0),
+    current: wl?.unit_id != null && wl.unit_id === u.unit_id,
+    topics: (u.syllabus_names ?? []).map((sn) => ({
+      name: sn.syllabus_name,
+      done: (sn.completion ?? 0) >= 100,
+      current: wl?.syllabus_name != null && wl.syllabus_name === sn.syllabus_name,
+    })),
+  }));
+};
+
+/** Deck-viewer launch payload — a unit's decks + which deck/card to open. */
+interface DeckOpen {
+  unitId: number;
+  topics: UnitTopic[];
+  index: number;
+  startCardId?: number | null;
+}
+
+type RootNav = { navigate: (name: string, params?: unknown) => void } | undefined;
 
 export const CourseDetailScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const route = useRoute<RouteProp<CourseStackParamList, 'CourseDetail'>>();
-  const code = route.params.code;
-  const c = COURSES.find((x) => x.code === code) ?? COURSES[0]!;
-  const tone: Tone =
-    COURSE_TONES[COURSES.findIndex((x) => x.code === c.code) % COURSE_TONES.length] ?? ORANGE;
-  const detail = COURSE_DETAIL[c.code] ?? COURSE_DETAIL_DEFAULT;
+  const params = route.params;
+  const qc = useQueryClient();
+  const profile = useSelector(selectAuthProfile);
+
+  const ref = useMemo<SubjectRef>(
+    () => ({
+      csmId: params.csmId,
+      sectionId: params.sectionId,
+      ...(params.accountId ? { accountId: params.accountId } : {}),
+    }),
+    [params.csmId, params.sectionId, params.accountId],
+  );
+  const csmId = params.csmId;
+  const tone: Tone = COURSE_TONES[(params.toneIndex ?? 0) % COURSE_TONES.length] ?? ORANGE;
   const status = TASK_STATUS(tone);
-  const courseQuizzes = QUIZZES.filter((q) => q.code === c.code);
 
-  // Real course-page data (Overview tab). Other tabs stay on fake data until their
-  // APIs exist. Uses TEST_SUBJECT until a real subjects-list provides per-course IDs.
+  // Server state. Overview drives the landing skeleton; study/practice/tasks power
+  // their tabs; the tasks query ALSO feeds the tab badge, so it fetches eagerly.
   // Errors surface via the global popup (no inline handling).
-  const { data: overview, isLoading: ovLoading } = useCourseOverview(TEST_SUBJECT);
-  const heroPct = overview?.stats?.avg_mastery ?? c.progress;
-  const heroFaculty = overview?.faculty_details?.faculty_name ?? c.faculty;
+  const { data: overview, isLoading: ovLoading } = useCourseOverview(ref);
+  const { data: study, isLoading: studyLoading } = useStudyContent(ref);
+  const { data: practice, isLoading: practiceLoading } = usePracticeTests(ref);
+  const tasksQuery = useCourseTasks(csmId, profile?.semester);
+  const plannedQuery = usePlannedKeys();
+  const trackCard = useTrackCardProgress();
 
-  const { data: study, isLoading: studyLoading } = useStudyContent(TEST_SUBJECT);
-  const { data: practice, isLoading: practiceLoading } = usePracticeTests(TEST_SUBJECT);
-  const realQuizzes = practiceToQuizzes(practice, c.code);
-  const realMaterials = apiMaterialsToMaterials(study?.materials);
+  const heroFaculty = params.faculty ?? overview?.faculty_details?.faculty_name ?? '';
+  const heroPct = Math.round(params.completionPct ?? 0);
+  const sylUnits = useMemo(() => syllabusUnits(overview), [overview]);
 
   const [tab, setTab] = useState<TabKey>('overview');
-  const [deck, setDeck] = useState<{ topics: TopicItem[]; index: number } | null>(null);
-  const [material, setMaterial] = useState<Material | null>(null);
+  const [deck, setDeck] = useState<DeckOpen | null>(null);
+  const [material, setMaterial] = useState<CoMaterial | null>(null);
   const [lbOpen, setLbOpen] = useState(false);
   const [syllabusOpen, setSyllabusOpen] = useState(false);
-  const [studySel, setStudySel] = useState<number | 'materials'>(() => {
-    const i = detail.units.findIndex((u) => u.current);
-    return i >= 0 ? i : 0;
-  });
-  const [planned, setPlanned] = useState<Record<string, string>>({});
+  // Study selection is the unit_id ('materials' for the materials panel). null until
+  // data arrives → resolved to the where-you-left unit, else the first unit.
+  const [studySel, setStudySel] = useState<number | 'materials' | null>(null);
+  // Session-local "just planned" set (instant ✓); persistent ✓ comes from plannedKeys.
+  const [plan, setPlan] = useState<Set<number>>(new Set());
   const [planPick, setPlanPick] = useState<string | null>(null);
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
   const scrollRef = useRef<ScrollView>(null);
+  // Set when navigating INTO an activity — on refocus the tasks silently refresh.
+  const openedActivityRef = useRef(false);
+
+  const wl = overview?.where_u_left;
+  const resumeUnitId = wl?.unit_id ?? null;
+  const selUnitId: number | 'materials' | null =
+    studySel ?? resumeUnitId ?? study?.units[0]?.unit_id ?? null;
+  // Prefetch the where-you-left unit so "Continue where you left off" opens instantly.
+  useUnitStudyContent(ref, resumeUnitId);
+
+  const plannedKeys = useMemo(() => new Set(plannedQuery.data ?? []), [plannedQuery.data]);
+  const isPlanned = (a: FacultyItem): boolean =>
+    plan.has(a.activityId) || plannedKeys.has(`${a.featureId}:${a.activityId}`);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (openedActivityRef.current) {
+        openedActivityRef.current = false;
+        void qc.invalidateQueries({ queryKey: courseKeys.tasks(csmId) });
+      }
+    }, [qc, csmId]),
+  );
 
   const goTab = (k: TabKey): void => {
     setTab(k);
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   };
+
+  // "Continue where you left off" → the exact deck/card from where_u_left. The unit
+  // content is usually prefetched (Study tab mounts a query for the resume unit);
+  // fall back to a one-off fetch behind the global loader.
   const openResume = (): void => {
-    const r = detail.resume;
-    let ui = detail.units.findIndex((u) => u.name === r.unit);
-    if (ui < 0) ui = detail.units.findIndex((u) => u.current);
-    if (ui < 0) ui = 0;
-    let ti = detail.units[ui]!.topics.findIndex((t) => t.name === r.topic);
-    if (ti < 0)
-      ti = Math.max(
-        0,
-        detail.units[ui]!.topics.findIndex((t) => t.current),
-      );
-    setStudySel(ui);
+    if (!wl || wl.deck_id == null || wl.unit_id == null) return;
+    const unitId = wl.unit_id;
+    setStudySel(unitId);
     setTab('study');
-    setDeck({ topics: detail.units[ui]!.topics, index: ti < 0 ? 0 : ti });
+    const open = (content: UnitStudyContent): void => {
+      const topics = unitTopics(content);
+      if (!topics.length) return;
+      const di = deckIndexOf(topics, wl.deck_id);
+      setDeck({ unitId, topics, index: di < 0 ? 0 : di, startCardId: wl.card_id ?? null });
+    };
+    const cached = qc.getQueryData<UnitStudyContent>(courseKeys.unit(csmId, unitId));
+    if (cached) {
+      open(cached);
+      return;
+    }
+    showLoader('Opening…');
+    qc.fetchQuery({
+      queryKey: courseKeys.unit(csmId, unitId),
+      queryFn: () => courseApi.getUnitStudyContent(csmId, unitId),
+    })
+      .then(open)
+      .catch((e: unknown) => {
+        if (!isOfflineError(e)) showAlert('Could not open where you left off. Please try again.');
+      })
+      .finally(hideLoader);
   };
 
+  // POST /buildTrack → seed the runner cache → open the catch-up runner (same flow
+  // as the catchup module's own picker). Used by "Start a catch-up" + spotlight.
+  const buildAndStartTrack = (topics: CoTopicRef[]): void => {
+    if (!topics.length || !ensureOnline()) return;
+    showLoader('Building your track…');
+    catchupApi
+      .buildTrack({ csm: csmId, topics })
+      .then((runner) => {
+        qc.setQueryData(catchupKeys.track(runner.id), runner);
+        void qc.invalidateQueries({ queryKey: catchupKeys.tracks() });
+        showToast('Catch-up track started');
+        (navigation.getParent() as RootNav)?.navigate('catchup', {
+          screen: 'TrackRunner',
+          params: { trackId: runner.id },
+        });
+      })
+      .catch((e: unknown) => {
+        if (!isOfflineError(e)) showAlert('Could not build the track. Please try again.');
+      })
+      .finally(hideLoader);
+  };
+
+  const onSpotlightAction = (s: CoSpotlight): void => {
+    const p = s.action?.primary;
+    const topics = p?.payload?.topics ?? [];
+    if (p?.dest === 'improve' && topics.length) {
+      buildAndStartTrack(topics);
+      return;
+    }
+    if (p?.label) showToast(p.label);
+  };
+
+  // Open a task in its own flow — transcribed from the Activity Wall's onAction so
+  // both surfaces route identically (origin 'course' returns here after submit).
+  const onTaskAction = (a: FacultyItem): void => {
+    const isCaseStudyOpen = a.featureId === 34 && a.action === 'Open';
+    const actionable = a.buttonPhase != null || isCaseStudyOpen;
+    if (!actionable) {
+      showToast(a.phaseLabel || a.action);
+      return;
+    }
+    openedActivityRef.current = true;
+    const viewResults = a.buttonPhase === 'view_results';
+    const parent = navigation.getParent() as RootNav;
+    if (viewResults) void markSeenResults(a.activityId, a.featureId).catch(() => {});
+    if (a.featureId === 1) {
+      if (viewResults) {
+        parent?.navigate('assessments', {
+          screen: 'ObjectiveResults',
+          params: { testId: a.activityId },
+        });
+        return;
+      }
+      parent?.navigate('assessments', {
+        screen: 'AssessmentsIntro',
+        params: { kind: 'obj', testId: a.activityId, origin: 'course' },
+      });
+      return;
+    }
+    if (a.featureId === 4) {
+      parent?.navigate('coding-assessment', {
+        screen: viewResults ? 'CodingAssessmentResult' : 'CodingAssessmentInstructions',
+        params: { id: String(a.activityId) },
+      });
+      return;
+    }
+    if (a.featureId === 3) {
+      parent?.navigate('subjective', {
+        screen: 'Subjective',
+        params: {
+          questionnaireId: a.activityId,
+          view: viewResults ? 'result' : undefined,
+        },
+      });
+      return;
+    }
+    if (a.featureId === 34) {
+      parent?.navigate('casestudy', {
+        screen: 'CaseStudy',
+        params: {
+          assignmentId: a.activityId,
+          selectionStart: a.selectionStart,
+          selectionEnd: a.selectionEnd,
+          startTime: a.start,
+          endTime: a.end,
+        },
+      });
+      return;
+    }
+    showToast(`${a.type} isn't available in the app yet`);
+  };
+
+  // DeadlineChooser → planner {dueDatetime, bucketHint} (IST-local, no Z, 23:59).
+  const planDeadline = (
+    label: string,
+    picked?: Date,
+  ): { dueISO: string | null; bucketHint: BucketHint } => {
+    const now = new Date();
+    const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const iso = (d: Date): string =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+        d.getDate(),
+      ).padStart(2, '0')}T23:59`;
+    const dow = today0.getDay();
+    const daysToSun = dow === 0 ? 0 : 7 - dow;
+    if (label === 'Today') return { dueISO: iso(today0), bucketHint: 'today' };
+    if (label === 'Tomorrow') {
+      const d = new Date(today0);
+      d.setDate(d.getDate() + 1);
+      return { dueISO: iso(d), bucketHint: 'tomorrow' };
+    }
+    if (label === 'This weekend') {
+      const d = new Date(today0);
+      d.setDate(d.getDate() + daysToSun);
+      return { dueISO: iso(d), bucketHint: 'this_week' };
+    }
+    if (picked) {
+      const d = new Date(picked.getFullYear(), picked.getMonth(), picked.getDate());
+      const diff = Math.round((d.getTime() - today0.getTime()) / 86400000);
+      const bucketHint: BucketHint =
+        diff <= 0 ? 'today' : diff === 1 ? 'tomorrow' : diff <= daysToSun ? 'this_week' : 'later';
+      return { dueISO: iso(d), bucketHint };
+    }
+    return { dueISO: null, bucketHint: 'today' };
+  };
+
+  // Persist the activity to My Planner (backend links it via activity_type/activity_id).
+  const addToPlan = (a: FacultyItem, label: string, picked?: Date): void => {
+    if (isPlanned(a)) return;
+    if (!ensureOnline()) return;
+    const { dueISO, bucketHint } = planDeadline(label, picked);
+    void withLoader('Adding…', () =>
+      plannerApi.insertTask({
+        title: a.title.slice(0, 250),
+        dueDatetime: dueISO,
+        timeOfDay: null,
+        bucketHint,
+        activityType: a.featureId,
+        activityId: a.activityId,
+      }),
+    )
+      .then((res) => {
+        setPlan((p) => new Set(p).add(a.activityId));
+        void qc.invalidateQueries({ queryKey: courseKeys.planned });
+        showToast(res.message || 'Added to your plan');
+      })
+      .catch((e: unknown) => {
+        if (isOfflineError(e)) return;
+        showAlert('Could not add to your plan. Please try again.');
+      });
+  };
+
+  // Fire-and-forget card telemetry (feeds where_u_left + progress).
+  const onCardSeen = (card: { id: number; deck_id: number }, secs: number): void => {
+    trackCard.mutate({
+      college_subject_mapping_id: csmId,
+      deck_id: card.deck_id,
+      topic_concept_summary_id: card.id,
+      // Cap so a backgrounded viewer doesn't report hours on one card.
+      time_spent_in_sec: Math.min(Math.max(Math.round(secs), 0), 1800),
+    });
+  };
+
+  // Deck closed → progress + where-you-left moved server-side; refresh both.
+  const onDeckClose = (): void => {
+    const unitId = deck?.unitId;
+    setDeck(null);
+    if (unitId != null) void qc.invalidateQueries({ queryKey: courseKeys.unit(csmId, unitId) });
+    void qc.invalidateQueries({ queryKey: courseKeys.overview(csmId, params.sectionId) });
+  };
+
+  const toDoCount = tasksQuery.data?.counts.phase.to_do ?? 0;
   const TABS: { k: TabKey; label: string; icon: ComponentType<IconProps>; badge?: number }[] = [
     { k: 'overview', label: 'Overview', icon: Icon.home },
     { k: 'study', label: 'Study', icon: Icon.book },
-    {
-      k: 'tasks',
-      label: 'Tasks',
-      icon: Icon.docs,
-      badge: detail.tasks.filter((t) => t.status === 'todo').length,
-    },
+    { k: 'tasks', label: 'Tasks', icon: Icon.docs, badge: toDoCount },
     { k: 'practice', label: 'Practice', icon: Icon.target },
     { k: 'grades', label: 'Analytics', icon: Icon.trend },
   ];
@@ -209,14 +468,14 @@ export const CourseDetailScreen = (): JSX.Element => {
             <Icon.chevronLeft size={17} color="#fff" />
           </Touchable>
           <View style={styles.heroAvatar}>
-            <Text style={styles.heroAvatarText}>{initialsOf(c.name)}</Text>
+            <Text style={styles.heroAvatarText}>{initialsOf(params.name)}</Text>
           </View>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.heroCode}>
-              {c.code} · {heroFaculty}
+              {[params.code, heroFaculty].filter(Boolean).join(' · ')}
             </Text>
             <Text style={styles.heroName} numberOfLines={1}>
-              {c.name}
+              {params.name}
             </Text>
           </View>
           <Touchable
@@ -275,55 +534,71 @@ export const CourseDetailScreen = (): JSX.Element => {
       <ScrollView ref={scrollRef} style={styles.flex1} showsVerticalScrollIndicator={false}>
         {tab === 'overview' ? (
           <OverviewTab
-            c={c}
-            detail={detail}
             tone={tone}
             overview={overview}
             ovLoading={ovLoading}
+            sylUnits={sylUnits}
+            tasks={tasksQuery.data}
             goTab={goTab}
             openResume={openResume}
             openSyllabus={() => setSyllabusOpen(true)}
+            onStartCatchup={buildAndStartTrack}
+            onSpotlightAction={onSpotlightAction}
           />
         ) : null}
         {tab === 'study' ? (
           <StudyTab
-            detail={detail}
             tone={tone}
-            studySel={studySel}
+            subjectRef={ref}
+            study={study}
+            studyLoading={studyLoading}
+            sylUnits={sylUnits}
+            resumeUnitId={resumeUnitId}
+            selUnitId={selUnitId}
             setStudySel={setStudySel}
             setMaterial={setMaterial}
-            setDeck={setDeck}
-            materials={study ? realMaterials : detail.materials}
-            materialsLoading={studyLoading}
+            openDeck={setDeck}
           />
         ) : null}
         {tab === 'tasks' ? (
           <TasksTab
-            detail={detail}
             tone={tone}
             status={status}
-            planned={planned}
-            setPlanned={setPlanned}
+            tasks={tasksQuery.data}
+            tasksLoading={tasksQuery.isPending}
+            isPlanned={isPlanned}
             planPick={planPick}
             setPlanPick={setPlanPick}
+            onAction={onTaskAction}
+            onPlan={addToPlan}
           />
         ) : null}
         {tab === 'practice' ? (
           <PracticeTab
-            c={c}
-            detail={detail}
             tone={tone}
-            quizzes={realQuizzes}
+            practice={practice}
+            overview={overview}
             loading={practiceLoading}
+            rank={overview?.stats?.rank ?? 0}
+            onStartAdaptive={() => {
+              (navigation.getParent() as RootNav)?.navigate('assessments', {
+                screen: 'AssessmentsIntro',
+                params: { kind: 'adp', origin: 'course' },
+              });
+            }}
             openLb={() => setLbOpen(true)}
           />
         ) : null}
         {tab === 'grades' ? (
           <AnalyticsTab
-            c={c}
-            detail={detail}
+            name={params.name}
+            code={params.code ?? null}
+            performance={params.performance ?? 0}
             tone={tone}
-            quizzes={courseQuizzes}
+            overview={overview}
+            practice={practice}
+            tasks={tasksQuery.data}
+            sylUnits={sylUnits}
             goTab={goTab}
             openLb={() => setLbOpen(true)}
           />
@@ -335,9 +610,11 @@ export const CourseDetailScreen = (): JSX.Element => {
         <DeckViewer
           topics={deck.topics}
           deckIndex={deck.index}
+          startCardId={deck.startCardId}
           tone={tone}
           insets={insets}
-          onClose={() => setDeck(null)}
+          onCardSeen={onCardSeen}
+          onClose={onDeckClose}
         />
       ) : null}
       {material ? (
@@ -349,16 +626,24 @@ export const CourseDetailScreen = (): JSX.Element => {
         />
       ) : null}
       {lbOpen ? (
-        <LeaderboardSheet course={c} tone={tone} insets={insets} onClose={() => setLbOpen(false)} />
+        <LeaderboardSheet
+          name={params.name}
+          seed={params.code ?? params.name}
+          rank={overview?.stats?.rank ?? 0}
+          you={profile?.name}
+          tone={tone}
+          insets={insets}
+          onClose={() => setLbOpen(false)}
+        />
       ) : null}
       {syllabusOpen ? (
         <SyllabusDrawer
-          detail={detail}
+          units={sylUnits}
           tone={tone}
           insets={insets}
           onClose={() => setSyllabusOpen(false)}
-          onJump={(i) => {
-            setStudySel(i);
+          onJump={(unitId) => {
+            setStudySel(unitId);
             setTab('study');
             scrollRef.current?.scrollTo({ y: 0, animated: false });
             setSyllabusOpen(false);
@@ -370,71 +655,147 @@ export const CourseDetailScreen = (): JSX.Element => {
 };
 
 // ─────────────────────────────── shared bits ───────────────────────────────
-type Detail = typeof COURSE_DETAIL_DEFAULT;
 const Eyebrow = ({ children }: { children: ReactNode }): JSX.Element => (
   <Text style={styles.eyebrow}>{children}</Text>
 );
 
+// ⚠️ MOCK (approved 2026-07-07): no announcement / next-class / office-hours /
+// schedule APIs exist yet (the web app hides these; the prototype shows them).
+// Prototype default copy ships until real endpoints land.
+const MOCK_ANNOUNCEMENT = {
+  title: 'Welcome to the course',
+  when: 'This week',
+  body: 'Materials and the weekly plan are posted here. Check the Tasks tab for what is due.',
+};
+const MOCK_NEXT_CLASS = { when: 'This week', topic: 'Next topic' };
+const MOCK_SCHEDULE = [{ day: 'Mon', time: '10:00 AM', room: 'TBA', mode: 'Lecture' }];
+const MOCK_OFFICE_HOURS = 'By appointment';
+
 // ─────────────────────────────────── OVERVIEW ───────────────────────────────
 const OverviewTab = ({
-  c,
-  detail,
   tone,
   overview,
   ovLoading,
+  sylUnits,
+  tasks,
   goTab,
   openResume,
   openSyllabus,
+  onStartCatchup,
+  onSpotlightAction,
 }: {
-  c: (typeof COURSES)[number];
-  detail: Detail;
   tone: Tone;
   overview?: CourseOverview;
   ovLoading?: boolean;
+  sylUnits: SylUnitVM[];
+  tasks?: WallPageResult;
   goTab: (k: TabKey) => void;
   openResume: () => void;
   openSyllabus: () => void;
+  onStartCatchup: (topics: CoTopicRef[]) => void;
+  onSpotlightAction: (s: CoSpotlight) => void;
 }): JSX.Element => {
-  const allTopics = detail.units.flatMap((u) => u.topics);
-  const fakeMastered = allTopics.filter((t) => t.mastery >= 80).length;
-  const fakeAvg = Math.round(
-    allTopics.reduce((s, t) => s + (t.mastery || 0), 0) / allTopics.length,
-  );
-  const nTopics = allTopics.length;
-  const sylPct = Math.round(detail.units.reduce((a, u) => a + u.pct, 0) / detail.units.length);
-  const unitsDone = detail.units.filter((u) => u.pct === 100).length;
-  const sw = courseSwoc(c.code);
-  const studied = allTopics.filter((t) => t.mastery > 0).sort((a, b) => b.mastery - a.mastery);
-  const strong = studied.slice(0, 2);
-  const weak = studied.slice(-2).reverse();
-  const pending = detail.tasks.filter((t) => t.kind === 'pending');
-
-  // Real stats from the API when available, else the fake-derived values.
   const st = overview?.stats;
-  const avg = st?.avg_mastery ?? fakeAvg;
+  const nTopics = sylUnits.reduce((a, u) => a + u.topics.length, 0);
+  const sylPct = sylUnits.length
+    ? Math.round(sylUnits.reduce((a, u) => a + u.pct, 0) / sylUnits.length)
+    : 0;
+  const unitsDone = sylUnits.filter((u) => u.pct === 100).length;
+
+  const slipping = useMemo(() => overview?.where_you_are_slipping ?? [], [overview]);
+  // "Start a catch-up" builds a track over ALL slipping topics (deduped by code).
+  const slipTopics: CoTopicRef[] = useMemo(() => {
+    const seen = new Set<string>();
+    const out: CoTopicRef[] = [];
+    for (const s of slipping) {
+      for (const t of s.action?.params?.topics ?? (s.topic ? [s.topic] : [])) {
+        if (t?.code && !seen.has(t.code)) {
+          seen.add(t.code);
+          out.push({ code: t.code, name: t.name, type: t.type });
+        }
+      }
+    }
+    return out;
+  }, [slipping]);
+
+  const strong = (overview?.strongest_topics ?? []).slice(0, 2);
+  const weak = (overview?.weakest_topics ?? []).slice(0, 2);
+  const spotlight = overview?.spotlight ?? [];
+
+  // Due soon = the wall's OPEN (ongoing) tasks, soonest first (real data); the
+  // overview's own due_soon list is the fallback shape when the wall is empty.
+  const dueSoon = useMemo(() => {
+    const open = (tasks?.items ?? [])
+      .filter((a) => a.status === 'ongoing' && a.end)
+      .sort((a, b) => parseDT(a.end!).getTime() - parseDT(b.end!).getTime())
+      .slice(0, 3)
+      .map((a) => ({ title: a.title, end: fmtWhen(a.end) }));
+    if (open.length) return open;
+    return (overview?.due_soon ?? []).slice(0, 3).map((d) => ({
+      title: String(d.title ?? d.name ?? 'Task'),
+      end: String(d.end ?? d.end_time ?? d.due ?? ''),
+    }));
+  }, [tasks, overview]);
+
   const stats = [
-    { v: `${avg}%`, l: 'avg mastery', icon: Icon.target, col: gradeColor(avg) },
     {
-      v: st ? `${st.topics_mastered}/${st.total_topics}` : `${fakeMastered}/${nTopics}`,
+      v: `${st?.avg_mastery ?? 0}%`,
+      l: 'avg mastery',
+      icon: Icon.target,
+      col: gradeColor(st?.avg_mastery ?? 0),
+    },
+    {
+      v: `${st?.topics_mastered ?? 0}/${st?.total_topics ?? nTopics}`,
       l: 'topics mastered',
       icon: Icon.check,
       col: ST.success,
     },
-    { v: `#${st?.rank ?? c.rank}`, l: 'rank in class', icon: Icon.trophy, col: ORANGE.solid },
-    { v: st?.time_spent ?? c.hours, l: 'time on course', icon: Icon.clock, col: tone.solid },
+    {
+      v: st?.rank != null ? `#${st.rank}` : '—',
+      l: 'rank in class',
+      icon: Icon.trophy,
+      col: ORANGE.solid,
+    },
+    { v: st?.time_spent || '0m', l: 'time on course', icon: Icon.clock, col: tone.solid },
   ];
 
-  // "Continue where you left off" from the API when the student has opened a card.
+  // "Continue where you left off" — only when the student HAS opened a card.
   const wl = overview?.where_u_left;
   const resume =
     wl && wl.deck_id != null
       ? {
-          topic: wl.unit_name ?? detail.resume.topic,
-          unit: wl.syllabus_name ?? detail.resume.unit,
-          card: wl.card_number ?? detail.resume.card,
-          cards: wl.total_cards ?? detail.resume.cards,
+          topic: wl.unit_name ?? 'Continue studying',
+          unit: wl.syllabus_name ?? '',
+          card: wl.card_number ?? 1,
+          cards: wl.total_cards ?? 0,
         }
-      : detail.resume;
+      : null;
+
+  // Next class: real upcoming_classes/classes_schedule rows when the backend sends
+  // them; the prototype's default copy otherwise (⚠️ MOCK, approved). Readiness is
+  // the real avg mastery — the closest available signal.
+  const nextClassApi = overview?.upcoming_classes?.[0];
+  const nextClass = nextClassApi
+    ? {
+        when: String(nextClassApi.time ?? nextClassApi.start_time ?? nextClassApi.date ?? 'Soon'),
+        topic: String(nextClassApi.topic ?? nextClassApi.mode ?? 'Class'),
+      }
+    : MOCK_NEXT_CLASS;
+  const ready = st?.avg_mastery ?? 0;
+
+  const facd = overview?.faculty_details;
+  const instructorName = facd?.faculty_name?.trim() || 'Course faculty';
+  const instructorRole = [facd?.role_name, facd?.department_full_name ?? facd?.department_name]
+    .filter(Boolean)
+    .join(' · ');
+  const schedule = (overview?.classes_schedule ?? []).length
+    ? (overview?.classes_schedule ?? []).map((d) => ({
+        day: String(d.day ?? d.date ?? ''),
+        time: String(d.time ?? d.start_time ?? ''),
+        room: String(d.room ?? d.location ?? ''),
+        mode: String(d.mode ?? d.class_type ?? 'Lecture'),
+      }))
+    : MOCK_SCHEDULE;
 
   // INITIAL landing fetch → screen-shaped skeleton that mirrors this Overview
   // layout (no centered spinner, no layout jump). Hero + tab bar stay visible
@@ -444,7 +805,7 @@ const OverviewTab = ({
     return <CourseDetailSkeleton />;
   }
 
-  const masteryRow = (t: TopicItem): JSX.Element => (
+  const masteryRow = (t: { name: string; mastery: number }): JSX.Element => (
     <View key={t.name} style={styles.mRow}>
       <Text style={styles.mName} numberOfLines={1}>
         {t.name}
@@ -458,59 +819,56 @@ const OverviewTab = ({
 
   return (
     <View style={styles.tabPad}>
-      {/* Announcement */}
+      {/* Announcement — ⚠️ MOCK copy (no API), approved */}
       <View style={[styles.announce, { borderColor: `${ORANGE.solid}33` }]}>
         <View style={styles.announceIcon}>
           <Icon.bell size={14} color={ORANGE.solid} />
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <View style={styles.rowWrap}>
-            <Text style={styles.announceTitle}>{detail.announcement.title}</Text>
+            <Text style={styles.announceTitle}>{MOCK_ANNOUNCEMENT.title}</Text>
             <Text style={[styles.announceWhen, { color: ORANGE.ink }]}>
-              {detail.announcement.when}
+              {MOCK_ANNOUNCEMENT.when}
             </Text>
           </View>
-          <Text style={styles.announceBody}>{detail.announcement.body}</Text>
+          <Text style={styles.announceBody}>{MOCK_ANNOUNCEMENT.body}</Text>
         </View>
       </View>
 
-      {/* Resume */}
-      <Touchable
-        accessibilityLabel="Continue"
-        onPress={openResume}
-        style={[styles.resume, { borderColor: `${tone.solid}33`, backgroundColor: tone.soft }]}
-      >
-        <View style={[styles.resumeIcon, { backgroundColor: tone.solid }]}>
-          <Icon.play size={19} color={inkOn(tone.solid)} />
-        </View>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={[styles.resumeKicker, { color: tone.ink }]}>
-            Continue where you left off
-          </Text>
-          <Text style={styles.resumeTopic}>{resume.topic}</Text>
-          <Text style={[styles.resumeUnit, { color: tone.ink }]}>
-            {resume.unit} · card {resume.card} of {resume.cards}
-          </Text>
-        </View>
-        <Icon.arrowRight size={18} color={tone.solid} />
-      </Touchable>
+      {/* Resume — rendered only once the backend has a where-you-left pointer */}
+      {resume ? (
+        <Touchable
+          accessibilityLabel="Continue"
+          onPress={openResume}
+          style={[styles.resume, { borderColor: `${tone.solid}33`, backgroundColor: tone.soft }]}
+        >
+          <View style={[styles.resumeIcon, { backgroundColor: tone.solid }]}>
+            <Icon.play size={19} color={inkOn(tone.solid)} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={[styles.resumeKicker, { color: tone.ink }]}>
+              Continue where you left off
+            </Text>
+            <Text style={styles.resumeTopic}>{resume.topic}</Text>
+            <Text style={[styles.resumeUnit, { color: tone.ink }]}>
+              {[resume.unit, resume.cards ? `card ${resume.card} of ${resume.cards}` : null]
+                .filter(Boolean)
+                .join(' · ')}
+            </Text>
+          </View>
+          <Icon.arrowRight size={18} color={tone.solid} />
+        </Touchable>
+      ) : null}
 
       {/* Next class */}
       <View style={styles.card}>
-        <Eyebrow>Next class · {detail.nextClass.when}</Eyebrow>
-        <Text style={styles.nextTopic}>{detail.nextClass.topic}</Text>
+        <Eyebrow>Next class · {nextClass.when}</Eyebrow>
+        <Text style={styles.nextTopic}>{nextClass.topic}</Text>
         <View style={styles.spread}>
           <Text style={styles.smallMuted}>Your readiness</Text>
-          <Text style={[styles.smallMono, { color: gradeColor(detail.nextClass.ready) }]}>
-            {detail.nextClass.ready}%
-          </Text>
+          <Text style={[styles.smallMono, { color: gradeColor(ready) }]}>{ready}%</Text>
         </View>
-        <Bar
-          value={detail.nextClass.ready}
-          color={gradeColor(detail.nextClass.ready)}
-          height={7}
-          track={T.surfaceAlt}
-        />
+        <Bar value={ready} color={gradeColor(ready)} height={7} track={T.surfaceAlt} />
         <SolidButton
           label="Prep with practice"
           tone={tone.solid}
@@ -529,10 +887,10 @@ const OverviewTab = ({
             <Text style={[styles.link, { color: tone.ink }]}>All tasks →</Text>
           </Touchable>
         </View>
-        {pending.length === 0 ? (
+        {dueSoon.length === 0 ? (
           <Text style={styles.smallMutedSoft}>Nothing due — you&apos;re clear.</Text>
         ) : (
-          pending.slice(0, 3).map((t, i) => (
+          dueSoon.map((t, i) => (
             <View key={i} style={styles.dueRow}>
               <View style={[styles.dueDot, { backgroundColor: ORANGE.solid }]} />
               <Text style={styles.dueTitle} numberOfLines={1}>
@@ -566,7 +924,7 @@ const OverviewTab = ({
           </View>
           <Text style={styles.cardHeadText}>Syllabus</Text>
           <Text style={styles.smallMutedSoft}>
-            · {detail.units.length} units · {nTopics} topics
+            · {sylUnits.length} units · {nTopics} topics
           </Text>
           <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 3 }}>
             <Text style={[styles.viewLink, { color: tone.ink }]}>View</Text>
@@ -579,12 +937,12 @@ const OverviewTab = ({
         </View>
         <Bar value={sylPct} color={tone.solid} height={7} track={T.surfaceAlt} />
         <Text style={[styles.smallMutedSoft, { marginTop: 5 }]}>
-          {unitsDone} of {detail.units.length} units complete
+          {unitsDone} of {sylUnits.length} units complete
         </Text>
       </Touchable>
 
       {/* Where you're slipping */}
-      {sw.focus.length > 0 ? (
+      {slipping.length > 0 ? (
         <View style={[styles.card, { borderColor: `${ST.warning}55` }]}>
           <View style={[styles.row, { marginBottom: 11 }]}>
             <View style={[styles.miniIcon, { backgroundColor: `${ST.warning}1f` }]}>
@@ -593,15 +951,15 @@ const OverviewTab = ({
             <Text style={styles.cardHeadText}>Where you&apos;re slipping</Text>
           </View>
           <View style={{ gap: 10 }}>
-            {sw.focus.slice(0, 3).map((f, i) => {
-              const rk = REASON_KINDS[f.reason];
+            {slipping.slice(0, 3).map((f, i) => {
+              const rk = reasonMeta(f.reason);
               const RI = rk.icon;
               return (
                 <View key={i} style={styles.slipRow}>
                   <RI size={14} color={rk.color} style={{ marginTop: 1 }} />
                   <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.slipTopic}>{f.topic}</Text>
-                    <Text style={styles.smallMutedSoft}>{f.signal}</Text>
+                    <Text style={styles.slipTopic}>{f.topic?.name ?? ''}</Text>
+                    <Text style={styles.smallMutedSoft}>{f.headline ?? ''}</Text>
                   </View>
                 </View>
               );
@@ -611,10 +969,7 @@ const OverviewTab = ({
             label="Start a catch-up"
             tone={tone.solid}
             leadingIcon={Icon.zap}
-            onPress={() => {
-              showToast('Opening catch-up track');
-              goTab('practice');
-            }}
+            onPress={() => onStartCatchup(slipTopics)}
             height={36}
             fontSize={12.5}
             style={{ marginTop: 12 }}
@@ -623,32 +978,36 @@ const OverviewTab = ({
       ) : null}
 
       {/* Strongest / Needs work */}
-      {studied.length > 0 ? (
+      {strong.length > 0 || weak.length > 0 ? (
         <>
-          <View style={styles.card}>
-            <View style={[styles.row, { marginBottom: 11 }]}>
-              <Icon.trend size={12} color={ST.success} />
-              <Text style={[styles.miniHead, { color: ST.success }]}>STRONGEST TOPICS</Text>
-            </View>
-            <View style={{ gap: 10 }}>{strong.map(masteryRow)}</View>
-          </View>
-          <View style={styles.card}>
-            <View style={[styles.spread, { marginBottom: 11 }]}>
-              <View style={styles.row}>
-                <Icon.flag size={12} color={ORANGE.solid} />
-                <Text style={[styles.miniHead, { color: ORANGE.ink }]}>NEEDS WORK</Text>
+          {strong.length > 0 ? (
+            <View style={styles.card}>
+              <View style={[styles.row, { marginBottom: 11 }]}>
+                <Icon.trend size={12} color={ST.success} />
+                <Text style={[styles.miniHead, { color: ST.success }]}>STRONGEST TOPICS</Text>
               </View>
-              <Touchable accessibilityLabel="Practice" onPress={() => goTab('practice')}>
-                <Text style={[styles.link, { color: tone.ink }]}>Practice →</Text>
-              </Touchable>
+              <View style={{ gap: 10 }}>{strong.map(masteryRow)}</View>
             </View>
-            <View style={{ gap: 10 }}>{weak.map(masteryRow)}</View>
-          </View>
+          ) : null}
+          {weak.length > 0 ? (
+            <View style={styles.card}>
+              <View style={[styles.spread, { marginBottom: 11 }]}>
+                <View style={styles.row}>
+                  <Icon.flag size={12} color={ORANGE.solid} />
+                  <Text style={[styles.miniHead, { color: ORANGE.ink }]}>NEEDS WORK</Text>
+                </View>
+                <Touchable accessibilityLabel="Practice" onPress={() => goTab('practice')}>
+                  <Text style={[styles.link, { color: tone.ink }]}>Practice →</Text>
+                </Touchable>
+              </View>
+              <View style={{ gap: 10 }}>{weak.map(masteryRow)}</View>
+            </View>
+          ) : null}
         </>
       ) : null}
 
       {/* Spotlight */}
-      {detail.spotlight.length > 0 ? (
+      {spotlight.length > 0 ? (
         <View>
           <SubHead icon={Icon.sparkles} label="Spotlight" color={tone.solid} />
           <ScrollView
@@ -656,10 +1015,17 @@ const OverviewTab = ({
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={{ gap: 10 }}
           >
-            {detail.spotlight.map((s, i) => {
-              const SI = s.icon;
+            {spotlight.map((s) => {
+              const SI = spotlightIcon(s);
+              const kind = (s.category ?? s.type ?? 'spotlight').replace(/_/g, ' ');
+              const ev = s.evidence?.[0];
               return (
-                <View key={i} style={[styles.card, styles.spotCard]}>
+                <Touchable
+                  key={s.id}
+                  accessibilityLabel={s.title}
+                  onPress={() => onSpotlightAction(s)}
+                  style={[styles.card, styles.spotCard]}
+                >
                   <View style={styles.row}>
                     <View style={[styles.miniIcon, { backgroundColor: tone.soft }]}>
                       <SI size={15} color={tone.solid} />
@@ -667,34 +1033,36 @@ const OverviewTab = ({
                     <Text
                       style={[styles.spotKind, { color: tone.ink, backgroundColor: tone.soft }]}
                     >
-                      {s.kind}
+                      {kind}
                     </Text>
                   </View>
                   <Text style={styles.spotTitle}>{s.title}</Text>
-                  <Text style={styles.spotDesc}>{s.desc}</Text>
-                  <Text style={styles.smallMutedSoft}>From {s.by}</Text>
-                </View>
+                  <Text style={styles.spotDesc}>{s.sub ?? ''}</Text>
+                  <Text style={styles.smallMutedSoft}>
+                    {ev?.label && ev?.value ? `${ev.label} · ${ev.value}` : 'From faculty'}
+                  </Text>
+                </Touchable>
               );
             })}
           </ScrollView>
         </View>
       ) : null}
 
-      {/* Instructor & schedule */}
+      {/* Instructor & schedule (office hours + fallback schedule ⚠️ MOCK, approved) */}
       <View style={styles.card}>
         <SubHead icon={Icon.user} label="Instructor & schedule" color={tone.solid} />
         <View style={[styles.row, { marginBottom: 12 }]}>
-          <Avatar initials={initialsOf(detail.instructor.name, 'Dr. ')} size={40} />
+          <Avatar initials={initialsOf(instructorName, 'Dr. ')} size={40} />
           <View style={{ minWidth: 0, flex: 1 }}>
-            <Text style={styles.instrName}>{detail.instructor.name}</Text>
-            <Text style={styles.smallMuted}>{detail.instructor.role}</Text>
+            <Text style={styles.instrName}>{instructorName}</Text>
+            <Text style={styles.smallMuted}>{instructorRole || 'Faculty'}</Text>
             <Text style={[styles.smallMonoSoft, { marginTop: 2 }]}>
-              Office hours · {detail.instructor.office}
+              Office hours · {MOCK_OFFICE_HOURS}
             </Text>
           </View>
         </View>
         <View style={{ gap: 7 }}>
-          {detail.scheduleDays.map((d, i) => (
+          {schedule.map((d, i) => (
             <View key={i} style={styles.schedRow}>
               <Text style={[styles.schedDay, { color: tone.ink }]}>{d.day}</Text>
               <Text style={styles.schedTime} numberOfLines={1}>
@@ -720,35 +1088,60 @@ const OverviewTab = ({
 
 // ─────────────────────────────────── STUDY ───────────────────────────────────
 const StudyTab = ({
-  detail,
   tone,
-  studySel,
+  subjectRef,
+  study,
+  studyLoading,
+  sylUnits,
+  resumeUnitId,
+  selUnitId,
   setStudySel,
   setMaterial,
-  setDeck,
-  materials,
-  materialsLoading,
+  openDeck,
 }: {
-  detail: Detail;
   tone: Tone;
-  studySel: number | 'materials';
+  subjectRef: SubjectRef;
+  study?: { units: { unit_id: number; unit_name: string }[]; materials: CoMaterial[] };
+  studyLoading?: boolean;
+  sylUnits: SylUnitVM[];
+  resumeUnitId: number | null;
+  selUnitId: number | 'materials' | null;
   setStudySel: (s: number | 'materials') => void;
-  setMaterial: (m: Material) => void;
-  setDeck: (d: { topics: TopicItem[]; index: number }) => void;
-  materials: Material[]; // real (getStudyContent) when available, else fake
-  materialsLoading?: boolean;
+  setMaterial: (m: CoMaterial) => void;
+  openDeck: (d: DeckOpen) => void;
 }): JSX.Element => {
-  const isMat = studySel === 'materials';
-  const u = !isMat ? detail.units[studySel] : undefined;
+  const isMat = selUnitId === 'materials';
+  const unitId = typeof selUnitId === 'number' ? selUnitId : null;
+  const units = study?.units ?? [];
+  const materials = useMemo(() => study?.materials ?? [], [study]);
+  const unitName = units.find((u) => u.unit_id === unitId)?.unit_name ?? '';
+  // Unit completion (chip check state) comes from the overview syllabus tree.
+  const unitPctById = useMemo(
+    () => Object.fromEntries(sylUnits.map((u) => [u.unitId, u.pct])),
+    [sylUnits],
+  );
 
-  const materialRow = (m: Material, i: number, compact = false): JSX.Element => {
-    const MIc = m.icon;
+  // Lazy per-unit content; the chip highlight flips instantly, the panel shows a
+  // Loader while this unit streams in (CLAUDE.md tab-switch rule).
+  const unitQuery = useUnitStudyContent(subjectRef, unitId);
+  const content = unitQuery.data;
+  const topics = useMemo(() => unitTopics(content), [content]);
+  const unitPct = Math.round(content?.unit_progress?.progress_percentage ?? 0);
+  const lastDeckId = content?.unit_progress?.last_opened_deck_id ?? null;
+
+  const unitMats = useMemo(
+    () => materials.filter((m) => m.type === 'unit_level' && m.unit_id === unitId),
+    [materials, unitId],
+  );
+
+  const materialRow = (m: CoMaterial, compact = false): JSX.Element => {
+    const MIc = materialIcon(m);
     return (
       <Touchable
-        key={i}
-        accessibilityLabel={m.title}
+        key={m.id}
+        accessibilityLabel={m.name}
         onPress={() => setMaterial(m)}
-        style={[styles.matRow, { borderColor: m.new ? `${tone.solid}55` : T.line }]}
+        style={[styles.matRow, { borderColor: T.line }]}
       >
         <View
           style={[
@@ -761,21 +1154,22 @@ const StudyTab = ({
         <View style={{ flex: 1, minWidth: 0 }}>
           <View style={styles.row}>
             <Text style={styles.matTitle} numberOfLines={1}>
-              {m.title}
+              {m.name}
             </Text>
-            {m.new ? <Text style={styles.newPill}>New</Text> : null}
           </View>
-          <Text style={styles.smallMonoSoft}>
-            {m.kind}
-            {m.mins ? ` · ${m.mins} min` : ''}
-            {m.by ? ` · ${m.by}` : ''}
-            {m.when ? ` · ${m.when}` : ''}
-          </Text>
+          <Text style={styles.smallMonoSoft}>{materialMeta(m)}</Text>
         </View>
-        {m.done ? <Icon.check size={14} color={ST.success} /> : null}
       </Touchable>
     );
   };
+
+  if (studyLoading) {
+    return (
+      <View style={styles.tabLoading}>
+        <Loader label="Loading units…" color={tone.solid} />
+      </View>
+    );
+  }
 
   return (
     <View>
@@ -786,13 +1180,15 @@ const StudyTab = ({
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.unitBar}
         >
-          {detail.units.map((un, i) => {
-            const on = studySel === i;
+          {units.map((un, i) => {
+            const on = selUnitId === un.unit_id;
+            const done = (unitPctById[un.unit_id] ?? 0) === 100;
+            const isCurrent = resumeUnitId === un.unit_id;
             return (
               <Touchable
-                key={i}
-                accessibilityLabel={un.name}
-                onPress={() => setStudySel(i)}
+                key={un.unit_id}
+                accessibilityLabel={un.unit_name}
+                onPress={() => setStudySel(un.unit_id)}
                 style={[
                   styles.unitChip,
                   on ? { backgroundColor: tone.solid, borderColor: tone.solid } : null,
@@ -802,18 +1198,17 @@ const StudyTab = ({
                   style={[
                     styles.unitChipNum,
                     {
-                      backgroundColor:
-                        un.pct === 100
-                          ? on
-                            ? 'rgba(255,255,255,0.25)'
-                            : ST.successSoft
-                          : on
-                            ? 'rgba(255,255,255,0.22)'
-                            : T.surfaceAlt,
+                      backgroundColor: done
+                        ? on
+                          ? 'rgba(255,255,255,0.25)'
+                          : ST.successSoft
+                        : on
+                          ? 'rgba(255,255,255,0.22)'
+                          : T.surfaceAlt,
                     },
                   ]}
                 >
-                  {un.pct === 100 ? (
+                  {done ? (
                     <Icon.check size={10} color={on ? '#fff' : ST.success} />
                   ) : (
                     <Text style={[styles.unitChipNumText, { color: on ? '#fff' : T.mutedSoft }]}>
@@ -822,8 +1217,13 @@ const StudyTab = ({
                   )}
                 </View>
                 <Text style={[styles.unitChipText, { color: on ? inkOn(tone.solid) : T.ink }]}>
-                  {un.name}
+                  {un.unit_name}
                 </Text>
+                {isCurrent && !on ? (
+                  <View
+                    style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: tone.solid }}
+                  />
+                ) : null}
               </Touchable>
             );
           })}
@@ -850,21 +1250,21 @@ const StudyTab = ({
             <Text style={[styles.smallMuted, { marginBottom: 14 }]}>
               Slides, readings, videos and links shared for this course.
             </Text>
-            {materialsLoading ? (
-              <View style={styles.tabLoading}>
-                <Loader label="Loading materials…" color={tone.solid} />
-              </View>
-            ) : materials.length === 0 ? (
+            {materials.length === 0 ? (
               <EmptyState title="No materials yet" body="Course materials will appear here." />
             ) : (
-              <View style={{ gap: 8 }}>{materials.map((m, i) => materialRow(m, i))}</View>
+              <View style={{ gap: 8 }}>{materials.map((m) => materialRow(m))}</View>
             )}
           </>
-        ) : u ? (
+        ) : unitQuery.isPending ? (
+          <View style={styles.tabLoading}>
+            <Loader label="Loading unit…" color={tone.solid} />
+          </View>
+        ) : (
           <>
             <View style={[styles.row, { marginBottom: 4 }]}>
-              <Text style={styles.studyH2}>{u.name}</Text>
-              {u.current ? (
+              <Text style={styles.studyH2}>{unitName}</Text>
+              {resumeUnitId === unitId ? (
                 <Text style={[styles.currentPill, { color: tone.ink, backgroundColor: tone.soft }]}>
                   Current
                 </Text>
@@ -873,185 +1273,257 @@ const StudyTab = ({
             <View style={[styles.row, { marginBottom: 16 }]}>
               <View style={{ flex: 1 }}>
                 <Bar
-                  value={u.pct}
-                  color={u.pct === 100 ? ST.success : tone.solid}
+                  value={unitPct}
+                  color={unitPct === 100 ? ST.success : tone.solid}
                   height={7}
                   track={T.surfaceAlt}
                 />
               </View>
               <Text style={styles.smallMono}>
-                {u.pct}% · {u.topics.length} decks
+                {unitPct}% · {topics.length} decks
               </Text>
             </View>
 
-            {/* Faculty materials */}
-            {(() => {
-              const facMats: Material[] = [
-                ...(u.materials ?? []),
-                ...u.topics.flatMap((t) => TOPIC_RESOURCES[t.name] ?? []),
-              ];
-              if (!facMats.length) return null;
-              return (
-                <View
-                  style={[
-                    styles.facMats,
-                    { backgroundColor: tone.soft, borderColor: `${tone.solid}33` },
-                  ]}
-                >
-                  <View style={[styles.row, { marginBottom: 11 }]}>
-                    <View style={[styles.miniIcon, { backgroundColor: '#fff' }]}>
-                      <Icon.docs size={14} color={tone.solid} />
-                    </View>
-                    <Text style={styles.cardHeadText}>Materials & resources</Text>
-                    <Text style={[styles.fromFaculty, { color: tone.ink }]}>From faculty</Text>
+            {/* Faculty materials for this unit */}
+            {unitMats.length ? (
+              <View
+                style={[
+                  styles.facMats,
+                  { backgroundColor: tone.soft, borderColor: `${tone.solid}33` },
+                ]}
+              >
+                <View style={[styles.row, { marginBottom: 11 }]}>
+                  <View style={[styles.miniIcon, { backgroundColor: '#fff' }]}>
+                    <Icon.docs size={14} color={tone.solid} />
                   </View>
-                  <View style={{ gap: 8 }}>{facMats.map((m, mi) => materialRow(m, mi, true))}</View>
+                  <Text style={styles.cardHeadText}>Materials & resources</Text>
+                  <Text style={[styles.fromFaculty, { color: tone.ink }]}>From faculty</Text>
                 </View>
-              );
-            })()}
+                <View style={{ gap: 8 }}>{unitMats.map((m) => materialRow(m, true))}</View>
+              </View>
+            ) : null}
 
             {/* Study decks */}
-            <SubHead
-              icon={Icon.layers}
-              label="Study decks"
-              eyebrow={`${u.topics.length} decks`}
-              color={tone.solid}
-            />
-            <View style={styles.grid2}>
-              {u.topics.map((t, ti) => (
-                <Touchable
-                  key={ti}
-                  accessibilityLabel={t.name}
-                  onPress={() => setDeck({ topics: u.topics, index: ti })}
-                  style={[styles.deckCard, { borderColor: t.current ? `${tone.solid}55` : T.line }]}
-                >
-                  <View
-                    style={[
-                      styles.deckStripe,
-                      {
-                        backgroundColor: t.current
-                          ? tone.solid
-                          : t.mastery > 0
-                            ? tone.solid
-                            : T.lineSoft,
-                      },
-                    ]}
-                  />
-                  <View style={styles.deckInner}>
-                    <View style={styles.spread}>
-                      <View style={[styles.deckIcon, { backgroundColor: tone.soft }]}>
-                        <Icon.layers size={17} color={tone.solid} />
-                      </View>
-                      {t.done ? (
-                        <Text
+            {topics.length === 0 ? (
+              <EmptyState title="No decks yet" body="Study decks for this unit will appear here." />
+            ) : (
+              <>
+                <SubHead
+                  icon={Icon.layers}
+                  label="Study decks"
+                  eyebrow={`${topics.length} decks`}
+                  color={tone.solid}
+                />
+                <View style={styles.grid2}>
+                  {topics.map((t, ti) => {
+                    const pct = Math.round(t.topic_progress?.progress_percentage ?? 0);
+                    const done = pct === 100;
+                    const current =
+                      !done && lastDeckId != null && t.cards.some((c) => c.deck_id === lastDeckId);
+                    const cardsCount = t.topic_progress?.total_count ?? t.cards.length;
+                    return (
+                      <Touchable
+                        key={t.topic_id}
+                        accessibilityLabel={t.topic_name}
+                        onPress={() =>
+                          unitId != null &&
+                          openDeck({
+                            unitId,
+                            topics,
+                            index: ti,
+                            startCardId: current
+                              ? (t.topic_progress?.last_opened_card_id ?? null)
+                              : null,
+                          })
+                        }
+                        style={[
+                          styles.deckCard,
+                          { borderColor: current ? `${tone.solid}55` : T.line },
+                        ]}
+                      >
+                        <View
                           style={[
-                            styles.deckTag,
-                            { color: ST.success, backgroundColor: ST.successSoft },
+                            styles.deckStripe,
+                            {
+                              backgroundColor: current
+                                ? tone.solid
+                                : pct > 0
+                                  ? tone.solid
+                                  : T.lineSoft,
+                            },
                           ]}
-                        >
-                          DONE
-                        </Text>
-                      ) : t.current ? (
-                        <Text
-                          style={[styles.deckTag, { color: tone.ink, backgroundColor: tone.soft }]}
-                        >
-                          CURRENT
-                        </Text>
-                      ) : (
-                        <Text style={styles.deckTagPlain}>Deck {ti + 1}</Text>
-                      )}
-                    </View>
-                    <Text style={styles.deckName}>{t.name}</Text>
-                    <View style={{ marginTop: 'auto' }}>
-                      <View style={[styles.spread, { marginBottom: t.mastery > 0 ? 5 : 0 }]}>
-                        <Text style={styles.smallMonoSoft}>{t.cards} cards</Text>
-                        {t.mastery > 0 ? (
-                          <Text style={[styles.smallMono, { color: gradeColor(t.mastery) }]}>
-                            {t.mastery}%
-                          </Text>
-                        ) : null}
-                      </View>
-                      {t.mastery > 0 ? (
-                        <Bar
-                          value={t.mastery}
-                          color={gradeColor(t.mastery)}
-                          height={5}
-                          track={T.surfaceAlt}
                         />
-                      ) : null}
-                    </View>
-                    <View style={[styles.row, { gap: 5 }]}>
-                      <Icon.play size={11} color={t.done ? T.muted : tone.solid} />
-                      <Text style={[styles.deckCta, { color: t.done ? T.muted : tone.ink }]}>
-                        {t.done ? 'Review' : t.current ? 'Resume' : 'Study'}
-                      </Text>
-                    </View>
-                  </View>
-                </Touchable>
-              ))}
-            </View>
+                        <View style={styles.deckInner}>
+                          <View style={styles.spread}>
+                            <View style={[styles.deckIcon, { backgroundColor: tone.soft }]}>
+                              <Icon.layers size={17} color={tone.solid} />
+                            </View>
+                            {done ? (
+                              <Text
+                                style={[
+                                  styles.deckTag,
+                                  { color: ST.success, backgroundColor: ST.successSoft },
+                                ]}
+                              >
+                                DONE
+                              </Text>
+                            ) : current ? (
+                              <Text
+                                style={[
+                                  styles.deckTag,
+                                  { color: tone.ink, backgroundColor: tone.soft },
+                                ]}
+                              >
+                                CURRENT
+                              </Text>
+                            ) : (
+                              <Text style={styles.deckTagPlain}>Deck {ti + 1}</Text>
+                            )}
+                          </View>
+                          <Text style={styles.deckName}>{t.topic_name}</Text>
+                          <View style={{ marginTop: 'auto' }}>
+                            <View style={[styles.spread, { marginBottom: pct > 0 ? 5 : 0 }]}>
+                              <Text style={styles.smallMonoSoft}>{cardsCount} cards</Text>
+                              {pct > 0 ? (
+                                <Text style={[styles.smallMono, { color: gradeColor(pct) }]}>
+                                  {pct}%
+                                </Text>
+                              ) : null}
+                            </View>
+                            {pct > 0 ? (
+                              <Bar
+                                value={pct}
+                                color={gradeColor(pct)}
+                                height={5}
+                                track={T.surfaceAlt}
+                              />
+                            ) : null}
+                          </View>
+                          <View style={[styles.row, { gap: 5 }]}>
+                            <Icon.play size={11} color={done ? T.muted : tone.solid} />
+                            <Text style={[styles.deckCta, { color: done ? T.muted : tone.ink }]}>
+                              {done ? 'Review' : current ? 'Resume' : 'Study'}
+                            </Text>
+                          </View>
+                        </View>
+                      </Touchable>
+                    );
+                  })}
+                </View>
+              </>
+            )}
           </>
-        ) : null}
+        )}
       </View>
     </View>
   );
 };
 
 // ─────────────────────────────────── TASKS ───────────────────────────────────
+// The activity wall scoped to this subject: activity_phase drives the grouping,
+// student_phase/results drive the chip, button_phase drives the action (routing
+// mirrors the Activity Wall so both surfaces behave identically).
+const taskChip = (a: FacultyItem): TaskChipKey => {
+  if (a.buttonPhase === 'view_results' || (a.resultsReleased && a.attempted)) return 'graded';
+  if (a.status === 'awaiting_results') return a.submitted || a.attempted ? 'awaiting' : 'missed';
+  if (a.status === 'completed' && !a.attempted && !a.submitted) return 'missed';
+  if (a.submitted) return 'submitted';
+  return 'todo';
+};
+
 const TasksTab = ({
-  detail,
   tone,
   status,
-  planned,
-  setPlanned,
+  tasks,
+  tasksLoading,
+  isPlanned,
   planPick,
   setPlanPick,
+  onAction,
+  onPlan,
 }: {
-  detail: Detail;
   tone: Tone;
   status: ReturnType<typeof TASK_STATUS>;
-  planned: Record<string, string>;
-  setPlanned: (fn: (p: Record<string, string>) => Record<string, string>) => void;
+  tasks?: WallPageResult;
+  tasksLoading?: boolean;
+  isPlanned: (a: FacultyItem) => boolean;
   planPick: string | null;
   setPlanPick: (k: string | null) => void;
+  onAction: (a: FacultyItem) => void;
+  onPlan: (a: FacultyItem, label: string, picked?: Date) => void;
 }): JSX.Element => {
+  const items = tasks?.items ?? [];
   const groups = [
-    { key: 'pending' as const, label: 'Due now', hint: 'open & ticking', col: ORANGE },
-    { key: 'upcoming' as const, label: 'Coming up', hint: 'not open yet', col: tone },
+    {
+      key: 'pending' as const,
+      label: 'Due now',
+      hint: 'open & ticking',
+      col: ORANGE,
+      items: items.filter((a) => a.status === 'ongoing'),
+    },
+    {
+      key: 'upcoming' as const,
+      label: 'Coming up',
+      hint: 'not open yet',
+      col: tone,
+      items: items.filter((a) => a.status === 'upcoming'),
+    },
     {
       key: 'completed' as const,
       label: 'Done',
       hint: 'submitted or graded',
       col: { ink: ST.success, soft: ST.successSoft },
+      items: items.filter((a) => a.status !== 'ongoing' && a.status !== 'upcoming'),
     },
   ];
+
+  if (tasksLoading) {
+    return (
+      <View style={styles.tabLoading}>
+        <Loader label="Loading tasks…" color={tone.solid} />
+      </View>
+    );
+  }
+  if (items.length === 0) {
+    return (
+      <View style={styles.tabPad}>
+        <EmptyState
+          title="No tasks yet"
+          body="Everything your faculty assigns for this course shows up here."
+        />
+      </View>
+    );
+  }
+
   return (
     <View style={[styles.tabPad, { gap: 18 }]}>
       {groups.map((g) => {
-        const items = detail.tasks.filter((t) => t.kind === g.key);
-        if (!items.length) return null;
+        if (!g.items.length) return null;
         return (
           <View key={g.key}>
             <View style={[styles.row, { marginBottom: 11 }]}>
               <Text style={styles.groupLabel}>{g.label}</Text>
               <Text style={[styles.groupCount, { color: g.col.ink, backgroundColor: g.col.soft }]}>
-                {items.length}
+                {g.items.length}
               </Text>
               <Text style={[styles.smallMutedSoft, { marginLeft: 'auto' }]}>{g.hint}</Text>
             </View>
             <View style={{ gap: 9 }}>
-              {items.map((t, i) => {
-                const tm = typeMeta(t.type);
+              {g.items.map((a) => {
+                const tm = featureMeta(a.featureId);
                 const TI = tm.icon;
-                const st = status[t.status];
-                const key = `${g.key}-${i}`;
-                const isAdded = !!planned[key];
+                const st = status[taskChip(a)];
+                const key = a.id;
+                const isAdded = isPlanned(a);
                 const canPlan = g.key !== 'completed';
                 const isPending = g.key === 'pending';
                 const isUpcoming = g.key === 'upcoming';
+                const actionable =
+                  a.buttonPhase != null || (a.featureId === 34 && a.action === 'Open');
+                const released = a.resultsReleased && a.score != null && a.marks != null;
                 return (
                   <View
-                    key={i}
+                    key={key}
                     style={[
                       styles.taskCard,
                       { borderColor: isPending ? `${ORANGE.solid}44` : T.line },
@@ -1063,7 +1535,7 @@ const TasksTab = ({
                       </View>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <View style={styles.rowWrap}>
-                          <Text style={styles.taskTitle}>{t.title}</Text>
+                          <Text style={styles.taskTitle}>{a.title}</Text>
                           <Text
                             style={[styles.taskStatus, { color: st.fg, backgroundColor: st.bg }]}
                           >
@@ -1071,16 +1543,16 @@ const TasksTab = ({
                           </Text>
                         </View>
                         <View style={[styles.rowWrap, { marginTop: 7 }]}>
-                          <Text style={styles.smallMonoSoft}>{t.type}</Text>
-                          {isUpcoming && t.start !== '—' ? (
+                          <Text style={styles.smallMonoSoft}>{a.type}</Text>
+                          {isUpcoming && a.start ? (
                             <View style={styles.row}>
                               <Icon.play size={10} color={tone.solid} />
                               <Text style={[styles.opensText, { color: tone.ink }]}>
-                                Opens {t.start}
+                                Opens {fmtWhen(a.start)}
                               </Text>
                             </View>
                           ) : null}
-                          {t.end !== '—' && g.key !== 'completed' ? (
+                          {a.end && g.key !== 'completed' ? (
                             <View
                               style={[
                                 styles.dueChip,
@@ -1096,25 +1568,27 @@ const TasksTab = ({
                                   { color: isPending ? ST.danger : ORANGE.ink },
                                 ]}
                               >
-                                Due {t.end}
+                                Due {fmtWhen(a.end)}
                               </Text>
                             </View>
                           ) : null}
                           {g.key === 'completed' ? (
                             <Text style={styles.smallMonoSoft}>
-                              {t.end}
-                              {t.score ? ` · ${t.score}` : ''}
+                              {fmtWhen(a.end)}
+                              {released ? ` · ${a.score}/${a.marks}` : ''}
                             </Text>
                           ) : null}
                         </View>
                       </View>
-                      {g.key === 'completed' && t.status === 'graded' ? (
-                        <Text style={styles.gradedScore}>{t.score}</Text>
+                      {g.key === 'completed' && released ? (
+                        <Text style={styles.gradedScore}>
+                          {a.score}/{a.marks}
+                        </Text>
                       ) : null}
                     </View>
-                    {canPlan ? (
-                      <View style={[styles.row, { marginTop: 11 }]}>
-                        {isAdded ? (
+                    <View style={[styles.row, { marginTop: 11 }]}>
+                      {canPlan ? (
+                        isAdded ? (
                           <View style={styles.inPlanner}>
                             <Icon.check size={12} color={ST.success} />
                             <Text style={styles.inPlannerText}>In planner</Text>
@@ -1140,34 +1614,29 @@ const TasksTab = ({
                               Plan it
                             </Text>
                           </Touchable>
-                        )}
-                        {isPending ? (
-                          <View style={{ marginLeft: 'auto' }}>
-                            <SolidButton
-                              label={t.type === 'Lab' ? 'Open' : 'Start'}
-                              tone={tone.solid}
-                              leadingIcon={t.type === 'Lab' ? Icon.code : undefined}
-                              height={34}
-                              onPress={() =>
-                                showToast(
-                                  `${t.type === 'Lab' ? 'Opening' : 'Starting'}: ${t.title}`,
-                                )
-                              }
-                            />
-                          </View>
-                        ) : (
-                          <Text style={[styles.smallMonoSoft, { marginLeft: 'auto' }]}>
-                            Not open yet
-                          </Text>
-                        )}
-                      </View>
-                    ) : null}
+                        )
+                      ) : null}
+                      {actionable ? (
+                        <View style={{ marginLeft: 'auto' }}>
+                          <SolidButton
+                            label={a.action}
+                            tone={tone.solid}
+                            leadingIcon={a.featureId === 4 ? Icon.code : undefined}
+                            height={34}
+                            onPress={() => onAction(a)}
+                          />
+                        </View>
+                      ) : (
+                        <Text style={[styles.smallMonoSoft, { marginLeft: 'auto' }]}>
+                          {isUpcoming ? 'Not open yet' : a.action}
+                        </Text>
+                      )}
+                    </View>
                     {planPick === key && !isAdded ? (
                       <DeadlineChooser
-                        onPick={(d) => {
-                          setPlanned((p) => ({ ...p, [key]: d }));
+                        onPick={(label, picked) => {
                           setPlanPick(null);
-                          showToast('Added to your plan');
+                          onPlan(a, label, picked);
                         }}
                         onCancel={() => setPlanPick(null)}
                       />
@@ -1184,212 +1653,290 @@ const TasksTab = ({
 };
 
 // ─────────────────────────────────── PRACTICE ───────────────────────────────
+// The payload no longer carries a test name/description — derive title/scope by
+// matching the test's topics against the overview syllabus (web-app behaviour).
+interface PracticeVM {
+  id: string;
+  title: string;
+  scope: string;
+  qCount: number;
+  status: 'active' | 'completed';
+  score?: number;
+  correct?: number;
+  total?: number;
+  when: string;
+}
+const practiceVMs = (
+  info: PracticeTestsInfo | undefined,
+  overview: CourseOverview | undefined,
+): PracticeVM[] => {
+  if (!info) return [];
+  const unitByTopic: Record<string, string> = {};
+  for (const u of overview?.syllabus?.syllabus ?? []) {
+    for (const sn of u.syllabus_names ?? []) {
+      for (const t of sn.topics ?? []) {
+        if (t.topic_code) unitByTopic[t.topic_code] = u.unit_name;
+        unitByTopic[String(t.topic_id)] = u.unit_name;
+      }
+    }
+  }
+  const titleFor = (t: CoPracticeTest): { title: string; scope: string } => {
+    const topics = t.topics ?? [];
+    const units = new Set(
+      topics
+        .map((tp) => unitByTopic[tp.topic_code ?? ''] ?? unitByTopic[String(tp.topic_id ?? '')])
+        .filter(Boolean),
+    );
+    const unitName = units.size === 1 ? [...units][0] : undefined;
+    const name = t.name?.trim();
+    return {
+      title: name || (topics.length ? (topics[0]!.topic_name ?? 'Practice test') : 'Practice test'),
+      scope: unitName ?? (topics.length ? `${topics.length} topics` : (t.test_type ?? 'Practice')),
+    };
+  };
+  const map = (t: CoPracticeTest, completed: boolean): PracticeVM => {
+    const { title, scope } = titleFor(t);
+    return {
+      id: String(t.id),
+      title,
+      scope,
+      qCount: t.total_questions ?? 0,
+      status: completed ? 'completed' : 'active',
+      score: completed && t.performance != null ? Math.round(t.performance) : undefined,
+      correct: t.correct_questions ?? undefined,
+      total: t.total_questions ?? undefined,
+      when: (t.created_at ?? '').slice(0, 10),
+    };
+  };
+  return [
+    ...(info.in_progress ?? []).map((t) => map(t, false)),
+    ...(info.completed ?? []).map((t) => map(t, true)),
+  ];
+};
+
 const PracticeTab = ({
-  c,
-  detail,
   tone,
-  quizzes,
+  practice,
+  overview,
   loading,
+  rank,
+  onStartAdaptive,
   openLb,
 }: {
-  c: (typeof COURSES)[number];
-  detail: Detail;
   tone: Tone;
-  quizzes: Quiz[];
+  practice?: PracticeTestsInfo;
+  overview?: CourseOverview;
   loading?: boolean;
+  rank: number;
+  onStartAdaptive: () => void;
   openLb: () => void;
-}): JSX.Element => (
-  <View style={[styles.tabPad, { gap: 16 }]}>
-    <View
-      style={[styles.practiceHint, { backgroundColor: tone.soft, borderColor: `${tone.solid}33` }]}
-    >
-      <Icon.target size={17} color={tone.solid} />
-      <Text style={styles.practiceHintText}>
-        Self-paced practice — targets your weaker topics first. Scores build readiness, never your
-        grade.
-      </Text>
-    </View>
-    <SolidButton
-      label="New practice test"
-      tone={tone.solid}
-      leadingIcon={Icon.plus}
-      height={42}
-      fontSize={13.5}
-      onPress={() => showToast('Starting a new practice test')}
-    />
-
-    <View>
-      <SubHead
-        icon={Icon.layers}
-        label="Your practice tests"
-        eyebrow={loading ? 'loading…' : `${quizzes.length} taken`}
-        color={tone.solid}
+}): JSX.Element => {
+  const quizzes = useMemo(() => practiceVMs(practice, overview), [practice, overview]);
+  const recs = practice?.recommendations ?? [];
+  return (
+    <View style={[styles.tabPad, { gap: 16 }]}>
+      <View
+        style={[
+          styles.practiceHint,
+          { backgroundColor: tone.soft, borderColor: `${tone.solid}33` },
+        ]}
+      >
+        <Icon.target size={17} color={tone.solid} />
+        <Text style={styles.practiceHintText}>
+          Self-paced practice — targets your weaker topics first. Scores build readiness, never your
+          grade.
+        </Text>
+      </View>
+      <SolidButton
+        label="New practice test"
+        tone={tone.solid}
+        leadingIcon={Icon.plus}
+        height={42}
+        fontSize={13.5}
+        onPress={onStartAdaptive}
       />
-      {loading ? (
-        <View style={styles.tabLoading}>
-          <Loader label="Loading practice tests…" color={tone.solid} />
-        </View>
-      ) : quizzes.length === 0 ? (
-        <EmptyState title="No practice tests yet" body="New tests will appear here." />
-      ) : (
-        <View style={{ gap: 10 }}>
-          {quizzes.map((qz) => {
-            const done = qz.status === 'completed';
-            const sc = done
-              ? (qz.score ?? 0) >= 80
-                ? ST.success
-                : (qz.score ?? 0) >= 60
-                  ? ST.warning
-                  : ST.danger
-              : tone.solid;
-            return (
-              <View key={qz.id} style={[styles.card, { gap: 10 }]}>
-                <View style={styles.row}>
-                  <Text style={styles.smallMonoSoft}>
-                    {qz.scope} · {qz.qCount} Qs
-                  </Text>
-                  <Text
-                    style={[
-                      styles.qzStatus,
-                      {
-                        marginLeft: 'auto',
-                        color: done ? ST.success : tone.ink,
-                        backgroundColor: done ? ST.successSoft : tone.soft,
-                      },
-                    ]}
-                  >
-                    {done ? 'Completed' : 'Active'}
-                  </Text>
-                </View>
-                <Text style={styles.qzTitle}>{qz.title}</Text>
-                <Text style={styles.smallMonoSoft}>{qz.when}</Text>
-                {done ? (
-                  <>
-                    <View style={[styles.row, { gap: 12 }]}>
-                      <Ring
-                        value={qz.score ?? 0}
-                        size={44}
-                        stroke={5}
-                        color={sc}
-                        track={T.surfaceAlt}
-                      >
-                        <Text style={[styles.smallMonoBold, { color: sc }]}>{qz.score}%</Text>
-                      </Ring>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text style={styles.qzCorrect}>
-                          {qz.correct}/{qz.total} correct
-                        </Text>
-                        <Text style={styles.smallMuted}>
-                          {(qz.score ?? 0) >= 80
-                            ? 'Strong'
-                            : (qz.score ?? 0) >= 60
-                              ? 'Keep going'
-                              : 'Revisit'}
-                        </Text>
+
+      <View>
+        <SubHead
+          icon={Icon.layers}
+          label="Your practice tests"
+          eyebrow={loading ? 'loading…' : `${quizzes.length} taken`}
+          color={tone.solid}
+        />
+        {loading ? (
+          <View style={styles.tabLoading}>
+            <Loader label="Loading practice tests…" color={tone.solid} />
+          </View>
+        ) : quizzes.length === 0 ? (
+          <EmptyState
+            title="No practice tests yet"
+            body="Start one to build readiness on your weaker topics."
+          />
+        ) : (
+          <View style={{ gap: 10 }}>
+            {quizzes.map((qz) => {
+              const done = qz.status === 'completed';
+              const sc = done
+                ? (qz.score ?? 0) >= 80
+                  ? ST.success
+                  : (qz.score ?? 0) >= 60
+                    ? ST.warning
+                    : ST.danger
+                : tone.solid;
+              return (
+                <View key={qz.id} style={[styles.card, { gap: 10 }]}>
+                  <View style={styles.row}>
+                    <Text style={styles.smallMonoSoft}>
+                      {qz.scope} · {qz.qCount} Qs
+                    </Text>
+                    <Text
+                      style={[
+                        styles.qzStatus,
+                        {
+                          marginLeft: 'auto',
+                          color: done ? ST.success : tone.ink,
+                          backgroundColor: done ? ST.successSoft : tone.soft,
+                        },
+                      ]}
+                    >
+                      {done ? 'Completed' : 'Active'}
+                    </Text>
+                  </View>
+                  <Text style={styles.qzTitle}>{qz.title}</Text>
+                  <Text style={styles.smallMonoSoft}>{qz.when}</Text>
+                  {done ? (
+                    <>
+                      <View style={[styles.row, { gap: 12 }]}>
+                        <Ring
+                          value={qz.score ?? 0}
+                          size={44}
+                          stroke={5}
+                          color={sc}
+                          track={T.surfaceAlt}
+                        >
+                          <Text style={[styles.smallMonoBold, { color: sc }]}>{qz.score}%</Text>
+                        </Ring>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={styles.qzCorrect}>
+                            {qz.correct}/{qz.total} correct
+                          </Text>
+                          <Text style={styles.smallMuted}>
+                            {(qz.score ?? 0) >= 80
+                              ? 'Strong'
+                              : (qz.score ?? 0) >= 60
+                                ? 'Keep going'
+                                : 'Revisit'}
+                          </Text>
+                        </View>
                       </View>
-                    </View>
+                      <SolidButton
+                        label="Practice again"
+                        tone={tone.solid}
+                        leadingIcon={Icon.refresh}
+                        height={36}
+                        fontSize={12.5}
+                        onPress={onStartAdaptive}
+                      />
+                    </>
+                  ) : (
                     <SolidButton
-                      label="Practice again"
+                      label="Start"
                       tone={tone.solid}
-                      leadingIcon={Icon.refresh}
+                      leadingIcon={Icon.play}
                       height={36}
                       fontSize={12.5}
-                      onPress={() => showToast('Practising again')}
+                      onPress={onStartAdaptive}
                     />
-                  </>
-                ) : (
-                  <SolidButton
-                    label="Start"
-                    tone={tone.solid}
-                    leadingIcon={Icon.play}
-                    height={36}
-                    fontSize={12.5}
-                    onPress={() => showToast('Starting practice test')}
-                  />
-                )}
-              </View>
-            );
-          })}
-        </View>
-      )}
-    </View>
+                  )}
+                </View>
+              );
+            })}
+          </View>
+        )}
+      </View>
 
-    <View>
-      <SubHead
-        icon={Icon.sparkles}
-        label="Recommended for you"
-        eyebrow="targets weak topics"
-        color={tone.solid}
-      />
-      <View style={{ gap: 10 }}>
-        {detail.practice.map((p, i) => {
-          const PI = p.kind === 'Code' ? Icon.code : p.kind === 'Cards' ? Icon.layers : Icon.target;
-          return (
-            <Touchable
-              key={i}
-              accessibilityLabel={p.title}
-              onPress={() => showToast(`Practising: ${p.title}`)}
-              style={[styles.card, { gap: 10, borderColor: p.weak ? `${ORANGE.solid}55` : T.line }]}
-            >
-              <View style={styles.row}>
-                <View style={[styles.deckIcon, { backgroundColor: tone.soft }]}>
-                  <PI size={16} color={tone.solid} />
+      <View>
+        <SubHead
+          icon={Icon.sparkles}
+          label="Recommended for you"
+          eyebrow="targets weak topics"
+          color={tone.solid}
+        />
+        {recs.length === 0 && !loading ? (
+          <EmptyState
+            title="No recommendations yet"
+            body="Recommendations appear as your weak topics are identified."
+          />
+        ) : (
+          <View style={{ gap: 10 }}>
+            {recs.map((p) => (
+              <Touchable
+                key={p.id}
+                accessibilityLabel={p.title}
+                onPress={onStartAdaptive}
+                style={[
+                  styles.card,
+                  { gap: 10, borderColor: p.focus ? `${ORANGE.solid}55` : T.line },
+                ]}
+              >
+                <View style={styles.row}>
+                  <View style={[styles.deckIcon, { backgroundColor: tone.soft }]}>
+                    <Icon.target size={16} color={tone.solid} />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.recTitle}>{p.title}</Text>
+                    <Text style={[styles.smallMonoSoft, { textTransform: 'uppercase' }]}>
+                      Quiz · {p.topic_count ?? p.topics?.length ?? 0} topics
+                    </Text>
+                  </View>
+                  {p.focus ? (
+                    <Text
+                      style={[
+                        styles.focusPill,
+                        { color: ORANGE.ink, backgroundColor: ORANGE.soft },
+                      ]}
+                    >
+                      Focus
+                    </Text>
+                  ) : null}
                 </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.recTitle}>{p.title}</Text>
-                  <Text style={[styles.smallMonoSoft, { textTransform: 'uppercase' }]}>
-                    {p.kind} · {p.items} items
-                  </Text>
-                </View>
-                {p.weak ? (
-                  <Text
-                    style={[styles.focusPill, { color: ORANGE.ink, backgroundColor: ORANGE.soft }]}
-                  >
-                    Focus
-                  </Text>
-                ) : null}
-              </View>
-              {p.accuracy != null ? (
+                {p.reason ? <Text style={styles.smallMuted}>{p.reason}</Text> : null}
                 <View>
                   <View style={[styles.spread, { marginBottom: 4 }]}>
-                    <Text style={styles.smallMuted}>Best accuracy</Text>
-                    <Text style={[styles.smallMono, { color: gradeColor(p.accuracy) }]}>
-                      {p.accuracy}%
+                    <Text style={styles.smallMuted}>Weakest topic mastery</Text>
+                    <Text style={[styles.smallMono, { color: gradeColor(p.weakest_mastery ?? 0) }]}>
+                      {p.weakest_mastery ?? 0}%
                     </Text>
                   </View>
                   <Bar
-                    value={p.accuracy}
-                    color={gradeColor(p.accuracy)}
+                    value={p.weakest_mastery ?? 0}
+                    color={gradeColor(p.weakest_mastery ?? 0)}
                     height={6}
                     track={T.surfaceAlt}
                   />
                 </View>
-              ) : (
-                <Text style={styles.smallMutedSoft}>Not attempted yet</Text>
-              )}
-              <View style={[styles.row, { gap: 5 }]}>
-                <Icon.play size={11} color={tone.solid} />
-                <Text style={[styles.deckCta, { color: tone.ink }]}>
-                  {p.accuracy != null ? 'Practice again' : 'Start practice'}
-                </Text>
-              </View>
-            </Touchable>
-          );
-        })}
+                <View style={[styles.row, { gap: 5 }]}>
+                  <Icon.play size={11} color={tone.solid} />
+                  <Text style={[styles.deckCta, { color: tone.ink }]}>Take test</Text>
+                </View>
+              </Touchable>
+            ))}
+          </View>
+        )}
       </View>
-    </View>
 
-    {/* Leaderboard entry */}
-    <LbEntry c={c} tone={tone} onPress={openLb} />
-  </View>
-);
+      {/* Leaderboard entry */}
+      <LbEntry rank={rank} tone={tone} onPress={openLb} />
+    </View>
+  );
+};
 
 const LbEntry = ({
-  c,
+  rank,
   tone,
   onPress,
 }: {
-  c: (typeof COURSES)[number];
+  rank: number;
   tone: Tone;
   onPress: () => void;
 }): JSX.Element => {
@@ -1404,7 +1951,9 @@ const LbEntry = ({
       </View>
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={styles.lbEntryTitle}>Subject leaderboard</Text>
-        <Text style={styles.lbEntrySub}>You&apos;re ranked #{c.rank} in your section</Text>
+        <Text style={styles.lbEntrySub}>
+          {rank > 0 ? `You're ranked #${rank} in your section` : 'See how your section stacks up'}
+        </Text>
       </View>
       <Icon.arrowRight size={18} color="#fff" />
     </Touchable>
@@ -1415,45 +1964,47 @@ const LbEntry = ({
 const accColor = (a: number): string => (a >= 75 ? ST.success : a >= 50 ? ST.warning : ST.danger);
 
 const AnalyticsTab = ({
-  c,
-  detail,
+  name,
+  code,
+  performance,
   tone,
-  quizzes,
+  overview,
+  practice,
+  tasks,
+  sylUnits,
   goTab,
   openLb,
 }: {
-  c: (typeof COURSES)[number];
-  detail: Detail;
+  name: string;
+  code: string | null;
+  performance: number;
   tone: Tone;
-  quizzes: typeof QUIZZES;
+  overview?: CourseOverview;
+  practice?: PracticeTestsInfo;
+  tasks?: WallPageResult;
+  sylUnits: SylUnitVM[];
   goTab: (k: TabKey) => void;
   openLb: () => void;
 }): JSX.Element => {
   const data = useMemo(() => {
-    const totPct = Math.round(
-      (detail.grades.reduce((s, g) => s + g.score / g.max, 0) / detail.grades.length) * 100,
-    );
-    const att = ATT_BY_COURSE[c.code] ?? { pct: 85, present: 20, total: 24 };
+    const st = overview?.stats;
+
+    // Real graded items from the activity wall (score/marks once results release).
+    const grades = (tasks?.items ?? [])
+      .filter((a) => a.resultsReleased && a.score != null && a.marks != null && a.marks > 0)
+      .slice(0, 5)
+      .map((a) => ({ name: a.title, score: a.score!, max: a.marks! }));
+    // Running average: graded items when any exist, else the getCourses performance stat.
+    const totPct = grades.length
+      ? Math.round((grades.reduce((s, g) => s + g.score / g.max, 0) / grades.length) * 100)
+      : Math.round(performance);
+
+    // ⚠️ MOCK (approved): attendance / participation / time-spent / leaderboard
+    // points have NO backing API (the web app derives the same values client-side).
+    const att = { pct: 85, present: 20, total: 24 };
     const attTrend = [82, 88, 79, 90, 84, att.pct];
-    const allTopics = detail.units.flatMap((u) => u.topics);
-    const studied = allTopics.filter((t) => t.mastery > 0);
-    const avgMastery = studied.length
-      ? Math.round(studied.reduce((s, t) => s + t.mastery, 0) / studied.length)
-      : 0;
-    const topicsDone = allTopics.filter((t) => t.done).length;
-    const ranked = [...allTopics]
-      .filter((t) => t.mastery > 0)
-      .sort((a, b) => b.mastery - a.mastery);
-    const weak = [...allTopics]
-      .filter((t) => t.mastery > 0 && t.mastery < 50)
-      .sort((a, b) => a.mastery - b.mastery);
-    const strong = ranked.filter((t) => t.mastery >= 75);
-    const notStarted = allTopics.filter((t) => t.mastery === 0);
-    const cq = quizzes.filter((q) => q.status === 'completed');
-    const practiceAvg = cq.length
-      ? Math.round(cq.reduce((s, q) => s + (q.score ?? 0), 0) / cq.length)
-      : null;
-    const h = c.code.split('').reduce((a, ch) => a + ch.charCodeAt(0), 0);
+    const seed = code ?? name;
+    const h = seed.split('').reduce((a, ch) => a + ch.charCodeAt(0), 0);
     const participation = {
       posts: 3 + (h % 6),
       doubts: 2 + (h % 4),
@@ -1468,11 +2019,30 @@ const AnalyticsTab = ({
       { l: 'Reading', v: 20 + (h % 8), col: ORANGE.solid },
       { l: 'Assignments', v: 14, col: T.mutedSoft },
     ];
+
+    // Topic mastery — strongest + weakest merged (deduped by code), real values.
+    const merged = new Map<string, { name: string; mastery: number }>();
+    for (const t of [...(overview?.strongest_topics ?? []), ...(overview?.weakest_topics ?? [])])
+      if (!merged.has(t.code)) merged.set(t.code, { name: t.name, mastery: t.mastery });
+    const ranked = [...merged.values()].sort((a, b) => b.mastery - a.mastery);
+    const weak = ranked.filter((t) => t.mastery > 0 && t.mastery < 50).reverse();
+    const strong = ranked.filter((t) => t.mastery >= 75);
+    const totalTopics = st?.total_topics ?? sylUnits.reduce((a, u) => a + u.topics.length, 0);
+    const topicsDone = st?.topics_mastered ?? 0;
+    const avgMastery = st?.avg_mastery ?? 0;
+    const studiedCount = ranked.filter((t) => t.mastery > 0).length;
+    const notStartedCount = Math.max(0, totalTopics - studiedCount);
+
+    const cq = (practice?.completed ?? []).filter((q) => q.performance != null);
+    const practiceAvg = cq.length
+      ? Math.round(cq.reduce((s, q) => s + (q.performance ?? 0), 0) / cq.length)
+      : null;
+
     const kpis = [
       {
         v: `${totPct}%`,
         l: 'Performance',
-        s: c.grade ? `proj. ${c.grade}` : 'running avg',
+        s: 'running avg',
         col: gradeColor(totPct),
         ic: Icon.trend,
       },
@@ -1491,7 +2061,7 @@ const AnalyticsTab = ({
         ic: Icon.target,
       },
       {
-        v: `${topicsDone}/${allTopics.length}`,
+        v: `${topicsDone}/${totalTopics}`,
         l: 'Reading',
         s: `${avgMastery}% mastery`,
         col: tone.solid,
@@ -1505,6 +2075,7 @@ const AnalyticsTab = ({
         ic: Icon.bell,
       },
     ];
+    const hasPending = (tasks?.items ?? []).some((a) => a.status === 'ongoing');
     const swoc: Record<string, string[]> = {
       S: [
         strong[0] && `Strong grasp of ${strong[0].name}`,
@@ -1519,18 +2090,18 @@ const AnalyticsTab = ({
         avgMastery < 50 && `Overall mastery still building`,
       ].filter(Boolean) as string[],
       O: [
-        notStarted.length > 0 &&
-          `${notStarted.length} topic${notStarted.length > 1 ? 's' : ''} not started yet`,
+        notStartedCount > 0 &&
+          `${notStartedCount} topic${notStartedCount > 1 ? 's' : ''} not started yet`,
         weak[0] && `Targeted practice can lift weak topics fast`,
         `Stay ahead on upcoming units before finals`,
       ].filter(Boolean) as string[],
       C: [
         att.pct < 82 && `Hold attendance above 75%`,
-        detail.tasks.some((t) => t.status === 'todo') && `Pending tasks competing for time`,
+        hasPending && `Pending tasks competing for time`,
         `Higher-order questions in finals`,
       ].filter(Boolean) as string[],
     };
-    const myRank = c.rank || 6;
+    const myRank = st?.rank || 6;
     const LB_NAMES = [
       'Aisha Khan',
       'Rohan Verma',
@@ -1551,7 +2122,7 @@ const AnalyticsTab = ({
     }));
     const lbMe = {
       rank: myRank,
-      name: `${STUDENT_FIRST} M. (you)`,
+      name: 'You',
       pts: 980 - myRank * 30 - (h % 9),
       me: true,
     };
@@ -1560,12 +2131,13 @@ const AnalyticsTab = ({
       : [...lbTop, lbMe];
     return {
       totPct,
+      grades,
       att,
       attTrend,
-      allTopics,
       ranked,
       weak,
-      notStarted,
+      notStartedCount,
+      studiedCount,
       cq,
       practiceAvg,
       participation,
@@ -1577,7 +2149,7 @@ const AnalyticsTab = ({
       myRank,
       lbRows,
     };
-  }, [c, detail, quizzes, tone]);
+  }, [overview, practice, tasks, sylUnits, performance, code, name, tone]);
 
   const SW = [
     { k: 'S', label: 'Strengths', col: ST.success, soft: ST.successSoft, ic: Icon.trophy },
@@ -1635,13 +2207,11 @@ const AnalyticsTab = ({
           </Ring>
           <View>
             <Text style={styles.instrName}>Running average</Text>
-            <Text style={styles.smallMuted}>
-              {detail.grades.length} graded items{c.grade ? ` · projected ${c.grade}` : ''}
-            </Text>
+            <Text style={styles.smallMuted}>Across {data.grades.length} graded items</Text>
           </View>
         </View>
         <View style={{ gap: 10 }}>
-          {detail.grades.map((g, i) => {
+          {data.grades.map((g, i) => {
             const pct = Math.round((g.score / g.max) * 100);
             return (
               <View key={i}>
@@ -1649,7 +2219,6 @@ const AnalyticsTab = ({
                   <Text style={[styles.gradeName, { flex: 1 }]} numberOfLines={1}>
                     {g.name}
                   </Text>
-                  <Text style={styles.smallMonoSoft}>{g.weight}</Text>
                   <Text style={[styles.gradeScore, { color: gradeColor(pct) }]}>
                     {g.score}/{g.max}
                   </Text>
@@ -1711,7 +2280,7 @@ const AnalyticsTab = ({
         <SubHead
           icon={Icon.target}
           label="Topic analysis"
-          eyebrow={`${data.ranked.length} studied · ${data.notStarted.length} not started`}
+          eyebrow={`${data.studiedCount} studied · ${data.notStartedCount} not started`}
           color={tone.solid}
         />
         <View style={{ gap: 10 }}>
@@ -1744,11 +2313,11 @@ const AnalyticsTab = ({
         <SubHead
           icon={Icon.layers}
           label="Unit analysis"
-          eyebrow={`${detail.units.filter((u) => u.pct === 100).length}/${detail.units.length} complete`}
+          eyebrow={`${sylUnits.filter((u) => u.pct === 100).length}/${sylUnits.length} complete`}
           color={tone.solid}
         />
         <View style={{ gap: 11 }}>
-          {detail.units.map((u, i) => {
+          {sylUnits.map((u, i) => {
             const cc = u.pct === 100 ? ST.success : u.pct > 0 ? tone.solid : T.mutedSoft;
             return (
               <View key={i}>
@@ -1981,36 +2550,29 @@ const AnalyticsTab = ({
         </View>
       </View>
 
-      {/* Course outcomes */}
-      <View style={styles.card}>
-        <SubHead
-          icon={Icon.grad}
-          label="Course outcomes"
-          eyebrow="CO attainment"
-          color={tone.solid}
-        />
-        <View style={{ gap: 12 }}>
-          {detail.outcomes.map((o, i) => (
-            <View key={i}>
-              <View style={[styles.coRow, { marginBottom: 6 }]}>
-                <Text style={[styles.coCode, { color: tone.ink, backgroundColor: tone.soft }]}>
-                  {o.code}
-                </Text>
-                <Text style={styles.coText}>{o.text}</Text>
-                <Text style={[styles.smallMono, { color: gradeColor(o.attainment) }]}>
-                  {o.attainment}%
-                </Text>
+      {/* Course outcomes — real COs; the API has no attainment %, so no bars */}
+      {(overview?.course_outcomes ?? []).length > 0 ? (
+        <View style={styles.card}>
+          <SubHead
+            icon={Icon.grad}
+            label="Course outcomes"
+            eyebrow="what you'll be able to do"
+            color={tone.solid}
+          />
+          <View style={{ gap: 12 }}>
+            {(overview?.course_outcomes ?? []).map((o) => (
+              <View key={o.id}>
+                <View style={styles.coRow}>
+                  <Text style={[styles.coCode, { color: tone.ink, backgroundColor: tone.soft }]}>
+                    CO{o.id}
+                  </Text>
+                  <Text style={styles.coText}>{o.title}</Text>
+                </View>
               </View>
-              <Bar
-                value={o.attainment}
-                color={gradeColor(o.attainment)}
-                height={5}
-                track={T.surfaceAlt}
-              />
-            </View>
-          ))}
+            ))}
+          </View>
         </View>
-      </View>
+      ) : null}
     </View>
   );
 };

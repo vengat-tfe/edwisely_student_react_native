@@ -1,5 +1,5 @@
-// Syllabus side-drawer — transcribed from prototype. Accordion of units → topics,
-// with "study this unit" jumping into the deck viewer.
+// Syllabus side-drawer — transcribed from prototype. Accordion of units → topics
+// (the overview syllabus tree), with "study this unit" jumping into the Study tab.
 import { useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { EdgeInsets } from 'react-native-safe-area-context';
@@ -8,33 +8,33 @@ import { Touchable } from '@core/components';
 
 import { Icon } from '../Icons';
 import { FONTS, serifBold, ST, T, type Tone } from '../theme';
-import type { CourseDetail } from '../types';
+import type { SylUnitVM } from '../types';
 import { GradientBg, SolidButton } from './atoms';
 
 export const SyllabusDrawer = ({
-  detail,
+  units,
   tone,
   insets,
   onJump,
   onClose,
 }: {
-  detail: CourseDetail;
+  units: SylUnitVM[];
   tone: Tone;
   // Real device insets, passed from the parent (a Modal is a separate native root
   // where reading insets returns 0).
   insets: EdgeInsets;
-  onJump: (unitIndex: number) => void;
+  onJump: (unitId: number) => void;
   onClose: () => void;
 }): JSX.Element => {
   const [openU, setOpenU] = useState(() => {
-    const i = detail.units.findIndex((u) => u.current);
+    const i = units.findIndex((u) => u.current);
     return i >= 0 ? i : 0;
   });
   const [hw, setHw] = useState(0);
-  const nTopics = detail.units.reduce((a, u) => a + u.topics.length, 0);
-  const sylPct = Math.round(detail.units.reduce((a, u) => a + u.pct, 0) / detail.units.length);
-  const unitsDone = detail.units.filter((u) => u.pct === 100).length;
-  const topicsDone = detail.units.flatMap((u) => u.topics).filter((t) => t.done).length;
+  const nTopics = units.reduce((a, u) => a + u.topics.length, 0);
+  const sylPct = units.length ? Math.round(units.reduce((a, u) => a + u.pct, 0) / units.length) : 0;
+  const unitsDone = units.filter((u) => u.pct === 100).length;
+  const topicsDone = units.flatMap((u) => u.topics).filter((t) => t.done).length;
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
@@ -59,7 +59,7 @@ export const SyllabusDrawer = ({
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.headTitle}>Syllabus</Text>
                 <Text style={styles.headSub}>
-                  {detail.units.length} units · {nTopics} topics
+                  {units.length} units · {nTopics} topics
                 </Text>
               </View>
               <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.closeBtn}>
@@ -69,7 +69,7 @@ export const SyllabusDrawer = ({
             <View style={{ marginTop: 12 }}>
               <View style={styles.progRow}>
                 <Text style={styles.progLabel}>
-                  {unitsDone}/{detail.units.length} units · {topicsDone}/{nTopics} topics done
+                  {unitsDone}/{units.length} units · {topicsDone}/{nTopics} topics done
                 </Text>
                 <Text style={styles.progPct}>{sylPct}%</Text>
               </View>
@@ -84,7 +84,7 @@ export const SyllabusDrawer = ({
             contentContainerStyle={[styles.outline, { paddingBottom: insets.bottom + 12 }]}
             showsVerticalScrollIndicator={false}
           >
-            {detail.units.map((u, i) => {
+            {units.map((u, i) => {
               const cc = u.pct >= 100 ? ST.success : u.pct > 0 ? tone.solid : T.mutedSoft;
               const on = openU === i;
               return (
@@ -152,7 +152,6 @@ export const SyllabusDrawer = ({
                               <Text style={[styles.currentTag, { color: tone.ink }]}>CURRENT</Text>
                             ) : null}
                             {t.done ? <Icon.check size={12} color={ST.success} /> : null}
-                            <Text style={styles.topicCards}>{t.cards}c</Text>
                           </View>
                         ))}
                       </View>
@@ -162,7 +161,7 @@ export const SyllabusDrawer = ({
                         leadingIcon={Icon.play}
                         height={34}
                         fontSize={12.5}
-                        onPress={() => onJump(i)}
+                        onPress={() => onJump(u.unitId)}
                       />
                     </View>
                   ) : null}

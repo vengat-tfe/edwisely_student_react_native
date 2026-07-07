@@ -9,16 +9,57 @@ import { apiFor } from '@core/api';
 import { pickByEnv } from '@core/config/env';
 
 import type {
+  ApiCourseListItem,
   ApiEnvelope,
+  CourseListItem,
   CourseOverview,
   PracticeTestsInfo,
   StudyContent,
   SubjectRef,
   TrackCardInput,
+  UnitStudyContent,
 } from '../types';
 
 const LAMBDA = 'https://gz2jn716ig.execute-api.ap-south-1.amazonaws.com';
 const coursePage = apiFor(pickByEnv({ staging: `${LAMBDA}/test`, production: `${LAMBDA}/prod` }));
+
+// Dashboard-v2 lambda — hosts GET /getCourses (the "my subjects" list the whole page
+// hangs off). Same host is bound in dashboard/activitywall; each module keeps its own
+// scoped client per CONVENTIONS (no cross-module service imports for a one-liner).
+const DASH = 'https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com';
+const dashApi = apiFor(pickByEnv({ staging: `${DASH}/test`, production: `${DASH}/prod` }));
+
+// Concept-summary audio lambda (deck "Listen"). Separate gateway from the course page.
+const AUDIO = 'https://7d22tqyvtf.execute-api.ap-south-1.amazonaws.com';
+const audioApi = apiFor(pickByEnv({ staging: `${AUDIO}/test`, production: `${AUDIO}/prod` }));
+
+// getCourses `data` arrives as either a bare array or { courses: [...] } — normalize.
+const asCourseArray = (
+  data: ApiCourseListItem[] | { courses?: ApiCourseListItem[] } | null | undefined,
+): ApiCourseListItem[] => (Array.isArray(data) ? data : (data?.courses ?? []));
+
+const num = (v: unknown, fallback = 0): number =>
+  typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+
+const mapCourse = (c: ApiCourseListItem): CourseListItem => {
+  const acct = c.college_account_details?.[0];
+  return {
+    csmId: c.college_subject_mapping_id,
+    sectionId: c.section_id,
+    sectionName: c.section_name?.trim() || null,
+    semesterId: typeof c.semester_id === 'number' ? c.semester_id : null,
+    elective: c.elective === 1,
+    name: (c.subject_name ?? 'Course').trim(),
+    code: c.subject_code?.trim() || null, // ⚠️ null in live data — never substitute csmId
+    unitsCount: num(c.units_count),
+    topicsCount: num(c.topics_count),
+    accountId: typeof acct?.college_account_id === 'number' ? acct.college_account_id : null,
+    faculty: acct?.faculty_name?.trim() || null,
+    completionPct: Math.round(num(c.stats?.course_completion_percentage)),
+    participation: Math.round(num(c.stats?.participation)),
+    performance: Math.round(num(c.stats?.performance)),
+  };
+};
 
 const subjectParams = ({ csmId, sectionId, accountId }: SubjectRef): Record<string, number> => ({
   college_subject_mapping_id: csmId,
@@ -27,10 +68,27 @@ const subjectParams = ({ csmId, sectionId, accountId }: SubjectRef): Record<stri
 });
 
 export const courseApi = {
+  // GET /getCourses (dashboard lambda) → the student's subjects with the id triple every
+  // other endpoint needs. `semesterId` omitted → backend uses the current semester.
+  getCourses: (semesterId?: number): Promise<CourseListItem[]> =>
+    dashApi
+      .get<ApiEnvelope<ApiCourseListItem[] | { courses?: ApiCourseListItem[] }>>('/getCourses', {
+        params: semesterId != null ? { semester_id: String(semesterId) } : {},
+      })
+      .then((res) => asCourseArray(res.data).map(mapCourse)),
+
   // GET /getCourseOverview → syllabus tree, where-you-left, faculty, outcomes, stats.
   getOverview: (ref: SubjectRef): Promise<CourseOverview> =>
     coursePage
       .get<ApiEnvelope<CourseOverview>>('/getCourseOverview', { params: subjectParams(ref) })
+      .then((res) => res.data),
+
+  // GET /getUnitStudyContent → one unit's syllabuses → topics (decks) → HTML cards.
+  getUnitStudyContent: (csmId: number, unitId: number): Promise<UnitStudyContent> =>
+    coursePage
+      .get<ApiEnvelope<UnitStudyContent>>('/getUnitStudyContent', {
+        params: { college_subject_mapping_id: csmId, unit_id: unitId },
+      })
       .then((res) => res.data),
 
   // GET /getStudyContent → units → topics → cards/simulations + materials.
@@ -50,4 +108,22 @@ export const courseApi = {
   // POST /trackCardProgress → records time on a card (feeds where_u_left). Fire-and-forget.
   trackCardProgress: (input: TrackCardInput): Promise<unknown> =>
     coursePage.post<ApiEnvelope<unknown>>('/trackCardProgress', input).then((res) => res.data),
+
+  // POST /concept_summary/generateConceptSummaryAudio (audio lambda) → mp3 url for a
+  // card's summary in the chosen language. tcs_id = the card's `id`.
+  generateConceptSummaryAudio: (
+    tcsId: number,
+    language: string,
+    forceRegenerate = false,
+  ): Promise<string | null> =>
+    audioApi
+      .post<ApiEnvelope<{ audio_url?: string | null; url?: string | null }>>(
+        '/concept_summary/generateConceptSummaryAudio',
+        {
+          tcs_id: tcsId,
+          force_regenerate: forceRegenerate,
+          language,
+        },
+      )
+      .then((res) => res.data?.audio_url ?? res.data?.url ?? null),
 };

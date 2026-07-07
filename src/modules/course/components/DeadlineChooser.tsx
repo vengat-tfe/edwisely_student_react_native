@@ -14,7 +14,8 @@ export const DeadlineChooser = ({
   onPick,
   onCancel,
 }: {
-  onPick: (label: string) => void;
+  /** Quick label ("Today"/"Tomorrow"/"This weekend") — or a display label + the raw Date. */
+  onPick: (label: string, date?: Date) => void;
   onCancel: () => void;
 }): JSX.Element => {
   const [showPicker, setShowPicker] = useState(false);
@@ -48,6 +49,7 @@ export const DeadlineChooser = ({
           setShowPicker(false);
           onPick(
             date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+            date,
           );
         }}
         onCancel={() => setShowPicker(false)}

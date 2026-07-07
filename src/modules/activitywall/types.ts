@@ -53,6 +53,12 @@ export interface FacultyItem {
   submitted: boolean;
   graded: boolean;
   resultsReleased: boolean;
+  /** Marks scored (only meaningful once results_released). */
+  score: number | null;
+  /** Score as a percentage (only meaningful once results_released). */
+  scorePercentage: number | null;
+  /** Total marks for the activity. */
+  marks: number | null;
   /**
    * button_phase — backend-computed CTA (start_test / resume_test / view_results) or null when
    * there is no actionable button. Routing + "is this tappable?" both key off this.

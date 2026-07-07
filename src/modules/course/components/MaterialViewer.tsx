@@ -1,14 +1,42 @@
-// Full-screen material viewer (video / link / document) — transcribed from prototype.
-import { Linking, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+// Full-screen material viewer — prototype chrome around REAL files (S3 file_url):
+//   • images (png/jpg/…)  → <Image contain>
+//   • PDFs                → downloaded to cache, rendered via react-native-pdf
+//                           (Android renders only page 1 without explicit sizing)
+//   • video               → WebView (HTML5 player)
+//   • office docs/other   → Google Docs viewer in a WebView, with an external-open
+//                           fallback (pattern mirrors subjective/FileViewer.tsx)
+// "Mark done" is local-only — there's no material-progress API yet (⚠️ MOCK, approved).
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Image, Linking, Modal, StyleSheet, Text, View } from 'react-native';
+import * as FileSystem from 'expo-file-system';
+import Pdf from 'react-native-pdf';
+import { WebView } from 'react-native-webview';
 import type { EdgeInsets } from 'react-native-safe-area-context';
 
-import { Touchable } from '@core/components';
-import { showToast } from '@core/utils';
+import { DialogHost, ToastHost, Touchable } from '@core/components';
+import { ensureOnline, showToast } from '@core/utils';
 
 import { Icon } from '../Icons';
 import { FONTS, T, type Tone } from '../theme';
-import type { Material } from '../types';
+import type { CoMaterial } from '../types';
 import { GhostButton, SolidButton } from './atoms';
+
+const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'heic'];
+const VIDEO_EXTS = ['mp4', 'mov', 'webm', 'm4v', '3gp', 'mkv'];
+// react-native-pdf on Android needs explicit width/height; inset the page inside its frame.
+const PDF_PAD = 10;
+
+const extOf = (m: CoMaterial): string => {
+  const ft = (m.file_type ?? '').toLowerCase().trim();
+  if (ft) return ft;
+  const clean = (m.file_url ?? '').split(/[?#]/)[0] ?? '';
+  const dot = clean.lastIndexOf('.');
+  return dot >= 0 ? clean.slice(dot + 1).toLowerCase() : '';
+};
+const cacheNameFor = (url: string): string => {
+  const base = (url.split(/[?#]/)[0] ?? '').split('/').pop() ?? 'file.pdf';
+  return 'course-material-' + (base.replace(/[^\w.-]+/g, '_') || 'file.pdf');
+};
 
 export const MaterialViewer = ({
   material: m,
@@ -16,38 +44,180 @@ export const MaterialViewer = ({
   insets,
   onClose,
 }: {
-  material: Material;
+  material: CoMaterial;
   tone: Tone;
   // Real device insets, passed from the parent (a Modal is a separate native root
   // where reading insets returns 0).
   insets: EdgeInsets;
   onClose: () => void;
 }): JSX.Element => {
-  const MIc = m.icon ?? Icon.docs;
-  const isVideo = m.kind === 'Video';
-  const isLink = m.kind === 'Link';
+  const [pdfLocal, setPdfLocal] = useState<string | null>(null);
+  const [pdfError, setPdfError] = useState(false);
+  const [imgError, setImgError] = useState(false);
+  const [pageSize, setPageSize] = useState({ w: 0, h: 0 });
+  // No material-progress API yet — "Mark done" is a local visual state (⚠️ MOCK).
+  const [done, setDone] = useState(false);
+
+  const ext = extOf(m);
+  const isImage = IMAGE_EXTS.includes(ext);
+  const isPdf = ext === 'pdf';
+  const isVideo = VIDEO_EXTS.includes(ext) || ext.includes('video');
+  const url = m.file_url;
+
+  const meta = [
+    (m.file_type ?? 'file').toUpperCase(),
+    m.readtime ? `${m.readtime} min` : null,
+    m.faculty_name?.trim() || null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const HIcon = isVideo ? Icon.play : isPdf ? Icon.book : Icon.docs;
+
+  // Remote PDF → download to cache first, then render natively (reliable on both
+  // platforms; avoids content-type mismatches).
+  useEffect(() => {
+    if (!isPdf || !url) {
+      setPdfLocal(null);
+      setPdfError(false);
+      return;
+    }
+    let cancelled = false;
+    setPdfLocal(null);
+    setPdfError(false);
+    (async () => {
+      try {
+        const dl = await FileSystem.downloadAsync(
+          url,
+          FileSystem.cacheDirectory + cacheNameFor(url),
+        );
+        if (!cancelled) setPdfLocal(dl.uri);
+      } catch {
+        if (!cancelled) setPdfError(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [url, isPdf]);
+
+  const openExternally = (): void => {
+    if (!ensureOnline()) return;
+    void Linking.openURL(url).catch(() => showToast('Could not open the file'));
+  };
+
+  const fallback = (label: string): JSX.Element => (
+    <View style={styles.fallback}>
+      <View style={[styles.linkIcon, { backgroundColor: tone.soft }]}>
+        <Icon.docs size={26} color={tone.solid} />
+      </View>
+      <Text style={styles.linkTitle}>{m.name}</Text>
+      <Text style={styles.linkDesc}>{label}</Text>
+      <SolidButton
+        label="Open externally"
+        tone={tone.solid}
+        onPress={openExternally}
+        trailingIcon={Icon.arrowRight}
+        height={40}
+        fontSize={13.5}
+      />
+    </View>
+  );
+
+  const body = ((): JSX.Element => {
+    if (isImage) {
+      // Faculty uploads are presigned S3 links that can EXPIRE (403) — fall back.
+      if (imgError) return fallback('We couldn’t load this image — the link may have expired.');
+      return (
+        <Image
+          source={{ uri: url }}
+          style={styles.fill}
+          resizeMode="contain"
+          onError={() => setImgError(true)}
+        />
+      );
+    }
+    if (isPdf) {
+      if (pdfError) return fallback('We couldn’t load this PDF.');
+      return (
+        <View
+          style={styles.pdfFrame}
+          onLayout={(e) => {
+            const { width, height } = e.nativeEvent.layout;
+            setPageSize((p) => (p.w === width && p.h === height ? p : { w: width, h: height }));
+          }}
+        >
+          {pdfLocal && pageSize.w > PDF_PAD * 2 ? (
+            <Pdf
+              source={{ uri: pdfLocal, cache: true }}
+              onError={() => setPdfError(true)}
+              trustAllCerts={false}
+              horizontal={false}
+              enablePaging={false}
+              enableAnnotationRendering={false}
+              spacing={8}
+              // Explicit width/height — Android renders only page 1 without them.
+              style={{
+                width: pageSize.w - PDF_PAD * 2,
+                height: pageSize.h - PDF_PAD * 2,
+                margin: PDF_PAD,
+                backgroundColor: '#fff',
+              }}
+            />
+          ) : (
+            <View style={styles.center}>
+              <ActivityIndicator color={tone.solid} />
+            </View>
+          )}
+        </View>
+      );
+    }
+    if (isVideo) {
+      return (
+        <WebView
+          source={{ uri: url }}
+          style={styles.fill}
+          allowsInlineMediaPlayback
+          allowsFullscreenVideo
+          startInLoadingState
+          renderLoading={() => (
+            <View style={[styles.center, StyleSheet.absoluteFillObject]}>
+              <ActivityIndicator color={tone.solid} />
+            </View>
+          )}
+        />
+      );
+    }
+    // Office docs & anything else — Google's viewer needs a public URL.
+    const viewer = `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(url)}`;
+    return (
+      <WebView
+        source={{ uri: viewer }}
+        style={styles.fill}
+        startInLoadingState
+        renderLoading={() => (
+          <View style={[styles.center, StyleSheet.absoluteFillObject]}>
+            <ActivityIndicator color={tone.solid} />
+          </View>
+        )}
+        renderError={() => fallback('Preview isn’t available for this file type.')}
+      />
+    );
+  })();
+
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.root}>
         <View style={[styles.header, { paddingTop: insets.top + 14 }]}>
           <View style={[styles.hIcon, { backgroundColor: tone.soft }]}>
-            <MIc size={17} color={tone.solid} />
+            <HIcon size={17} color={tone.solid} />
           </View>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.hTitle} numberOfLines={1}>
-              {m.title}
+              {m.name}
             </Text>
-            <Text style={styles.hMeta}>
-              {m.kind}
-              {m.mins ? ` · ${m.mins} min` : ''}
-              {m.by ? ` · ${m.by}` : ''}
-            </Text>
+            <Text style={styles.hMeta}>{meta}</Text>
           </View>
-          <Touchable
-            accessibilityLabel="Download"
-            onPress={() => showToast('Download started')}
-            style={styles.iconBtn}
-          >
+          <Touchable accessibilityLabel="Download" onPress={openExternally} style={styles.iconBtn}>
             <Icon.download size={15} color={T.muted} />
           </Touchable>
           <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.iconBtn}>
@@ -55,57 +225,13 @@ export const MaterialViewer = ({
           </Touchable>
         </View>
 
-        <ScrollView
-          style={styles.flex1}
-          contentContainerStyle={[styles.body, isLink ? styles.bodyCenter : null]}
-          showsVerticalScrollIndicator={false}
-        >
-          {isVideo ? (
-            <View style={styles.video}>
-              <View style={styles.playCircle}>
-                <Icon.play size={24} color="#fff" />
-              </View>
-              <Text style={styles.videoTime}>{m.mins ?? 10}:00</Text>
-            </View>
-          ) : isLink ? (
-            <View style={{ alignItems: 'center', paddingVertical: 20, paddingHorizontal: 10 }}>
-              <View style={[styles.linkIcon, { backgroundColor: tone.soft }]}>
-                <Icon.docs size={26} color={tone.solid} />
-              </View>
-              <Text style={styles.linkTitle}>External resource</Text>
-              <Text style={styles.linkDesc}>This opens an external reading in your browser.</Text>
-              <SolidButton
-                label="Open link"
-                tone={tone.solid}
-                onPress={() =>
-                  void Linking.openURL('https://example.com').catch(() =>
-                    showToast('Could not open the link'),
-                  )
-                }
-                trailingIcon={Icon.arrowRight}
-                height={40}
-                fontSize={13.5}
-              />
-            </View>
-          ) : (
-            <View style={{ gap: 12 }}>
-              {[0, 1].map((pg) => (
-                <View key={pg} style={styles.page}>
-                  <View style={[styles.pageTitleBar, { backgroundColor: tone.soft }]} />
-                  {[92, 100, 84, 96, 70, 100, 60].map((w, r) => (
-                    <View key={r} style={[styles.pageLine, { width: `${w}%` }]} />
-                  ))}
-                </View>
-              ))}
-            </View>
-          )}
-        </ScrollView>
+        <View style={styles.flex1}>{body}</View>
 
         <View style={[styles.footer, { paddingBottom: insets.bottom + 14 }]}>
           <Text style={styles.footerNote}>
-            {m.done ? 'Marked as done' : 'Mark as done once you finish'}
+            {done ? 'Marked as done' : 'Mark as done once you finish'}
           </Text>
-          {m.done ? (
+          {done ? (
             <GhostButton
               label="Done"
               tone={tone}
@@ -118,10 +244,14 @@ export const MaterialViewer = ({
               label="Mark done"
               tone={tone.solid}
               height={36}
-              onPress={() => showToast('Marked as done')}
+              onPress={() => setDone(true)}
             />
           )}
         </View>
+        {/* JS overlays render BELOW a native Modal — mount extra hosts INSIDE so
+            offline alerts/toasts show above this sheet (CLAUDE.md overlay rule). */}
+        <ToastHost />
+        <DialogHost />
       </View>
     </Modal>
   );
@@ -130,6 +260,9 @@ export const MaterialViewer = ({
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: T.bg },
   flex1: { flex: 1 },
+  fill: { flex: 1, backgroundColor: T.bg },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  pdfFrame: { flex: 1, backgroundColor: T.bg },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -164,31 +297,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  body: { padding: 18 },
-  bodyCenter: { flexGrow: 1, justifyContent: 'center' },
-  video: {
-    width: '100%',
-    aspectRatio: 16 / 9,
-    borderRadius: 14,
-    backgroundColor: '#252A39',
+  fallback: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  playCircle: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: 'rgba(255,255,255,0.16)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  videoTime: {
-    position: 'absolute',
-    bottom: 11,
-    left: 13,
-    fontSize: 11,
-    fontFamily: FONTS.mono,
-    color: 'rgba(255,255,255,0.7)',
+    paddingVertical: 20,
+    paddingHorizontal: 24,
   },
   linkIcon: {
     width: 56,
@@ -198,7 +312,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 14,
   },
-  linkTitle: { fontSize: 14.5, fontFamily: FONTS.sansBold, color: T.ink, marginBottom: 6 },
+  linkTitle: {
+    fontSize: 14.5,
+    fontFamily: FONTS.sansBold,
+    color: T.ink,
+    marginBottom: 6,
+    textAlign: 'center',
+  },
   linkDesc: {
     fontSize: 12.5,
     color: T.muted,
@@ -206,16 +326,6 @@ const styles = StyleSheet.create({
     marginBottom: 16,
     textAlign: 'center',
   },
-  page: {
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: T.line,
-    borderRadius: 10,
-    padding: 22,
-    aspectRatio: 1 / 1.3,
-  },
-  pageTitleBar: { width: '55%', height: 13, borderRadius: 4, marginBottom: 16 },
-  pageLine: { height: 8, borderRadius: 3, backgroundColor: T.surfaceAlt, marginBottom: 10 },
   footer: {
     flexDirection: 'row',
     alignItems: 'center',
