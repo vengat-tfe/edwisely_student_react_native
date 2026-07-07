@@ -20,8 +20,10 @@ export interface Question {
   score: number;
   /** Previously-submitted text answer (resume) — from getSubjectiveTest.answer. */
   savedAnswer?: string;
-  /** Previously-uploaded answer file URL (resume) — from getSubjectiveTest.answer_url. */
-  savedFileUrl?: string;
+  /** Previously-uploaded answer file URLs (resume) — from getSubjectiveTest.answer_url.
+   *  Shown READ-ONLY on the test screen (already on the server, can't be deleted);
+   *  newly picked files add on top and stay deletable. */
+  savedFileUrls?: string[];
 }
 
 export interface ExamSection {
@@ -64,6 +66,12 @@ export interface Exam {
   tabSwitchThreshold: number;
   /** True → tab-switch monitoring is off (no warn popup / record / auto-submit). */
   disableTabSwitch: boolean;
+  /** True → copy/paste is blocked in the answer field (proctoring_config.disable_copy_paste). */
+  disableCopyPaste: boolean;
+  /** True when the app actually monitors/logs behaviour (tab switch, focus loss).
+   *  False for open-book assessments (proctoring off) — drives the instructions note
+   *  so we don't claim "monitored / tab switches logged" when nothing is monitored. */
+  monitored: boolean;
   /** True when the student has prior progress and is resuming a started attempt. */
   resume: boolean;
   /** Seconds left on the whole-test timer (== full duration on a fresh start). */
@@ -141,7 +149,9 @@ export interface ApiQuestion {
   instructions?: string;
   question_img?: string | null;
   answer?: string | null;
-  answer_url?: string | null;
+  /** Previously-uploaded answer file URL(s). The backend returns an ARRAY (one entry
+   *  per uploaded file); older shapes may send a single string. */
+  answer_url?: string[] | string | null;
   time_taken?: number | null;
   /** Per-question time limit in SECONDS. */
   timelimit?: number;
@@ -158,7 +168,8 @@ export interface ApiSection {
 
 /** Proctoring flags the backend wants the client to enforce. */
 export interface ApiProctoringConfig {
-  disable_copy_paste?: number;
+  /** Truthy (`true` or `1`) = block copy/paste in the answer field. */
+  disable_copy_paste?: number | boolean;
   force_fullscreen?: number;
   lock_tab?: number;
   mode?: string;
@@ -275,6 +286,8 @@ export interface ApiSubjectiveResultsData {
   answer_sheet_url?: string | null;
   sections?: ApiResultSection[];
   ai_eval_enabled?: number;
+  /** Proctoring events logged during the attempt (tab switches, full-screen exits …). */
+  proctor_actions?: { action?: string; time_stamp?: string }[];
 }
 
 /** One graded (or pending) question in the results view model. */
@@ -321,4 +334,17 @@ export interface SubjectiveResult {
   grade: string | null;
   /** Questions grouped by section/part (each part is rendered separately). */
   sections: ResultSection[];
+  /** Proctoring events recorded during the attempt (from proctor_actions), newest
+   *  first — shown as an integrity log on the results screen. */
+  proctorActions: ProctorLogEntry[];
+}
+
+/** One proctoring event row on the results screen. */
+export interface ProctorLogEntry {
+  /** Raw action code, e.g. "tab_switch". */
+  action: string;
+  /** Human-readable description, e.g. "Switched away from the test". */
+  label: string;
+  /** Formatted timestamp, e.g. "6 Jul 2026 · 11:54". */
+  at: string;
 }

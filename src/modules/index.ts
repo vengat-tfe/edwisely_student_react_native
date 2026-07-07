@@ -15,10 +15,13 @@ import attendanceModule from '@modules/attendance';
 import assignmentModule from '@modules/assignment';
 import authModule from '@modules/auth';
 import caseStudyModule from '@modules/casestudy';
+import catchupModule from '@modules/catchup';
 import challengesModule from '@modules/challenges';
 import courseModule from '@modules/course';
 import dashboardModule from '@modules/dashboard';
 import gocodeModule from '@modules/gocode';
+import helpModule from '@modules/help';
+import outcomesModule from '@modules/outcomes';
 import personalityModule from '@modules/personality';
 import plannerModule from '@modules/planner';
 import profileModule from '@modules/profile';
@@ -42,6 +45,8 @@ export const ALL_MODULES: ModuleDefinition[] = [
   attendanceModule,
   courseModule,
   gocodeModule,
+  catchupModule,
+  outcomesModule,
   assignmentModule,
   plannerModule,
   timetableModule,
@@ -49,5 +54,6 @@ export const ALL_MODULES: ModuleDefinition[] = [
   assessmentsModule,
   codingAssessmentModule,
   activitywallModule,
+  helpModule,
   sampleModule,
 ];

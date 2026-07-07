@@ -4,7 +4,7 @@
 // lives in ONE place (`map`), so any backend shape drift is a one-function fix.
 import { apiFor } from '@core/api';
 
-import type { ActivityStatus, FacultyItem } from '../types';
+import type { ActivityStatus, ButtonPhase, FacultyItem } from '../types';
 
 // student_base from the "Edwisely — v2 Dashboard APIs" Postman collection.
 const wall = apiFor('https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/test');
@@ -32,6 +32,14 @@ interface RawActivity {
   time_limit?: number | null;
   questions_count?: number | null;
   marks?: number | null;
+  // Phase model (split): activity lifecycle · student progress · the CTA to show. Legacy single
+  // `phase`/`phase_label` kept optional for the backend transition window.
+  activity_phase?: string;
+  activity_phase_label?: string;
+  student_phase?: string | null;
+  student_phase_label?: string | null;
+  button_phase?: ButtonPhase | null;
+  button_phase_label?: string | null;
   phase?: string;
   phase_label?: string;
   attempted?: boolean;
@@ -84,11 +92,23 @@ const mapCounts = (c?: RawCounts): WallCounts => ({
   },
 });
 
-/** Resolve the CTA label from phase + attempt/result flags. */
-const actionFor = (a: RawActivity): string => {
+// button_phase → the internal short CTA the legacy code used (kept only for the LEGACY fallback
+// path below; the new path shows the backend's own button_phase_label).
+const BTN_FALLBACK: Record<ButtonPhase, string> = {
+  start_test: 'Start Test',
+  resume_test: 'Resume Test',
+  view_results: 'View Results',
+};
+
+/**
+ * LEGACY CTA resolver — only used when the backend hasn't sent the split phase fields yet.
+ * Returns the old single-string action; `deriveButtonPhase` maps it to the new enum for routing.
+ */
+const legacyActionFor = (a: RawActivity): string => {
   switch (a.phase) {
     case 'ongoing':
-      return a.attempted && !a.submitted ? 'Resume' : 'Start';
+      if (a.submitted) return 'Submitted';
+      return a.attempted ? 'Resume' : 'Start';
     case 'upcoming':
       return 'Upcoming';
     case 'pending_review':
@@ -102,30 +122,58 @@ const actionFor = (a: RawActivity): string => {
       return 'Open';
   }
 };
+const legacyButtonPhase = (action: string): ButtonPhase | null =>
+  action === 'Start'
+    ? 'start_test'
+    : action === 'Resume'
+      ? 'resume_test'
+      : action === 'View Result'
+        ? 'view_results'
+        : null;
 
-const map = (a: RawActivity): FacultyItem => ({
-  id: String(a.activity_id),
-  activityId: a.activity_id,
-  featureId: a.feature_id,
-  type: a.display_name ?? 'Activity',
-  from: (a.faculty_name ?? '').trim() || 'Faculty',
-  course: a.subject_name ?? '',
-  courseId: a.college_subject_mapping_id,
-  title: a.activity_name ?? '',
-  start: a.start_time ?? null,
-  end: a.end_time ?? null,
-  selectionStart: a.selection_deadline_start ?? null,
-  selectionEnd: a.selection_deadline_end ?? null,
-  mins: a.time_limit ? Math.round(a.time_limit / 60) : null,
-  questions: a.questions_count ?? null,
-  status: (a.phase as ActivityStatus) ?? 'completed',
-  phaseLabel: a.phase_label ?? '',
-  attempted: !!a.attempted,
-  submitted: !!a.submitted,
-  graded: !!a.graded,
-  resultsReleased: !!a.results_released,
-  action: actionFor(a),
-});
+const map = (a: RawActivity): FacultyItem => {
+  // Prefer the split phase fields; fall back to the legacy single `phase` during the transition.
+  const hasSplit = a.activity_phase != null || a.button_phase !== undefined;
+  const status = (a.activity_phase ?? a.phase ?? 'completed') as ActivityStatus;
+  // Pill = the ACTIVITY lifecycle label; button = the STUDENT CTA / state label.
+  const activityLabel = a.activity_phase_label ?? a.phase_label ?? '';
+  const buttonPhase: ButtonPhase | null = hasSplit
+    ? (a.button_phase ?? null)
+    : legacyButtonPhase(legacyActionFor(a));
+  const action = hasSplit
+    ? buttonPhase
+      ? (a.button_phase_label ?? BTN_FALLBACK[buttonPhase])
+      : // Non-actionable: for an upcoming activity the lifecycle ("Upcoming") reads better than
+        // the student state ("Not Attempted"); otherwise the student state is the useful info.
+        status === 'upcoming'
+        ? activityLabel
+        : (a.student_phase_label ?? activityLabel)
+    : legacyActionFor(a);
+  return {
+    id: String(a.activity_id),
+    activityId: a.activity_id,
+    featureId: a.feature_id,
+    type: a.display_name ?? 'Activity',
+    from: (a.faculty_name ?? '').trim() || 'Faculty',
+    course: a.subject_name ?? '',
+    courseId: a.college_subject_mapping_id,
+    title: a.activity_name ?? '',
+    start: a.start_time ?? null,
+    end: a.end_time ?? null,
+    selectionStart: a.selection_deadline_start ?? null,
+    selectionEnd: a.selection_deadline_end ?? null,
+    mins: a.time_limit ? Math.round(a.time_limit / 60) : null,
+    questions: a.questions_count ?? null,
+    status,
+    phaseLabel: activityLabel,
+    attempted: !!a.attempted,
+    submitted: !!a.submitted,
+    graded: !!a.graded,
+    resultsReleased: !!a.results_released,
+    buttonPhase,
+    action,
+  };
+};
 
 export interface WallParams {
   /** all = everything · to_do = upcoming+ongoing not attempted · graded = attempted/ended. */

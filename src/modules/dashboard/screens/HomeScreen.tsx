@@ -67,14 +67,20 @@ const ROUTE: Record<string, string> = {
   projects: 'projects',
   attendance: 'attendance',
   gocode: 'gocode',
+  catchup: 'catchup',
+  outcomes: 'outcomes',
   profile: 'profile',
+  help: 'help',
 };
 
 // Which Home section(s) a visit to a given target can change → refetched (silently) ONLY
 // when the student comes back from that specific target. Targets not listed here (personality,
 // projects, profile, …) have no matching Home section, so returning refetches nothing.
 const ROUTE_SECTION: Record<string, string[]> = {
-  planner: ['my_planner'],
+  // Adding/completing a task in the planner changes both the planner list AND the `tasks_due`
+  // KPI in the stats row → refetch both silently on return (else the count stayed stale until
+  // the app was restarted).
+  planner: ['my_planner', 'stats'],
   wall: ['faculty_feed', 'live_activity'],
   challenges: ['challenges'],
   timetable: ['today_timetable'],
@@ -228,6 +234,12 @@ export const HomeScreen = (): JSX.Element => {
   // (feature 3) → the subjective test; Case Studies (feature 34) → the case-study flow.
   // Anything else (or missing ids) falls back to the full Activity Wall list.
   const openActivity = (activityId?: number, featureId?: number, action?: string): void => {
+    // Non-actionable states (backend button_phase was null → these labels): don't navigate into
+    // the flow — e.g. an already-Submitted test must NOT re-open the answering screen. Just toast.
+    if (action === 'Submitted' || action === 'Upcoming' || action === 'Closed') {
+      showToast(action);
+      return;
+    }
     const parent = navigation.getParent() as
       | { navigate: (n: string, p?: unknown) => void }
       | undefined;
@@ -254,7 +266,8 @@ export const HomeScreen = (): JSX.Element => {
       }
       parent?.navigate('assessments', {
         screen: 'AssessmentsIntro',
-        params: { kind: 'obj', testId: activityId },
+        // origin → Submitted's "Back to assessments" returns here (the dashboard).
+        params: { kind: 'obj', testId: activityId, origin: 'dashboard' },
       });
       return;
     }
@@ -506,7 +519,7 @@ export const HomeScreen = (): JSX.Element => {
                   <Text style={styles.upnextEnd}>{focus.end}</Text>
                 </View>
                 <View style={styles.upnextDivider} />
-                <View style={{ flex: 1 }}>
+                <View style={styles.upnextMid}>
                   <Text style={styles.upnextCourse} numberOfLines={1}>
                     {focus.course}
                   </Text>
@@ -518,7 +531,9 @@ export const HomeScreen = (): JSX.Element => {
                     </Text>
                     <View style={styles.roomRow}>
                       <Icon.flag size={11} color={T.mutedSoft} />
-                      <Text style={styles.roomText}>{focus.room}</Text>
+                      <Text style={styles.roomText} numberOfLines={1}>
+                        {focus.room}
+                      </Text>
                     </View>
                   </View>
                 </View>
@@ -923,12 +938,14 @@ const FacultyCard = ({ a, onPress }: { a: FacultyItem; onPress: () => void }): J
               <Text style={styles.facMetaText}>{a.mins} min</Text>
             </View>
           ) : null}
-          {a.questions != null ? (
+          {/* CSM-S01: Case Studies (feature 34) have no questions — hide the count for them. */}
+          {a.questions != null && a.featureId !== 34 ? (
             <View style={styles.facMeta}>
               <Icon.docs size={10} color={T.mutedSoft} />
               <Text style={styles.facMetaText}>{a.questions} questions</Text>
             </View>
           ) : null}
+          {/* Faculty name always leads left on its own line (see facFrom). */}
           <Text style={styles.facFrom}>{a.from}</Text>
         </View>
       </View>
@@ -1218,6 +1235,10 @@ const styles = StyleSheet.create({
   upnextStart: { fontSize: 19, fontFamily: FONTS.monoBold, color: T.ink, lineHeight: 20 },
   upnextEnd: { fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 2 },
   upnextDivider: { width: 1, alignSelf: 'stretch', backgroundColor: T.lineSoft },
+  // minWidth:0 lets this flex column actually shrink (RN flex children default to min-width:auto,
+  // which was pushing the course/room past the countdown pill → overlap). Pairs with countdown's
+  // flexShrink:0 so the pill always keeps its full width and the middle yields instead.
+  upnextMid: { flex: 1, minWidth: 0 },
   upnextCourse: { fontSize: 14.5, fontFamily: FONTS.sansBold, color: T.ink },
   upnextMeta: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
   modeChip: {
@@ -1230,8 +1251,8 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     overflow: 'hidden',
   },
-  roomRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  roomText: { fontSize: 11.5, color: T.muted },
+  roomRow: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1, minWidth: 0 },
+  roomText: { fontSize: 11.5, color: T.muted, flexShrink: 1 },
   countdown: {
     fontSize: 10.5,
     fontFamily: FONTS.monoBold,
@@ -1239,6 +1260,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     borderRadius: 999,
     overflow: 'hidden',
+    flexShrink: 0,
   },
   // faculty
   facCard: {
@@ -1295,7 +1317,10 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   facMetaText: { fontSize: 10, fontFamily: FONTS.monoMedium, color: T.muted },
-  facFrom: { fontSize: 10, color: T.mutedSoft, marginLeft: 'auto' },
+  // Faculty name always leads left on its OWN line (width:100% forces it to wrap below the meta
+  // chips) — consistent across cards with chips (Objective) and without (Case Studies). Was
+  // marginLeft:'auto', which right-aligned it whenever meta chips were present.
+  facFrom: { fontSize: 10, color: T.mutedSoft, width: '100%', marginTop: 1 },
   facAction: {
     flexDirection: 'row',
     alignItems: 'center',

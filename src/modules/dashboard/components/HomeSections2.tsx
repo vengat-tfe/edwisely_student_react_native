@@ -437,7 +437,7 @@ export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): J
       ) : null}
       <Touchable
         accessibilityLabel="Insights log"
-        onPress={() => go('', 'Insights log & outcomes — coming soon')}
+        onPress={() => go('outcomes')}
         style={styles.insLog}
       >
         <Icon.trend size={12} color={T.muted} />

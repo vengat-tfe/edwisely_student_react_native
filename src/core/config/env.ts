@@ -33,8 +33,20 @@ export interface Env {
   apiBaseUrl: string;
   /** College ids the active brand serves (= flavor.collegeIds). */
   collegeIds: number[];
+  /** Freshdesk Help Center creds (empty when unconfigured → Help Center shows an error state). */
+  freshdesk: { domain: string; apiKey: string };
+  /** Freshchat webchat widget ("Chat with us"). Empty → the chat popup is hidden. */
+  freshchat: { scriptSrc: string; widgetId: string };
   isDev: boolean;
 }
+
+const freshdeskExtra = Constants.expoConfig?.extra?.freshdesk as
+  | { domain?: string; apiKey?: string }
+  | undefined;
+
+const freshchatExtra = Constants.expoConfig?.extra?.freshchat as
+  | { scriptSrc?: string; widgetId?: string }
+  | undefined;
 
 export const env: Env = {
   appBrand: (Constants.expoConfig?.extra?.appBrand as string | undefined) ?? flavorConfig.brandId,
@@ -43,6 +55,11 @@ export const env: Env = {
   flavor: flavorConfig,
   apiBaseUrl: environment.apiBaseUrl,
   collegeIds: flavorConfig.collegeIds,
+  freshdesk: { domain: freshdeskExtra?.domain ?? '', apiKey: freshdeskExtra?.apiKey ?? '' },
+  freshchat: {
+    scriptSrc: freshchatExtra?.scriptSrc ?? '',
+    widgetId: freshchatExtra?.widgetId ?? '',
+  },
   isDev,
 };
 

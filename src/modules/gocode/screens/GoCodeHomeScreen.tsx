@@ -24,7 +24,7 @@ import {
 } from '../components';
 import { Icon } from '../Icons';
 import { langMeta } from '../constants';
-import { useDashboard, useRecentActivities } from '../hooks/useGoCode';
+import { useCategories, useDashboard, useRecentActivities } from '../hooks/useGoCode';
 import { setExplorePill } from '../store/slice';
 import { FONTS, ST, T, TONE, TONE2 } from '../theme';
 import type { CategoryTypeName, GoCodeCategory, GoCodeStackParamList } from '../types';
@@ -56,11 +56,15 @@ export const GoCodeHomeScreen = (): JSX.Element => {
   const dashboard = useDashboard();
   // Resume card only — the dashboard has no per-question "last activity".
   const recent = useRecentActivities();
+  // #8 — the "What you'll find" highlights carry marketing counts from the API that
+  // drift from reality; recompute them from the live catalogue (shared with Explore).
+  const catalog = useCategories();
 
-  // "Browse all tracks" / language "See all" → Explore. The latter preselects
-  // the Language pill so it lands on the language list (#2).
-  const goExplore = (pill?: 'language'): void => {
-    if (pill) dispatch(setExplorePill(pill));
+  // "Browse all tracks" → Explore "All"; language "See all" → Explore "Language".
+  // Always set the pill so a previously-selected tab doesn't persist and land
+  // "Browse all tracks" on the wrong list (#4).
+  const goExplore = (pill: 'all' | 'language' = 'all'): void => {
+    dispatch(setExplorePill(pill));
     navigation.navigate('GoCodeExplore');
   };
 
@@ -88,15 +92,29 @@ export const GoCodeHomeScreen = (): JSX.Element => {
   const languageStarters = groupTracks(dashboard.data?.language_tracks ?? []);
   const recommended = dashboard.data?.recommended_tracks ?? [];
   const highlights = dashboard.data?.platform_highlights ?? [];
+  // #8 — real catalogue counts that replace the API's static highlight numbers.
+  const catGroup = (name: CategoryTypeName): GoCodeCategory[] =>
+    (catalog.data ?? []).find((g) => g.category_type_name === name)?.categories ?? [];
+  const highlightCount: Record<string, number> = {
+    languages: catGroup('language').length,
+    company: catGroup('company').length,
+    // Each problem has exactly one difficulty, so the difficulty group counts them once.
+    problems: catGroup('difficulty').reduce(
+      (sum, cat) => sum + cat.levels.reduce((s, l) => s + l.total_questions, 0),
+      0,
+    ),
+  };
   const firstTime = !stats || (stats.solved === 0 && currentlyLearning.length === 0);
 
-  const goTrack = (cat: GoCodeCategory): void => {
+  const goTrack = (cat: GoCodeCategory, lockLanguage = false): void => {
     const lvl = bestLevel(cat.levels);
     if (!lvl) return;
     navigation.navigate('TrackDetail', {
       categoryLevelId: lvl.category_level_id,
       categoryName: cat.category_name,
       levelName: lvl.level_name ?? undefined,
+      // #6 — "Start with a language" fixes the language; lock the Editor switcher.
+      lockLanguage: lockLanguage || undefined,
     });
   };
 
@@ -133,7 +151,7 @@ export const GoCodeHomeScreen = (): JSX.Element => {
                   <Touchable
                     key={cat.category_id}
                     accessibilityLabel={cat.category_name}
-                    onPress={() => goTrack(cat)}
+                    onPress={() => goTrack(cat, true)}
                     style={[cardStyle, styles.langRow]}
                   >
                     <View style={styles.langEmojiBoxLg}>
@@ -292,6 +310,17 @@ export const GoCodeHomeScreen = (): JSX.Element => {
                 <SecHead label="What you’ll find" />
                 {highlights.map((f) => {
                   const FI = Icon[HIGHLIGHT_ICON[f.icon] ?? 'info'];
+                  const n = highlightCount[f.icon] ?? 0;
+                  const subtitle =
+                    n > 0
+                      ? f.icon === 'languages'
+                        ? `${n} languages to choose from`
+                        : f.icon === 'problems'
+                          ? `${formatNumber(n)} problems and counting`
+                          : f.icon === 'company'
+                            ? `${n} company tracks`
+                            : f.subtitle
+                      : f.subtitle;
                   return (
                     <View key={f.title} style={styles.findRow}>
                       <View style={styles.findIcon}>
@@ -299,7 +328,7 @@ export const GoCodeHomeScreen = (): JSX.Element => {
                       </View>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={styles.findTitle}>{f.title}</Text>
-                        <Text style={styles.findSub}>{f.subtitle}</Text>
+                        <Text style={styles.findSub}>{subtitle}</Text>
                       </View>
                     </View>
                   );

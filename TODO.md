@@ -38,6 +38,13 @@ these are the runtime pieces deferred until backend push is live.
 _Done: Android 13+ POST_NOTIFICATIONS runtime prompt (in the messaging seam); foreground
 in-app banner (`<NotificationBanner/>` + `showNotification`)._
 
+## Assessments
+
+- [ ] 🟡 **Re-enable objective tab-switch logging.** The `/test/logTabSwitch` call is
+      TEMPORARILY DISABLED (commented out) in the objective exam flow per request — no tab-switch
+      proctoring (log + threshold force-submit) right now. Re-enable by uncommenting the block in
+      `tabRef.current`. ([ObjectiveExamScreen.tsx](src/modules/assessments/screens/ObjectiveExamScreen.tsx))
+
 ## Auth / API
 
 - [ ] 🟡 **Confirm `getProfile` response shape.** `authApi.getProfile()` now calls

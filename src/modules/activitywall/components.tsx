@@ -25,8 +25,9 @@ import { FONTS, inkOn, ORANGE, PRIMARY, ST, T, TEAL, toneOf, type ToneKey } from
 
 const lh = (size: number, ratio: number): number => Math.round(size * ratio);
 
-// Fixed width of the WallDropdown menu (used to right-align it under its trigger).
-const MENU_WIDTH = 220;
+// Fixed width of the WallDropdown menu (used to right-align it under its trigger). Wide enough
+// to show full type/test names on one line (was 220 → some names wrapped/looked truncated).
+const MENU_WIDTH = 268;
 
 /* ───────────────────────── Page header ───────────────────────── */
 export function PageHeader({
@@ -283,6 +284,7 @@ interface PhaseStyle {
 const PHASE: Record<string, PhaseStyle> = {
   ongoing: { fg: ST.warning, bg: ST.warningSoft, pulse: true },
   upcoming: { fg: TEAL.ink, bg: TEAL.soft },
+  awaiting_results: { fg: ORANGE.ink, bg: ORANGE.soft },
   pending_review: { fg: ORANGE.ink, bg: ORANGE.soft },
   graded: { fg: ST.success, bg: ST.successSoft },
   completed: { fg: T.muted, bg: T.surfaceAlt },
@@ -357,10 +359,6 @@ function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo
   return null;
 }
 
-// Buttons that actually navigate somewhere (vs. informational labels like
-// "Submitted" / "Missed" / "Upcoming").
-const ACTIONABLE = ['Start', 'Resume', 'View Result'];
-
 /* ───────────────────────── Faculty activity card ───────────────────────── */
 export function FacultyActivity({
   a,
@@ -427,12 +425,16 @@ export function FacultyActivity({
 
   const metaBits: { icon: IconName; text: string }[] = [];
   if (a.mins != null) metaBits.push({ icon: 'clock', text: `${a.mins} min` });
-  if (a.questions != null) metaBits.push({ icon: 'docs', text: `${a.questions} Qs` });
+  // CSM-S01: Case Studies (feature 34) have no questions — hide the count for them.
+  if (a.questions != null && a.featureId !== 34)
+    metaBits.push({ icon: 'docs', text: `${a.questions} Qs` });
 
   // In the open selection window the button is "Open" (actionable → navigate to the picker);
   // otherwise the normal navigating actions style as primary.
   const displayAction = csSel ? csSel.action : a.action;
-  const actionable = csSel ? csSel.open : ACTIONABLE.includes(a.action);
+  // Tappable only when the backend gave a button_phase (Start/Resume/View Results), or the
+  // case-study selection window is open.
+  const actionable = csSel ? csSel.open : a.buttonPhase != null;
   const actionTone = actionable ? PRIMARY : T.surfaceAlt;
   const actionColor = actionable ? inkOn(PRIMARY) : T.muted;
 
@@ -519,12 +521,16 @@ export function FacultyActivity({
               </Touchable>
             )
           ) : null}
-          <Touchable
-            onPress={() => onAction(csSel?.open ? { ...a, action: 'Open' } : a)}
-            style={[styles.actionBtn, { backgroundColor: actionTone }]}
-          >
-            <Text style={[styles.actionText, { color: actionColor }]}>{displayAction}</Text>
-          </Touchable>
+          {/* Announcements (feature 26) have no student action — the "Completed" pill says it all,
+              so skip the redundant muted button. */}
+          {a.featureId === 26 ? null : (
+            <Touchable
+              onPress={() => onAction(csSel?.open ? { ...a, action: 'Open' } : a)}
+              style={[styles.actionBtn, { backgroundColor: actionTone }]}
+            >
+              <Text style={[styles.actionText, { color: actionColor }]}>{displayAction}</Text>
+            </Touchable>
+          )}
         </View>
       </View>
 

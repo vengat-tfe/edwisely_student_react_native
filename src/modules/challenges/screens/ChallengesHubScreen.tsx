@@ -3,10 +3,13 @@
 // two challenges (aptitude/coding), lifetime stats, 4-week heatmap, accuracy-by-
 // topic, leaderboard (preview + paginated full board) and searchable past
 // questions. Coding solve still uses the existing screen (coding API deferred).
-import { useEffect, useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Keyboard, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
-import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import {
+  KeyboardAwareScrollView,
+  type KeyboardAwareScrollViewRef,
+} from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
@@ -39,6 +42,11 @@ export const ChallengesHubScreen = (): JSX.Element => {
   const { data: home, isLoading, isError, refetch } = useHomeData();
 
   const [openReview, setOpenReview] = useState<string | null>(null);
+  // Scroll-into-view for an opened past question (its content is auto-height KaTeX WebViews
+  // that grow after load; without this the question ends up scrolled above the fold). The
+  // open card measures itself against contentRef and scrolls its top to the viewport top.
+  const scrollRef = useRef<KeyboardAwareScrollViewRef>(null);
+  const contentRef = useRef<View>(null);
   const [pastFilter, setPastFilter] = useState<PastFilter>('all');
   const [pastQuery, setPastQuery] = useState('');
   const [pastSearch, setPastSearch] = useState(''); // debounced
@@ -168,277 +176,293 @@ export const ChallengesHubScreen = (): JSX.Element => {
       </View>
 
       <KeyboardAwareScrollView
-        contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 30, gap: 16 }}
+        ref={scrollRef}
+        contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 30 }}
         keyboardShouldPersistTaps="handled"
         bottomOffset={24}
+        // Don't scroll the content back down when the keyboard hides (e.g. opening a past
+        // question dismisses the search keypad) — that pushed the open content out of view.
+        // Reveal-on-focus (scroll when the keyboard OPENS) still works.
+        disableScrollOnKeyboardHide
       >
-        {/* TODAY'S CHALLENGES */}
-        <View style={{ gap: 11 }}>
-          {today.map((q) => {
-            const QI = q.icon;
-            return (
-              <View key={q.kind} style={[styles.todayCard, { borderColor: `${q.tone.solid}33` }]}>
-                <View style={[styles.todayStripe, { backgroundColor: q.tone.solid }]} />
-                <View style={{ padding: 15 }}>
-                  <View style={styles.todayHead}>
-                    <View style={[styles.todayIcon, { backgroundColor: q.tone.soft }]}>
-                      <QI size={19} color={q.tone.solid} />
-                    </View>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={[styles.todayCad, { color: q.tone.ink }]}>
-                        {q.cad} · +{q.xp} XP
-                      </Text>
-                      <Text style={styles.todayLabel}>{q.label}</Text>
-                    </View>
-                    <View style={styles.row1}>
-                      <Icon.flame size={13} color={ORANGE.solid} />
-                      <Text style={styles.streakNum}>{q.streak}</Text>
-                    </View>
-                  </View>
-                  <Text style={styles.todaySub}>{q.sub}</Text>
-                  <PrimaryButton
-                    label={q.action}
-                    icon="play"
-                    tone={q.tone}
-                    height={40}
-                    fontSize={13.5}
-                    onPress={() => solve(q.kind)}
-                  />
-                </View>
-              </View>
-            );
-          })}
-        </View>
-
-        {/* STATS GRID */}
-        <View style={styles.statGrid}>
-          {stats.map((s, i) => {
-            const SI = s.i;
-            return (
-              <View key={i} style={styles.statCard}>
-                <SI size={14} color={s.c} />
-                <Text style={styles.statValue}>{s.v}</Text>
-                <Text style={styles.statLabel}>{s.l}</Text>
-              </View>
-            );
-          })}
-        </View>
-
-        {/* HEATMAP */}
-        <View style={styles.card}>
-          <View style={styles.heatTop}>
-            <Text style={styles.cardEyebrow}>LAST 4 WEEKS</Text>
-            <View style={styles.row1}>
-              <Text style={styles.legendText}>Less</Text>
-              <View style={[styles.legendSq, { backgroundColor: T.surfaceAlt }]} />
-              <View style={[styles.legendSq, { backgroundColor: `${TEAL.solid}55` }]} />
-              <View style={[styles.legendSq, { backgroundColor: TEAL.solid }]} />
-              <Text style={styles.legendText}>More</Text>
-            </View>
-          </View>
-          <View style={styles.heatBody}>
-            <View style={styles.heatDayLabels}>
-              {home.heatDayLabels.map((d: string, i: number) => (
-                // Prototype labels only rows 1/4/7 (indices 0/3/6); the other rows keep an
-                // empty slot so the column stays aligned 1:1 with the 7 grid rows.
-                // eslint-disable-next-line react/no-array-index-key -- fixed 7 rows; labels can repeat (S/S, T/T)
-                <Text key={i} style={styles.heatDayLabel}>
-                  {i % 3 === 0 ? d : ''}
-                </Text>
-              ))}
-            </View>
-            <View style={{ gap: 4 }}>
-              {Array.from({ length: 7 }).map((_, day) => (
-                <View key={day} style={{ flexDirection: 'row', gap: 4 }}>
-                  {Array.from({ length: HEAT_WEEKS }).map((__, w) => {
-                    const v = home.heatmap[w * 7 + day] ?? 0;
-                    const bg = v === 0 ? T.surfaceAlt : v === 1 ? `${TEAL.solid}55` : TEAL.solid;
-                    return (
-                      <View
-                        key={w}
-                        style={{
-                          width: 14,
-                          height: 14,
-                          borderRadius: 3,
-                          backgroundColor: bg,
-                          borderWidth: 1,
-                          borderColor: v === 0 ? T.line : 'transparent',
-                        }}
-                      />
-                    );
-                  })}
-                </View>
-              ))}
-            </View>
-            <View style={styles.heatSummary}>
-              <Text style={styles.heatBig}>
-                {home.heatActiveDays}
-                <Text style={styles.heatBigSub}>/{home.heatmap.length}</Text>
-              </Text>
-              <Text style={styles.heatNote}>active days · best run {home.heatBestRun}</Text>
-            </View>
-          </View>
-        </View>
-
-        {/* ACCURACY BY TOPIC */}
-        <View style={styles.card}>
-          <View style={styles.heatTop}>
-            <Text style={styles.cardEyebrow}>ACCURACY BY TOPIC</Text>
-            <Text style={styles.legendText}>
-              weakest first · {(home.topics ?? []).length} topics
-            </Text>
-          </View>
-          <View style={styles.searchBoxSm}>
-            <Icon.search size={14} color={T.muted} />
-            <TextInput
-              value={topicQuery}
-              onChangeText={(v) => {
-                setTopicQuery(v);
-                setTopicsExpanded(true);
-              }}
-              placeholder="Filter topics…"
-              placeholderTextColor={T.mutedSoft}
-              style={styles.searchInput}
-            />
-            {topicQuery ? (
-              <Touchable accessibilityLabel="Clear" onPress={() => setTopicQuery('')}>
-                <Icon.x size={13} color={T.mutedSoft} />
-              </Touchable>
-            ) : null}
-          </View>
+        {/* contentRef wraps all scroll content — an opened past card measures against it to
+            scroll its top into view. gap:16 (moved off contentContainerStyle) spaces sections. */}
+        <View ref={contentRef} style={{ gap: 16 }}>
+          {/* TODAY'S CHALLENGES */}
           <View style={{ gap: 11 }}>
-            {topicsShown.map((t, i) => (
-              <View key={i}>
-                <View style={styles.rowBetween}>
-                  <Text style={styles.topicName}>{t.name}</Text>
-                  <Text style={[styles.topicAcc, { color: gradeColor(t.acc) }]}>{t.acc}%</Text>
+            {today.map((q) => {
+              const QI = q.icon;
+              return (
+                <View key={q.kind} style={[styles.todayCard, { borderColor: `${q.tone.solid}33` }]}>
+                  <View style={[styles.todayStripe, { backgroundColor: q.tone.solid }]} />
+                  <View style={{ padding: 15 }}>
+                    <View style={styles.todayHead}>
+                      <View style={[styles.todayIcon, { backgroundColor: q.tone.soft }]}>
+                        <QI size={19} color={q.tone.solid} />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={[styles.todayCad, { color: q.tone.ink }]}>
+                          {q.cad} · +{q.xp} XP
+                        </Text>
+                        <Text style={styles.todayLabel}>{q.label}</Text>
+                      </View>
+                      <View style={styles.row1}>
+                        <Icon.flame size={13} color={ORANGE.solid} />
+                        <Text style={styles.streakNum}>{q.streak}</Text>
+                      </View>
+                    </View>
+                    <Text style={styles.todaySub}>{q.sub}</Text>
+                    <PrimaryButton
+                      label={q.action}
+                      icon="play"
+                      tone={q.tone}
+                      height={40}
+                      fontSize={13.5}
+                      onPress={() => solve(q.kind)}
+                    />
+                  </View>
                 </View>
-                <Bar value={t.acc} color={gradeColor(t.acc)} height={6} />
+              );
+            })}
+          </View>
+
+          {/* STATS GRID */}
+          <View style={styles.statGrid}>
+            {stats.map((s, i) => {
+              const SI = s.i;
+              return (
+                <View key={i} style={styles.statCard}>
+                  <SI size={14} color={s.c} />
+                  <Text style={styles.statValue}>{s.v}</Text>
+                  <Text style={styles.statLabel}>{s.l}</Text>
+                </View>
+              );
+            })}
+          </View>
+
+          {/* HEATMAP */}
+          <View style={styles.card}>
+            <View style={styles.heatTop}>
+              <Text style={styles.cardEyebrow}>LAST 4 WEEKS</Text>
+              <View style={styles.row1}>
+                <Text style={styles.legendText}>Less</Text>
+                <View style={[styles.legendSq, { backgroundColor: T.surfaceAlt }]} />
+                <View style={[styles.legendSq, { backgroundColor: `${TEAL.solid}55` }]} />
+                <View style={[styles.legendSq, { backgroundColor: TEAL.solid }]} />
+                <Text style={styles.legendText}>More</Text>
               </View>
-            ))}
-            {topicsShown.length === 0 ? (
-              <Text style={styles.emptyText}>
-                {tq ? `No topics match "${topicQuery}".` : 'No topic data yet.'}
-              </Text>
-            ) : null}
-          </View>
-          {!tq && topicsSorted.length > TOPIC_CAP ? (
-            <Touchable
-              accessibilityLabel="Toggle topics"
-              onPress={() => setTopicsExpanded((v) => !v)}
-              style={styles.expandBtn}
-            >
-              <Text style={styles.expandText}>
-                {topicsExpanded ? 'Show fewer topics' : `Show all ${topicsSorted.length} topics`}
-              </Text>
-              <Icon.chevronDown size={12} color={T.muted} />
-            </Touchable>
-          ) : null}
-        </View>
-
-        {/* LEADERBOARD PREVIEW */}
-        <View style={styles.cardFlush}>
-          <View style={styles.lbHead}>
-            <View style={[styles.lbHeadIcon, { backgroundColor: ORANGE.soft }]}>
-              <Icon.trophy size={15} color={ORANGE.solid} />
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.lbHeadTitle}>Leaderboard</Text>
-              <Text style={styles.lbHeadSub}>your section · {home.totalStudents} ranked</Text>
+            <View style={styles.heatBody}>
+              <View style={styles.heatDayLabels}>
+                {home.heatDayLabels.map((d: string, i: number) => (
+                  // Prototype labels only rows 1/4/7 (indices 0/3/6); the other rows keep an
+                  // empty slot so the column stays aligned 1:1 with the 7 grid rows.
+                  // eslint-disable-next-line react/no-array-index-key -- fixed 7 rows; labels can repeat (S/S, T/T)
+                  <Text key={i} style={styles.heatDayLabel}>
+                    {i % 3 === 0 ? d : ''}
+                  </Text>
+                ))}
+              </View>
+              <View style={{ gap: 4 }}>
+                {Array.from({ length: 7 }).map((_, day) => (
+                  <View key={day} style={{ flexDirection: 'row', gap: 4 }}>
+                    {Array.from({ length: HEAT_WEEKS }).map((__, w) => {
+                      const v = home.heatmap[w * 7 + day] ?? 0;
+                      const bg = v === 0 ? T.surfaceAlt : v === 1 ? `${TEAL.solid}55` : TEAL.solid;
+                      return (
+                        <View
+                          key={w}
+                          style={{
+                            width: 14,
+                            height: 14,
+                            borderRadius: 3,
+                            backgroundColor: bg,
+                            borderWidth: 1,
+                            borderColor: v === 0 ? T.line : 'transparent',
+                          }}
+                        />
+                      );
+                    })}
+                  </View>
+                ))}
+              </View>
+              <View style={styles.heatSummary}>
+                <Text style={styles.heatBig}>
+                  {home.heatActiveDays}
+                  <Text style={styles.heatBigSub}>/{home.heatmap.length}</Text>
+                </Text>
+                <Text style={styles.heatNote}>active days · best run {home.heatBestRun}</Text>
+              </View>
             </View>
           </View>
-          {top8.map((r: LeaderRowVM, i: number) => (
-            <LbRow key={i} r={r} last={i === top8.length - 1 && (meInTop8 || !meRow)} />
-          ))}
-          {!meInTop8 && meRow ? (
-            <>
-              <Text style={styles.lbEllipsis}>···</Text>
-              <LbRow r={meRow} last />
-            </>
-          ) : null}
-          <Touchable
-            accessibilityLabel="View full leaderboard"
-            onPress={() => setFullBoard(true)}
-            style={styles.lbFooter}
-          >
-            <Text style={styles.lbFooterText}>View full leaderboard</Text>
-            <Icon.arrowRight size={13} color={PRIMARY} />
-          </Touchable>
-        </View>
 
-        {/* PAST QUESTIONS */}
-        <View>
-          <SecHead label="Past questions" eyebrow="your history · search any" />
-          <View style={{ gap: 9, marginBottom: 11 }}>
-            <View style={styles.searchBox}>
-              <Icon.search size={15} color={T.muted} />
+          {/* ACCURACY BY TOPIC */}
+          <View style={styles.card}>
+            <View style={styles.heatTop}>
+              <Text style={styles.cardEyebrow}>ACCURACY BY TOPIC</Text>
+              <Text style={styles.legendText}>
+                weakest first · {(home.topics ?? []).length} topics
+              </Text>
+            </View>
+            <View style={styles.searchBoxSm}>
+              <Icon.search size={14} color={T.muted} />
               <TextInput
-                value={pastQuery}
-                onChangeText={setPastQuery}
-                placeholder="Search by question or topic…"
+                value={topicQuery}
+                onChangeText={(v) => {
+                  setTopicQuery(v);
+                  setTopicsExpanded(true);
+                }}
+                placeholder="Filter topics…"
                 placeholderTextColor={T.mutedSoft}
                 style={styles.searchInput}
               />
-              {pastQuery ? (
-                <Touchable accessibilityLabel="Clear" onPress={() => setPastQuery('')}>
-                  <Icon.x size={14} color={T.mutedSoft} />
+              {topicQuery ? (
+                <Touchable accessibilityLabel="Clear" onPress={() => setTopicQuery('')}>
+                  <Icon.x size={13} color={T.mutedSoft} />
                 </Touchable>
               ) : null}
             </View>
-            <View style={styles.segment}>
-              {(
-                [
-                  { k: 'all', label: 'All' },
-                  { k: 'aptitude', label: 'Aptitude' },
-                  { k: 'coding', label: 'Coding' },
-                ] as const
-              ).map((f) => {
-                const on = pastFilter === f.k;
-                return (
-                  <Touchable
-                    key={f.k}
-                    accessibilityLabel={f.label}
-                    onPress={() => setPastFilter(f.k)}
-                    style={[styles.segBtn, on ? styles.segBtnOn : null]}
-                  >
-                    <Text style={[styles.segText, on ? styles.segTextOn : null]}>{f.label}</Text>
-                  </Touchable>
-                );
-              })}
+            <View style={{ gap: 11 }}>
+              {topicsShown.map((t, i) => (
+                <View key={i}>
+                  <View style={styles.rowBetween}>
+                    <Text style={styles.topicName}>{t.name}</Text>
+                    <Text style={[styles.topicAcc, { color: gradeColor(t.acc) }]}>{t.acc}%</Text>
+                  </View>
+                  <Bar value={t.acc} color={gradeColor(t.acc)} height={6} />
+                </View>
+              ))}
+              {topicsShown.length === 0 ? (
+                <Text style={styles.emptyText}>
+                  {tq ? `No topics match "${topicQuery}".` : 'No topic data yet.'}
+                </Text>
+              ) : null}
             </View>
-          </View>
-          <View style={{ gap: 9 }}>
-            {past.isLoading ? (
-              <View style={{ paddingVertical: 24 }}>
-                <Loader />
-              </View>
-            ) : (
-              pastItems.map((p) => (
-                <PastRow
-                  key={p.id}
-                  p={p}
-                  open={openReview === p.id}
-                  onToggle={() => setOpenReview(openReview === p.id ? null : p.id)}
-                />
-              ))
-            )}
-            {!past.isLoading && pastItems.length === 0 ? (
-              <Text style={[styles.emptyText, { padding: 24 }]}>
-                {pastSearch ? `No questions match "${pastSearch}".` : 'No past questions yet.'}
-              </Text>
+            {!tq && topicsSorted.length > TOPIC_CAP ? (
+              <Touchable
+                accessibilityLabel="Toggle topics"
+                onPress={() => setTopicsExpanded((v) => !v)}
+                style={styles.expandBtn}
+              >
+                <Text style={styles.expandText}>
+                  {topicsExpanded ? 'Show fewer topics' : `Show all ${topicsSorted.length} topics`}
+                </Text>
+                <Icon.chevronDown size={12} color={T.muted} />
+              </Touchable>
             ) : null}
           </View>
-          {past.hasNextPage ? (
+
+          {/* LEADERBOARD PREVIEW */}
+          <View style={styles.cardFlush}>
+            <View style={styles.lbHead}>
+              <View style={[styles.lbHeadIcon, { backgroundColor: ORANGE.soft }]}>
+                <Icon.trophy size={15} color={ORANGE.solid} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.lbHeadTitle}>Leaderboard</Text>
+                <Text style={styles.lbHeadSub}>your section · {home.totalStudents} ranked</Text>
+              </View>
+            </View>
+            {top8.map((r: LeaderRowVM, i: number) => (
+              <LbRow key={i} r={r} last={i === top8.length - 1 && (meInTop8 || !meRow)} />
+            ))}
+            {!meInTop8 && meRow ? (
+              <>
+                <Text style={styles.lbEllipsis}>···</Text>
+                <LbRow r={meRow} last />
+              </>
+            ) : null}
             <Touchable
-              accessibilityLabel="Show more"
-              onPress={() => void past.fetchNextPage()}
-              style={styles.showMore}
+              accessibilityLabel="View full leaderboard"
+              onPress={() => setFullBoard(true)}
+              style={styles.lbFooter}
             >
-              <Text style={styles.showMoreText}>
-                {past.isFetchingNextPage ? 'Loading…' : 'Show more'}
-              </Text>
+              <Text style={styles.lbFooterText}>View full leaderboard</Text>
+              <Icon.arrowRight size={13} color={PRIMARY} />
             </Touchable>
-          ) : null}
+          </View>
+
+          {/* PAST QUESTIONS */}
+          <View>
+            <SecHead label="Past questions" eyebrow="your history · search any" />
+            <View style={{ gap: 9, marginBottom: 11 }}>
+              <View style={styles.searchBox}>
+                <Icon.search size={15} color={T.muted} />
+                <TextInput
+                  value={pastQuery}
+                  onChangeText={setPastQuery}
+                  placeholder="Search by question or topic…"
+                  placeholderTextColor={T.mutedSoft}
+                  style={styles.searchInput}
+                />
+                {pastQuery ? (
+                  <Touchable accessibilityLabel="Clear" onPress={() => setPastQuery('')}>
+                    <Icon.x size={14} color={T.mutedSoft} />
+                  </Touchable>
+                ) : null}
+              </View>
+              <View style={styles.segment}>
+                {(
+                  [
+                    { k: 'all', label: 'All' },
+                    { k: 'aptitude', label: 'Aptitude' },
+                    { k: 'coding', label: 'Coding' },
+                  ] as const
+                ).map((f) => {
+                  const on = pastFilter === f.k;
+                  return (
+                    <Touchable
+                      key={f.k}
+                      accessibilityLabel={f.label}
+                      onPress={() => setPastFilter(f.k)}
+                      style={[styles.segBtn, on ? styles.segBtnOn : null]}
+                    >
+                      <Text style={[styles.segText, on ? styles.segTextOn : null]}>{f.label}</Text>
+                    </Touchable>
+                  );
+                })}
+              </View>
+            </View>
+            <View style={{ gap: 9 }}>
+              {past.isLoading ? (
+                <View style={{ paddingVertical: 24 }}>
+                  <Loader />
+                </View>
+              ) : (
+                pastItems.map((p) => (
+                  <PastRow
+                    key={p.id}
+                    p={p}
+                    open={openReview === p.id}
+                    onToggle={() => {
+                      // Close the keypad (the past-search input may be focused) so the picker
+                      // isn't covered and the KeyboardAwareScrollView doesn't fight the scroll.
+                      Keyboard.dismiss();
+                      setOpenReview(openReview === p.id ? null : p.id);
+                    }}
+                    scrollRef={scrollRef}
+                    contentRef={contentRef}
+                  />
+                ))
+              )}
+              {!past.isLoading && pastItems.length === 0 ? (
+                <Text style={[styles.emptyText, { padding: 24 }]}>
+                  {pastSearch ? `No questions match "${pastSearch}".` : 'No past questions yet.'}
+                </Text>
+              ) : null}
+            </View>
+            {past.hasNextPage ? (
+              <Touchable
+                accessibilityLabel="Show more"
+                onPress={() => void past.fetchNextPage()}
+                style={styles.showMore}
+              >
+                <Text style={styles.showMoreText}>
+                  {past.isFetchingNextPage ? 'Loading…' : 'Show more'}
+                </Text>
+              </Touchable>
+            ) : null}
+          </View>
         </View>
       </KeyboardAwareScrollView>
 
@@ -510,15 +534,42 @@ const PastRow = ({
   p,
   open,
   onToggle,
+  scrollRef,
+  contentRef,
 }: {
   p: PastQuestionVM;
   open: boolean;
   onToggle: () => void;
+  scrollRef: React.RefObject<KeyboardAwareScrollViewRef>;
+  contentRef: React.RefObject<View>;
 }): JSX.Element => {
   const got = p.solved ? true : p.isCorrect;
   const tone = p.kind === 'coding' ? TEAL : ORANGE;
+  const rowRef = useRef<View>(null);
+
+  // When this card opens, scroll its TOP (the question) to the top of the viewport so the
+  // question + start of the options are visible. The top offset is stable as the card's
+  // KaTeX WebViews grow downward, so a short delay for the initial layout is enough.
+  useEffect(() => {
+    if (!open) return undefined;
+    const t = setTimeout(() => {
+      const node = rowRef.current;
+      const content = contentRef.current;
+      if (!node || !content) return;
+      node.measureLayout(
+        content,
+        (_x, y) => scrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true }),
+        () => undefined,
+      );
+    }, 120);
+    return () => clearTimeout(t);
+  }, [open, contentRef, scrollRef]);
+
   return (
-    <View style={[styles.pastCard, { borderColor: open ? `${tone.solid}55` : T.line }]}>
+    <View
+      ref={rowRef}
+      style={[styles.pastCard, { borderColor: open ? `${tone.solid}55` : T.line }]}
+    >
       <Touchable
         accessibilityLabel={stripMath(p.question.value)}
         onPress={onToggle}

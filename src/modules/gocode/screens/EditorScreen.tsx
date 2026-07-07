@@ -204,11 +204,15 @@ export const EditorScreen = (): JSX.Element => {
       apply();
       return;
     }
+    // The new language may ship no starter code (empty boiler_plate) — don't promise
+    // starter code we won't deliver; say plainly that the editor will be cleared.
+    const hasStarter = (l.boiler_plate ?? '').trim().length > 0;
     setTimeout(() => {
       showConfirm({
         title: 'Switch language?',
-        message:
-          'Switching language replaces your current code with the starter code for the new language.',
+        message: hasStarter
+          ? 'Switching language replaces your current code with the starter code for the new language.'
+          : `Switching language clears your current code so you can start fresh in ${l.language}.`,
         confirmText: 'Switch',
         cancelText: 'Cancel',
         destructive: true,
@@ -253,6 +257,9 @@ export const EditorScreen = (): JSX.Element => {
   const langGrouped = !langNorm && langList.length > 5;
   const multiLang = d.languages.length > 1;
 
+  // #6 — a By-language entry fixes the language; hide the switcher even if the
+  // question happens to expose more than one.
+  const canSwitch = multiLang && !params.lockLanguage;
   const meta = langMeta(language?.language ?? '');
   const fileName = `solution.${fileExt(language?.language ?? '')}`;
 
@@ -288,7 +295,7 @@ export const EditorScreen = (): JSX.Element => {
       <View style={styles.langRow}>
         <Touchable
           accessibilityLabel="Choose language"
-          disabled={readOnly || !multiLang}
+          disabled={readOnly || !canSwitch}
           onPress={() => {
             setLangQuery('');
             setShowLang(true);
@@ -300,7 +307,7 @@ export const EditorScreen = (): JSX.Element => {
             {language?.language ?? 'Language'}
             {meta.version ? ` ${meta.version}` : ''}
           </Text>
-          {!readOnly && multiLang ? <Icon.chevronDown size={12} color={T.mutedSoft} /> : null}
+          {!readOnly && canSwitch ? <Icon.chevronDown size={12} color={T.mutedSoft} /> : null}
         </Touchable>
         <View style={styles.langRight}>
           <Diff d={d.difficulty} />

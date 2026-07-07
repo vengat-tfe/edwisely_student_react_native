@@ -16,6 +16,8 @@ export type ModuleId =
   | 'personality'
   | 'profile'
   | 'gocode'
+  | 'catchup'
+  | 'outcomes'
   | 'attendance'
   | 'planner'
   | 'timetable'

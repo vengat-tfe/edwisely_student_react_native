@@ -178,6 +178,12 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // → "Could not resolve project :react-native-exam-guard" fails the whole Android
       // build. Re-enable once the coding-assessment module owner adds exam-guard's Android
       // implementation. (Owned by that module — see TODO.md → Coding assessment.)
+      // DISABLED: the vendored `react-native-exam-guard` package ships no Android
+      // native code (no android/ folder, no com.examguard.ExamGuardPackage), so this
+      // plugin's Gradle project include + MainApplication import break the Android
+      // build ("No matching variant of project :react-native-exam-guard"). Re-enable
+      // once exam-guard's Android native module is implemented. Android-only plugin —
+      // iOS is unaffected either way.
       // './plugins/withExamGuard',
       // Patches the iOS Podfile so RN 0.76's vendored `fmt` builds under
       // Xcode 26.4 / clang 21 (sets FMT_USE_CONSTEVAL=0). Remove once RN ships
@@ -199,6 +205,17 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       appBrand: brand,
       appEnv: process.env.APP_ENV ?? 'staging', // 'staging' | 'production'
       eas: { projectId: process.env.EAS_PROJECT_ID ?? '' },
+      // Freshdesk Help Center creds (from .env / EAS secrets). Direct-from-app,
+      // so these are embedded in the bundle. Consumed via @core/config/env.
+      freshdesk: {
+        domain: process.env.FRESHDESK_DOMAIN ?? '',
+        apiKey: process.env.FRESHDESK_API_KEY ?? '',
+      },
+      // Freshchat webchat widget ("Chat with us"). Consumed via @core/config/env.
+      freshchat: {
+        scriptSrc: process.env.FRESHCHAT_SCRIPT_SRC ?? '',
+        widgetId: process.env.FRESHCHAT_WIDGET_ID ?? '',
+      },
     },
   };
 };

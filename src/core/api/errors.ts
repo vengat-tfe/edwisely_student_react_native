@@ -107,11 +107,22 @@ export const normalizeError = (error: unknown): ApiError => {
     // A response came back → classify by status (5xx → server, 4xx → …).
     if (error.response) {
       const kind = kindFromStatus(error.response.status);
+      // Even on a REAL HTTP error (400/500/…) this backend returns its standard
+      // { status, message, data } envelope. Surface that message the SAME way the in-body
+      // (HTTP-200) path does — the alert host renders `details` when it's a string, else the
+      // generic messageKey — by lifting the top-level `message` into `details`.
+      const body: unknown = error.response.data;
+      const bodyMessage =
+        body && typeof body === 'object' ? (body as { message?: unknown }).message : undefined;
+      const serverMessage = typeof bodyMessage === 'string' ? bodyMessage.trim() : undefined;
       return new ApiError({
         kind,
         status: error.response.status,
         messageKey: messageKeyFor[kind],
-        details: error.response.data,
+        // Prefer the backend message; fall back to the raw body when there's no usable one
+        // (a non-JSON string body shows as-is; a message-less object isn't a string, so the
+        // alert falls back to the generic message).
+        details: serverMessage || body,
       });
     }
     // NO response: a timeout (ECONNABORTED — how iOS surfaces a hung request) or a network

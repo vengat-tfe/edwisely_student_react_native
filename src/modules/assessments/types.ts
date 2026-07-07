@@ -127,14 +127,17 @@ export interface AdaResultData {
 export type AssessmentsStackParamList = {
   AssessmentsHome: undefined;
   // `testId` present for real objective tests (from an external list); the fake
-  // adaptive flow omits it.
-  AssessmentsIntro: { kind: AssessKind; testId?: number };
+  // adaptive flow omits it. `origin` = the ROOT route that launched this flow (e.g.
+  // 'activitywall' | 'dashboard'); threaded through to Submitted so its "Back to
+  // assessments" returns to where the user came from instead of popToTop()'ing the
+  // inner stack. Absent for the internal inbox flow → that keeps popping to the inbox.
+  AssessmentsIntro: { kind: AssessKind; testId?: number; origin?: string };
   // `title` + `doe` (deadline) passed from the Intro (already fetched) so the exam doesn't
   // re-fetch details. `doe` caps the timer: effective time = min(remaining_test_duration,
   // time-until-doe).
-  ObjectiveExam: { testId: number; title?: string; doe?: string };
-  AdaptiveExam: undefined;
-  AssessmentsSubmitted: { kind: AssessKind; answered: number };
+  ObjectiveExam: { testId: number; title?: string; doe?: string; origin?: string };
+  AdaptiveExam: { origin?: string } | undefined;
+  AssessmentsSubmitted: { kind: AssessKind; answered: number; origin?: string };
   ObjectiveResults: { testId: number };
   AdaptiveResults: undefined;
 };
