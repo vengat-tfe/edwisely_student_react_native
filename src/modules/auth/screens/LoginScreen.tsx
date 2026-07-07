@@ -41,6 +41,10 @@ import { PasswordReset } from './PasswordReset';
 
 // Captcha is kept in the UI but dormant (no API for it). Flip to true to surface it.
 const SHOW_CAPTCHA = false;
+// College SSO button + "Trust this device" checkbox are HIDDEN for now (kept in the UI for
+// future re-enable — flip the relevant flag to true). SSO also has no backend yet.
+const SHOW_SSO = false;
+const SHOW_TRUST_DEVICE = false;
 
 const fmt = (s: number): string =>
   `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
@@ -88,8 +92,8 @@ export const LoginScreen = (): JSX.Element => {
   const [roll, setRoll] = useState('');
   const [pwd, setPwd] = useState('');
   const [showPwd, setShowPwd] = useState(false);
-  const [remember, setRemember] = useState(false); // UI only
   const [captchaOk, setCaptchaOk] = useState(false); // UI only (dormant)
+  const [remember, setRemember] = useState(false); // UI only (Trust this device — hidden)
   // Timers are stored as absolute deadlines (epoch ms) and the live seconds are
   // derived from the clock — so they survive app backgrounding / device lock.
   const [lockUntil, setLockUntil] = useState<number | null>(null);
@@ -244,8 +248,16 @@ export const LoginScreen = (): JSX.Element => {
 
   const submitPassword = async (): Promise<void> => {
     if (actionDisabled) return;
-    if (!roll.trim() || !pwd) {
-      showError('Enter your roll number and password.');
+    const noRoll = !roll.trim();
+    const noPwd = !pwd;
+    if (noRoll || noPwd) {
+      showError(
+        noRoll && noPwd
+          ? 'Enter your roll number and password.'
+          : noRoll
+            ? 'Enter your roll number.'
+            : 'Enter your password.',
+      );
       return;
     }
     setNotice(null); // clear the post-reset banner once the user signs in
@@ -474,8 +486,10 @@ export const LoginScreen = (): JSX.Element => {
                 {mode !== 'password' ? (
                   <Touchable
                     accessibilityLabel="Back to password sign-in"
+                    disabled={locked}
                     onPress={() => switchMode('password')}
-                    style={styles.backToPwd}
+                    hitSlop={12}
+                    style={[styles.backToPwd, locked ? { opacity: 0.4 } : null]}
                   >
                     <Icon.chevronLeft size={15} color={T.muted} />
                     <Text style={styles.backToPwdText}>Back to password sign-in</Text>
@@ -506,7 +520,12 @@ export const LoginScreen = (): JSX.Element => {
                       right={
                         <Touchable
                           accessibilityLabel="Forgot password"
+                          disabled={locked}
                           onPress={() => setResetCtx({ variant: 'reset' })}
+                          // Grow the tap area (invisible — no layout change) so the small text
+                          // link is reliably clickable. QA hit misses on the bare-glyph area.
+                          hitSlop={12}
+                          style={locked ? { opacity: 0.4 } : null}
                         >
                           <Text style={styles.forgot}>Forgot password?</Text>
                         </Touchable>
@@ -563,23 +582,25 @@ export const LoginScreen = (): JSX.Element => {
                         <Icon.shield size={15} color={T.mutedSoft} />
                       </Touchable>
                     ) : null}
-                    <Touchable
-                      accessibilityLabel="Trust this device for 30 days"
-                      onPress={() => setRemember((v) => !v)}
-                      style={styles.rememberRow}
-                    >
-                      <View
-                        style={[
-                          styles.rememberBox,
-                          remember
-                            ? { backgroundColor: TONE.solid, borderWidth: 0 }
-                            : { borderWidth: 1.5, borderColor: T.line },
-                        ]}
+                    {SHOW_TRUST_DEVICE ? (
+                      <Touchable
+                        accessibilityLabel="Trust this device for 30 days"
+                        onPress={() => setRemember((v) => !v)}
+                        style={styles.rememberRow}
                       >
-                        {remember ? <Icon.check size={11} color={inkOn(TONE.solid)} /> : null}
-                      </View>
-                      <Text style={styles.rememberText}>Trust this device for 30 days</Text>
-                    </Touchable>
+                        <View
+                          style={[
+                            styles.rememberBox,
+                            remember
+                              ? { backgroundColor: TONE.solid, borderWidth: 0 }
+                              : { borderWidth: 1.5, borderColor: T.line },
+                          ]}
+                        >
+                          {remember ? <Icon.check size={11} color={inkOn(TONE.solid)} /> : null}
+                        </View>
+                        <Text style={styles.rememberText}>Trust this device for 30 days</Text>
+                      </Touchable>
+                    ) : null}
                     <PrimaryButton
                       label={busy ? 'Signing in…' : 'Sign in'}
                       arrow={!busy}
@@ -602,15 +623,17 @@ export const LoginScreen = (): JSX.Element => {
                         <Icon.phone size={15} color={TONE.solid} />
                         <Text style={styles.altText}>Mobile / Email OTP</Text>
                       </Touchable>
-                      <Touchable
-                        accessibilityLabel="College SSO"
-                        disabled={locked}
-                        onPress={() => switchMode('sso')}
-                        style={[styles.altBtn, locked ? styles.altBtnDisabled : null]}
-                      >
-                        <Icon.shield size={15} color={TONE.solid} />
-                        <Text style={styles.altText}>College SSO</Text>
-                      </Touchable>
+                      {SHOW_SSO ? (
+                        <Touchable
+                          accessibilityLabel="College SSO"
+                          disabled={locked}
+                          onPress={() => switchMode('sso')}
+                          style={[styles.altBtn, locked ? styles.altBtnDisabled : null]}
+                        >
+                          <Icon.shield size={15} color={TONE.solid} />
+                          <Text style={styles.altText}>College SSO</Text>
+                        </Touchable>
+                      ) : null}
                     </View>
                   </View>
                 ) : null}
@@ -695,7 +718,10 @@ export const LoginScreen = (): JSX.Element => {
                         <Text style={styles.bodyMuted}>
                           Enter the 6-digit code sent to{' '}
                           <Text style={styles.mono}>{otpDest()}</Text>.{' '}
-                          <Text style={styles.changeLink} onPress={() => setOtpSent(false)}>
+                          <Text
+                            style={[styles.changeLink, locked ? { opacity: 0.4 } : null]}
+                            onPress={locked ? undefined : () => setOtpSent(false)}
+                          >
                             Change
                           </Text>
                         </Text>

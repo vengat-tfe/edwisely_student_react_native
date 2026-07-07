@@ -5,13 +5,18 @@
 // with no Firebase config): getMessaging() returns null and every call degrades to a no-op
 // / null token. After the rebuild it resolves normally. (@core may use the Firebase SDK
 // directly — the ESLint ban is only inside src/modules.)
-import { PermissionsAndroid, Platform } from 'react-native';
+import { NativeModules, PermissionsAndroid, Platform } from 'react-native';
 
 import type { MessagingWrapper } from './types';
 
 type RNFBMessaging = (typeof import('@react-native-firebase/messaging'))['default'];
 
 const getMessaging = (): RNFBMessaging | null => {
+  // The JS package is in node_modules, so require() SUCCEEDS even when the native Firebase
+  // module isn't built into this binary — but then calling messaging() throws "RNFBAppModule
+  // not found". Guard on the native module actually being present (it isn't on a build made
+  // before the Firebase config was added) so the whole seam degrades to a no-op instead.
+  if (!NativeModules.RNFBAppModule) return null;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     return require('@react-native-firebase/messaging').default as RNFBMessaging;
@@ -61,6 +66,10 @@ export const messagingRnfb: MessagingWrapper = {
   onMessage: (listener) => {
     const m = getMessaging();
     if (!m) return () => {};
-    return m().onMessage(async (msg) => listener(msg as unknown as Record<string, unknown>));
+    try {
+      return m().onMessage(async (msg) => listener(msg as unknown as Record<string, unknown>));
+    } catch {
+      return () => {};
+    }
   },
 };
