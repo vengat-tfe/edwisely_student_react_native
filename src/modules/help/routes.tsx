@@ -1,5 +1,6 @@
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 
+import { GuideScreen } from './screens/GuideScreen';
 import { HelpHomeScreen } from './screens/HelpHomeScreen';
 import { TicketDetailScreen } from './screens/TicketDetailScreen';
 import { TicketListScreen } from './screens/TicketListScreen';
@@ -13,5 +14,6 @@ export const HelpNavigator = (): JSX.Element => (
     <Stack.Screen name="HelpHome" component={HelpHomeScreen} />
     <Stack.Screen name="TicketList" component={TicketListScreen} />
     <Stack.Screen name="TicketDetail" component={TicketDetailScreen} />
+    <Stack.Screen name="HelpGuide" component={GuideScreen} />
   </Stack.Navigator>
 );
