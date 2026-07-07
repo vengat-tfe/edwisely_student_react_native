@@ -5,6 +5,7 @@
 // services/freshdesk.ts + services/mapFreshdesk.ts), so `HelpTicket` carries a
 // `numericId` (Freshdesk ticket id, used for every API call) alongside the
 // human-friendly display `id`.
+import type { GuideKey } from './guides/registry';
 import type { IconName } from './Icons';
 
 /** A single frequently-asked question + its answer (prototype HELP_FAQS). */
@@ -20,6 +21,8 @@ export interface HelpDoc {
   /** Icon key resolved against `Icons.tsx`. */
   icon: IconName;
   cat: string;
+  /** Guide to open on tap (guides/registry). Omitted → "SOON" (no content yet). */
+  guide?: GuideKey;
 }
 
 /** Ticket status. Freshdesk status codes → 4 to 5 = resolved, 6 = waiting,
@@ -75,4 +78,6 @@ export type HelpStackParamList = {
   TicketList: { raisedId?: string } | undefined;
   /** Detail is keyed by the Freshdesk numeric id (+ subject for the header). */
   TicketDetail: { numericId: number; subject: string };
+  /** One feature guide's content, keyed by the guide registry. */
+  HelpGuide: { guide: GuideKey };
 };

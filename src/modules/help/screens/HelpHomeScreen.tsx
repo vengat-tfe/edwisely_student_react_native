@@ -162,7 +162,11 @@ export const HelpHomeScreen = (): JSX.Element => {
                       <Touchable
                         key={d.title}
                         accessibilityLabel={d.title}
-                        onPress={() => {}}
+                        onPress={() =>
+                          d.guide
+                            ? navigation.navigate('HelpGuide', { guide: d.guide })
+                            : showToast(`${d.title} — coming soon`)
+                        }
                         style={styles.docRow}
                       >
                         <View style={styles.docIcon}>
@@ -174,7 +178,13 @@ export const HelpHomeScreen = (): JSX.Element => {
                             {d.desc}
                           </Text>
                         </View>
-                        <Icon.chevronRight size={15} color={T.muted} />
+                        {d.guide ? (
+                          <Icon.chevronRight size={15} color={T.muted} />
+                        ) : (
+                          <View style={styles.soonBadge}>
+                            <Text style={styles.soonText}>SOON</Text>
+                          </View>
+                        )}
                       </Touchable>
                     );
                   })}
@@ -340,6 +350,18 @@ const styles = StyleSheet.create({
   },
   docTitle: { fontFamily: FONTS.sansSemibold, fontSize: 13.5, color: T.ink },
   docDesc: { fontFamily: FONTS.sans, fontSize: 11.5, color: T.mutedSoft, marginTop: 1 },
+  soonBadge: {
+    backgroundColor: T.surfaceAlt,
+    borderRadius: 6,
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+  },
+  soonText: {
+    fontFamily: FONTS.monoBold,
+    fontSize: 9,
+    letterSpacing: 0.4,
+    color: T.mutedSoft,
+  },
   faqCard: {
     backgroundColor: T.surface,
     borderWidth: 1,
