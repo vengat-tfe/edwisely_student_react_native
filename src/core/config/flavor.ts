@@ -43,6 +43,9 @@ export interface FlavorConfig {
   enabledModules: ModuleId[];
   /** Runtime feature gates. */
   featureFlags: FeatureFlags;
+  /** Freshchat "Chat with us" widget id — brand-level; the loader script src is
+   *  ENVIRONMENT config (see @core/config/environments). Omit → chat popup hidden. */
+  freshchat?: { widgetId: string };
 }
 
 /** Helper for brands to author a config with full type-checking + inference. */

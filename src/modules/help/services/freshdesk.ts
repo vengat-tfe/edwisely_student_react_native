@@ -95,7 +95,7 @@ const fdFetch = async <T>(path: string, init?: RequestInit): Promise<T> => {
       console.warn(
         `[Freshdesk] NOT CONFIGURED (domain="${env.freshdesk.domain}", apiKey set: ${Boolean(
           env.freshdesk.apiKey,
-        )}). Add FRESHDESK_* to .env and RESTART the dev server.`,
+        )}). Set freshdesk domain/apiKey in @core/config/environments.`,
       );
     }
     throw new FreshdeskError('Help Center is not configured.', 0);
