@@ -18,6 +18,7 @@ export type ModuleId =
   | 'gocode'
   | 'catchup'
   | 'outcomes'
+  | 'practice-tests'
   | 'attendance'
   | 'planner'
   | 'timetable'

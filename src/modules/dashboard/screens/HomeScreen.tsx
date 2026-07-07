@@ -69,6 +69,7 @@ const ROUTE: Record<string, string> = {
   gocode: 'gocode',
   catchup: 'catchup',
   outcomes: 'outcomes',
+  quizzes: 'practice-tests',
   profile: 'profile',
   help: 'help',
 };
