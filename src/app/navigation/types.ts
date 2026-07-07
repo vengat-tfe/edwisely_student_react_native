@@ -18,6 +18,7 @@ import type { CourseStackParamList } from '@modules/course';
 import type { DashboardStackParamList } from '@modules/dashboard';
 import type { PersonalityStackParamList } from '@modules/personality';
 import type { PlannerStackParamList } from '@modules/planner';
+import type { PracticeTestsStackParamList } from '@modules/practice-tests';
 import type { ProfileStackParamList } from '@modules/profile';
 import type { ProjectsStackParamList } from '@modules/projects';
 import type { SampleStackParamList } from '@modules/sample';
@@ -42,6 +43,7 @@ export type RootStackParamList = {
   activitywall: NavigatorScreenParams<ActivitywallStackParamList>;
   assessments: NavigatorScreenParams<AssessmentsStackParamList>;
   'coding-assessment': NavigatorScreenParams<CodingAssessmentStackParamList>;
+  'practice-tests': NavigatorScreenParams<PracticeTestsStackParamList>;
   profile: NavigatorScreenParams<ProfileStackParamList>;
   attendance: NavigatorScreenParams<AttendanceStackParamList>;
   gocode: NavigatorScreenParams<GoCodeStackParamList>;

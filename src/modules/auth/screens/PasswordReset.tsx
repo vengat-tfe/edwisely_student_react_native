@@ -218,15 +218,18 @@ export const PasswordReset = ({
   })();
   const strengthColors = [ST.danger, ST.danger, ST.warning, TONE.solid, ST.success];
   const rules = [
-    { ok: np.length >= 8, l: 'At least 8 characters' },
+    { ok: np.length >= 8, l: 'Between 8 and 20 characters' },
     { ok: /[A-Z]/.test(np) && /[a-z]/.test(np), l: 'Upper & lower case letters' },
     { ok: /\d/.test(np), l: 'At least one number' },
     { ok: /[^A-Za-z0-9]/.test(np), l: 'At least one symbol' },
   ];
+  // Submit only when ALL 4 rules pass AND the confirm matches (strength === 4 implies np is
+  // non-empty, so np === np2 also guarantees the confirm field is filled).
+  const canSubmit = strength === 4 && np === np2;
 
   const submitNew = async (): Promise<void> => {
     if (busy) return;
-    if (strength < 3) {
+    if (strength < 4) {
       showError('Please choose a stronger password.');
       return;
     }
@@ -277,7 +280,13 @@ export const PasswordReset = ({
 
   return (
     <View>
-      <Touchable accessibilityLabel="Back to sign in" onPress={onBack} style={styles.backLink}>
+      <Touchable
+        accessibilityLabel="Back to sign in"
+        disabled={locked}
+        onPress={onBack}
+        hitSlop={12}
+        style={[styles.backLink, locked ? { opacity: 0.4 } : null]}
+      >
         <Icon.chevronLeft size={15} color={T.muted} />
         <Text style={styles.backText}>Back to sign in</Text>
       </Touchable>
@@ -444,6 +453,9 @@ export const PasswordReset = ({
                 secureTextEntry={!showNp}
                 placeholder="Create a new password"
                 style={{ paddingRight: 44 }}
+                // Backend caps the password at 20 chars — hard-limit the input so it can't be
+                // exceeded (avoids the "Length should not be greater than 20" server error).
+                maxLength={20}
                 returnKeyType="next"
                 blurOnSubmit={false}
                 onSubmitEditing={() => np2Ref.current?.focus()}
@@ -502,6 +514,7 @@ export const PasswordReset = ({
                 secureTextEntry={!showNp2}
                 placeholder="Re-enter the new password"
                 style={{ paddingRight: 44 }}
+                maxLength={20} // match the new-password field (backend max 20)
                 returnKeyType="done"
                 onSubmitEditing={() => Keyboard.dismiss()}
               />
@@ -524,6 +537,7 @@ export const PasswordReset = ({
           <PrimaryButton
             label={busy ? 'Saving…' : isSet ? 'Set password' : 'Update password'}
             loading={busy}
+            disabled={busy || !canSubmit}
             onPress={submitNew}
           />
         </View>

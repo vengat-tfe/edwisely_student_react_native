@@ -8,6 +8,8 @@ export const T = {
   surface: '#FFFFFF',
   surfaceAlt: '#F4F1EB',
   ink: '#161614',
+  /** Secondary body ink — guide prose (guide.css --ink2). */
+  ink2: '#33332E',
   muted: '#6A6A65',
   mutedSoft: '#8C8C84',
   line: '#E7E3DB',
