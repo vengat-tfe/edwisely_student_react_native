@@ -192,7 +192,7 @@ export const IntroScreen = (): JSX.Element => {
 
   const start = (): void => {
     if (!v.startEnabled || (v.gate == null && !agreed)) return;
-    if (params.kind === 'adp') navigation.navigate('AdaptiveExam');
+    if (params.kind === 'adp') navigation.navigate('AdaptiveExam', { origin: params.origin });
     // REPLACE (not navigate) so the instructions screen is removed from the stack — coming
     // back from the test (submit / exit / a "closed" error) skips the Intro entirely.
     else
@@ -200,6 +200,7 @@ export const IntroScreen = (): JSX.Element => {
         testId,
         title: detailsQ.data?.title,
         doe: detailsQ.data?.doe,
+        origin: params.origin,
       });
   };
 

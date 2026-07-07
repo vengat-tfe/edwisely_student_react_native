@@ -11,18 +11,20 @@
  */
 import { analyticsStub } from './analytics';
 import { authStub } from './auth';
-import { crashlyticsStub } from './crashlytics';
-import { firestoreStub } from './firestore';
-import { messagingStub } from './messaging';
+import { crashlyticsRnfb } from './crashlytics.rnfb';
+import { firestoreRnfb } from './firestore.rnfb';
+import { messagingRnfb } from './messaging.rnfb';
 import { remoteConfigStub } from './remoteConfig';
 import type { FirebaseServices } from './types';
 
 export const firebase: FirebaseServices = {
   auth: authStub,
-  firestore: firestoreStub,
-  messaging: messagingStub,
+  // LIVE: real @react-native-firebase/firestore + messaging (FCM) + crashlytics.
+  // auth / analytics / remoteConfig stay stubs until they're actually needed.
+  firestore: firestoreRnfb,
+  messaging: messagingRnfb,
   analytics: analyticsStub,
-  crashlytics: crashlyticsStub,
+  crashlytics: crashlyticsRnfb,
   remoteConfig: remoteConfigStub,
 };
 

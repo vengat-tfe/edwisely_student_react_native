@@ -9,6 +9,7 @@ import type {
   ApiEnvelope,
   BuildTrackBody,
   CompleteResult,
+  CourseInsightsData,
   MyTracks,
   QuestionResponse,
   StepProgress,
@@ -25,28 +26,30 @@ const STUDENT_BASE_URL = pickByEnv({
 
 const sc = apiFor(STUDENT_BASE_URL);
 
-// v2 dashboard host — the remediation API has no getSubjects, so the picker reuses
-// the Activity Wall's subject facet (the common subjects-with-csm source in the app).
+// v2 dashboard host — the remediation API has no subject list of its own; the web
+// app sources the picker + course-insight chips from GET /getCourses here.
 const DASH_BASE_URL = 'https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/test';
 const dash = apiFor(DASH_BASE_URL);
 
-interface WallCountsEnvelope {
-  data: { counts?: { subjects?: { college_subject_mapping_id: number; subject_name: string }[] } };
+interface CoursesEnvelope {
+  data: { courses?: { college_subject_mapping_id: number; subject_name: string }[] };
 }
 
 const unwrap = <T>(envelope: ApiEnvelope<T>): T => envelope.data;
 
 export const catchupApi = {
-  /** The student's subjects (with csm) — from /getActivityWall counts (v2 host). */
+  /** The student's subjects (with csm) — GET /getCourses (v2 host), as on web. */
   getSubjects: (): Promise<Subject[]> =>
-    dash
-      .get<WallCountsEnvelope>('/getActivityWall', { params: { page: 1, page_size: 1 } })
-      .then((r) =>
-        (r.data.counts?.subjects ?? []).map((s) => ({
-          csm: s.college_subject_mapping_id,
-          name: s.subject_name,
-        })),
-      ),
+    dash.get<CoursesEnvelope>('/getCourses').then((r) =>
+      (r.data.courses ?? []).map((c) => ({
+        csm: c.college_subject_mapping_id,
+        name: c.subject_name,
+      })),
+    ),
+
+  /** GET /getCourseInsights?csm= — the Course insights tab for one subject. */
+  getCourseInsights: (csm: number): Promise<CourseInsightsData> =>
+    sc.get<ApiEnvelope<CourseInsightsData>>('/getCourseInsights', { params: { csm } }).then(unwrap),
 
   /** S3 · GET /getTracks — my active + completed catch-up tracks. */
   getTracks: (): Promise<MyTracks> => sc.get<ApiEnvelope<MyTracks>>('/getTracks').then(unwrap),

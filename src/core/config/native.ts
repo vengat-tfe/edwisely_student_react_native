@@ -24,6 +24,27 @@ export interface NativeBrandConfig {
     splashBackgroundColor: string;
     adaptiveIconForeground: string;
     adaptiveIconBackgroundColor: string;
+    /**
+     * Android FCM small-notification icon: a WHITE silhouette on a TRANSPARENT background
+     * (Android 8.0+ requirement — otherwise a backgrounded push shows a white square).
+     * Brand-relative (e.g. "./assets/notification-icon.png"). Applied by the
+     * `withNotificationIcon` plugin, and only when the brand also has Firebase. OPTIONAL —
+     * omit and Android falls back to the app icon. iOS ignores this (uses the app icon).
+     */
+    notificationIcon?: string;
+    /** Android notification status-bar TINT color (hex, e.g. "#7E4A8E"). Optional; defaults to white. */
+    notificationColor?: string;
+  };
+  /**
+   * Firebase config files, brand-relative (like assets). OMIT the whole block for a brand
+   * that has no Firebase project — the plugin + googleServicesFile are then skipped so
+   * prebuild still works without the files. Place the files under `brands/<brand>/`.
+   */
+  firebase?: {
+    /** Android google-services.json, brand-relative (e.g. "./google-services.json"). */
+    googleServicesJson: string;
+    /** iOS GoogleService-Info.plist, brand-relative (e.g. "./GoogleService-Info.plist"). */
+    googleServicesPlist: string;
   };
 }
 

@@ -1,6 +1,7 @@
 // Shared presentational pieces for the Help Center (1:1 with the prototype).
-import { StyleSheet, Text, View } from 'react-native';
+import { Linking, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Svg, { Circle, Defs, LinearGradient, Stop } from 'react-native-svg';
+import RenderHtml, { defaultSystemFonts } from 'react-native-render-html';
 
 import { Touchable } from '@core/components';
 
@@ -15,6 +16,69 @@ export const cardStyle = {
   borderRadius: 14,
   padding: 14,
 } as const;
+
+// ── MessageBody (a ticket message: HTML via render-html, else plain text) ──
+// HTML bodies (the original issue + support replies) render like the email —
+// paragraphs, bold, links — via native Text/View (no WebView, no <script>). The
+// plain body is only the optimistic reply shown before the server echoes it back.
+const MESSAGE_FONTS = [
+  ...defaultSystemFonts,
+  FONTS.sans,
+  FONTS.sansMedium,
+  FONTS.sansSemibold,
+  FONTS.sansBold,
+];
+
+export const MessageBody = ({
+  body,
+  isHtml,
+  staff,
+}: {
+  body: string;
+  isHtml?: boolean;
+  staff?: boolean;
+}): JSX.Element => {
+  const { width } = useWindowDimensions();
+  const color = staff ? T.ink : inkOn(TONE.solid);
+
+  if (!isHtml) {
+    return (
+      <Text style={{ fontFamily: FONTS.sans, fontSize: 13.5, lineHeight: 20, color }}>{body}</Text>
+    );
+  }
+
+  return (
+    <RenderHtml
+      // Bubbles are ≤ 80% of the screen with 13px side padding — a safe wrap width.
+      contentWidth={Math.max(0, width * 0.8 - 26)}
+      source={{ html: body }}
+      baseStyle={{
+        color,
+        fontFamily: FONTS.sans,
+        fontSize: 13.5,
+        lineHeight: 20,
+        margin: 0,
+        padding: 0,
+      }}
+      systemFonts={MESSAGE_FONTS}
+      tagsStyles={{
+        a: { color: staff ? TONE.solid : inkOn(TONE.solid), textDecorationLine: 'underline' },
+        p: { marginTop: 0, marginBottom: 8 },
+        b: { fontFamily: FONTS.sansBold },
+        strong: { fontFamily: FONTS.sansBold },
+      }}
+      renderersProps={{
+        a: {
+          onPress: (_event, href) => {
+            void Linking.openURL(href);
+          },
+        },
+      }}
+      defaultTextProps={{ selectable: true }}
+      enableExperimentalMarginCollapsing
+    />
+  );
+};
 
 // ── PageHeader (back + serif title + subtitle) ──────────────────────
 export const PageHeader = ({

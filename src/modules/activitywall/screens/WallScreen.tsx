@@ -3,7 +3,7 @@
 // type go as params. Semester = getProfile.semester_id (dropdown 1…current); course
 // chips + counts come from getActivityWall `counts` (unfiltered facets query); Type
 // options come from getFeaturesList.
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -14,7 +14,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -63,6 +63,9 @@ export function WallScreen(): JSX.Element {
   // planner refetch lands. Persistent ✓ across refresh comes from `plannedKeys` below.
   const [plan, setPlan] = useState<Set<number>>(new Set());
   const qc = useQueryClient();
+  // Set when we navigate INTO an activity (Start/Resume/View Results). On returning to the wall we
+  // silently refetch so a just-started/submitted activity shows its fresh status/button.
+  const openedActivityRef = useRef(false);
 
   // Current semester from the login session (getProfile already ran at login and stored it in
   // Redux) — no extra getProfile call here. The dropdown is Semester 1…current.
@@ -140,6 +143,17 @@ export function WallScreen(): JSX.Element {
   const isPlanned = (a: FacultyItem): boolean =>
     plan.has(a.activityId) || plannedKeys.has(`${a.featureId}:${a.activityId}`);
 
+  // Returning to the wall after starting/submitting an activity → silently refetch every wall
+  // query (list + tab/subject counts) so the card's status/button reflects the new state. Only
+  // fires when we actually went INTO an activity (openedActivityRef), so a normal tab-back is free.
+  useFocusEffect(
+    useCallback(() => {
+      if (!openedActivityRef.current) return;
+      openedActivityRef.current = false;
+      void qc.invalidateQueries({ queryKey: ['activitywall'] });
+    }, [qc]),
+  );
+
   // Tab counts (All / To-do / Graded) must REFLECT the active course/type/search filter. When a
   // filter is on, fetch the phase breakdown scoped to that filter (phase:'all' so it's the full
   // breakdown, not just the current tab); otherwise reuse the unfiltered facets. (Bug: counts
@@ -179,27 +193,26 @@ export function WallScreen(): JSX.Element {
   // Open the activity in its own flow. Subjective (feature 3) and Case Studies
   // (feature 34) are wired; other features toast until their flows exist.
   const onAction = (a: FacultyItem): void => {
-    const actionable =
-      a.action === 'Start' ||
-      a.action === 'Resume' ||
-      a.action === 'View Result' ||
-      // A submitted case study resolves to "Open" — open it so its own flow resumes to the
-      // report (CaseStudyScreen runs studentViewCaseStudies + viewGroupDetails on entry).
-      (a.featureId === 34 && a.action === 'Open');
+    // A submitted case study resolves to "Open" (csSel injects action:'Open') — open it so its own
+    // flow resumes to the report (CaseStudyScreen runs studentViewCaseStudies + viewGroupDetails).
+    const isCaseStudyOpen = a.featureId === 34 && a.action === 'Open';
+    const actionable = a.buttonPhase != null || isCaseStudyOpen;
     if (!actionable) {
       showToast(a.phaseLabel || a.action);
       return;
     }
+    // We're navigating into the activity — refetch the wall on return (status may change).
+    openedActivityRef.current = true;
+    const viewResults = a.buttonPhase === 'view_results';
     const parent = navigation.getParent() as
       | { navigate: (n: string, p?: unknown) => void }
       | undefined;
-    if (a.action === 'View Result') void markSeenResults(a.activityId, a.featureId).catch(() => {});
+    if (viewResults) void markSeenResults(a.activityId, a.featureId).catch(() => {});
     if (a.featureId === 1) {
-      // Objective test. View Result → the results scorecard (gated server-side by the
-      // results-release check). Otherwise the answering flow — `actionable` already limited
-      // this to Start/Resume (backend phase 'ongoing' = now within start_time..end_time);
-      // the Intro re-checks test_status server-side.
-      if (a.action === 'View Result') {
+      // Objective test. view_results → the results scorecard (gated server-side by the
+      // results-release check). Otherwise the answering flow — `buttonPhase` already limited this
+      // to start_test/resume_test (activity_phase 'ongoing'); the Intro re-checks server-side.
+      if (viewResults) {
         parent?.navigate('assessments', {
           screen: 'ObjectiveResults',
           params: { testId: a.activityId },
@@ -208,16 +221,15 @@ export function WallScreen(): JSX.Element {
       }
       parent?.navigate('assessments', {
         screen: 'AssessmentsIntro',
-        params: { kind: 'obj', testId: a.activityId },
+        // origin → Submitted's "Back to assessments" returns here (the activity wall).
+        params: { kind: 'obj', testId: a.activityId, origin: 'activitywall' },
       });
       return;
     }
     if (a.featureId === 4) {
-      // Coding assessment. Start/Resume → the instructions/test flow; View Result → the
-      // results screen. Both take a string id (= the activity/test id).
+      // Coding assessment. start/resume → instructions/test flow; view_results → results screen.
       parent?.navigate('coding-assessment', {
-        screen:
-          a.action === 'View Result' ? 'CodingAssessmentResult' : 'CodingAssessmentInstructions',
+        screen: viewResults ? 'CodingAssessmentResult' : 'CodingAssessmentInstructions',
         params: { id: String(a.activityId) },
       });
       return;
@@ -227,7 +239,7 @@ export function WallScreen(): JSX.Element {
         screen: 'Subjective',
         params: {
           questionnaireId: a.activityId,
-          view: a.action === 'View Result' ? 'result' : undefined,
+          view: viewResults ? 'result' : undefined,
         },
       });
       return;
@@ -394,7 +406,15 @@ export function WallScreen(): JSX.Element {
               style={styles.searchInput}
             />
             {search ? (
-              <Touchable onPress={() => setSearch('')}>
+              // Clear the search. Fire on press-IN + a generous hitSlop so the first tap
+              // registers on iOS even while the keyboard is up (a tap-to-release onPress
+              // gets swallowed resigning the keyboard). onPress kept for Android/a11y.
+              <Touchable
+                accessibilityLabel="Clear search"
+                hitSlop={12}
+                onPressIn={() => setSearch('')}
+                onPress={() => setSearch('')}
+              >
                 <Icon.x size={14} color={T.muted} />
               </Touchable>
             ) : null}

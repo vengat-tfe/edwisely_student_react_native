@@ -236,6 +236,12 @@ export const HomeScreen = (): JSX.Element => {
   // (feature 3) → the subjective test; Case Studies (feature 34) → the case-study flow.
   // Anything else (or missing ids) falls back to the full Activity Wall list.
   const openActivity = (activityId?: number, featureId?: number, action?: string): void => {
+    // Non-actionable states (backend button_phase was null → these labels): don't navigate into
+    // the flow — e.g. an already-Submitted test must NOT re-open the answering screen. Just toast.
+    if (action === 'Submitted' || action === 'Upcoming' || action === 'Closed') {
+      showToast(action);
+      return;
+    }
     const parent = navigation.getParent() as
       | { navigate: (n: string, p?: unknown) => void }
       | undefined;
@@ -262,7 +268,8 @@ export const HomeScreen = (): JSX.Element => {
       }
       parent?.navigate('assessments', {
         screen: 'AssessmentsIntro',
-        params: { kind: 'obj', testId: activityId },
+        // origin → Submitted's "Back to assessments" returns here (the dashboard).
+        params: { kind: 'obj', testId: activityId, origin: 'dashboard' },
       });
       return;
     }
@@ -940,11 +947,8 @@ const FacultyCard = ({ a, onPress }: { a: FacultyItem; onPress: () => void }): J
               <Text style={styles.facMetaText}>{a.questions} questions</Text>
             </View>
           ) : null}
-          {/* CSM-S01: Case Studies drop the meta chips, so lead the faculty name left
-              (below the status tile) instead of stranding it on the right. */}
-          <Text style={[styles.facFrom, a.featureId === 34 ? styles.facFromLead : null]}>
-            {a.from}
-          </Text>
+          {/* Faculty name always leads left on its own line (see facFrom). */}
+          <Text style={styles.facFrom}>{a.from}</Text>
         </View>
       </View>
       <View style={[styles.facAction, { backgroundColor: live ? ST.success : C.orange.solid }]}>
@@ -1315,9 +1319,10 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   facMetaText: { fontSize: 10, fontFamily: FONTS.monoMedium, color: T.muted },
-  facFrom: { fontSize: 10, color: T.mutedSoft, marginLeft: 'auto' },
-  // CSM-S01: Case Studies have no meta chips → keep the faculty name left-aligned (leading).
-  facFromLead: { marginLeft: 0 },
+  // Faculty name always leads left on its OWN line (width:100% forces it to wrap below the meta
+  // chips) — consistent across cards with chips (Objective) and without (Case Studies). Was
+  // marginLeft:'auto', which right-aligned it whenever meta chips were present.
+  facFrom: { fontSize: 10, color: T.mutedSoft, width: '100%', marginTop: 1 },
   facAction: {
     flexDirection: 'row',
     alignItems: 'center',

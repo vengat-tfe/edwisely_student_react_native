@@ -3,12 +3,16 @@
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 
 import { outcomesApi } from '../services/outcomesApi';
-import type { ImproveLogData } from '../types';
+import type { ImproveLogData, LogTab } from '../types';
 
 export const outcomesKeys = {
   all: ['outcomes'] as const,
-  improveLog: () => [...outcomesKeys.all, 'improveLog'] as const,
+  improveLog: (tab: LogTab) => [...outcomesKeys.all, 'improveLog', tab] as const,
 };
 
-export const useImproveLog = (): UseQueryResult<ImproveLogData, Error> =>
-  useQuery({ queryKey: outcomesKeys.improveLog(), queryFn: outcomesApi.getImproveLog });
+/** GET /getImproveLog?tab= — refetched per source filter, exactly like the web app. */
+export const useImproveLog = (tab: LogTab): UseQueryResult<ImproveLogData, Error> =>
+  useQuery({
+    queryKey: outcomesKeys.improveLog(tab),
+    queryFn: () => outcomesApi.getImproveLog(tab),
+  });

@@ -1,31 +1,79 @@
 // Catch-up tracks — landing screen with two tabs (Course insights / Catch-up
 // tracks) and a "Start a new track" picker sheet. 1:1 with the prototype
-// InsightsScreen (view≠log). Launches the TrackRunner for a chosen topic.
+// InsightsScreen (view≠log); data + flow match the web app:
+//   tracks   → GET /getTracks (tap a card to resume via GET /getTrack)
+//   picker   → GET /getCourses → GET /getWeakTopics?csm= → POST /buildTrack → runner
+//   insights → GET /getCourseInsights?csm= per subject ("Start a catch-up" builds
+//              a track from that focus area's action params)
 import { useState } from 'react';
 import { Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { isOfflineError } from '@core/api';
 import { ErrorState, Loader, Touchable } from '@core/components';
+import { hideLoader, showAlert, showLoader, showToast } from '@core/utils';
 
 import { Bar, PageHeader, PrimaryButton, Segmented } from '../components';
 import { Icon } from '../Icons';
-import { COURSE_FOCUS } from '../services/fakeData';
-import { useSubjects, useTracks, useWeakTopics } from '../hooks/useCatchup';
-import type { Subject, TrackSummary } from '../apiTypes';
-import { C, FONTS, ST, T, inkOn } from '../theme';
+import { catchupApi } from '../services/catchupApi';
+import {
+  catchupKeys,
+  useCourseInsights,
+  useSubjects,
+  useTracks,
+  useWeakTopics,
+} from '../hooks/useCatchup';
+import type {
+  BuildTrackBody,
+  FocusArea,
+  InsightHighlight,
+  Subject,
+  TrackSummary,
+} from '../apiTypes';
+import { C, FONTS, INSIGHT_KIND, ST, T, inkOn } from '../theme';
 import type { CatchupStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<CatchupStackParamList>;
 
-// One "my tracks" card (GET /getTracks). Display-only for now — tap-to-resume lands
-// with the runner rework (the runner must consume GET /getTrack's API steps first).
-const TrackCard = ({ track }: { track: TrackSummary }): JSX.Element => {
+/** Server error message (carried in ApiError.details for in-body errors). */
+const errText = (e: unknown): string => {
+  const d = (e as { details?: unknown })?.details;
+  return typeof d === 'string' && d ? d : 'Something went wrong — please try again';
+};
+
+/** "BACSE106_Operating Systems" → { code:'BACSE106', name:'Operating Systems' }. */
+const splitSubjectName = (full: string): { code: string | null; name: string } => {
+  const i = full.indexOf('_');
+  return i > 0 ? { code: full.slice(0, i), name: full.slice(i + 1) } : { code: null, name: full };
+};
+
+/** Focus-area reason → chip label (the exact wording the web app shows). */
+const REASON_LABEL: Record<string, string> = {
+  deep_weak: 'Very weak',
+  weak: 'Needs work',
+  declining: 'Declining',
+  higher_order: 'Higher-order',
+  stale: 'Not practiced',
+  cohort_gap: 'Behind peers',
+};
+const reasonLabel = (r: string): string => REASON_LABEL[r] ?? r.replace(/_/g, ' ');
+
+// One "my tracks" card (GET /getTracks). Tapping resumes the runner (GET /getTrack).
+const TrackCard = ({
+  track,
+  onPress,
+}: {
+  track: TrackSummary;
+  onPress: () => void;
+}): JSX.Element => {
   const done = track.status === 'completed';
   const topics = track.topics.map((t) => t.name).join(' · ');
+  const flag = track.flag ? INSIGHT_KIND[track.flag] : undefined;
   return (
-    <View style={styles.trackCard}>
+    <Touchable accessibilityLabel={track.title} onPress={onPress} style={styles.trackCard}>
       <View style={styles.trackTop}>
         <Text style={styles.trackShape}>{track.shape.replace(/-/g, ' ')}</Text>
         <Text
@@ -38,6 +86,11 @@ const TrackCard = ({ track }: { track: TrackSummary }): JSX.Element => {
         >
           {track.source === 'faculty' ? 'Faculty' : 'Self'}
         </Text>
+        {flag && !done ? (
+          <Text style={[styles.trackSource, { color: flag.color, backgroundColor: flag.soft }]}>
+            {flag.label}
+          </Text>
+        ) : null}
         {done && track.lift != null ? (
           <View style={styles.liftChip}>
             <Icon.trend size={10} color={ST.success} />
@@ -58,6 +111,42 @@ const TrackCard = ({ track }: { track: TrackSummary }): JSX.Element => {
           {track.done}/{track.total} steps{done ? ' · completed' : ''}
         </Text>
       </View>
+    </Touchable>
+  );
+};
+
+// Strengths / Opportunities / Watch-outs list inside a course card. The web shows
+// these as full columns; on mobile the prototype's compact check-rows are kept, with
+// long lists capped and summarised (+N more).
+const HighlightSection = ({
+  label,
+  color,
+  icon,
+  items,
+}: {
+  label: string;
+  color: string;
+  icon: 'check' | 'sparkles' | 'flag';
+  items: InsightHighlight[];
+}): JSX.Element | null => {
+  if (items.length === 0) return null;
+  const RowIcon = Icon[icon];
+  const shown = items.slice(0, 6);
+  return (
+    <View style={styles.strengthsWrap}>
+      <Text style={[styles.strengthsLabel, { color }]}>{label}</Text>
+      {shown.map((h) => (
+        <View key={h.topic.code} style={styles.strengthRow}>
+          <RowIcon size={12} color={color} />
+          <Text style={styles.strengthText} numberOfLines={2}>
+            {h.topic.name} — {h.headline}
+            {h.mastery != null ? ` · ${Math.round(h.mastery)}%` : ''}
+          </Text>
+        </View>
+      ))}
+      {items.length > shown.length ? (
+        <Text style={styles.moreText}>+{items.length - shown.length} more topics</Text>
+      ) : null}
     </View>
   );
 };
@@ -65,6 +154,7 @@ const TrackCard = ({ track }: { track: TrackSummary }): JSX.Element => {
 export const CatchupScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
+  const qc = useQueryClient();
   const [sub, setSub] = useState<'insights' | 'tracks'>('tracks');
 
   // start-a-new-track picker
@@ -78,13 +168,37 @@ export const CatchupScreen = (): JSX.Element => {
   const activeTracks = tracksQ.data?.active ?? [];
   const completedTracks = tracksQ.data?.completed ?? [];
 
-  // Picker data: subjects (Activity Wall facet) → weak topics (GET /getWeakTopics?csm=).
-  const subjectsQ = useSubjects(picker);
+  // Subjects (GET /getCourses) — feed both the picker and the insights tab.
+  const subjectsQ = useSubjects(picker || sub === 'insights');
+  const subjects = subjectsQ.data ?? [];
   const weakQ = useWeakTopics(pStep === 'topics' ? (pSubject?.csm ?? null) : null);
   const weakTopics = weakQ.data?.topics ?? [];
 
-  const startTrack = (topic: string, course?: string): void =>
-    navigation.navigate('TrackRunner', { topic, course });
+  // Course insights — like the web app: pick a course chip first, then fetch that
+  // course's GET /getCourseInsights?csm=. Nothing is fetched until a chip is chosen.
+  const [selCsm, setSelCsm] = useState<number | null>(null);
+  const selSubject = subjects.find((s) => s.csm === selCsm) ?? null;
+  const insightsQ = useCourseInsights(selCsm, sub === 'insights');
+
+  const openTrack = (trackId: number): void => navigation.navigate('TrackRunner', { trackId });
+
+  /** POST /buildTrack → seed the runner cache → open the runner (web-app flow). */
+  const buildAndStart = (body: BuildTrackBody): void => {
+    showLoader('Building your track…');
+    catchupApi
+      .buildTrack(body)
+      .then((runner) => {
+        qc.setQueryData(catchupKeys.track(runner.id), runner);
+        void qc.invalidateQueries({ queryKey: catchupKeys.tracks() });
+        setPicker(false);
+        showToast('Catch-up track started');
+        openTrack(runner.id);
+      })
+      .catch((e) => {
+        if (!isOfflineError(e)) showAlert(errText(e));
+      })
+      .finally(hideLoader);
+  };
 
   const openPicker = (): void => {
     setPStep('subject');
@@ -100,15 +214,15 @@ export const CatchupScreen = (): JSX.Element => {
   const toggleSel = (code: string): void =>
     setPSel((sm) => (sm.includes(code) ? sm.filter((x) => x !== code) : [...sm, code]));
   const startFromPicker = (): void => {
-    if (!pSubject) return;
-    const chosen = weakTopics.filter((t) => pSel.includes(t.code));
-    const label =
-      chosen.length === 1 ? chosen[0]!.name : `${chosen[0]?.name} +${chosen.length - 1} more`;
-    setPicker(false);
-    // TODO(next): POST /buildTrack({ csm: pSubject.csm, topics: chosen }) → GET /getTrack →
-    // runner. The static runner is kept transitional until it consumes the API steps.
-    startTrack(label, pSubject.name);
+    if (!pSubject || pSel.length === 0) return;
+    // Pass the topic trio back verbatim ({type, code, name}) — exactly what web sends.
+    const topics = weakTopics
+      .filter((t) => pSel.includes(t.code))
+      .map((t) => ({ type: t.type, code: t.code, name: t.name }));
+    buildAndStart({ csm: pSubject.csm, topics });
   };
+  const startFromFocus = (csm: number, f: FocusArea): void =>
+    buildAndStart(f.action?.params ?? { csm, topics: [f.topic] });
 
   return (
     <View style={styles.root}>
@@ -142,63 +256,181 @@ export const CatchupScreen = (): JSX.Element => {
                 "A per-course read on where you're strong and what's slipping, drawn from your recent quizzes and practice."
               }
             </Text>
-            {COURSE_FOCUS.map((c) => (
-              <View key={c.code} style={styles.focusCard}>
-                <View style={styles.focusHead}>
-                  <Text style={styles.focusCode}>{c.code}</Text>
-                  <Text style={styles.focusCourse}>{c.course}</Text>
-                  <Text style={styles.attnBadge}>Attention</Text>
-                </View>
-                <Text style={styles.focusHeadline}>{c.headline}</Text>
-                <Text style={styles.focusLabel}>Focus areas</Text>
-                <View style={{ gap: 9 }}>
-                  {c.focus.map((f, i) => (
-                    <View key={i} style={styles.focusItem}>
-                      <View style={styles.focusItemHead}>
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text style={styles.focusTopic}>{f.topic}</Text>
-                          <Text style={styles.focusUnit}>{f.unit}</Text>
-                        </View>
-                        <Text
-                          style={[styles.focusSev, { color: f.sev < 50 ? ST.danger : ST.warning }]}
-                        >
-                          {f.sev}%
-                        </Text>
-                      </View>
-                      <View style={styles.reasonChip}>
-                        <Icon.trend size={10} color={ST.warning} />
-                        <Text style={styles.reasonText}>{f.reason}</Text>
-                      </View>
-                      <Text style={styles.signalText}>{f.signal}</Text>
-                      <PrimaryButton
-                        label="Start a catch-up"
-                        leftIcon="zap"
-                        tone={C.orange}
-                        onPress={() => startTrack(f.topic, c.course)}
-                        height={32}
-                        fontSize={12}
-                        style={{ alignSelf: 'flex-start', marginTop: 10, paddingHorizontal: 13 }}
-                      />
-                    </View>
-                  ))}
-                </View>
-                {c.strengths.length > 0 ? (
-                  <View style={styles.strengthsWrap}>
-                    <Text style={styles.strengthsLabel}>Strengths</Text>
-                    {c.strengths.map((sgood, i) => (
-                      <View key={i} style={styles.strengthRow}>
-                        <Icon.check size={12} color={ST.success} />
-                        <Text style={styles.strengthText}>{sgood}</Text>
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
+            {subjectsQ.isPending ? (
+              <View style={styles.tabLoading}>
+                <Loader label="Loading your courses…" />
               </View>
-            ))}
-            <View style={styles.noteRow}>
-              <Icon.check size={14} color={ST.success} />
-              <Text style={styles.noteText}>Your other courses are on track — keep going.</Text>
-            </View>
+            ) : subjectsQ.error ? (
+              <ErrorState error={subjectsQ.error} onRetry={() => void subjectsQ.refetch()} />
+            ) : (
+              <>
+                {/* Course chips — pick one to fetch its insights (web-app flow). */}
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.chipRow}
+                >
+                  {subjects.map((s) => {
+                    const on = selCsm === s.csm;
+                    return (
+                      <Touchable
+                        key={s.csm}
+                        accessibilityLabel={s.name}
+                        onPress={() => setSelCsm(s.csm)}
+                        style={[
+                          styles.courseChip,
+                          {
+                            borderColor: on ? C.orange.solid : T.line,
+                            backgroundColor: on ? C.orange.soft : T.surface,
+                          },
+                        ]}
+                      >
+                        <View style={styles.chipDot} />
+                        <Text
+                          style={[
+                            styles.chipText,
+                            on ? { color: C.orange.ink, fontFamily: FONTS.sansSemibold } : null,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {s.name}
+                        </Text>
+                      </Touchable>
+                    );
+                  })}
+                </ScrollView>
+
+                {selCsm == null || !selSubject ? (
+                  // Default (no course chosen) — the web app's empty state.
+                  <View style={styles.pickCard}>
+                    <View style={styles.pickIconBox}>
+                      <Icon.bulb size={22} color={C.orange.solid} />
+                    </View>
+                    <Text style={styles.pickTitle}>Pick a subject to see insights</Text>
+                    <Text style={styles.pickBody}>
+                      Select one of your subjects above to see focus areas, strengths, and
+                      opportunities tailored to your progress.
+                    </Text>
+                  </View>
+                ) : insightsQ.isPending ? (
+                  <View style={styles.tabLoading}>
+                    <Loader label="Reading this course…" />
+                  </View>
+                ) : insightsQ.error ? (
+                  <ErrorState error={insightsQ.error} onRetry={() => void insightsQ.refetch()} />
+                ) : (
+                  (() => {
+                    const data = insightsQ.data!;
+                    const { code, name } = splitSubjectName(selSubject.name);
+                    const onTrack = data.focus_areas.length === 0;
+                    return (
+                      <View style={styles.focusCard}>
+                        <View style={styles.focusHead}>
+                          {code ? <Text style={styles.focusCode}>{code}</Text> : null}
+                          <Text style={styles.focusCourse}>{name}</Text>
+                          {!onTrack ? <Text style={styles.attnBadge}>Attention</Text> : null}
+                        </View>
+                        <Text style={styles.focusHeadline}>{data.headline}</Text>
+                        {onTrack ? (
+                          <View style={styles.noteRow}>
+                            <Icon.check size={14} color={ST.success} />
+                            <Text style={styles.noteText}>
+                              {'Nothing here right now — keep going.'}
+                            </Text>
+                          </View>
+                        ) : (
+                          <>
+                            {/* Web-app action: one track over every focus area (action_all). */}
+                            <PrimaryButton
+                              label={data.action_all?.label ?? 'Start practice on all focus areas'}
+                              leftIcon="zap"
+                              tone={C.orange}
+                              onPress={() =>
+                                buildAndStart(
+                                  data.action_all?.params ?? {
+                                    csm: selSubject.csm,
+                                    topics: data.focus_areas.map((f) => f.topic),
+                                  },
+                                )
+                              }
+                              height={34}
+                              fontSize={12}
+                              style={{
+                                alignSelf: 'flex-start',
+                                marginBottom: 12,
+                                paddingHorizontal: 13,
+                              }}
+                            />
+                            <Text style={styles.focusLabel}>Focus areas</Text>
+                            <View style={{ gap: 9 }}>
+                              {data.focus_areas.map((f) => {
+                                const sev = Math.round(f.evidence?.mastery ?? 0);
+                                return (
+                                  <View key={f.topic.code} style={styles.focusItem}>
+                                    <View style={styles.focusItemHead}>
+                                      <View style={{ flex: 1, minWidth: 0 }}>
+                                        <Text style={styles.focusTopic}>{f.topic.name}</Text>
+                                        {f.unit ? (
+                                          <Text style={styles.focusUnit}>{f.unit}</Text>
+                                        ) : null}
+                                      </View>
+                                      <Text
+                                        style={[
+                                          styles.focusSev,
+                                          { color: sev < 50 ? ST.danger : ST.warning },
+                                        ]}
+                                      >
+                                        {sev}%
+                                      </Text>
+                                    </View>
+                                    <View style={styles.reasonChip}>
+                                      <Icon.trend size={10} color={ST.warning} />
+                                      <Text style={styles.reasonText}>{reasonLabel(f.reason)}</Text>
+                                    </View>
+                                    <Text style={styles.signalText}>{f.headline}</Text>
+                                    <PrimaryButton
+                                      label="Start a catch-up"
+                                      leftIcon="zap"
+                                      tone={C.orange}
+                                      onPress={() => startFromFocus(selSubject.csm, f)}
+                                      height={32}
+                                      fontSize={12}
+                                      style={{
+                                        alignSelf: 'flex-start',
+                                        marginTop: 10,
+                                        paddingHorizontal: 13,
+                                      }}
+                                    />
+                                  </View>
+                                );
+                              })}
+                            </View>
+                          </>
+                        )}
+                        <HighlightSection
+                          label="Strengths"
+                          color={ST.success}
+                          icon="check"
+                          items={data.strengths}
+                        />
+                        <HighlightSection
+                          label="Opportunities"
+                          color={C.teal.ink}
+                          icon="sparkles"
+                          items={data.opportunities}
+                        />
+                        <HighlightSection
+                          label="Watch outs"
+                          color={ST.warning}
+                          icon="flag"
+                          items={data.watch_outs}
+                        />
+                      </View>
+                    );
+                  })()
+                )}
+              </>
+            )}
           </>
         ) : (
           <>
@@ -228,7 +460,7 @@ export const CatchupScreen = (): JSX.Element => {
                     <Text style={styles.suggestLabel}>In progress</Text>
                     <View style={{ gap: 10 }}>
                       {activeTracks.map((t) => (
-                        <TrackCard key={t.id} track={t} />
+                        <TrackCard key={t.id} track={t} onPress={() => openTrack(t.id)} />
                       ))}
                     </View>
                   </View>
@@ -238,7 +470,7 @@ export const CatchupScreen = (): JSX.Element => {
                     <Text style={styles.suggestLabel}>Completed</Text>
                     <View style={{ gap: 10 }}>
                       {completedTracks.map((t) => (
-                        <TrackCard key={t.id} track={t} />
+                        <TrackCard key={t.id} track={t} onPress={() => openTrack(t.id)} />
                       ))}
                     </View>
                   </View>
@@ -311,11 +543,11 @@ export const CatchupScreen = (): JSX.Element => {
                   </View>
                 ) : subjectsQ.error ? (
                   <ErrorState error={subjectsQ.error} onRetry={() => void subjectsQ.refetch()} />
-                ) : (subjectsQ.data ?? []).length === 0 ? (
+                ) : subjects.length === 0 ? (
                   <Text style={styles.sheetEmpty}>No subjects found.</Text>
                 ) : (
                   <View style={{ gap: 9 }}>
-                    {(subjectsQ.data ?? []).map((s) => (
+                    {subjects.map((s) => (
                       <Touchable
                         key={s.csm}
                         accessibilityLabel={s.name}
@@ -412,7 +644,47 @@ const styles = StyleSheet.create({
   body: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 30, gap: 18 },
   intro: { fontSize: 12.5, color: T.muted, lineHeight: 19 },
 
-  // Course insights
+  // Course insights — selector chips + pick-a-subject empty state (web-app UI)
+  chipRow: { flexDirection: 'row', gap: 8, paddingRight: 4 },
+  courseChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    height: 34,
+    maxWidth: 260,
+    paddingHorizontal: 13,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  chipDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: ST.warning },
+  chipText: { fontSize: 12.5, color: T.ink, fontFamily: FONTS.sansMedium },
+  pickCard: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 14,
+    paddingVertical: 34,
+    paddingHorizontal: 24,
+    alignItems: 'center',
+  },
+  pickIconBox: {
+    width: 52,
+    height: 52,
+    borderRadius: 14,
+    backgroundColor: C.orange.soft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  pickTitle: { fontFamily: FONTS.serif, fontSize: 18, color: T.ink, letterSpacing: -0.2 },
+  pickBody: {
+    fontSize: 12.5,
+    color: T.muted,
+    lineHeight: 19,
+    textAlign: 'center',
+    marginTop: 7,
+    maxWidth: 300,
+  },
   focusCard: {
     backgroundColor: T.surface,
     borderWidth: 1,
@@ -478,7 +750,8 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   strengthRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 3 },
-  strengthText: { fontSize: 12, color: T.muted },
+  strengthText: { flex: 1, fontSize: 12, color: T.muted },
+  moreText: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 3 },
   noteRow: {
     flexDirection: 'row',
     alignItems: 'center',

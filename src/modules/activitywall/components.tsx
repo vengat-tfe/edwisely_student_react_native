@@ -284,6 +284,7 @@ interface PhaseStyle {
 const PHASE: Record<string, PhaseStyle> = {
   ongoing: { fg: ST.warning, bg: ST.warningSoft, pulse: true },
   upcoming: { fg: TEAL.ink, bg: TEAL.soft },
+  awaiting_results: { fg: ORANGE.ink, bg: ORANGE.soft },
   pending_review: { fg: ORANGE.ink, bg: ORANGE.soft },
   graded: { fg: ST.success, bg: ST.successSoft },
   completed: { fg: T.muted, bg: T.surfaceAlt },
@@ -358,10 +359,6 @@ function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo
   return null;
 }
 
-// Buttons that actually navigate somewhere (vs. informational labels like
-// "Submitted" / "Missed" / "Upcoming").
-const ACTIONABLE = ['Start', 'Resume', 'View Result'];
-
 /* ───────────────────────── Faculty activity card ───────────────────────── */
 export function FacultyActivity({
   a,
@@ -435,7 +432,9 @@ export function FacultyActivity({
   // In the open selection window the button is "Open" (actionable → navigate to the picker);
   // otherwise the normal navigating actions style as primary.
   const displayAction = csSel ? csSel.action : a.action;
-  const actionable = csSel ? csSel.open : ACTIONABLE.includes(a.action);
+  // Tappable only when the backend gave a button_phase (Start/Resume/View Results), or the
+  // case-study selection window is open.
+  const actionable = csSel ? csSel.open : a.buttonPhase != null;
   const actionTone = actionable ? PRIMARY : T.surfaceAlt;
   const actionColor = actionable ? inkOn(PRIMARY) : T.muted;
 
@@ -522,12 +521,16 @@ export function FacultyActivity({
               </Touchable>
             )
           ) : null}
-          <Touchable
-            onPress={() => onAction(csSel?.open ? { ...a, action: 'Open' } : a)}
-            style={[styles.actionBtn, { backgroundColor: actionTone }]}
-          >
-            <Text style={[styles.actionText, { color: actionColor }]}>{displayAction}</Text>
-          </Touchable>
+          {/* Announcements (feature 26) have no student action — the "Completed" pill says it all,
+              so skip the redundant muted button. */}
+          {a.featureId === 26 ? null : (
+            <Touchable
+              onPress={() => onAction(csSel?.open ? { ...a, action: 'Open' } : a)}
+              style={[styles.actionBtn, { backgroundColor: actionTone }]}
+            >
+              <Text style={[styles.actionText, { color: actionColor }]}>{displayAction}</Text>
+            </Touchable>
+          )}
         </View>
       </View>
 

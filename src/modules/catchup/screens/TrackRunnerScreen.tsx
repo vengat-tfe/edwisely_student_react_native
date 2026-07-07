@@ -1,87 +1,116 @@
-// Catch-up track runner — auto-built step timeline (read / watch / practice /
-// checkpoint), each opening an in-screen step-detail overlay, then a celebration.
-// 1:1 with the prototype TrackRunner. Step-detail is a local overlay (not a route)
-// so step-completion state stays co-located, matching the prototype's behaviour.
+// Catch-up track runner — API-driven step timeline (GET /getTrack). Keeps the
+// prototype TrackRunner UI (vertical timeline + in-screen step-detail overlay +
+// celebration); the flow matches the web app exactly:
+//   read       → resources pager (concept cards/simulations in a WebView, ai_note
+//                inline) → "Mark as read" → POST /markStep
+//   practice   → MiniQuiz (per-question reveal via is_answer) → POST /submitPractice
+//   checkpoint → MiniQuiz → POST /submitCheckpoint (baseline first, recheck last)
+//   all done   → "Finish & log outcome" → POST /completeTrack → Celebration (lift)
 import { useEffect, useMemo, useState } from 'react';
-import { BackHandler, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
+import { WebView } from 'react-native-webview';
 
-import { Touchable } from '@core/components';
+import { isOfflineError } from '@core/api';
+import { ErrorState, Loader, Touchable } from '@core/components';
+import { hideLoader, showAlert, showLoader, showToast } from '@core/utils';
 
 import { Celebration } from '../Celebration';
-import { MiniQuiz } from '../components/MiniQuiz';
+import { MiniQuiz, type QuizItem } from '../components/MiniQuiz';
 import { PrimaryButton, Ring } from '../components';
 import { Icon } from '../Icons';
-import { buildTrack, getQuestions, readContent } from '../services/fakeData';
+import { catchupApi } from '../services/catchupApi';
+import { catchupKeys, useTrack } from '../hooks/useCatchup';
 import { C, FONTS, ST, T, TRACK_STEP_KINDS, inkOn } from '../theme';
+import type { CompleteResult, RunnerStep, StepProgress } from '../apiTypes';
 import type { CatchupStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<CatchupStackParamList>;
 type Rt = RouteProp<CatchupStackParamList, 'TrackRunner'>;
 
-// Measured linear-gradient rectangle (RN has no CSS gradient) — the video poster.
-const GradientRect = ({ from, to }: { from: string; to: string }): JSX.Element => {
-  const [size, setSize] = useState({ w: 0, h: 0 });
-  const id = `vid-${from}-${to}`.replace(/[^a-z0-9-]/gi, '');
-  return (
-    <View
-      style={StyleSheet.absoluteFill}
-      onLayout={(e) => {
-        const { width, height } = e.nativeEvent.layout;
-        setSize((q) => (q.w === width && q.h === height ? q : { w: width, h: height }));
-      }}
-    >
-      {size.w > 0 ? (
-        <Svg width={size.w} height={size.h}>
-          <Defs>
-            <LinearGradient
-              id={id}
-              x1="0"
-              y1="0"
-              x2={size.w}
-              y2={size.h}
-              gradientUnits="userSpaceOnUse"
-            >
-              <Stop offset="0" stopColor={from} />
-              <Stop offset="1" stopColor={to} />
-            </LinearGradient>
-          </Defs>
-          <Rect x="0" y="0" width={size.w} height={size.h} fill={`url(#${id})`} />
-        </Svg>
-      ) : null}
-    </View>
-  );
+/** Server error message (carried in ApiError.details for in-body errors). */
+const errText = (e: unknown): string => {
+  const d = (e as { details?: unknown })?.details;
+  return typeof d === 'string' && d ? d : 'Something went wrong — please try again';
 };
+
+/**
+ * Some question texts arrive as HTML (<p>…</p>, assertion/reason pairs, even
+ * <table> matchings — seen live on staging). RN <Text> can't render markup, so
+ * flatten it: cell gaps → " — ", row/paragraph breaks → newlines, tags stripped.
+ */
+const htmlToText = (s: string): string =>
+  s
+    .replace(/<\/(td|th)>\s*<(td|th)[^>]*>/gi, ' — ')
+    .replace(/<\/(tr|p|div|li|h[1-6])>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+const READ_META = TRACK_STEP_KINDS.read!;
 
 export const TrackRunnerScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Rt>();
-  const { topic, course } = params;
+  const { trackId } = params;
   const tone = C.orange;
+  const qc = useQueryClient();
 
-  const steps = useMemo(() => buildTrack(topic), [topic]);
-  const qs = useMemo(() => getQuestions(topic), [topic]);
-  const [done, setDone] = useState<boolean[]>(() => steps.map(() => false));
+  const q = useTrack(trackId);
+  const runner = q.data;
+  const steps = useMemo(
+    () => [...(runner?.steps ?? [])].sort((a, b) => a.order - b.order),
+    [runner],
+  );
+
+  // Steps completed THIS session (server `state` catches up on the next refetch).
+  const [doneLocal, setDoneLocal] = useState<number[]>([]);
+  const isDone = (st: RunnerStep): boolean => st.state === 'done' || doneLocal.includes(st.id);
+  const firstOpenIdx = steps.findIndex((st) => !isDone(st));
+  const completed = steps.filter(isDone).length;
+  const allDone = steps.length > 0 && completed === steps.length;
+  const totalMins = steps.reduce((acc, st) => acc + (st.duration_min ?? 0), 0);
+
   const [active, setActive] = useState<number | null>(null);
-  const [celebrate, setCelebrate] = useState(false);
+  const [celebrate, setCelebrate] = useState<CompleteResult | null>(null);
 
-  const completed = done.filter(Boolean).length;
-  const allDone = completed === steps.length;
-
-  const finishStep = (i: number): void => {
-    setDone((d) => {
-      const n = [...d];
-      n[i] = true;
-      return n;
-    });
-    const nextIdx = steps.findIndex((_, j) => j > i && !done[j]);
+  // A step finished (markStep / submit succeeded): mark done, resync in the
+  // background, auto-open the next step (matching the web's auto-advance).
+  const finishStep = (stepId: number): void => {
+    setDoneLocal((d) => (d.includes(stepId) ? d : [...d, stepId]));
+    void qc.invalidateQueries({ queryKey: catchupKeys.track(trackId) });
+    void qc.invalidateQueries({ queryKey: catchupKeys.tracks() });
+    const idx = steps.findIndex((st) => st.id === stepId);
+    const nextIdx = steps.findIndex((st, j) => j > idx && !isDone(st) && st.id !== stepId);
     setActive(nextIdx > -1 ? nextIdx : null);
   };
-  const finish = (): void => setCelebrate(true);
+
+  // POST /completeTrack — finalize + measured lift → celebration.
+  const finish = (): void => {
+    showLoader('Logging your outcome…');
+    catchupApi
+      .completeTrack({ track_id: trackId })
+      .then((r) => {
+        void qc.invalidateQueries({ queryKey: catchupKeys.tracks() });
+        void qc.invalidateQueries({ queryKey: ['outcomes'] });
+        setCelebrate(r);
+      })
+      .catch((e) => {
+        if (!isOfflineError(e)) showAlert(errText(e));
+      })
+      .finally(hideLoader);
+  };
 
   // Android hardware back: while a step detail is open, close it instead of popping
   // the whole runner (matches the prototype's overlay back). iOS uses the on-screen
@@ -100,6 +129,15 @@ export const TrackRunnerScreen = (): JSX.Element => {
     navigation.setOptions({ gestureEnabled: active == null });
   }, [active, navigation]);
 
+  const celebrateSubtitle =
+    celebrate == null
+      ? undefined
+      : celebrate.outcome === 'improved'
+        ? 'Measured lift on your recheck — logged in Logs & outcomes.'
+        : celebrate.outcome === 'declined'
+          ? 'The recheck dipped this time — logged for another pass.'
+          : 'Logged in Logs & outcomes — your next check shows the change.';
+
   return (
     <View style={styles.root}>
       {/* ── STEP LIST ── */}
@@ -114,139 +152,167 @@ export const TrackRunnerScreen = (): JSX.Element => {
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.hTitle}>Catch-up track</Text>
           <Text style={styles.hSub} numberOfLines={1}>
-            {topic}
-            {course ? ` · ${course}` : ''}
+            {runner ? runner.title : `Track #${trackId}`}
           </Text>
         </View>
       </View>
 
-      <ScrollView
-        style={{ flex: 1 }}
-        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 16, paddingBottom: 24 }}
-        showsVerticalScrollIndicator={false}
-      >
-        <View style={styles.summaryRow}>
-          <Ring
-            value={Math.round((completed / steps.length) * 100)}
-            size={50}
-            stroke={6}
-            color={tone.solid}
-          >
-            <Text style={styles.ringLabel}>
-              {completed}/{steps.length}
-            </Text>
-          </Ring>
-          <View>
-            <Text style={styles.summaryTitle}>
-              {allDone ? 'All steps done' : 'Open a step to begin'}
-            </Text>
-            <Text style={styles.summarySub}>Auto-built from your weak spots · ~25 min</Text>
-          </View>
+      {q.isPending ? (
+        <View style={styles.tabLoading}>
+          <Loader label="Building your track…" />
         </View>
+      ) : q.error ? (
+        <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+      ) : (
+        <>
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 16, paddingBottom: 24 }}
+            showsVerticalScrollIndicator={false}
+          >
+            <View style={styles.summaryRow}>
+              <Ring
+                value={steps.length > 0 ? Math.round((completed / steps.length) * 100) : 0}
+                size={50}
+                stroke={6}
+                color={tone.solid}
+              >
+                <Text style={styles.ringLabel}>
+                  {completed}/{steps.length}
+                </Text>
+              </Ring>
+              <View>
+                <Text style={styles.summaryTitle}>
+                  {allDone ? 'All steps done' : 'Open a step to begin'}
+                </Text>
+                <Text style={styles.summarySub}>
+                  Auto-built from your weak spots{totalMins > 0 ? ` · ~${totalMins} min` : ''}
+                </Text>
+              </View>
+            </View>
 
-        <View>
-          {steps.map((st, i) => {
-            const k = TRACK_STEP_KINDS[st.kind]!;
-            const KI = Icon[k.icon];
-            const isDone = done[i];
-            const last = i === steps.length - 1;
-            return (
-              <View key={i} style={styles.stepRow}>
-                <View style={styles.stepRail}>
-                  <View
-                    style={[
-                      styles.stepMarker,
-                      {
-                        borderWidth: isDone ? 0 : 1.5,
-                        borderColor: k.tone.solid,
-                        backgroundColor: isDone ? k.tone.solid : k.tone.soft,
-                      },
-                    ]}
-                  >
-                    {isDone ? (
-                      <Icon.check size={15} color={inkOn(k.tone.solid)} />
-                    ) : (
-                      <KI size={14} color={k.tone.solid} />
-                    )}
-                  </View>
-                  {!last ? <View style={styles.stepConnector} /> : null}
-                </View>
-                <Touchable
-                  accessibilityLabel={st.title}
-                  onPress={() => setActive(i)}
-                  style={[styles.stepCardWrap, { marginBottom: last ? 0 : 12 }]}
-                >
-                  <View
-                    style={[
-                      styles.stepCard,
-                      { borderColor: isDone ? `${k.tone.solid}55` : T.line },
-                    ]}
-                  >
-                    <View style={styles.stepBadgeRow}>
-                      <Text
+            <View>
+              {steps.map((st, i) => {
+                const k = TRACK_STEP_KINDS[st.kind] ?? READ_META;
+                const KI = Icon[k.icon];
+                const stepDone = isDone(st);
+                // Sequence is enforced like the web runner: only done steps and the
+                // first open one are tappable.
+                const locked = !stepDone && i !== firstOpenIdx;
+                const last = i === steps.length - 1;
+                return (
+                  <View key={st.id} style={styles.stepRow}>
+                    <View style={styles.stepRail}>
+                      <View
                         style={[
-                          styles.stepKind,
-                          { color: k.tone.ink, backgroundColor: k.tone.soft },
+                          styles.stepMarker,
+                          {
+                            borderWidth: stepDone ? 0 : 1.5,
+                            borderColor: k.tone.solid,
+                            backgroundColor: stepDone ? k.tone.solid : k.tone.soft,
+                            opacity: locked ? 0.45 : 1,
+                          },
                         ]}
                       >
-                        {k.label}
-                      </Text>
-                      <Text style={styles.stepMins}>{st.mins} min</Text>
-                      {isDone ? <Text style={styles.stepDone}>DONE</Text> : null}
-                    </View>
-                    <View style={styles.stepBody}>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text style={styles.stepTitle}>{st.title}</Text>
-                        <Text style={styles.stepDetail}>{st.detail}</Text>
+                        {stepDone ? (
+                          <Icon.check size={15} color={inkOn(k.tone.solid)} />
+                        ) : (
+                          <KI size={14} color={k.tone.solid} />
+                        )}
                       </View>
-                      <View style={styles.stepOpen}>
-                        <Text style={[styles.stepOpenText, { color: k.tone.ink }]}>
-                          {isDone ? 'Review' : 'Open'}
-                        </Text>
-                        <Icon.arrowRight size={13} color={k.tone.solid} />
-                      </View>
+                      {!last ? <View style={styles.stepConnector} /> : null}
                     </View>
+                    <Touchable
+                      accessibilityLabel={st.title}
+                      disabled={locked}
+                      onPress={() => setActive(i)}
+                      style={[styles.stepCardWrap, { marginBottom: last ? 0 : 12 }]}
+                    >
+                      <View
+                        style={[
+                          styles.stepCard,
+                          {
+                            borderColor: stepDone ? `${k.tone.solid}55` : T.line,
+                            opacity: locked ? 0.55 : 1,
+                          },
+                        ]}
+                      >
+                        <View style={styles.stepBadgeRow}>
+                          <Text
+                            style={[
+                              styles.stepKind,
+                              { color: k.tone.ink, backgroundColor: k.tone.soft },
+                            ]}
+                          >
+                            {k.label}
+                          </Text>
+                          {st.duration_min != null ? (
+                            <Text style={styles.stepMins}>{st.duration_min} min</Text>
+                          ) : null}
+                          {stepDone ? <Text style={styles.stepDone}>DONE</Text> : null}
+                        </View>
+                        <View style={styles.stepBody}>
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={styles.stepTitle}>{st.title}</Text>
+                            {st.blurb ? <Text style={styles.stepDetail}>{st.blurb}</Text> : null}
+                          </View>
+                          {!locked ? (
+                            <View style={styles.stepOpen}>
+                              <Text style={[styles.stepOpenText, { color: k.tone.ink }]}>
+                                {stepDone ? 'Review' : 'Open'}
+                              </Text>
+                              <Icon.arrowRight size={13} color={k.tone.solid} />
+                            </View>
+                          ) : null}
+                        </View>
+                      </View>
+                    </Touchable>
                   </View>
-                </Touchable>
-              </View>
-            );
-          })}
-        </View>
-      </ScrollView>
+                );
+              })}
+            </View>
+          </ScrollView>
 
-      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-        <PrimaryButton
-          label={allDone ? 'Finish & log outcome' : `${steps.length - completed} steps left`}
-          leftIcon="check"
-          tone={tone}
-          onPress={finish}
-          disabled={!allDone}
-          style={{ width: '100%' }}
-        />
-      </View>
+          <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+            <PrimaryButton
+              label={allDone ? 'Finish & log outcome' : `${steps.length - completed} steps left`}
+              leftIcon="check"
+              tone={tone}
+              onPress={finish}
+              disabled={!allDone}
+              style={{ width: '100%' }}
+            />
+          </View>
+        </>
+      )}
 
       {/* ── STEP DETAIL (overlay) ── */}
-      {active != null ? (
+      {active != null && steps[active] ? (
         <StepDetail
+          // Keyed by step id so quiz/pager state resets when auto-advancing steps.
+          key={steps[active]!.id}
+          step={steps[active]!}
           index={active}
-          topic={topic}
+          total={steps.length}
+          trackId={trackId}
+          readOnly={isDone(steps[active]!)}
           tone={tone}
-          questions={qs}
           onBack={() => setActive(null)}
-          onFinish={() => finishStep(active)}
+          onFinish={finishStep}
         />
       ) : null}
 
       <Celebration
-        visible={celebrate}
+        visible={celebrate != null}
         onClose={() => {
-          setCelebrate(false);
+          setCelebrate(null);
           navigation.goBack();
         }}
-        xp={40}
+        xp={celebrate?.lift ?? null}
+        unit="% lift"
         accent={tone}
         title="Catch-up complete!"
-        subtitle={`${topic} — gap closed.`}
+        subtitle={celebrateSubtitle}
       />
     </View>
   );
@@ -254,24 +320,91 @@ export const TrackRunnerScreen = (): JSX.Element => {
 
 // ── Step detail overlay ─────────────────────────────────────────────
 const StepDetail = ({
+  step,
   index,
-  topic,
+  total,
+  trackId,
+  readOnly,
   tone,
-  questions,
   onBack,
   onFinish,
 }: {
+  step: RunnerStep;
   index: number;
-  topic: string;
+  total: number;
+  trackId: number;
+  readOnly: boolean;
   tone: (typeof C)['orange'];
-  questions: ReturnType<typeof getQuestions>;
   onBack: () => void;
-  onFinish: () => void;
+  onFinish: (stepId: number) => void;
 }): JSX.Element => {
   const insets = useSafeAreaInsets();
-  const steps = useMemo(() => buildTrack(topic), [topic]);
-  const st = steps[index]!;
-  const k = TRACK_STEP_KINDS[st.kind]!;
+  const k = TRACK_STEP_KINDS[step.kind] ?? READ_META;
+
+  /** Run one step mutation behind the global blocking loader (app-wide pattern). */
+  const run = (label: string, fn: () => Promise<StepProgress>, doneToast: string): void => {
+    showLoader(label);
+    fn()
+      .then((r) => {
+        showToast(r.score_pct != null ? `Scored ${Math.round(r.score_pct)}% — saved` : doneToast);
+        onFinish(step.id);
+      })
+      .catch((e) => {
+        if (!isOfflineError(e)) showAlert(errText(e));
+      })
+      .finally(hideLoader);
+  };
+
+  const markRead = (): void =>
+    run(
+      'Saving…',
+      () => catchupApi.markStep({ track_id: trackId, step_id: step.id, watch_pct: null }),
+      'Marked as read',
+    );
+
+  const submitQuiz = (responses: { ref_id: number; option_id: number }[]): void => {
+    if (readOnly) {
+      onBack();
+      return;
+    }
+    const isCheckpoint = step.kind === 'checkpoint';
+    run(
+      'Scoring…',
+      () =>
+        isCheckpoint
+          ? catchupApi.submitCheckpoint({ track_id: trackId, step_id: step.id, responses })
+          : catchupApi.submitPractice({ track_id: trackId, step_id: step.id, responses }),
+      'Saved',
+    );
+  };
+
+  const quizItems: QuizItem[] = useMemo(
+    () =>
+      (step.questions ?? []).map((qq) => ({
+        refId: qq.ref_id,
+        text: htmlToText(qq.text),
+        options: qq.options.map((o) => ({
+          id: o.id,
+          text: htmlToText(o.text),
+          correct: o.is_answer === 1,
+        })),
+        chosenOptionId: qq.chosen_option_id,
+      })),
+    [step],
+  );
+
+  const quizCta = readOnly
+    ? 'Back to track'
+    : step.kind === 'checkpoint'
+      ? step.role === 'recheck'
+        ? 'Finish checkpoint'
+        : 'Save checkpoint & continue'
+      : 'Save practice & continue';
+
+  const checkpointNote =
+    step.role === 'baseline_diagnostic'
+      ? 'A quick pre-check to measure where you start.'
+      : 'A short recheck to confirm the gap actually closed.';
 
   return (
     <View style={styles.detailRoot}>
@@ -281,97 +414,188 @@ const StepDetail = ({
         </Touchable>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={[styles.detailEyebrow, { color: k.tone.ink }]}>
-            {k.label} · step {index + 1} of {steps.length}
+            {k.label} · step {index + 1} of {total}
           </Text>
           <Text style={styles.detailTitle} numberOfLines={1}>
-            {st.title}
+            {step.title}
           </Text>
         </View>
       </View>
 
-      <ScrollView
-        style={{ flex: 1 }}
-        contentContainerStyle={{
-          paddingHorizontal: 16,
-          paddingTop: 18,
-          paddingBottom: 24 + insets.bottom,
-          gap: 14,
-        }}
-        showsVerticalScrollIndicator={false}
-      >
-        {st.kind === 'read' ? (
-          <>
-            {readContent(topic).map((para, i) => (
-              <Text key={i} style={styles.readPara}>
-                {para}
-              </Text>
-            ))}
-            <PrimaryButton
-              label="Mark as read"
-              leftIcon="check"
-              tone={tone}
-              onPress={onFinish}
-              style={{ marginTop: 4 }}
-            />
-          </>
-        ) : null}
-
-        {st.kind === 'watch' ? (
-          <>
-            <View style={styles.videoBox}>
-              <View style={styles.videoPoster}>
-                <GradientRect from={tone.solid} to={tone.ink} />
-                <View style={styles.playCircle}>
-                  <Icon.play size={26} color="#fff" />
-                </View>
-                <Text style={styles.videoDur}>6:00</Text>
-              </View>
-            </View>
-            <Text style={styles.watchText}>
-              A worked example walks through a representative {topic} problem end to end, pausing at
-              each decision so you can see the reasoning, not just the answer.
-            </Text>
-            <PrimaryButton
-              label="Mark as watched"
-              leftIcon="check"
-              tone={tone}
-              onPress={onFinish}
-            />
-          </>
-        ) : null}
-
-        {st.kind === 'practice' ? (
-          <>
-            <Text style={styles.leadText}>
-              Answer all {questions.length} questions, then submit to see how you did with
-              explanations for each.
-            </Text>
-            <MiniQuiz
-              questions={questions}
-              tone={tone}
-              ctaLabel="Save practice & continue"
-              onComplete={onFinish}
-            />
-          </>
-        ) : null}
-
-        {st.kind === 'checkpoint' ? (
-          <>
+      {step.kind === 'read' ? (
+        <ReadStep step={step} tone={tone} readOnly={readOnly} onDone={markRead} onBack={onBack} />
+      ) : (
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{
+            paddingHorizontal: 16,
+            paddingTop: 18,
+            paddingBottom: 24 + insets.bottom,
+            gap: 14,
+          }}
+          showsVerticalScrollIndicator={false}
+        >
+          {step.kind === 'checkpoint' ? (
             <View style={[styles.checkpointNote, { backgroundColor: tone.soft }]}>
               <Icon.flag size={14} color={tone.solid} />
-              <Text style={[styles.checkpointNoteText, { color: tone.ink }]}>
-                A short recheck to confirm the gap actually closed.
-              </Text>
+              <Text style={[styles.checkpointNoteText, { color: tone.ink }]}>{checkpointNote}</Text>
             </View>
+          ) : (
+            <Text style={styles.leadText}>
+              Answer all {quizItems.length} questions, then submit — the server scores the set.
+            </Text>
+          )}
+          {quizItems.length > 0 ? (
             <MiniQuiz
-              questions={questions.slice(0, 2)}
+              questions={quizItems}
               tone={tone}
-              ctaLabel="Finish checkpoint"
-              onComplete={onFinish}
+              ctaLabel={quizCta}
+              onComplete={submitQuiz}
             />
-          </>
+          ) : (
+            <Text style={styles.leadText}>No questions attached to this step yet.</Text>
+          )}
+        </ScrollView>
+      )}
+    </View>
+  );
+};
+
+// ── Read step: resources pager (concept_card / simulation / ai_note) ─
+const ReadStep = ({
+  step,
+  tone,
+  readOnly,
+  onDone,
+  onBack,
+}: {
+  step: RunnerStep;
+  tone: (typeof C)['orange'];
+  readOnly: boolean;
+  onDone: () => void;
+  onBack: () => void;
+}): JSX.Element => {
+  const insets = useSafeAreaInsets();
+  const resources = step.resources ?? [];
+  const [ri, setRi] = useState(0);
+  const [seen, setSeen] = useState<number[]>([0]);
+  const res = resources[ri];
+
+  const goTo = (i: number): void => {
+    if (i < 0 || i >= resources.length) return;
+    setRi(i);
+    setSeen((sn) => (sn.includes(i) ? sn : [...sn, i]));
+  };
+
+  const paragraphs =
+    res?.type === 'ai_note'
+      ? (res.body ?? res.note ?? '').split(/\n{2,}/).filter((para) => para.trim().length > 0)
+      : null;
+
+  return (
+    <View style={{ flex: 1 }}>
+      {resources.length > 1 ? (
+        <View style={styles.pagerRow}>
+          {resources.map((_, i) => {
+            const visited = seen.includes(i) && i !== ri;
+            const current = i === ri;
+            return (
+              <Touchable
+                key={i}
+                accessibilityLabel={`Resource ${i + 1}`}
+                onPress={() => goTo(i)}
+                style={[
+                  styles.pagerDot,
+                  {
+                    backgroundColor: current ? tone.solid : visited ? ST.successSoft : T.surface,
+                    borderColor: current ? tone.solid : visited ? ST.success : T.line,
+                  },
+                ]}
+              >
+                {visited ? (
+                  <Icon.check size={11} color={ST.success} />
+                ) : (
+                  <Text
+                    style={[styles.pagerDotText, { color: current ? inkOn(tone.solid) : T.muted }]}
+                  >
+                    {i + 1}
+                  </Text>
+                )}
+              </Touchable>
+            );
+          })}
+          <Text style={styles.pagerCount}>
+            {ri + 1} / {resources.length}
+          </Text>
+        </View>
+      ) : null}
+
+      <View style={styles.resourceArea}>
+        {res == null ? (
+          <Text style={[styles.readPara, { padding: 16 }]}>
+            {'No content attached — mark as read to continue.'}
+          </Text>
+        ) : paragraphs ? (
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 16, gap: 14 }}
+            showsVerticalScrollIndicator={false}
+          >
+            {res.label ? <Text style={styles.resourceLabel}>{res.label}</Text> : null}
+            {paragraphs.map((para, i) => (
+              <Text key={i} style={styles.readPara}>
+                {para.trim()}
+              </Text>
+            ))}
+          </ScrollView>
+        ) : res.url ? (
+          <WebView
+            key={res.url}
+            source={{ uri: res.url }}
+            style={{ flex: 1, backgroundColor: T.surface }}
+            startInLoadingState
+            renderLoading={() => (
+              <View style={[StyleSheet.absoluteFill, styles.webLoading]}>
+                <ActivityIndicator color={tone.solid} />
+              </View>
+            )}
+          />
+        ) : (
+          <Text style={[styles.readPara, { padding: 16 }]}>{res.note ?? res.label ?? ''}</Text>
+        )}
+      </View>
+
+      <View style={[styles.readFooter, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+        {resources.length > 1 ? (
+          <View style={styles.prevNextRow}>
+            <Touchable
+              accessibilityLabel="Previous resource"
+              disabled={ri === 0}
+              onPress={() => goTo(ri - 1)}
+              style={[styles.navBtn, { opacity: ri === 0 ? 0.45 : 1 }]}
+            >
+              <Icon.chevronLeft size={14} color={T.muted} />
+              <Text style={styles.navBtnText}>Prev</Text>
+            </Touchable>
+            <Touchable
+              accessibilityLabel="Next resource"
+              disabled={ri >= resources.length - 1}
+              onPress={() => goTo(ri + 1)}
+              style={[styles.navBtn, { opacity: ri >= resources.length - 1 ? 0.45 : 1 }]}
+            >
+              <Text style={styles.navBtnText}>Next</Text>
+              <Icon.chevronRight size={14} color={T.muted} />
+            </Touchable>
+          </View>
         ) : null}
-      </ScrollView>
+        <PrimaryButton
+          label={readOnly ? 'Back to track' : 'Mark as read'}
+          leftIcon="check"
+          tone={tone}
+          onPress={readOnly ? onBack : onDone}
+          style={{ width: '100%' }}
+        />
+      </View>
     </View>
   );
 };
@@ -400,6 +624,7 @@ const styles = StyleSheet.create({
   },
   hTitle: { fontFamily: FONTS.serif, fontSize: 19, color: T.ink, lineHeight: 22 },
   hSub: { fontSize: 11.5, color: T.muted, marginTop: 2 },
+  tabLoading: { alignItems: 'center', justifyContent: 'center', paddingVertical: 60 },
   summaryRow: { flexDirection: 'row', alignItems: 'center', gap: 11, marginBottom: 16 },
   ringLabel: { fontSize: 11, fontFamily: FONTS.monoBold, color: T.ink },
   summaryTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
@@ -468,30 +693,55 @@ const styles = StyleSheet.create({
   },
   detailTitle: { fontSize: 15, fontFamily: FONTS.sansBold, color: T.ink, marginTop: 1 },
   readPara: { fontSize: 14.5, color: T.ink, lineHeight: 25 },
-  videoBox: { borderRadius: 14, overflow: 'hidden', borderWidth: 1, borderColor: T.line },
-  videoPoster: { aspectRatio: 16 / 9, alignItems: 'center', justifyContent: 'center' },
-  playCircle: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: 'rgba(255,255,255,0.25)',
+  resourceLabel: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: T.mutedSoft },
+  // read-step pager (functionality from the web runner — no prototype UI existed)
+  pagerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 4,
+  },
+  pagerDot: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  videoDur: {
-    position: 'absolute',
-    bottom: 10,
-    right: 12,
-    fontSize: 11,
-    fontFamily: FONTS.mono,
-    color: '#fff',
-    backgroundColor: 'rgba(0,0,0,0.35)',
-    paddingVertical: 2,
-    paddingHorizontal: 8,
-    borderRadius: 6,
+  pagerDotText: { fontSize: 11.5, fontFamily: FONTS.monoBold },
+  pagerCount: { marginLeft: 4, fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
+  resourceArea: {
+    flex: 1,
+    margin: 16,
+    marginTop: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
     overflow: 'hidden',
   },
-  watchText: { fontSize: 13.5, color: T.muted, lineHeight: 22 },
+  webLoading: { alignItems: 'center', justifyContent: 'center', backgroundColor: T.surface },
+  readFooter: {
+    paddingHorizontal: 16,
+    paddingTop: 4,
+    gap: 10,
+  },
+  prevNextRow: { flexDirection: 'row', justifyContent: 'space-between' },
+  navBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    borderRadius: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 14,
+  },
+  navBtnText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: T.ink },
   leadText: { fontSize: 13, color: T.muted, lineHeight: 21 },
   checkpointNote: {
     flexDirection: 'row',

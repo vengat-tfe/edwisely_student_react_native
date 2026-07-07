@@ -1,20 +1,20 @@
 // Ticket detail — status + message thread + reply bar (open tickets only).
 // 1:1 with the prototype (`view === 'ticket'`); now Freshdesk-backed: the thread
 // polls, reply/close go through the real API (with optimistic updates).
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { KeyboardAvoidingView, KeyboardEvents } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
 import { showToast } from '@core/utils';
 
-import { Avatar, PageHeader, SendButton, StatusPill } from '../components';
+import { Avatar, MessageBody, PageHeader, SendButton, StatusPill } from '../components';
 import { useCloseTicket, useReplyTicket, useTicketDetail } from '../hooks/useTickets';
 import { Icon } from '../Icons';
-import { FONTS, inkOn, PRIMARY, T, TONE, TONE2, ticketStatusMeta } from '../theme';
+import { FONTS, PRIMARY, T, TONE, TONE2, ticketStatusMeta } from '../theme';
 import type { HelpStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<HelpStackParamList, 'TicketDetail'>;
@@ -31,12 +31,25 @@ export const TicketDetailScreen = (): JSX.Element => {
   const closeMutation = useCloseTicket(numericId);
   const [reply, setReply] = useState('');
 
+  // Keep the thread pinned to the newest message: jump to the bottom on first
+  // load, animate for messages added afterwards (a refetch or the optimistic
+  // reply grow the content, firing onContentSizeChange), and scroll on the
+  // keyboard-show event (the list doesn't resize then, so it wouldn't fire).
+  const scrollRef = useRef<ScrollView>(null);
+  const didInitialScroll = useRef(false);
+  useEffect(() => {
+    const sub = KeyboardEvents.addListener('keyboardDidShow', () => {
+      scrollRef.current?.scrollToEnd({ animated: true });
+    });
+    return () => sub.remove();
+  }, []);
+
   const send = (): void => {
     const body = reply.trim();
     if (!body) return;
     setReply('');
     replyMutation.mutate(
-      { body, requesterId: ticket?.requesterId },
+      { body },
       { onError: () => showToast('Reply failed to send. Please try again.') },
     );
   };
@@ -85,8 +98,14 @@ export const TicketDetailScreen = (): JSX.Element => {
         onBack={() => navigation.goBack()}
       />
       <ScrollView
+        ref={scrollRef}
+        style={styles.scroll}
         contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 12 }}
         showsVerticalScrollIndicator={false}
+        onContentSizeChange={() => {
+          scrollRef.current?.scrollToEnd({ animated: didInitialScroll.current });
+          didInitialScroll.current = true;
+        }}
       >
         <View style={styles.metaRow}>
           <StatusPill label={st.label} fg={st.fg} bg={st.bg} rounded />
@@ -130,9 +149,7 @@ export const TicketDetailScreen = (): JSX.Element => {
                       : { backgroundColor: TONE.solid },
                   ]}
                 >
-                  <Text style={[styles.bubbleText, { color: staff ? T.ink : inkOn(TONE.solid) }]}>
-                    {m.body}
-                  </Text>
+                  <MessageBody body={m.body} isHtml={m.isHtml} staff={staff} />
                 </View>
               </View>
             </View>
@@ -160,6 +177,7 @@ export const TicketDetailScreen = (): JSX.Element => {
 
 const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: T.bg },
+  scroll: { flex: 1 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   emptyText: { fontFamily: FONTS.sans, fontSize: 13.5, color: T.muted, textAlign: 'center' },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
@@ -182,7 +200,6 @@ const styles = StyleSheet.create({
   msgWho: { fontFamily: FONTS.sansBold, fontSize: 12.5, color: T.ink },
   msgWhen: { fontFamily: FONTS.mono, fontSize: 10.5, color: T.mutedSoft },
   bubble: { borderRadius: 13, paddingVertical: 10, paddingHorizontal: 13 },
-  bubbleText: { fontFamily: FONTS.sans, fontSize: 13.5, lineHeight: 20 },
   replyBar: {
     flexShrink: 0,
     borderTopWidth: 1,
