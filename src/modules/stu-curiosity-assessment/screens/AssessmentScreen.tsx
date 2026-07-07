@@ -12,26 +12,29 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
-import { showConfirm } from '@core/utils';
+import { hideLoader, showConfirm, showLoader, showToast } from '@core/utils';
 
 import {
   Bar,
   GradingCard,
   HexIcon,
-  Passage,
+  PdfReading,
   QCard,
   Spinner,
   TimeWarningToast,
 } from '../components';
 import {
-  useAskQuestion,
-  useCuriosityAssessment,
-  useSubmitAttempt,
+  useCuriosityAttemptLive,
+  useGradeQuestion,
+  useSubmitCuriosity,
 } from '../hooks/useStuCuriosityAssessment';
 import { Icon } from '../Icons';
-import { SCRIPTED_QUESTION_COUNT } from '../services/stuCuriosityAssessmentApi';
 import { FONTS, PRIMARY, ST, T } from '../theme';
-import type { CuriosityQuestionResult, StuCuriosityAssessmentStackParamList } from '../types';
+import type {
+  CuriosityLiveCard,
+  CuriosityQuestionResult,
+  StuCuriosityAssessmentStackParamList,
+} from '../types';
 
 type Nav = NativeStackNavigationProp<StuCuriosityAssessmentStackParamList, 'Assessment'>;
 type Route = RouteProp<StuCuriosityAssessmentStackParamList, 'Assessment'>;
@@ -39,29 +42,76 @@ type Route = RouteProp<StuCuriosityAssessmentStackParamList, 'Assessment'>;
 const fmtClock = (totalSec: number): string =>
   `${String(Math.floor(totalSec / 60)).padStart(2, '0')}:${String(totalSec % 60).padStart(2, '0')}`;
 
+// Already-scored cards (from a resumed session, or a just-graded question) carry
+// no coaching fields yet — those are results-only.
+const cardToQuestion = (c: CuriosityLiveCard): CuriosityQuestionResult => ({
+  id: c.question_number,
+  text: c.question_text,
+  score: c.score,
+  verdict: c.verdict,
+  relevance: c.relevance_score,
+  depth: c.depth_score,
+  bloom: c.blooms_score,
+  nudge: '',
+  stronger: '',
+});
+
+const cardsToQuestions = (cards: CuriosityLiveCard[]): CuriosityQuestionResult[] =>
+  cards.map(cardToQuestion);
+
 export const AssessmentScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Route>();
   const insets = useSafeAreaInsets();
-  const { data } = useCuriosityAssessment(params.assessmentId);
-  const askQuestion = useAskQuestion();
-  const submitAttempt = useSubmitAttempt();
+  const { data, isError, error } = useCuriosityAttemptLive(params.assessmentId);
+  const gradeQuestion = useGradeQuestion();
+  const submitCuriosity = useSubmitCuriosity();
 
   const [tab, setTab] = useState<'reading' | 'questions'>('reading');
   const [asked, setAsked] = useState<CuriosityQuestionResult[]>([]);
   const [openId, setOpenId] = useState<number | null>(null);
   const [draft, setDraft] = useState('');
   const [pendingText, setPendingText] = useState('');
+  const [questionError, setQuestionError] = useState<string | null>(null);
+  // 409 — question limit reached / assessment closed / already submitted:
+  // "stop input" per FRONTEND_HANDOFF_FINAL.md §2.2.
+  const [closed, setClosed] = useState(false);
   const [sec, setSec] = useState<number | null>(null);
   const [showTimeWarning, setShowTimeWarning] = useState(false);
   const finishedRef = useRef(false);
   const timeWarnedRef = useRef(false);
   const scrollRef = useRef<ScrollView>(null);
+  const initialSecRef = useRef<number | null>(null);
+  const cardsInitRef = useRef(false);
+  const redirectedRef = useRef(false);
 
-  // Start the countdown once the assessment (and its duration) is loaded.
+  // mode=live can't be entered (403 not assigned; 409 already submitted / assessment
+  // closed / not open / reading still preparing) — block the screen and bounce back
+  // to the list instead of the global error popup (see useCuriosityAttemptLive).
   useEffect(() => {
-    if (data && sec === null) setSec(data.estMin * 60);
+    if (isError && !redirectedRef.current) {
+      redirectedRef.current = true;
+      showToast(typeof error.details === 'string' ? error.details : 'Something went wrong.');
+      navigation.popToTop();
+    }
+  }, [isError, error, navigation]);
+
+  // Anchor the countdown to the server's remaining time once the attempt loads.
+  useEffect(() => {
+    if (data && sec === null) {
+      setSec(data.seconds_remaining);
+      initialSecRef.current = data.seconds_remaining;
+    }
   }, [data, sec]);
+
+  // Resume any already-scored questions from a previous session (mode=live's
+  // `cards`) — once, so re-renders don't stomp on newly-asked questions.
+  useEffect(() => {
+    if (data && data.cards.length > 0 && !cardsInitRef.current) {
+      cardsInitRef.current = true;
+      setAsked(cardsToQuestions(data.cards));
+    }
+  }, [data]);
 
   // Keep the newest item in view: scroll down when grading starts (the
   // GradingCard mounts as the last item) and again once it's replaced by the
@@ -69,10 +119,10 @@ export const AssessmentScreen = (): JSX.Element => {
   // listener) so expanding an EARLIER question's own breakdown doesn't yank
   // the scroll position away from what the student is reviewing.
   useEffect(() => {
-    if (askQuestion.isPending) {
+    if (gradeQuestion.isPending) {
       requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
     }
-  }, [askQuestion.isPending]);
+  }, [gradeQuestion.isPending]);
   useEffect(() => {
     if (asked.length > 0) {
       requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
@@ -82,18 +132,35 @@ export const AssessmentScreen = (): JSX.Element => {
   const finish = (reason: 'time' | 'ended'): void => {
     if (finishedRef.current || !data) return;
     finishedRef.current = true;
-    const timeUsed = data.estMin * 60 - (sec ?? 0);
-    submitAttempt.mutate(
-      { assessmentId: data.id, asked: asked.length, timeUsed, reason },
+    const timeUsed = (initialSecRef.current ?? 0) - (sec ?? 0);
+    const best = asked.length ? Math.max(...asked.map((q) => q.score)) : 0;
+    // Global blocking loader for the duration of the mutating call (CLAUDE.md
+    // "shared global overlays" rule) — it's a full-screen overlay, so it also
+    // stops a stray tap from reaching whatever renders next while this is in flight.
+    showLoader('Submitting…');
+    submitCuriosity.mutate(
+      { id: data.id, reason: reason === 'time' ? 'timer' : 'button' },
       {
-        onSuccess: (attempt) => {
+        onSuccess: (result) => {
           navigation.replace('Submitted', {
-            assessmentId: data.id,
-            asked: attempt.asked,
-            best: attempt.best,
-            timeUsed: attempt.timeUsed,
-            reason: attempt.reason,
+            assessmentId: String(data.id),
+            asked:
+              typeof result.questions_submitted === 'number'
+                ? result.questions_submitted
+                : asked.length,
+            best,
+            timeUsed,
+            reason,
           });
+        },
+        // A real submit can genuinely fail (network/server) — let the student retry
+        // instead of getting stuck (finishedRef would otherwise block every retry).
+        // The global error popup shows the server message (no meta:silent here).
+        onError: () => {
+          finishedRef.current = false;
+        },
+        onSettled: () => {
+          hideLoader();
         },
       },
     );
@@ -120,7 +187,7 @@ export const AssessmentScreen = (): JSX.Element => {
     }
   }, [sec]);
 
-  if (!data || sec === null) {
+  if (isError || !data || sec === null) {
     return (
       <View style={styles.screen}>
         <Loader
@@ -132,8 +199,8 @@ export const AssessmentScreen = (): JSX.Element => {
     );
   }
 
-  const target = data.questionsTarget;
-  const scriptDone = asked.length >= SCRIPTED_QUESTION_COUNT;
+  const target = data.question_count;
+  const reachedTarget = asked.length >= target;
   const lowTime = sec <= 60;
 
   const confirmEnd = (): void => {
@@ -162,16 +229,30 @@ export const AssessmentScreen = (): JSX.Element => {
   };
 
   const submitQuestion = (): void => {
-    if (askQuestion.isPending || scriptDone || !draft.trim()) return;
+    if (gradeQuestion.isPending || reachedTarget || closed || !draft.trim()) return;
     const text = draft.trim();
+    setQuestionError(null);
     setPendingText(text);
     setDraft('');
-    askQuestion.mutate(
-      { assessmentId: data.id, index: asked.length, text },
+    gradeQuestion.mutate(
+      { id: data.id, question: text },
       {
-        onSuccess: (result) => {
-          setAsked((prev) => [...prev, result]);
-          setOpenId(result.id);
+        onSuccess: (card) => {
+          setAsked((prev) => [...prev, cardToQuestion(card)]);
+          setOpenId(card.question_number);
+        },
+        onError: (error) => {
+          const message = typeof error.details === 'string' ? error.details : null;
+          if (error.status === 409) {
+            // Question limit reached / assessment closed / already submitted — stop input.
+            setClosed(true);
+            setQuestionError(message ?? 'This assessment is closed.');
+          } else {
+            // 422 (guard-rejected, no slot consumed) / 503 (temporary) / anything
+            // unexpected — restore the draft so they can edit and retry.
+            setQuestionError(message ?? 'Something went wrong. Please try again.');
+            setDraft(text);
+          }
         },
       },
     );
@@ -189,11 +270,10 @@ export const AssessmentScreen = (): JSX.Element => {
         <View style={styles.topBarRow}>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.topTitle} numberOfLines={1}>
-              {data.title}
+              {data.name}
             </Text>
-            <Text style={styles.topSub}>
-              {data.course} · {data.chapter}
-            </Text>
+            {/* Not returned by the live endpoint yet — blank until it is. */}
+            <Text style={styles.topSub}>{''}</Text>
           </View>
           <View style={[styles.clockPill, lowTime && { backgroundColor: ST.dangerSoft }]}>
             <Icon.clock size={13} color={lowTime ? ST.danger : T.muted} />
@@ -237,25 +317,28 @@ export const AssessmentScreen = (): JSX.Element => {
       </View>
       <View style={styles.tabsDivider} />
 
-      <ScrollView
-        ref={scrollRef}
-        style={styles.flex1}
-        contentContainerStyle={styles.body}
-        showsVerticalScrollIndicator={false}
-      >
-        {tab === 'reading' ? (
-          <>
-            <Passage blocks={data.passage} />
+      {tab === 'reading' ? (
+        // Its own fixed-size pane, NOT inside the questions ScrollView below —
+        // react-native-pdf needs an explicit width/height and manages its own
+        // multi-page scrolling; nesting it in another ScrollView breaks paging.
+        <View style={styles.readingPane}>
+          <PdfReading url={data.reading_url} />
+          <View style={[styles.readingFooter, { paddingBottom: insets.bottom + 12 }]}>
             <Touchable onPress={() => setTab('questions')} style={styles.readingCta}>
-              <Text style={styles.readingCtaText}>
-                {asked.length > 0 ? 'Back to your questions' : 'Back to your questions'}
-              </Text>
+              <Text style={styles.readingCtaText}>Back to your questions</Text>
               <Icon.arrowRight size={15} color="#fff" />
             </Touchable>
-          </>
-        ) : (
+          </View>
+        </View>
+      ) : (
+        <ScrollView
+          ref={scrollRef}
+          style={styles.flex1}
+          contentContainerStyle={styles.body}
+          showsVerticalScrollIndicator={false}
+        >
           <View style={{ gap: 13 }}>
-            {asked.length === 0 && !askQuestion.isPending ? (
+            {asked.length === 0 && !gradeQuestion.isPending ? (
               <View style={styles.emptyCard}>
                 <HexIcon size={52} colors={[PRIMARY.solid, PRIMARY.ink]}>
                   <Icon.sparkles size={22} color="#fff" />
@@ -278,14 +361,19 @@ export const AssessmentScreen = (): JSX.Element => {
                 onToggle={() => setOpenId((o) => (o === q.id ? null : q.id))}
               />
             ))}
-            {askQuestion.isPending ? <GradingCard text={pendingText} /> : null}
+            {gradeQuestion.isPending ? <GradingCard text={pendingText} /> : null}
           </View>
-        )}
-      </ScrollView>
+        </ScrollView>
+      )}
 
       {tab === 'questions' ? (
         <View style={[styles.composer, { paddingBottom: insets.bottom + 12 }]}>
-          {scriptDone ? (
+          {closed ? (
+            <View style={styles.closedBanner}>
+              <Icon.flag size={14} color={ST.danger} />
+              <Text style={styles.closedBannerText}>{questionError}</Text>
+            </View>
+          ) : reachedTarget ? (
             <Touchable onPress={confirmEnd} style={styles.submitBtn}>
               <Icon.check size={15} color="#fff" />
               <Text style={styles.submitBtnText}>Submit assessment</Text>
@@ -294,9 +382,9 @@ export const AssessmentScreen = (): JSX.Element => {
             <>
               <View style={styles.composerRow}>
                 <TextInput
-                  value={askQuestion.isPending ? pendingText : draft}
+                  value={gradeQuestion.isPending ? pendingText : draft}
                   onChangeText={setDraft}
-                  editable={!askQuestion.isPending}
+                  editable={!gradeQuestion.isPending}
                   multiline
                   numberOfLines={2}
                   placeholder={
@@ -305,30 +393,34 @@ export const AssessmentScreen = (): JSX.Element => {
                   placeholderTextColor={T.mutedSoft}
                   style={[
                     styles.composerInput,
-                    askQuestion.isPending && styles.composerInputGrading,
+                    gradeQuestion.isPending && styles.composerInputGrading,
                   ]}
                 />
                 <Touchable
                   accessibilityLabel="Ask"
                   onPress={submitQuestion}
-                  disabled={askQuestion.isPending || !draft.trim()}
+                  disabled={gradeQuestion.isPending || !draft.trim()}
                   style={[
                     styles.composerSend,
-                    askQuestion.isPending && { backgroundColor: T.line },
+                    gradeQuestion.isPending && { backgroundColor: T.line },
                   ]}
                 >
-                  {askQuestion.isPending ? (
+                  {gradeQuestion.isPending ? (
                     <Spinner size={16} color="#fff" />
                   ) : (
                     <Icon.arrowUp size={18} color="#fff" />
                   )}
                 </Touchable>
               </View>
-              <Text style={styles.composerHint}>
-                {asked.length === 0
-                  ? 'SCORING STARTS ON Q1'
-                  : `BEST ${Math.max(...asked.map((q) => q.score)).toFixed(2)} · ${target - asked.length} LEFT`}
-              </Text>
+              {questionError ? (
+                <Text style={styles.composerError}>{questionError}</Text>
+              ) : (
+                <Text style={styles.composerHint}>
+                  {asked.length === 0
+                    ? 'SCORING STARTS ON Q1'
+                    : `BEST ${Math.max(...asked.map((q) => q.score)).toFixed(2)} · ${target - asked.length} LEFT`}
+                </Text>
+              )}
             </>
           )}
         </View>
@@ -386,6 +478,14 @@ const styles = StyleSheet.create({
   tabLabelActive: { color: T.ink, fontFamily: FONTS.sansBold },
   tabsDivider: { height: 1, backgroundColor: T.line },
   body: { padding: 16, paddingBottom: 24 },
+  readingPane: { flex: 1 },
+  readingFooter: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: T.line,
+    backgroundColor: T.surface,
+  },
   readingCta: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -394,7 +494,6 @@ const styles = StyleSheet.create({
     height: 46,
     borderRadius: 9,
     backgroundColor: PRIMARY.solid,
-    marginTop: 18,
   },
   readingCtaText: { fontFamily: FONTS.sansSemibold, fontSize: 14, color: '#fff' },
   emptyCard: {
@@ -455,6 +554,22 @@ const styles = StyleSheet.create({
     letterSpacing: 0.3,
     marginTop: 9,
   },
+  composerError: {
+    fontSize: 11.5,
+    fontFamily: FONTS.sansMedium,
+    color: ST.danger,
+    marginTop: 9,
+  },
+  closedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    height: 48,
+    paddingHorizontal: 13,
+    borderRadius: 12,
+    backgroundColor: ST.dangerSoft,
+  },
+  closedBannerText: { flex: 1, fontSize: 12.5, fontFamily: FONTS.sansMedium, color: ST.danger },
   submitBtn: {
     flexDirection: 'row',
     alignItems: 'center',

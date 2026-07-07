@@ -20,7 +20,7 @@ export default stuCuriosityAssessmentModule;
 export type {
   CuriosityAssessmentDetail,
   CuriosityAssessmentSummary,
-  CuriosityAttempt,
   CuriosityQuestionResult,
+  CuriosityResults,
   StuCuriosityAssessmentStackParamList,
 } from './types';

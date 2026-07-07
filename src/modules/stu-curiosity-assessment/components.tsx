@@ -20,13 +20,14 @@ import {
   type TextStyle,
   type ViewStyle,
 } from 'react-native';
+import * as FileSystem from 'expo-file-system';
+import Pdf from 'react-native-pdf';
 import Svg, { Circle, Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
 import { Skeleton, Touchable } from '@core/components';
 
 import { Icon } from './Icons';
-import { BLOOM_LABEL, FONTS, HERO_GRADIENT, PRIMARY, ST, T, TEAL, scoreTone } from './theme';
-import type { PassageBlock, PassageRun } from './types';
+import { BLOOM_LABEL, FONTS, HERO_GRADIENT, PRIMARY, ST, T, scoreTone } from './theme';
 
 // ── card + eyebrow + chip ───────────────────────────────────────────────────
 export const cardStyle = (extra?: ViewStyle): ViewStyle => ({
@@ -483,56 +484,6 @@ export const GradingCard = ({ text }: { text: string }): JSX.Element => {
   );
 };
 
-// ── right-side reading drawer ───────────────────────────────────────────────
-const SCREEN_W = Dimensions.get('window').width;
-
-export const ReadingDrawer = ({
-  open,
-  onClose,
-  children,
-}: {
-  open: boolean;
-  onClose: () => void;
-  children: ReactNode;
-}): JSX.Element | null => {
-  const [mounted, setMounted] = useState(open);
-  const tx = useRef(new Animated.Value(SCREEN_W)).current;
-  const backdrop = useRef(new Animated.Value(0)).current;
-  const retained = useRef<ReactNode>(null);
-  if (open) retained.current = children;
-  useEffect(() => {
-    if (open) {
-      setMounted(true);
-      Animated.parallel([
-        Animated.timing(tx, { toValue: 0, duration: 260, useNativeDriver: true }),
-        Animated.timing(backdrop, { toValue: 1, duration: 260, useNativeDriver: true }),
-      ]).start();
-    } else {
-      Animated.parallel([
-        Animated.timing(tx, { toValue: SCREEN_W, duration: 220, useNativeDriver: true }),
-        Animated.timing(backdrop, { toValue: 0, duration: 220, useNativeDriver: true }),
-      ]).start(({ finished }) => {
-        if (finished) setMounted(false);
-      });
-    }
-  }, [open, tx, backdrop]);
-  if (!mounted) return null;
-  return (
-    <View style={styles.drawerOverlay}>
-      <Animated.View
-        style={[StyleSheet.absoluteFill, styles.drawerBackdrop, { opacity: backdrop }]}
-      >
-        <Touchable accessibilityLabel="Close" onPress={onClose} style={StyleSheet.absoluteFill}>
-          <View style={StyleSheet.absoluteFill} />
-        </Touchable>
-      </Animated.View>
-      <Animated.View style={[styles.drawerPanel, { transform: [{ translateX: tx }] }]}>
-        {open ? children : retained.current}
-      </Animated.View>
-    </View>
-  );
-};
-
 // ── top warning toast (1-minute-left notice) ────────────────────────────────
 // Not the shared showToast() (@core/utils) — that's a fixed-duration, bottom,
 // plain-text pill (see ToastHost.tsx). This is a top-anchored banner with a
@@ -684,87 +635,146 @@ export const StuCuriosityInboxSkeleton = (): JSX.Element => (
   </View>
 );
 
-// Renders one inline run inside a heading/paragraph — plain, italic, or an
-// inline `<code>` chip (CONVENTIONS.md: transcribe the prototype, don't
-// approximate — the prototype mixes these within a single line of text).
-const PassageRunText = ({ run }: { run: PassageRun }): JSX.Element => {
-  if (run.code) {
-    return <Text style={styles.passageInlineCode}>{run.text}</Text>;
-  }
-  if (run.italic) {
-    // InstrumentSerif's italic cut has tight, near-touching letterforms at body
-    // text sizes with zero tracking — readable on the web prototype (browser
-    // hinting opens it up slightly) but cramped as rendered on-device here.
-    // A touch of positive letterSpacing restores legibility without visibly
-    // changing the look of the face.
-    return <Text style={styles.italicRun}>{run.text}</Text>;
-  }
-  return <Text>{run.text}</Text>;
+// ── inline PDF reading pane (Assessment screen's Reading tab) ──────────────
+// The live/results endpoints hand back a presigned S3 PDF, not passage text —
+// download it locally first, then render natively via react-native-pdf. Same
+// technique as profile/components/DocPreview.tsx (avoids the S3-fetch latency
+// a WebView/Google-viewer approach hits, and react-native-pdf needs a plain
+// local file, not a query-string-bearing remote URL, to page reliably).
+const pdfCacheNameFor = (url: string): string => {
+  const clean = (url.split('?')[0] ?? url).split('/').pop() ?? 'reading.pdf';
+  return `curiosity-reading-${clean.replace(/[^\w.-]+/g, '_')}`;
 };
 
-// ── reading passage renderer ────────────────────────────────────────────────
-export const Passage = ({ blocks }: { blocks: PassageBlock[] }): JSX.Element => (
-  <View>
-    <Eyebrow color={PRIMARY.ink}>The passage</Eyebrow>
-    {blocks.map((block, i) => {
-      switch (block.type) {
-        case 'heading':
-          return (
-            <Text key={i} style={block.level === 1 ? styles.passageH1 : styles.passageH2}>
-              {block.runs.map((run, j) => (
-                <PassageRunText key={j} run={run} />
-              ))}
-            </Text>
-          );
-        case 'code':
-          return (
-            <View key={i} style={styles.passageCode}>
-              <Text style={styles.passageCodeText}>
-                {block.runs.map((run, j) =>
-                  run.highlight ? (
-                    <Text key={j} style={styles.passageCodeHighlight}>
-                      {run.text}
-                    </Text>
-                  ) : (
-                    <Text key={j}>{run.text}</Text>
-                  ),
-                )}
-              </Text>
-            </View>
-          );
-        case 'list':
-          return (
-            <View key={i} style={{ gap: 8 }}>
-              {block.items.map((item) => (
-                <View key={item.title} style={styles.passageListRow}>
-                  <View style={styles.passageListDot} />
-                  <Text style={styles.passageListText}>
-                    <Text style={styles.passageListTitle}>{item.title}</Text> — {item.body}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          );
-        case 'paragraph':
-        default:
-          return (
-            <Text
-              key={i}
-              style={[
-                styles.passageParagraph,
-                block.muted && styles.passageParagraphMuted,
-                block.tight && styles.passageParagraphTight,
-              ]}
-            >
-              {block.runs.map((run, j) => (
-                <PassageRunText key={j} run={run} />
-              ))}
-            </Text>
-          );
+export const PdfReading = ({ url }: { url: string }): JSX.Element => {
+  const [localUri, setLocalUri] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [pageSize, setPageSize] = useState({ w: 0, h: 0 });
+
+  useEffect(() => {
+    let cancelled = false;
+    setLocalUri(null);
+    setFailed(false);
+    (async () => {
+      try {
+        const dl = await FileSystem.downloadAsync(
+          url,
+          FileSystem.cacheDirectory + pdfCacheNameFor(url),
+        );
+        if (!cancelled) setLocalUri(dl.uri);
+      } catch {
+        if (!cancelled) setFailed(true);
       }
-    })}
-  </View>
-);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [url, attempt]);
+
+  return (
+    <View
+      style={styles.pdfPane}
+      onLayout={(e) => {
+        const { width, height } = e.nativeEvent.layout;
+        setPageSize((p) => (p.w === width && p.h === height ? p : { w: width, h: height }));
+      }}
+    >
+      {failed ? (
+        <View style={styles.pdfPlaceholder}>
+          <Icon.info size={26} color={T.mutedSoft} />
+          <Text style={styles.pdfPlaceholderText}>Couldn&rsquo;t load the reading.</Text>
+          <Touchable
+            accessibilityLabel="Try again"
+            onPress={() => setAttempt((a) => a + 1)}
+            style={styles.pdfRetryBtn}
+          >
+            <Text style={styles.pdfRetryText}>Try again</Text>
+          </Touchable>
+        </View>
+      ) : localUri && pageSize.w > 0 && pageSize.h > 0 ? (
+        <Pdf
+          source={{ uri: localUri, cache: true }}
+          onError={() => setFailed(true)}
+          trustAllCerts={false}
+          horizontal={false}
+          enablePaging={false}
+          enableAnnotationRendering={false}
+          spacing={8}
+          style={{ width: pageSize.w, height: pageSize.h }}
+        />
+      ) : (
+        <View style={styles.pdfPlaceholder}>
+          <Skeleton width="60%" height={16} radius={5} color={T.surfaceAlt} />
+          <Skeleton
+            width="90%"
+            height={11}
+            radius={4}
+            color={T.surfaceAlt}
+            style={{ marginTop: 12 }}
+          />
+          <Skeleton
+            width="80%"
+            height={11}
+            radius={4}
+            color={T.surfaceAlt}
+            style={{ marginTop: 8 }}
+          />
+        </View>
+      )}
+    </View>
+  );
+};
+
+// ── right-side reading drawer (prototype "reading drawer") ─────────────────
+const SCREEN_W = Dimensions.get('window').width;
+
+export const ReadingDrawer = ({
+  open,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}): JSX.Element | null => {
+  const [mounted, setMounted] = useState(open);
+  const tx = useRef(new Animated.Value(SCREEN_W)).current;
+  const backdrop = useRef(new Animated.Value(0)).current;
+  const retained = useRef<ReactNode>(null);
+  if (open) retained.current = children;
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      Animated.parallel([
+        Animated.timing(tx, { toValue: 0, duration: 260, useNativeDriver: true }),
+        Animated.timing(backdrop, { toValue: 1, duration: 260, useNativeDriver: true }),
+      ]).start();
+    } else {
+      Animated.parallel([
+        Animated.timing(tx, { toValue: SCREEN_W, duration: 220, useNativeDriver: true }),
+        Animated.timing(backdrop, { toValue: 0, duration: 220, useNativeDriver: true }),
+      ]).start(({ finished }) => {
+        if (finished) setMounted(false);
+      });
+    }
+  }, [open, tx, backdrop]);
+  if (!mounted) return null;
+  return (
+    <View style={styles.drawerOverlay}>
+      <Animated.View
+        style={[StyleSheet.absoluteFill, styles.drawerBackdrop, { opacity: backdrop }]}
+      >
+        <Touchable accessibilityLabel="Close" onPress={onClose} style={StyleSheet.absoluteFill}>
+          <View style={StyleSheet.absoluteFill} />
+        </Touchable>
+      </Animated.View>
+      <Animated.View style={[styles.drawerPanel, { transform: [{ translateX: tx }] }]}>
+        {open ? children : retained.current}
+      </Animated.View>
+    </View>
+  );
+};
 
 const styles = StyleSheet.create({
   eyebrow: {
@@ -858,6 +868,18 @@ const styles = StyleSheet.create({
     color: PRIMARY.ink,
     letterSpacing: 0.3,
   },
+  pdfPane: { flex: 1, backgroundColor: '#fff' },
+  pdfPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24 },
+  pdfPlaceholderText: { fontSize: 12.5, color: T.muted, textAlign: 'center', lineHeight: 19 },
+  pdfRetryBtn: {
+    marginTop: 4,
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: T.line,
+  },
+  pdfRetryText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: T.ink },
   drawerOverlay: {
     ...StyleSheet.absoluteFillObject,
     zIndex: 130,
@@ -866,71 +888,6 @@ const styles = StyleSheet.create({
   },
   drawerBackdrop: { backgroundColor: 'rgba(18,16,14,0.5)' },
   drawerPanel: { width: '92%', maxWidth: 380, height: '100%', backgroundColor: T.bg },
-  passageH1: {
-    fontFamily: FONTS.serif,
-    fontSize: 24,
-    lineHeight: 28,
-    letterSpacing: -0.4,
-    color: T.ink,
-    marginTop: 8,
-  },
-  passageH2: {
-    fontFamily: FONTS.serif,
-    fontSize: 17,
-    color: T.ink,
-    marginTop: 22,
-    marginBottom: 8,
-  },
-  passageParagraph: {
-    fontFamily: FONTS.sans,
-    fontSize: 14,
-    color: T.ink,
-    lineHeight: 23,
-    marginTop: 12,
-  },
-  passageParagraphMuted: { color: T.muted },
-  passageParagraphTight: { marginTop: 0 },
-  italicRun: { fontFamily: FONTS.serifItalic, fontSize: 14, letterSpacing: 1.2 },
-  passageInlineCode: {
-    fontFamily: FONTS.mono,
-    fontSize: 12.5,
-    color: T.ink,
-    backgroundColor: T.surfaceAlt,
-    paddingHorizontal: 5,
-    borderRadius: 4,
-  },
-  passageCode: {
-    backgroundColor: '#1E1B26',
-    borderRadius: 10,
-    paddingVertical: 13,
-    paddingHorizontal: 14,
-    marginTop: 10,
-  },
-  passageCodeText: { fontFamily: FONTS.mono, fontSize: 12, lineHeight: 19, color: '#E8E3F2' },
-  passageCodeHighlight: {
-    fontFamily: FONTS.mono,
-    fontSize: 12,
-    color: TEAL.soft,
-    backgroundColor: 'rgba(154,106,168,0.3)',
-    borderRadius: 3,
-    paddingHorizontal: 2,
-  },
-  passageListRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
-  passageListDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: PRIMARY.solid,
-    marginTop: 7,
-  },
-  passageListText: {
-    flex: 1,
-    fontFamily: FONTS.sans,
-    fontSize: 13.5,
-    color: T.ink,
-    lineHeight: 19.5,
-  },
-  passageListTitle: { fontFamily: FONTS.sansBold },
   skelScreen: { padding: 16, gap: 14 },
   skelAssignedCard: {
     backgroundColor: T.surface,

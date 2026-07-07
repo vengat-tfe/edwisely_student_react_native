@@ -1,29 +1,35 @@
 // Results — scored breakdown + coaching (prototype "Results"). Overview/
-// Questions tabs, skill breakdown, best-question coaching, and a slide-in
-// reading drawer to re-check the passage.
-import { useState } from 'react';
+// Questions tabs, skill breakdown, and best-question coaching, all from the
+// real GET /getCuriosityResults (FRONTEND_HANDOFF_FINAL.md §2.4) — the only
+// place `nudge`/`stronger_rewrite`/`coach_takeaway` are revealed.
+import { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
+import { showToast } from '@core/utils';
 
 import {
   BloomDots,
   Eyebrow,
   HeroBackground,
   MetricBar,
-  Passage,
+  PdfReading,
   QCard,
   ReadingDrawer,
   Ring,
   cardStyle,
 } from '../components';
-import { useCuriosityAssessment, useCuriosityResults } from '../hooks/useStuCuriosityAssessment';
+import { useCuriosityResults } from '../hooks/useStuCuriosityAssessment';
 import { Icon } from '../Icons';
 import { FONTS, PRIMARY, T } from '../theme';
-import type { StuCuriosityAssessmentStackParamList } from '../types';
+import type {
+  CuriosityQuestionResult,
+  CuriosityResultQuestion,
+  StuCuriosityAssessmentStackParamList,
+} from '../types';
 
 type Nav = NativeStackNavigationProp<StuCuriosityAssessmentStackParamList, 'Results'>;
 type Route = RouteProp<StuCuriosityAssessmentStackParamList, 'Results'>;
@@ -31,18 +37,46 @@ type Route = RouteProp<StuCuriosityAssessmentStackParamList, 'Results'>;
 const fmtDuration = (totalSec: number): string =>
   `${Math.floor(totalSec / 60)}m ${String(totalSec % 60).padStart(2, '0')}s`;
 
+// `best_submission_id` (not the unreliable `top_question` flag) marks the
+// highest-scoring question — see FRONTEND_HANDOFF_FINAL.md §2.4.
+const toQuestionResult = (
+  q: CuriosityResultQuestion,
+  bestSubmissionId: number,
+): CuriosityQuestionResult => ({
+  id: q.id,
+  text: q.question_text,
+  score: q.score,
+  top: q.id === bestSubmissionId,
+  verdict: q.verdict,
+  relevance: q.relevance_score,
+  depth: q.depth_score,
+  bloom: q.blooms_score,
+  nudge: q.nudge,
+  stronger: q.stronger_rewrite,
+});
+
 export const ResultsScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Route>();
   const insets = useSafeAreaInsets();
-  const { data: assessment } = useCuriosityAssessment(params.assessmentId);
-  const { data: attempt, isLoading } = useCuriosityResults(params.assessmentId);
+  const { data: results, isError, error } = useCuriosityResults();
 
   const [tab, setTab] = useState<'overview' | 'questions'>('overview');
   const [openId, setOpenId] = useState<number | null>(null);
   const [reading, setReading] = useState(false);
+  const redirectedRef = useRef(false);
 
-  if (isLoading || !attempt || !assessment) {
+  // 409 "Results are available after you submit." — block the screen and bounce
+  // back instead of the global error popup (same pattern as the live call).
+  useEffect(() => {
+    if (isError && !redirectedRef.current) {
+      redirectedRef.current = true;
+      showToast(typeof error.details === 'string' ? error.details : 'Something went wrong.');
+      navigation.popToTop();
+    }
+  }, [isError, error, navigation]);
+
+  if (isError || !results) {
     return (
       <View style={styles.screen}>
         <Loader
@@ -54,8 +88,13 @@ export const ResultsScreen = (): JSX.Element => {
     );
   }
 
-  const bestQ =
-    attempt.questions.find((q) => q.top) ?? attempt.questions[attempt.questions.length - 1];
+  const asked = results.questions_submitted;
+  const avgScore = results.total_score;
+  const avgBloom = Math.round(results.blooms_avg);
+  const timeUsed = results.time_elapsed_seconds;
+  const questions = results.questions.map((q) => toQuestionResult(q, results.best_submission_id));
+  const bestQ = questions.find((q) => q.top) ?? questions[questions.length - 1];
+  const best = bestQ?.score ?? 0;
   // Best question is expanded by default until the student toggles a card.
   const effectiveOpenId = openId ?? bestQ?.id ?? null;
 
@@ -74,7 +113,7 @@ export const ResultsScreen = (): JSX.Element => {
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.heroTitle}>Results</Text>
             <Text style={styles.heroSub}>
-              {assessment.title} · {fmtDuration(attempt.timeUsed)}
+              {results.name} · {fmtDuration(timeUsed)}
             </Text>
           </View>
           <Touchable
@@ -88,23 +127,21 @@ export const ResultsScreen = (): JSX.Element => {
         </View>
         <View style={styles.heroScoreRow}>
           <Ring
-            value={attempt.avgScore * 10}
+            value={avgScore * 10}
             size={74}
             stroke={8}
             color="#fff"
             track="rgba(255,255,255,0.25)"
           >
-            <Text style={styles.ringValue}>{attempt.avgScore.toFixed(1)}</Text>
+            <Text style={styles.ringValue}>{avgScore.toFixed(1)}</Text>
           </Ring>
           <View style={{ flex: 1 }}>
-            <Text style={styles.heroEyebrow}>
-              {attempt.reason === 'time' ? 'TIME ELAPSED · SUBMITTED' : 'ASSESSMENT SUBMITTED'}
-            </Text>
+            <Text style={styles.heroEyebrow}>ASSESSMENT SUBMITTED</Text>
             <Text style={styles.heroHeadline}>
-              {attempt.asked} question{attempt.asked !== 1 ? 's' : ''},{' '}
+              {asked} question{asked !== 1 ? 's' : ''},{' '}
               <Text style={{ fontFamily: FONTS.serifItalic, letterSpacing: 0.3 }}>scored</Text>.
             </Text>
-            <Text style={styles.heroMeta}>AVG SCORE · BEST {attempt.best.toFixed(2)}</Text>
+            <Text style={styles.heroMeta}>AVG SCORE · BEST {best.toFixed(2)}</Text>
           </View>
         </View>
       </View>
@@ -113,7 +150,7 @@ export const ResultsScreen = (): JSX.Element => {
         {(
           [
             ['overview', 'Overview'],
-            ['questions', `Your questions · ${attempt.asked}`],
+            ['questions', `Your questions · ${asked}`],
           ] as const
         ).map(([id, label]) => (
           <Touchable
@@ -143,10 +180,10 @@ export const ResultsScreen = (): JSX.Element => {
             ) : null}
             <View style={styles.statGrid}>
               {[
-                [`${attempt.asked}/${assessment.questionsTarget}`, 'Asked'],
-                [attempt.best.toFixed(2), 'Best'],
-                [attempt.avgScore.toFixed(2), 'Avg'],
-                [`L${attempt.avgBloom}`, 'Bloom'],
+                [`${asked}`, 'Asked'],
+                [best.toFixed(2), 'Best'],
+                [avgScore.toFixed(2), 'Avg'],
+                [`L${avgBloom}`, 'Bloom'],
               ].map(([value, label]) => (
                 <View key={label} style={[cardStyle({ padding: 12 }), styles.statCell]}>
                   <Text style={styles.statValue}>{value}</Text>
@@ -160,9 +197,9 @@ export const ResultsScreen = (): JSX.Element => {
                 <Text style={styles.skillEyebrow}>· session average</Text>
               </View>
               <View style={{ gap: 12, marginTop: 4 }}>
-                <MetricBar label="Relevance" value={attempt.avgRelevance} />
-                <MetricBar label="Depth" value={attempt.avgDepth} />
-                <BloomDots level={attempt.avgBloom} />
+                <MetricBar label="Relevance" value={results.relevance_avg} />
+                <MetricBar label="Depth" value={results.depth_avg} />
+                <BloomDots level={avgBloom} />
               </View>
             </View>
             {bestQ ? (
@@ -170,7 +207,7 @@ export const ResultsScreen = (): JSX.Element => {
                 <Eyebrow style={{ marginBottom: 10 }}>Your best question</Eyebrow>
                 <QCard
                   q={bestQ}
-                  n={attempt.questions.indexOf(bestQ) + 1}
+                  n={questions.indexOf(bestQ) + 1}
                   coaching
                   open={effectiveOpenId === bestQ.id}
                   onToggle={() => setOpenId((o) => (o === bestQ.id ? null : bestQ.id))}
@@ -181,14 +218,22 @@ export const ResultsScreen = (): JSX.Element => {
               <Icon.sparkles size={15} color={PRIMARY.solid} style={{ marginTop: 2 }} />
               <Text style={styles.coachText}>
                 <Text style={styles.coachBold}>Coach takeaway: </Text>
-                your strongest moves compared a defense to an attack. Next time, push one question
-                to the Evaluate level — judge which defense actually holds.
+                {results.coach_takeaway}
               </Text>
             </View>
+            {results.faculty_feedback ? (
+              <View style={[cardStyle({ backgroundColor: T.surfaceAlt }), styles.coachRow]}>
+                <Icon.book size={15} color={PRIMARY.solid} style={{ marginTop: 2 }} />
+                <Text style={styles.coachText}>
+                  <Text style={styles.coachBold}>Faculty feedback: </Text>
+                  {results.faculty_feedback}
+                </Text>
+              </View>
+            ) : null}
           </View>
         ) : (
           <View style={{ gap: 13 }}>
-            {attempt.questions.map((q, i) => (
+            {questions.map((q, i) => (
               <QCard
                 key={q.id}
                 q={q}
@@ -205,7 +250,7 @@ export const ResultsScreen = (): JSX.Element => {
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <Touchable
           accessibilityLabel="Retake"
-          onPress={() => navigation.navigate('Assessment', { assessmentId: assessment.id })}
+          onPress={() => navigation.navigate('Assessment', { assessmentId: params.assessmentId })}
           style={styles.retakeBtn}
         >
           <Icon.refresh size={14} color={T.muted} />
@@ -228,7 +273,7 @@ export const ResultsScreen = (): JSX.Element => {
           </View>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.drawerTitle}>The passage</Text>
-            <Text style={styles.drawerSub}>{assessment.title.toUpperCase()}</Text>
+            <Text style={styles.drawerSub}>{results.name.toUpperCase()}</Text>
           </View>
           <Touchable
             accessibilityLabel="Close"
@@ -238,9 +283,7 @@ export const ResultsScreen = (): JSX.Element => {
             <Icon.x size={16} color={T.muted} />
           </Touchable>
         </View>
-        <ScrollView contentContainerStyle={styles.drawerBody} showsVerticalScrollIndicator={false}>
-          <Passage blocks={assessment.passage} />
-        </ScrollView>
+        <PdfReading url={results.reading_url} />
       </ReadingDrawer>
     </View>
   );
@@ -393,5 +436,4 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  drawerBody: { padding: 16, paddingBottom: 28 },
 });

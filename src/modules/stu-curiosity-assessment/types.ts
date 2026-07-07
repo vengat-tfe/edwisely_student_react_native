@@ -46,6 +46,63 @@ export interface CuriosityAssessmentDetail extends CuriosityAssessmentSummary {
   passage: PassageBlock[];
 }
 
+/** Raw response from the real `GET /getCuriosityAttempt?mode=preview` endpoint
+ *  (FRONTEND_HANDOFF_FINAL.md §2.1) — the student API's Intro/preview call. */
+export interface CuriosityAttemptPreview {
+  id: number;
+  name: string;
+  description: string;
+  question_count: number;
+  timelimit: number;
+  status: string;
+}
+
+/** One already-scored question returned by `mode=live` on refresh — no
+ *  `nudge`/`stronger` here (coaching is results-only). */
+export interface CuriosityLiveCard {
+  question_number: number;
+  question_text: string;
+  relevance_score: number;
+  depth_score: number;
+  blooms_score: number;
+  score: number;
+  verdict: string;
+}
+
+/** Raw response from the real `GET /getCuriosityAttempt?mode=live` endpoint
+ *  (FRONTEND_HANDOFF_FINAL.md §2.1) — anchors the timer and enters the attempt. */
+export interface CuriosityAttemptLive {
+  id: number;
+  name: string;
+  description: string;
+  question_count: number;
+  timelimit: number;
+  questions_submitted: number;
+  seconds_remaining: number;
+  reading_url: string;
+  reading_text: string;
+  cards: CuriosityLiveCard[];
+}
+
+/** Raw response from the real `POST /gradeCuriosityQuestion` endpoint
+ *  (FRONTEND_HANDOFF_FINAL.md §2.2) — one question, synchronously AI-scored.
+ *  No `nudge`/`stronger` here (coaching is results-only). */
+export interface CuriosityGradedQuestion extends CuriosityLiveCard {
+  blooms_label: string;
+}
+
+/** `reason` for the real `POST /submitCuriosity` endpoint — `flag` is a
+ *  proctoring auto-submit (not used by this screen yet). */
+export type CuriositySubmitReason = 'button' | 'timer' | 'flag';
+
+/** Raw response from the real `POST /submitCuriosity` endpoint
+ *  (FRONTEND_HANDOFF_FINAL.md §2.3) — `already` is set instead of
+ *  `questions_submitted` on a repeat/idempotent submit. */
+export interface CuriositySubmitResult {
+  questions_submitted?: number;
+  already?: boolean;
+}
+
 /** One scored question, returned per-ask and reused (with coaching fields) in results. */
 export interface CuriosityQuestionResult {
   id: number;
@@ -66,32 +123,39 @@ export interface CuriosityQuestionResult {
 
 export type CuriosityAttemptReason = 'time' | 'ended' | 'questions';
 
-/** The finished-attempt view model, used by both Submitted and Results. */
-export interface CuriosityAttempt {
-  assessmentId: string;
-  asked: number;
-  best: number;
-  avgScore: number;
-  avgRelevance: number;
-  avgDepth: number;
-  avgBloom: number;
-  timeUsed: number;
-  reason: CuriosityAttemptReason;
-  questions: CuriosityQuestionResult[];
+/** One scored question WITH coaching, from the real `GET /getCuriosityResults`
+ *  endpoint (FRONTEND_HANDOFF_FINAL.md §2.4) — the only place `nudge` +
+ *  `stronger_rewrite` are returned. `top_question` is unreliable (always 0 in
+ *  practice) — use `best_submission_id` on `CuriosityResults` instead. */
+export interface CuriosityResultQuestion {
+  id: number;
+  question_number: number;
+  question_text: string;
+  relevance_score: number;
+  depth_score: number;
+  blooms_score: number;
+  score: number;
+  verdict: string;
+  nudge: string;
+  stronger_rewrite: string;
+  top_question: number;
 }
 
-export interface AskQuestionInput {
-  assessmentId: string;
-  /** 0-based ordinal of this question within the attempt — drives the canned script. */
-  index: number;
-  text: string;
-}
-
-export interface SubmitAttemptInput {
-  assessmentId: string;
-  asked: number;
-  timeUsed: number;
-  reason: CuriosityAttemptReason;
+/** Raw response from the real `GET /getCuriosityResults` endpoint. */
+export interface CuriosityResults {
+  name: string;
+  description: string;
+  reading_url: string;
+  questions_submitted: number;
+  relevance_avg: number;
+  depth_avg: number;
+  blooms_avg: number;
+  total_score: number;
+  best_submission_id: number;
+  coach_takeaway: string;
+  faculty_feedback: string | null;
+  time_elapsed_seconds: number;
+  questions: CuriosityResultQuestion[];
 }
 
 export type StuCuriosityAssessmentStackParamList = {

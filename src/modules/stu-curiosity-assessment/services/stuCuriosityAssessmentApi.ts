@@ -1,19 +1,43 @@
-// 🔧 FAKE API — NO BACKEND YET. Every function here returns static/derived data
-// instead of calling the network. Function names + return types ARE the real
-// contract (see ADDING_A_FEATURE.md → "No API yet?"): when the backend lands,
-// only these bodies change to `api.get/post(...)` — screens, hooks, and types
-// never do. Fake data lives ONLY in this file.
+// Curiosity Assessment student API. Most of the student flow is wired to the
+// real Lambda now — only `listInbox` is still 🔧 FAKE (see ADDING_A_FEATURE.md
+// → "No API yet?"); its fake data lives ONLY in `ASSESSMENT` below.
+import { apiFor } from '@core/api';
+
 import type {
-  AskQuestionInput,
   CuriosityAssessmentDetail,
   CuriosityAssessmentSummary,
-  CuriosityAttempt,
-  CuriosityQuestionResult,
-  SubmitAttemptInput,
+  CuriosityAttemptLive,
+  CuriosityAttemptPreview,
+  CuriosityGradedQuestion,
+  CuriosityResults,
+  CuriositySubmitReason,
+  CuriositySubmitResult,
 } from '../types';
 
 const delay = <T>(value: T, ms = 400): Promise<T> =>
   new Promise((resolve) => setTimeout(() => resolve(value), ms));
+
+// This student Lambda lives on a different host than the app's main API (see
+// FRONTEND_HANDOFF_FINAL.md §2).
+// TODO: move this host into env/flavor config instead of hardcoding it here.
+const be = apiFor('https://gyep8eszlj.execute-api.ap-south-1.amazonaws.com/test');
+
+// gradeCuriosityQuestion is AI-scored (~2-6s per the handoff doc, but real grading
+// can run well past that — same ECONNABORTED/network-error class of issue the
+// case-study module hit with its Bedrock calls). The global apiClient timeout is
+// 15s (see @core/api/client.ts); give this one room so a slow grade doesn't
+// surface as a false "network error".
+const GRADE_TIMEOUT = { timeout: 60_000 };
+
+interface Envelope<T> {
+  status: number;
+  message: string;
+  data: T;
+}
+
+// Hardcoded while assessment selection isn't wired up yet — change this to
+// point the Intro screen at a different assessment.
+const cur_assessment_id = 33;
 
 const ASSESSMENT_ID = 'sqli-primer';
 
@@ -108,104 +132,34 @@ const ASSESSMENT: CuriosityAssessmentDetail = {
   ],
 };
 
-/** Scripted scored responses — one per question up to `questionsTarget` (5), so
- *  "Submit assessment" only appears once all 5 have been asked and scored. The
- *  first 4 mirror the prototype's SEED + NEWQ; the 5th extends the same canned
- *  demo sequence (the typed question text is intentionally ignored — no real
- *  AI grading yet). */
-const SCRIPT: CuriosityQuestionResult[] = [
-  {
-    id: 1,
-    text: 'What does the OR 1=1 part actually do to the WHERE clause?',
-    score: 5.4,
-    verdict: 'Solid mechanism probe.',
-    relevance: 8.0,
-    depth: 4.5,
-    bloom: 2,
-    nudge: "Now compare: would ' OR 1=1 -- still work against a parameterised query?",
-    stronger:
-      'How does OR 1=1 transform the boolean evaluation of the WHERE clause when the input bypasses escaping?',
-  },
-  {
-    id: 2,
-    text: 'Is SQL injection still a thing if I use an ORM?',
-    score: 6.8,
-    top: true,
-    verdict: 'Sharp comparative move.',
-    relevance: 7.5,
-    depth: 7.0,
-    bloom: 4,
-    nudge:
-      'Push further: what ORM patterns still leak — raw queries, string interpolation in filters?',
-    stronger:
-      'Under what ORM usage patterns does parameter binding break down and re-expose injection — raw SQL, dynamic ORDER BY, string-built filters?',
-  },
-  {
-    id: 3,
-    text: "Why is it called injection if you're not adding anything new?",
-    score: 4.1,
-    verdict: 'Curious framing, but mostly definitional.',
-    relevance: 6.0,
-    depth: 3.0,
-    bloom: 1,
-    nudge: "Reframe: what is being 'injected' — a value, a clause, or a piece of grammar?",
-    stronger:
-      "What part of the query — a literal value, a clause, or a piece of grammar — gets 'injected' when an attacker exploits an unparameterised input?",
-  },
-  {
-    id: 4,
-    text: "If we hash the password column with bcrypt, does ' OR 1=1 -- still match?",
-    score: 7.4,
-    top: true,
-    verdict: 'Excellent — you tested the defense against the payload.',
-    relevance: 8.5,
-    depth: 7.5,
-    bloom: 4,
-    nudge:
-      'One more: what if the username column is also case-folded — does the bypass still slip through?',
-    stronger:
-      'Does password hashing change the truth value of the injected OR 1=1 clause, given the comment operator nullifies the password check?',
-  },
-  {
-    id: 5,
-    text: 'What would happen if the app used a stored procedure instead of string-built SQL?',
-    score: 6.2,
-    verdict: 'Good defense comparison, stayed close to the mechanism.',
-    relevance: 7.8,
-    depth: 6.0,
-    bloom: 3,
-    nudge:
-      'Take it further: does a stored procedure fully close the gap, or just move where the concatenation happens?',
-    stronger:
-      'Does calling a stored procedure eliminate the injection risk outright, or only if its own internals still concatenate the input?',
-  },
-];
-
-const average = (values: number[]): number =>
-  values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0;
-
-const attemptFromAsked = (
-  assessmentId: string,
-  asked: number,
-  timeUsed: number,
-  reason: CuriosityAttempt['reason'],
-): CuriosityAttempt => {
-  const questions = SCRIPT.slice(0, asked);
-  return {
-    assessmentId,
-    asked: questions.length,
-    best: questions.length ? Math.max(...questions.map((q) => q.score)) : 0,
-    avgScore: average(questions.map((q) => q.score)),
-    avgRelevance: average(questions.map((q) => q.relevance)),
-    avgDepth: average(questions.map((q) => q.depth)),
-    avgBloom: questions.length ? Math.round(average(questions.map((q) => q.bloom))) : 0,
-    timeUsed,
-    reason,
-    questions,
-  };
-};
-
 export const stuCuriosityAssessmentApi = {
+  /** Real call — GET /getCuriosityAttempt?id=<cur_assessment_id>&mode=preview. */
+  getAttemptPreview: (): Promise<CuriosityAttemptPreview> =>
+    be
+      .get<Envelope<CuriosityAttemptPreview>>('/getCuriosityAttempt', {
+        params: { id: cur_assessment_id, mode: 'preview' },
+      })
+      .then((res) => res.data),
+
+  /** Real call — GET /getCuriosityAttempt?id=<id>&mode=live. Anchors the timer
+   *  and flips the assessment to writing. */
+  getAttemptLive: (id: number): Promise<CuriosityAttemptLive> =>
+    be
+      .get<Envelope<CuriosityAttemptLive>>('/getCuriosityAttempt', {
+        params: { id, mode: 'live' },
+      })
+      .then((res) => res.data),
+
+  /** Real call — POST /gradeCuriosityQuestion. Blocks until scored (~2-6s).
+   *  422/409/503 in-body errors surface as a thrown ApiError (see @core/api
+   *  client's response interceptor) — the caller switches on `error.status`. */
+  gradeQuestion: (id: number, question: string): Promise<CuriosityGradedQuestion> =>
+    be
+      .post<
+        Envelope<CuriosityGradedQuestion>
+      >('/gradeCuriosityQuestion', { id, question }, GRADE_TIMEOUT)
+      .then((res) => res.data),
+
   listInbox: (): Promise<CuriosityAssessmentSummary[]> =>
     delay([
       { ...ASSESSMENT, status: 'assigned' },
@@ -226,23 +180,20 @@ export const stuCuriosityAssessmentApi = {
       },
     ]),
 
-  getAssessment: (id: string): Promise<CuriosityAssessmentDetail> =>
-    delay(id === ASSESSMENT.id ? ASSESSMENT : { ...ASSESSMENT, id }),
+  /** Real call — POST /submitCuriosity. Ends the attempt and generates the
+   *  coach takeaway server-side; `data.already` is set instead of
+   *  `questions_submitted` on a repeat submit. */
+  submitCuriosity: (id: number, reason: CuriositySubmitReason): Promise<CuriositySubmitResult> =>
+    be
+      .post<Envelope<CuriositySubmitResult>>('/submitCuriosity', { id, reason })
+      .then((res) => res.data),
 
-  askQuestion: ({ index }: AskQuestionInput): Promise<CuriosityQuestionResult> =>
-    delay(SCRIPT[Math.min(index, SCRIPT.length - 1)] ?? SCRIPT[0]!, 2200),
-
-  submitAttempt: ({
-    assessmentId,
-    asked,
-    timeUsed,
-    reason,
-  }: SubmitAttemptInput): Promise<CuriosityAttempt> =>
-    delay(attemptFromAsked(assessmentId, asked, timeUsed, reason)),
-
-  getResults: (assessmentId: string): Promise<CuriosityAttempt> =>
-    delay(attemptFromAsked(assessmentId, SCRIPT.length, 762, 'questions')),
+  /** Real call — GET /getCuriosityResults?id=<cur_assessment_id>. Coaching
+   *  (`nudge`/`stronger_rewrite`/`coach_takeaway`) is revealed only here. */
+  getResults: (): Promise<CuriosityResults> =>
+    be
+      .get<Envelope<CuriosityResults>>('/getCuriosityResults', {
+        params: { id: cur_assessment_id },
+      })
+      .then((res) => res.data),
 };
-
-/** Number of scripted questions available this attempt (fake-data limit). */
-export const SCRIPTED_QUESTION_COUNT = SCRIPT.length;

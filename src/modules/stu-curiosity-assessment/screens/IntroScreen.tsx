@@ -1,20 +1,19 @@
 // Intro — details + instructions before starting (prototype "Intro").
 import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
 
 import { Eyebrow, HeroBackground, cardStyle } from '../components';
-import { useCuriosityAssessment } from '../hooks/useStuCuriosityAssessment';
+import { useCuriosityAttemptPreview } from '../hooks/useStuCuriosityAssessment';
 import { Icon, type IconProps } from '../Icons';
 import { FONTS, PRIMARY, ST, T } from '../theme';
 import type { StuCuriosityAssessmentStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<StuCuriosityAssessmentStackParamList, 'Intro'>;
-type Route = RouteProp<StuCuriosityAssessmentStackParamList, 'Intro'>;
 
 const STEPS = [
   {
@@ -41,9 +40,8 @@ const STEPS = [
 
 export const IntroScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
-  const { params } = useRoute<Route>();
   const insets = useSafeAreaInsets();
-  const { data, isLoading } = useCuriosityAssessment(params.assessmentId);
+  const { data, isLoading } = useCuriosityAttemptPreview();
   const [agreed, setAgreed] = useState(false);
 
   if (isLoading || !data) {
@@ -58,11 +56,13 @@ export const IntroScreen = (): JSX.Element => {
     );
   }
 
+  // Attempt/Best score aren't returned by the preview endpoint yet — blank
+  // until a real endpoint provides them.
   const details: { icon: (p: IconProps) => JSX.Element; label: string; value: string }[] = [
-    { icon: Icon.book, label: 'Questions', value: `${data.questionsTarget} to ask` },
-    { icon: Icon.clock, label: 'Est. time', value: `${data.estMin} min` },
-    { icon: Icon.refresh, label: 'Attempt', value: `${data.attempt} of ${data.attemptsAllowed}` },
-    { icon: Icon.trophy, label: 'Best score', value: (data.best ?? 0).toFixed(2) },
+    { icon: Icon.book, label: 'Questions', value: `${data.question_count} to ask` },
+    { icon: Icon.clock, label: 'Est. time', value: `${data.timelimit} min` },
+    { icon: Icon.refresh, label: 'Attempt', value: '' },
+    { icon: Icon.trophy, label: 'Best score', value: '' },
   ];
 
   return (
@@ -78,14 +78,13 @@ export const IntroScreen = (): JSX.Element => {
             <Icon.chevronLeft size={17} color="#fff" />
           </Touchable>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.heroKind}>{data.kind}</Text>
-            <Text style={styles.heroCourse}>
-              {data.course} · {data.chapter}
-            </Text>
+            {/* Not returned by the preview endpoint yet — blank until it is. */}
+            <Text style={styles.heroKind}>{''}</Text>
+            <Text style={styles.heroCourse}>{''}</Text>
           </View>
         </View>
         <Text style={styles.heroEyebrow}>ASSESSMENT</Text>
-        <Text style={styles.heroTitle}>{data.title}</Text>
+        <Text style={styles.heroTitle}>{data.name}</Text>
         <Text style={styles.heroTagline}>
           Don&rsquo;t answer — <Text style={styles.heroTaglineItalic}>ask</Text>. This assessment
           scores the quality of the questions you raise about the passage.
@@ -173,7 +172,7 @@ export const IntroScreen = (): JSX.Element => {
         <Touchable
           accessibilityLabel="Start assessment"
           disabled={!agreed}
-          onPress={() => navigation.navigate('Assessment', { assessmentId: data.id })}
+          onPress={() => navigation.navigate('Assessment', { assessmentId: String(data.id) })}
           style={[styles.startBtn, !agreed && styles.startBtnDisabled]}
         >
           <Icon.play size={15} color="#fff" />
