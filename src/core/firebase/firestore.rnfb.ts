@@ -10,6 +10,7 @@
 // Paths are Firestore reference paths. A path with an EVEN number of segments is a document
 // (`collection/doc` or `col/doc/sub/doc`); an ODD number is a collection. getDoc/setDoc/
 // deleteDoc take a document path; queryCollection takes a collection path.
+import { NativeModules } from 'react-native';
 import type { FirebaseFirestoreTypes } from '@react-native-firebase/firestore';
 
 import type { FirestoreQueryConstraint, FirestoreWrapper } from './types';
@@ -17,6 +18,9 @@ import type { FirestoreQueryConstraint, FirestoreWrapper } from './types';
 type RNFBFirestore = (typeof import('@react-native-firebase/firestore'))['default'];
 
 const getFirestore = (): RNFBFirestore | null => {
+  // require() succeeds even without the native module built in, but then firestore() throws
+  // "RNFBAppModule not found". Guard on the native module being present so the seam no-ops.
+  if (!NativeModules.RNFBAppModule) return null;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     return require('@react-native-firebase/firestore').default as RNFBFirestore;

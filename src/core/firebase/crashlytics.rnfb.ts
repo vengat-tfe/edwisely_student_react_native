@@ -5,11 +5,16 @@
 // with no Firebase config): getCrashlytics() returns null and every call degrades to a no-op.
 // After the rebuild it resolves normally. (@core may use the Firebase SDK directly — the
 // ESLint ban is only inside src/modules.)
+import { NativeModules } from 'react-native';
+
 import type { CrashlyticsWrapper } from './types';
 
 type RNFBCrashlytics = (typeof import('@react-native-firebase/crashlytics'))['default'];
 
 const getCrashlytics = (): RNFBCrashlytics | null => {
+  // require() succeeds even without the native module built in, but then crashlytics() throws
+  // "RNFBAppModule not found". Guard on the native module being present so the seam no-ops.
+  if (!NativeModules.RNFBAppModule) return null;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     return require('@react-native-firebase/crashlytics').default as RNFBCrashlytics;
