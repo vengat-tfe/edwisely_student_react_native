@@ -401,10 +401,13 @@ const gradeFromPerf = (p: number): string =>
             : p >= 40
               ? 'D'
               : 'E';
+// Backend subject_name is prefixed with the subject code, e.g. "BITE302L_Database Systems".
+// Strip that leading "<CODE>_" so the card shows a clean title ("Database Systems").
+const stripSubjectCode = (name: string): string => name.replace(/^[A-Z0-9]+_/, '').trim();
 const mapCourses = (rows: RawCourse[]): Course[] =>
   rows.map((r, i) => ({
     code: r.subject_code || `SUB${r.subject_id}`,
-    name: (r.subject_name ?? '').trim(),
+    name: stripSubjectCode(r.subject_name ?? ''),
     // course_completion_percentage drives the ring; performance → an indicative grade.
     progress: Math.round(r.stats?.course_completion_percentage ?? 0),
     next: `${r.units_count} units · ${r.topics_count} topics`,

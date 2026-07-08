@@ -109,9 +109,13 @@ const initialsOf = (name?: string): string =>
     .map((w) => w[0] ?? '')
     .join('')
     .toUpperCase();
-// The backend `section` may already include "Section" — don't double-prefix it.
-const sectionLabel = (section: string): string =>
-  /^section/i.test(section.trim()) ? section.trim() : `Section ${section.trim()}`;
+// The backend `section` may already include the word "Section" (e.g. "Section A") — don't
+// prepend another. Match "section" ANYWHERE (not just at the start), else it double-prefixes
+// values like "A Section" / "CSE - Section A" → "Section … Section …".
+const sectionLabel = (section: string): string => {
+  const s = section.trim();
+  return /section/i.test(s) ? s : `Section ${s}`;
+};
 
 // Header brand: name from the active brand config, ".ai" is a static suffix (Edwisely → Edwisely.ai).
 const BRAND_NAME = flavorConfig.login.displayName;
@@ -392,12 +396,23 @@ export const HomeScreen = (): JSX.Element => {
     persistReorder(arr);
   };
   const hideSection = (key: string): void => {
-    setLocalOrder(effectiveOrder.filter((k) => k !== key));
-    // Only layout-tracked sections persist server-side; app-only keys aren't registered.
-    if (!ADDABLE.includes(key)) return;
-    void dashboardRemote
-      .updateLayout({ dashboard_type: 'student_home', op: 'remove', section_key: key })
-      .catch(() => {});
+    // Confirm before removing a section from the home layout.
+    const title = SECTION_TITLES[key] ?? sectionLabel(key);
+    showConfirm({
+      title: 'Remove section',
+      message: `Remove "${title}" from your home?`,
+      confirmText: 'Remove',
+      cancelText: 'Cancel',
+      destructive: true,
+      onConfirm: () => {
+        setLocalOrder(effectiveOrder.filter((k) => k !== key));
+        // Only layout-tracked sections persist server-side; app-only keys aren't registered.
+        if (!ADDABLE.includes(key)) return;
+        void dashboardRemote
+          .updateLayout({ dashboard_type: 'student_home', op: 'remove', section_key: key })
+          .catch(() => {});
+      },
+    });
   };
   const addSection = (key: string): void => {
     setLocalOrder([...effectiveOrder, key]);
@@ -982,8 +997,9 @@ const CourseCard = ({
         </Ring>
       </View>
       <View style={styles.courseBody}>
-        <Text style={styles.courseCode}>{c.code}</Text>
-        <Text style={styles.courseName} numberOfLines={1}>
+        {/* Subject code/ID intentionally not shown — the clean course name is enough; the code
+            stays in data only (used as the list key). */}
+        <Text style={styles.courseName} numberOfLines={2}>
           {c.name}
         </Text>
         <View style={styles.courseNext}>
@@ -1387,6 +1403,9 @@ const styles = StyleSheet.create({
     color: T.ink,
     lineHeight: 16,
     marginTop: 1,
+    // Reserve 2 lines so cards keep equal height (no code line above the name), whether the name
+    // wraps to 1 or 2 lines.
+    minHeight: 32,
   },
   courseNext: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 6 },
   courseNextText: { fontSize: 10.5, color: T.muted },

@@ -265,8 +265,9 @@ export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): J
   const [expanded, setExpanded] = useState(false);
   const [planningId, setPlanningId] = useState<number | null>(null);
 
-  const cards = deck.cards;
-  const pending = cards.filter((c) => !c.acted).length;
+  // Completed (acted) insights are removed from the deck, not shown greyed-out/struck.
+  const cards = deck.cards.filter((c) => !c.acted);
+  const pending = cards.length;
   const VISIBLE = 3;
   const list = expanded ? cards : cards.slice(0, VISIBLE);
 
@@ -306,15 +307,12 @@ export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): J
           return (
             <View
               key={ins.id}
-              style={[
-                styles.insItem,
-                {
-                  borderLeftColor: INSIGHT_DOT[ins.kind],
-                  opacity: ins.acted ? 0.6 : 1,
-                  backgroundColor: ins.acted ? T.surfaceAlt : T.surface,
-                },
-              ]}
+              style={[styles.insItem, { backgroundColor: ins.acted ? T.surfaceAlt : T.surface }]}
             >
+              {/* Urgency accent as an absolute bar, not borderLeftColor — Android doesn't render a
+                  per-side border color together with borderRadius (the accent goes invisible). An
+                  overlaid View works identically on both platforms. */}
+              <View style={[styles.insAccent, { backgroundColor: INSIGHT_DOT[ins.kind] }]} />
               <View style={{ flex: 1 }}>
                 <View style={styles.insItemHead}>
                   {ins.isFresh && !ins.acted ? <View style={styles.insFresh} /> : null}
@@ -346,7 +344,7 @@ export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): J
                         key={c.label}
                         accessibilityLabel={`Plan ${c.label}`}
                         onPress={() => {
-                          plan(ins.id, c.date);
+                          plan(ins, c.date);
                           setPlanningId(null);
                           go('', `Planned for ${c.label.toLowerCase()}`);
                         }}
@@ -382,7 +380,7 @@ export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): J
                         <Touchable
                           accessibilityLabel="Remove from plan"
                           onPress={() => {
-                            plan(ins.id, null);
+                            plan(ins, null);
                             go('', 'Removed from plan');
                           }}
                           style={styles.insPlanned}
@@ -392,7 +390,8 @@ export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): J
                             Planned{ins.targetDate ? ` · ${shortDate(ins.targetDate)}` : ''}
                           </Text>
                         </Touchable>
-                      ) : (
+                      ) : ins.kind === 'good' ? null : (
+                        // Green (good/recognition) cards have nothing to plan — hide Plan.
                         <Touchable
                           accessibilityLabel="Plan"
                           onPress={() => setPlanningId(isPlanning ? null : ins.id)}
@@ -766,11 +765,15 @@ const styles = StyleSheet.create({
     gap: 10,
     borderWidth: 1,
     borderColor: T.line,
-    borderLeftWidth: 3,
     borderRadius: 10,
     paddingVertical: 10,
     paddingHorizontal: 12,
+    // clip the absolute accent bar to the rounded corners
+    overflow: 'hidden',
   },
+  // Left urgency accent (replaces borderLeftColor for Android). paddingLeft on insItem (12)
+  // already leaves room so the 3px bar doesn't overlap the content.
+  insAccent: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 3 },
   insCheck: {
     width: 18,
     height: 18,
@@ -788,7 +791,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    flexWrap: 'wrap',
+    // nowrap so the dismiss (X) stays anchored on this row instead of dropping to a new line when
+    // the CTA label is long. The CTA truncates instead (see insCta flexShrink).
+    flexWrap: 'nowrap',
     marginTop: 9,
   },
   insCta: {
@@ -799,6 +804,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 13,
     borderRadius: 9,
     backgroundColor: PRIMARY,
+    // allow the CTA to shrink (its label truncates) so the row never overflows/wraps.
+    flexShrink: 1,
+    minWidth: 0,
   },
   insCtaText: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: inkOn(PRIMARY) },
   insPlanBtn: {
