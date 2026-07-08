@@ -35,6 +35,7 @@ import {
   Icon,
   LeaderboardSheet,
   MaterialViewer,
+  PracticeTrendChart,
   Ring,
   SolidButton,
   SubHead,
@@ -58,6 +59,7 @@ import {
 import { courseApi } from '../services/courseApi';
 import {
   courseKeys,
+  useCourseAnalytics,
   useCourseOverview,
   useCourseTasks,
   usePlannedKeys,
@@ -67,10 +69,13 @@ import {
   useUnitStudyContent,
 } from '../hooks/useCourseOverview';
 import type {
+  AnSwocItem,
   CoMaterial,
+  CoOutcome,
   CoPracticeTest,
   CoSpotlight,
   CoTopicRef,
+  CourseAnalytics,
   CourseOverview,
   CourseStackParamList,
   PracticeTestsInfo,
@@ -203,6 +208,11 @@ export const CourseDetailScreen = (): JSX.Element => {
   const scrollRef = useRef<ScrollView>(null);
   // Set when navigating INTO an activity — on refocus the tasks silently refresh.
   const openedActivityRef = useRef(false);
+
+  // The whole Analytics tab in one payload; the leaderboard also feeds the Practice
+  // tab's entry card, so fetch it whenever either tab is active.
+  const analyticsQuery = useCourseAnalytics(ref, tab === 'practice' || tab === 'grades');
+  const analytics = analyticsQuery.data;
 
   const wl = overview?.where_u_left;
   const resumeUnitId = wl?.unit_id ?? null;
@@ -531,7 +541,14 @@ export const CourseDetailScreen = (): JSX.Element => {
         </ScrollView>
       </View>
 
-      <ScrollView ref={scrollRef} style={styles.flex1} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        ref={scrollRef}
+        style={styles.flex1}
+        // Clear the Android nav bar / gesture area so the last card (e.g. the Practice
+        // leaderboard entry) isn't hidden behind it — applies to all five tabs.
+        contentContainerStyle={{ paddingBottom: insets.bottom }}
+        showsVerticalScrollIndicator={false}
+      >
         {tab === 'overview' ? (
           <OverviewTab
             tone={tone}
@@ -579,7 +596,7 @@ export const CourseDetailScreen = (): JSX.Element => {
             practice={practice}
             overview={overview}
             loading={practiceLoading}
-            rank={overview?.stats?.rank ?? 0}
+            rank={analytics?.leaderboard?.you_rank ?? 0}
             onStartAdaptive={() => {
               (navigation.getParent() as RootNav)?.navigate('assessments', {
                 screen: 'AssessmentsIntro',
@@ -591,14 +608,10 @@ export const CourseDetailScreen = (): JSX.Element => {
         ) : null}
         {tab === 'grades' ? (
           <AnalyticsTab
-            name={params.name}
-            code={params.code ?? null}
-            performance={params.performance ?? 0}
             tone={tone}
-            overview={overview}
-            practice={practice}
-            tasks={tasksQuery.data}
-            sylUnits={sylUnits}
+            analytics={analytics}
+            analyticsLoading={analyticsQuery.isPending}
+            courseOutcomes={overview?.course_outcomes ?? []}
             goTab={goTab}
             openLb={() => setLbOpen(true)}
           />
@@ -628,9 +641,7 @@ export const CourseDetailScreen = (): JSX.Element => {
       {lbOpen ? (
         <LeaderboardSheet
           name={params.name}
-          seed={params.code ?? params.name}
-          rank={overview?.stats?.rank ?? 0}
-          you={profile?.name}
+          leaderboard={analytics?.leaderboard}
           tone={tone}
           insets={insets}
           onClose={() => setLbOpen(false)}
@@ -1961,217 +1972,168 @@ const LbEntry = ({
 };
 
 // ─────────────────────────────────── ANALYTICS ──────────────────────────────
+// Pure renderer of getCourseAnalytics — every value comes straight from `analytics.*`
+// (compute nothing client-side, per STUDENT_ANALYTICS_HANDOFF.md). Course outcomes
+// are the one exception: real data from getCourseOverview, kept from the prototype.
 const accColor = (a: number): string => (a >= 75 ? ST.success : a >= 50 ? ST.warning : ST.danger);
+const topicColor = (state: string, mastery: number): string =>
+  state === 'strong'
+    ? ST.success
+    : state === 'weak'
+      ? ST.danger
+      : state === 'borderline'
+        ? ST.warning
+        : accColor(mastery);
+const medal = (r: number): string | null =>
+  r === 1 ? '#E0A100' : r === 2 ? '#9AA0A6' : r === 3 ? '#B06A2C' : null;
+const lbInitials = (name: string): string =>
+  name
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0] ?? '')
+    .join('')
+    .toUpperCase() || '?';
+const roundN = (v: number | null | undefined): number => Math.round(v ?? 0);
+
+const SWOC_META = [
+  { key: 'strengths', label: 'Strengths', col: ST.success, soft: ST.successSoft, ic: Icon.trophy },
+  { key: 'weaknesses', label: 'Weaknesses', col: ST.danger, soft: ST.dangerSoft, ic: Icon.flame },
+  {
+    key: 'opportunities',
+    label: 'Opportunities',
+    col: TEAL.solid,
+    soft: TEAL.soft,
+    ic: Icon.target,
+  },
+  { key: 'challenges', label: 'Challenges', col: ORANGE.solid, soft: ORANGE.soft, ic: Icon.flag },
+] as const;
 
 const AnalyticsTab = ({
-  name,
-  code,
-  performance,
   tone,
-  overview,
-  practice,
-  tasks,
-  sylUnits,
+  analytics,
+  analyticsLoading,
+  courseOutcomes,
   goTab,
   openLb,
 }: {
-  name: string;
-  code: string | null;
-  performance: number;
   tone: Tone;
-  overview?: CourseOverview;
-  practice?: PracticeTestsInfo;
-  tasks?: WallPageResult;
-  sylUnits: SylUnitVM[];
+  analytics?: CourseAnalytics;
+  analyticsLoading?: boolean;
+  courseOutcomes: CoOutcome[];
   goTab: (k: TabKey) => void;
   openLb: () => void;
 }): JSX.Element => {
-  const data = useMemo(() => {
-    const st = overview?.stats;
+  if (analyticsLoading || !analytics) {
+    return (
+      <View style={styles.tabLoading}>
+        <Loader label="Loading analytics…" color={tone.solid} />
+      </View>
+    );
+  }
+  const {
+    kpi,
+    performance,
+    attendance,
+    topic_analysis,
+    unit_analysis,
+    practice_trend,
+    time_spent,
+  } = analytics;
+  const lb = analytics.leaderboard;
+  const aiRead = analytics.ai_summary?.read ?? '';
+  const swoc = analytics.swoc;
 
-    // Real graded items from the activity wall (score/marks once results release).
-    const grades = (tasks?.items ?? [])
-      .filter((a) => a.resultsReleased && a.score != null && a.marks != null && a.marks > 0)
-      .slice(0, 5)
-      .map((a) => ({ name: a.title, score: a.score!, max: a.marks! }));
-    // Running average: graded items when any exist, else the getCourses performance stat.
-    const totPct = grades.length
-      ? Math.round((grades.reduce((s, g) => s + g.score / g.max, 0) / grades.length) * 100)
-      : Math.round(performance);
+  const perfPct = roundN(kpi.performance);
+  const attPct = roundN(kpi.attendance);
+  const pracPct = roundN(kpi.practice);
+  const cls = kpi.attendance_classes;
+  const hasClasses = cls != null && cls.attended != null && cls.total != null;
+  const reading = kpi.reading;
 
-    // ⚠️ MOCK (approved): attendance / participation / time-spent / leaderboard
-    // points have NO backing API (the web app derives the same values client-side).
-    const att = { pct: 85, present: 20, total: 24 };
-    const attTrend = [82, 88, 79, 90, 84, att.pct];
-    const seed = code ?? name;
-    const h = seed.split('').reduce((a, ch) => a + ch.charCodeAt(0), 0);
-    const participation = {
-      posts: 3 + (h % 6),
-      doubts: 2 + (h % 4),
-      answers: 1 + (h % 3),
-      pollRate: 62 + (h % 33),
-    };
-    const timeWk = [2 + (h % 3), 3 + (h % 4), 2 + (h % 3), 4 + (h % 3), 2 + (h % 4), 3 + (h % 3)];
-    const timeTotal = timeWk.reduce((a, b) => a + b, 0);
-    const timeSplit = [
-      { l: 'Lectures', v: 38 + (h % 12), col: tone.solid },
-      { l: 'Practice', v: 24 + (h % 10), col: TEAL.solid },
-      { l: 'Reading', v: 20 + (h % 8), col: ORANGE.solid },
-      { l: 'Assignments', v: 14, col: T.mutedSoft },
-    ];
-
-    // Topic mastery — strongest + weakest merged (deduped by code), real values.
-    const merged = new Map<string, { name: string; mastery: number }>();
-    for (const t of [...(overview?.strongest_topics ?? []), ...(overview?.weakest_topics ?? [])])
-      if (!merged.has(t.code)) merged.set(t.code, { name: t.name, mastery: t.mastery });
-    const ranked = [...merged.values()].sort((a, b) => b.mastery - a.mastery);
-    const weak = ranked.filter((t) => t.mastery > 0 && t.mastery < 50).reverse();
-    const strong = ranked.filter((t) => t.mastery >= 75);
-    const totalTopics = st?.total_topics ?? sylUnits.reduce((a, u) => a + u.topics.length, 0);
-    const topicsDone = st?.topics_mastered ?? 0;
-    const avgMastery = st?.avg_mastery ?? 0;
-    const studiedCount = ranked.filter((t) => t.mastery > 0).length;
-    const notStartedCount = Math.max(0, totalTopics - studiedCount);
-
-    const cq = (practice?.completed ?? []).filter((q) => q.performance != null);
-    const practiceAvg = cq.length
-      ? Math.round(cq.reduce((s, q) => s + (q.performance ?? 0), 0) / cq.length)
-      : null;
-
-    const kpis = [
-      {
-        v: `${totPct}%`,
-        l: 'Performance',
-        s: 'running avg',
-        col: gradeColor(totPct),
-        ic: Icon.trend,
-      },
-      {
-        v: `${att.pct}%`,
-        l: 'Attendance',
-        s: `${att.present}/${att.total} classes`,
-        col: att.pct >= 75 ? ST.success : ST.danger,
-        ic: Icon.users,
-      },
-      {
-        v: practiceAvg != null ? `${practiceAvg}%` : '—',
-        l: 'Practice',
-        s: `${cq.length} tests`,
-        col: practiceAvg != null ? accColor(practiceAvg) : T.mutedSoft,
-        ic: Icon.target,
-      },
-      {
-        v: `${topicsDone}/${totalTopics}`,
-        l: 'Reading',
-        s: `${avgMastery}% mastery`,
-        col: tone.solid,
-        ic: Icon.book,
-      },
-      {
-        v: `${participation.posts + participation.answers}`,
-        l: 'Participation',
-        s: `${participation.doubts} doubts`,
-        col: TEAL.solid,
-        ic: Icon.bell,
-      },
-    ];
-    const hasPending = (tasks?.items ?? []).some((a) => a.status === 'ongoing');
-    const swoc: Record<string, string[]> = {
-      S: [
-        strong[0] && `Strong grasp of ${strong[0].name}`,
-        att.pct >= 85 && `High attendance — ${att.pct}%`,
-        practiceAvg != null && practiceAvg >= 80 && `Practice averaging ${practiceAvg}%`,
-        totPct >= 75 && `Solid exam scores (${totPct}%)`,
-      ].filter(Boolean) as string[],
-      W: [
-        weak[0] && `${weak[0].name} is shaky (${weak[0].mastery}%)`,
-        practiceAvg != null && practiceAvg < 60 && `Practice accuracy low (${practiceAvg}%)`,
-        att.pct < 75 && `Attendance below 75%`,
-        avgMastery < 50 && `Overall mastery still building`,
-      ].filter(Boolean) as string[],
-      O: [
-        notStartedCount > 0 &&
-          `${notStartedCount} topic${notStartedCount > 1 ? 's' : ''} not started yet`,
-        weak[0] && `Targeted practice can lift weak topics fast`,
-        `Stay ahead on upcoming units before finals`,
-      ].filter(Boolean) as string[],
-      C: [
-        att.pct < 82 && `Hold attendance above 75%`,
-        hasPending && `Pending tasks competing for time`,
-        `Higher-order questions in finals`,
-      ].filter(Boolean) as string[],
-    };
-    const myRank = st?.rank || 6;
-    const LB_NAMES = [
-      'Aisha Khan',
-      'Rohan Verma',
-      'Meera Nair',
-      'Karthik R',
-      'Sneha Pillai',
-      'Arjun Das',
-      'Ananya Iyer',
-      'Vikram Sethi',
-      'Diya Menon',
-      'Farhan Ali',
-    ];
-    const lbTop = [1, 2, 3, 4, 5].map((r) => ({
-      rank: r,
-      name: LB_NAMES[(h + r) % LB_NAMES.length]!,
-      pts: 980 - r * 35 - (h % 12),
-      me: false,
-    }));
-    const lbMe = {
-      rank: myRank,
-      name: 'You',
-      pts: 980 - myRank * 30 - (h % 9),
-      me: true,
-    };
-    const lbRows = lbTop.some((t) => t.rank === myRank)
-      ? lbTop.map((t) => (t.rank === myRank ? lbMe : t))
-      : [...lbTop, lbMe];
-    return {
-      totPct,
-      grades,
-      att,
-      attTrend,
-      ranked,
-      weak,
-      notStartedCount,
-      studiedCount,
-      cq,
-      practiceAvg,
-      participation,
-      timeWk,
-      timeTotal,
-      timeSplit,
-      kpis,
-      swoc,
-      myRank,
-      lbRows,
-    };
-  }, [overview, practice, tasks, sylUnits, performance, code, name, tone]);
-
-  const SW = [
-    { k: 'S', label: 'Strengths', col: ST.success, soft: ST.successSoft, ic: Icon.trophy },
-    { k: 'W', label: 'Weaknesses', col: ST.danger, soft: ST.dangerSoft, ic: Icon.flame },
-    { k: 'O', label: 'Opportunities', col: TEAL.solid, soft: TEAL.soft, ic: Icon.target },
-    { k: 'C', label: 'Challenges', col: ORANGE.solid, soft: ORANGE.soft, ic: Icon.flag },
+  const kpis = [
+    {
+      v: `${perfPct}%`,
+      l: 'Performance',
+      s: 'running avg',
+      col: gradeColor(perfPct),
+      ic: Icon.trend,
+    },
+    {
+      v: `${attPct}%`,
+      l: 'Attendance',
+      s: hasClasses ? `${cls!.attended}/${cls!.total} classes` : 'this sem',
+      col: attPct >= 75 ? ST.success : ST.danger,
+      ic: Icon.users,
+    },
+    {
+      v: `${pracPct}%`,
+      l: 'Practice',
+      s: `${kpi.practice_count ?? 0} tests`,
+      col: accColor(pracPct),
+      ic: Icon.target,
+    },
+    {
+      v: `${reading?.opened ?? 0}/${reading?.total ?? 0}`,
+      l: 'Reading',
+      s: `${roundN(reading?.mastery)}% mastery`,
+      col: tone.solid,
+      ic: Icon.book,
+    },
   ];
-  const medal = (r: number): string | null =>
-    r === 1 ? '#E0A100' : r === 2 ? '#9AA0A6' : r === 3 ? '#B06A2C' : null;
-  const maxTime = Math.max(...data.timeWk);
+
+  // Performance card
+  const perfRing = roundN(performance.performance);
+
+  // Attendance card
+  const attRing = roundN(attendance.pct);
+  const attHasClasses = attendance.attended != null && attendance.total != null;
+  const attTrend = attendance.weekly_trend ?? [];
+
+  // Unit analysis colors
+  const unitColor = (c: number): string =>
+    c >= 100 ? ST.success : c > 0 ? tone.solid : T.mutedSoft;
+
+  // Practice trend
+  const trendValues = (practice_trend.tests ?? []).map((t) => t.performance);
+
+  // Time spent (3 categories, stacked columns)
+  const weeks = time_spent.weeks ?? [];
+  const weekTotal = (wk: { reading: number; practice: number; assignments: number }): number =>
+    (wk.reading ?? 0) + (wk.practice ?? 0) + (wk.assignments ?? 0);
+  const maxWeek = Math.max(1, ...weeks.map(weekTotal));
+  const timeCats = [
+    { k: 'reading' as const, l: 'Reading', col: tone.solid },
+    { k: 'practice' as const, l: 'Practice', col: TEAL.solid },
+    { k: 'assignments' as const, l: 'Assignments', col: ORANGE.solid },
+  ];
+
+  // Leaderboard card rows: `top` already includes you when you're near the top;
+  // otherwise append the `you` row so the student always sees their standing.
+  const lbRows = lb ? (lb.top.some((r) => r.is_you) || !lb.you ? lb.top : [...lb.top, lb.you]) : [];
+
+  const quadrant = (key: (typeof SWOC_META)[number]['key']): AnSwocItem[] =>
+    (swoc?.quadrants?.[key] ?? []) as AnSwocItem[];
 
   return (
     <View style={[styles.tabPad, { gap: 14 }]}>
-      {/* KPIs */}
+      {/* AI coach summary */}
+      {aiRead ? (
+        <View
+          style={[styles.aiCard, { backgroundColor: tone.soft, borderColor: `${tone.solid}33` }]}
+        >
+          <View style={[styles.aiIcon, { backgroundColor: T.surface }]}>
+            <Icon.sparkles size={15} color={tone.solid} />
+          </View>
+          <Text style={styles.aiText}>{aiRead}</Text>
+        </View>
+      ) : null}
+
+      {/* KPIs — 4 tiles */}
       <View style={styles.grid2}>
-        {data.kpis.map((k, i) => {
+        {kpis.map((k, i) => {
           const KI = k.ic;
           return (
-            <View
-              key={i}
-              style={[styles.card, styles.statCard, i === 4 ? { width: '100%' } : null]}
-            >
+            <View key={i} style={[styles.card, styles.statCard]}>
               <View style={styles.row}>
                 <KI size={14} color={k.col} />
                 <Text style={styles.kpiLabel}>{k.l}</Text>
@@ -2195,84 +2157,97 @@ const AnalyticsTab = ({
         />
         <View style={[styles.row, { gap: 13, marginBottom: 13 }]}>
           <Ring
-            value={data.totPct}
+            value={perfRing}
             size={52}
             stroke={6}
-            color={gradeColor(data.totPct)}
+            color={gradeColor(perfRing)}
             track={T.surfaceAlt}
           >
-            <Text style={[styles.smallMonoBold, { color: gradeColor(data.totPct) }]}>
-              {data.totPct}%
-            </Text>
+            <Text style={[styles.smallMonoBold, { color: gradeColor(perfRing) }]}>{perfRing}%</Text>
           </Ring>
-          <View>
+          <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.instrName}>Running average</Text>
-            <Text style={styles.smallMuted}>Across {data.grades.length} graded items</Text>
+            <Text style={styles.smallMuted}>
+              Across {performance.assessment_count ?? 0} graded items
+            </Text>
           </View>
         </View>
-        <View style={{ gap: 10 }}>
-          {data.grades.map((g, i) => {
-            const pct = Math.round((g.score / g.max) * 100);
-            return (
-              <View key={i}>
-                <View style={[styles.row, { marginBottom: 5 }]}>
-                  <Text style={[styles.gradeName, { flex: 1 }]} numberOfLines={1}>
-                    {g.name}
-                  </Text>
-                  <Text style={[styles.gradeScore, { color: gradeColor(pct) }]}>
-                    {g.score}/{g.max}
-                  </Text>
+        {performance.assessments.length === 0 ? (
+          <Text style={styles.smallMutedSoft}>No graded assessments yet.</Text>
+        ) : (
+          <View style={{ gap: 10 }}>
+            {performance.assessments.map((g, i) => {
+              const pct = roundN(g.percentage);
+              return (
+                <View key={i}>
+                  <View style={[styles.row, { marginBottom: 5 }]}>
+                    <Text style={[styles.gradeName, { flex: 1 }]} numberOfLines={1}>
+                      {g.name}
+                    </Text>
+                    <Text style={[styles.gradeScore, { color: gradeColor(pct) }]}>
+                      {g.score}/{g.max}
+                    </Text>
+                  </View>
+                  <Bar value={pct} color={gradeColor(pct)} height={6} track={T.surfaceAlt} />
                 </View>
-                <Bar value={pct} color={gradeColor(pct)} height={6} track={T.surfaceAlt} />
-              </View>
-            );
-          })}
-        </View>
+              );
+            })}
+          </View>
+        )}
       </View>
 
       {/* Attendance */}
       <View style={styles.card}>
         <SubHead icon={Icon.users} label="Attendance" eyebrow="presence" color={tone.solid} />
-        <View style={[styles.row, { gap: 13, marginBottom: 14 }]}>
+        <View style={[styles.row, { gap: 13, marginBottom: attTrend.length ? 14 : 0 }]}>
           <Ring
-            value={data.att.pct}
+            value={attRing}
             size={52}
             stroke={6}
-            color={data.att.pct >= 75 ? ST.success : ST.danger}
+            color={attRing >= 75 ? ST.success : ST.danger}
             track={T.surfaceAlt}
           >
-            <Text
-              style={[styles.smallMonoBold, { color: data.att.pct >= 75 ? ST.success : ST.danger }]}
-            >
-              {data.att.pct}%
+            <Text style={[styles.smallMonoBold, { color: attRing >= 75 ? ST.success : ST.danger }]}>
+              {attRing}%
             </Text>
           </Ring>
-          <View>
-            <Text style={styles.instrName}>
-              {data.att.present} of {data.att.total} classes
-            </Text>
-            <Text style={[styles.smallMuted, data.att.pct < 75 ? { color: ST.danger } : null]}>
-              {data.att.pct >= 75 ? 'Above the 75% line' : 'Below the 75% requirement'}
+          <View style={{ flex: 1, minWidth: 0 }}>
+            {attHasClasses ? (
+              <Text style={styles.instrName}>
+                {attendance.attended} of {attendance.total} classes
+              </Text>
+            ) : (
+              <Text style={styles.instrName}>{attRing}% this semester</Text>
+            )}
+            <Text style={[styles.smallMuted, attRing < 75 ? { color: ST.danger } : null]}>
+              {attRing >= 75 ? 'Above the 75% line' : 'Below the 75% requirement'}
             </Text>
           </View>
         </View>
-        <Text style={styles.chartLabel}>WEEKLY TREND</Text>
-        <View style={styles.chart}>
-          {data.attTrend.map((v, i) => (
-            <View key={i} style={styles.chartCol}>
-              <View
-                style={[
-                  styles.chartBar,
-                  {
-                    height: v * 0.42,
-                    backgroundColor: i === data.attTrend.length - 1 ? tone.solid : tone.soft,
-                  },
-                ]}
-              />
-              <Text style={styles.chartTick}>W{i + 1}</Text>
+        {attTrend.length ? (
+          <>
+            <Text style={styles.chartLabel}>WEEKLY TREND</Text>
+            <View style={styles.chart}>
+              {attTrend.map((wk, i) => {
+                const v = roundN(wk.pct ?? wk.percentage ?? 0);
+                return (
+                  <View key={i} style={styles.chartCol}>
+                    <View
+                      style={[
+                        styles.chartBar,
+                        {
+                          height: v * 0.42,
+                          backgroundColor: i === attTrend.length - 1 ? tone.solid : tone.soft,
+                        },
+                      ]}
+                    />
+                    <Text style={styles.chartTick}>W{i + 1}</Text>
+                  </View>
+                );
+              })}
             </View>
-          ))}
-        </View>
+          </>
+        ) : null}
       </View>
 
       {/* Topic analysis */}
@@ -2280,31 +2255,36 @@ const AnalyticsTab = ({
         <SubHead
           icon={Icon.target}
           label="Topic analysis"
-          eyebrow={`${data.studiedCount} studied · ${data.notStartedCount} not started`}
+          eyebrow={`${topic_analysis.studied} studied · ${topic_analysis.not_started} not started`}
           color={tone.solid}
         />
-        <View style={{ gap: 10 }}>
-          {data.ranked.slice(0, 6).map((t) => (
-            <View key={t.name}>
-              <View style={[styles.spread, { marginBottom: 4 }]}>
-                <Text
-                  style={[styles.gradeName, { flex: 1, fontFamily: FONTS.sansSemibold }]}
-                  numberOfLines={1}
-                >
-                  {t.name}
-                </Text>
-                <Text style={[styles.smallMono, { color: accColor(t.mastery) }]}>{t.mastery}%</Text>
-              </View>
-              <Bar value={t.mastery} color={accColor(t.mastery)} height={6} track={T.surfaceAlt} />
-            </View>
-          ))}
-        </View>
-        {data.weak[0] ? (
-          <Text style={styles.weakNote}>
-            Weakest:{' '}
-            <Text style={{ color: T.ink, fontFamily: FONTS.sansBold }}>{data.weak[0].name}</Text> —
-            a focused practice test would lift this fastest.
+        {topic_analysis.topics.length === 0 ? (
+          <Text style={styles.smallMutedSoft}>
+            No topic mastery yet — open a few decks to begin.
           </Text>
+        ) : (
+          <View style={{ gap: 10 }}>
+            {topic_analysis.topics.slice(0, 6).map((t) => {
+              const m = roundN(t.mastery);
+              return (
+                <View key={t.code}>
+                  <View style={[styles.spread, { marginBottom: 4 }]}>
+                    <Text
+                      style={[styles.gradeName, { flex: 1, fontFamily: FONTS.sansSemibold }]}
+                      numberOfLines={1}
+                    >
+                      {t.name}
+                    </Text>
+                    <Text style={[styles.smallMono, { color: topicColor(t.state, m) }]}>{m}%</Text>
+                  </View>
+                  <Bar value={m} color={topicColor(t.state, m)} height={6} track={T.surfaceAlt} />
+                </View>
+              );
+            })}
+          </View>
+        )}
+        {topic_analysis.weakest?.line ? (
+          <Text style={styles.weakNote}>{topic_analysis.weakest.line}</Text>
         ) : null}
       </View>
 
@@ -2313,63 +2293,46 @@ const AnalyticsTab = ({
         <SubHead
           icon={Icon.layers}
           label="Unit analysis"
-          eyebrow={`${sylUnits.filter((u) => u.pct === 100).length}/${sylUnits.length} complete`}
+          eyebrow={`${unit_analysis.complete}/${unit_analysis.total} complete`}
           color={tone.solid}
         />
         <View style={{ gap: 11 }}>
-          {sylUnits.map((u, i) => {
-            const cc = u.pct === 100 ? ST.success : u.pct > 0 ? tone.solid : T.mutedSoft;
+          {unit_analysis.units.map((u) => {
+            const c = roundN(u.completion);
+            const cc = unitColor(c);
             return (
-              <View key={i}>
+              <View key={u.unit_id}>
                 <View style={[styles.spread, { marginBottom: 4 }]}>
                   <Text
                     style={[styles.gradeName, { flex: 1, fontFamily: FONTS.sansSemibold }]}
                     numberOfLines={1}
                   >
-                    {u.name}
-                    {u.current ? '  •  NOW' : ''}
+                    {u.unit_name}
+                    {u.now ? '  •  NOW' : ''}
                   </Text>
-                  <Text style={[styles.smallMono, { color: cc }]}>{u.pct}%</Text>
+                  <Text style={[styles.smallMono, { color: cc }]}>{c}%</Text>
                 </View>
-                <Bar value={u.pct} color={cc} height={6} track={T.surfaceAlt} />
+                <Bar value={c} color={cc} height={6} track={T.surfaceAlt} />
               </View>
             );
           })}
         </View>
       </View>
 
-      {/* Practice */}
+      {/* Practice — TREND */}
       <View style={styles.card}>
         <SubHead
           icon={Icon.zap}
           label="Practice"
-          eyebrow="self-paced readiness"
+          eyebrow={`${practice_trend.count ?? 0} tests · avg ${roundN(practice_trend.avg)}%`}
           color={tone.solid}
         />
-        {data.practiceAvg != null ? (
-          <View style={[styles.row, { gap: 13, marginBottom: 13 }]}>
-            <Ring
-              value={data.practiceAvg}
-              size={52}
-              stroke={6}
-              color={accColor(data.practiceAvg)}
-              track={T.surfaceAlt}
-            >
-              <Text style={[styles.smallMonoBold, { color: accColor(data.practiceAvg) }]}>
-                {data.practiceAvg}%
-              </Text>
-            </Ring>
-            <View>
-              <Text style={styles.instrName}>
-                {data.cq.length} test{data.cq.length !== 1 ? 's' : ''} completed
-              </Text>
-              <Text style={styles.smallMuted}>Average accuracy across attempts</Text>
-            </View>
-          </View>
-        ) : (
+        {trendValues.length === 0 ? (
           <Text style={[styles.smallMuted, { marginBottom: 13 }]}>
             No completed practice tests yet — a few sets will sharpen your weak topics.
           </Text>
+        ) : (
+          <PracticeTrendChart values={trendValues} tone={tone} />
         )}
         <SolidButton
           label="New practice test"
@@ -2384,66 +2347,44 @@ const AnalyticsTab = ({
         />
       </View>
 
-      {/* Time spent */}
+      {/* Time spent — 3 categories, stacked */}
       <View style={styles.card}>
         <SubHead
           icon={Icon.clock}
           label="Time spent"
-          eyebrow={`${data.timeTotal} hrs · last 6 weeks`}
+          eyebrow={`${roundN(time_spent.total_hours)} hrs`}
           color={tone.solid}
         />
-        <View style={[styles.chart, { height: 58, marginBottom: 13 }]}>
-          {data.timeWk.map((v, i) => (
-            <View key={i} style={styles.chartCol}>
-              <View
-                style={[
-                  styles.chartBar,
-                  {
-                    height: (v / maxTime) * 46,
-                    backgroundColor: i === data.timeWk.length - 1 ? tone.solid : tone.soft,
-                    maxWidth: 24,
-                  },
-                ]}
-              />
-              <Text style={styles.chartTick}>W{i + 1}</Text>
+        {weeks.length === 0 ? (
+          <Text style={styles.smallMutedSoft}>No study time logged yet.</Text>
+        ) : (
+          <>
+            <View style={[styles.chart, { height: 58, marginBottom: 13, alignItems: 'flex-end' }]}>
+              {weeks.map((wk, i) => (
+                <View key={i} style={styles.chartCol}>
+                  <View style={styles.stackCol}>
+                    {timeCats.map((cat) => {
+                      const hrs = (wk[cat.k] ?? 0) as number;
+                      const hgt = (hrs / maxWeek) * 46;
+                      return hgt > 0 ? (
+                        <View key={cat.k} style={{ height: hgt, backgroundColor: cat.col }} />
+                      ) : null;
+                    })}
+                  </View>
+                  <Text style={styles.chartTick}>W{i + 1}</Text>
+                </View>
+              ))}
             </View>
-          ))}
-        </View>
-        <View style={styles.splitBar}>
-          {data.timeSplit.map((s, i) => (
-            <View key={i} style={{ flex: s.v, backgroundColor: s.col }} />
-          ))}
-        </View>
-        <View style={styles.splitLegend}>
-          {data.timeSplit.map((s, i) => (
-            <View key={i} style={styles.legendItem}>
-              <View style={[styles.legendDot, { backgroundColor: s.col }]} />
-              <Text style={styles.legendText}>{s.l}</Text>
+            <View style={styles.splitLegend}>
+              {timeCats.map((cat) => (
+                <View key={cat.k} style={styles.legendItem}>
+                  <View style={[styles.legendDot, { backgroundColor: cat.col }]} />
+                  <Text style={styles.legendText}>{cat.l}</Text>
+                </View>
+              ))}
             </View>
-          ))}
-        </View>
-      </View>
-
-      {/* Participation */}
-      <View style={styles.card}>
-        <SubHead icon={Icon.bell} label="Participation" eyebrow="engagement" color={tone.solid} />
-        <View style={styles.grid2}>
-          {[
-            { v: data.participation.posts, l: 'Discussion posts', ic: Icon.edit },
-            { v: data.participation.doubts, l: 'Doubts asked', ic: Icon.bulb },
-            { v: data.participation.answers, l: 'Peer answers', ic: Icon.users },
-            { v: `${data.participation.pollRate}%`, l: 'Poll response', ic: Icon.check },
-          ].map((m, i) => {
-            const MI = m.ic;
-            return (
-              <View key={i} style={styles.partCell}>
-                <MI size={14} color={tone.solid} />
-                <Text style={styles.partValue}>{m.v}</Text>
-                <Text style={styles.partLabel}>{m.l}</Text>
-              </View>
-            );
-          })}
-        </View>
+          </>
+        )}
       </View>
 
       {/* Class leaderboard */}
@@ -2451,48 +2392,48 @@ const AnalyticsTab = ({
         <SubHead
           icon={Icon.trophy}
           label="Class leaderboard"
-          eyebrow={`you're #${data.myRank} of 24`}
+          eyebrow={`you're #${lb?.you_rank ?? 0} of ${lb?.section_size ?? 0}`}
           color={tone.solid}
         />
-        <View style={{ gap: 6 }}>
-          {data.lbRows.map((r, i) => {
-            const md = medal(r.rank);
-            return (
-              <View
-                key={i}
-                style={[
-                  styles.lbRow,
-                  {
-                    backgroundColor: r.me ? tone.soft : T.surfaceAlt,
-                    borderColor: r.me ? `${tone.solid}55` : 'transparent',
-                  },
-                ]}
-              >
-                <Text style={[styles.lbRank, { color: md ?? (r.me ? tone.ink : T.muted) }]}>
-                  {r.rank}
-                </Text>
-                <Avatar
-                  initials={r.name
-                    .split(' ')
-                    .map((w) => w[0])
-                    .slice(0, 2)
-                    .join('')}
-                  size={27}
-                />
-                <Text
-                  style={[styles.lbName, { fontFamily: r.me ? FONTS.sansBold : FONTS.sansMedium }]}
-                  numberOfLines={1}
+        {lbRows.length === 0 ? (
+          <Text style={styles.smallMutedSoft}>No ranking yet for this section.</Text>
+        ) : (
+          <View style={{ gap: 6 }}>
+            {lbRows.map((r) => {
+              const md = medal(r.rank);
+              return (
+                <View
+                  key={r.student_id}
+                  style={[
+                    styles.lbRow,
+                    {
+                      backgroundColor: r.is_you ? tone.soft : T.surfaceAlt,
+                      borderColor: r.is_you ? `${tone.solid}55` : 'transparent',
+                    },
+                  ]}
                 >
-                  {r.name}
-                </Text>
-                {md ? <Icon.trophy size={12} color={md} /> : null}
-                <Text style={[styles.lbPts, { color: r.me ? tone.ink : T.muted }]}>
-                  {r.pts} pts
-                </Text>
-              </View>
-            );
-          })}
-        </View>
+                  <Text style={[styles.lbRank, { color: md ?? (r.is_you ? tone.ink : T.muted) }]}>
+                    {r.rank}
+                  </Text>
+                  <Avatar initials={lbInitials(r.name)} uri={r.profile_pic} size={27} />
+                  <Text
+                    style={[
+                      styles.lbName,
+                      { fontFamily: r.is_you ? FONTS.sansBold : FONTS.sansMedium },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {r.is_you ? `${r.name} (you)` : r.name}
+                  </Text>
+                  {md ? <Icon.trophy size={12} color={md} /> : null}
+                  <Text style={[styles.lbPts, { color: r.is_you ? tone.ink : T.muted }]}>
+                    {r.points} pts
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+        )}
         <Touchable
           accessibilityLabel="View full leaderboard"
           onPress={openLb}
@@ -2515,11 +2456,11 @@ const AnalyticsTab = ({
           color={tone.solid}
         />
         <View style={styles.swocGrid}>
-          {SW.map((qd) => {
-            const items = data.swoc[qd.k] ?? [];
+          {SWOC_META.map((qd) => {
+            const items = quadrant(qd.key);
             const QI = qd.ic;
             return (
-              <View key={qd.k} style={styles.swocCell}>
+              <View key={qd.key} style={styles.swocCell}>
                 <View
                   style={[
                     styles.swocHead,
@@ -2537,7 +2478,7 @@ const AnalyticsTab = ({
                     items.slice(0, 3).map((it, i) => (
                       <View key={i} style={styles.swocItem}>
                         <View style={[styles.swocDot, { backgroundColor: qd.col }]} />
-                        <Text style={styles.swocText}>{it}</Text>
+                        <Text style={styles.swocText}>{it.headline}</Text>
                       </View>
                     ))
                   ) : (
@@ -2550,8 +2491,8 @@ const AnalyticsTab = ({
         </View>
       </View>
 
-      {/* Course outcomes — real COs; the API has no attainment %, so no bars */}
-      {(overview?.course_outcomes ?? []).length > 0 ? (
+      {/* Course outcomes — real COs from getCourseOverview (kept from the prototype) */}
+      {courseOutcomes.length > 0 ? (
         <View style={styles.card}>
           <SubHead
             icon={Icon.grad}
@@ -2560,7 +2501,7 @@ const AnalyticsTab = ({
             color={tone.solid}
           />
           <View style={{ gap: 12 }}>
-            {(overview?.course_outcomes ?? []).map((o) => (
+            {courseOutcomes.map((o) => (
               <View key={o.id}>
                 <View style={styles.coRow}>
                   <Text style={[styles.coCode, { color: tone.ink, backgroundColor: tone.soft }]}>
@@ -3046,26 +2987,37 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     lineHeight: 18,
   },
-  splitBar: {
-    flexDirection: 'row',
-    height: 12,
-    borderRadius: 6,
+  stackCol: {
+    width: '100%',
+    maxWidth: 24,
+    height: 46,
+    justifyContent: 'flex-end',
     overflow: 'hidden',
-    marginBottom: 9,
+    borderTopLeftRadius: 4,
+    borderTopRightRadius: 4,
   },
   splitLegend: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   legendDot: { width: 9, height: 9, borderRadius: 2 },
   legendText: { fontSize: 10, fontFamily: FONTS.mono, color: T.muted },
-  partCell: {
-    width: '47.5%',
-    backgroundColor: T.surfaceAlt,
-    borderRadius: 11,
-    paddingVertical: 12,
-    paddingHorizontal: 13,
+  // AI coach summary
+  aiCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 11,
+    borderWidth: 1,
+    borderRadius: 13,
+    paddingVertical: 13,
+    paddingHorizontal: 14,
   },
-  partValue: { fontSize: 20, fontFamily: FONTS.monoBold, color: T.ink, marginTop: 5 },
-  partLabel: { fontSize: 10, color: T.mutedSoft, marginTop: 1 },
+  aiIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  aiText: { flex: 1, fontSize: 12.5, color: T.ink, lineHeight: 19 },
   lbRow: {
     flexDirection: 'row',
     alignItems: 'center',

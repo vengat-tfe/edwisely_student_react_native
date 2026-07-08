@@ -11,6 +11,7 @@ import { pickByEnv } from '@core/config/env';
 import type {
   ApiCourseListItem,
   ApiEnvelope,
+  CourseAnalytics,
   CourseListItem,
   CourseOverview,
   PracticeTestsInfo,
@@ -102,6 +103,16 @@ export const courseApi = {
     coursePage
       .get<ApiEnvelope<PracticeTestsInfo>>('/getPracticeTestsInfo', {
         params: { college_subject_mapping_id: ref.csmId },
+      })
+      .then((res) => res.data),
+
+  // GET /getCourseAnalytics → the ENTIRE Analytics tab in one read-only payload
+  // (kpi / ai_summary / performance / attendance / topics / units / practice trend /
+  // time spent / leaderboard / swoc). section_id scopes the leaderboard.
+  getCourseAnalytics: (ref: SubjectRef): Promise<CourseAnalytics> =>
+    coursePage
+      .get<ApiEnvelope<CourseAnalytics>>('/getCourseAnalytics', {
+        params: { college_subject_mapping_id: ref.csmId, section_id: ref.sectionId },
       })
       .then((res) => res.data),
 

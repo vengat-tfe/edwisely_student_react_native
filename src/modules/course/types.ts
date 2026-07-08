@@ -388,3 +388,176 @@ export interface TrackCardInput {
   topic_concept_summary_id: number;
   time_spent_in_sec?: number;
 }
+
+// ───── getCourseAnalytics — ONE endpoint powers the whole Analytics tab ─────
+// Read-only; the frontend renders `data.*` verbatim and computes NOTHING (per
+// STUDENT_ANALYTICS_HANDOFF.md). Typed nullable-safe: sparse data is normal for a
+// low-activity student (empty trends, null class counts, zero points).
+
+export interface AnKpi {
+  performance: number | null;
+  attendance: number | null;
+  /** May be null — then the KPI/card omit the "X of Y classes" sub. */
+  attendance_classes: { attended: number | null; total: number | null } | null;
+  practice: number | null;
+  practice_count: number | null;
+  /** `total` = full deck count in the syllabus (can be large, e.g. 336). */
+  reading: { opened: number | null; total: number | null; mastery: number | null } | null;
+}
+
+export interface AnAssessment {
+  name: string;
+  type: string;
+  score: number;
+  max: number;
+  percentage: number;
+  at: string;
+}
+export interface AnPerformance {
+  performance: number | null;
+  assessment_count: number;
+  assessments: AnAssessment[];
+}
+
+/** weekly_trend entry — shape unconfirmed across backends (sample is []); keep loose. */
+export interface AnAttendanceWeek {
+  week?: string | number;
+  pct?: number;
+  percentage?: number;
+  [k: string]: unknown;
+}
+export interface AnAttendance {
+  pct: number | null;
+  attended: number | null;
+  total: number | null;
+  weekly_trend: AnAttendanceWeek[];
+}
+
+export type TopicState = 'strong' | 'borderline' | 'weak' | (string & {});
+export interface AnTopic {
+  code: string;
+  name: string;
+  mastery: number;
+  state: TopicState;
+}
+export interface AnTopicAnalysis {
+  /** decks OPENED (reading), not tests taken. */
+  studied: number;
+  not_started: number;
+  total: number;
+  topics: AnTopic[];
+  weakest: { code: string; name: string; mastery: number; line: string } | null;
+}
+
+export interface AnUnit {
+  unit_id: number;
+  unit_name: string;
+  topic_count: number;
+  decks_read: number;
+  decks_total: number;
+  /** decks read / total — READING progress, NOT mastery; drives the unit bar. */
+  completion: number;
+  avg_mastery: number;
+  now: boolean;
+}
+export interface AnUnitAnalysis {
+  units: AnUnit[];
+  complete: number;
+  total: number;
+}
+
+export interface AnPracticeTest {
+  performance: number;
+  correct: number;
+  total: number;
+  at: string;
+}
+export interface AnPracticeTrend {
+  /** oldest → newest (pre-sorted by the API). */
+  tests: AnPracticeTest[];
+  count: number;
+  avg: number;
+}
+
+export interface AnTimeWeek {
+  week: string;
+  reading: number;
+  practice: number;
+  assignments: number;
+}
+export interface AnTimeSpent {
+  weeks: AnTimeWeek[];
+  total_hours: number;
+  /** ['reading','practice','assignments'] — NO "Lectures". */
+  categories: string[];
+}
+
+export interface AnLbRow {
+  student_id: number;
+  name: string;
+  roll_number: string;
+  gender?: string;
+  /** May be a shared default placeholder URL. */
+  profile_pic?: string;
+  points: number;
+  streak: number;
+  solved: number;
+  rank: number;
+  is_you: boolean;
+}
+export interface AnLeaderboard {
+  you_rank: number;
+  section_size: number;
+  you: AnLbRow | null;
+  /** Top ranks (already includes `you` when you're near the top). */
+  top: AnLbRow[];
+  /** Full section roster for the "view full" sheet. */
+  section_all_students: AnLbRow[];
+}
+
+export interface AnSwocItem {
+  refs?: CoTopicRef[];
+  evidence?: { label: string; value: string }[];
+  headline: string;
+}
+export interface AnSwoc {
+  quadrants: {
+    strengths: AnSwocItem[];
+    weaknesses: AnSwocItem[];
+    opportunities: AnSwocItem[];
+    challenges: AnSwocItem[];
+  };
+  health?: number | null;
+  state?: string | null;
+  narrative?: string | null;
+  recommendation?: {
+    sub?: string;
+    headline?: string;
+    track_params?: {
+      cos?: unknown[];
+      focus?: string;
+      topics?: CoTopicRef[];
+      duration_days?: number | null;
+    };
+  } | null;
+}
+
+export interface AnAiSummary {
+  /** 1–2 line coach summary; always present. */
+  read: string;
+  /** debug field ('cache' | …) — ignore. */
+  source?: string;
+}
+
+export interface CourseAnalytics {
+  kpi: AnKpi;
+  ai_summary: AnAiSummary;
+  performance: AnPerformance;
+  attendance: AnAttendance;
+  topic_analysis: AnTopicAnalysis;
+  unit_analysis: AnUnitAnalysis;
+  practice_trend: AnPracticeTrend;
+  time_spent: AnTimeSpent;
+  leaderboard: AnLeaderboard;
+  swoc: AnSwoc;
+}

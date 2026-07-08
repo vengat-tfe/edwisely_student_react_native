@@ -13,6 +13,7 @@ import { plannerApi } from '@modules/planner';
 
 import { courseApi } from '../services/courseApi';
 import type {
+  CourseAnalytics,
   CourseListItem,
   CourseOverview,
   PracticeTestsInfo,
@@ -33,6 +34,8 @@ export const courseKeys = {
   practice: (csmId: number) => [...courseKeys.all, 'practice', csmId] as const,
   tasks: (csmId: number, semesterId?: number) =>
     [...courseKeys.all, 'tasks', csmId, semesterId ?? 0] as const,
+  analytics: (csmId: number, sectionId: number) =>
+    [...courseKeys.all, 'analytics', csmId, sectionId] as const,
   planned: ['course', 'planned'] as const,
 };
 
@@ -89,6 +92,19 @@ export const useCourseTasks = (
     queryFn: () =>
       fetchActivityWall({ phase: 'all', page: 1, pageSize: 50, semesterId, courseId: csmId }),
     enabled: Boolean(csmId),
+  });
+
+// GET /getCourseAnalytics — the whole Analytics tab in one payload. Gated by the
+// caller (only fetch when the Analytics/Practice tabs, which both show leaderboard
+// data, are active).
+export const useCourseAnalytics = (
+  ref: SubjectRef,
+  enabled: boolean,
+): UseQueryResult<CourseAnalytics, Error> =>
+  useQuery({
+    queryKey: courseKeys.analytics(ref.csmId, ref.sectionId),
+    queryFn: () => courseApi.getCourseAnalytics(ref),
+    enabled: Boolean(ref.csmId && ref.sectionId) && enabled,
   });
 
 // Keys ("<feature_id>:<activity_id>") of activities already added to My Planner —

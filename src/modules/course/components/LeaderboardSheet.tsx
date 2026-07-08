@@ -1,86 +1,49 @@
-// Subject leaderboard bottom sheet — transcribed from prototype.
-// ⚠️ MOCK (approved 2026-07-07): there is no leaderboard API — rows are the same
-// deterministic seed-derived values the web app renders. Only the student's RANK
-// is real (overview stats.rank).
+// Subject leaderboard bottom sheet — the full section roster from getCourseAnalytics
+// (`leaderboard.section_all_students`). Rows are real students; only the medal/points
+// styling is presentational. Opened before analytics resolves → a Loader.
 import { useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { EdgeInsets } from 'react-native-safe-area-context';
 
-import { Touchable } from '@core/components';
+import { Loader, Touchable } from '@core/components';
 
 import { Icon } from '../Icons';
 import { FONTS, serifBold, T, type Tone } from '../theme';
+import type { AnLeaderboard } from '../types';
 import { Avatar, GradientBg } from './atoms';
 
-const STUDENT_FIRST = 'Aarav';
-const NAMES = [
-  'Aisha Khan',
-  'Rohan Verma',
-  'Meera Nair',
-  'Karthik R',
-  'Sneha Pillai',
-  'Arjun Das',
-  'Ananya Iyer',
-  'Vikram Sethi',
-  'Diya Menon',
-  'Farhan Ali',
-  'Nisha Rao',
-  'Aditya K',
-  'Pooja Shah',
-  'Rahul Mehta',
-  'Tara Singh',
-  'Imran Q',
-  'Lakshmi V',
-  'Sahil Gupta',
-  'Neha Joshi',
-  'Varun Reddy',
-  'Kabir Jain',
-  'Riya Bose',
-  'Manish T',
-  'Zoya Khan',
-];
-const LB_N = 24;
+const initialsOf = (name: string): string =>
+  name
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0] ?? '')
+    .join('')
+    .toUpperCase() || '?';
+
 const medal = (r: number): string | null =>
   r === 1 ? '#E0A100' : r === 2 ? '#9AA0A6' : r === 3 ? '#B06A2C' : null;
 
 export const LeaderboardSheet = ({
   name,
-  seed,
-  rank,
-  you,
+  leaderboard,
   tone,
   insets,
   onClose,
 }: {
   /** Course name (sheet title). */
   name: string;
-  /** Deterministic seed for the ⚠️ MOCK rows — subject code or name. */
-  seed: string;
-  /** The student's REAL rank (overview stats.rank); 0/missing → prototype default. */
-  rank: number;
-  /** The student's display name for the "you" row. */
-  you?: string;
+  /** analytics.leaderboard — undefined while the analytics query is still loading. */
+  leaderboard?: AnLeaderboard;
   tone: Tone;
   // Real device insets, passed from the parent (a Modal is a separate native root
   // where reading insets returns 0).
   insets: EdgeInsets;
   onClose: () => void;
 }): JSX.Element => {
-  const lbRank = rank || 6;
-  const h = seed.split('').reduce((a, ch) => a + ch.charCodeAt(0), 0);
-  const rows = Array.from({ length: LB_N }, (_, idx) => {
-    const r = idx + 1;
-    const me = r === lbRank;
-    return {
-      rank: r,
-      name: me ? `${you?.trim() || STUDENT_FIRST} (you)` : NAMES[(h + r) % NAMES.length]!,
-      pts: 1000 - r * 11 - (h % 9),
-      me,
-      solved: 60 - r + (h % 5),
-      streak: Math.max(0, 14 - (r % 9)),
-    };
-  });
   const [w, setW] = useState(0);
+  const rows = leaderboard?.section_all_students ?? [];
+  const sectionSize = leaderboard?.section_size ?? rows.length;
+  const youRank = leaderboard?.you_rank ?? leaderboard?.you?.rank ?? 0;
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
@@ -96,67 +59,73 @@ export const LeaderboardSheet = ({
               <Text style={styles.headTitle} numberOfLines={1}>
                 {name} leaderboard
               </Text>
-              <Text style={styles.headSub}>Your section · {LB_N} ranked this month</Text>
+              <Text style={styles.headSub}>Your section · {sectionSize} ranked</Text>
             </View>
-            <View style={styles.youPill}>
-              <Text style={styles.youPillText}>You #{lbRank}</Text>
-            </View>
+            {youRank > 0 ? (
+              <View style={styles.youPill}>
+                <Text style={styles.youPillText}>You #{youRank}</Text>
+              </View>
+            ) : null}
             <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.closeBtn}>
               <Icon.x size={15} color="#fff" />
             </Touchable>
           </View>
 
-          <ScrollView
-            style={styles.flex1}
-            contentContainerStyle={{ padding: 11, gap: 5 }}
-            showsVerticalScrollIndicator={false}
-          >
-            {rows.map((r) => {
-              const md = medal(r.rank);
-              return (
-                <View
-                  key={r.rank}
-                  style={[
-                    styles.row,
-                    {
-                      backgroundColor: r.me ? tone.soft : T.surfaceAlt,
-                      borderColor: r.me ? `${tone.solid}55` : 'transparent',
-                    },
-                  ]}
-                >
-                  <Text style={[styles.rank, { color: md ?? (r.me ? tone.ink : T.muted) }]}>
-                    {r.rank}
-                  </Text>
-                  <Avatar
-                    initials={r.name
-                      .split(' ')
-                      .map((x) => x[0])
-                      .slice(0, 2)
-                      .join('')}
-                    size={28}
-                  />
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text
-                      style={[
-                        styles.name,
-                        { fontFamily: r.me ? FONTS.sansBold : FONTS.sansMedium },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {r.name}
+          {!leaderboard ? (
+            <View style={styles.loading}>
+              <Loader label="Loading leaderboard…" color={tone.solid} />
+            </View>
+          ) : rows.length === 0 ? (
+            <View style={styles.loading}>
+              <Text style={styles.footerText}>No ranking yet for this section.</Text>
+            </View>
+          ) : (
+            <ScrollView
+              style={styles.flex1}
+              contentContainerStyle={{ padding: 11, gap: 5 }}
+              showsVerticalScrollIndicator={false}
+            >
+              {rows.map((r) => {
+                const md = medal(r.rank);
+                const me = r.is_you;
+                return (
+                  <View
+                    key={r.student_id}
+                    style={[
+                      styles.row,
+                      {
+                        backgroundColor: me ? tone.soft : T.surfaceAlt,
+                        borderColor: me ? `${tone.solid}55` : 'transparent',
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.rank, { color: md ?? (me ? tone.ink : T.muted) }]}>
+                      {r.rank}
                     </Text>
-                    <Text style={styles.meta}>
-                      {r.solved} solved · {r.streak}d streak
+                    <Avatar initials={initialsOf(r.name)} uri={r.profile_pic} size={28} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text
+                        style={[
+                          styles.name,
+                          { fontFamily: me ? FONTS.sansBold : FONTS.sansMedium },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {me ? `${r.name} (you)` : r.name}
+                      </Text>
+                      <Text style={styles.meta}>
+                        {r.solved} solved · {r.streak}d streak
+                      </Text>
+                    </View>
+                    {md ? <Icon.trophy size={13} color={md} /> : null}
+                    <Text style={[styles.pts, { color: me ? tone.ink : T.muted }]}>
+                      {r.points} pts
                     </Text>
                   </View>
-                  {md ? <Icon.trophy size={13} color={md} /> : null}
-                  <Text style={[styles.pts, { color: r.me ? tone.ink : T.muted }]}>
-                    {r.pts} pts
-                  </Text>
-                </View>
-              );
-            })}
-          </ScrollView>
+                );
+              })}
+            </ScrollView>
+          )}
           <View style={[styles.footer, { paddingBottom: insets.bottom + 10 }]}>
             <Text style={styles.footerText}>
               Points come from practice, decks studied and attendance.
@@ -178,6 +147,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   flex1: { flexGrow: 0, flexShrink: 1 },
+  loading: { paddingVertical: 40, alignItems: 'center', justifyContent: 'center' },
   head: {
     flexDirection: 'row',
     alignItems: 'center',
