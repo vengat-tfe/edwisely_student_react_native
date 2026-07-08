@@ -15,7 +15,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 
 import { Skeleton, Touchable } from '@core/components';
-import { showToast, showAlert } from '@core/utils';
+import { showToast } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 
@@ -79,7 +79,7 @@ import type {
   ResumeEntry,
   StudentProfile,
 } from '../types';
-import { MVAL, dateRangeError, mDigits10, mFmtPhone, mGrade } from '../validation';
+import { MVAL, dateRangeError, mDigits10, mFmtPhone, mGrade, GRADE_MAXLEN } from '../validation';
 
 type TabKey = 'basic' | 'education' | 'work' | 'skills' | 'awards' | 'admin';
 // Remembers the last-viewed profile tab across navigation within the session, so
@@ -253,27 +253,33 @@ const setPath = (root: StudentProfile, path: string, val: unknown): StudentProfi
 const fileFieldHandlers = (
   set: (path: string, val: unknown) => void,
   base: string,
-  // Returns true if a file with this name is already attached elsewhere (BG_033/034).
-  isDuplicate?: (name: string, base: string) => boolean,
+  D: StudentProfile,
 ): {
   onChange: (v: string | null) => void;
   onPick: (f: { uri: string; name: string; type: string } | null) => void;
-} => ({
-  onChange: (v) => {
-    set(`${base}.file`, v);
-    if (v === null) set(`${base}.fileIds`, []);
-  },
-  onPick: (f) => {
-    // Warn on a duplicate but STILL attach it — so the Save-time check can block the save
-    // (an old DB attachment + a new upload of the same file must not save silently). The
-    // user removes/replaces one before saving. (BG_033/034/039)
-    if (f && isDuplicate?.(f.name, base)) {
-      showToast('This document is already attached — remove the duplicate before saving');
-    }
-    set(`${base}.newFile`, f ?? undefined);
-    if (f) set(`${base}.fileIds`, []);
-  },
-});
+  error: string | null;
+} => {
+  // Inline duplicate error (replaces the old toast + save-time alert): shown on a field only when
+  // THIS field holds a newly-picked file whose name matches a document attached elsewhere. Matches
+  // the Save-block rule — two pre-existing/legacy copies don't flag, so old accounts aren't stuck.
+  const item = getPath(D, base) as { newFile?: { name?: string } } | undefined;
+  const newName = item?.newFile?.name;
+  const error =
+    newName && makeDupCheck(D)(newName, base)
+      ? 'This document is already attached elsewhere — remove or replace it.'
+      : null;
+  return {
+    error,
+    onChange: (v) => {
+      set(`${base}.file`, v);
+      if (v === null) set(`${base}.fileIds`, []);
+    },
+    onPick: (f) => {
+      set(`${base}.newFile`, f ?? undefined);
+      if (f) set(`${base}.fileIds`, []);
+    },
+  };
+};
 
 const heroHex = (bx: number, by: number, w: number, h: number): string =>
   [
@@ -558,15 +564,9 @@ export const ProfileScreen = (): JSX.Element => {
       setTriedSave(true);
       return;
     }
-    // Block the save while the same document is attached in more than one place — change or
-    // remove the duplicate first. (BG_033/034/039)
-    const dupName = findDuplicateDoc(draft);
-    if (dupName) {
-      showAlert(
-        `"${dupName}" is attached more than once. Remove or replace the duplicate before saving.`,
-      );
-      return;
-    }
+    // Block the save while the same document is attached in more than one place. The offending
+    // field already shows an inline error (see fileFieldHandlers), so no popup here — just stop.
+    if (findDuplicateDoc(draft)) return;
     const np = clone(draft);
     const emailChanged =
       String(np.contact.personalEmail || '') !== String(P.contact.personalEmail || '');
@@ -1598,12 +1598,13 @@ const EducationTab = ({
               <LabeledInput
                 label="Grade / score"
                 value={e.meta}
-                // CGPA (8.79), percentage (90 / 90%) or letter grade (A+, B-). mGrade
-                // keeps only a valid prefix so ABSD / 1000 / 100A can't be typed; the
-                // format is re-checked on save by MVAL.gradeOpt. (BG_13)
+                // CGPA (8.79), percentage (90 / 90%) or letter grade (A+, B-). mGrade only strips
+                // impossible characters and caps the length; the format is validated (with a
+                // message) by MVAL.gradeOpt on save.
                 onChange={(v) => set(`education.${i}.meta`, mGrade(v))}
                 error={eShow(`education.${i}.meta`)}
-                placeholder="e.g. 8.79 / 90% / A+"
+                placeholder="e.g. 8.79 / 90% / A+ Grade"
+                maxLength={GRADE_MAXLEN}
               />
               <View style={styles.twoCol}>
                 <Field label="Start" flex>
@@ -1623,7 +1624,7 @@ const EducationTab = ({
               </View>
               <MFile
                 file={e.file}
-                {...fileFieldHandlers(set, `education.${i}`, makeDupCheck(D))}
+                {...fileFieldHandlers(set, `education.${i}`, D)}
                 label="Marksheet / certificate"
               />
             </EditItem>
@@ -1670,6 +1671,45 @@ const EducationTab = ({
   </>
 );
 
+// GitHub / LinkedIn / Portfolio link inputs. Validates each URL INLINE on blur (own `touched`
+// state) — an invalid link shows its error the moment the field loses focus, not only on Save.
+const LinksEditor = ({
+  links,
+  set,
+  eShow,
+}: {
+  links: Record<string, string>;
+  set: (path: string, val: unknown) => void;
+  eShow: (k: string) => string | null;
+}): JSX.Element => {
+  const [touched, setTouched] = useState<Set<string>>(new Set());
+  return (
+    <View style={{ gap: 7 }}>
+      {Object.keys(links).map((key) => {
+        const path = `links.${key}`;
+        const value = links[key] ?? '';
+        // Save-time error OR (once the field has been blurred) the live URL validation.
+        const err = eShow(path) ?? (touched.has(key) ? MVAL.url(value) : null);
+        return (
+          <View key={key} style={styles.linkEditRow}>
+            <Text style={styles.linkKey}>{key}</Text>
+            <View style={{ flex: 1 }}>
+              <EInput
+                value={value}
+                onChange={(v) => set(path, v)}
+                onBlur={() => setTouched((t) => new Set(t).add(key))}
+                mono
+                inputMode="url"
+                error={err}
+              />
+            </View>
+          </View>
+        );
+      })}
+    </View>
+  );
+};
+
 // ─────────────────────────────────── WORK ────────────────────────────────────
 const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProps): JSX.Element => (
   <>
@@ -1681,21 +1721,11 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
       )}
       <View style={{ marginTop: 11 }}>
         {editing ? (
-          <View style={{ gap: 7 }}>
-            {(Object.keys(D.links) as (keyof typeof D.links)[]).map((key) => (
-              <View key={key} style={styles.linkEditRow}>
-                <Text style={styles.linkKey}>{key}</Text>
-                <View style={{ flex: 1 }}>
-                  <EInput
-                    value={D.links[key]}
-                    onChange={(v) => set('links.' + key, v)}
-                    mono
-                    error={eShow('links.' + key)}
-                  />
-                </View>
-              </View>
-            ))}
-          </View>
+          <LinksEditor
+            links={D.links as unknown as Record<string, string>}
+            set={set}
+            eShow={eShow}
+          />
         ) : (
           <View style={styles.chipsWrap}>
             {Object.entries(P.links).map(([key, v]) => (
@@ -1769,7 +1799,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
               />
               <MFile
                 file={e.file}
-                {...fileFieldHandlers(set, `experience.${i}`, makeDupCheck(D))}
+                {...fileFieldHandlers(set, `experience.${i}`, D)}
                 label="Offer / completion letter"
               />
             </EditItem>
@@ -1840,7 +1870,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
               />
               <MFile
                 file={p.file}
-                {...fileFieldHandlers(set, `projects.${i}`, makeDupCheck(D))}
+                {...fileFieldHandlers(set, `projects.${i}`, D)}
                 label="Report / documentation"
               />
             </EditItem>
@@ -2055,7 +2085,7 @@ const AwardsTab = ({
               />
               <MFile
                 file={a.file}
-                {...fileFieldHandlers(set, `achievements.awards.${i}`, makeDupCheck(D))}
+                {...fileFieldHandlers(set, `achievements.awards.${i}`, D)}
                 label="Certificate"
               />
             </EditItem>
@@ -2129,7 +2159,7 @@ const AwardsTab = ({
               </View>
               <MFile
                 file={c.file}
-                {...fileFieldHandlers(set, `achievements.certifications.${i}`, makeDupCheck(D))}
+                {...fileFieldHandlers(set, `achievements.certifications.${i}`, D)}
                 label="Certificate"
               />
             </EditItem>
@@ -2229,7 +2259,7 @@ const AwardsTab = ({
               />
               <MFile
                 file={a.file}
-                {...fileFieldHandlers(set, `achievements.activities.${i}`, makeDupCheck(D))}
+                {...fileFieldHandlers(set, `achievements.activities.${i}`, D)}
                 label="Proof / certificate"
               />
             </EditItem>
@@ -2498,6 +2528,7 @@ const LabeledInput = ({
   area,
   inputMode,
   placeholder,
+  maxLength,
 }: {
   label: string;
   value: string;
@@ -2507,6 +2538,7 @@ const LabeledInput = ({
   area?: boolean;
   inputMode?: 'numeric' | 'email' | 'url';
   placeholder?: string;
+  maxLength?: number;
 }): JSX.Element => (
   <View>
     <ELabel>{label}</ELabel>
@@ -2519,6 +2551,7 @@ const LabeledInput = ({
       rows={2}
       inputMode={inputMode}
       placeholder={placeholder}
+      maxLength={maxLength}
     />
   </View>
 );

@@ -1302,7 +1302,16 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     backgroundColor: T.surface,
   },
-  nameInput: { flex: 1, fontSize: 13, fontFamily: FONTS.sans, color: T.ink, padding: 0 },
+  // minWidth:0 lets the input actually shrink in the row (RN flex children default to
+  // min-width:auto) — otherwise long text pushes past the box instead of scrolling within it.
+  nameInput: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 13,
+    fontFamily: FONTS.sans,
+    color: T.ink,
+    padding: 0,
+  },
   draftBtnSm: {
     height: 36,
     paddingHorizontal: 11,

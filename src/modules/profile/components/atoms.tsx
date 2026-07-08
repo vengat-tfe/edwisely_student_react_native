@@ -28,10 +28,15 @@ export const Avatar = ({
   color?: string;
   // Real profile picture URL — renders the image instead of initials when set.
   photo?: string | null;
-}): JSX.Element =>
-  photo ? (
+}): JSX.Element => {
+  const [errored, setErrored] = useState(false);
+  // Show the photo only when it's a real, loadable URL. A blank/whitespace URL — or one the
+  // backend returns as a broken placeholder — falls back to the name's initials.
+  const showPhoto = !!photo && photo.trim() !== '' && !errored;
+  return showPhoto ? (
     <Image
-      source={{ uri: photo }}
+      source={{ uri: photo! }}
+      onError={() => setErrored(true)}
       style={{ width: size, height: size, borderRadius: size, backgroundColor: color }}
     />
   ) : (
@@ -50,6 +55,7 @@ export const Avatar = ({
       </Text>
     </View>
   );
+};
 
 export const Bar = ({
   value,

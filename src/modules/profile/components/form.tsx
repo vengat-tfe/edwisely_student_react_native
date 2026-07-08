@@ -1,7 +1,7 @@
 // Form + row controls for the Profile module (1:1 with the prototype's PRow,
 // PCard, EInput, MSelect, MMonthYear, AddBtn, RmBtn, EditItem, MFile, DocChip,
 // MVerifyPill). Native pickers replace web inputs.
-import type { ComponentType, ReactNode } from 'react';
+import { useState, type ComponentType, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   StyleSheet,
@@ -55,6 +55,7 @@ export const EInput = ({
   inputMode,
   prefix,
   maxLength,
+  onBlur,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -66,6 +67,7 @@ export const EInput = ({
   inputMode?: 'numeric' | 'email' | 'url';
   prefix?: string;
   maxLength?: number;
+  onBlur?: () => void;
 }): JSX.Element => {
   const bad = !!error;
   const font = mono ? FONTS.mono : FONTS.sans;
@@ -73,6 +75,7 @@ export const EInput = ({
     <TextInput
       value={value}
       onChangeText={onChange}
+      onBlur={onBlur}
       placeholder={placeholder}
       placeholderTextColor={T.mutedSoft}
       keyboardType={kbFor(inputMode)}
@@ -186,7 +189,8 @@ export const MSelect = ({
 
 const YEARS_MY = (() => {
   const ys: string[] = [''];
-  const cy = new Date().getFullYear() + 1;
+  // Cap at the current year — no future years (an ongoing entry uses "Present", not a future year).
+  const cy = new Date().getFullYear();
   for (let y = cy; y >= 1985; y--) ys.push(String(y));
   return ys;
 })();
@@ -306,13 +310,17 @@ export const MFile = ({
   onChange,
   label,
   onPick,
+  error,
 }: {
   file: string | null;
   onChange: (v: string | null) => void;
   label?: string;
   /** Surfaces the picked file for upload (uri/name/type) — onChange keeps the display name. */
   onPick?: (f: { uri: string; name: string; type: string } | null) => void;
+  /** Inline error under the file chip (e.g. duplicate document). */
+  error?: string | null;
 }): JSX.Element => {
+  const [removing, setRemoving] = useState(false);
   const pick = async (): Promise<void> => {
     try {
       const res = await DocumentPicker.getDocumentAsync({
@@ -328,26 +336,42 @@ export const MFile = ({
       showToast('Could not open the file picker');
     }
   };
+  // The attachment is cleared from the form here; it's persisted on the profile Save. Show a
+  // brief spinner on the row first so the tap has visible feedback before the chip disappears.
+  const remove = (): void => {
+    if (removing) return;
+    setRemoving(true);
+    setTimeout(() => {
+      onChange(null);
+      onPick?.(null);
+      setRemoving(false);
+    }, 1000);
+  };
   return (
     <View>
       <ELabel>{label ?? 'Supporting document'}</ELabel>
       {file ? (
-        <View style={styles.fileChip}>
+        <View style={[styles.fileChip, error ? { borderColor: ST.danger } : null]}>
           <View style={styles.pdfBadge}>
             <Text style={styles.pdfBadgeText}>PDF</Text>
           </View>
-          <Text style={styles.fileName} numberOfLines={1}>
+          <Text style={[styles.fileName, removing ? { opacity: 0.5 } : null]} numberOfLines={1}>
             {docName(file)}
           </Text>
-          <Touchable
-            accessibilityLabel="Remove file"
-            onPress={() => {
-              onChange(null);
-              onPick?.(null);
-            }}
-          >
-            <Icon.x size={15} color={ST.danger} />
-          </Touchable>
+          {removing ? (
+            <ActivityIndicator size="small" color={ST.danger} style={styles.fileRemoveBtn} />
+          ) : (
+            <Touchable
+              accessibilityLabel="Remove file"
+              onPress={remove}
+              // Enlarged tap target — the bare 15px icon was hard to hit, so the remove felt
+              // unresponsive / needed several taps. Padding + hitSlop make a single tap register.
+              style={styles.fileRemoveBtn}
+              hitSlop={10}
+            >
+              <Icon.x size={15} color={ST.danger} />
+            </Touchable>
+          )}
         </View>
       ) : (
         <Touchable
@@ -359,6 +383,7 @@ export const MFile = ({
           <Text style={styles.attachText}>Attach document</Text>
         </Touchable>
       )}
+      {error ? <Text style={styles.errText}>{error}</Text> : null}
     </View>
   );
 };
@@ -632,6 +657,7 @@ const styles = StyleSheet.create({
   },
   pdfBadgeText: { fontSize: 7, fontFamily: FONTS.monoBold, color: ST.danger },
   fileName: { flex: 1, fontSize: 12, fontFamily: FONTS.sansSemibold, color: T.ink },
+  fileRemoveBtn: { padding: 6, marginRight: -4 },
   attachBtn: {
     flexDirection: 'row',
     alignItems: 'center',

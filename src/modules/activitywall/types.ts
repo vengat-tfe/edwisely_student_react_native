@@ -2,17 +2,10 @@
 // backend's getActivityWall `activity` object (see services/activityWallApi.ts).
 
 /**
- * Backend ACTIVITY-lifecycle phase (student-independent) — drives the status pill.
- * The phase model was split into activity_phase / student_phase / button_phase; this is the
- * activity_phase side. Legacy `pending_review`/`graded` kept for the transition window.
+ * Backend ACTIVITY-lifecycle phase (student-independent) — drives the status pill. This is the
+ * `activity_phase` side of the split model (activity_phase / student_phase / button_phase).
  */
-export type ActivityStatus =
-  | 'upcoming'
-  | 'ongoing'
-  | 'awaiting_results'
-  | 'completed'
-  | 'pending_review'
-  | 'graded';
+export type ActivityStatus = 'upcoming' | 'ongoing' | 'awaiting_results' | 'completed';
 
 /** Backend button_phase — the ONE actionable CTA, or null (no button). */
 export type ButtonPhase = 'start_test' | 'resume_test' | 'view_results';
@@ -70,6 +63,14 @@ export interface FacultyItem {
    * muted button still reads sensibly.
    */
   action: string;
+  /**
+   * Announcement (feature 26) fields.
+   * priority — 'high' → the "IMPORTANT" badge. isRead — whether the student has read it.
+   * description — the announcement body (shown under the title when present).
+   */
+  priority: string | null;
+  isRead: boolean;
+  description: string;
 }
 
 /** An item the student added to their plan, with a chosen target deadline. */

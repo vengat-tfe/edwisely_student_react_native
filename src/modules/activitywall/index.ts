@@ -17,3 +17,7 @@ export type { ActivitywallStackParamList } from './types';
 export { fetchActivityWall, markSeenResults } from './services/activityWallApi';
 export type { WallPageResult, WallParams } from './services/activityWallApi';
 export type { FacultyItem, ButtonPhase, ActivityStatus } from './types';
+
+// Shared "add to plan" bits — reused by the dashboard "From your faculty" feed so its + button
+// behaves exactly like the wall's (deadline chooser → planner task).
+export { DeadlineChooser, planDeadline } from './components';
