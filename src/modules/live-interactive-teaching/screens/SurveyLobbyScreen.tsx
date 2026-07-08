@@ -1,31 +1,87 @@
-// Live survey — lobby / "wait" screen. A separate navigation screen so the
-// host-start hand-off to the live questions is a real push transition (same as
-// Dashboard → Join Code). Auto-advances when the host starts.
-import { useCallback, useEffect, useRef } from 'react';
+// Live survey — lobby / "wait" screen. Listens to the Firestore control doc and auto-advances
+// to the live runner when the faculty starts (current_question > 0). Back exits the whole
+// module to the Dashboard.
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BackHandler, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute } from '@react-navigation/native';
+import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import { LobbyBadge, PageHeader, Pill, PulseDot, ScreenWash } from '../components';
-import { SURVEY } from '../data/liveTeaching';
+import { decideEntry, docId, liveApi } from '../services/liveAssessmentApi';
+import type { LiveMetaInfo, LiveQuestionDoc } from '../services/liveTypes';
 import { Icon } from '../Icons';
-import { FONTS, ORANGE, T, TEAL } from '../theme';
+import { FONTS, ORANGE, T } from '../theme';
 import type { LiveInteractiveTeachingStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<LiveInteractiveTeachingStackParamList>;
+type Rt = RouteProp<LiveInteractiveTeachingStackParamList, 'SurveyLobby'>;
+
+type WaitReason = 'start' | 'answered' | 'timeout';
+const WAIT_COPY: Record<WaitReason, string> = {
+  start: 'Waiting for your faculty to start…',
+  answered: 'Response recorded — waiting for your faculty…',
+  timeout: 'Waiting for your faculty to load the next question…',
+};
 
 export const SurveyLobbyScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
-  const sv = SURVEY;
+  const { params } = useRoute<Rt>();
   const tone = ORANGE;
+  const id = docId(params.testId, params.code);
   const started = useRef(false);
-  const lastName = sv.faculty.split(' ').slice(-1)[0];
 
-  // Back (header or Android hardware) exits the whole session to the Dashboard —
-  // pops the module off the root stack (same pop as Join Code → Dashboard).
+  const [bank, setBank] = useState<LiveQuestionDoc[]>([]);
+  const [waitReason, setWaitReason] = useState<WaitReason>('start');
+  const bankRef = useRef<LiveQuestionDoc[]>([]);
+  bankRef.current = bank;
+  const lastInfoRef = useRef<LiveMetaInfo | null>(null);
+
   const goHome = useCallback((): void => {
     (navigation.getParent() as { goBack: () => void } | undefined)?.goBack();
   }, [navigation]);
+
+  const begin = useCallback((): void => {
+    if (started.current) return;
+    started.current = true;
+    navigation.replace('SurveyLive', params);
+  }, [navigation, params]);
+
+  // Same gate as the assessment lobby: hold here unless the current question is unanswered &
+  // still timed (or its result has been published) — see decideEntry.
+  const evaluate = useCallback(
+    async (info: LiveMetaInfo | null): Promise<void> => {
+      if (!info) return;
+      if (info.status === 'completed') {
+        begin();
+        return;
+      }
+      const n = info.current_question ?? 0;
+      const q = n > 0 ? bankRef.current[n - 1] : undefined;
+      if (n <= 0 || !q || q.id == null) {
+        setWaitReason('start');
+        return;
+      }
+      const ans = await liveApi.readAnswer(id, q.id, params.studentId).catch(() => null);
+      // A real selection = answered; an empty timeout doc (selected_option null) is NOT.
+      const gate = decideEntry(info, bankRef.current, ans?.selected_option != null);
+      if (gate.enter) begin();
+      else setWaitReason(gate.reason);
+    },
+    [id, params.studentId, begin],
+  );
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const qs = await liveApi.readQuestions(id).catch(() => []);
+      if (alive) setBank(qs);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [id]);
+
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       goHome();
@@ -34,50 +90,38 @@ export const SurveyLobbyScreen = (): JSX.Element => {
     return () => sub.remove();
   }, [goHome]);
 
-  // host starts the survey → push the live questions (single fire).
+  // Master listener → re-run the gate on every faculty update.
   useEffect(() => {
-    const t = setTimeout(() => {
-      if (started.current) return;
-      started.current = true;
-      navigation.navigate('SurveyLive');
-    }, 1600);
-    return () => clearTimeout(t);
-  }, [navigation]);
+    const unsub = liveApi.listenMeta(id, (info) => {
+      lastInfoRef.current = info;
+      void evaluate(info);
+    });
+    return () => unsub();
+  }, [id, evaluate]);
+
+  // Replay the latest metadata once the bank has loaded (mid-session join race).
+  useEffect(() => {
+    if (bank.length) void evaluate(lastInfoRef.current);
+  }, [bank, evaluate]);
 
   return (
     <View style={styles.flex}>
       <ScreenWash soft={tone.soft} />
-      <PageHeader title="Live survey" subtitle={sv.course} onBack={goHome} tone={tone} />
+      <PageHeader title="Live survey" subtitle="Live poll" onBack={goHome} tone={tone} />
       <View style={styles.centerBody}>
         <LobbyBadge tone={tone} icon="check" />
         <Text style={styles.lobbyTitle}>You&apos;re in!</Text>
         <Text style={styles.lobbyDesc}>
-          {sv.title} · started by {sv.faculty}. It&apos;ll begin the moment {lastName} starts.
+          {params.title}. It&apos;ll begin the moment your faculty starts.
         </Text>
         <View style={styles.pillRow}>
           <Pill bg={tone.soft} color={tone.ink} icon={<Icon.list size={12} color={tone.solid} />}>
-            {sv.questions.length} questions
-          </Pill>
-          {sv.anonymous ? (
-            <Pill
-              bg={TEAL.soft}
-              color={TEAL.ink}
-              icon={<Icon.shield size={12} color={TEAL.solid} />}
-            >
-              Anonymous
-            </Pill>
-          ) : null}
-          <Pill
-            bg={T.surfaceAlt}
-            color={T.muted}
-            icon={<Icon.users size={12} color={T.mutedSoft} />}
-          >
-            {sv.joined} joined
+            Live poll
           </Pill>
         </View>
         <View style={styles.waitRow}>
           <PulseDot size={7} color={tone.solid} />
-          <Text style={styles.waitText}>Waiting for {sv.faculty} to start…</Text>
+          <Text style={styles.waitText}>{WAIT_COPY[waitReason]}</Text>
         </View>
       </View>
     </View>

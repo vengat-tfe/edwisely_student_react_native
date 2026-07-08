@@ -1,5 +1,6 @@
-// Live Interactive Teaching data model (fake — no API yet). Mirrors the
-// prototype's SURVEY (live poll) and LESSON (graded concept check) objects.
+// Live Interactive Teaching data model. The SURVEY/LESSON prototype types below back the UI;
+// the real backend (Firestore + REST) contracts live in ./services/liveTypes.ts.
+import type { LiveStudentDoc } from './services/liveTypes';
 
 /* ── Live survey (anonymous poll) ── */
 export type SurveyQuestionKind =
@@ -98,13 +99,26 @@ export interface LessonSession {
 /** A student's answer to a lesson question. */
 export type LessonAnswer = number | number[] | string | null;
 
+/**
+ * Validated live session carried from JoinSession into the lobby/live screens (built from the
+ * `validateCode` REST response). `student` seeds the Firestore participation + status writes.
+ */
+export interface LiveJoinParams {
+  testId: number;
+  code: string;
+  studentId: number;
+  title: string;
+  testType: number; // 1 = assessment · 2 = survey
+  student: LiveStudentDoc;
+}
+
 export type LiveInteractiveTeachingStackParamList = {
   // Code / QR entry (pushed from the dashboard "Join Code" tile).
   JoinSession: undefined;
-  // Survey: wait (lobby) → live questions + "done" (all internal to SurveyLive).
-  SurveyLobby: undefined;
-  SurveyLive: undefined;
-  // Lesson: wait (lobby, picks reveal mode) → live questions + results.
-  LessonLobby: undefined;
-  LessonLive: { reveal?: LessonRevealMode } | undefined;
+  // Survey: wait (lobby) → live questions + "done".
+  SurveyLobby: LiveJoinParams;
+  SurveyLive: LiveJoinParams;
+  // Lesson (assessment): wait (lobby) → live questions → results.
+  LessonLobby: LiveJoinParams;
+  LessonLive: LiveJoinParams;
 };

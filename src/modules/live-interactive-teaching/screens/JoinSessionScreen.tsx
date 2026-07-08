@@ -1,25 +1,74 @@
-// Generic cold join — enter the code or scan the QR; resolves to the right kind
-// of live session (1:1 with the prototype's JoinSessionScreen). This is the
-// module's entry screen, reached from the dashboard "Join Code" tile.
+// Cold join — enter the code (or scan QR), validate it over REST, seed the Firestore
+// participation record, then route to the survey OR assessment lobby by `test_type`. Entry
+// screen, reached from the dashboard "Join Code" tile.
+import { useState } from 'react';
 import { View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 
+import { ensureOnline, hideLoader, showAlert, showLoader } from '@core/utils';
+
 import { JoinPanel, PageHeader, ScreenWash } from '../components';
-import { SURVEY } from '../data/liveTeaching';
+import { QrScanner } from '../QrScanner';
+import { docId, liveApi } from '../services/liveAssessmentApi';
+import type { ValidateCodeResponse } from '../services/liveTypes';
 import { ORANGE } from '../theme';
-import type { LiveInteractiveTeachingStackParamList } from '../types';
+import type { LiveInteractiveTeachingStackParamList, LiveJoinParams } from '../types';
 
 type Nav = NativeStackNavigationProp<LiveInteractiveTeachingStackParamList>;
+
+/** Build the nav params + Firestore participation record from the validateCode response. */
+const toJoinParams = (res: ValidateCodeResponse, code: string): LiveJoinParams => {
+  const studentId = res.student_id ?? 0;
+  return {
+    testId: res.test_id ?? 0,
+    code: res.code ?? code,
+    studentId,
+    title: res.name ?? 'Live session',
+    testType: res.test_type ?? 1,
+    student: {
+      department: res.department_name ?? '',
+      id: studentId,
+      joined_at: new Date().toISOString(),
+      last_activity: '',
+      name: res.student_name ?? '',
+      roll_number: res.student_rollnumber ?? '',
+      section_id: res.college_department_section_id ?? 0,
+      section_name: res.section_name ?? '',
+      total_score: 0,
+      total_time_spent: 0,
+      reason: '',
+    },
+  };
+};
 
 export const JoinSessionScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const tone = ORANGE;
+  const [scanning, setScanning] = useState(false);
 
-  const onJoin = (code: string): void => {
-    if (code.trim().toUpperCase() === SURVEY.code) navigation.navigate('SurveyLobby');
-    else navigation.navigate('LessonLobby');
+  const join = async (raw: string): Promise<void> => {
+    const code = raw.trim();
+    if (!code || !ensureOnline()) return;
+    showLoader('Joining…');
+    try {
+      const res = await liveApi.validateCode(code);
+      if (!res.valid) {
+        showAlert(res.message ?? 'Please enter a valid code.');
+        return;
+      }
+      const params = toJoinParams(res, code);
+      // Seed the participation record ("joined") so the faculty sees the student in the lobby.
+      await liveApi
+        .writeJoin(docId(params.testId, params.code), params.studentId, params.student)
+        .catch(() => undefined);
+      navigation.navigate(params.testType === 2 ? 'SurveyLobby' : 'LessonLobby', params);
+    } catch {
+      showAlert("Couldn't join the session. Please try again.");
+    } finally {
+      hideLoader();
+    }
   };
 
   return (
@@ -43,10 +92,20 @@ export const JoinSessionScreen = (): JSX.Element => {
           title="Join a live session"
           desc="When your faculty starts a live poll or class quiz, scan the QR on screen or enter the code. You'll see what it is once you're in."
           submitLabel="Join"
-          onScan={() => navigation.navigate('LessonLobby')}
-          onJoin={onJoin}
+          onScan={() => setScanning(true)}
+          onJoin={(code) => void join(code)}
         />
       </KeyboardAwareScrollView>
+
+      {scanning ? (
+        <QrScanner
+          onScanned={(code) => {
+            setScanning(false);
+            void join(code); // same validateCode + join + route as manual entry
+          }}
+          onClose={() => setScanning(false)}
+        />
+      ) : null}
     </View>
   );
 };

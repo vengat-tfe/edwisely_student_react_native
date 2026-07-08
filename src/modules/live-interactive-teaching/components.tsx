@@ -10,7 +10,7 @@ import Svg, { Circle, Defs, LinearGradient, Polygon, Rect, Stop } from 'react-na
 import { Touchable } from '@core/components';
 
 import { Icon } from './Icons';
-import { FONTS, inkOn, T, type Tone } from './theme';
+import { FONTS, inkOn, ST, T, type Tone } from './theme';
 
 /** mm:ss for the host countdown (clamps negatives to 0). */
 export const mmss = (t: number): string =>
@@ -507,6 +507,51 @@ export const MovingOn = ({
   </View>
 );
 
+/* ── Leave-confirmation bottom sheet (shown when the student backs out of an ACTIVE live
+   session). Same pattern as the assessments' objective exam exit sheet: dimmed backdrop +
+   bottom sheet with a danger icon, warning copy, "Leave" (danger) + "Stay" actions. ── */
+export const LeaveLiveSheet = ({
+  visible,
+  title,
+  message,
+  leaveLabel = 'Leave',
+  onLeave,
+  onStay,
+}: {
+  visible: boolean;
+  title: string;
+  message: string;
+  leaveLabel?: string;
+  onLeave: () => void;
+  onStay: () => void;
+}): JSX.Element | null => {
+  const insets = useSafeAreaInsets();
+  if (!visible) return null;
+  return (
+    <>
+      <Touchable accessibilityLabel="Dismiss" onPress={onStay} style={styles.sheetBackdrop}>
+        <View />
+      </Touchable>
+      <View style={[styles.sheet, { paddingBottom: insets.bottom + 22 }]}>
+        <View style={styles.grabber} />
+        <View style={styles.sheetExitIcon}>
+          <Icon.x size={20} color={ST.danger} />
+        </View>
+        <Text style={styles.sheetTitle}>{title}</Text>
+        <Text style={styles.sheetSub}>{message}</Text>
+        <View style={{ gap: 9, marginTop: 18 }}>
+          <Touchable accessibilityLabel={leaveLabel} onPress={onLeave} style={styles.sheetLeaveBtn}>
+            <Text style={styles.sheetLeaveText}>{leaveLabel}</Text>
+          </Touchable>
+          <Touchable accessibilityLabel="Stay" onPress={onStay} style={styles.sheetStayBtn}>
+            <Text style={styles.sheetStayText}>Stay</Text>
+          </Touchable>
+        </View>
+      </View>
+    </>
+  );
+};
+
 /* ── Fake QR code (decorative) — tap to "scan". ── */
 const QR_ON = [
   0, 1, 2, 3, 4, 5, 6, 7, 11, 13, 14, 18, 20, 21, 24, 26, 28, 30, 33, 35, 36, 37, 38, 42, 44, 46,
@@ -811,4 +856,63 @@ const styles = StyleSheet.create({
     color: T.mutedSoft,
   },
   codeHint: { fontFamily: FONTS.sans, fontSize: 10.5, color: T.mutedSoft, marginTop: 8 },
+  // ── Leave-confirmation bottom sheet ──
+  sheetBackdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(18,16,14,0.5)',
+    zIndex: 60,
+  },
+  sheet: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 70,
+    backgroundColor: T.surface,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+  },
+  grabber: {
+    width: 40,
+    height: 5,
+    borderRadius: 5,
+    backgroundColor: T.line,
+    alignSelf: 'center',
+    marginBottom: 14,
+  },
+  sheetExitIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: ST.dangerSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  sheetTitle: { fontFamily: FONTS.serif, fontSize: 21, color: T.ink },
+  sheetSub: { fontFamily: FONTS.sans, fontSize: 13, color: T.muted, marginTop: 6, lineHeight: 19 },
+  sheetLeaveBtn: {
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: ST.danger,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetLeaveText: { fontFamily: FONTS.sansBold, fontSize: 14.5, color: '#fff' },
+  sheetStayBtn: {
+    height: 46,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetStayText: { fontFamily: FONTS.sansSemibold, fontSize: 14, color: T.ink },
 });

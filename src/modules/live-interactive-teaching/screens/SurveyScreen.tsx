@@ -1,964 +1,366 @@
-// Live survey — student answering (live) runner, 1:1 with the prototype.
-// Reached via a push from SurveyLobby; runs the live questions then the "done"
-// screen. Nine question kinds, a single per-question countdown, answers lock on
-// submit OR when the timer ends, and live class results after each lock (unless
-// the question hides results). Back / "Back to home" exit the module to the
-// Dashboard (same pop transition as the Join Code screen → Dashboard).
+// Live survey — student runner, Firestore-driven via useLiveAssessment (faculty-paced, same
+// plumbing as the assessment). Anonymous poll: options are selectable with NO correctness /
+// reveal, and there's no graded result — completion shows a "thanks" screen. Option-less kinds
+// (word-cloud / short-text) fall back to a free-text input. Back exits the module.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BackHandler, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { AppState, BackHandler, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useNavigation, useRoute } from '@react-navigation/native';
+import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 
 import { Touchable } from '@core/components';
 
 import {
+  LeaveLiveSheet,
   LiveProgressBar,
-  MovingOn,
+  mmss,
   PageHeader,
   PrimaryButton,
   PulseDot,
   ScreenWash,
-  mmss,
 } from '../components';
-import { EMOJI_SCALE, LIKERT, SURVEY } from '../data/liveTeaching';
+import { useLiveAssessment } from '../hooks/useLiveAssessment';
 import { Icon } from '../Icons';
-import { FONTS, ORANGE, ST, TEAL, T, type Tone } from '../theme';
-import type { LiveInteractiveTeachingStackParamList, SurveyAnswer, SurveyQuestion } from '../types';
+import { ImageViewer, isRichContent, RichText } from '../RichContent';
+import type { LiveOption } from '../services/liveTypes';
+import { FONTS, ORANGE, ST, T } from '../theme';
+import type { LiveInteractiveTeachingStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<LiveInteractiveTeachingStackParamList>;
-type Phase = 'live' | 'done';
+type Rt = RouteProp<LiveInteractiveTeachingStackParamList, 'SurveyLive'>;
 
-const isBlank = (d: SurveyAnswer): boolean =>
-  d == null || (Array.isArray(d) && d.length === 0) || (typeof d === 'string' && !d.trim());
+const letter = (i: number): string => String.fromCharCode(65 + i);
 
-/* ════════ Live class-results renderer ════════ */
-const ResultBar = ({
-  label,
-  count,
-  total,
-  hot,
-  tone,
+/* ── One poll option (HTML/plain + optional image, selection only — no correctness) ── */
+const OptionRow = ({
+  opt,
+  index,
+  selected,
+  disabled,
+  onPress,
+  onImage,
 }: {
-  label: string;
-  count: number;
-  total: number;
-  hot: boolean;
-  tone: Tone;
+  opt: LiveOption;
+  index: number;
+  selected: boolean;
+  disabled: boolean;
+  onPress: () => void;
+  onImage: (uri: string) => void;
 }): JSX.Element => {
-  const pct = Math.round((count / total) * 100);
+  const name = opt.name ?? '';
   return (
-    <View style={{ marginBottom: 7 }}>
-      <View style={styles.resTop}>
-        <View style={styles.row5}>
-          <Text style={[styles.resLabel, { fontFamily: hot ? FONTS.sansBold : FONTS.sansMedium }]}>
-            {label}
-          </Text>
-          {hot ? (
-            <View style={[styles.youTag, { backgroundColor: tone.soft }]}>
-              <Text style={[styles.youTagText, { color: tone.ink }]}>YOU</Text>
-            </View>
-          ) : null}
-        </View>
-        <Text style={styles.resPct}>{pct}%</Text>
+    <Touchable
+      accessibilityLabel={`Option ${letter(index)}`}
+      disabled={disabled}
+      onPress={onPress}
+      style={[
+        styles.optRow,
+        {
+          borderColor: selected ? ORANGE.solid : T.line,
+          backgroundColor: selected ? ORANGE.soft : T.surface,
+        },
+      ]}
+    >
+      <View style={[styles.optLetter, { backgroundColor: selected ? ORANGE.solid : T.surfaceAlt }]}>
+        <Text
+          style={{ color: selected ? '#fff' : T.muted, fontFamily: FONTS.monoBold, fontSize: 12 }}
+        >
+          {letter(index)}
+        </Text>
       </View>
-      <View style={styles.resTrack}>
-        <View
-          style={{
-            width: `${pct}%`,
-            height: '100%',
-            borderRadius: 999,
-            backgroundColor: hot ? tone.solid : `${tone.solid}66`,
-          }}
-        />
+      <View style={{ flex: 1 }}>
+        {isRichContent(name) ? (
+          <RichText value={name} fontSize={13.5} />
+        ) : (
+          <Text style={styles.optText}>{name}</Text>
+        )}
+        {opt.option_image ? (
+          <Touchable
+            accessibilityLabel="View option image"
+            onPress={() => onImage(opt.option_image!)}
+          >
+            <Text style={styles.imgLink}>View image</Text>
+          </Touchable>
+        ) : null}
       </View>
-    </View>
+    </Touchable>
   );
 };
 
-const SurveyResult = ({
-  q,
-  mine,
-  tone,
-}: {
-  q: SurveyQuestion;
-  mine: SurveyAnswer;
-  tone: Tone;
-}): JSX.Element | null => {
-  const dist = q.dist ?? [];
-  const total = dist.reduce((a, b) => a + b, 0) + 1; // +1 = the student
-  const isHot = (i: number): boolean => (Array.isArray(mine) ? mine.includes(i) : mine === i);
+/* ── After submit — "response recorded" placeholder (1:1 with the prototype's locked survey
+   state). The prototype's live class-results bars are shown only when the faculty reveals results
+   AND the poll aggregates are available; those aren't wired yet, so we always show the
+   results-hidden variant (the honest state — the answer is counted, results shared by faculty). ── */
+const SurveyWaiting = ({ remainingSec }: { remainingSec: number | null }): JSX.Element => (
+  <View style={{ marginTop: 16 }}>
+    <View style={styles.lockedChip}>
+      <Icon.check size={14} color={ST.success} />
+      <Text style={styles.lockedChipText}>Answer locked in</Text>
+    </View>
+    <View style={styles.waitCard}>
+      <View style={styles.waitCardIcon}>
+        <Icon.shield size={18} color={T.mutedSoft} />
+      </View>
+      <Text style={styles.waitCardHead}>Your response is in</Text>
+      <Text style={styles.waitCardSub}>
+        Your faculty will share the class results. Your answer was counted.
+      </Text>
+    </View>
+    <View style={styles.waitFooter}>
+      <PulseDot size={7} color={ORANGE.solid} />
+      <Text style={styles.waitFooterText}>
+        {remainingSec != null && remainingSec > 0
+          ? `Next question in ${mmss(remainingSec)} · your faculty sets the pace`
+          : 'Waiting for your faculty'}
+      </Text>
+    </View>
+  </View>
+);
 
-  if (q.kind === 'mcq-single' || q.kind === 'mcq-multi') {
-    return (
-      <View>
-        {(q.options ?? []).map((o, i) => (
-          <ResultBar
-            key={i}
-            label={o}
-            total={total}
-            count={(dist[i] ?? 0) + (isHot(i) ? 1 : 0)}
-            hot={isHot(i)}
-            tone={tone}
-          />
-        ))}
-      </View>
-    );
-  }
-  if (q.kind === 'yes-no') {
-    return (
-      <View>
-        {['Yes', 'No'].map((o, i) => (
-          <ResultBar
-            key={i}
-            label={o}
-            total={total}
-            count={(dist[i] ?? 0) + (mine === i ? 1 : 0)}
-            hot={mine === i}
-            tone={tone}
-          />
-        ))}
-      </View>
-    );
-  }
-  if (q.kind === 'likert-5') {
-    return (
-      <View>
-        {LIKERT.map((o, i) => (
-          <ResultBar
-            key={i}
-            label={o}
-            total={total}
-            count={(dist[i] ?? 0) + (mine === i ? 1 : 0)}
-            hot={mine === i}
-            tone={tone}
-          />
-        ))}
-      </View>
-    );
-  }
-  if (q.kind === 'rating-5') {
-    const d = dist.map((x, i) => x + (mine === i + 1 ? 1 : 0));
-    const sum = d.reduce((a, b) => a + b, 0);
-    const avg = (d.reduce((a, b, i) => a + b * (i + 1), 0) / sum).toFixed(1);
-    return (
-      <View>
-        <View style={styles.avgRow}>
-          <Text style={styles.avgNum}>{avg}</Text>
-          <Text style={styles.avgUnit}>avg · {total} responses</Text>
-        </View>
-        {[5, 4, 3, 2, 1].map((n) => (
-          <ResultBar
-            key={n}
-            label={'★'.repeat(n)}
-            total={total}
-            count={d[n - 1] ?? 0}
-            hot={mine === n}
-            tone={tone}
-          />
-        ))}
-      </View>
-    );
-  }
-  if (q.kind === 'emoji') {
-    return (
-      <View style={styles.emojiResRow}>
-        {EMOJI_SCALE.map((em, i) => {
-          const c = (dist[i] ?? 0) + (mine === i ? 1 : 0);
-          const pct = Math.round((c / total) * 100);
-          const on = mine === i;
-          return (
-            <View key={i} style={{ flex: 1, alignItems: 'center' }}>
-              <Text style={{ fontSize: 22, opacity: on ? 1 : 0.55 }}>{em.e}</Text>
-              <Text
-                style={{
-                  fontFamily: on ? FONTS.monoBold : FONTS.monoMedium,
-                  fontSize: 11,
-                  color: on ? tone.ink : T.muted,
-                  marginTop: 2,
-                }}
-              >
-                {pct}%
-              </Text>
-            </View>
-          );
-        })}
-      </View>
-    );
-  }
-  if (q.kind === 'nps') {
-    const d = dist.map((x, i) => x + (mine === i ? 1 : 0));
-    const sum = d.reduce((a, b) => a + b, 0) || 1;
-    const det = d.slice(0, 7).reduce((a, b) => a + b, 0);
-    const pas = (d[7] ?? 0) + (d[8] ?? 0);
-    const pro = (d[9] ?? 0) + (d[10] ?? 0);
-    const score = Math.round((pro / sum - det / sum) * 100);
-    return (
-      <View>
-        <View style={styles.avgRow}>
-          <Text style={styles.avgNum}>{score}</Text>
-          <Text style={styles.avgUnit}>NPS · {sum} responses</Text>
-        </View>
-        <View style={styles.npsBar}>
-          <View style={{ width: `${(det / sum) * 100}%`, backgroundColor: ST.danger }} />
-          <View style={{ width: `${(pas / sum) * 100}%`, backgroundColor: ST.warning }} />
-          <View style={{ width: `${(pro / sum) * 100}%`, backgroundColor: ST.success }} />
-        </View>
-        <View style={styles.npsLegend}>
-          <Text style={styles.npsLegendText}>Detractors {Math.round((det / sum) * 100)}%</Text>
-          <Text style={styles.npsLegendText}>Passives {Math.round((pas / sum) * 100)}%</Text>
-          <Text style={styles.npsLegendText}>Promoters {Math.round((pro / sum) * 100)}%</Text>
-        </View>
-      </View>
-    );
-  }
-  if (q.kind === 'word-cloud') {
-    const words = (q.words ?? []).map((w) => ({ ...w }));
-    if (typeof mine === 'string' && mine.trim()) {
-      const ex = words.find((w) => w.t.toLowerCase() === mine.toLowerCase());
-      if (ex) ex.n += 1;
-      else words.push({ t: mine, n: 1, you: true });
-    }
-    const max = Math.max(...words.map((w) => w.n));
-    return (
-      <View style={styles.cloudWrap}>
-        {words.map((w, i) => (
-          <Text
-            key={i}
-            style={{
-              fontFamily: FONTS.serif,
-              fontSize: 13 + (w.n / max) * 16,
-              lineHeight: (13 + (w.n / max) * 16) * 1.05,
-              color: w.you ? tone.solid : i % 2 ? TEAL.ink : ORANGE.ink,
-            }}
-          >
-            {w.t}
-          </Text>
-        ))}
-      </View>
-    );
-  }
-  if (q.kind === 'short-text') {
-    const items = [
-      ...(typeof mine === 'string' && mine.trim() ? [{ t: mine, you: true }] : []),
-      ...(q.samples ?? []).map((t) => ({ t, you: false })),
-    ];
-    return (
-      <View style={{ gap: 7 }}>
-        {items.map((r, i) => (
-          <View
-            key={i}
-            style={[
-              styles.textItem,
-              r.you
-                ? { backgroundColor: tone.soft, borderWidth: 1, borderColor: `${tone.solid}33` }
-                : { backgroundColor: T.surfaceAlt },
-            ]}
-          >
-            <Text style={styles.textItemText}>
-              {r.t}
-              {r.you ? <Text style={[styles.textItemYou, { color: tone.ink }]}> · you</Text> : null}
-            </Text>
-          </View>
-        ))}
-      </View>
-    );
-  }
-  return null;
-};
-
-/* ════════ Answer input (open question) ════════ */
-const AnswerInput = ({
-  q,
-  draft,
-  setDraft,
-  tone,
-}: {
-  q: SurveyQuestion;
-  draft: SurveyAnswer;
-  setDraft: (d: SurveyAnswer) => void;
-  tone: Tone;
-}): JSX.Element | null => {
-  if (q.kind === 'mcq-single') {
-    return (
-      <View style={{ gap: 9 }}>
-        {(q.options ?? []).map((o, i) => {
-          const on = draft === i;
-          return (
-            <Touchable
-              key={i}
-              accessibilityLabel={o}
-              onPress={() => setDraft(i)}
-              style={[
-                styles.optRow,
-                {
-                  borderColor: on ? tone.solid : T.line,
-                  backgroundColor: on ? tone.soft : T.surface,
-                },
-              ]}
-            >
-              <View style={[styles.radio, { borderColor: on ? tone.solid : T.line }]}>
-                {on ? <View style={[styles.radioDot, { backgroundColor: tone.solid }]} /> : null}
-              </View>
-              <Text
-                style={[styles.optText, { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium }]}
-              >
-                {o}
-              </Text>
-            </Touchable>
-          );
-        })}
-      </View>
-    );
-  }
-  if (q.kind === 'mcq-multi') {
-    const arr = Array.isArray(draft) ? draft : [];
-    return (
-      <View style={{ gap: 9 }}>
-        {(q.options ?? []).map((o, i) => {
-          const on = arr.includes(i);
-          return (
-            <Touchable
-              key={i}
-              accessibilityLabel={o}
-              onPress={() => setDraft(on ? arr.filter((x) => x !== i) : [...arr, i])}
-              style={[
-                styles.optRow,
-                {
-                  borderColor: on ? tone.solid : T.line,
-                  backgroundColor: on ? tone.soft : T.surface,
-                },
-              ]}
-            >
-              <View
-                style={[
-                  styles.checkbox,
-                  {
-                    borderColor: on ? tone.solid : T.line,
-                    backgroundColor: on ? tone.solid : 'transparent',
-                  },
-                ]}
-              >
-                {on ? <Icon.check size={13} color="#fff" /> : null}
-              </View>
-              <Text
-                style={[styles.optText, { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium }]}
-              >
-                {o}
-              </Text>
-            </Touchable>
-          );
-        })}
-      </View>
-    );
-  }
-  if (q.kind === 'yes-no') {
-    return (
-      <View style={{ flexDirection: 'row', gap: 11 }}>
-        {['Yes', 'No'].map((o, i) => {
-          const on = draft === i;
-          return (
-            <Touchable
-              key={i}
-              accessibilityLabel={o}
-              onPress={() => setDraft(i)}
-              style={[
-                styles.yesNo,
-                {
-                  borderColor: on ? tone.solid : T.line,
-                  backgroundColor: on ? tone.soft : T.surface,
-                },
-              ]}
-            >
-              <Text style={[styles.yesNoText, { color: on ? tone.ink : T.ink }]}>{o}</Text>
-            </Touchable>
-          );
-        })}
-      </View>
-    );
-  }
-  if (q.kind === 'rating-5') {
-    const v = typeof draft === 'number' ? draft : 0;
-    return (
-      <View>
-        <View style={styles.starsRow}>
-          {[1, 2, 3, 4, 5].map((n) => (
-            <Touchable
-              key={n}
-              accessibilityLabel={`${n} stars`}
-              onPress={() => setDraft(n)}
-              style={{ padding: 2 }}
-            >
-              <Text
-                style={{
-                  fontFamily: FONTS.sans,
-                  fontSize: 36,
-                  lineHeight: 40,
-                  color: v >= n ? tone.solid : T.line,
-                }}
-              >
-                ★
-              </Text>
-            </Touchable>
-          ))}
-        </View>
-        <View style={styles.ratingLabels}>
-          <Text style={styles.ratingLabel}>{q.labelMin}</Text>
-          <Text style={styles.ratingLabel}>{q.labelMax}</Text>
-        </View>
-      </View>
-    );
-  }
-  if (q.kind === 'likert-5') {
-    return (
-      <View style={{ gap: 8 }}>
-        {LIKERT.map((o, i) => {
-          const on = draft === i;
-          return (
-            <Touchable
-              key={i}
-              accessibilityLabel={o}
-              onPress={() => setDraft(i)}
-              style={[
-                styles.likert,
-                {
-                  borderColor: on ? tone.solid : T.line,
-                  backgroundColor: on ? tone.soft : T.surface,
-                },
-              ]}
-            >
-              <View style={[styles.radioSm, { borderColor: on ? tone.solid : T.line }]}>
-                {on ? <View style={[styles.radioDotSm, { backgroundColor: tone.solid }]} /> : null}
-              </View>
-              <Text
-                style={[
-                  styles.likertText,
-                  { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium },
-                ]}
-              >
-                {o}
-              </Text>
-            </Touchable>
-          );
-        })}
-      </View>
-    );
-  }
-  if (q.kind === 'emoji') {
-    return (
-      <View style={styles.emojiRow}>
-        {EMOJI_SCALE.map((em, i) => {
-          const on = draft === i;
-          return (
-            <Touchable
-              key={i}
-              accessibilityLabel={em.l}
-              onPress={() => setDraft(i)}
-              style={[
-                styles.emojiBtn,
-                {
-                  borderColor: on ? tone.solid : T.line,
-                  backgroundColor: on ? tone.soft : T.surface,
-                },
-              ]}
-            >
-              <Text style={{ fontSize: 28, lineHeight: 32, opacity: on ? 1 : 0.55 }}>{em.e}</Text>
-              <Text style={[styles.emojiLabel, { color: on ? tone.ink : T.muted }]}>{em.l}</Text>
-            </Touchable>
-          );
-        })}
-      </View>
-    );
-  }
-  if (q.kind === 'nps') {
-    return (
-      <View>
-        <View style={styles.npsGrid}>
-          {Array.from({ length: 11 }).map((_, n) => {
-            const on = draft === n;
-            return (
-              <Touchable
-                key={n}
-                accessibilityLabel={String(n)}
-                onPress={() => setDraft(n)}
-                style={[
-                  styles.npsCell,
-                  {
-                    borderColor: on ? tone.solid : T.line,
-                    backgroundColor: on ? tone.solid : T.surface,
-                  },
-                ]}
-              >
-                <Text
-                  style={{ fontFamily: FONTS.monoBold, fontSize: 15, color: on ? '#fff' : T.ink }}
-                >
-                  {n}
-                </Text>
-              </Touchable>
-            );
-          })}
-        </View>
-        <View style={styles.npsEnds}>
-          <Text style={styles.ratingLabel}>Not likely</Text>
-          <Text style={styles.ratingLabel}>Very likely</Text>
-        </View>
-      </View>
-    );
-  }
-  if (q.kind === 'word-cloud') {
-    const empty = typeof draft !== 'string' || draft === '';
-    return (
-      <View>
-        {/* Centered placeholder behind a transparent input: stays visible until
-            the user types, while the empty centered field keeps the caret in the
-            CENTRE (a native placeholder on a centered input parks the iOS caret
-            off to one side). */}
-        <View style={[styles.numWrap, { borderColor: draft ? tone.solid : T.line }]}>
-          {empty ? (
-            <View pointerEvents="none" style={styles.numPlaceholderWrap}>
-              <Text style={styles.cloudPlaceholder}>One word…</Text>
-            </View>
-          ) : null}
-          <TextInput
-            value={typeof draft === 'string' ? draft : ''}
-            onChangeText={(t) => setDraft(t.replace(/\s.*/, ''))}
-            maxLength={20}
-            autoFocus
-            style={styles.cloudInput}
-          />
-        </View>
-        <Text style={styles.inputHint}>Just one word — it joins the class word cloud.</Text>
-      </View>
-    );
-  }
-  if (q.kind === 'short-text') {
-    return (
-      <View>
-        <TextInput
-          value={typeof draft === 'string' ? draft : ''}
-          onChangeText={(t) => setDraft(t)}
-          placeholder={q.placeholder ?? 'Your answer…'}
-          placeholderTextColor={T.mutedSoft}
-          multiline
-          numberOfLines={4}
-          style={[styles.textArea, { borderColor: draft ? tone.solid : T.line }]}
-        />
-        {SURVEY.anonymous ? (
-          <View style={styles.anonNote}>
-            <Icon.shield size={12} color={T.mutedSoft} />
-            <Text style={styles.anonNoteText}>Submitted anonymously.</Text>
-          </View>
-        ) : null}
-      </View>
-    );
-  }
-  return null;
-};
-
-/* ════════ Screen ════════ */
 export const SurveyScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
-  const sv = SURVEY;
+  const { params } = useRoute<Rt>();
   const tone = ORANGE;
 
-  const [phase, setPhase] = useState<Phase>('live');
-  const [qIdx, setQIdx] = useState(0);
-  const [answers, setAnswers] = useState<Record<string, SurveyAnswer>>({});
-  const [draft, setDraft] = useState<SurveyAnswer>(null);
-  const [locked, setLocked] = useState(false);
-  const [timeLeft, setTimeLeft] = useState(sv.questions[0]!.seconds);
-  const [transitioning, setTransitioning] = useState(false);
+  const live = useLiveAssessment({
+    testId: params.testId,
+    code: params.code,
+    studentId: params.studentId,
+    student: params.student,
+  });
 
-  const q = sv.questions[qIdx]!;
-  const showResults = sv.revealResults && !q.hideResults;
-  const last = qIdx + 1 >= sv.questions.length;
-  const canSubmit = !isBlank(draft);
+  const [viewer, setViewer] = useState<string | null>(null);
+  const [text, setText] = useState('');
+  const [confirmExit, setConfirmExit] = useState(false);
+  const bgCountRef = useRef(0);
 
-  // Exit the whole module back to the Dashboard — pops the module off the root
-  // stack, the same pop transition as the Join Code screen → Dashboard. Used by
-  // the header back, the "Back to home" button, and Android hardware back.
   const goHome = useCallback((): void => {
     (navigation.getParent() as { goBack: () => void } | undefined)?.goBack();
   }, [navigation]);
 
-  // ⚠️ PLATFORM: Android-only — route the hardware back button to the Dashboard
-  // too (so it never lands on the now-inert wait screen). On iOS BackHandler
-  // never fires; swipe-back is disabled for this screen (routes.tsx).
+  // Back (top button OR system): once the poll is over just leave; while it's live, confirm first.
+  const requestExit = useCallback((): void => {
+    if (live.completed) {
+      goHome();
+      return;
+    }
+    setConfirmExit(true);
+  }, [live.completed, goHome]);
+
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      goHome();
+      if (confirmExit) {
+        setConfirmExit(false);
+        return true;
+      }
+      requestExit();
       return true;
     });
     return () => sub.remove();
-  }, [goHome]);
+  }, [confirmExit, requestExit]);
 
-  // Latest answer snapshot the countdown reads when the timer ends — kept in a
-  // ref so per-keystroke draft changes don't restart the 1s tick (the host's
-  // countdown is independent of typing, matching the prototype).
-  const latest = useRef({ draft, last, qId: q.id });
-  latest.current = { draft, last, qId: q.id };
-
-  // host-driven per-question countdown; on 0 the question locks → transition
   useEffect(() => {
-    if (phase !== 'live' || transitioning) return undefined;
-    if (timeLeft <= 0) {
-      const { draft: d, last: ls, qId } = latest.current;
-      setAnswers((a) => (qId in a ? a : { ...a, [qId]: d }));
-      if (ls) setPhase('done');
-      else setTransitioning(true);
-      return undefined;
-    }
-    const t = setTimeout(() => setTimeLeft((s) => s - 1), 1000);
-    return () => clearTimeout(t);
-  }, [phase, transitioning, timeLeft]);
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s !== 'background' && s !== 'inactive') return;
+      if (live.currentIndex <= 0 || live.completed) return;
+      bgCountRef.current += 1;
+      if (bgCountRef.current >= 2) void live.end(true, true).then(goHome);
+    });
+    return () => sub.remove();
+  }, [live, goHome]);
 
-  // brief "moving on" interstitial, then the next question appears
-  useEffect(() => {
-    if (!transitioning) return undefined;
-    const t = setTimeout(() => {
-      setQIdx((i) => i + 1);
-      setDraft(null);
-      setLocked(false);
-      setTimeLeft(sv.questions[qIdx + 1]!.seconds);
-      setTransitioning(false);
-    }, 1400);
-    return () => clearTimeout(t);
-  }, [transitioning, qIdx, sv.questions]);
+  const q = live.question;
+  const hasOptions = live.options.length > 0;
+  // Option-less kinds (word-cloud / short-text): free-text answer.
+  // TODO: persist the free text once the survey's Firestore text field is confirmed — for now
+  // submit records participation (same as the assessment's empty answer).
+  const canSubmit = live.isSubmitted
+    ? false
+    : hasOptions
+      ? live.selectedId != null
+      : text.trim().length > 0;
 
-  const submit = (): void => {
-    setAnswers((a) => ({ ...a, [q.id]: draft }));
-    setLocked(true);
-  };
-
-  /* ── Done ── */
-  if (phase === 'done') {
+  // ── Completed → "thanks" (anonymous poll, no graded result) ──
+  if (live.completed) {
     return (
       <View style={styles.flex}>
-        <ScreenWash soft={TEAL.soft} />
-        <PageHeader title="Live survey" subtitle={sv.course} onBack={goHome} tone={TEAL} />
-        <View style={styles.centerBody}>
+        <ScreenWash soft={tone.soft} />
+        <PageHeader title="Survey ended" subtitle={params.title} onBack={goHome} tone={tone} />
+        <View style={styles.center}>
           <View style={styles.doneIcon}>
-            <Icon.check size={34} color={ST.success} />
+            <Icon.check size={26} color="#fff" />
           </View>
           <Text style={styles.doneTitle}>All done — thank you!</Text>
-          <Text style={styles.doneDesc}>
-            Your responses are in{sv.anonymous ? ' anonymously' : ''}. {sv.faculty} can see the
-            class results live.
-          </Text>
-          <PrimaryButton
-            label="Back to home"
-            tone={TEAL}
-            fullWidth={false}
-            onPress={goHome}
-            height={44}
-            style={{ marginTop: 22 }}
-          />
+          <Text style={styles.doneDesc}>Your responses have been recorded.</Text>
+        </View>
+        <View style={styles.footer}>
+          <PrimaryButton label="Back to home" tone={tone} onPress={goHome} height={46} />
         </View>
       </View>
     );
   }
 
-  /* ── Live ── */
   return (
-    <View style={[styles.flex, { backgroundColor: T.bg }]}>
-      <PageHeader
-        title={sv.title}
-        subtitle={`${sv.faculty} · ${sv.course}`}
-        onBack={goHome}
-        tone={tone}
-        right={
-          sv.anonymous ? (
-            <View style={styles.headerBadge}>
-              <Icon.shield size={11} color="#fff" />
-              <Text style={styles.headerBadgeText}>Anon</Text>
-            </View>
-          ) : null
-        }
-      />
-      <LiveProgressBar qIdx={qIdx} total={sv.questions.length} timeLeft={timeLeft} tone={tone} />
+    <View style={styles.flex}>
+      <ScreenWash soft={tone.soft} />
+      <PageHeader title={params.title} subtitle="Live poll" onBack={requestExit} tone={tone} />
 
-      {transitioning ? (
-        <MovingOn faculty={sv.faculty} nextNum={qIdx + 2} total={sv.questions.length} tone={tone} />
+      {live.phase === 'waiting' || !q ? (
+        <View style={styles.center}>
+          <PulseDot size={8} color={tone.solid} />
+          <Text style={styles.waitText}>Please wait for your faculty to start…</Text>
+        </View>
       ) : (
-        <KeyboardAwareScrollView
-          bottomOffset={24}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={styles.liveContent}
-        >
-          <Text style={styles.prompt}>{q.prompt}</Text>
+        <>
+          <LiveProgressBar
+            qIdx={live.currentIndex - 1}
+            total={live.total}
+            timeLeft={live.remainingSec ?? 0}
+            tone={tone}
+          />
+          <KeyboardAwareScrollView
+            bottomOffset={24}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.qBody}
+            showsVerticalScrollIndicator={false}
+          >
+            <Text style={styles.qNum}>Question {live.currentIndex}</Text>
+            {isRichContent(q.name ?? '') ? (
+              <RichText value={q.name ?? ''} fontSize={16} />
+            ) : (
+              <Text style={styles.qText}>{q.name}</Text>
+            )}
+            {q.question_image ? (
+              <Touchable
+                accessibilityLabel="View question image"
+                onPress={() => setViewer(q.question_image!)}
+              >
+                <Text style={styles.imgLink}>View question image</Text>
+              </Touchable>
+            ) : null}
 
-          {!locked ? (
-            <>
-              <AnswerInput q={q} draft={draft} setDraft={setDraft} tone={tone} />
-              <PrimaryButton
-                label="Submit answer"
-                tone={tone}
-                trailingIcon
-                disabled={!canSubmit}
-                onPress={submit}
-                height={46}
-                style={{ marginTop: 22 }}
+            {live.isSubmitted ? (
+              /* Answered — options/input are replaced by the locked placeholder. */
+              <SurveyWaiting remainingSec={live.remainingSec} />
+            ) : hasOptions ? (
+              <View style={{ gap: 8, marginTop: 14 }}>
+                {live.options.map((opt, i) => (
+                  <OptionRow
+                    key={opt.id ?? i}
+                    opt={opt}
+                    index={i}
+                    selected={live.selectedId === opt.id}
+                    disabled={live.phase === 'timeout'}
+                    onPress={() => opt.id != null && live.select(opt.id)}
+                    onImage={setViewer}
+                  />
+                ))}
+              </View>
+            ) : (
+              <TextInput
+                value={text}
+                onChangeText={setText}
+                editable={live.phase !== 'timeout'}
+                placeholder="Type your response…"
+                placeholderTextColor={T.mutedSoft}
+                multiline
+                style={styles.textInput}
               />
-              <Text style={styles.autoLock}>Locks automatically when the timer ends.</Text>
-            </>
-          ) : (
-            <View>
-              <View style={styles.lockedPill}>
-                <Icon.check size={14} color={ST.success} />
-                <Text style={styles.lockedPillText}>Answer locked in</Text>
-              </View>
-              {showResults ? (
-                <View style={styles.resultCard}>
-                  <Text style={styles.resultHead}>Class results · live</Text>
-                  <SurveyResult q={q} mine={answers[q.id] ?? null} tone={tone} />
-                </View>
-              ) : (
-                <View style={styles.hiddenCard}>
-                  <View style={styles.hiddenIcon}>
-                    <Icon.shield size={18} color={T.mutedSoft} />
-                  </View>
-                  <Text style={styles.hiddenTitle}>Results are hidden for this one</Text>
-                  <Text style={styles.hiddenDesc}>
-                    {sv.faculty} will share the responses with the class. Your answer was still
-                    counted.
-                  </Text>
-                </View>
-              )}
-              <View style={styles.nextRow}>
-                <PulseDot size={7} color={tone.solid} />
-                <Text style={styles.nextText}>
-                  {last ? 'Wrapping up' : 'Next question'} in {mmss(timeLeft)} · {sv.faculty} sets
-                  the pace
-                </Text>
-              </View>
+            )}
+
+            {live.phase === 'timeout' && !live.isSubmitted ? (
+              <Text style={styles.timeout}>Time&apos;s up — waiting for the next question.</Text>
+            ) : null}
+          </KeyboardAwareScrollView>
+
+          {!live.isSubmitted && live.phase !== 'timeout' ? (
+            <View style={styles.footer}>
+              <PrimaryButton
+                label="Submit"
+                tone={tone}
+                disabled={!canSubmit}
+                onPress={live.submit}
+                height={46}
+              />
             </View>
-          )}
-        </KeyboardAwareScrollView>
+          ) : null}
+        </>
       )}
+
+      {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
+
+      <LeaveLiveSheet
+        visible={confirmExit}
+        title="Leave the live poll?"
+        message="The poll is still live. If you leave now, you won't be able to respond to the remaining questions."
+        leaveLabel="Leave poll"
+        onLeave={goHome}
+        onStay={() => setConfirmExit(false)}
+      />
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
-  row5: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  // centered lobby/done body
-  centerBody: {
+  flex: { flex: 1, backgroundColor: T.bg },
+  center: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 10,
     paddingHorizontal: 24,
-    paddingBottom: 40,
   },
-  lobbyTitle: {
-    fontFamily: FONTS.serif,
-    fontSize: 26,
-    color: T.ink,
-    letterSpacing: -0.3,
-    marginTop: 20,
-  },
-  lobbyDesc: {
-    fontFamily: FONTS.sans,
-    fontSize: 13,
-    color: T.muted,
-    marginTop: 6,
-    lineHeight: 19.5,
-    maxWidth: 280,
-    textAlign: 'center',
-  },
-  pillRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 16,
-    justifyContent: 'center',
-  },
-  waitRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 26 },
-  waitText: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted },
-  doneIcon: {
-    width: 72,
-    height: 72,
-    borderRadius: 20,
-    backgroundColor: ST.successSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 18,
-  },
-  doneTitle: { fontFamily: FONTS.serif, fontSize: 24, color: T.ink },
-  doneDesc: {
-    fontFamily: FONTS.sans,
-    fontSize: 13,
-    color: T.muted,
-    marginTop: 7,
-    lineHeight: 19.5,
-    maxWidth: 290,
-    textAlign: 'center',
-  },
-  // header anon badge
-  headerBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    paddingVertical: 5,
-    paddingHorizontal: 9,
-    borderRadius: 999,
-  },
-  headerBadgeText: { fontFamily: FONTS.monoBold, fontSize: 10.5, color: '#fff' },
-  // live content
-  liveContent: { padding: 16, paddingTop: 18, paddingBottom: 26 },
-  prompt: {
-    fontFamily: FONTS.sansBold,
-    fontSize: 18,
-    color: T.ink,
-    lineHeight: 24,
-    letterSpacing: -0.2,
-    marginBottom: 18,
-  },
-  autoLock: {
-    fontFamily: FONTS.sans,
+  waitText: { fontFamily: FONTS.sans, fontSize: 13.5, color: T.muted, textAlign: 'center' },
+  qBody: { padding: 18, paddingBottom: 30 },
+  qNum: {
+    fontFamily: FONTS.monoBold,
     fontSize: 11,
-    color: T.mutedSoft,
-    textAlign: 'center',
-    marginTop: 10,
+    color: T.muted,
+    letterSpacing: 0.4,
+    marginBottom: 8,
   },
-  // options
+  qText: { fontFamily: FONTS.sans, fontSize: 16, color: T.ink, lineHeight: 24 },
+  imgLink: { fontFamily: FONTS.sansSemibold, fontSize: 12, color: ORANGE.solid, marginTop: 6 },
   optRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 11,
-    paddingVertical: 14,
-    paddingHorizontal: 15,
-    borderRadius: 13,
     borderWidth: 1.5,
-  },
-  optText: { fontSize: 14, color: T.ink, flex: 1 },
-  radio: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  radioDot: { width: 10, height: 10, borderRadius: 5 },
-  radioSm: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  radioDotSm: { width: 9, height: 9, borderRadius: 4.5 },
-  checkbox: {
-    width: 20,
-    height: 20,
-    borderRadius: 6,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  yesNo: {
-    flex: 1,
-    paddingVertical: 20,
-    borderRadius: 14,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  yesNoText: { fontFamily: FONTS.sansBold, fontSize: 16 },
-  starsRow: { flexDirection: 'row', justifyContent: 'center', gap: 8 },
-  ratingLabels: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 8,
-    paddingHorizontal: 4,
-  },
-  ratingLabel: { fontFamily: FONTS.sans, fontSize: 11, color: T.mutedSoft },
-  likert: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 11,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
     borderRadius: 12,
-    borderWidth: 1.5,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
   },
-  likertText: { fontSize: 13.5, color: T.ink, flex: 1 },
-  emojiRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 6 },
-  emojiBtn: {
-    flex: 1,
-    alignItems: 'center',
-    gap: 6,
-    paddingVertical: 12,
-    paddingHorizontal: 2,
-    borderRadius: 13,
-    borderWidth: 1.5,
-  },
-  emojiLabel: { fontFamily: FONTS.sansSemibold, fontSize: 9.5 },
-  npsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  npsCell: {
-    width: '14.2%',
-    flexGrow: 1,
-    aspectRatio: 1,
-    borderRadius: 10,
-    borderWidth: 1.5,
+  optLetter: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  npsEnds: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 8,
-    paddingHorizontal: 2,
-  },
-  numWrap: {
-    position: 'relative',
+  optText: { fontFamily: FONTS.sans, fontSize: 13.5, color: T.ink, lineHeight: 20 },
+  textInput: {
+    marginTop: 14,
+    minHeight: 96,
     borderWidth: 1.5,
-    borderRadius: 13,
-    backgroundColor: T.surface,
-  },
-  numPlaceholderWrap: {
-    ...StyleSheet.absoluteFillObject,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  cloudInput: {
-    paddingVertical: 15,
-    paddingHorizontal: 16,
-    fontFamily: FONTS.serif,
-    fontSize: 22,
-    color: T.ink,
-    backgroundColor: 'transparent',
-    textAlign: 'center',
-  },
-  cloudPlaceholder: { fontFamily: FONTS.serif, fontSize: 22, color: T.mutedSoft },
-  inputHint: {
-    fontFamily: FONTS.sans,
-    fontSize: 11,
-    color: T.mutedSoft,
-    textAlign: 'center',
-    marginTop: 7,
-  },
-  textArea: {
-    borderWidth: 1.5,
-    borderRadius: 13,
-    paddingVertical: 13,
-    paddingHorizontal: 15,
+    borderColor: T.line,
+    borderRadius: 12,
+    padding: 12,
     fontFamily: FONTS.sans,
     fontSize: 14,
     color: T.ink,
-    backgroundColor: T.surface,
-    minHeight: 96,
     textAlignVertical: 'top',
-    lineHeight: 21,
+    backgroundColor: T.surface,
   },
-  anonNote: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 7 },
-  anonNoteText: { fontFamily: FONTS.sans, fontSize: 11, color: T.mutedSoft },
-  // locked
-  lockedPill: {
+  timeout: {
+    fontFamily: FONTS.sansSemibold,
+    fontSize: 13,
+    color: ORANGE.ink,
+    marginTop: 16,
+    textAlign: 'center',
+  },
+  // answered-waiting placeholder
+  lockedChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
@@ -969,24 +371,8 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     marginBottom: 16,
   },
-  lockedPillText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: ST.success },
-  resultCard: {
-    backgroundColor: T.surface,
-    borderWidth: 1,
-    borderColor: T.line,
-    borderRadius: 14,
-    paddingVertical: 15,
-    paddingHorizontal: 16,
-  },
-  resultHead: {
-    fontFamily: FONTS.monoBold,
-    fontSize: 10,
-    color: T.muted,
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-    marginBottom: 12,
-  },
-  hiddenCard: {
+  lockedChipText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: ST.success },
+  waitCard: {
     backgroundColor: T.surfaceAlt,
     borderWidth: 1,
     borderColor: T.line,
@@ -995,7 +381,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     alignItems: 'center',
   },
-  hiddenIcon: {
+  waitCardIcon: {
     width: 40,
     height: 40,
     borderRadius: 12,
@@ -1006,50 +392,37 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 10,
   },
-  hiddenTitle: { fontFamily: FONTS.sansSemibold, fontSize: 13.5, color: T.ink },
-  hiddenDesc: {
+  waitCardHead: {
+    fontFamily: FONTS.sansSemibold,
+    fontSize: 13.5,
+    color: T.ink,
+    textAlign: 'center',
+  },
+  waitCardSub: {
     fontFamily: FONTS.sans,
     fontSize: 12,
     color: T.muted,
-    marginTop: 4,
     lineHeight: 18,
     textAlign: 'center',
+    marginTop: 4,
   },
-  nextRow: {
+  waitFooter: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
     marginTop: 16,
   },
-  nextText: { fontFamily: FONTS.sans, fontSize: 12, color: T.mutedSoft, textAlign: 'center' },
-  // result bars
-  resTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  waitFooterText: { fontFamily: FONTS.sans, fontSize: 12, color: T.mutedSoft, textAlign: 'center' },
+  footer: { paddingHorizontal: 18, paddingBottom: 18, paddingTop: 6 },
+  doneIcon: {
+    width: 66,
+    height: 66,
+    borderRadius: 33,
+    backgroundColor: ORANGE.solid,
     alignItems: 'center',
-    marginBottom: 3,
+    justifyContent: 'center',
   },
-  resLabel: { fontSize: 11.5, color: T.ink },
-  resPct: { fontFamily: FONTS.mono, fontSize: 11.5, color: T.mutedSoft },
-  resTrack: { height: 8, backgroundColor: T.surfaceAlt, borderRadius: 999, overflow: 'hidden' },
-  youTag: { paddingVertical: 1, paddingHorizontal: 6, borderRadius: 5 },
-  youTagText: { fontFamily: FONTS.monoBold, fontSize: 8.5 },
-  avgRow: { flexDirection: 'row', alignItems: 'baseline', gap: 6, marginBottom: 9 },
-  avgNum: { fontFamily: FONTS.monoBold, fontSize: 22, color: T.ink },
-  avgUnit: { fontFamily: FONTS.sans, fontSize: 11, color: T.muted },
-  emojiResRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 6 },
-  npsBar: {
-    flexDirection: 'row',
-    height: 10,
-    borderRadius: 999,
-    overflow: 'hidden',
-    marginBottom: 7,
-  },
-  npsLegend: { flexDirection: 'row', justifyContent: 'space-between' },
-  npsLegendText: { fontFamily: FONTS.mono, fontSize: 10, color: T.muted },
-  cloudWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 9, alignItems: 'center' },
-  textItem: { borderRadius: 9, paddingVertical: 8, paddingHorizontal: 11 },
-  textItemText: { fontFamily: FONTS.sans, fontSize: 12, color: T.ink, lineHeight: 17 },
-  textItemYou: { fontFamily: FONTS.monoBold, fontSize: 8.5 },
+  doneTitle: { fontFamily: FONTS.serif, fontSize: 24, color: T.ink, marginTop: 6 },
+  doneDesc: { fontFamily: FONTS.sans, fontSize: 13, color: T.muted, textAlign: 'center' },
 });

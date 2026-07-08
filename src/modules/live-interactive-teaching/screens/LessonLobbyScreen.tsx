@@ -1,36 +1,92 @@
-// Live graded lesson — lobby / "wait" screen. A separate navigation screen so
-// the host-start hand-off to the live questions is a real push transition (same
-// as Dashboard → Join Code). The faculty reveal mode chosen here is passed to
-// the live runner. Auto-advances when the host starts; "Begin" starts early.
+// Live graded lesson (assessment) — lobby / "wait" screen. Listens to the Firestore control
+// doc and auto-advances to the live runner when the faculty starts (current_question > 0). The
+// student just waits here; there's no manual "Enter" — advancing early only lands on the live
+// screen's identical waiting state, so it's driven entirely by the faculty. (Reveal mode is
+// faculty-controlled via Firestore auto_result, not chosen here.) Back exits the module.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BackHandler, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute } from '@react-navigation/native';
+import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
-import { Touchable } from '@core/components';
-
-import { LobbyBadge, PageHeader, Pill, PrimaryButton, PulseDot, ScreenWash } from '../components';
-import { LESSON } from '../data/liveTeaching';
+import { LobbyBadge, PageHeader, Pill, PulseDot, ScreenWash } from '../components';
+import { decideEntry, docId, liveApi } from '../services/liveAssessmentApi';
+import type { LiveMetaInfo, LiveQuestionDoc } from '../services/liveTypes';
 import { Icon } from '../Icons';
 import { FONTS, ORANGE, T, TEAL } from '../theme';
-import type { LessonRevealMode, LiveInteractiveTeachingStackParamList } from '../types';
+import type { LiveInteractiveTeachingStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<LiveInteractiveTeachingStackParamList>;
+type Rt = RouteProp<LiveInteractiveTeachingStackParamList, 'LessonLobby'>;
+
+type WaitReason = 'start' | 'answered' | 'timeout';
+const WAIT_COPY: Record<WaitReason, string> = {
+  start: 'Waiting for your faculty to start…',
+  answered: 'Answer locked in — waiting for your faculty…',
+  timeout: 'Waiting for your faculty to load the next question…',
+};
 
 export const LessonLobbyScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
-  const L = LESSON;
+  const { params } = useRoute<Rt>();
   const tone = TEAL;
-  const [reveal, setReveal] = useState<LessonRevealMode>(L.revealMode);
-  const revealRef = useRef(reveal);
-  revealRef.current = reveal;
+  const id = docId(params.testId, params.code);
   const started = useRef(false);
 
-  // Back (header or Android hardware) exits the whole session to the Dashboard —
-  // pops the module off the root stack (same pop as Join Code → Dashboard).
+  const [bank, setBank] = useState<LiveQuestionDoc[]>([]);
+  const [waitReason, setWaitReason] = useState<WaitReason>('start');
+  const bankRef = useRef<LiveQuestionDoc[]>([]);
+  bankRef.current = bank;
+  const lastInfoRef = useRef<LiveMetaInfo | null>(null);
+
   const goHome = useCallback((): void => {
     (navigation.getParent() as { goBack: () => void } | undefined)?.goBack();
   }, [navigation]);
+
+  const begin = useCallback((): void => {
+    if (started.current) return;
+    started.current = true;
+    navigation.replace('LessonLive', params);
+  }, [navigation, params]);
+
+  // The gate: keep the student on this lobby until there's an actionable question for THEM —
+  // enter the runner only when the current question is unanswered & still timed, or when its
+  // answer has been published (reveal). Otherwise stay here with a reason-specific message.
+  const evaluate = useCallback(
+    async (info: LiveMetaInfo | null): Promise<void> => {
+      if (!info) return;
+      if (info.status === 'completed') {
+        begin();
+        return;
+      }
+      const n = info.current_question ?? 0;
+      const q = n > 0 ? bankRef.current[n - 1] : undefined;
+      // Bank not loaded yet / not started → hold; the bank-ready effect re-runs this.
+      if (n <= 0 || !q || q.id == null) {
+        setWaitReason('start');
+        return;
+      }
+      const ans = await liveApi.readAnswer(id, q.id, params.studentId).catch(() => null);
+      // A real selection = answered; an empty timeout doc (selected_option null) is NOT.
+      const gate = decideEntry(info, bankRef.current, ans?.selected_option != null);
+      if (gate.enter) begin();
+      else setWaitReason(gate.reason);
+    },
+    [id, params.studentId, begin],
+  );
+
+  // Read the ordered question bank once (needed to map current_question → the question/timer).
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const qs = await liveApi.readQuestions(id).catch(() => []);
+      if (alive) setBank(qs);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [id]);
+
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       goHome();
@@ -39,33 +95,32 @@ export const LessonLobbyScreen = (): JSX.Element => {
     return () => sub.remove();
   }, [goHome]);
 
-  const begin = (): void => {
-    if (started.current) return;
-    started.current = true;
-    navigation.navigate('LessonLive', { reveal: revealRef.current });
-  };
-
-  // host starts the class after a beat (single fire; "Begin" can start earlier).
+  // Master listener → re-run the gate on every faculty update.
   useEffect(() => {
-    const t = setTimeout(begin, 1600);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    const unsub = liveApi.listenMeta(id, (info) => {
+      lastInfoRef.current = info;
+      void evaluate(info);
+    });
+    return () => unsub();
+  }, [id, evaluate]);
+
+  // When the bank finishes loading, replay the latest metadata through the gate (the first
+  // snapshot can beat the async bank read on a mid-session join).
+  useEffect(() => {
+    if (bank.length) void evaluate(lastInfoRef.current);
+  }, [bank, evaluate]);
 
   return (
     <View style={styles.flex}>
       <ScreenWash soft={tone.soft} />
-      <PageHeader title="Live class" subtitle={L.course} onBack={goHome} tone={tone} />
+      <PageHeader title="Live class" subtitle="Graded concept check" onBack={goHome} tone={tone} />
       <ScrollView contentContainerStyle={styles.lobbyScroll} showsVerticalScrollIndicator={false}>
         <LobbyBadge tone={tone} icon="bulb" />
-        <Text style={styles.lobbyTitle}>{L.title}</Text>
+        <Text style={styles.lobbyTitle}>{params.title}</Text>
         <Text style={styles.lobbyDesc}>
-          A graded concept check from {L.faculty}. Answer fast — each question is timed and scored.
+          A graded concept check. Answer fast — each question is timed and scored.
         </Text>
         <View style={styles.pillRow}>
-          <Pill bg={tone.soft} color={tone.ink} icon={<Icon.list size={12} color={tone.solid} />}>
-            {L.questions.length} questions
-          </Pill>
           <Pill
             bg={ORANGE.soft}
             color={ORANGE.ink}
@@ -73,66 +128,11 @@ export const LessonLobbyScreen = (): JSX.Element => {
           >
             Graded
           </Pill>
-          <Pill
-            bg={T.surfaceAlt}
-            color={T.muted}
-            icon={<Icon.users size={12} color={T.mutedSoft} />}
-          >
-            {L.participants} joined
-          </Pill>
         </View>
-
-        {/* faculty reveal setting (demo-togglable) */}
-        <View style={styles.revealCard}>
-          <Text style={styles.revealHead}>Answers revealed</Text>
-          <View style={{ flexDirection: 'row', gap: 7 }}>
-            {[
-              { k: 'immediate' as const, l: 'After each question' },
-              { k: 'end' as const, l: 'At the end' },
-            ].map((o) => {
-              const on = reveal === o.k;
-              return (
-                <Touchable
-                  key={o.k}
-                  accessibilityLabel={o.l}
-                  onPress={() => setReveal(o.k)}
-                  style={[
-                    styles.revealOpt,
-                    {
-                      borderColor: on ? tone.solid : T.line,
-                      backgroundColor: on ? tone.soft : T.surface,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={{
-                      fontFamily: FONTS.sansSemibold,
-                      fontSize: 11.5,
-                      color: on ? tone.ink : T.muted,
-                    }}
-                  >
-                    {o.l}
-                  </Text>
-                </Touchable>
-              );
-            })}
-          </View>
-          <Text style={styles.revealHint}>Your faculty chooses this — try both for the demo.</Text>
-        </View>
-
         <View style={styles.waitRow}>
           <PulseDot size={7} color={tone.solid} />
-          <Text style={styles.waitText}>Waiting for {L.faculty} to start…</Text>
+          <Text style={styles.waitText}>{WAIT_COPY[waitReason]}</Text>
         </View>
-        <PrimaryButton
-          label="Begin"
-          tone={tone}
-          trailingIcon
-          fullWidth={false}
-          onPress={begin}
-          height={42}
-          style={{ marginTop: 14 }}
-        />
       </ScrollView>
     </View>
   );
@@ -171,35 +171,6 @@ const styles = StyleSheet.create({
     marginTop: 16,
     justifyContent: 'center',
   },
-  revealCard: {
-    marginTop: 20,
-    width: '100%',
-    maxWidth: 300,
-    backgroundColor: T.surface,
-    borderWidth: 1,
-    borderColor: T.line,
-    borderRadius: 13,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-  },
-  revealHead: {
-    fontFamily: FONTS.monoBold,
-    fontSize: 10,
-    color: T.muted,
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-    marginBottom: 8,
-  },
-  revealOpt: {
-    flex: 1,
-    borderWidth: 1.5,
-    borderRadius: 10,
-    paddingVertical: 9,
-    paddingHorizontal: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  revealHint: { fontFamily: FONTS.sans, fontSize: 10, color: T.mutedSoft, marginTop: 7 },
   waitRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 22 },
   waitText: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted },
 });

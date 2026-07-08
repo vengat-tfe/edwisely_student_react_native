@@ -1,927 +1,610 @@
-// Live graded concept check — student (live) runner, 1:1 with the prototype.
-// Reached via a push from LessonLobby; runs the live questions then the results
-// page. Four question kinds, two reveal modes (after each question / at the end,
-// chosen in the lobby), and a 3-tab results page (Overview / Analysis /
-// Questions). Back / "Back to home" exit the module to the Dashboard.
+// Live graded assessment — student runner, driven ENTIRELY by Firestore via useLiveAssessment
+// (faculty-paced). Renders the one current question (HTML + image), its options (HTML + image,
+// tap image → full-screen), a countdown, submit → Firestore + REST, live score chips, the
+// correct/wrong reveal, and — on faculty "completed" — the REST results. Back exits the module.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BackHandler, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, BackHandler, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 
-import { Touchable } from '@core/components';
+import { Loader, Touchable } from '@core/components';
 
 import {
   GradientFill,
+  LeaveLiveSheet,
   LiveProgressBar,
-  MovingOn,
   PageHeader,
   PrimaryButton,
   PulseDot,
   Ring,
+  ScreenWash,
   Tabs,
-  mmss,
 } from '../components';
-import {
-  BLOOM_ORDER,
-  LESSON,
-  TF,
-  gradeLesson,
-  lessonAnsLabel,
-  lessonCorrectLabel,
-} from '../data/liveTeaching';
+import type { TabDef } from '../components';
+import { useLiveAssessment } from '../hooks/useLiveAssessment';
 import { Icon } from '../Icons';
-import { FONTS, ORANGE, ST, TEAL, T, accColor, type Tone } from '../theme';
-import type {
-  LessonAnswer,
-  LessonQuestion,
-  LessonRevealMode,
-  LiveInteractiveTeachingStackParamList,
-} from '../types';
+import { ImageViewer, isRichContent, RichText } from '../RichContent';
+import { liveApi } from '../services/liveAssessmentApi';
+import type { LiveOption, LiveResultData, LiveResultQuestion } from '../services/liveTypes';
+import type { Tone } from '../theme';
+import { FONTS, ORANGE, ST, T, TEAL } from '../theme';
+import type { LiveInteractiveTeachingStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<LiveInteractiveTeachingStackParamList>;
-type Phase = 'live' | 'results';
-type RTab = 'overview' | 'analysis' | 'questions';
+type Rt = RouteProp<LiveInteractiveTeachingStackParamList, 'LessonLive'>;
 
-const isBlank = (d: LessonAnswer): boolean =>
-  d == null || (Array.isArray(d) && d.length === 0) || (typeof d === 'string' && !d.trim());
+const letter = (i: number): string => String.fromCharCode(65 + i);
+const mmss = (s: number): string =>
+  `${Math.floor(s / 60)}:${String(Math.max(0, s % 60)).padStart(2, '0')}`;
 
-const REVEAL_MS = 3500;
-
-/* ════════ Answer input (open question) ════════ */
-const LessonAnswerInput = ({
-  q,
-  draft,
-  setDraft,
+/* ── After submit, before reveal — "answer locked" placeholder (1:1 with the prototype) ── */
+const AnsweredWaiting = ({
+  autoResult,
+  remainingSec,
   tone,
 }: {
-  q: LessonQuestion;
-  draft: LessonAnswer;
-  setDraft: (d: LessonAnswer) => void;
-  tone: Tone;
-}): JSX.Element | null => {
-  if (q.kind === 'mcq-single') {
-    return (
-      <View style={{ gap: 9 }}>
-        {(q.options ?? []).map((o, i) => {
-          const on = draft === i;
-          return (
-            <Touchable
-              key={i}
-              accessibilityLabel={o}
-              onPress={() => setDraft(i)}
-              style={[
-                styles.optRow,
-                {
-                  borderColor: on ? tone.solid : T.line,
-                  backgroundColor: on ? tone.soft : T.surface,
-                },
-              ]}
-            >
-              <View style={[styles.radio, { borderColor: on ? tone.solid : T.line }]}>
-                {on ? <View style={[styles.radioDot, { backgroundColor: tone.solid }]} /> : null}
-              </View>
-              <Text
-                style={[styles.optText, { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium }]}
-              >
-                {o}
-              </Text>
-            </Touchable>
-          );
-        })}
-      </View>
-    );
-  }
-  if (q.kind === 'true-false') {
-    return (
-      <View style={{ flexDirection: 'row', gap: 11 }}>
-        {TF.map((o, i) => {
-          const on = draft === i;
-          return (
-            <Touchable
-              key={i}
-              accessibilityLabel={o}
-              onPress={() => setDraft(i)}
-              style={[
-                styles.yesNo,
-                {
-                  borderColor: on ? tone.solid : T.line,
-                  backgroundColor: on ? tone.soft : T.surface,
-                },
-              ]}
-            >
-              <Text style={[styles.yesNoText, { color: on ? tone.ink : T.ink }]}>{o}</Text>
-            </Touchable>
-          );
-        })}
-      </View>
-    );
-  }
-  if (q.kind === 'mcq-multi') {
-    const arr = Array.isArray(draft) ? draft : [];
-    return (
-      <View style={{ gap: 9 }}>
-        {(q.options ?? []).map((o, i) => {
-          const on = arr.includes(i);
-          return (
-            <Touchable
-              key={i}
-              accessibilityLabel={o}
-              onPress={() => setDraft(on ? arr.filter((x) => x !== i) : [...arr, i])}
-              style={[
-                styles.optRow,
-                {
-                  borderColor: on ? tone.solid : T.line,
-                  backgroundColor: on ? tone.soft : T.surface,
-                },
-              ]}
-            >
-              <View
-                style={[
-                  styles.checkbox,
-                  {
-                    borderColor: on ? tone.solid : T.line,
-                    backgroundColor: on ? tone.solid : 'transparent',
-                  },
-                ]}
-              >
-                {on ? <Icon.check size={13} color="#fff" /> : null}
-              </View>
-              <Text
-                style={[styles.optText, { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium }]}
-              >
-                {o}
-              </Text>
-            </Touchable>
-          );
-        })}
-      </View>
-    );
-  }
-  if (q.kind === 'numeric') {
-    const empty = draft == null || String(draft) === '';
-    return (
-      <View>
-        {/* Centered placeholder behind a transparent input: stays visible until
-            the user types, while the empty centered field keeps the caret in the
-            CENTRE (a native placeholder on a centered input parks the iOS caret
-            off to one side). */}
-        <View style={[styles.numWrap, { borderColor: draft ? tone.solid : T.line }]}>
-          {empty ? (
-            <View pointerEvents="none" style={styles.numPlaceholderWrap}>
-              <Text style={styles.numPlaceholder}>Your answer</Text>
-            </View>
-          ) : null}
-          <TextInput
-            value={draft == null ? '' : String(draft)}
-            onChangeText={(t) => setDraft(t.replace(/[^0-9.-]/g, ''))}
-            inputMode="numeric"
-            autoFocus
-            style={styles.numInput}
-          />
-        </View>
-        <Text style={styles.inputHint}>Enter a number.</Text>
-      </View>
-    );
-  }
-  return null;
-};
-
-/* ════════ Closed-question review row ════════ */
-const ReviewOpt = ({
-  label,
-  isCorrectOpt,
-  isYours,
-}: {
-  label: string;
-  isCorrectOpt: boolean;
-  isYours: boolean;
+  autoResult: number;
+  remainingSec: number | null;
+  tone: typeof TEAL;
 }): JSX.Element => {
-  let bd: string = T.line;
-  let bg: string = T.surface;
-  let tag: string | null = null;
-  let icon: JSX.Element | null = null;
-  if (isCorrectOpt) {
-    bd = ST.success;
-    bg = ST.successSoft;
-    tag = 'Correct';
-    icon = <Icon.check size={13} color={ST.success} />;
-  } else if (isYours) {
-    bd = ST.danger;
-    bg = `${ST.danger}14`;
-    tag = 'Your answer';
-    icon = <Icon.x size={12} color={ST.danger} />;
-  }
+  const immediate = autoResult === 1;
   return (
-    <View style={[styles.reviewOpt, { borderColor: bd, backgroundColor: bg }]}>
-      <View style={{ width: 18, alignItems: 'center' }}>{icon}</View>
-      <Text
-        style={[
-          styles.reviewText,
-          { fontFamily: isCorrectOpt || isYours ? FONTS.sansSemibold : FONTS.sansMedium },
-        ]}
-      >
-        {label}
-      </Text>
-      {tag ? (
-        <Text style={[styles.reviewTag, { color: isCorrectOpt ? ST.success : ST.danger }]}>
-          {tag}
+    <View style={{ marginTop: 16 }}>
+      <View style={styles.lockedChip}>
+        <Icon.check size={14} color={ST.success} />
+        <Text style={styles.lockedChipText}>Answer locked in</Text>
+      </View>
+      <View style={styles.waitCard}>
+        <View style={styles.waitCardIcon}>
+          <Icon.clock size={18} color={T.mutedSoft} />
+        </View>
+        <Text style={styles.waitCardHead}>
+          {immediate ? 'Hang tight — the class is still answering' : 'Scores revealed at the end'}
         </Text>
-      ) : null}
+        <Text style={styles.waitCardSub}>
+          {immediate
+            ? 'The correct answer appears when the timer ends, so nobody sees it early.'
+            : 'Your faculty is showing all answers and your score on the results page once the class finishes.'}
+        </Text>
+      </View>
+      <View style={styles.waitFooter}>
+        <PulseDot size={7} color={tone.solid} />
+        <Text style={styles.waitFooterText}>
+          {remainingSec != null && remainingSec > 0
+            ? `Question closes in ${mmss(remainingSec)} · your faculty sets the pace`
+            : 'Question closed · waiting for your faculty'}
+        </Text>
+      </View>
     </View>
   );
 };
 
-/* ════════ Screen ════════ */
+/* ── One MCQ option (HTML/plain text + optional image, selection + reveal states) ── */
+const OptionRow = ({
+  opt,
+  index,
+  selected,
+  reveal,
+  disabled,
+  onPress,
+  onImage,
+}: {
+  opt: LiveOption;
+  index: number;
+  selected: boolean;
+  reveal: boolean;
+  disabled: boolean;
+  onPress: () => void;
+  onImage: (uri: string) => void;
+}): JSX.Element => {
+  const isCorrect = reveal && opt.is_answer === 1;
+  const isWrongPick = reveal && selected && opt.is_answer !== 1;
+  const border = isCorrect ? ST.success : isWrongPick ? ST.danger : selected ? TEAL.solid : T.line;
+  const bg = isCorrect
+    ? ST.successSoft
+    : isWrongPick
+      ? `${ST.danger}14`
+      : selected
+        ? TEAL.soft
+        : T.surface;
+  const name = opt.name ?? '';
+  return (
+    <Touchable
+      accessibilityLabel={`Option ${letter(index)}`}
+      disabled={disabled}
+      onPress={onPress}
+      style={[styles.optRow, { borderColor: border, backgroundColor: bg }]}
+    >
+      <View
+        style={[
+          styles.optLetter,
+          { backgroundColor: selected || isCorrect ? TEAL.solid : T.surfaceAlt },
+        ]}
+      >
+        <Text
+          style={{
+            color: selected || isCorrect ? '#fff' : T.muted,
+            fontFamily: FONTS.monoBold,
+            fontSize: 12,
+          }}
+        >
+          {letter(index)}
+        </Text>
+      </View>
+      <View style={{ flex: 1 }}>
+        {isRichContent(name) ? (
+          <RichText value={name} fontSize={13.5} />
+        ) : (
+          <Text style={styles.optText}>{name}</Text>
+        )}
+        {opt.option_image ? (
+          <Touchable
+            accessibilityLabel="View option image"
+            onPress={() => onImage(opt.option_image!)}
+          >
+            <Text style={styles.imgLink}>View image</Text>
+          </Touchable>
+        ) : null}
+      </View>
+    </Touchable>
+  );
+};
+
+/* ── One question review card (Questions tab) — 1:1 with the prototype's review card: correct/
+   wrong accent, question text, "Your answer: X" + (when wrong) "Correct: Y". The prototype's
+   topic/Bloom badges, explanation box and points are omitted — getLiveAssessmentResult returns
+   none of those. ── */
+const plain = (s: string | undefined): string => (s ?? '').replace(/<[^>]+>/g, '').trim();
+const ReviewCard = ({ q, index }: { q: LiveResultQuestion; index: number }): JSX.Element => {
+  const answered = q.selected_option_id != null && q.selected_option_id !== 0;
+  const ok = q.answer_status === 1;
+  // 3-way: correct (green ✓) · answered-wrong (red ✗) · not answered (grey dash — NOT red, since
+  // skipped ≠ wrong).
+  const accent = !answered ? T.mutedSoft : ok ? ST.success : ST.danger;
+  const badgeBg = !answered ? T.surfaceAlt : ok ? ST.successSoft : `${ST.danger}1A`;
+  const yourLabel = answered
+    ? plain(q.options.find((o) => o.option_id === q.selected_option_id)?.name) || 'Your choice'
+    : 'Not answered';
+  const correctLabel = plain(q.options.find((o) => o.is_answer === 1)?.name);
+  return (
+    <View style={[styles.revCard, { borderLeftColor: accent }]}>
+      <View style={styles.revHead}>
+        <View style={[styles.revBadge, { backgroundColor: badgeBg }]}>
+          {ok ? (
+            <Icon.check size={13} color={ST.success} />
+          ) : answered ? (
+            <Icon.x size={12} color={ST.danger} />
+          ) : (
+            <View style={styles.revDash} />
+          )}
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          {isRichContent(q.question_name ?? '') ? (
+            <RichText value={`${index + 1}. ${q.question_name}`} fontSize={12.5} />
+          ) : (
+            <Text style={styles.revQ}>
+              {index + 1}. {q.question_name}
+            </Text>
+          )}
+          <Text style={[styles.revAns, { color: accent }]}>
+            Your answer: <Text style={styles.revAnsStrong}>{yourLabel}</Text>
+          </Text>
+          {!ok && correctLabel ? (
+            <Text style={styles.revCorrect}>
+              Correct: <Text style={styles.revAnsStrong}>{correctLabel}</Text>
+            </Text>
+          ) : null}
+        </View>
+      </View>
+    </View>
+  );
+};
+
+/* ── REST results — score hero + Overview / Questions tabs (1:1 with the prototype layout,
+   adapted to the data the getLiveAssessmentResult endpoint returns). ── */
+const ResultsView = ({ data, tone }: { data: LiveResultData; tone: Tone }): JSX.Element => {
+  const s = data.student_data;
+  const [tab, setTab] = useState('overview');
+  const acc = Math.round(s.percentage_scored);
+  const msg =
+    acc >= 80
+      ? 'Excellent — you’ve got this unit down.'
+      : acc >= 50
+        ? 'Solid effort — a couple of topics to revisit.'
+        : 'Worth another pass — check the review below.';
+  const hasPercentile = typeof s.percentile === 'number' && s.percentile > 0;
+  const questions = data.questions_info ?? [];
+  const RESULT_TABS: TabDef[] = [
+    { k: 'overview', label: 'Overview' },
+    { k: 'questions', label: 'Questions', count: questions.length },
+  ];
+
+  return (
+    <View style={styles.flex}>
+      {/* Score hero */}
+      <View style={styles.heroWrap}>
+        <View style={[styles.heroCard, { borderColor: `${tone.solid}33` }]}>
+          <GradientFill from={tone.solid} to={tone.ink} />
+          <Ring value={acc} size={64} stroke={7} color="#fff" track="rgba(255,255,255,0.25)">
+            <Text style={styles.heroRingText}>{acc}%</Text>
+          </Ring>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.heroCorrect}>
+              {s.right_answered}/{s.total_questions}{' '}
+              <Text style={styles.heroCorrectSub}>correct</Text>
+            </Text>
+            <Text style={styles.heroMeta}>
+              {s.wrong_answered} wrong · {s.unattempted_questions} skipped
+            </Text>
+          </View>
+        </View>
+      </View>
+
+      <Tabs tabs={RESULT_TABS} active={tab} onChange={setTab} tone={tone} />
+
+      <ScrollView contentContainerStyle={styles.resScroll} showsVerticalScrollIndicator={false}>
+        {tab === 'overview' ? (
+          <>
+            <View
+              style={[
+                styles.msgCard,
+                { backgroundColor: tone.soft, borderColor: `${tone.solid}33` },
+              ]}
+            >
+              <Text style={[styles.msgText, { color: tone.ink }]}>{msg}</Text>
+            </View>
+            <View style={styles.tileRow}>
+              <View style={styles.tile}>
+                <Text style={styles.tileLbl}>YOU</Text>
+                <Text style={styles.tileNum}>{acc}%</Text>
+              </View>
+              <View style={styles.tile}>
+                <Text style={styles.tileLbl}>{hasPercentile ? 'PERCENTILE' : 'CORRECT'}</Text>
+                <Text style={[styles.tileNum, { color: T.muted }]}>
+                  {hasPercentile
+                    ? `${Math.round(s.percentile)}th`
+                    : `${s.right_answered}/${s.total_questions}`}
+                </Text>
+              </View>
+            </View>
+            {hasPercentile ? (
+              <View style={styles.avgRow}>
+                <PulseDot size={7} color={s.percentile >= 50 ? ST.success : ST.warning} />
+                <Text
+                  style={[styles.avgText, { color: s.percentile >= 50 ? ST.success : ST.warning }]}
+                >
+                  {s.percentile >= 50
+                    ? `Ahead of ${Math.round(s.percentile)}% of the class`
+                    : `Behind ${100 - Math.round(s.percentile)}% of the class`}
+                </Text>
+              </View>
+            ) : null}
+            <View style={styles.breakRow}>
+              <View style={styles.breakTile}>
+                <Text style={[styles.breakNum, { color: ST.success }]}>{s.right_answered}</Text>
+                <Text style={styles.breakLbl}>Correct</Text>
+              </View>
+              <View style={styles.breakTile}>
+                <Text style={[styles.breakNum, { color: ST.danger }]}>{s.wrong_answered}</Text>
+                <Text style={styles.breakLbl}>Wrong</Text>
+              </View>
+              <View style={styles.breakTile}>
+                <Text style={[styles.breakNum, { color: T.muted }]}>{s.unattempted_questions}</Text>
+                <Text style={styles.breakLbl}>Skipped</Text>
+              </View>
+            </View>
+          </>
+        ) : questions.length ? (
+          <View style={{ gap: 9 }}>
+            {questions.map((qq, i) => (
+              <ReviewCard key={qq.question_id ?? i} q={qq} index={i} />
+            ))}
+          </View>
+        ) : (
+          <Text style={styles.emptyReview}>
+            Per-question review isn’t available for this session.
+          </Text>
+        )}
+      </ScrollView>
+    </View>
+  );
+};
+
 export const LessonScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
-  const route = useRoute<RouteProp<LiveInteractiveTeachingStackParamList, 'LessonLive'>>();
-  const L = LESSON;
+  const { params } = useRoute<Rt>();
   const tone = TEAL;
-  // Reveal mode the faculty chose in the lobby (defaults to the session's).
-  const reveal: LessonRevealMode = route.params?.reveal ?? L.revealMode;
 
-  const [phase, setPhase] = useState<Phase>('live');
-  const [rtab, setRtab] = useState<RTab>('overview');
-  const [qIdx, setQIdx] = useState(0);
-  const [answers, setAnswers] = useState<Record<string, LessonAnswer>>({});
-  const [draft, setDraft] = useState<LessonAnswer>(null);
-  const [locked, setLocked] = useState(false);
-  const [timeLeft, setTimeLeft] = useState(L.questions[0]!.seconds);
-  const [transitioning, setTransitioning] = useState(false);
-  const [closed, setClosed] = useState(false);
+  const live = useLiveAssessment({
+    testId: params.testId,
+    code: params.code,
+    studentId: params.studentId,
+    student: params.student,
+  });
 
-  const q = L.questions[qIdx]!;
-  const last = qIdx + 1 >= L.questions.length;
-  const correct = gradeLesson(q, answers[q.id] ?? null);
-  const canSubmit = !isBlank(draft);
+  const [viewer, setViewer] = useState<string | null>(null);
+  const [result, setResult] = useState<LiveResultData | null>(null);
+  const [resultLoading, setResultLoading] = useState(false);
+  const [confirmExit, setConfirmExit] = useState(false);
+  const bgCountRef = useRef(0);
 
-  // Exit the whole module back to the Dashboard — pops the module off the root
-  // stack, the same pop transition as the Join Code screen → Dashboard. Used by
-  // the header back, the "Back to home" button, and Android hardware back.
   const goHome = useCallback((): void => {
     (navigation.getParent() as { goBack: () => void } | undefined)?.goBack();
   }, [navigation]);
 
-  // ⚠️ PLATFORM: Android-only — route the hardware back button to the Dashboard
-  // too (so it never lands on the now-inert wait screen). On iOS BackHandler
-  // never fires; swipe-back is disabled for this screen (routes.tsx).
+  // Back (top button OR system): once the test is over just leave; while it's live, confirm first
+  // (leaving mid-class means missing questions) via the leave sheet.
+  const requestExit = useCallback((): void => {
+    if (live.completed) {
+      goHome();
+      return;
+    }
+    setConfirmExit(true);
+  }, [live.completed, goHome]);
+
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      goHome();
+      if (confirmExit) {
+        setConfirmExit(false);
+        return true;
+      }
+      requestExit();
       return true;
     });
     return () => sub.remove();
-  }, [goHome]);
+  }, [confirmExit, requestExit]);
 
-  // Latest snapshot the countdown reads when the timer ends — kept in a ref so
-  // per-keystroke draft changes don't restart the 1s tick.
-  const latest = useRef({ draft, last, qId: q.id, reveal });
-  latest.current = { draft, last, qId: q.id, reveal };
-
-  // countdown — when it hits 0 the question CLOSES (answers stop)
+  // Anti-cheat: 2nd+ background while a question is active → auto-submit + end + exit.
   useEffect(() => {
-    if (phase !== 'live' || transitioning || closed) return undefined;
-    if (timeLeft <= 0) {
-      const { draft: d, last: ls, qId, reveal: rv } = latest.current;
-      setAnswers((a) => (qId in a ? a : { ...a, [qId]: d }));
-      if (rv === 'immediate') setClosed(true);
-      else if (ls) setPhase('results');
-      else setTransitioning(true);
-      return undefined;
-    }
-    const t = setTimeout(() => setTimeLeft((s) => s - 1), 1000);
-    return () => clearTimeout(t);
-  }, [phase, transitioning, closed, timeLeft]);
-
-  // reveal stage (immediate mode): hold the answer briefly, then move on
-  useEffect(() => {
-    if (!closed) return undefined;
-    const t = setTimeout(() => {
-      if (last) setPhase('results');
-      else {
-        setClosed(false);
-        setTransitioning(true);
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s !== 'background' && s !== 'inactive') return;
+      if (live.currentIndex <= 0 || live.completed) return;
+      bgCountRef.current += 1;
+      if (bgCountRef.current >= 2) {
+        void live.end(true, true).then(goHome);
       }
-    }, REVEAL_MS);
-    return () => clearTimeout(t);
-  }, [closed, last]);
+    });
+    return () => sub.remove();
+  }, [live, goHome]);
 
+  // On faculty completion → fetch REST results (once).
   useEffect(() => {
-    if (!transitioning) return undefined;
-    const t = setTimeout(() => {
-      setQIdx((i) => i + 1);
-      setDraft(null);
-      setLocked(false);
-      setClosed(false);
-      setTimeLeft(L.questions[qIdx + 1]!.seconds);
-      setTransitioning(false);
-    }, 1400);
-    return () => clearTimeout(t);
-  }, [transitioning, qIdx, L.questions]);
+    if (!live.completed || result || resultLoading) return;
+    setResultLoading(true);
+    void liveApi
+      .getResult(params.testId)
+      .then((r) => setResult(r?.data ?? null))
+      .catch(() => undefined)
+      .finally(() => setResultLoading(false));
+  }, [live.completed, result, resultLoading, params.testId]);
 
-  const submit = (): void => {
-    setAnswers((a) => ({ ...a, [q.id]: draft }));
-    setLocked(true);
-  };
+  const q = live.question;
+  const canSubmit = !live.isSubmitted && !live.isReveal && live.selectedId != null;
+  const answered = live.selectedId != null;
+  const answeredCorrect =
+    answered && live.options.find((o) => o.id === live.selectedId)?.is_answer === 1;
+  // Reveal outcome: correct (green) · wrong (red) · not answered (grey — "No answer", not "Not quite").
+  const revealTone = !answered ? T.mutedSoft : answeredCorrect ? ST.success : ST.danger;
+  const revealLabel = !answered
+    ? 'Time’s up — no answer submitted'
+    : answeredCorrect
+      ? 'Correct'
+      : 'Not quite';
+  // Last question → the faculty ends (not advances) next, so the wait copy differs.
+  const isLast = live.total > 0 && live.currentIndex >= live.total;
 
-  /* ── Results ── */
-  if (phase === 'results') {
-    const nCorrect = L.questions.filter((qq) => gradeLesson(qq, answers[qq.id] ?? null)).length;
-    const score = L.questions.reduce(
-      (s, qq) => s + (gradeLesson(qq, answers[qq.id] ?? null) ? qq.points : 0),
-      0,
-    );
-    const maxScore = L.questions.reduce((s, qq) => s + qq.points, 0);
-    const acc = Math.round((nCorrect / L.questions.length) * 100);
-    const msg =
-      acc >= 80
-        ? 'Excellent — you’ve got this unit down.'
-        : acc >= 50
-          ? 'Solid effort — a couple of topics to revisit.'
-          : 'Worth another pass — check the explanations below.';
-    const groupBy = (
-      key: 'topic' | 'bloom',
-      order?: readonly string[],
-    ): { k: string; total: number; correct: number }[] => {
-      const m: Record<string, { k: string; total: number; correct: number }> = {};
-      L.questions.forEach((qq) => {
-        const k = qq[key];
-        if (!m[k]) m[k] = { k, total: 0, correct: 0 };
-        m[k]!.total += 1;
-        if (gradeLesson(qq, answers[qq.id] ?? null)) m[k]!.correct += 1;
-      });
-      const arr = Object.values(m);
-      return order ? arr.sort((a, b) => order.indexOf(a.k) - order.indexOf(b.k)) : arr;
-    };
-    const topics = groupBy('topic');
-    const blooms = groupBy('bloom', BLOOM_ORDER);
-    const classAvg = 68;
-    const weakest = [...topics].sort((a, b) => a.correct / a.total - b.correct / b.total)[0];
-    const RTABS = [
-      { k: 'overview', label: 'Overview' },
-      { k: 'analysis', label: 'Analysis' },
-      { k: 'questions', label: 'Questions', count: L.questions.length },
-    ];
-    const analysisRow = (label: string, c: number, total: number): JSX.Element => {
-      const p = Math.round((c / total) * 100);
-      const col = accColor(p);
-      return (
-        <View key={label} style={{ marginBottom: 11 }}>
-          <View style={styles.aRowTop}>
-            <Text style={styles.aRowLabel}>{label}</Text>
-            <Text style={styles.aRowMeta}>
-              {c}/{total} · <Text style={{ fontFamily: FONTS.monoBold, color: col }}>{p}%</Text>
-            </Text>
-          </View>
-          <View style={styles.aTrack}>
-            <View
-              style={{ width: `${p}%`, height: '100%', borderRadius: 999, backgroundColor: col }}
-            />
-          </View>
-        </View>
-      );
-    };
-
+  // ── Completed → results ──
+  if (live.completed) {
     return (
-      <View style={[styles.flex, { backgroundColor: T.bg }]}>
-        <PageHeader
-          title="Results"
-          subtitle={`${L.title} · ${L.faculty}`}
-          onBack={goHome}
-          tone={tone}
-        />
-        {/* persistent score hero */}
-        <View style={styles.heroWrap}>
-          <View style={styles.heroCard}>
-            <GradientFill from={tone.solid} to={tone.ink} />
-            <Ring value={acc} size={64} stroke={7} color="#fff" track="rgba(255,255,255,0.25)">
-              <Text style={styles.heroRingText}>{acc}%</Text>
-            </Ring>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.heroBig}>
-                {nCorrect}/{L.questions.length} <Text style={styles.heroBigSub}>correct</Text>
-              </Text>
-              <Text style={styles.heroSub}>
-                {score} of {maxScore} points · +{score} XP
-              </Text>
-            </View>
-          </View>
+      <View style={styles.flex}>
+        <ScreenWash soft={tone.soft} />
+        <PageHeader title="Results" subtitle={params.title} onBack={goHome} tone={tone} />
+        {result ? (
+          <ResultsView data={result} tone={tone} />
+        ) : (
+          <Loader label={resultLoading ? 'Loading your results…' : 'Test ended'} />
+        )}
+        <View style={styles.footer}>
+          <PrimaryButton label="Back to home" tone={tone} onPress={goHome} height={46} />
         </View>
-        <Tabs tabs={RTABS} active={rtab} onChange={(k) => setRtab(k as RTab)} tone={tone} />
-        <ScrollView
-          contentContainerStyle={styles.resultsScroll}
-          showsVerticalScrollIndicator={false}
-        >
-          {rtab === 'overview' ? (
-            <>
-              <View
-                style={[
-                  styles.msgCard,
-                  { backgroundColor: tone.soft, borderColor: `${tone.solid}33` },
-                ]}
-              >
-                <Text style={[styles.msgText, { color: tone.ink }]}>{msg}</Text>
-              </View>
-              <View style={styles.cmpGrid}>
-                <View style={styles.cmpCard}>
-                  <Text style={styles.cmpLabel}>You</Text>
-                  <Text style={[styles.cmpNum, { color: T.ink }]}>{acc}%</Text>
-                </View>
-                <View style={styles.cmpCard}>
-                  <Text style={styles.cmpLabel}>Class average</Text>
-                  <Text style={[styles.cmpNum, { color: T.muted }]}>{classAvg}%</Text>
-                </View>
-              </View>
-              <View style={styles.cmpLineRow}>
-                {acc >= classAvg ? (
-                  <>
-                    <Icon.arrowUp size={13} color={ST.success} />
-                    <Text style={[styles.cmpLineText, { color: ST.success }]}>
-                      {acc - classAvg} pts above the class average
-                    </Text>
-                  </>
-                ) : (
-                  <>
-                    <Icon.arrowDown size={13} color={ST.warning} />
-                    <Text style={[styles.cmpLineText, { color: ST.warning }]}>
-                      {classAvg - acc} pts below the class average
-                    </Text>
-                  </>
-                )}
-              </View>
-              {weakest && weakest.correct / weakest.total < 1 ? (
-                <View style={styles.focusCard}>
-                  <View style={styles.focusIcon}>
-                    <Icon.target size={16} color={ORANGE.solid} />
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.focusTitle}>Focus next on {weakest.k}</Text>
-                    <Text style={styles.focusDesc}>
-                      Your weakest topic here — {weakest.correct}/{weakest.total} correct.
-                    </Text>
-                  </View>
-                </View>
-              ) : null}
-            </>
-          ) : null}
-
-          {rtab === 'analysis' ? (
-            <>
-              <View>
-                <Text style={styles.secLabel}>Topic analysis</Text>
-                <View style={styles.analysisCard}>
-                  {topics.map((t) => analysisRow(t.k, t.correct, t.total))}
-                </View>
-                <Text style={styles.secCaption}>Where you stand on each topic covered.</Text>
-              </View>
-              <View>
-                <Text style={styles.secLabel}>Bloom&apos;s level analysis</Text>
-                <View style={styles.analysisCard}>
-                  {blooms.map((b) => analysisRow(b.k, b.correct, b.total))}
-                </View>
-                <Text style={styles.secCaption}>
-                  How you did across cognitive levels — recall vs. applying concepts.
-                </Text>
-              </View>
-            </>
-          ) : null}
-
-          {rtab === 'questions' ? (
-            <View style={{ gap: 9 }}>
-              {L.questions.map((qq, i) => {
-                const ok = gradeLesson(qq, answers[qq.id] ?? null);
-                return (
-                  <View key={qq.id} style={styles.qReviewCard}>
-                    {/* Filled left stripe (clipped by the card radius) — reliable on
-                        Android, where a coloured borderLeft + borderRadius doesn't render. */}
-                    <View
-                      style={[
-                        styles.qReviewStripe,
-                        { backgroundColor: ok ? ST.success : ST.danger },
-                      ]}
-                    />
-                    <View style={styles.qReviewBody}>
-                      <View
-                        style={[
-                          styles.qReviewMark,
-                          { backgroundColor: ok ? ST.successSoft : `${ST.danger}1A` },
-                        ]}
-                      >
-                        {ok ? (
-                          <Icon.check size={13} color={ST.success} />
-                        ) : (
-                          <Icon.x size={12} color={ST.danger} />
-                        )}
-                      </View>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <View style={styles.qReviewTags}>
-                          <View style={[styles.tag, { backgroundColor: TEAL.soft }]}>
-                            <Text style={[styles.tagText, { color: TEAL.ink }]}>{qq.topic}</Text>
-                          </View>
-                          <View style={[styles.tag, { backgroundColor: ORANGE.soft }]}>
-                            <Text style={[styles.tagText, { color: ORANGE.ink }]}>{qq.bloom}</Text>
-                          </View>
-                        </View>
-                        <Text style={styles.qReviewPrompt}>
-                          {i + 1}. {qq.prompt}
-                        </Text>
-                        <Text style={[styles.qReviewAns, { color: ok ? ST.success : ST.danger }]}>
-                          Your answer:{' '}
-                          <Text style={{ fontFamily: FONTS.sansBold }}>
-                            {lessonAnsLabel(qq, answers[qq.id] ?? null)}
-                          </Text>
-                        </Text>
-                        {!ok ? (
-                          <Text style={[styles.qReviewAns, { color: ST.success }]}>
-                            Correct:{' '}
-                            <Text style={{ fontFamily: FONTS.sansBold }}>
-                              {lessonCorrectLabel(qq)}
-                            </Text>
-                          </Text>
-                        ) : null}
-                        <Text style={styles.qReviewExplain}>{qq.explain}</Text>
-                      </View>
-                      <Text style={[styles.qReviewPts, { color: ok ? ST.success : T.mutedSoft }]}>
-                        {ok ? `+${qq.points}` : '0'}
-                      </Text>
-                    </View>
-                  </View>
-                );
-              })}
-            </View>
-          ) : null}
-
-          <PrimaryButton
-            label="Back to home"
-            tone={tone}
-            trailingIcon
-            onPress={goHome}
-            height={46}
-            style={{ marginTop: 16 }}
-          />
-        </ScrollView>
       </View>
     );
   }
 
-  /* ── Live ── */
+  // ── Waiting / timeout / live ──
   return (
-    <View style={[styles.flex, { backgroundColor: T.bg }]}>
-      <PageHeader
-        title={L.title}
-        subtitle={`${L.faculty} · ${L.course}`}
-        onBack={goHome}
-        tone={tone}
-        right={
-          <View style={styles.headerBadge}>
-            <Icon.target size={11} color="#fff" />
-            <Text style={styles.headerBadgeText}>Graded</Text>
-          </View>
-        }
-      />
-      <LiveProgressBar qIdx={qIdx} total={L.questions.length} timeLeft={timeLeft} tone={tone} />
+    <View style={styles.flex}>
+      <ScreenWash soft={tone.soft} />
+      <PageHeader title={params.title} subtitle="Live class" onBack={requestExit} tone={tone} />
 
-      {transitioning ? (
-        <MovingOn faculty={L.faculty} nextNum={qIdx + 2} total={L.questions.length} tone={tone} />
+      {live.phase === 'waiting' || !q ? (
+        <View style={styles.center}>
+          <PulseDot size={8} color={tone.solid} />
+          <Text style={styles.waitText}>Please wait for your faculty to start…</Text>
+        </View>
       ) : (
-        <KeyboardAwareScrollView
-          bottomOffset={24}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={styles.liveContent}
-        >
-          <View style={styles.pointsBadge}>
-            <Icon.zap size={11} color={ORANGE.ink} />
-            <Text style={styles.pointsText}>{q.points} points</Text>
-          </View>
-          <Text style={styles.prompt}>{q.prompt}</Text>
+        <>
+          <LiveProgressBar
+            qIdx={live.currentIndex - 1}
+            total={live.total}
+            timeLeft={live.remainingSec ?? 0}
+            tone={tone}
+          />
+          <ScrollView contentContainerStyle={styles.qBody} showsVerticalScrollIndicator={false}>
+            <Text style={styles.qNum}>Question {live.currentIndex}</Text>
+            {isRichContent(q.name ?? '') ? (
+              <RichText value={q.name ?? ''} fontSize={16} />
+            ) : (
+              <Text style={styles.qText}>{q.name}</Text>
+            )}
+            {q.question_image ? (
+              <Touchable
+                accessibilityLabel="View question image"
+                onPress={() => setViewer(q.question_image!)}
+                style={styles.qImgBtn}
+              >
+                <Text style={styles.imgLink}>View question image</Text>
+              </Touchable>
+            ) : null}
 
-          {/* Answering — open question */}
-          {!locked && !closed ? (
-            <>
-              <LessonAnswerInput q={q} draft={draft} setDraft={setDraft} tone={tone} />
+            {live.isReveal ? (
+              /* ── Reveal (immediate mode) — correct/wrong + review + why ── */
+              <View style={{ marginTop: 14 }}>
+                <View
+                  style={[
+                    styles.revealChip,
+                    { backgroundColor: !answered ? T.surfaceAlt : `${revealTone}14` },
+                  ]}
+                >
+                  {answeredCorrect ? (
+                    <Icon.check size={15} color={ST.success} />
+                  ) : answered ? (
+                    <Icon.x size={14} color={ST.danger} />
+                  ) : (
+                    <Icon.clock size={14} color={T.mutedSoft} />
+                  )}
+                  <Text style={[styles.revealChipText, { color: revealTone }]}>{revealLabel}</Text>
+                </View>
+                <View style={{ gap: 8 }}>
+                  {live.options.map((opt, i) => (
+                    <OptionRow
+                      key={opt.id ?? i}
+                      opt={opt}
+                      index={i}
+                      selected={live.selectedId === opt.id}
+                      reveal
+                      disabled
+                      onPress={() => undefined}
+                      onImage={setViewer}
+                    />
+                  ))}
+                </View>
+                {q.presentation_notes ? (
+                  <View style={styles.whyCard}>
+                    <Text style={styles.whyText}>
+                      <Text style={styles.whyLabel}>Why: </Text>
+                      {q.presentation_notes.replace(/<[^>]+>/g, '')}
+                    </Text>
+                  </View>
+                ) : null}
+                <View style={styles.waitFooter}>
+                  <PulseDot size={7} color={tone.solid} />
+                  <Text style={styles.waitFooterText}>
+                    {isLast
+                      ? 'Waiting for your faculty to end the assessment…'
+                      : 'Waiting for your faculty to continue…'}
+                  </Text>
+                </View>
+              </View>
+            ) : live.isSubmitted ? (
+              /* ── Answered, waiting (immediate vs end placeholder) ── */
+              <AnsweredWaiting
+                autoResult={live.autoResult}
+                remainingSec={live.remainingSec}
+                tone={tone}
+              />
+            ) : (
+              /* ── Answering — selectable options ── */
+              <>
+                <View style={{ gap: 8, marginTop: 14 }}>
+                  {live.options.map((opt, i) => (
+                    <OptionRow
+                      key={opt.id ?? i}
+                      opt={opt}
+                      index={i}
+                      selected={live.selectedId === opt.id}
+                      reveal={false}
+                      disabled={live.phase === 'timeout'}
+                      onPress={() => opt.id != null && live.select(opt.id)}
+                      onImage={setViewer}
+                    />
+                  ))}
+                </View>
+                <Text style={styles.autoLockHint}>
+                  {live.phase === 'timeout'
+                    ? 'Time’s up · waiting for your faculty to move on.'
+                    : 'Locks automatically when the timer ends.'}
+                </Text>
+              </>
+            )}
+          </ScrollView>
+
+          {!live.isReveal && !live.isSubmitted && live.phase !== 'timeout' ? (
+            <View style={styles.footer}>
               <PrimaryButton
                 label="Submit answer"
                 tone={tone}
-                trailingIcon
                 disabled={!canSubmit}
-                onPress={submit}
+                onPress={live.submit}
                 height={46}
-                style={{ marginTop: 22 }}
               />
-              <Text style={styles.autoLock}>Locks automatically when the timer ends.</Text>
-            </>
-          ) : null}
-
-          {/* Locked but question still open — never reveal yet */}
-          {locked && !closed ? (
-            <View>
-              <View style={styles.lockedPill}>
-                <Icon.check size={14} color={ST.success} />
-                <Text style={styles.lockedPillText}>Answer locked in</Text>
-              </View>
-              <View style={styles.waitCard}>
-                <View style={styles.waitIcon}>
-                  <Icon.clock size={18} color={T.mutedSoft} />
-                </View>
-                <Text style={styles.waitCardTitle}>
-                  {reveal === 'immediate'
-                    ? 'Hang tight — the class is still answering'
-                    : 'Scores revealed at the end'}
-                </Text>
-                <Text style={styles.waitCardDesc}>
-                  {reveal === 'immediate'
-                    ? 'The correct answer appears when the timer ends, so nobody sees it early.'
-                    : `${L.faculty} is showing all answers and your score on the results page once the class finishes.`}
-                </Text>
-              </View>
-              <View style={styles.nextRow}>
-                <PulseDot size={7} color={tone.solid} />
-                <Text style={styles.nextText}>
-                  Question closes in {mmss(timeLeft)} · {L.faculty} sets the pace
-                </Text>
-              </View>
             </View>
           ) : null}
-
-          {/* Question closed — reveal the answer (immediate mode) */}
-          {closed ? (
-            <View>
-              <View
-                style={[
-                  styles.resultPill,
-                  { backgroundColor: correct ? ST.successSoft : `${ST.danger}14` },
-                ]}
-              >
-                {correct ? (
-                  <Icon.check size={15} color={ST.success} />
-                ) : (
-                  <Icon.x size={14} color={ST.danger} />
-                )}
-                <Text style={[styles.resultPillText, { color: correct ? ST.success : ST.danger }]}>
-                  {correct ? `Correct · +${q.points}` : 'Not quite'}
-                </Text>
-              </View>
-
-              {q.kind === 'mcq-single' || q.kind === 'true-false' ? (
-                <View style={{ gap: 8 }}>
-                  {(q.kind === 'true-false' ? [...TF] : (q.options ?? [])).map((o, i) => (
-                    <ReviewOpt
-                      key={i}
-                      label={o}
-                      isCorrectOpt={i === (q.correct as number)}
-                      isYours={answers[q.id] === i && i !== (q.correct as number)}
-                    />
-                  ))}
-                </View>
-              ) : null}
-
-              {q.kind === 'mcq-multi' ? (
-                <View style={{ gap: 8 }}>
-                  {(q.options ?? []).map((o, i) => (
-                    <ReviewOpt
-                      key={i}
-                      label={o}
-                      isCorrectOpt={(q.correct as number[]).includes(i)}
-                      isYours={
-                        (Array.isArray(answers[q.id]) ? (answers[q.id] as number[]) : []).includes(
-                          i,
-                        ) && !(q.correct as number[]).includes(i)
-                      }
-                    />
-                  ))}
-                </View>
-              ) : null}
-
-              {q.kind === 'numeric' ? (
-                <View style={{ flexDirection: 'row', gap: 9 }}>
-                  <View
-                    style={[
-                      styles.numBox,
-                      {
-                        borderColor: correct ? ST.success : ST.danger,
-                        backgroundColor: correct ? ST.successSoft : `${ST.danger}14`,
-                      },
-                    ]}
-                  >
-                    <Text style={styles.numBoxLabel}>YOUR ANSWER</Text>
-                    <Text style={[styles.numBoxVal, { color: T.ink }]}>
-                      {lessonAnsLabel(q, answers[q.id] ?? null)}
-                    </Text>
-                  </View>
-                  {!correct ? (
-                    <View
-                      style={[
-                        styles.numBox,
-                        { borderColor: ST.success, backgroundColor: ST.successSoft },
-                      ]}
-                    >
-                      <Text style={styles.numBoxLabel}>CORRECT</Text>
-                      <Text style={[styles.numBoxVal, { color: ST.success }]}>{q.answer}</Text>
-                    </View>
-                  ) : null}
-                </View>
-              ) : null}
-
-              <View
-                style={[
-                  styles.whyCard,
-                  { backgroundColor: tone.soft, borderColor: `${tone.solid}33` },
-                ]}
-              >
-                <Text style={styles.whyText}>
-                  <Text style={{ fontFamily: FONTS.sansBold, color: tone.ink }}>Why: </Text>
-                  {q.explain}
-                </Text>
-              </View>
-              <View style={styles.nextRow}>
-                <PulseDot size={7} color={tone.solid} />
-                <Text style={styles.nextText}>
-                  Question closed · {last ? 'wrapping up' : `${L.faculty} is moving on`}…
-                </Text>
-              </View>
-            </View>
-          ) : null}
-        </KeyboardAwareScrollView>
+        </>
       )}
+
+      {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
+
+      <LeaveLiveSheet
+        visible={confirmExit}
+        title="Leave the live class?"
+        message="The class is still live. If you leave now, you'll miss the remaining questions."
+        leaveLabel="Leave class"
+        onLeave={goHome}
+        onStay={() => setConfirmExit(false)}
+      />
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
-  // lobby
-  lobbyScroll: {
-    flexGrow: 1,
+  flex: { flex: 1, backgroundColor: T.bg },
+  center: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 12,
     paddingHorizontal: 24,
-    paddingVertical: 24,
   },
-  lobbyTitle: {
-    fontFamily: FONTS.serif,
-    fontSize: 26,
-    color: T.ink,
-    letterSpacing: -0.3,
-    marginTop: 18,
-    textAlign: 'center',
-  },
-  lobbyDesc: {
-    fontFamily: FONTS.sans,
-    fontSize: 13,
-    color: T.muted,
-    marginTop: 6,
-    lineHeight: 19.5,
-    maxWidth: 290,
-    textAlign: 'center',
-  },
-  pillRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 16,
-    justifyContent: 'center',
-  },
-  revealCard: {
-    marginTop: 20,
-    width: '100%',
-    maxWidth: 300,
-    backgroundColor: T.surface,
-    borderWidth: 1,
-    borderColor: T.line,
-    borderRadius: 13,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-  },
-  revealHead: {
+  waitText: { fontFamily: FONTS.sans, fontSize: 13.5, color: T.muted, textAlign: 'center' },
+  qBody: { padding: 18, paddingBottom: 30 },
+  qNum: {
     fontFamily: FONTS.monoBold,
-    fontSize: 10,
+    fontSize: 11,
     color: T.muted,
     letterSpacing: 0.4,
-    textTransform: 'uppercase',
     marginBottom: 8,
   },
-  revealOpt: {
-    flex: 1,
+  qText: { fontFamily: FONTS.sans, fontSize: 16, color: T.ink, lineHeight: 24 },
+  qImgBtn: { marginTop: 10 },
+  imgLink: { fontFamily: FONTS.sansSemibold, fontSize: 12, color: ORANGE.solid, marginTop: 6 },
+  optRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
     borderWidth: 1.5,
-    borderRadius: 10,
-    paddingVertical: 9,
-    paddingHorizontal: 6,
+    borderRadius: 12,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+  },
+  optLetter: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  revealHint: { fontFamily: FONTS.sans, fontSize: 10, color: T.mutedSoft, marginTop: 7 },
-  waitRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 22 },
-  waitText: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted },
-  // header badge
-  headerBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    paddingVertical: 5,
-    paddingHorizontal: 9,
-    borderRadius: 999,
-  },
-  headerBadgeText: { fontFamily: FONTS.monoBold, fontSize: 10.5, color: '#fff' },
-  // live content
-  liveContent: { padding: 16, paddingTop: 18, paddingBottom: 26 },
-  pointsBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    alignSelf: 'flex-start',
-    backgroundColor: ORANGE.soft,
-    paddingVertical: 3,
-    paddingHorizontal: 9,
-    borderRadius: 999,
-    marginBottom: 10,
-  },
-  pointsText: { fontFamily: FONTS.monoBold, fontSize: 10, color: ORANGE.ink },
-  prompt: {
-    fontFamily: FONTS.sansBold,
-    fontSize: 18,
-    color: T.ink,
-    lineHeight: 24,
-    letterSpacing: -0.2,
-    marginBottom: 18,
-  },
-  autoLock: {
+  optText: { fontFamily: FONTS.sans, fontSize: 13.5, color: T.ink, lineHeight: 20 },
+  autoLockHint: {
     fontFamily: FONTS.sans,
     fontSize: 11,
     color: T.mutedSoft,
     textAlign: 'center',
     marginTop: 10,
   },
-  // options
-  optRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 11,
-    paddingVertical: 14,
-    paddingHorizontal: 15,
-    borderRadius: 13,
-    borderWidth: 1.5,
-  },
-  optText: { fontSize: 14, color: T.ink, flex: 1 },
-  radio: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  radioDot: { width: 10, height: 10, borderRadius: 5 },
-  checkbox: {
-    width: 20,
-    height: 20,
-    borderRadius: 6,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  yesNo: {
-    flex: 1,
-    paddingVertical: 20,
-    borderRadius: 14,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  yesNoText: { fontFamily: FONTS.sansBold, fontSize: 16 },
-  numWrap: {
-    position: 'relative',
-    borderWidth: 1.5,
-    borderRadius: 13,
-    backgroundColor: T.surface,
-  },
-  numInput: {
-    paddingVertical: 15,
-    paddingHorizontal: 16,
-    fontFamily: FONTS.monoBold,
-    fontSize: 22,
-    color: T.ink,
-    backgroundColor: 'transparent',
-    textAlign: 'center',
-  },
-  numPlaceholderWrap: {
-    ...StyleSheet.absoluteFillObject,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  numPlaceholder: { fontFamily: FONTS.monoBold, fontSize: 22, color: T.mutedSoft },
-  inputHint: {
-    fontFamily: FONTS.sans,
-    fontSize: 11,
-    color: T.mutedSoft,
-    textAlign: 'center',
-    marginTop: 7,
-  },
-  // locked open
-  lockedPill: {
+  // answered-waiting placeholder
+  lockedChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
@@ -932,7 +615,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     marginBottom: 16,
   },
-  lockedPillText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: ST.success },
+  lockedChipText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: ST.success },
   waitCard: {
     backgroundColor: T.surfaceAlt,
     borderWidth: 1,
@@ -942,7 +625,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     alignItems: 'center',
   },
-  waitIcon: {
+  waitCardIcon: {
     width: 40,
     height: 40,
     borderRadius: 12,
@@ -953,30 +636,30 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 10,
   },
-  waitCardTitle: {
+  waitCardHead: {
     fontFamily: FONTS.sansSemibold,
     fontSize: 13.5,
     color: T.ink,
     textAlign: 'center',
   },
-  waitCardDesc: {
+  waitCardSub: {
     fontFamily: FONTS.sans,
     fontSize: 12,
     color: T.muted,
-    marginTop: 4,
     lineHeight: 18,
     textAlign: 'center',
+    marginTop: 4,
   },
-  nextRow: {
+  waitFooter: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
     marginTop: 16,
   },
-  nextText: { fontFamily: FONTS.sans, fontSize: 12, color: T.mutedSoft, textAlign: 'center' },
-  // closed reveal
-  resultPill: {
+  waitFooterText: { fontFamily: FONTS.sans, fontSize: 12, color: T.mutedSoft, textAlign: 'center' },
+  // reveal
+  revealChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
@@ -985,63 +668,52 @@ const styles = StyleSheet.create({
     paddingHorizontal: 13,
     borderRadius: 999,
     marginBottom: 14,
+    marginTop: 14,
   },
-  resultPillText: { fontFamily: FONTS.sansBold, fontSize: 13 },
-  reviewOpt: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 11,
-    paddingHorizontal: 13,
-    borderRadius: 11,
-    borderWidth: 1.5,
-  },
-  reviewText: { flex: 1, fontSize: 13.5, color: T.ink },
-  reviewTag: { fontFamily: FONTS.monoBold, fontSize: 8.5, textTransform: 'uppercase' },
-  numBox: {
-    flex: 1,
-    paddingVertical: 11,
-    paddingHorizontal: 13,
-    borderRadius: 11,
-    borderWidth: 1.5,
-    alignItems: 'center',
-  },
-  numBoxLabel: { fontFamily: FONTS.mono, fontSize: 9, color: T.mutedSoft },
-  numBoxVal: { fontFamily: FONTS.monoBold, fontSize: 18, marginTop: 2 },
+  revealChipText: { fontFamily: FONTS.sansBold, fontSize: 13 },
   whyCard: {
+    backgroundColor: TEAL.soft,
     borderWidth: 1,
+    borderColor: `${TEAL.solid}33`,
     borderRadius: 10,
     paddingVertical: 11,
     paddingHorizontal: 12,
     marginTop: 12,
   },
-  whyText: { fontFamily: FONTS.sans, fontSize: 12, color: T.muted, lineHeight: 18.5 },
-  // results hero
+  whyText: { fontFamily: FONTS.sans, fontSize: 12, color: T.muted, lineHeight: 19 },
+  whyLabel: { fontFamily: FONTS.sansSemibold, color: TEAL.ink },
+  footer: { paddingHorizontal: 18, paddingBottom: 18, paddingTop: 6 },
+  // ── Results: score hero ──
   heroWrap: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 12 },
   heroCard: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 16,
     borderRadius: 16,
+    borderWidth: 1,
     overflow: 'hidden',
     paddingVertical: 16,
     paddingHorizontal: 18,
   },
   heroRingText: { fontFamily: FONTS.monoBold, fontSize: 18, color: '#fff' },
-  heroBig: { fontFamily: FONTS.monoBold, fontSize: 21, color: '#fff', letterSpacing: -0.4 },
-  heroBigSub: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: 'rgba(255,255,255,0.85)' },
-  heroSub: {
+  heroCorrect: { fontFamily: FONTS.monoBold, fontSize: 21, color: '#fff', letterSpacing: -0.4 },
+  heroCorrectSub: {
+    fontFamily: FONTS.sansSemibold,
+    fontSize: 12.5,
+    color: 'rgba(255,255,255,0.85)',
+  },
+  heroMeta: {
     fontFamily: FONTS.sans,
     fontSize: 11.5,
     color: 'rgba(255,255,255,0.92)',
     marginTop: 3,
   },
-  // results scroll
-  resultsScroll: { padding: 16, paddingBottom: 26, gap: 16 },
+  // ── Results: tab content ──
+  resScroll: { padding: 16, paddingBottom: 26, gap: 16 },
   msgCard: { borderWidth: 1, borderRadius: 13, paddingVertical: 13, paddingHorizontal: 15 },
   msgText: { fontFamily: FONTS.sansMedium, fontSize: 13, lineHeight: 19 },
-  cmpGrid: { flexDirection: 'row', gap: 9 },
-  cmpCard: {
+  tileRow: { flexDirection: 'row', gap: 9 },
+  tile: {
     flex: 1,
     backgroundColor: T.surface,
     borderWidth: 1,
@@ -1051,117 +723,61 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     alignItems: 'center',
   },
-  cmpLabel: {
+  tileLbl: {
     fontFamily: FONTS.mono,
     fontSize: 9,
     color: T.mutedSoft,
-    textTransform: 'uppercase',
     letterSpacing: 0.3,
   },
-  cmpNum: { fontFamily: FONTS.monoBold, fontSize: 20, marginTop: 3 },
-  cmpLineRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 2 },
-  cmpLineText: { fontFamily: FONTS.sansSemibold, fontSize: 12 },
-  focusCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 11,
-    backgroundColor: T.surface,
-    borderWidth: 1,
-    borderColor: T.line,
-    borderRadius: 13,
-    paddingVertical: 13,
-    paddingHorizontal: 15,
-  },
-  focusIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    backgroundColor: ORANGE.soft,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  focusTitle: { fontFamily: FONTS.sansBold, fontSize: 12.5, color: T.ink },
-  focusDesc: { fontFamily: FONTS.sans, fontSize: 11.5, color: T.muted, marginTop: 1 },
-  // analysis
-  secLabel: {
-    fontFamily: FONTS.monoBold,
-    fontSize: 10,
-    color: T.muted,
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-    marginBottom: 9,
-  },
-  secCaption: {
-    fontFamily: FONTS.sans,
-    fontSize: 10.5,
-    color: T.mutedSoft,
-    marginTop: 7,
-    paddingLeft: 2,
-  },
-  analysisCard: {
-    backgroundColor: T.surface,
-    borderWidth: 1,
-    borderColor: T.line,
-    borderRadius: 14,
-    paddingTop: 14,
-    paddingHorizontal: 15,
-    paddingBottom: 4,
-  },
-  aRowTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 5,
-  },
-  aRowLabel: { fontFamily: FONTS.sansMedium, fontSize: 12.5, color: T.ink },
-  aRowMeta: { fontFamily: FONTS.mono, fontSize: 11, color: T.muted },
-  aTrack: { height: 7, backgroundColor: T.surfaceAlt, borderRadius: 999, overflow: 'hidden' },
-  // questions review — "background-as-border": the card bg (T.line) shows as the
-  // 1px outline on the three non-stripe sides (the body is inset 1px there); the
-  // 3px coloured stripe is flush on the left and rounds into the corners. No
-  // borders, so it renders identically on Android (a coloured borderLeft +
-  // borderRadius does not).
-  qReviewCard: {
-    flexDirection: 'row',
-    backgroundColor: T.line,
-    borderRadius: 12,
-    overflow: 'hidden',
-  },
-  qReviewStripe: { width: 3 },
-  qReviewBody: {
+  tileNum: { fontFamily: FONTS.monoBold, fontSize: 20, color: T.ink, marginTop: 3 },
+  avgRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 2 },
+  avgText: { fontFamily: FONTS.sansSemibold, fontSize: 12 },
+  breakRow: { flexDirection: 'row', gap: 9 },
+  breakTile: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 9,
     backgroundColor: T.surface,
-    marginTop: 1,
-    marginBottom: 1,
-    marginRight: 1,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  breakNum: { fontFamily: FONTS.monoBold, fontSize: 22 },
+  breakLbl: { fontFamily: FONTS.sans, fontSize: 11, color: T.muted, marginTop: 3 },
+  // ── Results: question review cards ──
+  revCard: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderLeftWidth: 3,
+    borderRadius: 12,
     paddingVertical: 12,
     paddingHorizontal: 14,
   },
-  qReviewMark: {
+  revHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
+  revBadge: {
     width: 22,
     height: 22,
     borderRadius: 7,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  qReviewTags: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 5 },
-  tag: { paddingVertical: 2, paddingHorizontal: 7, borderRadius: 5 },
-  tagText: { fontFamily: FONTS.monoBold, fontSize: 8.5 },
-  qReviewPrompt: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: T.ink, lineHeight: 17.5 },
-  qReviewAns: { fontFamily: FONTS.sans, fontSize: 11.5, marginTop: 4 },
-  qReviewExplain: {
+  revQ: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: T.ink, lineHeight: 18 },
+  revDash: { width: 9, height: 2, borderRadius: 1, backgroundColor: T.mutedSoft },
+  revAns: { fontFamily: FONTS.sans, fontSize: 11.5, marginTop: 6, lineHeight: 16 },
+  revAnsStrong: { fontFamily: FONTS.sansBold },
+  revCorrect: {
     fontFamily: FONTS.sans,
     fontSize: 11.5,
-    color: T.muted,
-    lineHeight: 17,
-    marginTop: 6,
-    backgroundColor: T.surfaceAlt,
-    borderRadius: 8,
-    paddingVertical: 8,
-    paddingHorizontal: 10,
+    color: ST.success,
+    marginTop: 2,
+    lineHeight: 16,
   },
-  qReviewPts: { fontFamily: FONTS.monoBold, fontSize: 10 },
+  emptyReview: {
+    fontFamily: FONTS.sans,
+    fontSize: 13,
+    color: T.muted,
+    textAlign: 'center',
+    marginTop: 30,
+  },
 });
