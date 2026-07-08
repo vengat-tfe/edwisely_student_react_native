@@ -9,7 +9,7 @@ import { Touchable } from '@core/components';
 import { ensureOnline, hideLoader, showLoader, showToast } from '@core/utils';
 import { plannerApi } from '@modules/planner';
 
-import { GradientFill, HexDecor, HexIcon, Ring, SubHead } from './primitives';
+import { GradientFill, HexDecor, HexIcon, SubHead } from './primitives';
 import { dashboardKeys } from '../hooks/useDashboard';
 import { Icon } from '../Icons';
 import { C, FONTS, inkOn, ST, T } from '../theme';
@@ -220,21 +220,26 @@ export const PlanSection = ({ plan, go }: { plan: PlanData; go: Go }): JSX.Eleme
       <SubHead label="Your plan" action="Planner" onAction={() => go('planner')} />
       <View style={styles.card}>
         <View style={styles.planGoalRow}>
-          <Ring
-            value={plan.weekGoal > 0 ? Math.round((plan.weekDone / plan.weekGoal) * 100) : 0}
-            size={50}
-            stroke={6}
-            color={C.orange.solid}
-            track={T.surfaceAlt}
-          >
-            <Text style={styles.planRingText}>
-              {plan.weekDone}/{plan.weekGoal}
-            </Text>
-          </Ring>
+          <Icon.target size={22} color={C.orange.solid} />
           <View style={{ flex: 1 }}>
-            <Text style={styles.planGoal}>{plan.goalLabel}</Text>
-            <Text style={styles.planGoalSub}>This week’s goal · resets Sunday</Text>
+            <Text style={styles.planGoal} numberOfLines={1}>
+              {plan.goalLabel}
+            </Text>
+            <Text style={styles.planGoalSub}>weekly goal</Text>
           </View>
+          <Text style={styles.planGoalCount}>
+            {plan.weekDone}/{plan.weekGoal}
+          </Text>
+        </View>
+        <View style={styles.planProgressTrack}>
+          <View
+            style={[
+              styles.planProgressFill,
+              {
+                width: `${plan.weekGoal > 0 ? Math.min(100, Math.round((plan.weekDone / plan.weekGoal) * 100)) : 0}%`,
+              },
+            ]}
+          />
         </View>
         <Text style={styles.planTodoLabel}>TODAY’S TO-DO</Text>
         <View>
@@ -407,19 +412,36 @@ const styles = StyleSheet.create({
   planGoalRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 13,
-    marginBottom: 13,
-    padding: 15,
-    paddingBottom: 0,
+    gap: 11,
+    paddingTop: 15,
+    paddingHorizontal: 15,
   },
-  planRingText: { fontSize: 11.5, fontFamily: FONTS.monoBold, color: C.orange.ink },
-  planGoal: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
-  planGoalSub: { fontSize: 11.5, color: T.muted, marginTop: 1 },
-  planTodoLabel: {
-    fontSize: 9.5,
-    fontFamily: FONTS.monoBold,
+  planGoal: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink },
+  planGoalSub: {
+    fontSize: 11,
+    fontFamily: FONTS.monoMedium,
     color: T.mutedSoft,
-    letterSpacing: 0.4,
+    letterSpacing: 0.2,
+    marginTop: 2,
+  },
+  planGoalCount: { fontSize: 19, fontFamily: FONTS.monoBold, color: T.ink },
+  // Horizontal progress bar (replaces the circular ring) — matches the web weekly-goal design.
+  planProgressTrack: {
+    height: 6,
+    borderRadius: 999,
+    backgroundColor: T.surfaceAlt,
+    marginTop: 12,
+    marginBottom: 13,
+    marginHorizontal: 15,
+    overflow: 'hidden',
+  },
+  planProgressFill: { height: '100%', borderRadius: 999, backgroundColor: C.orange.solid },
+  planTodoLabel: {
+    // Bold + accent-colored so the heading stands out (Inter Bold, larger).
+    fontSize: 12.5,
+    fontFamily: FONTS.sansBold,
+    color: C.orange.ink,
+    letterSpacing: 0.3,
     marginBottom: 8,
     paddingHorizontal: 15,
   },

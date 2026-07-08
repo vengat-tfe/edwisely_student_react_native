@@ -504,10 +504,6 @@ export function FacultyActivity({
               </View>
             );
           })}
-          <View style={styles.fromWrap}>
-            <Icon.user size={11} color={T.mutedSoft} />
-            <Text style={styles.fromText}>{a.from}</Text>
-          </View>
         </View>
         <View style={styles.actions}>
           {canPlan ? (
@@ -532,6 +528,15 @@ export function FacultyActivity({
             </Touchable>
           )}
         </View>
+      </View>
+
+      {/* Faculty name on its own row (not inline with the meta chips, where a long name wrapped
+          under the action button and looked misaligned). Truncates instead of wrapping. */}
+      <View style={styles.fromWrap}>
+        <Icon.user size={11} color={T.mutedSoft} />
+        <Text style={styles.fromText} numberOfLines={1}>
+          {a.from}
+        </Text>
       </View>
 
       {picking && !added ? (

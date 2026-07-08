@@ -3,7 +3,10 @@
 // in independently (per-section loader) instead of blocking on all of them together.
 // NB: each hook annotates its `UseQueryResult<T>` return type — this repo's useQuery doesn't
 // surface the queryFn's data type at call sites otherwise (matches the casestudy/gocode hooks).
+import { useRef } from 'react';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+
+import { plannerApi } from '@modules/planner';
 
 import { dashboardApi, type DashboardOrder } from '../services/dashboardApi';
 import { dashboardRemote } from '../services/dashboardRemote';
@@ -85,24 +88,77 @@ export const useInsights = (enabled: boolean): UseQueryResult<InsightsDeck> =>
 // then fires the API (best-effort) — the deck is refetched on the next natural refresh.
 export const useInsightActions = (): {
   act: (id: number) => void;
-  plan: (id: number, targetDate: string | null) => void;
+  plan: (insight: Insight, targetDate: string | null) => void;
   dismiss: (id: number) => void;
 } => {
   const qc = useQueryClient();
   const key = dashboardKeys.section('insights_actions');
+  // insight id → the planner task id we created for it, so un-planning can delete that same task.
+  const taskIds = useRef<Record<number, number>>({});
+  const refetchPlanner = (): void => {
+    void qc.invalidateQueries({ queryKey: dashboardKeys.section('my_planner') });
+    void qc.invalidateQueries({ queryKey: dashboardKeys.section('stats') });
+  };
   const patch = (id: number, p: Partial<Insight>): void => {
     qc.setQueryData<InsightsDeck>(key, (d: InsightsDeck | undefined) =>
       d ? { ...d, cards: d.cards.map((c: Insight) => (c.id === id ? { ...c, ...p } : c)) } : d,
     );
+  };
+  // "YYYY-MM-DD" → planner bucket (today / tomorrow / this_week / later) relative to now.
+  const bucketFor = (date: string): 'today' | 'tomorrow' | 'this_week' | 'later' => {
+    const now = new Date();
+    const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const [y, m, d] = date.split('-').map(Number);
+    if (!y || !m || !d) return 'today';
+    const due = new Date(y, m - 1, d);
+    const diff = Math.round((due.getTime() - today0.getTime()) / 86400000);
+    const daysToSun = today0.getDay() === 0 ? 0 : 7 - today0.getDay();
+    return diff <= 0
+      ? 'today'
+      : diff === 1
+        ? 'tomorrow'
+        : diff <= daysToSun
+          ? 'this_week'
+          : 'later';
   };
   return {
     act: (id) => {
       patch(id, { acted: true });
       void dashboardRemote.actCard(id).catch(() => {});
     },
-    plan: (id, targetDate) => {
-      patch(id, { planned: targetDate != null, targetDate });
-      void dashboardRemote.planCard(id, targetDate).catch(() => {});
+    plan: (insight, targetDate) => {
+      patch(insight.id, { planned: targetDate != null, targetDate });
+      void dashboardRemote.planCard(insight.id, targetDate).catch(() => {});
+      if (targetDate != null) {
+        // Planning an insight lands it in My Planner (and the "Due this week" stat): create a real
+        // planner task, remember its id, then refetch those two sections.
+        void plannerApi
+          .insertTask({
+            title: insight.title.slice(0, 250),
+            dueDatetime: `${targetDate}T23:59`,
+            timeOfDay: null,
+            bucketHint: bucketFor(targetDate),
+          })
+          .then((res) => {
+            const id = Number(res.item.id);
+            if (Number.isFinite(id)) taskIds.current[insight.id] = id;
+            refetchPlanner();
+          })
+          .catch(() => {});
+      } else {
+        // Un-planning: delete the task we created for this insight so the planner list AND the
+        // task count drop it too, then refetch.
+        const taskId = taskIds.current[insight.id];
+        if (taskId) {
+          delete taskIds.current[insight.id];
+          void plannerApi
+            .deleteTask(taskId)
+            .then(refetchPlanner)
+            .catch(() => {});
+        } else {
+          refetchPlanner();
+        }
+      }
     },
     dismiss: (id) => {
       qc.setQueryData<InsightsDeck>(key, (d: InsightsDeck | undefined) =>
