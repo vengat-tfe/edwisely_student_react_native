@@ -25,6 +25,7 @@ import helpModule from '@modules/help';
 import outcomesModule from '@modules/outcomes';
 import personalityModule from '@modules/personality';
 import plannerModule from '@modules/planner';
+import practiceTestsModule from '@modules/practice-tests';
 import profileModule from '@modules/profile';
 import projectsModule from '@modules/projects';
 import sampleModule from '@modules/sample';
@@ -57,5 +58,6 @@ export const ALL_MODULES: ModuleDefinition[] = [
   activitywallModule,
   liveInteractiveTeachingModule,
   helpModule,
+  practiceTestsModule,
   sampleModule,
 ];

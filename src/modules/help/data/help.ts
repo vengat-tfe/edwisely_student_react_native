@@ -1,5 +1,7 @@
-// Fake Help Center data — FAQs + feature-guide docs only (still local, no API).
-// Tickets are now real (Freshdesk): see hooks/useTickets.ts + services/.
+// Help Center data — FAQs (still local sample content) + the feature-guide index.
+// A doc with a `guide` key opens that guide's content (guides/registry); a doc
+// without one (no content yet) renders as a disabled "SOON" row.
+// Tickets are real (Freshdesk): see hooks/useTickets.ts + services/.
 import type { HelpDoc, HelpFaq } from '../types';
 
 export const HELP_FAQS: HelpFaq[] = [
@@ -29,77 +31,114 @@ export const HELP_FAQS: HelpFaq[] = [
   },
 ];
 
+// Mirrors the web Help Center "Feature documentation" index — same five
+// categories, same tile order, titles and icons — but lists ONLY the guides
+// shipped in the feature-guides pack (the student* content files). The web's
+// extra tiles (Live classes & recordings, Knowledge bytes, Coding tests,
+// Subjective assignments, Grades) have no student* content here yet — add them
+// back (with a `guide` key) when the updated pack ships them.
 export const HELP_DOCS: HelpDoc[] = [
+  // ── Getting around ──────────────────────────────────────────────
   {
-    title: 'Getting started',
-    desc: 'A tour of the dashboard and key features.',
+    title: 'Home',
+    desc: 'Progress cards, daily schedule and shortcuts.',
     icon: 'home',
-    cat: 'Basics',
+    cat: 'Getting around',
+    guide: 'student-home',
   },
   {
-    title: 'Customising your theme',
-    desc: 'Personalise your dashboard look.',
-    icon: 'sparkles',
-    cat: 'Basics',
+    title: 'My Courses',
+    desc: 'All your enrolled courses and your progress in each.',
+    icon: 'layers',
+    cat: 'Getting around',
+    guide: 'student-my-courses',
   },
   {
-    title: 'Courses & study decks',
-    desc: 'Using units, decks, materials and practice.',
+    title: 'My Planner',
+    desc: 'Deadlines, to-dos and personal goals.',
+    icon: 'calendar',
+    cat: 'Getting around',
+    guide: 'my-planner',
+  },
+  // ── Learning ────────────────────────────────────────────────────
+  {
+    title: 'Course Page',
+    desc: 'Overview, Study, Tasks, Practice and Grades.',
     icon: 'book',
     cat: 'Learning',
+    guide: 'student-course-page',
   },
+  // ── Assessments ─────────────────────────────────────────────────
   {
-    title: 'Knowledge bytes',
-    desc: 'Bite-sized concept cards and how to use them.',
-    icon: 'bulb',
-    cat: 'Learning',
-  },
-  {
-    title: 'Taking an objective test',
-    desc: 'Instructions, palette, marking and submitting.',
+    title: 'Quizzes & Tests',
+    desc: 'Starting, resuming and reviewing practice tests.',
     icon: 'target',
     cat: 'Assessments',
+    guide: 'student-quizzes-tests',
   },
   {
-    title: 'Coding tests',
-    desc: 'Using the editor, running and submitting solutions.',
-    icon: 'code',
+    title: 'Proctored Assessments',
+    desc: "What's monitored, warnings and auto-submit rules.",
+    icon: 'shield',
     cat: 'Assessments',
+    guide: 'student-proctored-assessments',
   },
   {
-    title: 'Challenges & games',
-    desc: 'Daily/weekly challenges, streaks and the arcade.',
+    title: 'Case Studies',
+    desc: 'Individual and group phases, roles and scoring.',
+    icon: 'clipboard',
+    cat: 'Assessments',
+    guide: 'student-case-study',
+  },
+  {
+    title: 'Projects',
+    desc: 'Steps, submissions, group work and grading.',
+    icon: 'folder',
+    cat: 'Assessments',
+    guide: 'student-projects',
+  },
+  // ── Growth ──────────────────────────────────────────────────────
+  {
+    title: 'Challenges',
+    desc: 'Daily aptitude and weekly coding challenges.',
     icon: 'flame',
-    cat: 'Engagement',
+    cat: 'Growth',
+    guide: 'student-challenges',
   },
   {
-    title: 'Discussions & doubts',
-    desc: 'Posting questions and joining course threads.',
-    icon: 'chat',
-    cat: 'Engagement',
+    title: 'Catch-up Tracks',
+    desc: "Targeted revision tracks when a topic isn't sticking.",
+    icon: 'zap',
+    cat: 'Growth',
+    guide: 'catchup-tracks',
   },
+  {
+    title: 'Remedial Outcomes',
+    desc: 'See whether your catch-up effort moved the needle.',
+    icon: 'trendDown',
+    cat: 'Growth',
+    guide: 'remedial-outcomes',
+  },
+  // ── Your account ────────────────────────────────────────────────
   {
     title: 'Profile & resume',
-    desc: 'Editing your profile and building a resume.',
+    desc: 'Edit your profile, add verified records, build your résumé.',
     icon: 'user',
     cat: 'Your account',
+    guide: 'student-profile',
   },
   {
-    title: 'Attendance & grades',
-    desc: 'Reading your attendance and gradebook.',
-    icon: 'trend',
+    title: 'Attendance',
+    desc: 'Your attendance percentage, trends and safe margin.',
+    icon: 'chart',
     cat: 'Your account',
+    guide: 'student-attendance',
   },
   {
-    title: 'Personality assessment',
-    desc: 'Taking the Big Five and reading your report.',
+    title: 'Personality',
+    desc: 'Take the Big Five assessment and read your report.',
     icon: 'users',
     cat: 'Your account',
-  },
-  {
-    title: 'My planner & goals',
-    desc: 'Setting weekly goals and tracking tasks.',
-    icon: 'calendarCheck',
-    cat: 'Your account',
+    guide: 'student-personality',
   },
 ];

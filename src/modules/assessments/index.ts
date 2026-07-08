@@ -11,3 +11,7 @@ const assessmentsModule = defineModule({
 export default assessmentsModule;
 
 export type { AssessmentsStackParamList } from './types';
+
+// Rich question/option/solution renderer (HTML + LaTeX) — shared with other
+// question-rendering modules (practice-tests) via this barrel, per CONVENTIONS.
+export { ImageViewer, isRichContent, RichText } from './RichContent';

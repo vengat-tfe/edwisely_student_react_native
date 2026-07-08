@@ -125,6 +125,53 @@ export const Icon = {
       {s('M3 9h18M8 3v4M16 3v4M9 15l2 2 4-4', c, sw)}
     </>
   )),
+  zap: make(p('M13 2L4 14h7l-1 8 9-12h-7z')),
+  shield: make(p('M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z')),
+  layers: make((c, sw) => (
+    <>
+      {s('M12 2L2 7l10 5 10-5-10-5z', c, sw)}
+      {s('M2 17l10 5 10-5M2 12l10 5 10-5', c, sw)}
+    </>
+  )),
+  calendar: make((c, sw) => (
+    <>
+      <Rect x={3} y={5} width={18} height={16} rx={2} stroke={c} strokeWidth={sw} />
+      {s('M3 9h18M8 3v4M16 3v4', c, sw)}
+    </>
+  )),
+  play: make(p('M7 4l13 8-13 8V4z')),
+  edit: make((c, sw) => (
+    <>
+      {s('M11 4H5a2 2 0 00-2 2v13a2 2 0 002 2h13a2 2 0 002-2v-6', c, sw)}
+      {s('M18.5 2.5a2.1 2.1 0 013 3L12 15l-4 1 1-4z', c, sw)}
+    </>
+  )),
+  chart: make((c, sw) => (
+    <>
+      {s('M4 3v18h18', c, sw)}
+      {s('M8 16v-4M13 16V8M18 16v-6', c, sw)}
+    </>
+  )),
+  folder: make(p('M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z')),
+  trendDown: make((c, sw) => (
+    <>
+      {s('M3 7l6 6 4-4 8 9', c, sw)}
+      {s('M16 18h5v-5', c, sw)}
+    </>
+  )),
+  briefcase: make((c, sw) => (
+    <>
+      <Rect x={3} y={7} width={18} height={13} rx={2} stroke={c} strokeWidth={sw} />
+      {s('M8 7V5a2 2 0 012-2h4a2 2 0 012 2v2M3 13h18', c, sw)}
+    </>
+  )),
+  clipboard: make((c, sw) => (
+    <>
+      <Rect x={5} y={4} width={14} height={17} rx={2} stroke={c} strokeWidth={sw} />
+      {s('M9 4a1 1 0 011-1h4a1 1 0 011 1v2H9z', c, sw)}
+      {s('M9 12h6M9 16h6', c, sw)}
+    </>
+  )),
 };
 
 export type IconName = keyof typeof Icon;
