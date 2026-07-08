@@ -8,14 +8,12 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import { SystemBars } from 'react-native-edge-to-edge';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useSelector } from 'react-redux';
 import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
 import { ApiError } from '@core/api';
 import { ErrorState, Loader, Touchable } from '@core/components';
 import { storage } from '@core/storage';
 import { hideLoader, logger, showAlert, showLoader, showToast } from '@core/utils';
-import { selectAuthProfile } from '@modules/auth';
 
 import { QuestionBody } from '../components';
 import { FileViewer } from '../FileViewer';
@@ -31,10 +29,11 @@ import {
   useUploadAnswerSheet,
 } from '../hooks/useSubjective';
 import { useProctoring } from '../hooks/useProctoring';
+import { PERQ_FORMATS, PERQ_MAX_FILES, PERQ_MAX_SIZE_MB } from '../data/exam';
 import { pickAttachment, type AttachSource, type PickedFile } from '../pickers';
 import { SubjectiveResultsScreen } from './SubjectiveResultsScreen';
 import { Icon } from '../Icons';
-import { FONTS, HERO_GRADIENT, PRIMARY, ST, T, TEAL, sevColor } from '../theme';
+import { FONTS, HERO_GRADIENT, PRIMARY, ST, T, sevColor } from '../theme';
 import {
   SubmissionType,
   type AnswerMode,
@@ -50,11 +49,8 @@ import {
 // Hardcoded until the dashboard passes a questionnaire_id through (mirrors the
 // course module's TEST_SUBJECT). Current live test id.
 const TEST_QUESTIONNAIRE_ID = 1851;
-// Per-question (question-by-question) upload rules. Broader than the combined
-// (one_go) flow, which is PDF-only per the faculty config.
-const PERQ_MAX_FILES = 3;
-const PERQ_MAX_SIZE_MB = 10;
-const PERQ_FORMATS = ['PDF', 'DOCX', 'PNG', 'JPG', 'JPEG'];
+// Per-question upload rules (PERQ_FORMATS / PERQ_MAX_FILES / PERQ_MAX_SIZE_MB) now live in
+// data/exam.ts so the instructions line and the attach UI advertise the SAME rules.
 // Two picks are the "same file" if they share a uri, or the same name + byte size
 // (the case of re-selecting the same document, which the picker returns identically).
 const isSameFile = (a: PickedFile, b: PickedFile): boolean =>
@@ -172,17 +168,6 @@ const SubjectiveFlow = ({
 }): JSX.Element => {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const profile = useSelector(selectAuthProfile);
-
-  // The upload endpoints reject files whose name doesn't carry the student's roll
-  // number ("you can only upload your own answer sheet"). Prefix the filename with
-  // the roll number for the API while leaving the on-screen name untouched.
-  const withRollName = (file: PickedFile): PickedFile => {
-    const roll = profile?.roll_number?.trim();
-    if (!roll) return file;
-    const prefix = `${roll}_`;
-    return file.name.startsWith(prefix) ? file : { ...file, name: `${prefix}${file.name}` };
-  };
 
   // Local wall-clock deadline for THIS attempt, so resuming continues from the time
   // that's actually left instead of restarting the timer. The backend's
@@ -443,7 +428,7 @@ const SubjectiveFlow = ({
         questionnaireId,
         questionId: q.id,
         answer: answers[qi] ?? '',
-        files: (attachments[qi] ?? []).map(withRollName),
+        files: attachments[qi] ?? [],
       },
       {
         onSuccess: (res) => {
@@ -459,15 +444,21 @@ const SubjectiveFlow = ({
     );
   };
 
-  // "Save & next": report time spent on this question (updateSubjectiveTimespent,
-  // fire-and-forget), submit the answer, then advance once the submit succeeds.
+  // "Save & next": report time spent (updateSubjectiveTimespent, fire-and-forget),
+  // then — ONLY if the student actually typed/attached something — persist the answer
+  // (which marks the question "answered") before advancing. An EMPTY Save & next just
+  // moves to the next question: it doesn't submit an empty answer and doesn't mark the
+  // untouched question as answered in the palette/progress.
   const saveAndNext = (): void => {
     const q = exam.questions[qi];
     const spent = Math.round((Date.now() - qShownAt.current) / 1000);
     if (q?.id && spent > 0) {
       timeSpent.mutate({ questionnaireId, questionId: q.id, timetaken: spent });
     }
-    saveCurrentQuestion(() => setQi((i) => Math.min(exam.qCount - 1, i + 1)));
+    const advance = (): void => setQi((i) => Math.min(exam.qCount - 1, i + 1));
+    const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
+    if (hasInput) saveCurrentQuestion(advance);
+    else advance();
   };
 
   // Final submission (type: 1 timer / 2 system / 3 manual). Success and `expired`
@@ -515,7 +506,7 @@ const SubjectiveFlow = ({
             questionnaireId,
             questionId: q.id,
             answer: answers[qi] ?? '',
-            files: (attachments[qi] ?? []).map(withRollName),
+            files: attachments[qi] ?? [],
           });
           if (res.expired) {
             goReceipt();
@@ -568,7 +559,7 @@ const SubjectiveFlow = ({
     }
     try {
       for (const file of bulkAttachments) {
-        await uploadSheet.mutateAsync({ questionnaireId, file: withRollName(file) });
+        await uploadSheet.mutateAsync({ questionnaireId, file });
       }
       finalizeTest(SubmissionType.manual);
     } catch {
@@ -1347,20 +1338,14 @@ const SubjectiveFlow = ({
             Results will be released by your faculty. You&apos;ll get a notification when grades are
             published.
           </Text>
+          {/* Results aren't viewable here — faculty must end the test + release grades
+              first (the student is notified). So the only action is back to the dashboard. */}
           <Touchable
             accessibilityLabel="Back to dashboard"
             onPress={backHome}
-            style={styles.lgGhost}
+            style={styles.lgPrimary}
           >
-            <Text style={styles.lgGhostText}>Back to dashboard</Text>
-          </Touchable>
-          <Touchable
-            accessibilityLabel="View results"
-            onPress={() => setScreen('results')}
-            style={[styles.lgPrimary, { backgroundColor: TEAL.solid }]}
-          >
-            <Text style={styles.lgPrimaryText}>View results</Text>
-            <Icon.arrowR size={15} color="#fff" />
+            <Text style={styles.lgPrimaryText}>Back to dashboard</Text>
           </Touchable>
         </ScrollView>
       </View>
@@ -1914,16 +1899,6 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     paddingHorizontal: 8,
   },
-  lgGhost: {
-    height: 48,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: T.line,
-    borderRadius: 13,
-    backgroundColor: T.surface,
-  },
-  lgGhostText: { fontFamily: FONTS.sansSemibold, fontSize: 15, color: T.ink },
   lgPrimary: {
     height: 48,
     flexDirection: 'row',

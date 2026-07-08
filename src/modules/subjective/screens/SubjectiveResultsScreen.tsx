@@ -351,28 +351,6 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
           </Touchable>
         ) : null}
 
-        {result.proctorActions.length > 0 ? (
-          <View style={s.card}>
-            <View style={s.row1}>
-              <Icon.shield size={14} color={T.muted} />
-              <Text style={s.label}>PROCTORING LOG</Text>
-              <Text style={[s.byqHint, { marginLeft: 'auto' }]}>
-                {result.proctorActions.length} event
-                {result.proctorActions.length !== 1 ? 's' : ''}
-              </Text>
-            </View>
-            {result.proctorActions.map((e, i) => (
-              <View key={i} style={s.proctorRow}>
-                <View style={s.proctorDot} />
-                <Text style={s.proctorMsg} numberOfLines={1}>
-                  {e.label}
-                </Text>
-                <Text style={s.proctorAt}>{e.at}</Text>
-              </View>
-            ))}
-          </View>
-        ) : null}
-
         <View style={s.byqHead}>
           <Text style={s.byqTitle}>By question</Text>
           <Text style={s.byqHint}>tap a cell</Text>
@@ -410,6 +388,30 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
             </View>
           );
         })}
+
+        {/* Test integrity / proctoring log — BELOW "By question" (per design) so a long log
+            never pushes the score grid off-screen. */}
+        {result.proctorActions.length > 0 ? (
+          <View style={s.card}>
+            <View style={s.row1}>
+              <Icon.shield size={14} color={T.muted} />
+              <Text style={s.label}>PROCTORING LOG</Text>
+              <Text style={[s.byqHint, { marginLeft: 'auto' }]}>
+                {result.proctorActions.length} event
+                {result.proctorActions.length !== 1 ? 's' : ''}
+              </Text>
+            </View>
+            {result.proctorActions.map((e, i) => (
+              <View key={i} style={s.proctorRow}>
+                <View style={s.proctorDot} />
+                <Text style={s.proctorMsg} numberOfLines={1}>
+                  {e.label}
+                </Text>
+                <Text style={s.proctorAt}>{e.at}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
 
         <Touchable accessibilityLabel="Back to dashboard" onPress={onExit} style={s.lgPrimary}>
           <Text style={s.lgPrimaryText}>Back to dashboard</Text>
