@@ -3,7 +3,7 @@ import { defineFlavor } from '@core/config/flavor';
 
 export const flavorConfig = defineFlavor({
   brandId: 'edwisely',
-  collegeIds: [27, 29, 32, 36, 40, 41, 66, 68, 69, 70, 71, 72, 73, 74, 64],
+  collegeIds: [27, 29, 32, 36, 40, 41, 66, 68, 69, 70, 71, 72, 73, 74, 64, 46],
   theme: {
     // Colors are SHARED from @core/theme (baseColors) — not repeated per brand.
     // This brand uses the shared palette as-is, so no overrides here.
@@ -15,9 +15,9 @@ export const flavorConfig = defineFlavor({
   },
   login: {
     // Short name shown UPPERCASE on the login header; first letter fills the logo box.
-    displayName: 'Edwisely',
+    displayName: 'Alliance',
     // Shown after the static "Secure sign-in · " text on the login screen.
-    domain: 'edwisely.com',
+    domain: 'alliance.com',
   },
   enabledModules: [
     'auth',
