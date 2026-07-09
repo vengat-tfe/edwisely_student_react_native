@@ -208,6 +208,7 @@ export interface RawConversationCreated {
   // Faculty-close: create_conversation returns status 200 with NO conversation_id when the
   // student hasn't started and faculty has closed the assessment. The screen must detect this
   // and show the Assessment Closed screen — no report, no follow-up API calls.
+  is_assessment_closed_by_faculty?: number; // 1|0 — faculty closed for all (new close-assessment flow)
   assessment_closed?: boolean;
   force_submit?: boolean;
   conclusion_reason?: string; // 'faculty_closed' → blocked
@@ -227,10 +228,16 @@ export interface RawDialogueReply {
   };
   is_conclusion?: boolean;
   id?: number | null;
-  // true when the faculty closed the case study (or the timer ended) and the backend
-  // force-submitted this student's individual phase — the app then runs the evaluation/
-  // report sequence and shows the Time Out UI.
+  // true when the timer ended and the backend force-submitted this student's individual
+  // phase — the app then runs the evaluation/report sequence and shows the Time Out UI.
+  // (Expiry also sets assessment_closed:true alongside it.)
   force_submit?: boolean;
+  assessment_closed?: boolean;
+  // 1 when the FACULTY closed the assessment for all (new close-assessment flow) — distinct
+  // from the expiry force_submit boolean. Read on every individual_dialogue reply: on 1 the
+  // app force-submits (submit_individual → generateIndividualEvaluation → generateReport) and
+  // shows the Assessment Closed screen until the report lands, then routes to the report.
+  is_assessment_closed_by_faculty?: number;
 }
 
 export interface RawSubmitIndividual {
