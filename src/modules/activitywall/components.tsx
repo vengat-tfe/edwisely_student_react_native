@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -18,6 +19,7 @@ import {
 import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
 
 import { Touchable } from '@core/components';
+import { ensureOnline } from '@core/utils';
 
 import { Icon, type IconName } from './Icons';
 import type { FacultyItem } from './types';
@@ -422,9 +424,11 @@ function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo
 // Features that never have a question count: Announcements (26), Projects (27), Case Studies (34).
 const NO_QUESTION_FEATURES = new Set([26, 27, 34]);
 
-// Announcement priority values that warrant the "IMPORTANT" badge.
-const isImportant = (p: string | null): boolean =>
-  !!p && ['high', 'important', 'urgent'].includes(p.toLowerCase());
+// A notification's priority warrants the "IMPORTANT" badge when it's SET and not an explicit
+// low/normal level. Backend sends 1 (high) / 0 (normal); robust to string forms too (high/urgent).
+const NON_IMPORTANT_PRIORITY = new Set(['', '0', 'low', 'normal', 'medium', 'none', 'false']);
+const isImportant = (p: number | string | null): boolean =>
+  p != null && !NON_IMPORTANT_PRIORITY.has(String(p).trim().toLowerCase());
 
 export function FacultyActivity({
   a,
@@ -580,6 +584,26 @@ export function FacultyActivity({
               {a.description}
             </Text>
           ) : null}
+          {/* Attachment chips — tap to open/download the file in the device handler. */}
+          {a.featureId === 26 && a.attachments.length ? (
+            <View style={styles.attachRow}>
+              {a.attachments.map((att, i) => (
+                <Touchable
+                  key={i}
+                  accessibilityLabel={`Open ${att.name}`}
+                  onPress={() => {
+                    if (ensureOnline()) void Linking.openURL(att.url).catch(() => {});
+                  }}
+                  style={styles.attachChip}
+                >
+                  <Icon.docs size={11} color={ORANGE.ink} />
+                  <Text style={styles.attachChipText} numberOfLines={1}>
+                    {att.name}
+                  </Text>
+                </Touchable>
+              ))}
+            </View>
+          ) : null}
         </View>
         {a.featureId === 26 ? (
           // High-priority announcements get the IMPORTANT badge; the "Completed" lifecycle pill is
@@ -650,13 +674,16 @@ export function FacultyActivity({
             )
           ) : null}
           {a.featureId === 26 ? (
-            // Announcements get a "Read" action instead of Start/Resume. Once read it stays as a
-            // muted "Read ✓".
+            // Announcements: "Read" opens the full-view popup (title + description) and marks it
+            // seen. After reading it's a muted "Read ✓" that still re-opens the popup.
             a.isRead ? (
-              <View style={[styles.actionBtn, { backgroundColor: T.surfaceAlt }]}>
+              <Touchable
+                onPress={() => onRead?.(a)}
+                style={[styles.actionBtn, { backgroundColor: T.surfaceAlt }]}
+              >
                 <Icon.check size={13} color={ST.success} />
                 <Text style={[styles.actionText, { color: T.muted }]}>Read</Text>
-              </View>
+              </Touchable>
             ) : (
               <Touchable
                 onPress={() => onRead?.(a)}
@@ -878,6 +905,18 @@ const styles = StyleSheet.create({
     marginTop: 4,
     lineHeight: lh(12, 1.4),
   },
+  attachRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 7 },
+  attachChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    maxWidth: '100%',
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    borderRadius: 7,
+    backgroundColor: ORANGE.soft,
+  },
+  attachChipText: { flexShrink: 1, fontSize: 11, fontFamily: FONTS.monoMedium, color: ORANGE.ink },
 
   /* card */
   card: {

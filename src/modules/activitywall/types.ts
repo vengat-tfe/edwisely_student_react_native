@@ -65,12 +65,21 @@ export interface FacultyItem {
   action: string;
   /**
    * Announcement (feature 26) fields.
-   * priority — 'high' → the "IMPORTANT" badge. isRead — whether the student has read it.
-   * description — the announcement body (shown under the title when present).
+   * priority — backend sends 1 (high → the "IMPORTANT" badge) or 0 (normal). isRead — whether the
+   * student has read it. description — the announcement body (shown in the Read popup).
    */
-  priority: string | null;
+  priority: number | string | null;
   isRead: boolean;
   description: string;
+  /** Files attached to a notification — shown as tappable chips on the card. */
+  attachments: WallAttachment[];
+}
+
+/** A notification attachment (feature 26). */
+export interface WallAttachment {
+  name: string;
+  extension: string;
+  url: string;
 }
 
 /** An item the student added to their plan, with a chosen target deadline. */
