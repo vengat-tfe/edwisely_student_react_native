@@ -24,6 +24,7 @@ export type ModuleId =
   | 'timetable'
   | 'around'
   | 'assessments'
+  | 'live-survey'
   | 'sample'
   | (string & {});
 

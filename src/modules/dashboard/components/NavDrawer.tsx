@@ -74,7 +74,7 @@ const GROUPS: NavGroup[] = [
         k: 'live-interactive',
         m: soon('Live interactive learning'),
       },
-      { label: 'Live survey', icon: Icon.barChart, k: 'live-survey', m: soon('Live survey') },
+      { label: 'Live survey', icon: Icon.barChart, k: 'live-survey' },
       { label: 'Live class', icon: Icon.video, k: 'live-class', m: soon('Live class') },
       { label: 'Projects', icon: Icon.grid, k: 'projects' },
       { label: 'Play & Learn', icon: Icon.play, k: 'play', m: soon('Play & Learn') },
