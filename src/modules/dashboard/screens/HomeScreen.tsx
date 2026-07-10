@@ -64,6 +64,7 @@ const ROUTE: Record<string, string> = {
   timetable: 'timetable',
   planner: 'planner',
   challenges: 'challenges',
+  discussions: 'discussions',
   wall: 'activitywall',
   around: 'around',
   personality: 'personality',
@@ -97,7 +98,7 @@ const QUICK: { label: string; icon: IconCmp; k: string; m?: string }[] = [
   { label: 'Join code', icon: Icon.chat, k: 'join', m: 'Join a live session — coming soon' },
   { label: 'Timetable', icon: Icon.calendar, k: 'timetable' },
   { label: 'Planner', icon: Icon.list, k: 'planner' },
-  { label: 'Discussions', icon: Icon.chat, k: 'discussions', m: 'Discussions — coming soon' },
+  { label: 'Discussions', icon: Icon.chat, k: 'discussions' },
   { label: 'Challenges', icon: Icon.flame, k: 'challenges' },
 ];
 

@@ -19,6 +19,7 @@ import catchupModule from '@modules/catchup';
 import challengesModule from '@modules/challenges';
 import courseModule from '@modules/course';
 import dashboardModule from '@modules/dashboard';
+import discussionsModule from '@modules/discussions';
 import gocodeModule from '@modules/gocode';
 import helpModule from '@modules/help';
 import outcomesModule from '@modules/outcomes';
@@ -57,5 +58,6 @@ export const ALL_MODULES: ModuleDefinition[] = [
   activitywallModule,
   helpModule,
   practiceTestsModule,
+  discussionsModule,
   sampleModule,
 ];

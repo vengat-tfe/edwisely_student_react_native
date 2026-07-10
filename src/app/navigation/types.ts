@@ -16,6 +16,7 @@ import type { CaseStudyStackParamList } from '@modules/casestudy';
 import type { ChallengesStackParamList } from '@modules/challenges';
 import type { CourseStackParamList } from '@modules/course';
 import type { DashboardStackParamList } from '@modules/dashboard';
+import type { DiscussionsStackParamList } from '@modules/discussions';
 import type { PersonalityStackParamList } from '@modules/personality';
 import type { PlannerStackParamList } from '@modules/planner';
 import type { PracticeTestsStackParamList } from '@modules/practice-tests';
@@ -48,6 +49,7 @@ export type RootStackParamList = {
   attendance: NavigatorScreenParams<AttendanceStackParamList>;
   gocode: NavigatorScreenParams<GoCodeStackParamList>;
   help: NavigatorScreenParams<HelpStackParamList>;
+  discussions: NavigatorScreenParams<DiscussionsStackParamList>;
   sample: NavigatorScreenParams<SampleStackParamList>;
   // Always-present shared route: generic in-app browser (Terms/Privacy/…).
   WebView: { title?: string; url: string };
