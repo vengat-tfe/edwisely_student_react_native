@@ -22,12 +22,17 @@ import {
   TAB_SWITCH_LIMIT,
   TAB_SWITCH_WARN_AT,
   type NextQuestionData,
+  type ProctorEventCode,
   type Question,
   type SubmissionType,
   type TopicObj,
 } from '../types';
 import { errorMessage, isValidationError, useStartTest } from './usePracticeTests';
-import { useProctorEvents } from './useProctorEvents';
+import {
+  clearPersistedSwitches,
+  readPersistedSwitches,
+  useProctorEvents,
+} from './useProctorEvents';
 
 export type RunnerPhase = 'boot' | 'bootError' | 'exam' | 'submitting' | 'submitError' | 'results';
 
@@ -106,10 +111,14 @@ export const useTestRunner = (params: {
     showLoader('Submitting test…');
     practiceTestsApi
       .endTest(practiceIdRef.current, type)
-      .then(() => setPhase('results'))
+      .then(() => {
+        clearPersistedSwitches(practiceIdRef.current); // test done → drop the persisted count
+        setPhase('results');
+      })
       .catch((error: unknown) => {
         if (isValidationError(error)) {
           // "already completed" — a previous submit landed; results are there.
+          clearPersistedSwitches(practiceIdRef.current);
           setPhase('results');
           return;
         }
@@ -123,7 +132,7 @@ export const useTestRunner = (params: {
 
   // ── proctoring (handoff §7): warn on return from background, auto-submit at limit ──
   const emitProctorRef = useRef<
-    (code: 'warningIssued' | 'autoSubmitTriggered', metadata?: Record<string, unknown>) => void
+    (code: ProctorEventCode, metadata?: Record<string, unknown>) => void
   >(() => {});
   const onTabReturn = useCallback((count: number): void => {
     if (phaseRef.current !== 'exam') return;
@@ -155,7 +164,23 @@ export const useTestRunner = (params: {
           finishRef.current(3); // all answered but never finalized → finalize now
           return;
         }
-        setInitialTabSwitches(data.violation_counts?.tab_switch_count ?? 0);
+        // Seed from whichever is higher: the server's count or the locally-persisted one
+        // (which survives an app-kill).
+        const serverSwitches = data.violation_counts?.tab_switch_count ?? 0;
+        const seed = Math.max(serverSwitches, readPersistedSwitches(practiceIdRef.current));
+        // Reconcile the backend: an app-kill's tabHidden POST usually dies mid-flight with the
+        // process, so the server under-counts. Now we're alive + online again — replay only the
+        // exact shortfall (never the ones that already landed) so proctoring counts the kill too.
+        for (let n = serverSwitches; n < seed; n++) {
+          emitProctorRef.current('tabHidden', { count: n + 1, reason: 'resume_reconciliation' });
+        }
+        // If that already meets the limit, a killed-and-reopened attempt auto-submits instead
+        // of letting the student resume past it.
+        if (seed >= TAB_SWITCH_LIMIT) {
+          finishRef.current(4);
+          return;
+        }
+        setInitialTabSwitches(seed);
         // Seed the elapsed stopwatch from the server (resume continues where it left off).
         elapsedBaseRef.current = data.elapsed_seconds ?? 0;
         elapsedAnchorRef.current = Date.now();
@@ -168,6 +193,7 @@ export const useTestRunner = (params: {
       .catch((error: unknown) => {
         if (isValidationError(error)) {
           // "already completed" — jump to results; the analysis query is the arbiter.
+          clearPersistedSwitches(practiceIdRef.current);
           doneRef.current = true;
           setSubmissionType(3);
           setPhase('results');

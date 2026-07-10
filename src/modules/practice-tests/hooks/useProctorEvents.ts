@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
 import { getNetworkSnapshot, useNetwork } from '@core/hooks';
+import { storage } from '@core/storage';
 
 import { practiceTestsApi } from '../services/practiceTestsApi';
 import type { ProctorEventCode } from '../types';
@@ -24,6 +25,16 @@ interface QueuedEvent {
 }
 
 const QUEUE_CAP = 20;
+
+// ── app-switch count persistence (survives a full app-kill) ─────────────────────
+// MMKV is SYNCHRONOUS, so the write inside the background handler lands before the OS can
+// terminate the process. The count is then re-read on resume and re-enforced against the
+// limit — closing the "kill the app to reset the counter" bypass. Keyed per practice_id.
+const switchesKey = (practiceId: number): string => `pt.proctor.switches.${practiceId}`;
+export const readPersistedSwitches = (practiceId: number): number =>
+  storage.getNumber(switchesKey(practiceId)) ?? 0;
+export const clearPersistedSwitches = (practiceId: number): void =>
+  storage.remove(switchesKey(practiceId));
 
 export interface ProctorEventsApi {
   /** Total app switches this session (seeded from the server's tab_switch_count on resume). */
@@ -46,6 +57,10 @@ export const useProctorEvents = (
   const practiceIdRef = useRef(practiceId);
   const onTabReturnRef = useRef(onTabReturn);
   onTabReturnRef.current = onTabReturn;
+  // Did we actually reach `background` (a real app-switch), vs. just a transient `inactive`
+  // blip that returned to `active`? Gates the return-to-foreground warning so it only fires
+  // for a genuine round-trip.
+  const backgroundedRef = useRef(false);
 
   const send = (e: QueuedEvent): void => {
     void practiceTestsApi
@@ -80,14 +95,23 @@ export const useProctorEvents = (
   }, [practiceId, active]);
 
   // App switches → tabHidden {count} / tabVisible (+ runner callback for warnings).
+  // Only a real `background` counts as ONE switch. iOS emits `active → inactive → background`
+  // (so counting `inactive` too made one minimize worth 2), and for benign blips (Control
+  // Center, notification shade, biometric/permission sheet) it goes `active → inactive →
+  // active` WITHOUT ever backgrounding — those must not count or warn at all.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (s) => {
       if (!activeRef.current) return;
-      if (s === 'background' || s === 'inactive') {
+      if (s === 'background') {
+        backgroundedRef.current = true;
         countRef.current += 1;
+        // Write-through BEFORE the emit — a synchronous MMKV write is the one thing that
+        // reliably persists even as the OS is tearing the app down.
+        storage.setNumber(switchesKey(practiceIdRef.current), countRef.current);
         setTabSwitchCount(countRef.current);
         emitRef.current('tabHidden', { count: countRef.current });
-      } else if (s === 'active') {
+      } else if (s === 'active' && backgroundedRef.current) {
+        backgroundedRef.current = false;
         emitRef.current('tabVisible');
         onTabReturnRef.current(countRef.current);
       }

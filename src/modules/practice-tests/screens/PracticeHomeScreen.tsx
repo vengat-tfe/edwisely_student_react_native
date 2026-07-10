@@ -522,21 +522,25 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 7,
     marginBottom: 8,
-    flexWrap: 'wrap',
   },
   subjChip: {
     paddingVertical: 3,
     paddingHorizontal: 8,
     borderRadius: 6,
     maxWidth: 160,
+    // Shrinks (with an ellipsis) so the status pill always stays on this same line,
+    // even on the narrowest devices — never wraps to a second row.
+    flexShrink: 1,
+    minWidth: 0,
   },
   subjChipText: { fontSize: 10, fontFamily: FONTS.monoBold },
-  scopeText: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft },
+  scopeText: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft, flexShrink: 0 },
   statusPill: {
     marginLeft: 'auto',
     paddingVertical: 3,
     paddingHorizontal: 9,
     borderRadius: 999,
+    flexShrink: 0,
   },
   statusPillText: { fontSize: 9.5, fontFamily: FONTS.monoBold, letterSpacing: 0.4 },
   cardTitle: {
