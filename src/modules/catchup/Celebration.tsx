@@ -2,6 +2,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, Modal, StyleSheet, Text, View } from 'react-native';
 
+import { Touchable } from '@core/components';
+
 import { Icon } from './Icons';
 import { PrimaryButton } from './components';
 import { FONTS, T, TONE, type Tone } from './theme';
@@ -63,17 +65,27 @@ export const Celebration = ({
   subtitle,
   streak,
   accent = TONE,
+  primaryLabel = 'Keep going',
+  onPrimary,
+  secondaryLabel,
+  onSecondary,
 }: {
   visible: boolean;
   onClose: () => void;
   /** Count-up value (XP, or the measured lift %). null hides the pill. */
   xp: number | null;
-  /** Pill unit label — 'XP' by default, '% lift' for API outcomes. */
+  /** Pill unit label — 'XP' by default, '% lift'/'% drop' for API outcomes. */
   unit?: string;
   title?: string;
   subtitle?: string;
   streak?: number | null;
   accent?: Tone;
+  /** Primary CTA (defaults to onClose). */
+  primaryLabel?: string;
+  onPrimary?: () => void;
+  /** Optional second CTA — when set, a subtle button renders below the primary. */
+  secondaryLabel?: string;
+  onSecondary?: () => void;
 }): JSX.Element | null => {
   const [n, setN] = useState(0);
   useEffect(() => {
@@ -122,13 +134,22 @@ export const Celebration = ({
             </View>
           ) : null}
           <PrimaryButton
-            label="Keep going"
+            label={primaryLabel}
             rightIcon="arrowRight"
             tone={accent}
-            onPress={onClose}
+            onPress={onPrimary ?? onClose}
             height={42}
             style={{ width: '100%', marginTop: 20 }}
           />
+          {secondaryLabel ? (
+            <Touchable
+              accessibilityLabel={secondaryLabel}
+              onPress={onSecondary ?? onClose}
+              style={styles.secondaryBtn}
+            >
+              <Text style={[styles.secondaryText, { color: accent.ink }]}>{secondaryLabel}</Text>
+            </Touchable>
+          ) : null}
         </View>
       </View>
     </Modal>
@@ -176,4 +197,6 @@ const styles = StyleSheet.create({
   xpUnit: { fontFamily: FONTS.monoBold, fontSize: 11, textTransform: 'uppercase' },
   streakRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 13 },
   streakText: { fontSize: 13, fontFamily: FONTS.sansBold, color: TONE.ink },
+  secondaryBtn: { paddingVertical: 12, marginTop: 4, alignItems: 'center', width: '100%' },
+  secondaryText: { fontSize: 13.5, fontFamily: FONTS.sansSemibold },
 });

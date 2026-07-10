@@ -6,13 +6,13 @@
 // Telemetry: every card change/close reports time-spent via onCardSeen (parent
 // fires trackCardProgress and invalidates the unit query on close).
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import type { EdgeInsets } from 'react-native-safe-area-context';
 
 import { isOfflineError } from '@core/api';
-import { DialogHost, Touchable } from '@core/components';
+import { Touchable } from '@core/components';
 import { ensureOnline, showAlert } from '@core/utils';
 
 import { Icon } from '../Icons';
@@ -31,6 +31,15 @@ const LANGS = [
   { code: 'ml', label: 'Malayalam' },
 ];
 const RATES = [1, 1.25, 1.5, 0.75];
+
+// Generated audio urls cached per "cardId:lang" for the whole app session (module
+// scope, survives closing/reopening the deck) so a re-listen reuses the already
+// generated mp3 instead of waiting on the server to regenerate it every time
+// (SGC-35: audio "takes time to work" on each reopen). Cleared on JS reload.
+const audioUrlCache = new Map<string, string>();
+// Cards must count toward reading progress at most ONCE, and only when the student
+// actually dwelled on them. See leaveCard (SGC-23).
+const READ_DWELL_SECS = 1.5;
 
 type DeckViewerProps = {
   topics: UnitTopic[];
@@ -67,14 +76,15 @@ export const DeckViewer = ({
     return idx < 0 ? 0 : idx;
   });
   const shownAtRef = useRef(Date.now());
+  // Card ids already reported as read in THIS viewer session — a card is counted
+  // once regardless of how often it's revisited (SGC-23).
+  const reportedRef = useRef<Set<number>>(new Set());
 
   // ── Audio (Listen) ──
   const [lang, setLang] = useState('en');
   const [langOpen, setLangOpen] = useState(false);
   const [rateIdx, setRateIdx] = useState(0);
   const [audioLoading, setAudioLoading] = useState(false);
-  // Generated urls cached per card+language for the session.
-  const audioCache = useRef<Record<string, string>>({});
   // The player is (re)created BY SOURCE — expo-audio 0.3's native replace() uses
   // replaceMediaItem(0, …), which silently no-ops on a player created without a
   // source, so feeding the url through useAudioPlayer is the only reliable path.
@@ -116,8 +126,17 @@ export const DeckViewer = ({
   };
 
   // Report the card being LEFT, reset the clock, stop any narration.
+  // SGC-23: only count a card as read ONCE per session and only when the student
+  // actually dwelled on it. Backend derives reading % from the distinct cards it
+  // receives progress for; pressing Back to skim to the first card / exit passes
+  // through cards in a fraction of a second each, and without this guard those
+  // pass-throughs get POSTed and inflate the % (the reported 50→75 jump on resume).
   const leaveCard = (): void => {
-    if (c) onCardSeen(c, (Date.now() - shownAtRef.current) / 1000);
+    const secs = c ? (Date.now() - shownAtRef.current) / 1000 : 0;
+    if (c && secs >= READ_DWELL_SECS && !reportedRef.current.has(c.id)) {
+      reportedRef.current.add(c.id);
+      onCardSeen(c, secs);
+    }
     shownAtRef.current = Date.now();
     stopAudio();
   };
@@ -154,6 +173,19 @@ export const DeckViewer = ({
     leaveCard();
     onClose();
   };
+  // Rendered as an absolute-fill overlay (NOT a native Modal) so it covers the WHOLE
+  // screen incl. the Android nav-bar area (SGC-34). The overlay doesn't intercept the
+  // hardware back button the way a Modal's onRequestClose does, so wire it here (via a
+  // ref so it always runs the latest close, reporting the CURRENT card). No-op on iOS.
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      closeRef.current();
+      return true;
+    });
+    return () => sub.remove();
+  }, []);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps -- reset the clock when the visible card changes
   useEffect(() => {
@@ -183,7 +215,7 @@ export const DeckViewer = ({
       pendingPlayRef.current = true;
       setAudioUrl(url); // → new player for this source; the effect above starts it
     };
-    const cached = audioCache.current[key];
+    const cached = audioUrlCache.get(key);
     if (cached) {
       play(cached);
       return;
@@ -196,7 +228,7 @@ export const DeckViewer = ({
           showAlert('Audio is not available for this card yet.');
           return;
         }
-        audioCache.current[key] = url;
+        audioUrlCache.set(key, url);
         play(url);
       })
       .catch((e: unknown) => {
@@ -223,216 +255,209 @@ export const DeckViewer = ({
   const webSource = c.html && c.is_simulation !== 1 ? { html: c.html } : { uri: c.card_url };
 
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={close}>
-      <View
-        style={[
-          styles.root,
-          {
-            backgroundColor: tone.ink,
-            paddingTop: insets.top,
-            paddingBottom: Math.max(insets.bottom, 8),
-          },
-        ]}
-      >
-        <ScreenGradient tone={tone} id={`deck-grad-${tone.solid.replace('#', '')}`} />
-        {/* top bar */}
-        <View style={styles.topBar}>
-          <Touchable accessibilityLabel="Close" onPress={close} style={styles.topBtn}>
-            <Icon.x size={17} color="#fff" />
-          </Touchable>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.deckCount}>
-              Deck {di + 1} of {list.length}
-            </Text>
-            <Text style={styles.topicName} numberOfLines={1}>
-              {topicName}
-            </Text>
-          </View>
-          <Text style={styles.cardCount}>
-            {i + 1} / {cards.length}
+    <View
+      style={[
+        styles.root,
+        {
+          backgroundColor: tone.ink,
+          paddingTop: insets.top,
+          paddingBottom: Math.max(insets.bottom, 8),
+        },
+      ]}
+    >
+      <ScreenGradient tone={tone} id={`deck-grad-${tone.solid.replace('#', '')}`} />
+      {/* top bar */}
+      <View style={styles.topBar}>
+        <Touchable accessibilityLabel="Close" onPress={close} style={styles.topBtn}>
+          <Icon.x size={17} color="#fff" />
+        </Touchable>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.deckCount}>
+            Deck {di + 1} of {list.length}
+          </Text>
+          <Text style={styles.topicName} numberOfLines={1}>
+            {topicName}
           </Text>
         </View>
+        <Text style={styles.cardCount}>
+          {i + 1} / {cards.length}
+        </Text>
+      </View>
 
-        {/* audio controls — language · listen/stop · speed */}
-        <View style={styles.audioRow}>
-          <Touchable
-            accessibilityLabel="Audio language"
-            onPress={() => setLangOpen((v) => !v)}
-            style={styles.audioChip}
-          >
-            <Text style={styles.audioChipText}>{langLabel}</Text>
-            <Icon.chevronDown size={12} color="#fff" />
-          </Touchable>
-          <Touchable
-            accessibilityLabel={playing ? 'Stop audio' : 'Listen'}
-            onPress={listen}
-            style={[styles.audioChip, playing ? { backgroundColor: tone.solid } : null]}
-          >
-            {audioLoading ? (
-              <ActivityIndicator size="small" color="#fff" />
-            ) : playing ? (
-              <View style={styles.stopSquare} />
-            ) : (
-              <Icon.play size={12} color="#fff" />
-            )}
-            <Text style={styles.audioChipText}>
-              {audioLoading ? 'Preparing…' : playing ? 'Stop' : 'Listen'}
-            </Text>
-          </Touchable>
-          <Touchable
-            accessibilityLabel="Playback speed"
-            onPress={cycleRate}
-            style={styles.audioChip}
-          >
-            <Text style={styles.audioChipText}>{RATES[rateIdx]}×</Text>
-          </Touchable>
+      {/* audio controls — language · listen/stop · speed */}
+      <View style={styles.audioRow}>
+        <Touchable
+          accessibilityLabel="Audio language"
+          onPress={() => setLangOpen((v) => !v)}
+          style={styles.audioChip}
+        >
+          <Text style={styles.audioChipText}>{langLabel}</Text>
+          <Icon.chevronDown size={12} color="#fff" />
+        </Touchable>
+        <Touchable
+          accessibilityLabel={playing ? 'Stop audio' : 'Listen'}
+          onPress={listen}
+          style={[styles.audioChip, playing ? { backgroundColor: tone.solid } : null]}
+        >
+          {audioLoading ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : playing ? (
+            <View style={styles.stopSquare} />
+          ) : (
+            <Icon.play size={12} color="#fff" />
+          )}
+          <Text style={styles.audioChipText}>
+            {audioLoading ? 'Preparing…' : playing ? 'Stop' : 'Listen'}
+          </Text>
+        </Touchable>
+        <Touchable accessibilityLabel="Playback speed" onPress={cycleRate} style={styles.audioChip}>
+          <Text style={styles.audioChipText}>{RATES[rateIdx]}×</Text>
+        </Touchable>
+      </View>
+      {langOpen ? (
+        <View style={styles.langMenu}>
+          {LANGS.map((l) => {
+            const on = l.code === lang;
+            return (
+              <Touchable
+                key={l.code}
+                accessibilityLabel={l.label}
+                onPress={() => {
+                  setLang(l.code);
+                  setLangOpen(false);
+                  stopAudio();
+                }}
+                style={[styles.langItem, on ? { backgroundColor: tone.solid } : null]}
+              >
+                <Text style={[styles.langItemText, on ? { color: inkOn(tone.solid) } : null]}>
+                  {l.label}
+                </Text>
+                {on ? <Icon.check size={12} color={inkOn(tone.solid)} /> : null}
+              </Touchable>
+            );
+          })}
         </View>
-        {langOpen ? (
-          <View style={styles.langMenu}>
-            {LANGS.map((l) => {
-              const on = l.code === lang;
+      ) : null}
+
+      {/* deck switcher */}
+      {list.length > 1 ? (
+        <View style={styles.switcherWrap}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.switcher}
+          >
+            {list.map((t, k) => {
+              const on = k === di;
               return (
                 <Touchable
-                  key={l.code}
-                  accessibilityLabel={l.label}
-                  onPress={() => {
-                    setLang(l.code);
-                    setLangOpen(false);
-                    stopAudio();
-                  }}
-                  style={[styles.langItem, on ? { backgroundColor: tone.solid } : null]}
+                  key={t.topic_id}
+                  accessibilityLabel={t.topic_name}
+                  onPress={() => openDeck(k)}
+                  style={[
+                    styles.switchChip,
+                    on
+                      ? { backgroundColor: tone.solid, borderColor: 'transparent' }
+                      : {
+                          backgroundColor: 'rgba(255,255,255,0.1)',
+                          borderColor: 'rgba(255,255,255,0.25)',
+                        },
+                  ]}
                 >
-                  <Text style={[styles.langItemText, on ? { color: inkOn(tone.solid) } : null]}>
-                    {l.label}
+                  <Text
+                    style={[styles.switchText, { color: on ? inkOn(tone.solid) : '#fff' }]}
+                    numberOfLines={1}
+                  >
+                    {k + 1}. {t.topic_name}
                   </Text>
-                  {on ? <Icon.check size={12} color={inkOn(tone.solid)} /> : null}
                 </Touchable>
               );
             })}
-          </View>
-        ) : null}
-
-        {/* deck switcher */}
-        {list.length > 1 ? (
-          <View style={styles.switcherWrap}>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.switcher}
-            >
-              {list.map((t, k) => {
-                const on = k === di;
-                return (
-                  <Touchable
-                    key={t.topic_id}
-                    accessibilityLabel={t.topic_name}
-                    onPress={() => openDeck(k)}
-                    style={[
-                      styles.switchChip,
-                      on
-                        ? { backgroundColor: tone.solid, borderColor: 'transparent' }
-                        : {
-                            backgroundColor: 'rgba(255,255,255,0.1)',
-                            borderColor: 'rgba(255,255,255,0.25)',
-                          },
-                    ]}
-                  >
-                    <Text
-                      style={[styles.switchText, { color: on ? inkOn(tone.solid) : '#fff' }]}
-                      numberOfLines={1}
-                    >
-                      {k + 1}. {t.topic_name}
-                    </Text>
-                  </Touchable>
-                );
-              })}
-            </ScrollView>
-          </View>
-        ) : null}
-
-        {/* progress */}
-        <View style={styles.progress}>
-          {cards.map((_, k) => (
-            <Touchable
-              key={k}
-              accessibilityLabel={`Card ${k + 1}`}
-              onPress={() => goToCard(k)}
-              style={styles.progSegWrap}
-            >
-              <View
-                style={[
-                  styles.progSeg,
-                  { backgroundColor: k <= i ? tone.solid : 'rgba(255,255,255,0.22)' },
-                ]}
-              />
-            </Touchable>
-          ))}
+          </ScrollView>
         </View>
+      ) : null}
 
-        {/* card — the HTML document scrolls INSIDE the WebView (no nested scroll) */}
-        <View style={styles.cardWrap}>
-          <View style={styles.card}>
-            <WebView
-              key={`${di}-${i}`}
-              source={webSource}
-              originWhitelist={['*']}
-              style={styles.web}
-              containerStyle={styles.webContainer}
-              setSupportMultipleWindows={false}
-              allowsInlineMediaPlayback
-              startInLoadingState
-              renderLoading={() => (
-                <View style={styles.webLoading}>
-                  <ActivityIndicator size="small" color={tone.solid} />
-                </View>
-              )}
-            />
-          </View>
-        </View>
-
-        {/* footer nav */}
-        <View style={styles.footer}>
+      {/* progress */}
+      <View style={styles.progress}>
+        {cards.map((_, k) => (
           <Touchable
-            accessibilityLabel="Previous"
-            disabled={atFirst && !hasPrevDeck}
-            onPress={goPrev}
-            style={[styles.navBack, { opacity: atFirst && !hasPrevDeck ? 0.4 : 1 }]}
+            key={k}
+            accessibilityLabel={`Card ${k + 1}`}
+            onPress={() => goToCard(k)}
+            style={styles.progSegWrap}
           >
-            <Icon.chevronLeft size={16} color="#fff" />
-            <Text style={styles.navBackText}>{atFirst && hasPrevDeck ? 'Prev' : 'Back'}</Text>
+            <View
+              style={[
+                styles.progSeg,
+                { backgroundColor: k <= i ? tone.solid : 'rgba(255,255,255,0.22)' },
+              ]}
+            />
           </Touchable>
-          {atLast && !hasNextDeck ? (
-            <Touchable
-              accessibilityLabel="Finish unit"
-              onPress={close}
-              style={[styles.navNext, { backgroundColor: ST.success }]}
-            >
-              <Icon.check size={15} color="#fff" />
-              <Text style={[styles.navNextText, { color: '#fff' }]}>Finish unit</Text>
-            </Touchable>
-          ) : (
-            <Touchable
-              accessibilityLabel="Next"
-              onPress={goNext}
-              style={[styles.navNext, { backgroundColor: tone.solid }]}
-            >
-              <Text style={[styles.navNextText, { color: inkOn(tone.solid) }]}>
-                {atLast && hasNextDeck ? 'Next deck' : 'Next card'}
-              </Text>
-              <Icon.arrowRight size={15} color={inkOn(tone.solid)} />
-            </Touchable>
-          )}
-        </View>
-        {/* JS overlays render BELOW a native Modal — mount an extra host INSIDE so
-            audio/offline alerts show above this sheet (CLAUDE.md overlay rule). */}
-        <DialogHost />
+        ))}
       </View>
-    </Modal>
+
+      {/* card — the HTML document scrolls INSIDE the WebView (no nested scroll) */}
+      <View style={styles.cardWrap}>
+        <View style={styles.card}>
+          <WebView
+            key={`${di}-${i}`}
+            source={webSource}
+            originWhitelist={['*']}
+            style={styles.web}
+            containerStyle={styles.webContainer}
+            setSupportMultipleWindows={false}
+            allowsInlineMediaPlayback
+            startInLoadingState
+            renderLoading={() => (
+              <View style={styles.webLoading}>
+                <ActivityIndicator size="small" color={tone.solid} />
+              </View>
+            )}
+          />
+        </View>
+      </View>
+
+      {/* footer nav */}
+      <View style={styles.footer}>
+        <Touchable
+          accessibilityLabel="Previous"
+          disabled={atFirst && !hasPrevDeck}
+          onPress={goPrev}
+          style={[styles.navBack, { opacity: atFirst && !hasPrevDeck ? 0.4 : 1 }]}
+        >
+          <Icon.chevronLeft size={16} color="#fff" />
+          <Text style={styles.navBackText}>{atFirst && hasPrevDeck ? 'Prev' : 'Back'}</Text>
+        </Touchable>
+        {atLast && !hasNextDeck ? (
+          <Touchable
+            accessibilityLabel="Finish unit"
+            onPress={close}
+            style={[styles.navNext, { backgroundColor: ST.success }]}
+          >
+            <Icon.check size={15} color="#fff" />
+            <Text style={[styles.navNextText, { color: '#fff' }]}>Finish unit</Text>
+          </Touchable>
+        ) : (
+          <Touchable
+            accessibilityLabel="Next"
+            onPress={goNext}
+            style={[styles.navNext, { backgroundColor: tone.solid }]}
+          >
+            <Text style={[styles.navNextText, { color: inkOn(tone.solid) }]}>
+              {atLast && hasNextDeck ? 'Next deck' : 'Next card'}
+            </Text>
+            <Icon.arrowRight size={15} color={inkOn(tone.solid)} />
+          </Touchable>
+        )}
+      </View>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
-  root: { flex: 1 },
+  // Absolute-fill overlay covering the whole screen (incl. under the nav bar) — see
+  // the render comment (SGC-34). zIndex keeps it above the tab ScrollView.
+  root: { ...StyleSheet.absoluteFillObject, zIndex: 50 },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -501,23 +526,26 @@ const styles = StyleSheet.create({
   progress: { flexDirection: 'row', gap: 4, paddingHorizontal: 14, paddingBottom: 12 },
   progSegWrap: { flex: 1 },
   progSeg: { height: 4, borderRadius: 2 },
-  cardWrap: { flex: 1, minHeight: 0, paddingHorizontal: 14, paddingBottom: 14 },
-  card: { flex: 1, backgroundColor: '#fff', borderRadius: 18, overflow: 'hidden' },
+  cardWrap: { flex: 1, minHeight: 0, paddingHorizontal: 14, paddingBottom: 8 },
+  // No card chrome — the HTML card carries its own background; the wrapper is just a
+  // rounded clip so the WebView corners match the frame.
+  card: { flex: 1, backgroundColor: 'transparent', borderRadius: 18, overflow: 'hidden' },
   web: { flex: 1, backgroundColor: 'transparent' },
   webContainer: { borderRadius: 18 },
   webLoading: {
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#fff',
+    backgroundColor: 'transparent',
   },
+  // Nav sits lower, with more breathing room below the card.
   footer: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     paddingHorizontal: 14,
-    paddingTop: 12,
-    paddingBottom: 16,
+    paddingTop: 20,
+    paddingBottom: 24,
   },
   navBack: {
     flexDirection: 'row',

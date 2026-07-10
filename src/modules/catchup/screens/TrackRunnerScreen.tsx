@@ -20,6 +20,7 @@ import { hideLoader, showAlert, showLoader, showToast } from '@core/utils';
 
 import { Celebration } from '../Celebration';
 import { MiniQuiz, type QuizItem } from '../components/MiniQuiz';
+import { NotesPanel } from '../components/NotesPanel';
 import { PrimaryButton, Ring } from '../components';
 import { Icon } from '../Icons';
 import { catchupApi } from '../services/catchupApi';
@@ -84,6 +85,7 @@ export const TrackRunnerScreen = (): JSX.Element => {
 
   const [active, setActive] = useState<number | null>(null);
   const [celebrate, setCelebrate] = useState<CompleteResult | null>(null);
+  const [notesOpen, setNotesOpen] = useState(false);
 
   // A step finished (markStep / submit succeeded): mark done, resync in the
   // background, auto-open the next step (matching the web's auto-advance).
@@ -117,6 +119,10 @@ export const TrackRunnerScreen = (): JSX.Element => {
   // back button; disable the swipe-to-pop gesture while a step is open (below).
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (notesOpen) {
+        setNotesOpen(false);
+        return true;
+      }
       if (active != null) {
         setActive(null);
         return true;
@@ -124,7 +130,7 @@ export const TrackRunnerScreen = (): JSX.Element => {
       return false;
     });
     return () => sub.remove();
-  }, [active]);
+  }, [active, notesOpen]);
   useEffect(() => {
     navigation.setOptions({ gestureEnabled: active == null });
   }, [active, navigation]);
@@ -155,6 +161,17 @@ export const TrackRunnerScreen = (): JSX.Element => {
             {runner ? runner.title : `Track #${trackId}`}
           </Text>
         </View>
+        {/* QA: per-track notes, like the web runner's "Notes" panel. */}
+        {runner ? (
+          <Touchable
+            accessibilityLabel="Notes"
+            onPress={() => setNotesOpen(true)}
+            style={styles.notesBtn}
+          >
+            <Icon.edit size={13} color={tone.ink} />
+            <Text style={[styles.notesBtnText, { color: tone.ink }]}>Notes</Text>
+          </Touchable>
+        ) : null}
       </View>
 
       {q.isPending ? (
@@ -296,8 +313,11 @@ export const TrackRunnerScreen = (): JSX.Element => {
           total={steps.length}
           trackId={trackId}
           readOnly={isDone(steps[active]!)}
+          isLast={active === steps.length - 1}
           tone={tone}
           onBack={() => setActive(null)}
+          // QA: reopening a completed step should move forward, not "back to track".
+          onNext={() => setActive(active + 1 < steps.length ? active + 1 : null)}
           onFinish={finishStep}
         />
       ) : null}
@@ -309,10 +329,37 @@ export const TrackRunnerScreen = (): JSX.Element => {
           navigation.goBack();
         }}
         xp={celebrate?.lift ?? null}
-        unit="% lift"
+        // QA: a declining outcome is a "drop", not a "lift".
+        unit={
+          celebrate && (celebrate.outcome === 'declined' || (celebrate.lift ?? 0) < 0)
+            ? '% drop'
+            : '% lift'
+        }
         accent={tone}
         title="Catch-up complete!"
         subtitle={celebrateSubtitle}
+        // QA: two actions — jump to outcomes, or back to the tracks list.
+        primaryLabel="View outcomes"
+        onPrimary={() => {
+          setCelebrate(null);
+          navigation.goBack();
+          (navigation.getParent() as { navigate: (n: string) => void } | undefined)?.navigate(
+            'outcomes',
+          );
+        }}
+        secondaryLabel="Back to tracks"
+        onSecondary={() => {
+          setCelebrate(null);
+          navigation.goBack();
+        }}
+      />
+
+      <NotesPanel
+        trackId={trackId}
+        trackTitle={runner?.title ?? `Track #${trackId}`}
+        visible={notesOpen}
+        onClose={() => setNotesOpen(false)}
+        tone={tone}
       />
     </View>
   );
@@ -325,8 +372,10 @@ const StepDetail = ({
   total,
   trackId,
   readOnly,
+  isLast,
   tone,
   onBack,
+  onNext,
   onFinish,
 }: {
   step: RunnerStep;
@@ -334,8 +383,10 @@ const StepDetail = ({
   total: number;
   trackId: number;
   readOnly: boolean;
+  isLast: boolean;
   tone: (typeof C)['orange'];
   onBack: () => void;
+  onNext: () => void;
   onFinish: (stepId: number) => void;
 }): JSX.Element => {
   const insets = useSafeAreaInsets();
@@ -364,7 +415,8 @@ const StepDetail = ({
 
   const submitQuiz = (responses: { ref_id: number; option_id: number }[]): void => {
     if (readOnly) {
-      onBack();
+      // Already scored — reviewing. Move forward to the next step (QA), or close on the last.
+      onNext();
       return;
     }
     const isCheckpoint = step.kind === 'checkpoint';
@@ -394,7 +446,9 @@ const StepDetail = ({
   );
 
   const quizCta = readOnly
-    ? 'Back to track'
+    ? isLast
+      ? 'Back to track'
+      : 'Next step'
     : step.kind === 'checkpoint'
       ? step.role === 'recheck'
         ? 'Finish checkpoint'
@@ -423,7 +477,15 @@ const StepDetail = ({
       </View>
 
       {step.kind === 'read' ? (
-        <ReadStep step={step} tone={tone} readOnly={readOnly} onDone={markRead} onBack={onBack} />
+        <ReadStep
+          step={step}
+          tone={tone}
+          readOnly={readOnly}
+          isLast={isLast}
+          onDone={markRead}
+          onBack={onBack}
+          onNext={onNext}
+        />
       ) : (
         <ScrollView
           style={{ flex: 1 }}
@@ -466,19 +528,25 @@ const ReadStep = ({
   step,
   tone,
   readOnly,
+  isLast,
   onDone,
   onBack,
+  onNext,
 }: {
   step: RunnerStep;
   tone: (typeof C)['orange'];
   readOnly: boolean;
+  isLast: boolean;
   onDone: () => void;
   onBack: () => void;
+  onNext: () => void;
 }): JSX.Element => {
   const insets = useSafeAreaInsets();
   const resources = step.resources ?? [];
   const [ri, setRi] = useState(0);
-  const [seen, setSeen] = useState<number[]>([0]);
+  // A completed read step reopens in review — show every resource as already
+  // seen (QA: the read ticks must not disappear after finishing the phase).
+  const [seen, setSeen] = useState<number[]>(() => (readOnly ? resources.map((_, i) => i) : [0]));
   const res = resources[ri];
 
   const goTo = (i: number): void => {
@@ -589,10 +657,12 @@ const ReadStep = ({
           </View>
         ) : null}
         <PrimaryButton
-          label={readOnly ? 'Back to track' : 'Mark as read'}
+          // QA: a completed read step reopens in review — advance to the next step
+          // rather than jumping "back to track" (unless it's the last step).
+          label={readOnly ? (isLast ? 'Back to track' : 'Next step') : 'Mark as read'}
           leftIcon="check"
           tone={tone}
-          onPress={readOnly ? onBack : onDone}
+          onPress={readOnly ? (isLast ? onBack : onNext) : onDone}
           style={{ width: '100%' }}
         />
       </View>
@@ -624,6 +694,18 @@ const styles = StyleSheet.create({
   },
   hTitle: { fontFamily: FONTS.serif, fontSize: 19, color: T.ink, lineHeight: 22 },
   hSub: { fontSize: 11.5, color: T.muted, marginTop: 2 },
+  notesBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 36,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  notesBtnText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold },
   tabLoading: { alignItems: 'center', justifyContent: 'center', paddingVertical: 60 },
   summaryRow: { flexDirection: 'row', alignItems: 'center', gap: 11, marginBottom: 16 },
   ringLabel: { fontSize: 11, fontFamily: FONTS.monoBold, color: T.ink },

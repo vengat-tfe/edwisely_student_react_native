@@ -14,7 +14,7 @@ import { EmptyState, Touchable } from '@core/components';
 import { selectAuthProfile } from '@modules/auth';
 import { fetchActivityWall, type WallPageResult } from '@modules/activitywall';
 
-import { CoursesListSkeleton, GradientBg, Icon, Ring } from '../components';
+import { CoursesListSkeleton, GradientBg, Icon } from '../components';
 import { courseKeys, useCourses } from '../hooks/useCourseOverview';
 import { COURSE_TONES, FONTS, serifBold, T } from '../theme';
 import type { CourseListItem, CourseStackParamList } from '../types';
@@ -95,24 +95,28 @@ const CourseCard = ({
             {course.name}
           </Text>
         </View>
-        <Ring
-          value={course.completionPct}
-          size={44}
-          stroke={5}
-          color="#fff"
-          track="rgba(255,255,255,0.3)"
-        >
-          <Text style={styles.ringText}>{course.completionPct}%</Text>
-        </Ring>
+        {/* SGC-24: completion % ring removed from the course card (confirmed by Prahalya). */}
       </View>
       <View style={styles.cardFoot}>
-        <View style={styles.facultyRow}>
-          <Icon.user size={13} color={T.mutedSoft} />
-          <Text style={styles.facultyText}>{course.faculty ?? 'Faculty'}</Text>
-        </View>
+        {/* No faculty tagged → hide the icon + text entirely (empty spacer keeps the
+            chip right-aligned via space-between). */}
+        {course.faculty ? (
+          <View style={styles.facultyRow}>
+            <Icon.user size={13} color={T.mutedSoft} />
+            <Text style={styles.facultyText} numberOfLines={1}>
+              {course.faculty}
+            </Text>
+          </View>
+        ) : (
+          <View style={{ flex: 1 }} />
+        )}
+        {/* SGC-26: chip stays on one line and shrinks/ellipsizes instead of being
+            clipped by the card's overflow:hidden (e.g. long "Assessment · today"). */}
         <View style={[styles.nextChip, { backgroundColor: tone.soft }]}>
           <ChipIcon size={11} color={tone.solid} />
-          <Text style={[styles.nextText, { color: tone.ink }]}>{chipText}</Text>
+          <Text style={[styles.nextText, { color: tone.ink }]} numberOfLines={1}>
+            {chipText}
+          </Text>
         </View>
       </View>
     </Touchable>
@@ -281,7 +285,6 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.9)',
   },
   name: { fontSize: 15.5, fontFamily: FONTS.sansBold, color: '#fff', lineHeight: 19, marginTop: 1 },
-  ringText: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: '#fff' },
   cardFoot: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -291,8 +294,8 @@ const styles = StyleSheet.create({
     paddingBottom: 14,
     paddingHorizontal: 16,
   },
-  facultyRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  facultyText: { fontSize: 12.5, color: T.muted },
+  facultyRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 },
+  facultyText: { fontSize: 12.5, color: T.muted, flexShrink: 1 },
   nextChip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -300,6 +303,8 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     paddingHorizontal: 10,
     borderRadius: 7,
+    flexShrink: 1,
+    minWidth: 0,
   },
-  nextText: { fontSize: 12, fontFamily: FONTS.sansSemibold },
+  nextText: { fontSize: 12, fontFamily: FONTS.sansSemibold, flexShrink: 1 },
 });
