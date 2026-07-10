@@ -44,7 +44,13 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         '@react-native-firebase/crashlytics',
         // @react-native-firebase/firestore has no config plugin — the base `app` plugin + the
         // installed native pod cover it (nothing to list here).
-        ['expo-build-properties', { ios: { useFrameworks: 'static' } }],
+        [
+          'expo-build-properties',
+          // targetSdk 35 (Android 15) for Play Store's target-API requirement. compileSdk stays
+          // at the Expo SDK 52 default (35). The app is already edge-to-edge, so the main API-35
+          // behaviour change is handled. (Bumping to 36 needs an Expo SDK upgrade — not forced here.)
+          { android: { targetSdkVersion: 35 }, ios: { useFrameworks: 'static' } },
+        ],
       ]
     : [];
 
@@ -95,6 +101,11 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         // even though it's referenced via that SDK. Declared here so it survives prebuild.
         NSBluetoothAlwaysUsageDescription:
           'Edwisely Student uses Bluetooth to connect with nearby devices.',
+        // Face ID purpose string — react-native-exam-guard's iOS pre-flight checks the device
+        // has a secure lock screen (biometry) before an exam. iOS-only; Android's exam-guard
+        // config comes from the library's own AndroidManifest merge.
+        NSFaceIDUsageDescription:
+          'Used to confirm your device has a secure lock screen before starting an exam.',
         // Let FCM deliver data pushes while backgrounded.
         ...(fb ? { UIBackgroundModes: ['remote-notification'] } : {}),
       },

@@ -1,0 +1,50 @@
+{
+  "name": "react-native-exam-guard",
+  "version": "1.0.0",
+  "description": "Safe Exam Browser-style lockdown package for React Native mobile applications",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist",
+    "android",
+    "ios",
+    "react-native-exam-guard.podspec",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "jest",
+    "lint": "eslint src/**/*.ts",
+    "build": "esbuild src/index.ts --bundle --outfile=dist/index.js --format=cjs --platform=neutral --target=es2017 --jsx=transform --external:react --external:react-native --sourcemap"
+  },
+  "peerDependencies": {
+    "react": ">=18.0.0",
+    "react-native": ">=0.73.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": false
+    },
+    "react-native": {
+      "optional": false
+    }
+  },
+  "devDependencies": {
+    "@babel/preset-env": "^7.29.7",
+    "@babel/preset-typescript": "^7.29.7",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^25.9.3",
+    "@types/react": "^19.0.0",
+    "@types/react-native": "^0.73.0",
+    "esbuild": "^0.28.1",
+    "jest": "^29.0.0",
+    "typescript": "^5.0.0"
+  },
+  "keywords": [
+    "react-native",
+    "exam",
+    "security",
+    "lockdown",
+    "proctoring"
+  ],
+  "license": "MIT"
+}
