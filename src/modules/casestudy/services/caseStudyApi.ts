@@ -249,15 +249,26 @@ export interface RawSubmitIndividual {
   group_id: number;
 }
 
-export interface RawGroupConversationCreated {
+// Close-assessment flow: the group create/dialogue RESPONSES carry the close flags (per the
+// Force-Submit handoff) — faculty close as is_assessment_closed_by_faculty:1, expiry as
+// force_submit:true + assessment_closed:true. This is the group-phase close channel (NOT the
+// socket — the socket only pushes AI replies / member messages / member-status changes).
+interface RawGroupCloseFlags {
+  is_assessment_closed_by_faculty?: number; // 1|0 — faculty closed for all
+  force_submit?: boolean; // timer expired
+  assessment_closed?: boolean; // accompanies expiry
+}
+
+export interface RawGroupConversationCreated extends RawGroupCloseFlags {
   conversation_id: string;
   initial_message: string;
   is_new: boolean;
 }
 
 // Group dialogue is fire-and-confirm: the AI reply does NOT come back here — it arrives
-// over the websocket (`response` event). The HTTP body is just an ack: { ok, group_id }.
-export interface RawGroupDialogueReply {
+// over the websocket (`response` event). The HTTP body is just an ack: { ok, group_id } —
+// plus the close flags above when the assessment ended on this turn.
+export interface RawGroupDialogueReply extends RawGroupCloseFlags {
   ok: boolean;
   group_id: number;
 }

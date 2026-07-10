@@ -698,20 +698,12 @@ export const CaseStudyScreen = (): JSX.Element => {
       setGMsgs((prev) => [...prev, { from: 'member', who, text }]);
     },
     onMemberStatus: (data: MemberStatusPayload) => {
-      // Faculty closed the assessment while we're connected (the socket only runs on the group-
-      // phase screens: ireport waiting + group chat). New close-assessment flow: force-submit the
-      // CURRENT screen immediately — no soft toast / "submit when you're ready". triggerTimeout →
-      // runTimeoutEval picks the right sequence for the phase/gate:
-      //   • Group CHAT (phase 'group')             → submit_group → generateGroupEvaluation → report
-      //   • Group Phase Start Waiting (pre-group)  → generateReport only (individual already done)
-      //   • Group Phase Submit Waiting (pre-final) → generateGroupEvaluation → report
-      // The Assessment Closed screen stays up until generateReport resolves, then auto-navigates
-      // to the report. Individual-phase students reach the same end via the
-      // is_assessment_closed_by_faculty flag on their next dialogue reply (no socket there).
-      if (data.type === 'assessment_closed') {
-        triggerTimeout(phase, true);
-        return;
-      }
+      // Close-assessment flow: the faculty/expiry close is NOT delivered over the socket — it
+      // arrives on the group_dialogue / create_group_conversation HTTP responses (handled in
+      // sendG / startGroup, per the Force-Submit handoff; confirmed on-device: the socket only
+      // ever emits response/message/status, never an assessment_closed). So this handler just
+      // tracks member status. A close learned incidentally from the gd refetch below (is_faculty_
+      // closed) is picked up by the viewGroupDetails effect for the WAITING screen.
       // Patch the live status map straight from the event — the roster/gate read statusOf()
       // which keeps THIS value as the source of truth, even if the refetch below lags.
       if (typeof data.student_id === 'number' && typeof data.assignment_status === 'string') {
@@ -874,6 +866,21 @@ export const CaseStudyScreen = (): JSX.Element => {
   useEffect(() => {
     if (phase !== 'hangtight' && phase !== 'groupforming') return undefined;
     const id = setInterval(() => void gdQ.refetch(), 5000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
+  // Group-phase WAITING screens (Group Phase Start / Submit Waiting, phase 'ireport'): poll
+  // viewGroupDetails so a faculty close is caught LIVE here. The close is NOT pushed over the
+  // socket — it rides the group_dialogue / create_group_conversation HTTP responses, which a
+  // waiting (non-sending) student isn't producing — so without this poll an idle "last one
+  // waiting" student would only learn of it on an incidental refetch. gd.is_faculty_closed →
+  // the viewGroupDetails effect runs the report sequence; report_exists advances to the report.
+  // The active group CHAT detects its own close via the group_dialogue response, so this is
+  // waiting-only. 15s matches the documented viewGroupDetails cadence.
+  useEffect(() => {
+    if (phase !== 'ireport') return undefined;
+    const id = setInterval(() => void gdQ.refetch(), 15000);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
@@ -1309,7 +1316,7 @@ export const CaseStudyScreen = (): JSX.Element => {
       // flags it here. Show the Time Out UI and run the right evaluation/report sequence:
       // solo → individual + report; group → individual + group + report. The report opens
       // when the student taps "View my report" (solo lands on their rubric).
-      if (res.force_submit === true) {
+      if (res.force_submit === true || res.assessment_closed === true) {
         setAiTyping(false);
         triggerTimeout('individual');
       } else if (res.is_conclusion === true) {
@@ -1345,6 +1352,19 @@ export const CaseStudyScreen = (): JSX.Element => {
         group_id: groupId,
         case_study_id: csId,
       });
+      // Close-assessment flow: the create_group_conversation RESPONSE carries the close flag
+      // (faculty close or expiry) at group entry — force-submit the group (submit_group → group
+      // eval → report) instead of entering the chat, and show the Assessment Closed screen until
+      // the report lands. groupStarting.current stays true (triggerTimeout owns it now).
+      if (
+        res.is_assessment_closed_by_faculty === 1 ||
+        res.force_submit === true ||
+        res.assessment_closed === true
+      ) {
+        setProcessing(false);
+        triggerTimeout('group', true);
+        return;
+      }
       if (res.initial_message) setGMsgs([{ from: 'ai', text: res.initial_message }]);
     } catch (e) {
       groupStarting.current = false; // failed — let the student retry via the button
@@ -1395,7 +1415,25 @@ export const CaseStudyScreen = (): JSX.Element => {
     try {
       // Fire-and-confirm: the AI reply does NOT come back here — it's pushed to every
       // member over the socket. No refetch needed for the chat.
-      await caseStudyApi.groupDialogue({ group_id: groupId, message: txt, ai_enabled: aiOn });
+      const res = await caseStudyApi.groupDialogue({
+        group_id: groupId,
+        message: txt,
+        ai_enabled: aiOn,
+      });
+      // Close-assessment flow: the group_dialogue RESPONSE carries the close flag (faculty close
+      // or expiry) — this is the group-phase close channel, NOT the socket. Do NOT wait for the AI
+      // reply; force-submit the group (submit_group → generateGroupEvaluation → generateReport) and
+      // route to the report. byFaculty=true → the Assessment Closed screen + auto-navigate.
+      if (
+        res.is_assessment_closed_by_faculty === 1 ||
+        res.force_submit === true ||
+        res.assessment_closed === true
+      ) {
+        setAiTyping(false);
+        clearTypingTimeout();
+        triggerTimeout('group', true);
+        return;
+      }
     } catch {
       if (aiOn) {
         setAiTyping(false);
