@@ -73,6 +73,7 @@ const ROUTE: Record<string, string> = {
   catchup: 'catchup',
   outcomes: 'outcomes',
   quizzes: 'practice-tests',
+  videoassessment: 'videoassessment',
   profile: 'profile',
   help: 'help',
 };

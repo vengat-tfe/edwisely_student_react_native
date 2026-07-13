@@ -1,0 +1,252 @@
+// The recording-flow state machine — a faithful port of the prototype's imperative
+// `S` state + its mutating helpers (freshState / beginRec / stopRec / finalizeTake /
+// setupRecFor / pracStart…). Timers live in the screen; they dispatch these actions.
+import type { Assessment, Take } from '../types';
+import type { IconName } from './Icon';
+
+export type CheckKey = 'speaker' | 'network' | 'lighting' | 'face';
+export type CheckStatus = 'pending' | 'checking' | 'action' | 'pass' | 'fail';
+
+export interface CheckDef {
+  key: CheckKey;
+  label: string;
+  icon: IconName;
+  desc: string;
+  ok: string;
+}
+
+/** The four readiness checks, verbatim from the prototype's CHECKS. */
+export const CHECKS: CheckDef[] = [
+  {
+    key: 'speaker',
+    label: 'Speaker',
+    icon: 'bell',
+    desc: 'Play the test sound to confirm…',
+    ok: 'Sound confirmed',
+  },
+  {
+    key: 'network',
+    label: 'Network',
+    icon: 'zap',
+    desc: 'Measuring connection speed…',
+    ok: 'Connection stable',
+  },
+  {
+    key: 'lighting',
+    label: 'Lighting',
+    icon: 'sparkles',
+    desc: 'Analysing brightness…',
+    ok: 'Lighting looks good',
+  },
+  {
+    key: 'face',
+    label: 'Face centred',
+    icon: 'user',
+    desc: 'Looking for your face…',
+    ok: 'Face detected & centred',
+  },
+];
+
+export type FlowView = 'instructions' | 'check' | 'record' | 'done';
+export type PracStage = 'idle' | 'recording' | 'playing' | 'recorded';
+export type RecStage = 'prep' | 'recording' | 'saving' | 'review';
+export type SheetKey = 'submit' | 'end' | 'qnav';
+
+interface Cfg {
+  prepSec: number;
+  maxRecordSec: number;
+  minRecordSec: number;
+  maxAttempts: number;
+  n: number;
+}
+
+export interface FlowState {
+  cfg: Cfg;
+  view: FlowView;
+  agreed: boolean;
+  practice: { stage: PracStage; elapsed: number; playPct: number };
+  testDone: boolean;
+  idx: number;
+  takes: Take[][];
+  chosen: number[];
+  rec: { stage: RecStage; prepLeft: number; elapsed: number; savePct: number };
+  fs: boolean;
+  qpeek: boolean;
+  submitOpen: boolean;
+  endOpen: boolean;
+  qnavOpen: boolean;
+  checks: Record<CheckKey, CheckStatus>;
+  checkRunning: boolean;
+  speakerPlaying: boolean;
+}
+
+const allPending = (): Record<CheckKey, CheckStatus> =>
+  CHECKS.reduce((acc, c) => ({ ...acc, [c.key]: 'pending' }), {} as Record<CheckKey, CheckStatus>);
+
+/** freshState() — build the initial flow state for an assessment. */
+export const initFlow = (a: Assessment): FlowState => ({
+  cfg: {
+    prepSec: a.prepSec,
+    maxRecordSec: a.maxRecordSec,
+    minRecordSec: a.minRecordSec,
+    maxAttempts: a.maxAttempts,
+    n: a.questions.length,
+  },
+  view: 'instructions',
+  agreed: false,
+  practice: { stage: 'idle', elapsed: 0, playPct: 0 },
+  testDone: false,
+  idx: 0,
+  takes: a.questions.map(() => []),
+  chosen: a.questions.map(() => -1),
+  rec: { stage: 'prep', prepLeft: a.prepSec, elapsed: 0, savePct: 0 },
+  fs: false,
+  qpeek: false,
+  submitOpen: false,
+  endOpen: false,
+  qnavOpen: false,
+  checks: allPending(),
+  checkRunning: false,
+  speakerPlaying: false,
+});
+
+/** setupRecFor(i) — a fresh prep clock, or straight to review if takes already exist. */
+const recFor = (s: FlowState, i: number): FlowState['rec'] =>
+  (s.takes[i]?.length ?? 0) > 0
+    ? { stage: 'review', prepLeft: 0, elapsed: 0, savePct: 100 }
+    : { stage: 'prep', prepLeft: s.cfg.prepSec, elapsed: 0, savePct: 0 };
+
+export type FlowAction =
+  | { type: 'setAgreed'; v: boolean }
+  | { type: 'setView'; v: FlowView }
+  | { type: 'setCheck'; key: CheckKey; status: CheckStatus }
+  | { type: 'resetChecks' }
+  | { type: 'checkRunning'; v: boolean }
+  | { type: 'speakerPlaying'; v: boolean }
+  | { type: 'pracStart' }
+  | { type: 'pracTick' }
+  | { type: 'pracStop' }
+  | { type: 'pracPlay' }
+  | { type: 'pracPlayTick'; inc: number }
+  | { type: 'pracAgain' }
+  | { type: 'startAssessment' }
+  | { type: 'recBegin' }
+  | { type: 'recPrepTick' }
+  | { type: 'recRecTick' }
+  | { type: 'recStop' }
+  | { type: 'recSaveTick' }
+  | { type: 'goQuestion'; idx: number }
+  | { type: 'nextQuestion' }
+  | { type: 'choose'; take: number }
+  | { type: 'setFs'; v: boolean }
+  | { type: 'setQpeek'; v: boolean }
+  | { type: 'setSheet'; which: SheetKey; v: boolean }
+  | { type: 'restart'; assessment: Assessment };
+
+export const flowReducer = (s: FlowState, a: FlowAction): FlowState => {
+  switch (a.type) {
+    case 'setAgreed':
+      return { ...s, agreed: a.v };
+    case 'setView':
+      return {
+        ...s,
+        view: a.v,
+        fs: false,
+        qpeek: false,
+        submitOpen: false,
+        endOpen: false,
+        qnavOpen: false,
+      };
+    case 'setCheck':
+      return { ...s, checks: { ...s.checks, [a.key]: a.status } };
+    case 'resetChecks':
+      return { ...s, checks: allPending(), checkRunning: true };
+    case 'checkRunning':
+      return { ...s, checkRunning: a.v };
+    case 'speakerPlaying':
+      return { ...s, speakerPlaying: a.v };
+    case 'pracStart':
+      return { ...s, practice: { stage: 'recording', elapsed: 0, playPct: 0 } };
+    case 'pracTick': {
+      const elapsed = s.practice.elapsed + 1;
+      if (elapsed >= 20)
+        return {
+          ...s,
+          testDone: true,
+          practice: { ...s.practice, stage: 'recorded', elapsed: 20 },
+        };
+      return { ...s, practice: { ...s.practice, elapsed } };
+    }
+    case 'pracStop':
+      return { ...s, testDone: true, practice: { ...s.practice, stage: 'recorded' } };
+    case 'pracPlay':
+      return { ...s, practice: { ...s.practice, stage: 'playing', playPct: 0 } };
+    case 'pracPlayTick': {
+      const playPct = Math.min(100, s.practice.playPct + a.inc);
+      if (playPct >= 100)
+        return { ...s, practice: { ...s.practice, stage: 'recorded', playPct: 100 } };
+      return { ...s, practice: { ...s.practice, playPct } };
+    }
+    case 'pracAgain':
+      return { ...s, practice: { stage: 'idle', elapsed: 0, playPct: 0 } };
+    case 'startAssessment':
+      return { ...s, view: 'record', idx: 0, rec: recFor(s, 0), fs: false, qpeek: false };
+    case 'recBegin':
+      return { ...s, rec: { ...s.rec, stage: 'recording', elapsed: 0 } };
+    case 'recPrepTick': {
+      const prepLeft = s.rec.prepLeft - 1;
+      if (prepLeft <= 0)
+        return { ...s, rec: { ...s.rec, stage: 'recording', prepLeft: 0, elapsed: 0 } };
+      return { ...s, rec: { ...s.rec, prepLeft } };
+    }
+    case 'recRecTick': {
+      const elapsed = s.rec.elapsed + 1;
+      if (elapsed >= s.cfg.maxRecordSec)
+        return { ...s, rec: { ...s.rec, stage: 'saving', elapsed, savePct: 0 } };
+      return { ...s, rec: { ...s.rec, elapsed } };
+    }
+    case 'recStop':
+      if (s.rec.elapsed < s.cfg.minRecordSec) return s;
+      return { ...s, rec: { ...s.rec, stage: 'saving', savePct: 0 } };
+    case 'recSaveTick': {
+      const savePct = Math.min(100, s.rec.savePct + 20);
+      if (savePct < 100) return { ...s, rec: { ...s.rec, savePct } };
+      // finalizeTake
+      const dur = s.rec.elapsed || s.cfg.maxRecordSec;
+      const takes = s.takes.map((t, i) => (i === s.idx ? [...t, { dur }] : t));
+      const newLen = (s.takes[s.idx]?.length ?? 0) + 1;
+      const chosen = s.chosen.map((c, i) => (i === s.idx ? newLen - 1 : c));
+      return { ...s, takes, chosen, rec: { ...s.rec, stage: 'review', savePct: 100 } };
+    }
+    case 'goQuestion':
+      return { ...s, idx: a.idx, rec: recFor(s, a.idx), qpeek: false };
+    case 'nextQuestion': {
+      const idx = s.idx + 1;
+      return { ...s, idx, rec: recFor(s, idx), qpeek: false };
+    }
+    case 'choose':
+      return { ...s, chosen: s.chosen.map((c, i) => (i === s.idx ? a.take : c)) };
+    case 'setFs':
+      return { ...s, fs: a.v, ...(a.v ? {} : { qpeek: false }) };
+    case 'setQpeek':
+      return { ...s, qpeek: a.v };
+    case 'setSheet':
+      return {
+        ...s,
+        submitOpen: a.which === 'submit' ? a.v : s.submitOpen,
+        endOpen: a.which === 'end' ? a.v : s.endOpen,
+        qnavOpen: a.which === 'qnav' ? a.v : s.qnavOpen,
+      };
+    case 'restart':
+      return initFlow(a.assessment);
+    default:
+      return s;
+  }
+};
+
+export const answeredCount = (s: FlowState): number => s.chosen.filter((c) => c >= 0).length;
+export const attempts = (s: FlowState, i: number): number => s.takes[i]?.length ?? 0;
+
+/** mm:ss — the prototype's `mmss`. */
+export const mmss = (sec: number): string =>
+  `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(Math.round(sec) % 60).padStart(2, '0')}`;

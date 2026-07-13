@@ -1,0 +1,592 @@
+// Record view (+ fullscreen variant) — per-question prep → record → save → review,
+// with the takes picker, question panel and the three bottom sheets. 1:1 with the
+// prototype's Record()/RecordFS()/camInner()/recControls()/takesPicker().
+import { Pressable, ScrollView, Text, View } from 'react-native';
+
+import { Touchable } from '@core/components';
+
+import { C, F, lh } from '../theme';
+import type { Assessment, Question } from '../types';
+import { attempts, mmss, type FlowState } from './flowState';
+import { Icon } from './Icon';
+import { Md } from './Md';
+import { DarkPill, FrameGuide, RecBadge, RecDot, SilhGlow, Spin, Waveform } from './mediaBits';
+import { EndSheet, QNavSheet, SubmitSheet } from './sheets';
+import { vs } from './styles';
+import { Btn, CameraGradient, Chip, Label } from './ui';
+
+export interface RecActions {
+  openEnd: () => void;
+  openQnav: () => void;
+  setFs: (v: boolean) => void;
+  setQpeek: (v: boolean) => void;
+  startRec: () => void;
+  stopRec: () => void;
+  retake: () => void;
+  choose: (k: number) => void;
+  useAnswer: () => void;
+  onPlay: () => void;
+  // sheet handlers
+  submitDismiss: () => void;
+  submitKeep: () => void;
+  submitNow: () => void;
+  endDismiss: () => void;
+  endSubmit: () => void;
+  endLeave: () => void;
+  endKeep: () => void;
+  qnavDismiss: () => void;
+  qnavClose: () => void;
+  qnavJump: (i: number) => void;
+  qnavSubmit: () => void;
+}
+
+/* ── per-question instructions list ── */
+const InstructionsBlock = ({ q, dark }: { q: Question; dark?: boolean }): JSX.Element | null => {
+  if (!q.instructions?.length) return null;
+  return (
+    <View style={{ marginTop: 13 }}>
+      <View style={{ marginBottom: 8 }}>
+        <Label
+          left={<Icon name="docs" size={12} color={dark ? C.lav : C.primary} />}
+          style={dark ? { color: '#cbb6d6' } : undefined}
+        >
+          Instructions for this question
+        </Label>
+      </View>
+      <View style={{ gap: 7 }}>
+        {q.instructions.map((t, i) => (
+          <View key={i} style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start' }}>
+            <View
+              style={{
+                width: 5,
+                height: 5,
+                borderRadius: 3,
+                marginTop: 7,
+                backgroundColor: dark ? C.lav : C.primary,
+              }}
+            />
+            <Md
+              text={t}
+              style={{
+                flex: 1,
+                fontFamily: F.sans400,
+                fontSize: 12,
+                lineHeight: lh(12, 1.5),
+                color: dark ? '#cbc6cf' : C.muted,
+              }}
+            />
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+};
+
+/* ── camera box content by stage ── */
+const CamInner = ({ s, a }: { s: FlowState; a: RecActions }): JSX.Element => {
+  const r = s.rec;
+  if (r.stage === 'prep') {
+    return (
+      <>
+        <FrameGuide />
+        <View style={vs.bigPrep}>
+          <Text
+            style={{ fontFamily: F.mono700, fontSize: 10.5, letterSpacing: 1, color: '#cbb6d6' }}
+          >
+            PREPARATION
+          </Text>
+          <Text style={vs.prepRing}>{mmss(r.prepLeft)}</Text>
+          <Text
+            style={{
+              fontFamily: F.sans400,
+              fontSize: 11.5,
+              color: '#cbc6cf',
+              maxWidth: 230,
+              marginTop: 4,
+              lineHeight: lh(11.5, 1.5),
+              textAlign: 'center',
+            }}
+          >
+            Read the question below. Recording starts automatically at 0:00.
+          </Text>
+        </View>
+      </>
+    );
+  }
+  if (r.stage === 'recording') {
+    return (
+      <>
+        <FrameGuide />
+        <RecBadge label={`REC ${mmss(r.elapsed)}`} />
+        <SilhGlow iconSize={50} />
+        <Waveform bars={30} />
+      </>
+    );
+  }
+  if (r.stage === 'saving') {
+    return (
+      <View style={vs.bigPrep}>
+        <Spin>
+          <View
+            style={{
+              width: 42,
+              height: 42,
+              borderRadius: 21,
+              borderWidth: 3,
+              borderColor: 'rgba(255,255,255,0.25)',
+              borderTopColor: '#fff',
+            }}
+          />
+        </Spin>
+        <Text style={{ fontFamily: F.sans700, fontSize: 13, color: '#fff', marginTop: 13 }}>
+          Saving your take…
+        </Text>
+        <View
+          style={{
+            width: 170,
+            height: 5,
+            backgroundColor: 'rgba(255,255,255,0.2)',
+            borderRadius: 3,
+            overflow: 'hidden',
+            marginTop: 11,
+          }}
+        >
+          <View
+            style={{
+              height: '100%',
+              width: `${r.savePct}%`,
+              backgroundColor: C.lav,
+              borderRadius: 3,
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+  // review
+  const takesArr = s.takes[s.idx] ?? [];
+  const ti = s.chosen[s.idx] ?? 0;
+  const tk = takesArr[ti];
+  const n = takesArr.length;
+  return (
+    <>
+      <Touchable style={vs.play} onPress={a.onPlay}>
+        <Icon name="play" size={22} color={C.primary} />
+      </Touchable>
+      <View style={{ position: 'absolute', bottom: 10, left: 10 }}>
+        <DarkPill label={`Take ${ti + 1} of ${n} · ${mmss(tk ? tk.dur : 0)}`} />
+      </View>
+      <View style={{ position: 'absolute', bottom: 10, right: 10 }}>
+        <DarkPill label="uploading…" icon="arrowUp" iconSize={11} />
+      </View>
+    </>
+  );
+};
+
+/* ── footer controls by stage ── */
+const RecControls = ({ s, a }: { s: FlowState; a: RecActions }): JSX.Element => {
+  const r = s.rec;
+  const last = s.idx === s.cfg.n - 1;
+  const n = attempts(s, s.idx);
+  const canRetake = n < s.cfg.maxAttempts;
+  if (r.stage === 'prep') {
+    return (
+      <Btn
+        label="Start recording now"
+        variant="primary"
+        size="lg"
+        leftIcon="video"
+        onPress={a.startRec}
+      />
+    );
+  }
+  if (r.stage === 'recording') {
+    const canStop = r.elapsed >= s.cfg.minRecordSec;
+    return (
+      <>
+        <Text
+          style={{ textAlign: 'center', fontSize: 11.5, color: C.muted, fontFamily: F.sans400 }}
+        >
+          {canStop
+            ? 'Tap to stop and review your take'
+            : `You can stop after ${s.cfg.minRecordSec}s · ${s.cfg.minRecordSec - r.elapsed}s left`}
+        </Text>
+        <Touchable
+          style={[vs.stopbtn, { opacity: canStop ? 1 : 0.5 }]}
+          onPress={a.stopRec}
+          disabled={!canStop}
+        >
+          <View style={vs.stopbtnSq} />
+        </Touchable>
+      </>
+    );
+  }
+  if (r.stage === 'saving') {
+    return (
+      <Text style={{ textAlign: 'center', fontSize: 11.5, color: C.muted, fontFamily: F.sans400 }}>
+        This take uploads in the background once saved.
+      </Text>
+    );
+  }
+  return (
+    <View style={{ flexDirection: 'row', gap: 9 }}>
+      {canRetake ? (
+        <Btn
+          label={`New take (${s.cfg.maxAttempts - n} left)`}
+          variant="ghost"
+          size="md"
+          leftIcon="redo"
+          onPress={a.retake}
+          style={{ flex: 1 }}
+        />
+      ) : (
+        <View
+          style={{
+            flex: 1,
+            height: 46,
+            borderRadius: 12,
+            borderWidth: 1,
+            borderColor: C.line,
+            backgroundColor: C.surface,
+            alignItems: 'center',
+            justifyContent: 'center',
+            opacity: 0.5,
+          }}
+        >
+          <Text style={{ fontFamily: F.sans600, fontSize: 14, color: C.ink }}>No takes left</Text>
+        </View>
+      )}
+      <Btn
+        label={last ? 'Use selected & finish' : 'Use selected & next'}
+        variant="primary"
+        size="md"
+        rightIcon={last ? 'check' : 'arrowR'}
+        onPress={a.useAnswer}
+        style={{ flex: 1 }}
+      />
+    </View>
+  );
+};
+
+/* ── takes picker (review) ── */
+const TakesPicker = ({ s, a }: { s: FlowState; a: RecActions }): JSX.Element => {
+  const idx = s.idx;
+  const n = attempts(s, idx);
+  return (
+    <View>
+      <Label style={{ marginBottom: 9 }}>
+        Your takes · {n} of {s.cfg.maxAttempts}
+      </Label>
+      {(s.takes[idx] ?? []).map((tk, k) => {
+        const sel = s.chosen[idx] === k;
+        return (
+          <Touchable key={k} style={[vs.takerow, sel && vs.takerowSel]} onPress={() => a.choose(k)}>
+            <View style={[vs.tplay, sel && vs.tplaySel]}>
+              <Icon name="play" size={13} color={sel ? C.primary : C.muted} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={vs.takeName}>
+                Take {k + 1}
+                {k === n - 1 ? ' · latest' : ''}
+              </Text>
+              <Text style={vs.takeDur}>{mmss(tk.dur)}</Text>
+            </View>
+            <View style={[vs.tradio, sel && vs.tradioSel]}>
+              {sel ? <Icon name="check" size={12} color="#fff" sw={2.6} /> : null}
+            </View>
+          </Touchable>
+        );
+      })}
+      <Text
+        style={{
+          fontFamily: F.sans400,
+          fontSize: 11,
+          color: C.mutedSoft,
+          marginTop: 2,
+          marginBottom: 16,
+          lineHeight: lh(11, 1.5),
+        }}
+      >
+        Tap a take to preview and select it. The selected take is the one submitted.
+      </Text>
+    </View>
+  );
+};
+
+const QuestionPanel = ({ s, q }: { s: FlowState; q: Question }): JSX.Element => (
+  <>
+    <Label style={{ marginBottom: 8 }}>
+      Question {s.idx + 1} of {s.cfg.n} · {q.topics.join(' · ')}
+    </Label>
+    <Text style={{ fontFamily: F.sans400, fontSize: 14, color: C.ink, lineHeight: lh(14, 1.55) }}>
+      {q.q}
+    </Text>
+    <InstructionsBlock q={q} />
+  </>
+);
+
+const Sheets = ({
+  s,
+  questions,
+  bottomInset,
+  a,
+}: {
+  s: FlowState;
+  questions: Question[];
+  bottomInset: number;
+  a: RecActions;
+}): JSX.Element => (
+  <>
+    {s.submitOpen ? (
+      <SubmitSheet
+        s={s}
+        bottomInset={bottomInset}
+        onDismiss={a.submitDismiss}
+        onKeep={a.submitKeep}
+        onSubmit={a.submitNow}
+      />
+    ) : null}
+    {s.endOpen ? (
+      <EndSheet
+        s={s}
+        bottomInset={bottomInset}
+        onDismiss={a.endDismiss}
+        onSubmit={a.endSubmit}
+        onLeave={a.endLeave}
+        onKeep={a.endKeep}
+      />
+    ) : null}
+    {s.qnavOpen ? (
+      <QNavSheet
+        s={s}
+        questions={questions}
+        bottomInset={bottomInset}
+        onDismiss={a.qnavDismiss}
+        onClose={a.qnavClose}
+        onJump={a.qnavJump}
+        onSubmit={a.qnavSubmit}
+      />
+    ) : null}
+  </>
+);
+
+interface Props {
+  assessment: Assessment;
+  s: FlowState;
+  topInset: number;
+  bottomInset: number;
+  actions: RecActions;
+}
+
+/* ── normal record screen ── */
+export const Record = ({
+  assessment,
+  s,
+  topInset,
+  bottomInset,
+  actions: a,
+}: Props): JSX.Element => {
+  const q = assessment.questions[s.idx];
+  const r = s.rec;
+  if (!q) return <View style={vs.view} />;
+  const canNav = r.stage === 'prep' || r.stage === 'review';
+  const review = r.stage === 'review';
+  return (
+    <View style={vs.view}>
+      <View style={[vs.rectop, { paddingTop: topInset + 10 }]}>
+        <Touchable
+          style={[vs.iconbtn, { borderColor: 'rgba(216,58,42,0.35)' }]}
+          onPress={a.openEnd}
+          accessibilityLabel="End assessment"
+        >
+          <Icon name="x" size={16} color={C.danger} />
+        </Touchable>
+        <Chip
+          label={`Q ${s.idx + 1}/${s.cfg.n}`}
+          mono
+          style={{ paddingVertical: 5, paddingHorizontal: 9, alignSelf: 'center' }}
+        />
+        {r.stage === 'prep' ? (
+          <View style={vs.timerPill}>
+            <Icon name="clock" size={13} color={C.muted} />
+            <Text style={vs.timerPillTx}>{mmss(r.prepLeft)} prep</Text>
+          </View>
+        ) : r.stage === 'recording' ? (
+          <View style={[vs.timerPill, vs.timerPillRec]}>
+            <RecDot color={C.danger} />
+            <Text style={[vs.timerPillTx, vs.timerPillRecTx]}>{mmss(r.elapsed)}</Text>
+          </View>
+        ) : (
+          <Text style={{ fontSize: 12, color: C.muted, fontFamily: F.sans600 }}>
+            {r.stage === 'saving' ? 'Saving…' : 'Review & choose'}
+          </Text>
+        )}
+        <View style={{ flex: 1 }} />
+        {canNav ? (
+          <Touchable style={vs.iconbtn} onPress={a.openQnav} accessibilityLabel="All questions">
+            <Icon name="list" size={16} color={C.muted} />
+          </Touchable>
+        ) : null}
+        <Touchable style={vs.iconbtn} onPress={() => a.setFs(true)} accessibilityLabel="Fullscreen">
+          <Icon name="expand" size={16} color={C.muted} />
+        </Touchable>
+      </View>
+
+      <View style={vs.cambox}>
+        <CameraGradient />
+        <CamInner s={s} a={a} />
+        <Touchable style={vs.fsbtn} onPress={() => a.setFs(true)}>
+          <Icon name="expand" size={15} color="#fff" />
+        </Touchable>
+      </View>
+
+      <ScrollView
+        style={vs.qpanel}
+        contentContainerStyle={{ paddingBottom: 8 }}
+        showsVerticalScrollIndicator={false}
+      >
+        {review ? <TakesPicker s={s} a={a} /> : null}
+        <QuestionPanel s={s} q={q} />
+      </ScrollView>
+
+      <View style={[vs.recfoot, { paddingBottom: 12 + bottomInset }]}>
+        <RecControls s={s} a={a} />
+      </View>
+
+      <Sheets s={s} questions={assessment.questions} bottomInset={bottomInset} a={a} />
+    </View>
+  );
+};
+
+/* ── fullscreen record ── */
+export const RecordFS = ({
+  assessment,
+  s,
+  topInset,
+  bottomInset,
+  actions: a,
+}: Props): JSX.Element => {
+  const q = assessment.questions[s.idx];
+  const r = s.rec;
+  if (!q) return <View style={[vs.view, { backgroundColor: '#000' }]} />;
+  const review = r.stage === 'review';
+  return (
+    <View style={[vs.view, { backgroundColor: '#000' }]}>
+      <View style={[vs.fsTop, { paddingTop: topInset + 14 }]}>
+        <DarkPill label={`Q ${s.idx + 1}/${s.cfg.n}`} style={{ alignSelf: 'center' }} />
+        {r.stage === 'prep' ? (
+          <DarkPill
+            label={`${mmss(r.prepLeft)} prep`}
+            icon="clock"
+            style={{ alignSelf: 'center' }}
+          />
+        ) : r.stage === 'recording' ? (
+          <DarkPill
+            label={`REC ${mmss(r.elapsed)}`}
+            style={{ backgroundColor: 'rgba(216,58,42,0.85)', alignSelf: 'center' }}
+          >
+            <RecDot />
+          </DarkPill>
+        ) : (
+          <DarkPill
+            label={r.stage === 'saving' ? 'Saving…' : 'Review'}
+            style={{ alignSelf: 'center' }}
+          />
+        )}
+        <View style={{ flex: 1 }} />
+        <Touchable
+          style={{
+            width: 34,
+            height: 34,
+            borderRadius: 9,
+            backgroundColor: 'rgba(0,0,0,0.45)',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+          onPress={() => a.setFs(false)}
+        >
+          <Icon name="minimize" size={16} color="#fff" />
+        </Touchable>
+      </View>
+
+      <View style={vs.fsCam}>
+        <CamInner s={s} a={a} />
+      </View>
+
+      <View style={[vs.fsFoot, { paddingBottom: 14 + bottomInset }]}>
+        {review && attempts(s, s.idx) > 1 ? (
+          <View style={{ flexDirection: 'row', gap: 7, justifyContent: 'center' }}>
+            {(s.takes[s.idx] ?? []).map((_, k) => (
+              <Touchable
+                key={k}
+                style={[vs.chipd, s.chosen[s.idx] === k && vs.chipdOn]}
+                onPress={() => a.choose(k)}
+              >
+                <Text style={vs.chipdTx}>{k + 1}</Text>
+              </Touchable>
+            ))}
+          </View>
+        ) : null}
+        <Touchable
+          style={{
+            alignSelf: 'center',
+            backgroundColor: 'rgba(255,255,255,0.14)',
+            paddingVertical: 7,
+            paddingHorizontal: 14,
+            borderRadius: 999,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+          }}
+          onPress={() => a.setQpeek(true)}
+        >
+          <Icon name="list" size={13} color="#fff" />
+          <Text style={{ fontFamily: F.sans600, fontSize: 12, color: '#fff' }}>View question</Text>
+        </Touchable>
+        <RecControls s={s} a={a} />
+      </View>
+
+      {s.qpeek ? (
+        <>
+          <Pressable
+            style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
+            onPress={() => a.setQpeek(false)}
+          />
+          <View style={[vs.qpeek, { paddingBottom: 18 + bottomInset }]}>
+            <Touchable style={vs.qpeekX} onPress={() => a.setQpeek(false)}>
+              <Icon name="x" size={16} color="#fff" />
+            </Touchable>
+            <View style={[vs.grab, { backgroundColor: 'rgba(255,255,255,0.3)' }]} />
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <Text
+                style={{
+                  fontFamily: F.mono700,
+                  fontSize: 10.5,
+                  letterSpacing: 0.5,
+                  color: '#cbb6d6',
+                  textTransform: 'uppercase',
+                  marginBottom: 8,
+                }}
+              >
+                Question {s.idx + 1} · {q.topics.join(' · ')}
+              </Text>
+              <Text
+                style={{
+                  fontFamily: F.sans400,
+                  fontSize: 13.5,
+                  color: '#fff',
+                  lineHeight: lh(13.5, 1.6),
+                }}
+              >
+                {q.q}
+              </Text>
+              <InstructionsBlock q={q} dark />
+            </ScrollView>
+          </View>
+        </>
+      ) : null}
+
+      <Sheets s={s} questions={assessment.questions} bottomInset={bottomInset} a={a} />
+    </View>
+  );
+};

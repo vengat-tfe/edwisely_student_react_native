@@ -67,6 +67,7 @@ const GROUPS: NavGroup[] = [
     label: 'Engage',
     icon: Icon.play,
     items: [
+      { label: 'Video assessment', icon: Icon.video, k: 'videoassessment' },
       { label: 'Discussions', icon: Icon.chat, k: 'discussions', m: soon('Discussions') },
       {
         label: 'Live interactive learning',

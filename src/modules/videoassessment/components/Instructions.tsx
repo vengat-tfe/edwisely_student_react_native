@@ -1,0 +1,157 @@
+// Instructions view — purple gradient header + stat grid + "how this works" list +
+// monitored-session warning + agree checkbox + sticky CTA. 1:1 with the prototype's
+// Instructions().
+import { useRef } from 'react';
+import { ScrollView, Text, View } from 'react-native';
+import Svg, { Polygon } from 'react-native-svg';
+
+import { Touchable } from '@core/components';
+
+import { C, F } from '../theme';
+import type { Assessment } from '../types';
+import { Icon, type IconName } from './Icon';
+import { vs } from './styles';
+import { GradientFill } from './ui';
+
+/** The `.hex` watermark — a translucent hexagon bleeding off the header's top-right. */
+const Hex = (): JSX.Element => (
+  <Svg width={180} height={180} style={{ position: 'absolute', top: -28, right: -32 }}>
+    <Polygon points="45,7.2 135,7.2 180,90 135,172.8 45,172.8 0,90" fill="rgba(255,255,255,0.09)" />
+  </Svg>
+);
+
+const Stat = ({
+  icon,
+  label,
+  value,
+}: {
+  icon: IconName;
+  label: string;
+  value: string | number;
+}): JSX.Element => (
+  <View style={vs.stat}>
+    <View style={vs.statStl}>
+      <Icon name={icon} size={14} color={C.primary} />
+      <Text style={vs.statStlTx}>{label}</Text>
+    </View>
+    <Text style={vs.statStv}>{value}</Text>
+  </View>
+);
+
+interface Props {
+  assessment: Assessment;
+  agreed: boolean;
+  topInset: number;
+  bottomInset: number;
+  onExit: () => void;
+  onToggleAgree: () => void;
+  onContinue: () => void;
+}
+
+export const Instructions = ({
+  assessment: a,
+  agreed,
+  topInset,
+  bottomInset,
+  onExit,
+  onToggleAgree,
+  onContinue,
+}: Props): JSX.Element => {
+  const n = a.questions.length;
+  const scrollRef = useRef<ScrollView>(null);
+  const toggle = (): void => {
+    onToggleAgree();
+    // Prototype scrolls to the CTA when the box is ticked.
+    if (!agreed) setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 50);
+  };
+  return (
+    <View style={vs.view}>
+      <ScrollView
+        ref={scrollRef}
+        style={{ flex: 1 }}
+        contentContainerStyle={vs.scrollBody}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={[vs.gradHead, { paddingTop: topInset + 6 }]}>
+          <GradientFill
+            stops={[
+              { offset: 0, color: '#5A3066' },
+              { offset: 0.55, color: '#7E4A8E' },
+              { offset: 1, color: '#B38FC4' },
+            ]}
+          />
+          <Hex />
+          <View style={vs.headRow}>
+            <Touchable style={vs.backbtn} onPress={onExit} accessibilityLabel="Exit">
+              <Icon name="back" size={18} color="#fff" />
+            </Touchable>
+            <View>
+              <Text style={vs.eyebrow}>Video Assessment</Text>
+              <Text style={vs.eyebrowSub}>
+                {a.course} · {a.code}
+              </Text>
+            </View>
+          </View>
+          <Text style={vs.gradEyebrow}>SPOKEN VIDEO VIVA</Text>
+          <Text style={vs.gradTitle}>{a.title}</Text>
+        </View>
+
+        <View style={vs.pad}>
+          <View style={vs.statGrid}>
+            <View style={vs.statRow}>
+              <Stat icon="video" label="Questions" value={n} />
+              <Stat icon="target" label="Total marks" value={a.totalMarks} />
+            </View>
+            <View style={vs.statRow}>
+              <Stat icon="clock" label="Prep / Q" value={`${a.prepSec}s`} />
+              <Stat icon="refresh" label="Takes / Q" value={`Up to ${a.maxAttempts}`} />
+            </View>
+          </View>
+
+          <View style={vs.insHead}>
+            <Text style={vs.insHeadH2}>How this works</Text>
+            <Text style={vs.insHeadEb}>· read before you start</Text>
+          </View>
+          {a.instructions.map((t, i) => (
+            <View key={i} style={vs.insCard}>
+              <View style={vs.insNum}>
+                <Text style={vs.insNumTx}>{i + 1}</Text>
+              </View>
+              <Text style={vs.insCardTx}>{t}</Text>
+            </View>
+          ))}
+
+          <View style={[vs.warnBanner, { marginTop: 6 }]}>
+            <Icon name="shield" size={18} color={C.warning} />
+            <Text style={vs.warnBannerTx}>
+              This is a <Text style={{ fontFamily: F.sans700 }}>monitored</Text> session. Tab
+              switches, focus loss and network drops are logged and may flag your attempt for
+              review.
+            </Text>
+          </View>
+
+          <Touchable style={[vs.agree, agreed && vs.agreeOn, { marginTop: 11 }]} onPress={toggle}>
+            <View style={[vs.checkbox, agreed && vs.checkboxOn]}>
+              {agreed ? <Icon name="check" size={13} color="#fff" sw={2.4} /> : null}
+            </View>
+            <Text style={vs.agreeTx}>
+              I&apos;m ready to be recorded and I agree to take this assessment in a monitored
+              session.
+            </Text>
+          </Touchable>
+        </View>
+      </ScrollView>
+
+      <View style={[vs.stickyCta, { paddingBottom: 13 + bottomInset }]}>
+        <Touchable
+          style={[vs.startBtn, { opacity: agreed ? 1 : 0.55 }]}
+          onPress={onContinue}
+          disabled={!agreed}
+        >
+          <Icon name="arrowR" size={16} color="#fff" />
+          <Text style={vs.startBtnTx}>Continue to system check</Text>
+        </Touchable>
+      </View>
+    </View>
+  );
+};

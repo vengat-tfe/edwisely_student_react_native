@@ -42,6 +42,7 @@ export const flavorConfig = defineFlavor({
     'activitywall',
     'help',
     'practice-tests',
+    'videoassessment',
   ],
   // NOTE: base URL is environment-driven (see @core/config/environments), not here.
   featureFlags: { biometricLogin: true, offlineBanner: true },

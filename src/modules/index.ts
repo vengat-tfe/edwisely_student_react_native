@@ -30,6 +30,7 @@ import projectsModule from '@modules/projects';
 import sampleModule from '@modules/sample';
 import subjectiveModule from '@modules/subjective';
 import timetableModule from '@modules/timetable';
+import videoassessmentModule from '@modules/videoassessment';
 
 // `sample` stays registered as the CRUD reference but is NOT shipped (not in any
 // brand's enabledModules). auth + dashboard + casestudy + subjective + challenges
@@ -57,5 +58,6 @@ export const ALL_MODULES: ModuleDefinition[] = [
   activitywallModule,
   helpModule,
   practiceTestsModule,
+  videoassessmentModule,
   sampleModule,
 ];
