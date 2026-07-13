@@ -8,7 +8,7 @@
 //  • Network: NetInfo → online/offline banner + logs drops.
 // NOTE: this DETECTS + warns + logs; it does not hard-block app switching (that
 // needs kiosk/lock-task — see Phase 2). No API yet; events are kept in memory.
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
@@ -23,6 +23,10 @@ export interface ProctorState {
   blurred: boolean;
   resume: () => void;
   runTrusted: <V>(fn: () => Promise<V>) => Promise<V>;
+  /** Report a tab switch — call this from the exam-guard SDK's APP_BACKGROUNDED violation.
+   *  No-ops during a trusted in-app interaction (camera/picker), when tab switching is
+   *  disabled by config, or if this away-period was already reported. */
+  reportTabSwitch: () => void;
 }
 
 const TAG = 'subjective-test';
@@ -83,38 +87,35 @@ export const useProctoring = (
     };
   }, [active]);
 
-  // Tab switch / focus loss → log + blur; re-assert immersive on return.
+  // Foreground return → clear the away flag + re-assert immersive (Android nav bar). The
+  // tab-switch REPORTING itself is now driven by the exam-guard SDK (reportTabSwitch below),
+  // not by AppState — this listener only handles the return-to-foreground housekeeping.
   useEffect(() => {
     if (!active) return;
     const sub = AppState.addEventListener('change', (state) => {
-      // Ignore the background/foreground cycle caused by our own picker/camera.
-      if (trusted.current) {
-        if (state === 'active') enterImmersive();
-        return;
-      }
-      if (state === 'background' || state === 'inactive') {
-        // Tab-switch monitoring disabled by config → allow switching silently
-        // (no popup, no event log, no recordProctorAction → no auto-submit).
-        if (disableTabSwitchRef.current) return;
-        // Report once per away period (iOS can emit inactive then background).
-        if (!away.current) {
-          away.current = true;
-          setBlurred(true);
-          addEvent(
-            'warn',
-            state === 'background' ? 'Switched away from the test' : 'Test window lost focus',
-          );
-          // Tab switch / app left / incoming call → record the proctoring event.
-          onActionRef.current?.('tab_switch');
-        }
-      } else if (state === 'active') {
+      if (state === 'active') {
         away.current = false;
         enterImmersive();
       }
     });
     return () => sub.remove();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
+
+  // Called from the exam-guard SDK's APP_BACKGROUNDED violation (the "left the exam" signal).
+  // Same effect the old AppState path had: blur + integrity log + record the proctoring event
+  // (→ backend recordProctorAction → threshold/auto-submit). Guards: skip during a trusted
+  // in-app interaction (camera/picker), when config disables tab switching, and dedup one
+  // report per away period.
+  const reportTabSwitch = useCallback((): void => {
+    if (trusted.current) return;
+    if (disableTabSwitchRef.current) return;
+    if (away.current) return;
+    away.current = true;
+    setBlurred(true);
+    addEvent('warn', 'Switched away from the test');
+    onActionRef.current?.('tab_switch');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Network status.
   useEffect(() => {
@@ -136,6 +137,7 @@ export const useProctoring = (
   }, [active]);
 
   const resume = (): void => {
+    away.current = false;
     setBlurred(false);
     enterImmersive();
   };
@@ -155,5 +157,5 @@ export const useProctoring = (
     }
   };
 
-  return { events, online, justReconnected, blurred, resume, runTrusted };
+  return { events, online, justReconnected, blurred, resume, runTrusted, reportTabSwitch };
 };

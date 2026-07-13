@@ -2,9 +2,24 @@
 // instructions → mode → test (per-question / bulk) → receipt → results → detail.
 // Whole-test timer (auto-submit at 0). Phase-1 proctoring via useProctoring
 // (full screen, tab-switch/focus-loss warn+blur, network banner). No API — fake data.
-import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import {
+  ExamSessionGuard,
+  requestExamAdmin,
+  runPreFlightCheck,
+  type PreFlightFailure,
+  type Violation,
+} from 'react-native-exam-guard';
 import { SystemBars } from 'react-native-edge-to-edge';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -260,6 +275,20 @@ const SubjectiveFlow = ({
     exam.disableTabSwitch,
   );
 
+  // Exam-guard: pre-flight gate on start + tab-switch sourced from the SDK. The SDK's
+  // APP_BACKGROUNDED violation drives proctor.reportTabSwitch() (→ blur + recordProctorAction
+  // + threshold), replacing the hook's old AppState detection. A ref keeps `onViolation`
+  // stable while always calling the latest reporter.
+  const [preflightChecking, setPreflightChecking] = useState(false);
+  const [preflightFailures, setPreflightFailures] = useState<PreFlightFailure[]>([]);
+  const pendingModeRef = useRef<AnswerMode | null>(null);
+  const reportTabRef = useRef(proctor.reportTabSwitch);
+  reportTabRef.current = proctor.reportTabSwitch;
+  const handleViolation = useCallback((v: Violation) => {
+    if (v.type === 'APP_BACKGROUNDED') reportTabRef.current();
+  }, []);
+  const handleGrantAdmin = useCallback(() => requestExamAdmin(), []);
+
   // Status bar ICON style: light icons for the plum instructions hero; dark icons for
   // every other screen (test / receipt / results all have white headers). The bar is
   // transparent (edge-to-edge) — each screen's own header paints behind it. Driven by
@@ -392,7 +421,7 @@ const SubjectiveFlow = ({
   // Open an already-uploaded file (remote URL) from a resumed attempt.
   const openSavedFile = (url: string): void => setViewTarget({ uri: url });
 
-  const startTest = (m: AnswerMode): void => {
+  const enterTest = (m: AnswerMode): void => {
     // Resume → jump straight to the first unsaved question; fresh → start at Q1.
     const firstUnsaved = saved.findIndex((v) => !v);
     const startQi = exam.resume && firstUnsaved !== -1 ? firstUnsaved : 0;
@@ -404,6 +433,21 @@ const SubjectiveFlow = ({
     enforcedRef.current = false;
     setScreen('test');
     // The per-question token is fetched by the effect above once screen → 'test'.
+  };
+
+  // Run the exam-guard pre-flight (device requirements + Device Admin) BEFORE entering the
+  // test — same gate as the coding/objective assessments.
+  const startTest = (m: AnswerMode): void => {
+    if (preflightChecking) return;
+    pendingModeRef.current = m;
+    setPreflightChecking(true);
+    void runPreFlightCheck()
+      .then((result) => {
+        if (result.passed) enterTest(m);
+        else setPreflightFailures(result.failures);
+      })
+      .catch(() => enterTest(m))
+      .finally(() => setPreflightChecking(false));
   };
   const goReceipt = (): void => {
     // Attempt is over — drop the pinned timer deadline so a future (re)attempt starts clean.
@@ -801,17 +845,66 @@ const SubjectiveFlow = ({
         <View style={[styles.stickyCta, { paddingBottom: insets.bottom + 13 }]}>
           <Touchable
             accessibilityLabel={exam.resume ? 'Resume assessment' : 'Start assessment'}
-            disabled={!agreed}
+            disabled={!agreed || preflightChecking}
             // Skip the mode picker — submission_mode decides the answer mode.
             onPress={() => agreed && startTest(exam.mode)}
-            style={[styles.startBtn, { opacity: agreed ? 1 : 0.4 }]}
+            style={[styles.startBtn, { opacity: agreed && !preflightChecking ? 1 : 0.4 }]}
           >
             <Icon.play size={15} color="#fff" />
             <Text style={styles.startText}>
-              {exam.resume ? 'Resume assessment' : 'Start assessment'}
+              {preflightChecking
+                ? 'Checking device…'
+                : exam.resume
+                  ? 'Resume assessment'
+                  : 'Start assessment'}
             </Text>
           </Touchable>
         </View>
+
+        {/* Exam-guard pre-flight failures — resolve device requirements before entry. */}
+        <Modal
+          visible={preflightFailures.length > 0}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setPreflightFailures([])}
+        >
+          <View style={styles.pfOverlay}>
+            <View style={styles.pfSheet}>
+              <Text style={styles.pfTitle}>Device check failed</Text>
+              <Text style={styles.pfSub}>Resolve the issues below before starting the test.</Text>
+              <ScrollView style={styles.pfList} showsVerticalScrollIndicator={false}>
+                {preflightFailures.map((f) => (
+                  <View key={f.code} style={styles.pfItem}>
+                    <View style={styles.pfDot} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.pfMsg}>{f.message}</Text>
+                      <Text style={styles.pfInstruction}>{f.instruction}</Text>
+                      {f.code === 'DEVICE_ADMIN_OFF' ? (
+                        <Touchable onPress={handleGrantAdmin} style={styles.pfGrantBtn}>
+                          <Text style={styles.pfGrantTx}>Grant Device Admin</Text>
+                        </Touchable>
+                      ) : null}
+                    </View>
+                  </View>
+                ))}
+              </ScrollView>
+              <View style={styles.pfActions}>
+                <Touchable onPress={() => setPreflightFailures([])} style={styles.pfDismiss}>
+                  <Text style={styles.pfDismissTx}>Dismiss</Text>
+                </Touchable>
+                <Touchable
+                  onPress={() => {
+                    setPreflightFailures([]);
+                    if (pendingModeRef.current) startTest(pendingModeRef.current);
+                  }}
+                  style={styles.pfRetry}
+                >
+                  <Text style={styles.pfRetryTx}>Retry check</Text>
+                </Touchable>
+              </View>
+            </View>
+          </View>
+        </Modal>
       </View>
     );
   }
@@ -821,188 +914,80 @@ const SubjectiveFlow = ({
     const q = exam.questions[qi];
     const last = qi === exam.qCount - 1;
     return (
-      <View style={styles.root}>
-        {mode === 'perq' && q ? (
-          <>
-            {examTop(`Question ${qi + 1} of ${exam.qCount} · per-question`, true)}
-            {networkBanner}
-            <KeyboardAwareScrollView
-              contentContainerStyle={styles.pad}
-              bottomOffset={24}
-              keyboardShouldPersistTaps="handled"
-            >
-              <View style={styles.qmeta}>
-                <View style={styles.num}>
-                  <Text style={styles.numText}>{qi + 1}</Text>
-                </View>
-                <Text style={styles.label}>{q.topic.toUpperCase()}</Text>
-                <Text style={styles.marks}>{q.marks} marks</Text>
-              </View>
-              {/* Cap the question height so a very long prompt scrolls WITHIN this box
-                  instead of pushing the answer input far down the page. Short questions
-                  render fully (content below the cap → no inner scroll). */}
-              <ScrollView
-                style={styles.questionScroll}
-                nestedScrollEnabled
-                showsVerticalScrollIndicator
+      // Exam-guard: engages screenshot-block + kiosk for the duration of the test; its
+      // APP_BACKGROUNDED violation drives the tab-switch report (proctor.reportTabSwitch).
+      <ExamSessionGuard
+        examId={String(questionnaireId)}
+        candidateId={String(questionnaireId)}
+        config={{ onViolation: handleViolation }}
+      >
+        <View style={styles.root}>
+          {mode === 'perq' && q ? (
+            <>
+              {examTop(`Question ${qi + 1} of ${exam.qCount} · per-question`, true)}
+              {networkBanner}
+              <KeyboardAwareScrollView
+                contentContainerStyle={styles.pad}
+                bottomOffset={24}
                 keyboardShouldPersistTaps="handled"
               >
-                <QuestionBody html={q.q} textStyle={styles.qText} />
-              </ScrollView>
-              <Text style={[styles.label, { marginBottom: 8 }]}>YOUR ANSWER</Text>
-              <TextInput
-                value={answers[qi]}
-                onChangeText={(v) => setAnswers((a) => a.map((x, i) => (i === qi ? v : x)))}
-                multiline
-                placeholder="Type your answer here…"
-                placeholderTextColor={T.mutedSoft}
-                // Proctoring: when disable_copy_paste is set, hide the selection/copy/paste
-                // context menu so the student can't paste (or copy) in the answer field.
-                contextMenuHidden={exam.disableCopyPaste}
-                style={styles.textarea}
-              />
-              <Text style={[styles.label, { marginTop: 15, marginBottom: 8 }]}>
-                ATTACH HANDWRITTEN SCAN
-              </Text>
-              {/* Already-uploaded files from a resumed attempt — view-only (on the server
-                  already, so no delete); new files add on top and stay removable. */}
-              {(q.savedFileUrls ?? []).map((url, si) => (
-                <View key={`saved-${si}`} style={styles.fileChip}>
-                  <Touchable
-                    accessibilityLabel="View uploaded file"
-                    onPress={() => openSavedFile(url)}
-                    style={styles.fileChipMain}
-                  >
-                    <Icon.file size={16} color={ST.successInk} />
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={styles.fileName} numberOfLines={1}>
-                        {savedFileLabel(url, si)}
-                      </Text>
-                      <Text style={styles.fileMeta}>Uploaded · tap to view</Text>
-                    </View>
-                  </Touchable>
-                  <View style={styles.uploadedTag}>
-                    <Text style={styles.uploadedTagText}>UPLOADED</Text>
+                <View style={styles.qmeta}>
+                  <View style={styles.num}>
+                    <Text style={styles.numText}>{qi + 1}</Text>
                   </View>
+                  <Text style={styles.label}>{q.topic.toUpperCase()}</Text>
+                  <Text style={styles.marks}>{q.marks} marks</Text>
                 </View>
-              ))}
-              {(attachments[qi] ?? []).map((file, fi) => (
-                <View key={`${file.uri}-${fi}`} style={styles.fileChip}>
-                  <Touchable
-                    accessibilityLabel={`View ${file.name}`}
-                    onPress={() => openAttachment(file)}
-                    style={styles.fileChipMain}
-                  >
-                    <Icon.file size={16} color={ST.successInk} />
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={styles.fileName} numberOfLines={1}>
-                        {file.name}
-                      </Text>
-                      <Text style={styles.fileMeta}>{file.size} · tap to view</Text>
-                    </View>
-                  </Touchable>
-                  <Touchable
-                    accessibilityLabel="Remove file"
-                    onPress={() =>
-                      setAttachments((f) =>
-                        f.map((arr, i) => (i === qi ? arr.filter((_, k) => k !== fi) : arr)),
-                      )
-                    }
-                  >
-                    <Icon.x size={14} color={ST.successInk} />
-                  </Touchable>
-                </View>
-              ))}
-              {(q.savedFileUrls?.length ?? 0) + (attachments[qi]?.length ?? 0) < PERQ_MAX_FILES ? (
-                <Touchable
-                  accessibilityLabel="Attach a scan"
-                  onPress={() => setAttachKind('perq')}
-                  style={styles.dropzone}
+                {/* Cap the question height so a very long prompt scrolls WITHIN this box
+                  instead of pushing the answer input far down the page. Short questions
+                  render fully (content below the cap → no inner scroll). */}
+                <ScrollView
+                  style={styles.questionScroll}
+                  nestedScrollEnabled
+                  showsVerticalScrollIndicator
+                  keyboardShouldPersistTaps="handled"
                 >
-                  <Icon.camera size={22} color={T.mutedSoft} />
-                  <Text style={styles.dzText}>Take a photo or browse files</Text>
-                  <Text style={styles.dzSub}>
-                    {PERQ_FORMATS.join(', ')} · max {PERQ_MAX_SIZE_MB} MB · up to {PERQ_MAX_FILES}{' '}
-                    files
-                  </Text>
-                </Touchable>
-              ) : (
-                <Text style={styles.maxNote}>Maximum {PERQ_MAX_FILES} files reached</Text>
-              )}
-            </KeyboardAwareScrollView>
-            <View style={[styles.examFoot, { paddingBottom: insets.bottom + 11 }]}>
-              <Touchable
-                accessibilityLabel="Submit"
-                onPress={() => setSubmitOpen(true)}
-                style={styles.footGhostSm}
-              >
-                <Text style={styles.footGhostText}>Submit</Text>
-              </Touchable>
-              <Touchable
-                accessibilityLabel="Previous"
-                disabled={qi === 0}
-                onPress={() => setQi((i) => Math.max(0, i - 1))}
-                style={[styles.footArrow, { opacity: qi === 0 ? 0.4 : 1 }]}
-              >
-                <Icon.chevL size={16} color={T.ink} />
-              </Touchable>
-              {last ? (
-                <Touchable
-                  accessibilityLabel="Review and submit"
-                  onPress={() => setSubmitOpen(true)}
-                  style={styles.footPrimary}
-                >
-                  <Text style={styles.footPrimaryText}>Review &amp; submit</Text>
-                  <Icon.check size={14} color="#fff" />
-                </Touchable>
-              ) : (
-                <Touchable
-                  accessibilityLabel="Save and next"
-                  disabled={saving}
-                  onPress={saveAndNext}
-                  style={[styles.footPrimary, saving ? { opacity: 0.9 } : null]}
-                >
-                  <Text style={styles.footPrimaryText}>{saving ? 'Saving…' : 'Save & next'}</Text>
-                  {saving ? (
-                    <ActivityIndicator size="small" color="#fff" />
-                  ) : (
-                    <Icon.chevR size={15} color="#fff" />
-                  )}
-                </Touchable>
-              )}
-            </View>
-          </>
-        ) : (
-          <>
-            {examTop('Single-file submission', false)}
-            {networkBanner}
-            <ScrollView contentContainerStyle={styles.pad}>
-              <Text style={[styles.label, { marginBottom: 11 }]}>
-                ALL QUESTIONS · {exam.totalMarks} MARKS
-              </Text>
-              <View style={{ gap: 10 }}>
-                {exam.questions.map((qq, i) => (
-                  <View key={i} style={[styles.card, { padding: 13 }]}>
-                    <View style={styles.qmetaSm}>
-                      <View style={styles.numSm}>
-                        <Text style={styles.numSmText}>{i + 1}</Text>
+                  <QuestionBody html={q.q} textStyle={styles.qText} />
+                </ScrollView>
+                <Text style={[styles.label, { marginBottom: 8 }]}>YOUR ANSWER</Text>
+                <TextInput
+                  value={answers[qi]}
+                  onChangeText={(v) => setAnswers((a) => a.map((x, i) => (i === qi ? v : x)))}
+                  multiline
+                  placeholder="Type your answer here…"
+                  placeholderTextColor={T.mutedSoft}
+                  // Proctoring: when disable_copy_paste is set, hide the selection/copy/paste
+                  // context menu so the student can't paste (or copy) in the answer field.
+                  contextMenuHidden={exam.disableCopyPaste}
+                  style={styles.textarea}
+                />
+                <Text style={[styles.label, { marginTop: 15, marginBottom: 8 }]}>
+                  ATTACH HANDWRITTEN SCAN
+                </Text>
+                {/* Already-uploaded files from a resumed attempt — view-only (on the server
+                  already, so no delete); new files add on top and stay removable. */}
+                {(q.savedFileUrls ?? []).map((url, si) => (
+                  <View key={`saved-${si}`} style={styles.fileChip}>
+                    <Touchable
+                      accessibilityLabel="View uploaded file"
+                      onPress={() => openSavedFile(url)}
+                      style={styles.fileChipMain}
+                    >
+                      <Icon.file size={16} color={ST.successInk} />
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.fileName} numberOfLines={1}>
+                          {savedFileLabel(url, si)}
+                        </Text>
+                        <Text style={styles.fileMeta}>Uploaded · tap to view</Text>
                       </View>
-                      <Text style={styles.label}>{qq.topic.toUpperCase()}</Text>
-                      <Text style={styles.marks}>{qq.marks} marks</Text>
+                    </Touchable>
+                    <View style={styles.uploadedTag}>
+                      <Text style={styles.uploadedTagText}>UPLOADED</Text>
                     </View>
-                    <QuestionBody html={qq.q} textStyle={styles.qCardText} imageHeight={140} />
                   </View>
                 ))}
-              </View>
-              <View style={styles.uploadBox}>
-                <Text style={styles.uploadTitle}>Upload your answer file</Text>
-                <Text style={styles.uploadDesc}>
-                  Combine all answers into one document (handwritten scans are fine).{' '}
-                  {exam.upload.maxFiles === 1 ? '1 file' : `Up to ${exam.upload.maxFiles} files`} ·{' '}
-                  {exam.upload.formats.join(', ')} · max {exam.upload.maxSizeMB} MB.
-                </Text>
-                {bulkAttachments.map((file, i) => (
-                  <View key={`${file.uri}-${i}`} style={styles.fileChip}>
+                {(attachments[qi] ?? []).map((file, fi) => (
+                  <View key={`${file.uri}-${fi}`} style={styles.fileChip}>
                     <Touchable
                       accessibilityLabel={`View ${file.name}`}
                       onPress={() => openAttachment(file)}
@@ -1018,266 +1003,387 @@ const SubjectiveFlow = ({
                     </Touchable>
                     <Touchable
                       accessibilityLabel="Remove file"
-                      onPress={() => setBulkAttachments((b) => b.filter((_, k) => k !== i))}
+                      onPress={() =>
+                        setAttachments((f) =>
+                          f.map((arr, i) => (i === qi ? arr.filter((_, k) => k !== fi) : arr)),
+                        )
+                      }
                     >
                       <Icon.x size={14} color={ST.successInk} />
                     </Touchable>
                   </View>
                 ))}
-                {bulkAttachments.length < exam.upload.maxFiles ? (
+                {(q.savedFileUrls?.length ?? 0) + (attachments[qi]?.length ?? 0) <
+                PERQ_MAX_FILES ? (
                   <Touchable
-                    accessibilityLabel="Add a file"
-                    onPress={() => setAttachKind('bulk')}
+                    accessibilityLabel="Attach a scan"
+                    onPress={() => setAttachKind('perq')}
                     style={styles.dropzone}
                   >
                     <Icon.camera size={22} color={T.mutedSoft} />
                     <Text style={styles.dzText}>Take a photo or browse files</Text>
                     <Text style={styles.dzSub}>
-                      {exam.upload.formats.join(', ')} · max {exam.upload.maxSizeMB} MB
+                      {PERQ_FORMATS.join(', ')} · max {PERQ_MAX_SIZE_MB} MB · up to {PERQ_MAX_FILES}{' '}
+                      files
                     </Text>
                   </Touchable>
                 ) : (
-                  <Text style={styles.maxNote}>
-                    {exam.upload.maxFiles === 1
-                      ? 'One file added'
-                      : `Maximum ${exam.upload.maxFiles} files reached`}
-                  </Text>
+                  <Text style={styles.maxNote}>Maximum {PERQ_MAX_FILES} files reached</Text>
+                )}
+              </KeyboardAwareScrollView>
+              <View style={[styles.examFoot, { paddingBottom: insets.bottom + 11 }]}>
+                <Touchable
+                  accessibilityLabel="Submit"
+                  onPress={() => setSubmitOpen(true)}
+                  style={styles.footGhostSm}
+                >
+                  <Text style={styles.footGhostText}>Submit</Text>
+                </Touchable>
+                <Touchable
+                  accessibilityLabel="Previous"
+                  disabled={qi === 0}
+                  onPress={() => setQi((i) => Math.max(0, i - 1))}
+                  style={[styles.footArrow, { opacity: qi === 0 ? 0.4 : 1 }]}
+                >
+                  <Icon.chevL size={16} color={T.ink} />
+                </Touchable>
+                {last ? (
+                  <Touchable
+                    accessibilityLabel="Review and submit"
+                    onPress={() => setSubmitOpen(true)}
+                    style={styles.footPrimary}
+                  >
+                    <Text style={styles.footPrimaryText}>Review &amp; submit</Text>
+                    <Icon.check size={14} color="#fff" />
+                  </Touchable>
+                ) : (
+                  <Touchable
+                    accessibilityLabel="Save and next"
+                    disabled={saving}
+                    onPress={saveAndNext}
+                    style={[styles.footPrimary, saving ? { opacity: 0.9 } : null]}
+                  >
+                    <Text style={styles.footPrimaryText}>{saving ? 'Saving…' : 'Save & next'}</Text>
+                    {saving ? (
+                      <ActivityIndicator size="small" color="#fff" />
+                    ) : (
+                      <Icon.chevR size={15} color="#fff" />
+                    )}
+                  </Touchable>
                 )}
               </View>
-            </ScrollView>
-            <View style={[styles.examFoot, { paddingBottom: insets.bottom + 11 }]}>
-              <Touchable
-                accessibilityLabel="Submit assignment"
-                onPress={() =>
-                  bulkAttachments.length === 0
-                    ? showAlert('Please upload your answer file before submitting.')
-                    : setSubmitOpen(true)
-                }
-                style={[
-                  styles.footPrimary,
-                  { flex: 1, opacity: bulkAttachments.length === 0 ? 0.5 : 1 },
-                ]}
-              >
-                <Icon.check size={15} color="#fff" />
-                <Text style={styles.footPrimaryText}>Submit assignment</Text>
-              </Touchable>
-            </View>
-          </>
-        )}
-
-        {/* Palette sheet */}
-        {paletteOpen ? (
-          <View style={styles.overlay}>
-            <Touchable
-              accessibilityLabel="Close"
-              onPress={() => setPaletteOpen(false)}
-              style={StyleSheet.absoluteFill}
-            >
-              <View />
-            </Touchable>
-            <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
-              <View style={styles.grab} />
-              <Text style={styles.sheetTitle}>Question palette</Text>
-              <Text style={styles.sheetSub}>Tap any question to jump to it.</Text>
-              <View style={styles.palGrid}>
-                {exam.questions.map((_, i) => {
-                  const done = saved[i] ?? false;
-                  const cur = i === qi;
-                  const isFlagged = flagged[i] ?? false;
-                  return (
-                    <Touchable
-                      key={i}
-                      accessibilityLabel={`Question ${i + 1}`}
-                      onPress={() => {
-                        setQi(i);
-                        setPaletteOpen(false);
-                      }}
-                      onLongPress={() => setFlagged((f) => f.map((v, k) => (k === i ? !v : v)))}
-                      style={[
-                        styles.palCell,
-                        cur
-                          ? {
-                              borderColor: PRIMARY.solid,
-                              borderWidth: 2,
-                              backgroundColor: PRIMARY.soft,
-                            }
-                          : done
-                            ? { backgroundColor: PRIMARY.solid, borderColor: PRIMARY.solid }
-                            : null,
-                      ]}
-                    >
-                      <Text
-                        style={{
-                          fontFamily: FONTS.monoBold,
-                          fontSize: 13,
-                          color: cur ? PRIMARY.ink : done ? '#fff' : T.muted,
-                        }}
+            </>
+          ) : (
+            <>
+              {examTop('Single-file submission', false)}
+              {networkBanner}
+              <ScrollView contentContainerStyle={styles.pad}>
+                <Text style={[styles.label, { marginBottom: 11 }]}>
+                  ALL QUESTIONS · {exam.totalMarks} MARKS
+                </Text>
+                <View style={{ gap: 10 }}>
+                  {exam.questions.map((qq, i) => (
+                    <View key={i} style={[styles.card, { padding: 13 }]}>
+                      <View style={styles.qmetaSm}>
+                        <View style={styles.numSm}>
+                          <Text style={styles.numSmText}>{i + 1}</Text>
+                        </View>
+                        <Text style={styles.label}>{qq.topic.toUpperCase()}</Text>
+                        <Text style={styles.marks}>{qq.marks} marks</Text>
+                      </View>
+                      <QuestionBody html={qq.q} textStyle={styles.qCardText} imageHeight={140} />
+                    </View>
+                  ))}
+                </View>
+                <View style={styles.uploadBox}>
+                  <Text style={styles.uploadTitle}>Upload your answer file</Text>
+                  <Text style={styles.uploadDesc}>
+                    Combine all answers into one document (handwritten scans are fine).{' '}
+                    {exam.upload.maxFiles === 1 ? '1 file' : `Up to ${exam.upload.maxFiles} files`}{' '}
+                    · {exam.upload.formats.join(', ')} · max {exam.upload.maxSizeMB} MB.
+                  </Text>
+                  {bulkAttachments.map((file, i) => (
+                    <View key={`${file.uri}-${i}`} style={styles.fileChip}>
+                      <Touchable
+                        accessibilityLabel={`View ${file.name}`}
+                        onPress={() => openAttachment(file)}
+                        style={styles.fileChipMain}
                       >
-                        {i + 1}
+                        <Icon.file size={16} color={ST.successInk} />
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={styles.fileName} numberOfLines={1}>
+                            {file.name}
+                          </Text>
+                          <Text style={styles.fileMeta}>{file.size} · tap to view</Text>
+                        </View>
+                      </Touchable>
+                      <Touchable
+                        accessibilityLabel="Remove file"
+                        onPress={() => setBulkAttachments((b) => b.filter((_, k) => k !== i))}
+                      >
+                        <Icon.x size={14} color={ST.successInk} />
+                      </Touchable>
+                    </View>
+                  ))}
+                  {bulkAttachments.length < exam.upload.maxFiles ? (
+                    <Touchable
+                      accessibilityLabel="Add a file"
+                      onPress={() => setAttachKind('bulk')}
+                      style={styles.dropzone}
+                    >
+                      <Icon.camera size={22} color={T.mutedSoft} />
+                      <Text style={styles.dzText}>Take a photo or browse files</Text>
+                      <Text style={styles.dzSub}>
+                        {exam.upload.formats.join(', ')} · max {exam.upload.maxSizeMB} MB
                       </Text>
-                      {isFlagged ? <View style={styles.palFlag} /> : null}
                     </Touchable>
-                  );
-                })}
+                  ) : (
+                    <Text style={styles.maxNote}>
+                      {exam.upload.maxFiles === 1
+                        ? 'One file added'
+                        : `Maximum ${exam.upload.maxFiles} files reached`}
+                    </Text>
+                  )}
+                </View>
+              </ScrollView>
+              <View style={[styles.examFoot, { paddingBottom: insets.bottom + 11 }]}>
+                <Touchable
+                  accessibilityLabel="Submit assignment"
+                  onPress={() =>
+                    bulkAttachments.length === 0
+                      ? showAlert('Please upload your answer file before submitting.')
+                      : setSubmitOpen(true)
+                  }
+                  style={[
+                    styles.footPrimary,
+                    { flex: 1, opacity: bulkAttachments.length === 0 ? 0.5 : 1 },
+                  ]}
+                >
+                  <Icon.check size={15} color="#fff" />
+                  <Text style={styles.footPrimaryText}>Submit assignment</Text>
+                </Touchable>
               </View>
-              {/* Status legend — matches the palette cell states. */}
-              <View style={styles.palLegend}>
-                <View style={styles.legItem}>
-                  <View style={[styles.legDot, { backgroundColor: PRIMARY.solid }]} />
-                  <Text style={styles.legText}>Answered</Text>
-                </View>
-                <View style={styles.legItem}>
-                  <View
-                    style={[
-                      styles.legDot,
-                      { borderWidth: 2, borderColor: PRIMARY.solid, backgroundColor: PRIMARY.soft },
-                    ]}
-                  />
-                  <Text style={styles.legText}>Current</Text>
-                </View>
-                <View style={styles.legItem}>
-                  <View style={[styles.legDot, { borderWidth: 1, borderColor: T.line }]} />
-                  <Text style={styles.legText}>Not answered</Text>
-                </View>
-                <View style={styles.legItem}>
-                  <View style={[styles.legDot, { backgroundColor: ST.warning }]} />
-                  <Text style={styles.legText}>Flagged</Text>
-                </View>
-              </View>
-              <Touchable
-                accessibilityLabel="Submit test"
-                onPress={() => {
-                  setPaletteOpen(false);
-                  setSubmitOpen(true);
-                }}
-                style={[styles.sheetPrimary, { marginTop: 15 }]}
-              >
-                <Icon.check size={14} color="#fff" />
-                <Text style={styles.sheetPrimaryText}>Submit test</Text>
-              </Touchable>
+            </>
+          )}
+
+          {/* Palette sheet */}
+          {paletteOpen ? (
+            <View style={styles.overlay}>
               <Touchable
                 accessibilityLabel="Close"
                 onPress={() => setPaletteOpen(false)}
-                style={[styles.sheetGhost, { marginTop: 10 }]}
+                style={StyleSheet.absoluteFill}
               >
-                <Text style={styles.sheetGhostText}>Close</Text>
+                <View />
               </Touchable>
-            </View>
-          </View>
-        ) : null}
-
-        {/* Submit sheet */}
-        {submitOpen ? (
-          <View style={styles.overlay}>
-            <Touchable
-              accessibilityLabel="Close"
-              onPress={() => setSubmitOpen(false)}
-              style={StyleSheet.absoluteFill}
-            >
-              <View />
-            </Touchable>
-            <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
-              <View style={styles.grab} />
-              <Text style={styles.sheetTitle}>Submit your answers?</Text>
-              <Text style={styles.sheetSub}>
-                Once submitted you can&apos;t upload or edit further.
-              </Text>
-              <View style={styles.summaryCard}>
-                {mode === 'bulk' ? (
-                  <View style={styles.summaryRow}>
-                    <Text style={styles.summaryL}>Files attached</Text>
-                    <Text style={styles.summaryV}>
-                      {bulkAttachments.length} of {exam.upload.maxFiles}
-                    </Text>
+              <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
+                <View style={styles.grab} />
+                <Text style={styles.sheetTitle}>Question palette</Text>
+                <Text style={styles.sheetSub}>Tap any question to jump to it.</Text>
+                <View style={styles.palGrid}>
+                  {exam.questions.map((_, i) => {
+                    const done = saved[i] ?? false;
+                    const cur = i === qi;
+                    const isFlagged = flagged[i] ?? false;
+                    return (
+                      <Touchable
+                        key={i}
+                        accessibilityLabel={`Question ${i + 1}`}
+                        onPress={() => {
+                          setQi(i);
+                          setPaletteOpen(false);
+                        }}
+                        onLongPress={() => setFlagged((f) => f.map((v, k) => (k === i ? !v : v)))}
+                        style={[
+                          styles.palCell,
+                          cur
+                            ? {
+                                borderColor: PRIMARY.solid,
+                                borderWidth: 2,
+                                backgroundColor: PRIMARY.soft,
+                              }
+                            : done
+                              ? { backgroundColor: PRIMARY.solid, borderColor: PRIMARY.solid }
+                              : null,
+                        ]}
+                      >
+                        <Text
+                          style={{
+                            fontFamily: FONTS.monoBold,
+                            fontSize: 13,
+                            color: cur ? PRIMARY.ink : done ? '#fff' : T.muted,
+                          }}
+                        >
+                          {i + 1}
+                        </Text>
+                        {isFlagged ? <View style={styles.palFlag} /> : null}
+                      </Touchable>
+                    );
+                  })}
+                </View>
+                {/* Status legend — matches the palette cell states. */}
+                <View style={styles.palLegend}>
+                  <View style={styles.legItem}>
+                    <View style={[styles.legDot, { backgroundColor: PRIMARY.solid }]} />
+                    <Text style={styles.legText}>Answered</Text>
                   </View>
-                ) : (
-                  <>
+                  <View style={styles.legItem}>
+                    <View
+                      style={[
+                        styles.legDot,
+                        {
+                          borderWidth: 2,
+                          borderColor: PRIMARY.solid,
+                          backgroundColor: PRIMARY.soft,
+                        },
+                      ]}
+                    />
+                    <Text style={styles.legText}>Current</Text>
+                  </View>
+                  <View style={styles.legItem}>
+                    <View style={[styles.legDot, { borderWidth: 1, borderColor: T.line }]} />
+                    <Text style={styles.legText}>Not answered</Text>
+                  </View>
+                  <View style={styles.legItem}>
+                    <View style={[styles.legDot, { backgroundColor: ST.warning }]} />
+                    <Text style={styles.legText}>Flagged</Text>
+                  </View>
+                </View>
+                <Touchable
+                  accessibilityLabel="Submit test"
+                  onPress={() => {
+                    setPaletteOpen(false);
+                    setSubmitOpen(true);
+                  }}
+                  style={[styles.sheetPrimary, { marginTop: 15 }]}
+                >
+                  <Icon.check size={14} color="#fff" />
+                  <Text style={styles.sheetPrimaryText}>Submit test</Text>
+                </Touchable>
+                <Touchable
+                  accessibilityLabel="Close"
+                  onPress={() => setPaletteOpen(false)}
+                  style={[styles.sheetGhost, { marginTop: 10 }]}
+                >
+                  <Text style={styles.sheetGhostText}>Close</Text>
+                </Touchable>
+              </View>
+            </View>
+          ) : null}
+
+          {/* Submit sheet */}
+          {submitOpen ? (
+            <View style={styles.overlay}>
+              <Touchable
+                accessibilityLabel="Close"
+                onPress={() => setSubmitOpen(false)}
+                style={StyleSheet.absoluteFill}
+              >
+                <View />
+              </Touchable>
+              <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
+                <View style={styles.grab} />
+                <Text style={styles.sheetTitle}>Submit your answers?</Text>
+                <Text style={styles.sheetSub}>
+                  Once submitted you can&apos;t upload or edit further.
+                </Text>
+                <View style={styles.summaryCard}>
+                  {mode === 'bulk' ? (
                     <View style={styles.summaryRow}>
-                      <Text style={styles.summaryL}>Questions answered</Text>
+                      <Text style={styles.summaryL}>Files attached</Text>
                       <Text style={styles.summaryV}>
-                        {ansCount} of {exam.qCount}
+                        {bulkAttachments.length} of {exam.upload.maxFiles}
                       </Text>
                     </View>
-                    <View style={styles.summaryRow}>
-                      <Text style={styles.summaryL}>Photos attached</Text>
-                      <Text style={styles.summaryV}>{fileCount} files</Text>
-                    </View>
-                  </>
-                )}
-                <View style={styles.summaryRow}>
-                  <Text style={styles.summaryL}>Time remaining</Text>
-                  <Text style={styles.summaryV}>{fmt(secs)}</Text>
+                  ) : (
+                    <>
+                      <View style={styles.summaryRow}>
+                        <Text style={styles.summaryL}>Questions answered</Text>
+                        <Text style={styles.summaryV}>
+                          {ansCount} of {exam.qCount}
+                        </Text>
+                      </View>
+                      <View style={styles.summaryRow}>
+                        <Text style={styles.summaryL}>Photos attached</Text>
+                        <Text style={styles.summaryV}>{fileCount} files</Text>
+                      </View>
+                    </>
+                  )}
+                  <View style={styles.summaryRow}>
+                    <Text style={styles.summaryL}>Time remaining</Text>
+                    <Text style={styles.summaryV}>{fmt(secs)}</Text>
+                  </View>
+                </View>
+                <View style={styles.row9}>
+                  <Touchable
+                    accessibilityLabel="Keep working"
+                    onPress={() => setSubmitOpen(false)}
+                    style={[styles.sheetGhost, { flex: 1 }]}
+                  >
+                    <Text style={styles.sheetGhostText}>Keep working</Text>
+                  </Touchable>
+                  <Touchable
+                    accessibilityLabel="Submit now"
+                    onPress={() => {
+                      setSubmitOpen(false);
+                      // Bulk: upload the added files, then finalize. Per-Q: record time
+                      // + save the current answer (if any), then finalize.
+                      if (mode === 'bulk') void submitBulk();
+                      else void finalizePerQ(SubmissionType.manual);
+                    }}
+                    style={[styles.sheetPrimary, { flex: 1 }]}
+                  >
+                    <Text style={styles.sheetPrimaryText}>Submit now</Text>
+                  </Touchable>
                 </View>
               </View>
-              <View style={styles.row9}>
-                <Touchable
-                  accessibilityLabel="Keep working"
-                  onPress={() => setSubmitOpen(false)}
-                  style={[styles.sheetGhost, { flex: 1 }]}
-                >
-                  <Text style={styles.sheetGhostText}>Keep working</Text>
-                </Touchable>
-                <Touchable
-                  accessibilityLabel="Submit now"
-                  onPress={() => {
-                    setSubmitOpen(false);
-                    // Bulk: upload the added files, then finalize. Per-Q: record time
-                    // + save the current answer (if any), then finalize.
-                    if (mode === 'bulk') void submitBulk();
-                    else void finalizePerQ(SubmissionType.manual);
-                  }}
-                  style={[styles.sheetPrimary, { flex: 1 }]}
-                >
-                  <Text style={styles.sheetPrimaryText}>Submit now</Text>
-                </Touchable>
+            </View>
+          ) : null}
+
+          {/* Attach chooser — cross-platform bottom sheet (replaces a native Alert that
+            dropped buttons on Android). Shown for both per-question and bulk attach. */}
+          {attachKind ? (
+            <View style={styles.overlay}>
+              <Touchable
+                accessibilityLabel="Close"
+                onPress={() => setAttachKind(null)}
+                style={StyleSheet.absoluteFill}
+              >
+                <View />
+              </Touchable>
+              <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
+                <View style={styles.grab} />
+                <Text style={styles.sheetTitle}>Add answer scan</Text>
+                <Text style={styles.sheetSub}>Choose how to attach your answer.</Text>
+                {attachSources(attachKind).map((opt) => (
+                  <Touchable
+                    key={opt.src}
+                    accessibilityLabel={opt.label}
+                    onPress={() => {
+                      logger.info(`[subjective] tapped "${opt.label}" → ${opt.src}`);
+                      chooseSource(opt.src);
+                    }}
+                    style={styles.attachOption}
+                  >
+                    <View style={styles.attachOptionIcon}>
+                      <opt.Icon size={19} color={PRIMARY.solid} />
+                    </View>
+                    <Text style={styles.attachOptionText}>{opt.label}</Text>
+                    <Icon.chevR size={16} color={T.mutedSoft} />
+                  </Touchable>
+                ))}
               </View>
             </View>
-          </View>
-        ) : null}
+          ) : null}
 
-        {/* Attach chooser — cross-platform bottom sheet (replaces a native Alert that
-            dropped buttons on Android). Shown for both per-question and bulk attach. */}
-        {attachKind ? (
-          <View style={styles.overlay}>
-            <Touchable
-              accessibilityLabel="Close"
-              onPress={() => setAttachKind(null)}
-              style={StyleSheet.absoluteFill}
-            >
-              <View />
-            </Touchable>
-            <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
-              <View style={styles.grab} />
-              <Text style={styles.sheetTitle}>Add answer scan</Text>
-              <Text style={styles.sheetSub}>Choose how to attach your answer.</Text>
-              {attachSources(attachKind).map((opt) => (
-                <Touchable
-                  key={opt.src}
-                  accessibilityLabel={opt.label}
-                  onPress={() => {
-                    logger.info(`[subjective] tapped "${opt.label}" → ${opt.src}`);
-                    chooseSource(opt.src);
-                  }}
-                  style={styles.attachOption}
-                >
-                  <View style={styles.attachOptionIcon}>
-                    <opt.Icon size={19} color={PRIMARY.solid} />
-                  </View>
-                  <Text style={styles.attachOptionText}>{opt.label}</Text>
-                  <Icon.chevR size={16} color={T.mutedSoft} />
-                </Touchable>
-              ))}
-            </View>
-          </View>
-        ) : null}
-
-        {blurOverlay}
-        <FileViewer
-          uri={viewTarget?.uri ?? null}
-          name={viewTarget?.name}
-          onClose={() => setViewTarget(null)}
-        />
-      </View>
+          {blurOverlay}
+          <FileViewer
+            uri={viewTarget?.uri ?? null}
+            name={viewTarget?.name}
+            onClose={() => setViewTarget(null)}
+          />
+        </View>
+      </ExamSessionGuard>
     );
   }
 
@@ -1362,6 +1468,43 @@ const SubjectiveFlow = ({
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: T.bg },
+  // Exam-guard pre-flight failure sheet.
+  pfOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 24 },
+  pfSheet: { backgroundColor: T.surface, borderRadius: 18, padding: 18, maxHeight: '80%' },
+  pfTitle: { fontFamily: FONTS.serif, fontSize: 18, color: T.ink, marginBottom: 4 },
+  pfSub: { fontSize: 13, color: T.muted, lineHeight: 19, marginBottom: 12 },
+  pfList: { flexGrow: 0 },
+  pfItem: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  pfDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: ST.danger, marginTop: 6 },
+  pfMsg: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
+  pfInstruction: { fontSize: 12.5, color: T.muted, lineHeight: 18, marginTop: 2 },
+  pfGrantBtn: {
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    backgroundColor: ST.danger,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+  },
+  pfGrantTx: { color: '#fff', fontFamily: FONTS.sansSemibold, fontSize: 12.5 },
+  pfActions: { flexDirection: 'row', gap: 10, marginTop: 6 },
+  pfDismiss: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: T.line,
+  },
+  pfDismissTx: { fontFamily: FONTS.sansSemibold, fontSize: 13.5, color: T.muted },
+  pfRetry: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderRadius: 11,
+    backgroundColor: PRIMARY.solid,
+  },
+  pfRetryTx: { fontFamily: FONTS.sansSemibold, fontSize: 13.5, color: '#fff' },
   row: { flexDirection: 'row', alignItems: 'center' },
   row1: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   row9: { flexDirection: 'row', gap: 9 },
