@@ -135,6 +135,8 @@ const map = (a: RawActivity): FacultyItem => {
     questions: a.questions_count ?? null,
     status,
     phaseLabel: activityLabel,
+    studentPhase: a.student_phase ?? null,
+    studentPhaseLabel: a.student_phase_label ?? '',
     attempted: !!a.attempted,
     submitted: !!a.submitted,
     graded: !!a.graded,

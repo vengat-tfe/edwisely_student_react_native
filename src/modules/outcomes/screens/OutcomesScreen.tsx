@@ -13,14 +13,14 @@ import { ErrorState, Loader, Touchable } from '@core/components';
 import { PageHeader } from '../components';
 import { Icon } from '../Icons';
 import { useImproveLog } from '../hooks/useImproveLog';
-import type { ImproveLogRow, LogTab } from '../types';
+import type { ImproveLogRow } from '../types';
 import { C, FONTS, LOG_STATUS, PRIMARY, ST, T, inkOn } from '../theme';
 
 type Filter = 'all' | 'faculty' | 'self';
-const FILTERS: { k: Filter; l: string; tab: LogTab }[] = [
-  { k: 'all', l: 'All', tab: 'all' },
-  { k: 'faculty', l: 'From faculty', tab: 'from_insights' },
-  { k: 'self', l: 'Self-practice', tab: 'my_practice' },
+const FILTERS: { k: Filter; l: string }[] = [
+  { k: 'all', l: 'All' },
+  { k: 'faculty', l: 'From faculty' },
+  { k: 'self', l: 'Self-practice' },
 ];
 
 /** API row → our status-pill key in LOG_STATUS. */
@@ -62,11 +62,26 @@ export const OutcomesScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const [logSrc, setLogSrc] = useState<Filter>('all');
-  const tab = FILTERS.find((f) => f.k === logSrc)!.tab;
-  const q = useImproveLog(tab);
-
-  const log = q.data?.log ?? [];
-  const stats = q.data?.stats;
+  // Fetch the full log once; filter by row kind client-side so switching filters is
+  // instant (no per-tab refetch). faculty = raised insights, self = catch-up tracks.
+  const q = useImproveLog('all');
+  const allRows = q.data?.log ?? [];
+  const log =
+    logSrc === 'all'
+      ? allRows
+      : logSrc === 'faculty'
+        ? allRows.filter((l) => l.kind === 'insight')
+        : allRows.filter((l) => l.kind === 'track');
+  // "All" uses the server's stats; the filtered views derive theirs from the rows.
+  const stats = !q.data
+    ? undefined
+    : logSrc === 'all'
+      ? q.data.stats
+      : {
+          raised: log.length,
+          acted_on: log.filter((l) => l.acted).length,
+          improved: log.filter((l) => l.improved).length,
+        };
 
   return (
     <View style={styles.root}>
@@ -197,7 +212,7 @@ export const OutcomesScreen = (): JSX.Element => {
                         ]}
                       >
                         {d?.lift != null
-                          ? `Lift ${d.lift > 0 ? '+' : ''}${Math.round(d.lift)}% `
+                          ? `${delta < 0 ? 'Drop' : 'Lift'} ${d.lift > 0 ? '+' : ''}${Math.round(d.lift)}% `
                           : ''}
                         ({pct(d?.before as number)} → {pct(d?.after as number)})
                       </Text>

@@ -124,14 +124,33 @@ export const MiniQuiz = ({
         <View style={{ gap: 7 }}>
           {questions.map((q, i) => {
             const ok = sel[i] === answerIdx(q);
+            const chosen = sel[i] != null ? q.options[sel[i]!]?.text : undefined;
+            const correct = q.options[answerIdx(q)]?.text;
             return (
               <View key={q.refId} style={styles.reviewRow}>
                 <View style={[styles.reviewMark, { backgroundColor: ok ? ST.success : ST.danger }]}>
                   {ok ? <Icon.check size={12} color="#fff" /> : <Icon.x size={11} color="#fff" />}
                 </View>
-                <Text style={styles.reviewText} numberOfLines={1}>
-                  Q{i + 1} · {q.options[answerIdx(q)]?.text}
-                </Text>
+                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                  <Text style={styles.reviewQ} numberOfLines={2}>
+                    Q{i + 1} · {q.text}
+                  </Text>
+                  {/* QA: show what the student picked when it was wrong, plus the answer. */}
+                  {ok ? (
+                    <Text style={styles.reviewCorrect} numberOfLines={2}>
+                      {correct}
+                    </Text>
+                  ) : (
+                    <>
+                      <Text style={styles.reviewWrong} numberOfLines={2}>
+                        Your answer: {chosen ?? '—'}
+                      </Text>
+                      <Text style={styles.reviewCorrect} numberOfLines={2}>
+                        Correct: {correct}
+                      </Text>
+                    </>
+                  )}
+                </View>
               </View>
             );
           })}
@@ -260,23 +279,26 @@ const styles = StyleSheet.create({
   resultSub: { fontSize: 12.5, color: T.muted, marginTop: 2 },
   reviewRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 9,
     backgroundColor: T.surface,
     borderWidth: 1,
     borderColor: T.line,
     borderRadius: 10,
-    paddingVertical: 9,
+    paddingVertical: 10,
     paddingHorizontal: 12,
   },
   reviewMark: {
     width: 20,
     height: 20,
     borderRadius: 6,
+    marginTop: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  reviewText: { flex: 1, fontSize: 12, color: T.muted, lineHeight: 17 },
+  reviewQ: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: T.ink, lineHeight: 17 },
+  reviewWrong: { fontSize: 11.5, color: ST.danger, lineHeight: 16 },
+  reviewCorrect: { fontSize: 11.5, color: ST.success, lineHeight: 16 },
   progRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   progLabel: { fontSize: 11, fontFamily: FONTS.monoBold },
   qCard: {

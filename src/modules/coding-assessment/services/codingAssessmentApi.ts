@@ -442,29 +442,39 @@ export async function getAssessmentResult(testId: string): Promise<AssessmentRes
     total_marks: number;
     total_problems: number;
   }>(`/codingAssessment/getCodingAssessmentResults?test_id=${testId}`);
+  // Null-safe: a partial/late result payload (seen on Android) left `problems` or
+  // `topic_analysis` undefined, so the screen crashed to blank instead of opening
+  // (SGC-18). Guard every field. Also recompute percentage from marks when the API's
+  // own `percentage` disagrees with marks_scored/total_marks, so the ring and the
+  // "X / Y" score can't show two different numbers.
+  const problems = raw.problems ?? [];
+  const marksScored = raw.marks_scored ?? 0;
+  const totalMarks = raw.total_marks ?? 0;
+  const marksPct = totalMarks > 0 ? Math.round((marksScored / totalMarks) * 100) : 0;
+  const apiPct = raw.percentage ?? marksPct;
   return {
-    acceptedCount: raw.accepted_count,
-    evaluationType: raw.evaluation_type,
-    grade: raw.grade,
-    marksScored: raw.marks_scored,
-    percentage: raw.percentage,
+    acceptedCount: raw.accepted_count ?? 0,
+    evaluationType: raw.evaluation_type ?? '',
+    grade: raw.grade ?? '',
+    marksScored,
+    percentage: Math.abs(apiPct - marksPct) > 1 ? marksPct : apiPct,
     testId: raw.test_id,
-    testName: raw.test_name,
-    subjectName: raw.subject_name,
-    releasedAt: raw.released_at,
-    totalMarks: raw.total_marks,
-    totalProblems: raw.total_problems,
-    problems: raw.problems.map((p) => ({
+    testName: raw.test_name ?? '',
+    subjectName: raw.subject_name ?? '',
+    releasedAt: raw.released_at ?? '',
+    totalMarks,
+    totalProblems: raw.total_problems ?? problems.length,
+    problems: problems.map((p) => ({
       id: p.id,
       number: p.number,
       title: p.title,
       difficulty: p.difficulty,
       topics: p.topics,
-      marksScored: p.marks_scored,
-      totalMarks: p.total_marks,
+      marksScored: p.marks_scored ?? 0,
+      totalMarks: p.total_marks ?? 0,
       status: p.status,
     })),
-    topicAnalysis: raw.topic_analysis.map((t) => ({
+    topicAnalysis: (raw.topic_analysis ?? []).map((t) => ({
       topic: t.topic,
       percentage: t.percentage,
     })),

@@ -454,7 +454,13 @@ const TestResultSection = ({
       ) : (
         r && (
           <Text style={[resStyles.resultHeading, { color: statusColor }]}>
-            {r.submitted ? (ok ? 'Accepted · ' : 'Partially correct · ') : ''}
+            {r.submitted
+              ? ok
+                ? 'Accepted · '
+                : passed > 0
+                  ? 'Partially correct · '
+                  : 'Not accepted · '
+              : ''}
             {passed}/{total} tests passed
           </Text>
         )
@@ -592,7 +598,10 @@ const ResultPane = ({
                 <View
                   style={[
                     resStyles.dot,
-                    { backgroundColor: r?.passed === r?.total ? T.success : T.warning },
+                    {
+                      backgroundColor:
+                        (r?.total ?? 0) > 0 && r?.passed === r?.total ? T.success : T.warning,
+                    },
                   ]}
                 />
               )}
@@ -669,7 +678,14 @@ const ResultPane = ({
               </View>
             ) : (
               subs.map((sub, i) => {
-                const ok = sub.passed === sub.total;
+                // "Accepted" requires tests to have actually run — a 0/0 submission
+                // (gibberish that evaluated no cases) must NOT read as passed (SGC-11).
+                const ok = sub.total > 0 && sub.passed === sub.total;
+                const subLabel = ok
+                  ? 'Accepted'
+                  : sub.passed > 0
+                    ? 'Partially correct'
+                    : 'Not accepted';
                 const open = openSubId === sub.id;
                 return (
                   <View key={sub.id} style={[resStyles.subCard, open && resStyles.subCardOpen]}>
@@ -688,7 +704,7 @@ const ResultPane = ({
                       </View>
                       <View style={{ flex: 1 }}>
                         <Text style={[resStyles.subStatus, { color: ok ? T.success : T.warning }]}>
-                          {ok ? 'Accepted' : 'Partially correct'}
+                          {subLabel}
                         </Text>
                         <Text style={resStyles.subMeta}>
                           Attempt {subs.length - i} · {sub.lang} · {sub.runtimeMs} ms · {sub.memMb}{' '}
@@ -1006,7 +1022,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       <View
         style={[
           testStyles.tabDot,
-          { backgroundColor: r.passed === r.total ? T.success : T.warning },
+          { backgroundColor: r.total > 0 && r.passed === r.total ? T.success : T.warning },
         ]}
       />
     );
@@ -1014,7 +1030,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
 
   return (
     <ExamSessionGuard examId={id} candidateId={String(session.numericTestId)} config={{}}>
-      <SafeAreaView style={testStyles.root} edges={['bottom']}>
+      <SafeAreaView style={testStyles.root} edges={['top', 'bottom']}>
         <ExamBanner />
         {/* Exam top bar */}
         <View style={testStyles.examTop}>
@@ -1131,7 +1147,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
                 {test.problems.map((p: Problem, i: number) => {
                   const r = session.results[i];
                   const done = r?.submitted;
-                  const solved = done && r.passed === r.total;
+                  const solved = done && r.total > 0 && r.passed === r.total;
                   const cur = i === pi;
                   return (
                     <Touchable

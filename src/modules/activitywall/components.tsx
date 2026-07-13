@@ -325,10 +325,13 @@ interface PhaseStyle {
 const PHASE: Record<string, PhaseStyle> = {
   ongoing: { fg: ST.warning, bg: ST.warningSoft, pulse: true },
   upcoming: { fg: TEAL.ink, bg: TEAL.soft },
-  awaiting_results: { fg: ORANGE.ink, bg: ORANGE.soft },
+  awaiting_results: { fg: T.muted, bg: T.surfaceAlt },
   completed: { fg: T.muted, bg: T.surfaceAlt },
-  // Student has submitted (window still open, results not yet released).
-  submitted: { fg: ST.success, bg: ST.successSoft },
+  // Window passed and the student never attempted — an amber "UNATTEMPTED" pill (matching
+  // web), shown instead of the misleading "Completed" activity-lifecycle label.
+  not_attempted: { fg: ST.warning, bg: ST.warningSoft },
+  // Results are out and graded (backend `graded: true`) — a green "GRADED" pill, matching web.
+  graded: { fg: ST.success, bg: ST.successSoft },
 };
 
 function StatusPill({ phase, label }: { phase: string; label: string }): JSX.Element {
@@ -448,18 +451,18 @@ export function FacultyActivity({
   const fm = featureMeta(a.featureId);
   const tone = toneOf(fm.tone);
   const Ic = Icon[fm.icon];
-  // The student has already SUBMITTED this attempt and there's no CTA yet (results not
-  // released). Even while the activity window is still open, treat it as done: show a
-  // "Submitted" pill instead of the open/plannable "OPEN NOW · closes …" + "+" treatment
-  // (which wrongly made a submitted test look untaken).
-  const submitted = a.submitted && a.buttonPhase == null;
+  // The pill follows the ACTIVITY phase, EXCEPT two student-derived states on a completed
+  // assessment: "Unattempted" (missed it) and "Graded" (results out). The student's own
+  // "Submitted" is NOT shown — a submitted-but-still-open test reads as its activity phase
+  // ("Open · closes …"), matching web.
+  const notAttempted = !a.attempted && a.buttonPhase == null && a.status === 'completed';
   // No "add to planner" (+) once the student has submitted — planning a done activity is
   // pointless. Uses the raw `submitted` flag so the + drops even if a CTA (e.g. View
   // Results) is present.
   const canPlan = !a.submitted && (a.status === 'ongoing' || a.status === 'upcoming');
-  const time = submitted ? null : timeInfo(a, tone);
-  const ring = !submitted && a.status === 'ongoing' ? ST.warning : null;
-  const showStatus = submitted || a.status !== 'ongoing';
+  const time = timeInfo(a, tone);
+  const ring = a.status === 'ongoing' ? ST.warning : null;
+  const showStatus = a.status !== 'ongoing';
 
   // ── Case Study selection-window override ──
   // For a case study with a non-null selection window, the card text / button / status
@@ -619,8 +622,24 @@ export function FacultyActivity({
           // pill. For a case study in its selection window, the selection-derived status wins over
           // the backend phase (which can wrongly say "completed" before it starts).
           <StatusPill
-            phase={csSel ? csSel.statusPhase : submitted ? 'submitted' : a.status}
-            label={csSel ? csSel.statusLabel : submitted ? 'Submitted' : a.phaseLabel}
+            phase={
+              csSel
+                ? csSel.statusPhase
+                : a.graded
+                  ? 'graded'
+                  : notAttempted
+                    ? 'not_attempted'
+                    : a.status
+            }
+            label={
+              csSel
+                ? csSel.statusLabel
+                : a.graded
+                  ? 'Graded'
+                  : notAttempted
+                    ? 'Unattempted'
+                    : a.phaseLabel
+            }
           />
         ) : null}
       </View>

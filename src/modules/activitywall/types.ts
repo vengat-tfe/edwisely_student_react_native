@@ -42,6 +42,11 @@ export interface FacultyItem {
   status: ActivityStatus;
   /** activity_phase_label, e.g. "Completed" — the status-pill text (activity lifecycle). */
   phaseLabel: string;
+  /** student_phase — the STUDENT's own progress (not_attempted / resume / submitted / view_results). */
+  studentPhase: string | null;
+  /** student_phase_label, e.g. "Not Attempted" — shown in the top pill when the student missed the
+   *  assessment (window passed, no attempt), replacing the misleading activity-lifecycle label. */
+  studentPhaseLabel: string;
   attempted: boolean;
   submitted: boolean;
   graded: boolean;
