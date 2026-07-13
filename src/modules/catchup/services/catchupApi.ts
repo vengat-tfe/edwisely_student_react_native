@@ -3,7 +3,7 @@
 // {status,message,data} envelope + global error handling still apply.
 // (FRONTEND_HANDOFF — student side §S1–S7.)
 import { apiFor } from '@core/api';
-import { pickByEnv } from '@core/config/env';
+import { env } from '@core/config/env';
 
 import type {
   ApiEnvelope,
@@ -19,16 +19,13 @@ import type {
 } from '../apiTypes';
 
 // STUDENT remediation Lambda. Only the trailing stage differs (/test vs /prod).
-const STUDENT_BASE_URL = pickByEnv({
-  staging: 'https://qtvwob5970.execute-api.ap-south-1.amazonaws.com/test',
-  production: 'https://qtvwob5970.execute-api.ap-south-1.amazonaws.com/prod',
-});
+const STUDENT_BASE_URL = `https://qtvwob5970.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`;
 
 const sc = apiFor(STUDENT_BASE_URL);
 
 // v2 dashboard host — the remediation API has no subject list of its own; the web
 // app sources the picker + course-insight chips from GET /getCourses here.
-const DASH_BASE_URL = 'https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/test';
+const DASH_BASE_URL = `https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`;
 const dash = apiFor(DASH_BASE_URL);
 
 interface CoursesEnvelope {

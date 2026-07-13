@@ -7,7 +7,7 @@
 export type AppEnv = 'staging' | 'production';
 
 /** The string the Lambda APIs expect (note: differs from the env name). */
-export type LambdaEnv = 'test' | 'prod';
+export type LambdaEnv = 'test' | 'prod' | 'vapt';
 
 export interface EnvironmentConfig {
   /** REST API root for @core/api. */
@@ -42,7 +42,7 @@ export const ENVIRONMENTS: Record<AppEnv, EnvironmentConfig> = {
     // TODO: point at the real student production host when available — staging and
     // production currently share the same backend.
     apiBaseUrl: 'https://studentapp.edwisely.com/',
-    appEnvironment: 'prod',
+    appEnvironment: 'vapt',
     ...FRESHWORKS,
   },
 };
