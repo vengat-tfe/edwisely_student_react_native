@@ -151,24 +151,30 @@ export async function runPreFlightCheck(): Promise<PreFlightResult> {
   } catch {}
 
   if (Platform.OS === 'ios') {
-    // iOS: Check Guided Access instead of Device Admin
+    // iOS: Check Guided Access instead of Device Admin. isGuidedAccessEnabled maps to the native
+    // UIAccessibilityIsGuidedAccessEnabled(), which is true only while a Guided Access SESSION is
+    // actually active — and that is also the moment iOS disables Siri (used by the Siri check below).
+    let guidedAccessActive = false;
     try {
-      const guidedAccess = await ExamGuardNative.isGuidedAccessEnabled?.();
-      if (!guidedAccess) failures.push({
+      guidedAccessActive = !!(await ExamGuardNative.isGuidedAccessEnabled?.());
+      if (!guidedAccessActive) failures.push({
         code: 'GUIDED_ACCESS_OFF',
         message: 'Guided Access is not enabled',
         instruction: 'Settings > Accessibility > Guided Access > turn ON. Then triple-click the side button when starting exam to lock the app',
       });
     } catch {}
 
-    // iOS: Check Siri
-    try {
+    // iOS: Siri check. iOS exposes no API to read the Siri setting directly, but an ACTIVE Guided
+    // Access session disables Siri at the OS level — so the Siri requirement is treated as satisfied
+    // once Guided Access is active. The warning therefore shows only while Guided Access is still
+    // off, and clears automatically once the student enables (locks into) Guided Access.
+    if (!guidedAccessActive) {
       failures.push({
         code: 'SIRI_CHECK',
         message: 'Please ensure Siri is disabled during the exam',
         instruction: 'Settings > Siri & Search > turn off Listen for Hey Siri and Press Side Button for Siri',
       });
-    } catch {}
+    }
 
     // iOS: Check screen recording
     try {

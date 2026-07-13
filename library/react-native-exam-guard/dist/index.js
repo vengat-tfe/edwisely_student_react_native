@@ -1511,22 +1511,22 @@ async function runPreFlightCheck() {
   } catch (e) {
   }
   if (import_react_native14.Platform.OS === "ios") {
+    let guidedAccessActive = false;
     try {
-      const guidedAccess = await ((_s = ExamGuardNative12.isGuidedAccessEnabled) == null ? void 0 : _s.call(ExamGuardNative12));
-      if (!guidedAccess) failures.push({
+      guidedAccessActive = !!await ((_s = ExamGuardNative12.isGuidedAccessEnabled) == null ? void 0 : _s.call(ExamGuardNative12));
+      if (!guidedAccessActive) failures.push({
         code: "GUIDED_ACCESS_OFF",
         message: "Guided Access is not enabled",
         instruction: "Settings > Accessibility > Guided Access > turn ON. Then triple-click the side button when starting exam to lock the app"
       });
     } catch (e) {
     }
-    try {
+    if (!guidedAccessActive) {
       failures.push({
         code: "SIRI_CHECK",
         message: "Please ensure Siri is disabled during the exam",
         instruction: "Settings > Siri & Search > turn off Listen for Hey Siri and Press Side Button for Siri"
       });
-    } catch (e) {
     }
     try {
       const recording = await ((_t = ExamGuardNative12.isScreenBeingRecorded) == null ? void 0 : _t.call(ExamGuardNative12));
