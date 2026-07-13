@@ -41,7 +41,7 @@ export const ENVIRONMENTS: Record<AppEnv, EnvironmentConfig> = {
   production: {
     // TODO: point at the real student production host when available — staging and
     // production currently share the same backend.
-    apiBaseUrl: 'https://studenthackathon.edwisely.com',
+    apiBaseUrl: 'https://studentapp.edwisely.com/',
     appEnvironment: 'prod',
     ...FRESHWORKS,
   },
