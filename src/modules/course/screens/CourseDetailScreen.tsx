@@ -363,11 +363,31 @@ export const CourseDetailScreen = (): JSX.Element => {
       .finally(hideLoader);
   };
 
+  // Backend resume-awareness (getCourseOverview): an InsightEngine action may carry
+  // mode:'resume' + remediation_id when the topic already has an in-progress catch-up
+  // track. Then open that track by id (deep-link → getTrack?track_id=… via the runner)
+  // instead of building a duplicate; otherwise fall through to the normal build flow.
+  // (Supersedes the SGC-30 client guess with the authoritative server signal; the guard
+  // inside buildAndStartTrack stays as a fallback.)
+  const startTrackFromAction = (
+    action: { mode?: string; remediation_id?: number; label?: string } | null | undefined,
+    fallbackTopics: CoTopicRef[],
+  ): void => {
+    if (action?.mode === 'resume' && typeof action.remediation_id === 'number') {
+      if (!ensureOnline()) return;
+      showToast(action.label ?? 'Resuming your catch-up');
+      openTrackRunner(action.remediation_id);
+      return;
+    }
+    buildAndStartTrack(fallbackTopics);
+  };
+
   const onSpotlightAction = (s: CoSpotlight): void => {
     const p = s.action?.primary;
     const topics = p?.payload?.topics ?? [];
-    if (p?.dest === 'improve' && topics.length) {
-      buildAndStartTrack(topics);
+    // Resume (server-flagged) or a fresh improve → catch-up; startTrackFromAction picks.
+    if (p?.mode === 'resume' || (p?.dest === 'improve' && topics.length)) {
+      startTrackFromAction(p, topics);
       return;
     }
     if (p?.label) showToast(p.label);
@@ -657,7 +677,7 @@ export const CourseDetailScreen = (): JSX.Element => {
             goTab={goTab}
             openResume={openResume}
             openSyllabus={() => setSyllabusOpen(true)}
-            onStartCatchup={buildAndStartTrack}
+            onStartCatchup={startTrackFromAction}
             onSpotlightAction={onSpotlightAction}
           />
         ) : null}
@@ -818,7 +838,10 @@ const OverviewTab = ({
   goTab: (k: TabKey) => void;
   openResume: () => void;
   openSyllabus: () => void;
-  onStartCatchup: (topics: CoTopicRef[]) => void;
+  onStartCatchup: (
+    action: { mode?: string; remediation_id?: number; label?: string } | null | undefined,
+    topics: CoTopicRef[],
+  ) => void;
   onSpotlightAction: (s: CoSpotlight) => void;
 }): JSX.Element => {
   const st = overview?.stats;
@@ -843,6 +866,13 @@ const OverviewTab = ({
     }
     return out;
   }, [slipping]);
+  // If any slipping topic already has an in-progress track, the backend flips its action
+  // to mode:'resume' with the existing track id — drives the CTA label + resume-vs-build.
+  const slipResume = useMemo(
+    () =>
+      slipping.find((s) => s.action?.mode === 'resume' && s.action?.remediation_id != null)?.action,
+    [slipping],
+  );
 
   // SGC-28: a "strongest" topic at 0% mastery is never valid (untested topics leak
   // into the backend's strongest list on low-activity accounts) — drop them. 0% is
@@ -1102,10 +1132,10 @@ const OverviewTab = ({
             })}
           </View>
           <SolidButton
-            label="Start a catch-up"
+            label={slipResume?.label ?? 'Start a catch-up'}
             tone={tone.solid}
             leadingIcon={Icon.zap}
-            onPress={() => onStartCatchup(slipTopics)}
+            onPress={() => onStartCatchup(slipResume, slipTopics)}
             height={36}
             fontSize={12.5}
             style={{ marginTop: 12 }}
@@ -1177,6 +1207,11 @@ const OverviewTab = ({
                   <Text style={styles.smallMutedSoft}>
                     {ev?.label && ev?.value ? `${ev.label} · ${ev.value}` : 'From faculty'}
                   </Text>
+                  {s.action?.primary?.label ? (
+                    <Text style={[styles.spotCta, { color: tone.ink }]}>
+                      {s.action.primary.label} →
+                    </Text>
+                  ) : null}
                 </Touchable>
               );
             })}
@@ -2223,7 +2258,9 @@ const topicColor = (state: string, mastery: number): string =>
       ? ST.danger
       : state === 'borderline'
         ? ST.warning
-        : accColor(mastery);
+        : state === 'not_started'
+          ? T.mutedSoft // untouched topic (full syllabus now includes these)
+          : accColor(mastery);
 const medal = (r: number): string | null =>
   r === 1 ? '#E0A100' : r === 2 ? '#9AA0A6' : r === 3 ? '#B06A2C' : null;
 const lbInitials = (name: string): string =>
@@ -2338,7 +2375,10 @@ const AnalyticsTab = ({
 
   // Time spent (3 categories, stacked columns). SGC-33: the API key is `buckets`
   // (not `weeks`) — reading/practice/assignments per period actually populate here.
+  // Granularity is 'daily' for the first 14 days of the semester, then 'weekly';
+  // label the x-axis accordingly (D1… vs W1…).
   const weeks = time_spent.buckets ?? [];
+  const timeTick = time_spent.granularity === 'daily' ? 'D' : 'W';
   const weekTotal = (wk: { reading: number; practice: number; assignments: number }): number =>
     (wk.reading ?? 0) + (wk.practice ?? 0) + (wk.assignments ?? 0);
   const maxWeek = Math.max(1, ...weeks.map(weekTotal));
@@ -2428,6 +2468,7 @@ const AnalyticsTab = ({
                     <Text style={[styles.gradeName, { flex: 1 }]} numberOfLines={1}>
                       {g.name}
                     </Text>
+                    {g.type ? <Text style={styles.gradeType}>{g.type}</Text> : null}
                     <Text style={[styles.gradeScore, { color: gradeColor(pct) }]}>
                       {g.score}/{g.max}
                     </Text>
@@ -2440,59 +2481,63 @@ const AnalyticsTab = ({
         )}
       </View>
 
-      {/* Attendance */}
-      <View style={styles.card}>
-        <SubHead icon={Icon.users} label="Attendance" eyebrow="presence" color={tone.solid} />
-        <View style={[styles.row, { gap: 13, marginBottom: attTrend.length ? 14 : 0 }]}>
-          <Ring
-            value={attRing}
-            size={52}
-            stroke={6}
-            color={attRing >= 75 ? ST.success : ST.danger}
-            track={T.surfaceAlt}
-          >
-            <Text style={[styles.smallMonoBold, { color: attRing >= 75 ? ST.success : ST.danger }]}>
-              {attRing}%
-            </Text>
-          </Ring>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            {attHasClasses ? (
-              <Text style={styles.instrName}>
-                {attendance.attended} of {attendance.total} classes
+      {/* Attendance — hidden when the course has no attendance tracking (available:false). */}
+      {attendance.available !== false ? (
+        <View style={styles.card}>
+          <SubHead icon={Icon.users} label="Attendance" eyebrow="presence" color={tone.solid} />
+          <View style={[styles.row, { gap: 13, marginBottom: attTrend.length ? 14 : 0 }]}>
+            <Ring
+              value={attRing}
+              size={52}
+              stroke={6}
+              color={attRing >= 75 ? ST.success : ST.danger}
+              track={T.surfaceAlt}
+            >
+              <Text
+                style={[styles.smallMonoBold, { color: attRing >= 75 ? ST.success : ST.danger }]}
+              >
+                {attRing}%
               </Text>
-            ) : (
-              <Text style={styles.instrName}>{attRing}% this semester</Text>
-            )}
-            <Text style={[styles.smallMuted, attRing < 75 ? { color: ST.danger } : null]}>
-              {attRing >= 75 ? 'Above the 75% line' : 'Below the 75% requirement'}
-            </Text>
-          </View>
-        </View>
-        {attTrend.length ? (
-          <>
-            <Text style={styles.chartLabel}>WEEKLY TREND</Text>
-            <View style={styles.chart}>
-              {attTrend.map((wk, i) => {
-                const v = roundN(wk.pct ?? wk.percentage ?? 0);
-                return (
-                  <View key={i} style={styles.chartCol}>
-                    <View
-                      style={[
-                        styles.chartBar,
-                        {
-                          height: v * 0.42,
-                          backgroundColor: i === attTrend.length - 1 ? tone.solid : tone.soft,
-                        },
-                      ]}
-                    />
-                    <Text style={styles.chartTick}>W{i + 1}</Text>
-                  </View>
-                );
-              })}
+            </Ring>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              {attHasClasses ? (
+                <Text style={styles.instrName}>
+                  {attendance.attended} of {attendance.total} classes
+                </Text>
+              ) : (
+                <Text style={styles.instrName}>{attRing}% this semester</Text>
+              )}
+              <Text style={[styles.smallMuted, attRing < 75 ? { color: ST.danger } : null]}>
+                {attRing >= 75 ? 'Above the 75% line' : 'Below the 75% requirement'}
+              </Text>
             </View>
-          </>
-        ) : null}
-      </View>
+          </View>
+          {attTrend.length ? (
+            <>
+              <Text style={styles.chartLabel}>WEEKLY TREND</Text>
+              <View style={styles.chart}>
+                {attTrend.map((wk, i) => {
+                  const v = roundN(wk.pct ?? wk.percentage ?? 0);
+                  return (
+                    <View key={i} style={styles.chartCol}>
+                      <View
+                        style={[
+                          styles.chartBar,
+                          {
+                            height: v * 0.42,
+                            backgroundColor: i === attTrend.length - 1 ? tone.solid : tone.soft,
+                          },
+                        ]}
+                      />
+                      <Text style={styles.chartTick}>W{i + 1}</Text>
+                    </View>
+                  );
+                })}
+              </View>
+            </>
+          ) : null}
+        </View>
+      ) : null}
 
       {/* Topic analysis */}
       <View style={styles.card}>
@@ -2596,7 +2641,7 @@ const AnalyticsTab = ({
         <SubHead
           icon={Icon.clock}
           label="Time spent"
-          eyebrow={`${+totalHours.toFixed(1)} hrs`}
+          eyebrow={`${+totalHours.toFixed(1)} hrs${time_spent.granularity ? ` · ${time_spent.granularity}` : ''}`}
           color={tone.solid}
         />
         {weeks.length === 0 ? (
@@ -2615,7 +2660,10 @@ const AnalyticsTab = ({
                       ) : null;
                     })}
                   </View>
-                  <Text style={styles.chartTick}>W{i + 1}</Text>
+                  <Text style={styles.chartTick}>
+                    {timeTick}
+                    {i + 1}
+                  </Text>
                 </View>
               ))}
             </View>
@@ -2957,6 +3005,7 @@ const styles = StyleSheet.create({
   },
   spotTitle: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 17 },
   spotDesc: { fontSize: 11.5, color: T.muted, lineHeight: 17 },
+  spotCta: { fontSize: 11.5, fontFamily: FONTS.sansBold, marginTop: 2 },
   // instructor
   instrName: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   smallMonoSoftAlt: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft },
@@ -3243,6 +3292,19 @@ const styles = StyleSheet.create({
   },
   kpiValue: { fontSize: 22, fontFamily: FONTS.monoBold, marginTop: 5, letterSpacing: -0.5 },
   gradeName: { fontSize: 12.5, color: T.ink },
+  gradeType: {
+    fontSize: 9,
+    fontFamily: FONTS.mono,
+    color: T.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+    backgroundColor: T.surfaceAlt,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    borderRadius: 4,
+    marginHorizontal: 6,
+    overflow: 'hidden',
+  },
   gradeScore: { fontSize: 11.5, fontFamily: FONTS.monoBold, minWidth: 48, textAlign: 'right' },
   chartLabel: {
     fontSize: 9,

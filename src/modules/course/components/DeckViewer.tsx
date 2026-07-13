@@ -6,7 +6,15 @@
 // Telemetry: every card change/close reports time-spent via onCardSeen (parent
 // fires trackCardProgress and invalidates the unit query on close).
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  BackHandler,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { WebView } from 'react-native-webview';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import type { EdgeInsets } from 'react-native-safe-area-context';
@@ -31,6 +39,24 @@ const LANGS = [
   { code: 'ml', label: 'Malayalam' },
 ];
 const RATES = [1, 1.25, 1.5, 0.75];
+
+// Set the playback rate while KEEPING the narrator's pitch (voice) natural at 1.25×/1.5×.
+// expo-audio 0.3.x is asymmetric across platforms, which is why iOS sounded wrong (SGC-36):
+//   • Android — `setPlaybackRate(rate)` takes ONE arg; with `shouldCorrectPitch` it plays
+//     `PlaybackParameters(rate, 1.0)`, so the pitch is preserved. A 2nd arg throws (arity
+//     mismatch) — that's the "0.3 rejects the 2-arg overload" the old code hit.
+//   • iOS — `setPlaybackRate(rate, quality?)`. WITHOUT the quality the native impl falls back
+//     to `AVAudioTimePitchAlgorithm.varispeed`, which shifts pitch WITH speed → the "different
+//     voice" at 1.5×+. Passing `'high'` selects `.spectral`, which time-stretches WITHOUT
+//     changing pitch — matching Android. ('medium' maps to varispeed, so it must be 'high'/'low'.)
+const applyPlaybackRate = (player: ReturnType<typeof useAudioPlayer>, rate: number): void => {
+  player.shouldCorrectPitch = true;
+  if (Platform.OS === 'ios') {
+    player.setPlaybackRate(rate, 'high');
+  } else {
+    player.setPlaybackRate(rate);
+  }
+};
 
 // Generated audio urls cached per "cardId:lang" for the whole app session (module
 // scope, survives closing/reopening the deck) so a re-listen reuses the already
@@ -99,9 +125,7 @@ export const DeckViewer = ({
     if (!audioUrl || !pendingPlayRef.current) return;
     pendingPlayRef.current = false;
     try {
-      player.shouldCorrectPitch = true;
-      // Single-arg form only — the 0.3 native impl rejects the 2-arg typed overload.
-      player.setPlaybackRate(RATES[rateIdx] ?? 1);
+      applyPlaybackRate(player, RATES[rateIdx] ?? 1);
       player.play();
     } catch {
       showAlert('Could not play the audio. Please try again.');
@@ -205,7 +229,7 @@ export const DeckViewer = ({
         // Same source already loaded — the player instance is reusable.
         try {
           void player.seekTo(0);
-          player.setPlaybackRate(RATES[rateIdx] ?? 1);
+          applyPlaybackRate(player, RATES[rateIdx] ?? 1);
           player.play();
         } catch {
           showAlert('Could not play the audio. Please try again.');
@@ -241,8 +265,7 @@ export const DeckViewer = ({
     const next = (rateIdx + 1) % RATES.length;
     setRateIdx(next);
     try {
-      // Single-arg form only — see note in play().
-      player.setPlaybackRate(RATES[next] ?? 1);
+      applyPlaybackRate(player, RATES[next] ?? 1);
     } catch {
       // no source loaded yet — the rate applies on the next play()
     }

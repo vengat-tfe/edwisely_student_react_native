@@ -1,0 +1,30 @@
+diff --git a/node_modules/@rivascva/react-native-code-editor/src/CodeEditor.tsx b/node_modules/@rivascva/react-native-code-editor/src/CodeEditor.tsx
+index fc44a54..a57de04 100644
+--- a/node_modules/@rivascva/react-native-code-editor/src/CodeEditor.tsx
++++ b/node_modules/@rivascva/react-native-code-editor/src/CodeEditor.tsx
+@@ -214,20 +214,11 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
+ 
+     const handleKeyPress = (e: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
+         const key = e.nativeEvent.key;
+-        switch (key) {
+-            case 'Enter':
+-                setTimeout(() => {
+-                    setValue((curr) => addIndentation(curr));
+-                }, 10);
+-                break;
+-            default:
+-                if (Braces.isOpenBrace(key)) {
+-                    setTimeout(() => {
+-                        setValue((curr) => addClosingBrace(curr, key));
+-                    }, 10);
+-                }
+-                break;
+-        }
++        // PATCH (edwisely): auto-indent + auto-close-brace disabled. Each did a delayed
++        // setTimeout(setValue(...)) plus moveCursor() (a setNativeProps selection write)
++        // that raced the native keystroke, so the cursor jumped left of an auto-inserted
++        // brace, drifted upward while typing, and dropped text on the wrong line on Enter
++        // (student QA SGC-7/8/9/10). Native editing is reliable; keep only the callback.
+         if (onKeyPress) {
+             onKeyPress(key);
+         }

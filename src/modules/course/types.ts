@@ -164,6 +164,10 @@ export interface CoSlipping {
   action?: {
     dest?: string; // 'remediation'
     label?: string;
+    /** 'resume' when the topic already has an in-progress catch-up track. */
+    mode?: string;
+    /** existing track id to resume (getTrack?track_id=…) — present when mode==='resume'. */
+    remediation_id?: number;
     params?: { csm?: number; topics?: CoTopicRef[] };
   };
 }
@@ -184,6 +188,10 @@ export interface CoSpotlight {
     primary?: {
       dest?: string; // 'improve' → catch-up
       label?: string;
+      /** 'resume' when the improve/remediation topic already has an in-progress track. */
+      mode?: string;
+      /** existing track id to resume (getTrack?track_id=…) — present when mode==='resume'. */
+      remediation_id?: number;
       payload?: { csm?: number; scope_label?: string; topics?: CoTopicRef[] };
     } | null;
     alternates?: unknown[];
@@ -431,6 +439,8 @@ export interface AnAttendance {
   attended: number | null;
   total: number | null;
   weekly_trend: AnAttendanceWeek[];
+  /** false → this course has no attendance tracking; hide the whole attendance block. */
+  available?: boolean;
 }
 
 export type TopicState = 'strong' | 'borderline' | 'weak' | (string & {});
