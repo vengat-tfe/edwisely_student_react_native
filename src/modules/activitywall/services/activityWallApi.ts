@@ -48,8 +48,9 @@ interface RawActivity {
   faculty_name?: string | null;
   // Announcement (feature 26) fields.
   description?: string | null;
-  priority?: string | null;
+  priority?: number | string | null;
   is_read?: boolean | number;
+  attachments?: { name: string; extension: string; url: string }[] | null;
 }
 
 interface RawCounts {
@@ -131,6 +132,8 @@ const map = (a: RawActivity): FacultyItem => {
     questions: a.questions_count ?? null,
     status,
     phaseLabel: activityLabel,
+    studentPhase: a.student_phase ?? null,
+    studentPhaseLabel: a.student_phase_label ?? '',
     attempted: !!a.attempted,
     submitted: !!a.submitted,
     graded: !!a.graded,
@@ -143,6 +146,7 @@ const map = (a: RawActivity): FacultyItem => {
     priority: a.priority ?? null,
     isRead: !!a.is_read,
     description: a.description ?? '',
+    attachments: (a.attachments ?? []).filter((f) => f && f.url),
   };
 };
 

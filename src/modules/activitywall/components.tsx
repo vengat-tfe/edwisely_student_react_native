@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -18,6 +19,7 @@ import {
 import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
 
 import { Touchable } from '@core/components';
+import { ensureOnline } from '@core/utils';
 
 import { Icon, type IconName } from './Icons';
 import type { FacultyItem } from './types';
@@ -323,10 +325,13 @@ interface PhaseStyle {
 const PHASE: Record<string, PhaseStyle> = {
   ongoing: { fg: ST.warning, bg: ST.warningSoft, pulse: true },
   upcoming: { fg: TEAL.ink, bg: TEAL.soft },
-  awaiting_results: { fg: ORANGE.ink, bg: ORANGE.soft },
+  awaiting_results: { fg: T.muted, bg: T.surfaceAlt },
   completed: { fg: T.muted, bg: T.surfaceAlt },
-  // Student has submitted (window still open, results not yet released).
-  submitted: { fg: ST.success, bg: ST.successSoft },
+  // Window passed and the student never attempted — an amber "UNATTEMPTED" pill (matching
+  // web), shown instead of the misleading "Completed" activity-lifecycle label.
+  not_attempted: { fg: ST.warning, bg: ST.warningSoft },
+  // Results are out and graded (backend `graded: true`) — a green "GRADED" pill, matching web.
+  graded: { fg: ST.success, bg: ST.successSoft },
 };
 
 function StatusPill({ phase, label }: { phase: string; label: string }): JSX.Element {
@@ -422,9 +427,11 @@ function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo
 // Features that never have a question count: Announcements (26), Projects (27), Case Studies (34).
 const NO_QUESTION_FEATURES = new Set([26, 27, 34]);
 
-// Announcement priority values that warrant the "IMPORTANT" badge.
-const isImportant = (p: string | null): boolean =>
-  !!p && ['high', 'important', 'urgent'].includes(p.toLowerCase());
+// A notification's priority warrants the "IMPORTANT" badge when it's SET and not an explicit
+// low/normal level. Backend sends 1 (high) / 0 (normal); robust to string forms too (high/urgent).
+const NON_IMPORTANT_PRIORITY = new Set(['', '0', 'low', 'normal', 'medium', 'none', 'false']);
+const isImportant = (p: number | string | null): boolean =>
+  p != null && !NON_IMPORTANT_PRIORITY.has(String(p).trim().toLowerCase());
 
 export function FacultyActivity({
   a,
@@ -444,18 +451,18 @@ export function FacultyActivity({
   const fm = featureMeta(a.featureId);
   const tone = toneOf(fm.tone);
   const Ic = Icon[fm.icon];
-  // The student has already SUBMITTED this attempt and there's no CTA yet (results not
-  // released). Even while the activity window is still open, treat it as done: show a
-  // "Submitted" pill instead of the open/plannable "OPEN NOW · closes …" + "+" treatment
-  // (which wrongly made a submitted test look untaken).
-  const submitted = a.submitted && a.buttonPhase == null;
+  // The pill follows the ACTIVITY phase, EXCEPT two student-derived states on a completed
+  // assessment: "Unattempted" (missed it) and "Graded" (results out). The student's own
+  // "Submitted" is NOT shown — a submitted-but-still-open test reads as its activity phase
+  // ("Open · closes …"), matching web.
+  const notAttempted = !a.attempted && a.buttonPhase == null && a.status === 'completed';
   // No "add to planner" (+) once the student has submitted — planning a done activity is
   // pointless. Uses the raw `submitted` flag so the + drops even if a CTA (e.g. View
   // Results) is present.
   const canPlan = !a.submitted && (a.status === 'ongoing' || a.status === 'upcoming');
-  const time = submitted ? null : timeInfo(a, tone);
-  const ring = !submitted && a.status === 'ongoing' ? ST.warning : null;
-  const showStatus = submitted || a.status !== 'ongoing';
+  const time = timeInfo(a, tone);
+  const ring = a.status === 'ongoing' ? ST.warning : null;
+  const showStatus = a.status !== 'ongoing';
 
   // ── Case Study selection-window override ──
   // For a case study with a non-null selection window, the card text / button / status
@@ -580,6 +587,26 @@ export function FacultyActivity({
               {a.description}
             </Text>
           ) : null}
+          {/* Attachment chips — tap to open/download the file in the device handler. */}
+          {a.featureId === 26 && a.attachments.length ? (
+            <View style={styles.attachRow}>
+              {a.attachments.map((att, i) => (
+                <Touchable
+                  key={i}
+                  accessibilityLabel={`Open ${att.name}`}
+                  onPress={() => {
+                    if (ensureOnline()) void Linking.openURL(att.url).catch(() => {});
+                  }}
+                  style={styles.attachChip}
+                >
+                  <Icon.docs size={11} color={ORANGE.ink} />
+                  <Text style={styles.attachChipText} numberOfLines={1}>
+                    {att.name}
+                  </Text>
+                </Touchable>
+              ))}
+            </View>
+          ) : null}
         </View>
         {a.featureId === 26 ? (
           // High-priority announcements get the IMPORTANT badge; the "Completed" lifecycle pill is
@@ -595,8 +622,24 @@ export function FacultyActivity({
           // pill. For a case study in its selection window, the selection-derived status wins over
           // the backend phase (which can wrongly say "completed" before it starts).
           <StatusPill
-            phase={csSel ? csSel.statusPhase : submitted ? 'submitted' : a.status}
-            label={csSel ? csSel.statusLabel : submitted ? 'Submitted' : a.phaseLabel}
+            phase={
+              csSel
+                ? csSel.statusPhase
+                : a.graded
+                  ? 'graded'
+                  : notAttempted
+                    ? 'not_attempted'
+                    : a.status
+            }
+            label={
+              csSel
+                ? csSel.statusLabel
+                : a.graded
+                  ? 'Graded'
+                  : notAttempted
+                    ? 'Unattempted'
+                    : a.phaseLabel
+            }
           />
         ) : null}
       </View>
@@ -650,13 +693,16 @@ export function FacultyActivity({
             )
           ) : null}
           {a.featureId === 26 ? (
-            // Announcements get a "Read" action instead of Start/Resume. Once read it stays as a
-            // muted "Read ✓".
+            // Announcements: "Read" opens the full-view popup (title + description) and marks it
+            // seen. After reading it's a muted "Read ✓" that still re-opens the popup.
             a.isRead ? (
-              <View style={[styles.actionBtn, { backgroundColor: T.surfaceAlt }]}>
+              <Touchable
+                onPress={() => onRead?.(a)}
+                style={[styles.actionBtn, { backgroundColor: T.surfaceAlt }]}
+              >
                 <Icon.check size={13} color={ST.success} />
                 <Text style={[styles.actionText, { color: T.muted }]}>Read</Text>
-              </View>
+              </Touchable>
             ) : (
               <Touchable
                 onPress={() => onRead?.(a)}
@@ -878,6 +924,18 @@ const styles = StyleSheet.create({
     marginTop: 4,
     lineHeight: lh(12, 1.4),
   },
+  attachRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 7 },
+  attachChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    maxWidth: '100%',
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    borderRadius: 7,
+    backgroundColor: ORANGE.soft,
+  },
+  attachChipText: { flexShrink: 1, fontSize: 11, fontFamily: FONTS.monoMedium, color: ORANGE.ink },
 
   /* card */
   card: {

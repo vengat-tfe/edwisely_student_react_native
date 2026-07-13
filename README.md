@@ -85,6 +85,10 @@ networking/storage.
 
 ## How to add a NEW BRAND FLAVOR
 
+> 📄 **Generating an installable build for a brand (with Android Studio / Xcode)?**
+> Follow [`NEW_BRAND_BUILD.md`](NEW_BRAND_BUILD.md) — a single self-contained runbook:
+> create the brand → set brand + environment → build in Android Studio & Xcode.
+
 1. Copy the template: `cp -r brands/default brands/<brandId>`.
 2. Edit `brands/<brandId>/native.json` — **build-time** values (app name, bundle
    id, scheme, versions, icon/splash paths). The app NAME is a native value here,

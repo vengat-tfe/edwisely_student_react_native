@@ -287,6 +287,13 @@ export function WallScreen(): JSX.Element {
   // Mark an Announcement (feature 26) as read — optimistic "Read ✓" now, persisted via the shared
   // seen endpoint (backend should also return `is_read` on the wall so it survives a refresh).
   const markRead = (a: FacultyItem): void => {
+    // Read → show the notification's full view (title + description) in a popup; attachments are
+    // NOT shown here (per backend). Mark it seen via the shared endpoint.
+    showAlert(
+      a.description.trim() || 'No additional details for this notification.',
+      undefined,
+      a.title,
+    );
     setRead((r) => (r.has(a.activityId) ? r : new Set(r).add(a.activityId)));
     void markSeenResults(a.activityId, a.featureId).catch(() => {});
   };
