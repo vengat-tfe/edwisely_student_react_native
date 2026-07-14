@@ -14,6 +14,8 @@
     "prebuild": "expo prebuild",
     "prebuild:clean": "expo prebuild --clean",
     "brand:switch": "ts-node ./scripts/switch-brand.ts",
+    "flavor": "ts-node ./scripts/switch-brand.ts",
+    "flavor:show": "ts-node ./scripts/switch-brand.ts --show",
     "assets:placeholders": "node ./scripts/gen-placeholder-assets.js",
     "components:list": "node ./scripts/components-list.js",
     "proto:extract": "ts-node --project ./scripts/tsconfig.json ./scripts/proto-extract.ts",

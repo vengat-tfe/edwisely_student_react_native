@@ -26,7 +26,7 @@ import { Icon } from '../Icons';
 import { catchupApi } from '../services/catchupApi';
 import { catchupKeys, useTrack } from '../hooks/useCatchup';
 import { C, FONTS, ST, T, TRACK_STEP_KINDS, inkOn } from '../theme';
-import type { CompleteResult, RunnerStep, StepProgress } from '../apiTypes';
+import type { CheckpointSummary, CompleteResult, RunnerStep, StepProgress } from '../apiTypes';
 import type { CatchupStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<CatchupStackParamList>;
@@ -86,11 +86,15 @@ export const TrackRunnerScreen = (): JSX.Element => {
   const [active, setActive] = useState<number | null>(null);
   const [celebrate, setCelebrate] = useState<CompleteResult | null>(null);
   const [notesOpen, setNotesOpen] = useState(false);
+  // The recheck-checkpoint finalize summary (score + before/after/lift) — shown on
+  // the end-of-track result card before routing home.
+  const [recheckSummary, setRecheckSummary] = useState<CheckpointSummary | null>(null);
 
   // A step finished (markStep / submit succeeded): mark done, resync in the
   // background, auto-open the next step (matching the web's auto-advance).
-  const finishStep = (stepId: number): void => {
+  const finishStep = (stepId: number, progress?: StepProgress): void => {
     setDoneLocal((d) => (d.includes(stepId) ? d : [...d, stepId]));
+    if (progress?.summary) setRecheckSummary(progress.summary);
     void qc.invalidateQueries({ queryKey: catchupKeys.track(trackId) });
     void qc.invalidateQueries({ queryKey: catchupKeys.tracks() });
     const idx = steps.findIndex((st) => st.id === stepId);
@@ -338,6 +342,16 @@ export const TrackRunnerScreen = (): JSX.Element => {
         accent={tone}
         title="Catch-up complete!"
         subtitle={celebrateSubtitle}
+        // CR: end-of-track result card — recheck score + before→after, from the summary.
+        summary={
+          recheckSummary
+            ? {
+                scorePct: recheckSummary.score_pct,
+                beforePct: recheckSummary.before_pct,
+                afterPct: recheckSummary.after_pct,
+              }
+            : undefined
+        }
         // QA: two actions — jump to outcomes, or back to the tracks list.
         primaryLabel="View outcomes"
         onPrimary={() => {
@@ -387,7 +401,7 @@ const StepDetail = ({
   tone: (typeof C)['orange'];
   onBack: () => void;
   onNext: () => void;
-  onFinish: (stepId: number) => void;
+  onFinish: (stepId: number, progress?: StepProgress) => void;
 }): JSX.Element => {
   const insets = useSafeAreaInsets();
   const k = TRACK_STEP_KINDS[step.kind] ?? READ_META;
@@ -398,7 +412,7 @@ const StepDetail = ({
     fn()
       .then((r) => {
         showToast(r.score_pct != null ? `Scored ${Math.round(r.score_pct)}% — saved` : doneToast);
-        onFinish(step.id);
+        onFinish(step.id, r);
       })
       .catch((e) => {
         if (!isOfflineError(e)) showAlert(errText(e));
@@ -413,7 +427,28 @@ const StepDetail = ({
       'Marked as read',
     );
 
-  const submitQuiz = (responses: { ref_id: number; option_id: number }[]): void => {
+  // CR: commit + lock ONE answer as it's given (POST /submitAnswer). Reveal comes
+  // from the response's correct_option_id — the payload doesn't carry the key.
+  const commitAnswer = (
+    item: QuizItem,
+    optionId: number,
+  ): Promise<{ correctOptionId: number | null; correct: boolean }> =>
+    catchupApi
+      .submitAnswer({
+        track_id: trackId,
+        step_id: step.id,
+        ref_id: item.refId,
+        ref_table: item.refTable,
+        option_id: optionId,
+      })
+      .then((r) => ({ correctOptionId: r.correct_option_id, correct: r.correct }))
+      .catch((e) => {
+        if (!isOfflineError(e)) showAlert(errText(e));
+        throw e; // keep the option unlocked so the student can retry
+      });
+
+  // CR: answers are already saved per-question, so finalize needs no responses.
+  const finalizeQuiz = (): void => {
     if (readOnly) {
       // Already scored — reviewing. Move forward to the next step (QA), or close on the last.
       onNext();
@@ -421,11 +456,11 @@ const StepDetail = ({
     }
     const isCheckpoint = step.kind === 'checkpoint';
     run(
-      'Scoring…',
+      'Finishing…',
       () =>
         isCheckpoint
-          ? catchupApi.submitCheckpoint({ track_id: trackId, step_id: step.id, responses })
-          : catchupApi.submitPractice({ track_id: trackId, step_id: step.id, responses }),
+          ? catchupApi.submitCheckpoint({ track_id: trackId, step_id: step.id })
+          : catchupApi.submitPractice({ track_id: trackId, step_id: step.id }),
       'Saved',
     );
   };
@@ -434,11 +469,13 @@ const StepDetail = ({
     () =>
       (step.questions ?? []).map((qq) => ({
         refId: qq.ref_id,
+        refTable: qq.ref_table,
         text: htmlToText(qq.text),
         options: qq.options.map((o) => ({
           id: o.id,
           text: htmlToText(o.text),
-          correct: o.is_answer === 1,
+          // Gated key: is_answer is only present on already-answered questions.
+          correct: o.is_answer == null ? undefined : o.is_answer === 1,
         })),
         chosenOptionId: qq.chosen_option_id,
       })),
@@ -512,7 +549,9 @@ const StepDetail = ({
               questions={quizItems}
               tone={tone}
               ctaLabel={quizCta}
-              onComplete={submitQuiz}
+              readOnly={readOnly}
+              onCommit={commitAnswer}
+              onComplete={finalizeQuiz}
             />
           ) : (
             <Text style={styles.leadText}>No questions attached to this step yet.</Text>

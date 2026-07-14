@@ -1,7 +1,9 @@
-// MiniQuiz — one-question-at-a-time practice with reveal + result summary (1:1 with
-// the prototype MiniQuiz), driven by the server's step questions. Correctness comes
-// from `is_answer` on each option (like the web app's "Check answer"), and the CTA
-// hands back the {ref_id, option_id} responses for submitPractice/submitCheckpoint.
+// MiniQuiz — one-question-at-a-time quiz (1:1 with the prototype MiniQuiz). Each
+// answer is COMMITTED and LOCKED on the server the moment the student checks it
+// (POST /submitAnswer): the correct option is revealed from THAT response, never
+// from the payload (the answer key is gated — unanswered questions don't carry it).
+// A question, once committed, is immutable. The finalize CTA hands control back to
+// the runner (answers are already saved, so no responses are needed there).
 import { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
@@ -10,78 +12,111 @@ import { Touchable } from '@core/components';
 import { Bar, PrimaryButton, Ring } from '../components';
 import { Icon } from '../Icons';
 import { FONTS, ST, T, type Tone } from '../theme';
-import type { QuestionResponse } from '../apiTypes';
 
 export interface QuizOption {
   id: number;
   text: string;
-  correct: boolean;
+  /** Present only on ANSWERED questions (gated key) — used to prefill review mode. */
+  correct?: boolean;
 }
 export interface QuizItem {
   refId: number;
+  refTable: string;
   text: string;
   options: QuizOption[];
   /** Saved pick from a previous submit — prefills review mode on a done step. */
   chosenOptionId?: number | null;
 }
 
+/** What the server told us about ONE committed question. */
+interface Committed {
+  chosenIdx: number;
+  correctIdx: number | null;
+  correct: boolean;
+}
+
 export const MiniQuiz = ({
   questions,
   tone,
   ctaLabel,
+  readOnly,
+  onCommit,
   onComplete,
 }: {
   questions: QuizItem[];
   tone: Tone;
   ctaLabel: string;
-  onComplete: (responses: QuestionResponse[], score: number) => void;
+  /** A reopened, already-scored step — everything is pre-revealed, no commits. */
+  readOnly?: boolean;
+  /**
+   * Commit one answer (POST /submitAnswer). Resolves with the revealed key for THAT
+   * question. Rejects on network/other errors (the option stays unlocked to retry).
+   */
+  onCommit: (
+    item: QuizItem,
+    optionId: number,
+  ) => Promise<{ correctOptionId: number | null; correct: boolean }>;
+  onComplete: (score: number, total: number) => void;
 }): JSX.Element => {
-  // Prefill from saved picks (reopening an already-submitted step = review mode).
-  const [sel, setSel] = useState<Record<number, number>>(() => {
-    const init: Record<number, number> = {};
+  const idxOfOption = (q: QuizItem, optionId: number | null | undefined): number =>
+    optionId == null ? -1 : q.options.findIndex((o) => o.id === optionId);
+  const answeredCorrectIdx = (q: QuizItem): number => q.options.findIndex((o) => o.correct);
+
+  // Committed results, prefilled for questions the payload already marks answered.
+  const [committed, setCommitted] = useState<Record<number, Committed>>(() => {
+    const init: Record<number, Committed> = {};
     questions.forEach((q, i) => {
       if (q.chosenOptionId != null) {
-        const oi = q.options.findIndex((o) => o.id === q.chosenOptionId);
-        if (oi > -1) init[i] = oi;
+        const chosenIdx = idxOfOption(q, q.chosenOptionId);
+        const correctIdx = answeredCorrectIdx(q);
+        init[i] = {
+          chosenIdx,
+          correctIdx: correctIdx > -1 ? correctIdx : null,
+          correct: correctIdx > -1 && chosenIdx === correctIdx,
+        };
       }
     });
     return init;
   });
-  const [revealed, setRevealed] = useState<Record<number, boolean>>(() => {
-    const init: Record<number, boolean> = {};
-    questions.forEach((q, i) => {
-      if (q.chosenOptionId != null) init[i] = true;
-    });
-    return init;
-  });
+  // The (uncommitted) selection for the current question.
+  const [sel, setSel] = useState<Record<number, number>>({});
+  const [committing, setCommitting] = useState(false);
   const [qi, setQi] = useState(0);
   const [finished, setFinished] = useState(
     () => questions.length > 0 && questions.every((q) => q.chosenOptionId != null),
   );
 
   const total = questions.length;
-  const answerIdx = (q: QuizItem): number => q.options.findIndex((o) => o.correct);
-  const score = questions.filter((q, i) => sel[i] != null && sel[i] === answerIdx(q)).length;
+  const score = Object.values(committed).filter((c) => c.correct).length;
   const qq = questions[qi]!;
-  const chosen = sel[qi];
-  const isRevealed = !!revealed[qi];
-  const qAnswer = answerIdx(qq);
+  const done = committed[qi]; // committed → revealed + locked
+  const chosen = done ? done.chosenIdx : sel[qi];
+  const isRevealed = done != null;
 
+  // Commit the chosen answer → reveal from the server response → lock the question.
   const check = (): void => {
-    if (chosen == null) return;
-    setRevealed((r) => ({ ...r, [qi]: true }));
+    if (chosen == null || committing || done) return;
+    const optionId = qq.options[chosen]!.id;
+    setCommitting(true);
+    onCommit(qq, optionId)
+      .then((r) => {
+        setCommitted((c) => ({
+          ...c,
+          [qi]: {
+            chosenIdx: chosen,
+            correctIdx:
+              idxOfOption(qq, r.correctOptionId) > -1 ? idxOfOption(qq, r.correctOptionId) : null,
+            correct: r.correct,
+          },
+        }));
+      })
+      .finally(() => setCommitting(false));
   };
   const next = (): void => {
     if (qi < total - 1) setQi(qi + 1);
     else setFinished(true);
   };
-  const complete = (): void => {
-    const responses: QuestionResponse[] = questions.map((q, i) => ({
-      ref_id: q.refId,
-      option_id: q.options[sel[i] ?? 0]!.id,
-    }));
-    onComplete(responses, score);
-  };
+  const complete = (): void => onComplete(score, total);
 
   // ── RESULT ──
   if (finished) {
@@ -123,9 +158,11 @@ export const MiniQuiz = ({
         </View>
         <View style={{ gap: 7 }}>
           {questions.map((q, i) => {
-            const ok = sel[i] === answerIdx(q);
-            const chosen = sel[i] != null ? q.options[sel[i]!]?.text : undefined;
-            const correct = q.options[answerIdx(q)]?.text;
+            const c = committed[i];
+            const ok = !!c?.correct;
+            const chosenText =
+              c != null && c.chosenIdx > -1 ? q.options[c.chosenIdx]?.text : undefined;
+            const correctText = c?.correctIdx != null ? q.options[c.correctIdx]?.text : undefined;
             return (
               <View key={q.refId} style={styles.reviewRow}>
                 <View style={[styles.reviewMark, { backgroundColor: ok ? ST.success : ST.danger }]}>
@@ -135,19 +172,23 @@ export const MiniQuiz = ({
                   <Text style={styles.reviewQ} numberOfLines={2}>
                     Q{i + 1} · {q.text}
                   </Text>
-                  {/* QA: show what the student picked when it was wrong, plus the answer. */}
+                  {/* Show what the student picked when wrong, plus the answer. */}
                   {ok ? (
-                    <Text style={styles.reviewCorrect} numberOfLines={2}>
-                      {correct}
-                    </Text>
+                    correctText ? (
+                      <Text style={styles.reviewCorrect} numberOfLines={2}>
+                        {correctText}
+                      </Text>
+                    ) : null
                   ) : (
                     <>
                       <Text style={styles.reviewWrong} numberOfLines={2}>
-                        Your answer: {chosen ?? '—'}
+                        Your answer: {chosenText ?? '—'}
                       </Text>
-                      <Text style={styles.reviewCorrect} numberOfLines={2}>
-                        Correct: {correct}
-                      </Text>
+                      {correctText ? (
+                        <Text style={styles.reviewCorrect} numberOfLines={2}>
+                          Correct: {correctText}
+                        </Text>
+                      ) : null}
                     </>
                   )}
                 </View>
@@ -161,6 +202,7 @@ export const MiniQuiz = ({
   }
 
   // ── ONE QUESTION AT A TIME ──
+  const correctIdx = done?.correctIdx ?? null;
   return (
     <View style={{ gap: 14 }}>
       <View style={styles.progRow}>
@@ -180,7 +222,7 @@ export const MiniQuiz = ({
         <View style={{ gap: 9 }}>
           {qq.options.map((opt, oi) => {
             const isChosen = chosen === oi;
-            const isAns = oi === qAnswer;
+            const isAns = isRevealed && oi === correctIdx;
             let bg: string = T.surface;
             let bd: string = T.line;
             if (isRevealed) {
@@ -195,21 +237,22 @@ export const MiniQuiz = ({
               bd = tone.solid;
               bg = tone.soft;
             }
-            const markBg = isRevealed && isAns ? ST.success : isChosen ? tone.solid : 'transparent';
-            const markBorder = isChosen || (isRevealed && isAns) ? 'transparent' : T.line;
-            const markColor = isChosen || (isRevealed && isAns) ? '#fff' : T.muted;
+            const markBg = isAns ? ST.success : isChosen ? tone.solid : 'transparent';
+            const markBorder = isChosen || isAns ? 'transparent' : T.line;
+            const markColor = isChosen || isAns ? '#fff' : T.muted;
             return (
               <Touchable
                 key={opt.id}
                 accessibilityLabel={opt.text}
-                disabled={isRevealed}
+                // Locked once revealed/committing (answers are immutable).
+                disabled={isRevealed || committing}
                 onPress={() => setSel((sm) => ({ ...sm, [qi]: oi }))}
                 style={[styles.opt, { borderColor: bd, backgroundColor: bg }]}
               >
                 <View
                   style={[styles.optMark, { backgroundColor: markBg, borderColor: markBorder }]}
                 >
-                  {isRevealed && isAns ? (
+                  {isAns ? (
                     <Icon.check size={14} color="#fff" />
                   ) : (
                     <Text style={[styles.optMarkText, { color: markColor }]}>
@@ -222,18 +265,18 @@ export const MiniQuiz = ({
             );
           })}
         </View>
-        {isRevealed ? (
+        {isRevealed && done ? (
           <View
             style={[
               styles.expBox,
               {
-                backgroundColor: chosen === qAnswer ? ST.successSoft : `${ST.warning}14`,
-                borderColor: `${chosen === qAnswer ? ST.success : ST.warning}55`,
+                backgroundColor: done.correct ? ST.successSoft : `${ST.warning}14`,
+                borderColor: `${done.correct ? ST.success : ST.warning}55`,
               },
             ]}
           >
             <View style={styles.expHead}>
-              {chosen === qAnswer ? (
+              {done.correct ? (
                 <>
                   <Icon.check size={14} color={ST.success} />
                   <Text style={[styles.expLabel, { color: ST.success }]}>Correct</Text>
@@ -245,14 +288,20 @@ export const MiniQuiz = ({
                 </>
               )}
             </View>
-            {chosen !== qAnswer ? (
+            {!done.correct && correctIdx != null ? (
               <Text style={styles.expText}>The highlighted option is the right answer.</Text>
             ) : null}
           </View>
         ) : null}
       </View>
       {!isRevealed ? (
-        <PrimaryButton label="Check answer" tone={tone} onPress={check} disabled={chosen == null} />
+        <PrimaryButton
+          label={committing ? 'Saving…' : 'Check answer'}
+          tone={tone}
+          onPress={check}
+          loading={committing}
+          disabled={chosen == null || readOnly}
+        />
       ) : (
         <PrimaryButton
           label={qi < total - 1 ? 'Next question' : 'See results'}
