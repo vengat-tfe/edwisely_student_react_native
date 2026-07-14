@@ -1,5 +1,5 @@
 // Small presentational atoms for the Profile module (1:1 with the prototype).
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   Image,
   Modal,
@@ -30,6 +30,11 @@ export const Avatar = ({
   photo?: string | null;
 }): JSX.Element => {
   const [errored, setErrored] = useState(false);
+  // Reset the error latch whenever the photo changes, so a newly picked image gets a fresh
+  // attempt even if the previous URL failed (else a bad old photo hides every later one).
+  useEffect(() => {
+    setErrored(false);
+  }, [photo]);
   // Show the photo only when it's a real, loadable URL. A blank/whitespace URL — or one the
   // backend returns as a broken placeholder — falls back to the name's initials.
   const showPhoto = !!photo && photo.trim() !== '' && !errored;

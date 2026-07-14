@@ -15,6 +15,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { Touchable } from '@core/components';
 import { showToast } from '@core/utils';
 
+import { useAnchor } from '../anchor';
 import { Icon, type IconProps } from '../Icons';
 import { FONTS, inkOn, ORANGE, ST, T, type Tone } from '../theme';
 import { MONTHS_M } from '../validation';
@@ -55,6 +56,10 @@ export const EInput = ({
   inputMode,
   prefix,
   maxLength,
+  limit,
+  counter,
+  editable = true,
+  anchor,
   onBlur,
 }: {
   value: string;
@@ -67,34 +72,51 @@ export const EInput = ({
   inputMode?: 'numeric' | 'email' | 'url';
   prefix?: string;
   maxLength?: number;
+  /** Character cap: hard-blocks typing past it. By default shows an inline "Maximum N
+   *  characters" note only once the cap is reached; with `counter` it shows a live N/limit. */
+  limit?: number;
+  /** Show a live "N/limit" counter (used for the long 400-char fields). */
+  counter?: boolean;
+  /** false → read-only (e.g. a verified phone/email); keeps the value visible. */
+  editable?: boolean;
+  /** Validation-path key so Save can scroll to this field when it's the first error. */
+  anchor?: string;
   onBlur?: () => void;
 }): JSX.Element => {
   const bad = !!error;
+  const atCap = limit != null && value.length >= limit;
+  const anchorRef = useAnchor(anchor);
   const font = mono ? FONTS.mono : FONTS.sans;
   const body = (
     <TextInput
       value={value}
       onChangeText={onChange}
       onBlur={onBlur}
+      editable={editable}
       placeholder={placeholder}
       placeholderTextColor={T.mutedSoft}
       keyboardType={kbFor(inputMode)}
       autoCapitalize={inputMode === 'email' || inputMode === 'url' ? 'none' : 'sentences'}
       multiline={area}
       numberOfLines={area ? (rows ?? 3) : undefined}
-      maxLength={maxLength}
+      maxLength={limit ?? maxLength}
       style={[
         styles.input,
         { fontFamily: font, borderColor: bad ? ST.danger : T.line },
         // Single-line: fixed compact height (Android otherwise renders inconsistent,
         // taller boxes); content scrolls horizontally. Multiline: grow to `rows`.
-        area ? { height: (rows ?? 3) * 20 + 16, textAlignVertical: 'top' } : styles.inputSingle,
+        // ⚠️ PLATFORM: includeFontPadding:false — Android adds extra per-line font padding
+        // to multiline inputs (blank space around each line); no-op on iOS.
+        area
+          ? { height: (rows ?? 3) * 20 + 16, textAlignVertical: 'top', includeFontPadding: false }
+          : styles.inputSingle,
         prefix ? styles.inputNoBorder : null,
+        !editable ? styles.inputDisabled : null,
       ]}
     />
   );
   return (
-    <View>
+    <View ref={anchorRef}>
       {prefix ? (
         <View style={[styles.prefixWrap, { borderColor: bad ? ST.danger : T.line }]}>
           <Text style={styles.prefix}>{prefix}</Text>
@@ -103,7 +125,15 @@ export const EInput = ({
       ) : (
         body
       )}
-      {bad ? <Text style={styles.errText}>{error}</Text> : null}
+      {bad ? (
+        <Text style={styles.errText}>{error}</Text>
+      ) : counter && limit != null ? (
+        <Text style={[styles.counterText, atCap ? { color: ST.warning } : null]}>
+          {value.length}/{limit}
+        </Text>
+      ) : atCap ? (
+        <Text style={styles.capText}>Maximum {limit} characters</Text>
+      ) : null}
     </View>
   );
 };
@@ -169,6 +199,8 @@ export const MSelect = ({
   error,
   valueColor,
   searchable,
+  placeholder,
+  anchor,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -176,16 +208,24 @@ export const MSelect = ({
   error?: string | null;
   valueColor?: string;
   searchable?: boolean;
-}): JSX.Element => (
-  <Dropdown
-    value={value}
-    options={options}
-    onChange={onChange}
-    error={!!error}
-    valueColor={valueColor}
-    searchable={searchable}
-  />
-);
+  placeholder?: string;
+  anchor?: string;
+}): JSX.Element => {
+  const anchorRef = useAnchor(anchor);
+  return (
+    <View ref={anchorRef}>
+      <Dropdown
+        value={value}
+        options={options}
+        onChange={onChange}
+        error={!!error}
+        valueColor={valueColor}
+        searchable={searchable}
+        placeholder={placeholder}
+      />
+    </View>
+  );
+};
 
 const YEARS_MY = (() => {
   const ys: string[] = [''];
@@ -200,13 +240,21 @@ export const MMonthYear = ({
   value,
   onChange,
   allowPresent,
+  noFuture,
   error,
+  anchor,
 }: {
   value: string;
   onChange: (v: string) => void;
   allowPresent?: boolean;
+  /** Block future dates — e.g. a certification completion date can't be in the future.
+   *  Years are already capped at the current year; this also hides future months once the
+   *  current year is picked. */
+  noFuture?: boolean;
   error?: string | null;
+  anchor?: string;
 }): JSX.Element => {
+  const anchorRef = useAnchor(anchor);
   const isPresent = value === 'Present';
   const parts = !value || isPresent ? [] : String(value).trim().split(/\s+/);
   // A lone token is a month if it's a known month name, otherwise a year — so a month
@@ -222,15 +270,21 @@ export const MMonthYear = ({
     else yr = parts[0] ?? '';
   }
   const compose = (m: string, y: string): string => (m && y ? `${m} ${y}` : y ? y : m ? m : '');
+  // When the chosen year is the current year, hide months after the current one.
+  const now = new Date();
+  const monthOpts =
+    noFuture && yr === String(now.getFullYear())
+      ? ['', ...MONTHS_M.slice(0, now.getMonth() + 1)]
+      : ['', ...MONTHS_M];
   return (
-    <View style={{ gap: 6 }}>
+    <View ref={anchorRef} style={{ gap: 6 }}>
       <View style={{ flexDirection: 'row', gap: 6 }}>
         <View style={{ flex: 1 }}>
           <Dropdown
             value={isPresent ? '' : (mo ?? '')}
             placeholder="Month"
             disabled={isPresent}
-            options={['', ...MONTHS_M]}
+            options={monthOpts}
             onChange={(m) => onChange(compose(m, yr))}
           />
         </View>
@@ -502,6 +556,9 @@ const styles = StyleSheet.create({
   },
   inputSingle: { height: 38, paddingVertical: 0, textAlignVertical: 'center' },
   inputNoBorder: { borderWidth: 0, flex: 1, backgroundColor: 'transparent', borderRadius: 0 },
+  inputDisabled: { backgroundColor: T.surfaceAlt, color: T.muted },
+  capText: { fontSize: 10.5, color: ST.warning, marginTop: 3 },
+  counterText: { fontSize: 10.5, color: T.mutedSoft, marginTop: 3, textAlign: 'right' },
   prefixWrap: {
     flexDirection: 'row',
     alignItems: 'center',
