@@ -10,4 +10,7 @@ export const firestoreStub: FirestoreWrapper = {
     /* no-op */
   },
   queryCollection: async () => [],
+  // Listeners never fire; return a no-op unsubscribe so cleanup is still safe to call.
+  onDoc: () => () => {},
+  onCollection: () => () => {},
 };

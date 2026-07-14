@@ -43,9 +43,12 @@ export const ProjectsFeedbackScreen = (): JSX.Element => {
         onBack={() => navigation.goBack()}
         onViewFile={(f) => setPreviewFile(f)}
       />
-      {previewFile ? (
-        <FilePreview file={previewFile} onClose={() => setPreviewFile(null)} onToast={showToast} />
-      ) : null}
+      <FilePreview
+        visible={previewFile != null}
+        file={previewFile}
+        onClose={() => setPreviewFile(null)}
+        onToast={showToast}
+      />
     </>
   );
 };

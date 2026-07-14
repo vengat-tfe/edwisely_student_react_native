@@ -52,10 +52,11 @@ const TEMPLATES: Template[] = [
   },
 ];
 
-// Join only the parts that hold a real value — drops '', '—' and whitespace so the
-// résumé preview / PDF never show blank lines, stray "·" or "— – —". (BG_040 / BG_042)
+// Join only the parts that hold a real value — drops '', whitespace and any dash-only
+// placeholder ('—', '-', '---', '– –') so the résumé preview / PDF never show blank
+// lines, stray "·", "— – —", or a "---" timeline for a dateless entry.
 const joinR = (parts: (string | undefined)[], sep: string): string =>
-  parts.filter((v): v is string => !!v && v !== '—' && v.trim() !== '').join(sep);
+  parts.filter((v): v is string => !!v && v.trim() !== '' && !/^[-–—\s]+$/u.test(v)).join(sep);
 
 interface Section {
   k: string;
@@ -134,7 +135,6 @@ export const ResumeBuilder = ({
   // one — so each template keeps its own saved version. (BG_052)
   const [savedTpl, setSavedTpl] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [savedMsg, setSavedMsg] = useState('');
 
   // ⚠️ PLATFORM: Android hardware back closes the overlay (parity with the native
   // Modal's onRequestClose). iOS has no hardware back, so this is a no-op there.
@@ -324,19 +324,26 @@ export const ResumeBuilder = ({
 
   const persist = async (status: 'saved' | 'draft'): Promise<void> => {
     if (saving) return;
+    // a résumé must be named before it can be saved.
+    if (!name.trim()) {
+      showToast('Please name your résumé first');
+      return;
+    }
     setSaving(true);
     try {
       const res = await onPersist({
         resumeId: persistId(),
         templateId: resolveTemplateId(),
-        title: name.trim() || 'My Resume',
+        title: name.trim(),
         selection: buildSelection(),
         draft: status === 'draft',
       });
       if (res?.resumeId != null) setResumeId(res.resumeId);
       setSavedTpl(tpl);
-      setSavedMsg(status === 'draft' ? 'Saved to drafts' : 'Résumé saved');
-      setTimeout(() => setSavedMsg(''), 2200);
+      // after a successful save, return to the résumé list (toast carries the
+      // confirmation since the inline preview message is left behind on navigation).
+      showToast(status === 'draft' ? 'Saved to drafts' : 'Résumé saved');
+      setStep('list');
     } catch {
       // failure already surfaced via the global error popup
     } finally {
@@ -380,8 +387,10 @@ export const ResumeBuilder = ({
       // Save to a real device location (Android: chosen folder / Downloads via SAF;
       // iOS: Save to Files). Shared with the document preview so downloads behave the
       // same everywhere — never a browser redirect. (BG_046)
-      const ok = await saveLocalFile(uri, fileName, 'application/pdf');
-      showToast(ok ? 'Saved to your device' : 'Download was cancelled');
+      const saveRes = await saveLocalFile(uri, fileName, 'application/pdf');
+      // Confirmed Android save only; iOS ('shared') hands off to the share sheet.
+      if (saveRes === 'saved') showToast('Saved to your device');
+      else if (saveRes === false) showToast('Download was cancelled');
     } catch {
       showToast('Could not download the PDF');
     } finally {
@@ -850,12 +859,6 @@ export const ResumeBuilder = ({
               ) : null}
               {step === 'preview' ? (
                 <View style={{ gap: 9 }}>
-                  {savedMsg ? (
-                    <View style={styles.savedMsg}>
-                      <Icon.check size={13} color={ST.success} />
-                      <Text style={styles.savedText}>{savedMsg}</Text>
-                    </View>
-                  ) : null}
                   <View style={styles.saveRowBox}>
                     <TextInput
                       value={name}
@@ -867,14 +870,20 @@ export const ResumeBuilder = ({
                     <Touchable
                       accessibilityLabel="Save draft"
                       onPress={() => void persist('draft')}
-                      style={styles.draftBtnSm}
+                      disabled={!name.trim()}
+                      style={[styles.draftBtnSm, !name.trim() ? { opacity: 0.5 } : null]}
                     >
                       <Text style={styles.draftText}>Save draft</Text>
                     </Touchable>
                     <Touchable
                       accessibilityLabel="Save"
                       onPress={() => void persist('saved')}
-                      style={[styles.saveBtnSm, { backgroundColor: AC.solid }]}
+                      disabled={!name.trim()}
+                      style={[
+                        styles.saveBtnSm,
+                        { backgroundColor: AC.solid },
+                        !name.trim() ? { opacity: 0.5 } : null,
+                      ]}
                     >
                       <Icon.check size={13} color={inkOn(AC.solid)} />
                       <Text style={[styles.saveBtnSmText, { color: inkOn(AC.solid) }]}>
@@ -1302,7 +1311,16 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     backgroundColor: T.surface,
   },
-  nameInput: { flex: 1, fontSize: 13, fontFamily: FONTS.sans, color: T.ink, padding: 0 },
+  // minWidth:0 lets the input actually shrink in the row (RN flex children default to
+  // min-width:auto) — otherwise long text pushes past the box instead of scrolling within it.
+  nameInput: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 13,
+    fontFamily: FONTS.sans,
+    color: T.ink,
+    padding: 0,
+  },
   draftBtnSm: {
     height: 36,
     paddingHorizontal: 11,

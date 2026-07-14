@@ -23,6 +23,9 @@ export const en = {
   errors: {
     network: 'No connection. Check your network and try again.',
     timeout: 'The request timed out. Try again.',
+    // Device is online but our API didn't answer (timeout/network with no response) — used
+    // for both ECONNABORTED (iOS) and network errors (Android). Never blames the connection.
+    serverUnreachable: "We're having trouble reaching the server. Please try again.",
     unauthorized: 'Your session has expired. Please sign in again.',
     forbidden: 'You do not have access to this.',
     notFound: 'Not found.',

@@ -8,7 +8,7 @@ import type { AxiosRequestConfig } from 'axios';
 import { getNetworkSnapshot } from '../hooks/useNetwork';
 import { showOfflineAlert } from '../utils/offline';
 import { apiClient } from './client';
-import { normalizeError, offlineError } from './errors';
+import { isOfflineError, normalizeError, offlineError } from './errors';
 
 // Methods that represent a user ACTION (save / submit / send / delete). Offline, these
 // get the "no internet" alert; reads (GET) abort silently — the offline banner + each
@@ -20,7 +20,11 @@ export const request = async <TResponse>(config: AxiosRequestConfig): Promise<TR
   // alert the user; the thrown offlineError flows through normal error handling so loaders
   // clean up. (`getNetworkSnapshot` is the cheap module-level NetInfo mirror.)
   const net = getNetworkSnapshot();
-  if (!net.isConnected || !net.isInternetReachable) {
+  // Gate on isConnected ONLY. isInternetReachable is a heuristic probe (to general internet,
+  // not our API) that false-negatives on a good connection — blocking on it kills working
+  // requests. A connected-but-no-WAN case falls through and is classified AFTER it fails
+  // (see normalizeError).
+  if (!net.isConnected) {
     if (ACTION_METHODS.has((config.method ?? 'GET').toUpperCase())) showOfflineAlert();
     throw offlineError();
   }
@@ -28,7 +32,15 @@ export const request = async <TResponse>(config: AxiosRequestConfig): Promise<TR
     const response = await apiClient.request<TResponse>(config);
     return response.data;
   } catch (error) {
-    throw normalizeError(error);
+    const normalized = normalizeError(error);
+    // connected-but-no-WAN — the pre-check above passed (isConnected true) but the
+    // request still failed offline. Alert on an ACTION here so the user gets the "no internet"
+    // message, exactly like the pre-request block, instead of a generic "something went wrong"
+    // (the global handler intentionally stays quiet on offline to avoid double-popups).
+    if (isOfflineError(normalized) && ACTION_METHODS.has((config.method ?? 'GET').toUpperCase())) {
+      showOfflineAlert();
+    }
+    throw normalized;
   }
 };
 

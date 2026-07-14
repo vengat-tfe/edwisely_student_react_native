@@ -14,6 +14,12 @@ import { Pressable, type StyleProp, type ViewStyle } from 'react-native';
 
 interface TouchableProps {
   onPress: () => void;
+  /** Fires on touch-DOWN (before onPress's release). Use for a button next to a focused
+   *  TextInput (e.g. a search "clear" X): on iOS the first tap resigns the keyboard and
+   *  can swallow onPress, so an onPressIn handler reliably fires on that first tap. */
+  onPressIn?: () => void;
+  /** Fires on a long press (hold). */
+  onLongPress?: () => void;
   children: ReactNode;
   style?: StyleProp<ViewStyle>;
   /** Extra style applied only while pressed (e.g. a background highlight). */
@@ -27,6 +33,8 @@ interface TouchableProps {
 
 export const Touchable = ({
   onPress,
+  onPressIn,
+  onLongPress,
   children,
   style,
   pressedStyle,
@@ -40,6 +48,8 @@ export const Touchable = ({
     disabled={disabled}
     hitSlop={hitSlop}
     onPress={onPress}
+    onPressIn={onPressIn}
+    onLongPress={onLongPress}
     style={({ pressed }) => [style, pressed && !disabled ? [{ opacity: 0.6 }, pressedStyle] : null]}
   >
     {children}

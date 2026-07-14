@@ -17,6 +17,7 @@ import {
 import { useNavigation } from '@react-navigation/native';
 import {
   KeyboardAwareScrollView,
+  KeyboardEvents,
   type KeyboardAwareScrollViewRef,
 } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -397,6 +398,28 @@ export const PlannerScreen = (): JSX.Element => {
     return () => clearTimeout(t);
   }, [adding, adderOpen, editingId]);
 
+  // Dismissing the keyboard (esp. the Android BACK button) while an editor is open makes the
+  // required adjustResize window-grow snap the scroll offset DOWN, pushing the form out of view
+  // (worst for the bottom "Later" form). We can't disable adjustResize (the keyboard lib needs
+  // it), and RN's `Keyboard` events don't fire under this lib — so listen via the library's own
+  // KeyboardEvents and re-pin the open form to the top after the resize settles.
+  useEffect(() => {
+    const sub = KeyboardEvents.addListener('keyboardDidHide', () => {
+      if (!adding && !adderOpen && !editingId) return;
+      setTimeout(() => {
+        const form = formRef.current;
+        const content = contentRef.current;
+        if (!form || !content) return;
+        form.measureLayout(
+          content,
+          (_x, y) => scrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true }),
+          () => undefined,
+        );
+      }, 60);
+    });
+    return () => sub.remove();
+  }, [adding, adderOpen, editingId]);
+
   // ── real-date anchors (Mon–Sun weeks; "later" = next week onward) ──
   const today0 = startOfDay(new Date());
   const tomorrow = addDays(today0, 1);
@@ -602,6 +625,8 @@ export const PlannerScreen = (): JSX.Element => {
           onPress={() => {
             // Close the keypad first, else the toast/picker renders behind it.
             Keyboard.dismiss();
+            // A precise time must hang off a real date (server rejects a date-less time), so
+            // require a date first — Today/Tomorrow auto-fill it; This week / Later must pick one.
             if (!date) {
               showToast('Please select a date first');
               return;
@@ -629,6 +654,9 @@ export const PlannerScreen = (): JSX.Element => {
               key={t.v}
               accessibilityLabel={t.label}
               onPress={() => {
+                // Close the keypad (it's up from the title input) so it doesn't cover the
+                // form after picking a preset — same as the date/time fields do.
+                Keyboard.dismiss();
                 if (!past) {
                   setTime(t.v);
                   setTimeSrc('chip');
@@ -775,6 +803,10 @@ export const PlannerScreen = (): JSX.Element => {
         contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 30 }}
         keyboardShouldPersistTaps="handled"
         bottomOffset={24}
+        // Don't scroll the content back down when the keyboard hides (e.g. tapping the
+        // date/time field dismisses it) — that pushed the open add-form out of view. Reveal-
+        // on-focus (scroll when the keyboard OPENS) still works.
+        disableScrollOnKeyboardHide
       >
         {/* contentRef wraps all content (the open editor measures against it to scroll
             itself into view); gap moved here from contentContainerStyle. */}

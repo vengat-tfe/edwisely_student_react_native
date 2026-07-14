@@ -6,15 +6,21 @@ import {
   type Theme as NavTheme,
 } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { setStatusBarBackgroundColor, setStatusBarStyle } from 'expo-status-bar';
+import { SystemBars } from 'react-native-edge-to-edge';
 
 import { setUnauthorizedHandler } from '@core/api';
 import { WebViewScreen } from '@core/components';
 import { env } from '@core/config/env';
+import { firebase } from '@core/firebase';
 import { resolveEnabledModules } from '@core/module';
 import { useTheme } from '@core/theme';
 import { ALL_MODULES } from '@modules';
-import { authLoggedOut, selectIsAuthenticated, useSessionBootstrap } from '@modules/auth';
+import {
+  authLoggedOut,
+  selectAuthProfile,
+  selectIsAuthenticated,
+  useSessionBootstrap,
+} from '@modules/auth';
 import { useAppDispatch, useAppSelector } from '@store';
 
 import { SplashScreen } from '../SplashScreen';
@@ -24,33 +30,39 @@ import type { RootStackParamList } from './types';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
-// SINGLE SOURCE for the status bar. These top-level routes have a purple header →
-// solid plum bar (white icons); every other route gets the white bar (dark icons).
-// Driven by the navigator's current route, so there are no per-screen focus/blur
-// ordering races. ⚠️ PLATFORM: setStatusBarBackgroundColor is Android-only.
+// SINGLE SOURCE for the status bar ICON STYLE. The bar itself is transparent
+// (edge-to-edge, see app.config.ts androidStatusBar) so each screen's header paints
+// the status-bar area and slides with the transition — we only pick light/dark ICONS
+// per route here (plum headers → light icons; white surfaces → dark icons). Driven by
+// the navigator's current route, so there are no per-screen focus/blur ordering races.
 // 'subjective' is NOT here: its flow is white-topped (list / test / receipt /
-// results); only the instructions hero wants a plum bar, which SubjectiveFlow sets
+// results); only the instructions hero wants light icons, which SubjectiveFlow sets
 // itself based on its internal screen state.
 const PLUM_ROUTES = new Set(['auth', 'dashboard', 'assignment', 'profile', 'projects']);
-// The assessments module mixes dark-hero screens (plum bar) with white exam runners
-// (white bar), so we drill into its nested route — these sub-routes keep the plum bar.
+// Some modules MIX plum-hero screens (light icons) with white screens (dark icons), so a
+// single route-level value is wrong — we drill into the nested route and mark only the
+// plum sub-screens. assessments: dark heroes vs white exam runners. gocode: only the home
+// is a plum hero; every other gocode screen is a white PageHeader.
 const ASSESSMENTS_PLUM = new Set(['AssessmentsHome', 'AssessmentsIntro', 'AssessmentsSubmitted']);
-// stu-curiosity-assessment mirrors the prototype's own `DARK` set (inbox / intro /
-// results / submitted are dark-hero; the Assessment runner itself is white-topped).
-const CURIOSITY_PLUM = new Set(['StuCuriosityAssessmentList', 'Intro', 'Submitted', 'Results']);
+const GOCODE_PLUM = new Set(['GoCodeHome']);
+const NESTED_PLUM: Record<string, Set<string>> = {
+  assessments: ASSESSMENTS_PLUM,
+  gocode: GOCODE_PLUM,
+};
 const syncStatusBar = (): void => {
   const root = navigationRef.getRootState();
   const top = root?.routes?.[root.index ?? 0];
   const name = top?.name;
   let plum = !!name && PLUM_ROUTES.has(name);
-  if (name === 'assessments' || name === 'stu-curiosity-assessment') {
+  const nestedSet = name ? NESTED_PLUM[name] : undefined;
+  if (nestedSet) {
     const nested = top?.state as { index?: number; routes?: { name: string }[] } | undefined;
     const sub = nested?.routes?.[nested.index ?? 0]?.name;
-    const plumSet = name === 'assessments' ? ASSESSMENTS_PLUM : CURIOSITY_PLUM;
-    plum = !!sub && plumSet.has(sub);
+    // First frame on entry the nested state isn't populated yet; the initial screen of
+    // both mixed modules is a plum hero, so default to plum until the nested route resolves.
+    plum = sub ? nestedSet.has(sub) : true;
   }
-  setStatusBarStyle(plum ? 'light' : 'dark');
-  setStatusBarBackgroundColor(plum ? '#5A3066' : '#FFFFFF', false);
+  SystemBars.setStyle({ statusBar: plum ? 'light' : 'dark' });
 };
 
 /**
@@ -61,8 +73,17 @@ const syncStatusBar = (): void => {
 export const RootNavigator = (): JSX.Element => {
   const { isRestoring } = useSessionBootstrap();
   const isAuthed = useAppSelector(selectIsAuthenticated);
+  const userId = useAppSelector(selectAuthProfile)?.user_id;
   const dispatch = useAppDispatch();
   const theme = useTheme();
+
+  // Tag Crashlytics reports (fatal crashes + ANRs) with the signed-in student so a report
+  // is traceable to a user. ONE place: login, cold-start restore, and logout all flow
+  // through the auth store, so this single effect covers every session transition. Cleared
+  // to anonymous on logout / guest.
+  useEffect(() => {
+    firebase.crashlytics.setUserId(isAuthed && userId ? String(userId) : null);
+  }, [isAuthed, userId]);
 
   const modules = useMemo(() => resolveEnabledModules(ALL_MODULES, env.flavor.enabledModules), []);
   const visible = modules.filter((m) => (isAuthed ? m.navEntry.protected : !m.navEntry.protected));

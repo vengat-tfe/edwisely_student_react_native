@@ -39,6 +39,13 @@ export const Icon = {
       {stroke('M12 7v5l3 2', c, sw)}
     </>
   )),
+  lock: make((c, sw) => (
+    <>
+      {stroke('M5.5 10.5h13v10h-13z', c, sw)}
+      {stroke('M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3', c, sw)}
+      <Circle cx={12} cy={15} r={1.4} stroke={c} strokeWidth={sw} />
+    </>
+  )),
   docs: make((c, sw) => (
     <>
       {stroke('M5 3h11l4 4v14H5z', c, sw)}

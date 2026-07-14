@@ -14,6 +14,7 @@ import {
   Chip,
   Diff,
   Eyebrow,
+  HexIcon,
   PageHeader,
   PrimaryButton,
   Segmented,
@@ -24,8 +25,8 @@ import { Icon } from '../Icons';
 import { padHints } from '../services/fakeData';
 import { useCategoryQuestions, useQuestionDetails, useSubmissionHistory } from '../hooks/useGoCode';
 import { revealHint, selectGoCodeState } from '../store/slice';
-import { STATUS_ACCEPTED } from '../constants';
-import { FONTS, ST, T, TONE } from '../theme';
+import { STATUS_ACCEPTED, SUBMISSION_TYPE } from '../constants';
+import { FONTS, ST, T, TONE, TONE2 } from '../theme';
 import type { GoCodeStackParamList, SubmissionHistoryItem } from '../types';
 import { verdictMeta } from '../utils';
 
@@ -43,6 +44,9 @@ export const ProblemDetailScreen = (): JSX.Element => {
   const history = useSubmissionHistory(params.categoryLevelId, params.questionId);
   const questions = useCategoryQuestions(params.categoryLevelId);
   const [tab, setTab] = useState<'desc' | 'hints' | 'subs'>(params.tab ?? 'desc');
+  // #8 — "Start coding" opens the prototype's "best on a larger screen" notice
+  // (matches the prototype's DesktopRequired popup), not a generic confirm.
+  const [showDesktopNote, setShowDesktopNote] = useState(false);
 
   if (details.isLoading) {
     return (
@@ -61,18 +65,34 @@ export const ProblemDetailScreen = (): JSX.Element => {
   // Cosmetic per-difficulty estimates (the API has no per-question time/points field).
   const estMin = d ? (d.difficulty === 'Hard' ? 45 : d.difficulty === 'Medium' ? 30 : 15) : 0;
   const estPts = d ? (d.difficulty === 'Hard' ? 30 : d.difficulty === 'Medium' ? 20 : 10) : 0;
-  const best = subs.find((s) => s.status_code === STATUS_ACCEPTED) ?? subs[0];
+  // Prefer an accepted graded *submit* (type 2) — only those carry the per-test
+  // breakdown (`testcases`) and the real submitted source; a *run* (type 1) has
+  // `testcases: []`. Fall back to any accepted, then the latest submission.
+  const best =
+    subs.find(
+      (s) => s.submission_type === SUBMISSION_TYPE.Submit && s.status_code === STATUS_ACCEPTED,
+    ) ??
+    subs.find((s) => s.status_code === STATUS_ACCEPTED) ??
+    subs[0];
   const subtitle =
     params.categoryName && params.levelName
       ? `${params.categoryName} · ${params.levelName}`
       : (params.categoryName ?? d?.topics?.[0]);
 
-  const openEditor = (readOnly: boolean, source?: string): void =>
+  const openEditor = (readOnly: boolean, sub?: SubmissionHistoryItem): void =>
     navigation.navigate('Editor', {
       categoryLevelId: params.categoryLevelId,
       questionId: params.questionId,
       readOnly,
-      source,
+      lockLanguage: params.lockLanguage,
+      source: sub?.source,
+      // Read-only "My code" gets the submission's test breakdown (#28).
+      passedTests: sub?.testcases.filter((t) => t.status_code === STATUS_ACCEPTED).length,
+      totalTests: sub?.testcases.length,
+      accepted: sub ? sub.status_code === STATUS_ACCEPTED : undefined,
+      runtimeMs: sub?.execution_time,
+      memoryKb: sub?.execution_memory,
+      submittedAt: sub?.submission_timestamp,
     });
 
   return (
@@ -82,7 +102,7 @@ export const ProblemDetailScreen = (): JSX.Element => {
         title={
           <Text style={styles.titleRow}>
             <Text style={styles.titleNum}>
-              {d ? String(d.difficulty_level).padStart(2, '0') : '01'} /{' '}
+              {summary ? String(summary.order_index).padStart(2, '0') : '—'} /{' '}
             </Text>
             {d?.title ?? 'Problem'}
           </Text>
@@ -193,10 +213,12 @@ export const ProblemDetailScreen = (): JSX.Element => {
                 {d.sample_input || d.sample_output ? (
                   <>
                     <Eyebrow style={{ marginTop: 20 }}>Sample</Eyebrow>
-                    <View style={styles.codeBlock}>
-                      <Text style={styles.codeMono}>
-                        Input: {d.sample_input}
-                        {'\n'}Output: {d.sample_output}
+                    <View style={styles.sampleCard}>
+                      <Text style={styles.sampleLabel}>Input</Text>
+                      <Text style={styles.sampleValue}>{d.sample_input || '—'}</Text>
+                      <Text style={[styles.sampleLabel, { marginTop: 8 }]}>Output</Text>
+                      <Text style={[styles.sampleValue, styles.sampleOut]}>
+                        {d.sample_output || '—'}
                       </Text>
                     </View>
                   </>
@@ -257,7 +279,7 @@ export const ProblemDetailScreen = (): JSX.Element => {
                       <SubmissionRow
                         key={s.student_submission_id}
                         item={s}
-                        onPress={() => openEditor(true, s.source)}
+                        onPress={() => openEditor(true, s)}
                       />
                     ))}
                   </View>
@@ -273,7 +295,7 @@ export const ProblemDetailScreen = (): JSX.Element => {
           <>
             <Touchable
               accessibilityLabel="View my code"
-              onPress={() => openEditor(true, d?.last_submitted_source ?? subs[0]?.source)}
+              onPress={() => openEditor(true, best)}
               style={styles.outlineFooterBtn}
             >
               <Icon.code size={14} color={T.muted} />
@@ -300,12 +322,71 @@ export const ProblemDetailScreen = (): JSX.Element => {
             <PrimaryButton
               label="Start coding"
               leftIcon="code"
-              onPress={() => openEditor(false)}
+              onPress={() => setShowDesktopNote(true)}
               height={46}
             />
           </>
         )}
       </View>
+
+      {showDesktopNote ? (
+        <View style={styles.noteOverlay}>
+          <Touchable
+            accessibilityLabel="Dismiss"
+            onPress={() => setShowDesktopNote(false)}
+            style={StyleSheet.absoluteFill}
+          >
+            <View style={styles.noteScrim} />
+          </Touchable>
+          <View style={styles.noteCard}>
+            <HexIcon size={64} from={TONE2.solid} to={TONE2.ink}>
+              <Icon.grid size={28} color="#fff" />
+            </HexIcon>
+            <Eyebrow color={TONE2.ink} style={{ marginTop: 14 }}>
+              Best on a larger screen
+            </Eyebrow>
+            <Text style={styles.noteTitle}>
+              The editor opens on <Text style={styles.noteTitleItalic}>tablet &amp; desktop</Text>
+            </Text>
+            <Text style={styles.noteBody}>
+              Writing and testing code needs more room. Switch to a tablet or laptop to start
+              solving.
+            </Text>
+            <View style={styles.noteList}>
+              <Eyebrow>On mobile you can</Eyebrow>
+              <View style={{ marginTop: 8, gap: 6 }}>
+                {[
+                  'Read problem descriptions',
+                  'View examples and constraints',
+                  'Check hints and solutions',
+                  'Browse other problems',
+                ].map((x) => (
+                  <View key={x} style={styles.noteListRow}>
+                    <Icon.check size={13} color={ST.success} />
+                    <Text style={styles.noteListText}>{x}</Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+            <PrimaryButton
+              label="Got it"
+              onPress={() => setShowDesktopNote(false)}
+              height={46}
+              style={{ width: '100%', marginTop: 16 }}
+            />
+            <Touchable
+              accessibilityLabel="Open editor anyway"
+              onPress={() => {
+                setShowDesktopNote(false);
+                openEditor(false);
+              }}
+              style={styles.noteGhostBtn}
+            >
+              <Text style={styles.noteGhostText}>Open editor anyway</Text>
+            </Touchable>
+          </View>
+        </View>
+      ) : null}
     </View>
   );
 };
@@ -383,6 +464,16 @@ const styles = StyleSheet.create({
   body: { marginTop: 8, fontSize: 14.5, lineHeight: 24, color: T.ink, fontFamily: FONTS.sans },
   codeBlock: { backgroundColor: T.surfaceAlt, borderRadius: 9, padding: 12, marginTop: 8 },
   codeMono: { fontFamily: FONTS.mono, fontSize: 12, color: T.ink, lineHeight: 20 },
+  sampleCard: { backgroundColor: T.surfaceAlt, borderRadius: 9, padding: 12, marginTop: 8 },
+  sampleLabel: {
+    fontSize: 9,
+    fontFamily: FONTS.monoBold,
+    color: T.mutedSoft,
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+  },
+  sampleValue: { fontFamily: FONTS.mono, fontSize: 12, color: T.ink, lineHeight: 20, marginTop: 2 },
+  sampleOut: { fontFamily: FONTS.monoBold },
   constraint: {
     fontFamily: FONTS.mono,
     fontSize: 12,
@@ -424,4 +515,56 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   outlineFooterText: { fontSize: 13.5, fontFamily: FONTS.sansSemibold, color: T.ink },
+
+  // "Best on a larger screen" notice (#8) — 1:1 with the prototype's DesktopRequired popup.
+  noteOverlay: { ...StyleSheet.absoluteFillObject },
+  noteScrim: { flex: 1, backgroundColor: 'rgba(18,16,14,0.45)' },
+  noteCard: {
+    position: 'absolute',
+    left: 18,
+    right: 18,
+    top: '18%',
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 20,
+    padding: 22,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.4,
+    shadowRadius: 30,
+    shadowOffset: { width: 0, height: 24 },
+    elevation: 12,
+  },
+  noteTitle: {
+    fontFamily: FONTS.serif,
+    fontSize: 21,
+    lineHeight: 26,
+    color: T.ink,
+    letterSpacing: -0.3,
+    marginTop: 6,
+    textAlign: 'center',
+  },
+  noteTitleItalic: { fontFamily: FONTS.serifItalic },
+  noteBody: { fontSize: 13, lineHeight: 20, color: T.muted, marginTop: 8, textAlign: 'center' },
+  noteList: {
+    alignSelf: 'stretch',
+    backgroundColor: T.surfaceAlt,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 15,
+    marginTop: 14,
+  },
+  noteListRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  noteListText: { fontSize: 13, color: T.ink },
+  noteGhostBtn: {
+    width: '100%',
+    marginTop: 4,
+    paddingVertical: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  noteGhostText: { color: TONE.solid, fontSize: 13.5, fontFamily: FONTS.sansSemibold },
 });

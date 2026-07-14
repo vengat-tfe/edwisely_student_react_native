@@ -3,7 +3,7 @@
 // attached and global error handling (in-body status ≠ 200 → ApiError) applies.
 // The auth/app base URL is left untouched.
 import { apiFor } from '@core/api';
-import { pickByEnv } from '@core/config/env';
+import { env } from '@core/config/env';
 
 import { ASSIGNMENT_TYPE_ID } from '../constants';
 import type {
@@ -12,6 +12,7 @@ import type {
   GoCodeCategoryType,
   GoCodeDashboard,
   GoCodeQuestionDetails,
+  GoCodeReferenceSolution,
   LeaderboardData,
   RecentActivitiesData,
   SubmissionHistoryItem,
@@ -19,11 +20,8 @@ import type {
   SubmitResponse,
 } from '../types';
 
-// GoCode API Gateway, `test` stage (same host both envs for now — per decision).
-const GOCODE_BASE_URL = pickByEnv({
-  staging: 'https://vkowkw6j4k.execute-api.ap-south-1.amazonaws.com/test',
-  production: 'https://vkowkw6j4k.execute-api.ap-south-1.amazonaws.com/test',
-});
+// GoCode API Gateway — env stage (test/prod) from environments.ts (env.environment.appEnvironment).
+const GOCODE_BASE_URL = `https://vkowkw6j4k.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`;
 
 const gc = apiFor(GOCODE_BASE_URL);
 
@@ -75,6 +73,17 @@ export const gocodeApi = {
           question_id: questionId,
           assignment_type_id: ASSIGNMENT_TYPE_ID,
         },
+      })
+      .then(unwrap),
+
+  /** Model solution + the student's own submitted source for a question. */
+  getReferenceSolution: (
+    categoryLevelId: number,
+    questionId: number,
+  ): Promise<GoCodeReferenceSolution> =>
+    gc
+      .get<ApiEnvelope<GoCodeReferenceSolution>>('/getGoCodeReferenceSolution', {
+        params: { category_level_id: categoryLevelId, question_id: questionId },
       })
       .then(unwrap),
 };

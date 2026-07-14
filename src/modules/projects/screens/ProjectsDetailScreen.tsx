@@ -1,14 +1,13 @@
 // Detail screen — project overview plus every bottom-sheet/modal it can open
 // (form group, decline/leave, mentor select, mentor log). Owns the detail query and
 // all mutations for the open project; pushes Submit/Feedback.
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import { normalizeError } from '@core/api';
-import { LoadingOverlay } from '@core/components';
-import { showToast } from '@core/utils';
+import { hideLoader, showLoader, showToast } from '@core/utils';
 
 import { mentorMode, mentorOf } from '../data/projects';
 import {
@@ -18,8 +17,14 @@ import {
   useProjectDetail,
   useStudentList,
 } from '../hooks/useProjects';
-import { PT, T } from '../theme';
-import type { Classmate, Mentor, ProjectsStackParamList } from '../types';
+import { T } from '../theme';
+import type {
+  Classmate,
+  Mentor,
+  MentorAction,
+  MentorLogEntry,
+  ProjectsStackParamList,
+} from '../types';
 import { DetailView } from './DetailView';
 import { ConfirmSheet, DeclineSheet, GroupModal, MentorLogSheet, MentorSheet } from './sheets';
 import { Centered, useProjectsStatusBar } from './shared';
@@ -37,6 +42,12 @@ export const ProjectsDetailScreen = (): JSX.Element => {
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [mentorOpen, setMentorOpen] = useState(false);
   const [mentorLogOpen, setMentorLogOpen] = useState(false);
+  // Mentor change log — screen-local only. It shows the mentor changes made while on
+  // this Detail screen and is intentionally reset (empty) whenever the screen unmounts,
+  // so re-opening the project from the List starts with an empty log. No persistence.
+  const [mentorLog, setMentorLog] = useState<MentorLogEntry[]>([]);
+  const pushLog = (action: MentorAction, fromName: string | null, toName: string | null): void =>
+    setMentorLog((prev) => [{ at: 'Just now', by: 'You', action, fromName, toName }, ...prev]);
 
   const detailQuery = useProjectDetail(projectId);
   const studentsQuery = useStudentList(projectId, groupOpen || inviteOpen);
@@ -46,8 +57,13 @@ export const ProjectsDetailScreen = (): JSX.Element => {
 
   const p = detailQuery.data ?? null;
 
-  // Any in-flight group/mentor mutation → block the screen with a transparent loader
-  // until the API responds (and the detail refetch settles the new state).
+  // Any in-flight group/mentor mutation → block the screen with the shared global
+  // blocking loader until the API responds (and the detail refetch settles the new
+  // state). Uses showLoader/hideLoader (a pure-JS absolute-fill overlay) instead of the
+  // old <LoadingOverlay/> (a root RN Modal) — the Modal renders inconsistently on the
+  // New Architecture and could fail to dismiss, freezing the screen after a mentor
+  // claim on iOS. The Sheet hosts its own <LoaderHost/>, so this also paints above an
+  // open group/invite sheet.
   const busy =
     actions.createGroup.isPending ||
     actions.sendInvitation.isPending ||
@@ -58,14 +74,42 @@ export const ProjectsDetailScreen = (): JSX.Element => {
     actions.nominateMentor.isPending ||
     actions.removeMentor.isPending;
 
+  // Drive the global loader from `busy` with balanced show/hide calls (the loader is
+  // reference-counted), and always release it if the screen unmounts mid-action.
+  const loaderShown = useRef(false);
+  useEffect(() => {
+    if (busy && !loaderShown.current) {
+      loaderShown.current = true;
+      showLoader('Please wait…');
+    } else if (!busy && loaderShown.current) {
+      loaderShown.current = false;
+      hideLoader();
+    }
+  }, [busy]);
+  useEffect(
+    () => () => {
+      if (loaderShown.current) {
+        loaderShown.current = false;
+        hideLoader();
+      }
+    },
+    [],
+  );
+
   // ── mentor selection routing (claim/change pool, or nominate college/external) ──
   const chooseMentor = (m: Mentor | null): void => {
     if (!p) return;
+    // The mentor before this change → the "from" side of the local change-log entry.
+    const prevName = mentorOf(p)?.name ?? null;
+    const action: MentorAction = mentorOf(p) ? 'changed' : 'added';
     if (!m) {
       // Remove the assigned mentor (Pool & Limits projects only).
       void actions.removeMentor
         .mutateAsync()
-        .then(() => showToast('Mentor removed'))
+        .then(() => {
+          pushLog('removed', prevName, null);
+          showToast('Mentor removed');
+        })
         .catch(() => undefined);
       return;
     }
@@ -74,11 +118,14 @@ export const ProjectsDetailScreen = (): JSX.Element => {
         showToast('This mentor is unavailable');
         return;
       }
-      const isChange = !!mentorOf(p);
+      const isChange = action === 'changed';
       const fn = isChange ? actions.changeMentor : actions.claimMentor;
       void fn
         .mutateAsync(m.poolId)
-        .then(() => showToast(isChange ? 'Mentor updated' : 'Mentor slot claimed'))
+        .then(() => {
+          pushLog(action, prevName, m.name);
+          showToast(isChange ? 'Mentor updated' : 'Mentor slot claimed');
+        })
         .catch(() => undefined);
     } else {
       void actions.nominateMentor
@@ -87,7 +134,10 @@ export const ProjectsDetailScreen = (): JSX.Element => {
           mentorEmail: m.email ?? '',
           contextNote: m.affiliation || m.role || 'Mentor nomination',
         })
-        .then(() => showToast('Mentor sent for approval'))
+        .then(() => {
+          pushLog(action, prevName, m.name);
+          showToast('Mentor sent for approval');
+        })
         .catch(() => undefined);
     }
   };
@@ -99,6 +149,7 @@ export const ProjectsDetailScreen = (): JSX.Element => {
     <View style={{ flex: 1, backgroundColor: T.bg }}>
       <DetailView
         p={p}
+        mentorLog={mentorLog}
         onBack={() => navigation.goBack()}
         onSubmitStep={(sid) => navigation.navigate('ProjectsSubmit', { projectId, stepId: sid })}
         onFeedback={(sid) => navigation.navigate('ProjectsFeedback', { projectId, stepId: sid })}
@@ -121,117 +172,108 @@ export const ProjectsDetailScreen = (): JSX.Element => {
         onLeaveGroup={() => setLeaveOpen(true)}
       />
 
-      {groupOpen || inviteOpen ? (
-        <GroupModal
-          project={p}
-          students={studentsQuery.data ?? []}
-          mode={inviteOpen ? 'invite' : 'create'}
-          existingCount={p.myGroup?.members.length ?? 0}
-          onClose={() => {
-            setGroupOpen(false);
-            setInviteOpen(false);
-          }}
-          onForm={(members: Classmate[], teamName: string) => {
-            const ids = members.map((m) => m.id).filter((x): x is number => typeof x === 'number');
-            if (inviteOpen) {
-              void actions.sendInvitation
-                .mutateAsync(ids)
-                .then(() => {
-                  setInviteOpen(false);
-                  showToast(`${ids.length} invite${ids.length > 1 ? 's' : ''} sent`);
-                })
-                .catch((e) => {
-                  const body = normalizeError(e).details as { message?: unknown } | undefined;
-                  Alert.alert(
-                    'Could not send invite',
-                    typeof body?.message === 'string' ? body.message : 'Please try again.',
-                  );
-                });
-              return;
-            }
-            void actions.createGroup
-              .mutateAsync({ studentIds: ids, teamName })
+      <GroupModal
+        visible={groupOpen || inviteOpen}
+        project={p}
+        students={studentsQuery.data ?? []}
+        mode={inviteOpen ? 'invite' : 'create'}
+        existingCount={p.myGroup?.members.length ?? 0}
+        onClose={() => {
+          setGroupOpen(false);
+          setInviteOpen(false);
+        }}
+        onForm={(members: Classmate[], teamName: string) => {
+          const ids = members.map((m) => m.id).filter((x): x is number => typeof x === 'number');
+          if (inviteOpen) {
+            void actions.sendInvitation
+              .mutateAsync(ids)
               .then(() => {
-                setGroupOpen(false);
-                showToast(`Group formed · ${ids.length} invite${ids.length > 1 ? 's' : ''} sent`);
+                setInviteOpen(false);
+                showToast(`${ids.length} invite${ids.length > 1 ? 's' : ''} sent`);
               })
               .catch((e) => {
-                // The 400 body is { message, status }; surface that message (e.g.
-                // "Student X already has a pending invitation"). Native Alert renders
-                // above the still-open form sheet.
                 const body = normalizeError(e).details as { message?: unknown } | undefined;
-                const msg =
-                  typeof body?.message === 'string'
-                    ? body.message
-                    : 'Could not form the group. Please try again.';
-                Alert.alert('Could not form group', msg);
+                Alert.alert(
+                  'Could not send invite',
+                  typeof body?.message === 'string' ? body.message : 'Please try again.',
+                );
               });
-          }}
-        />
-      ) : null}
+            return;
+          }
+          void actions.createGroup
+            .mutateAsync({ studentIds: ids, teamName })
+            .then(() => {
+              setGroupOpen(false);
+              showToast(`Group formed · ${ids.length} invite${ids.length > 1 ? 's' : ''} sent`);
+            })
+            .catch((e) => {
+              // The 400 body is { message, status }; surface that message (e.g.
+              // "Student X already has a pending invitation"). Native Alert renders
+              // above the still-open form sheet.
+              const body = normalizeError(e).details as { message?: unknown } | undefined;
+              const msg =
+                typeof body?.message === 'string'
+                  ? body.message
+                  : 'Could not form the group. Please try again.';
+              Alert.alert('Could not form group', msg);
+            });
+        }}
+      />
 
-      {declineOpen ? (
-        <DeclineSheet
-          project={p}
-          onClose={() => setDeclineOpen(false)}
-          onConfirm={() => {
-            const invId = p.pendingInvite?.invitationId;
-            if (invId == null) {
+      <DeclineSheet
+        visible={declineOpen}
+        project={p}
+        onClose={() => setDeclineOpen(false)}
+        onConfirm={(note) => {
+          const invId = p.pendingInvite?.invitationId;
+          if (invId == null) {
+            setDeclineOpen(false);
+            showToast('Invitation unavailable');
+            return;
+          }
+          void actions.respondInvite
+            .mutateAsync({ invitationId: invId, action: 'decline', note })
+            .then(() => {
               setDeclineOpen(false);
-              showToast('Invitation unavailable');
-              return;
-            }
-            void actions.respondInvite
-              .mutateAsync({ invitationId: invId, action: 'decline' })
-              .then(() => {
-                setDeclineOpen(false);
-                showToast('Invite declined');
-              })
-              .catch(() => undefined);
-          }}
-        />
-      ) : null}
+              showToast('Invite declined');
+            })
+            .catch(() => undefined);
+        }}
+      />
 
-      {leaveOpen ? (
-        <ConfirmSheet
-          title="Leave this group?"
-          body="You'll be removed from the team for this project. You can form or join another group while the window is open."
-          confirmLabel="Leave group"
-          onClose={() => setLeaveOpen(false)}
-          onConfirm={() => {
-            void actions.exitGroup
-              .mutateAsync()
-              .then(() => {
-                setLeaveOpen(false);
-                showToast('Left group');
-              })
-              .catch(() => undefined);
-          }}
-        />
-      ) : null}
+      <ConfirmSheet
+        visible={leaveOpen}
+        title="Leave this group?"
+        body="You'll be removed from the team for this project. You can form or join another group while the window is open."
+        confirmLabel="Leave group"
+        onClose={() => setLeaveOpen(false)}
+        onConfirm={() => {
+          void actions.exitGroup
+            .mutateAsync()
+            .then(() => {
+              setLeaveOpen(false);
+              showToast('Left group');
+            })
+            .catch(() => undefined);
+        }}
+      />
 
-      {mentorOpen ? (
-        <MentorSheet
-          project={p}
-          current={mentorOf(p)}
-          pool={poolQuery.data ?? []}
-          faculties={facultiesQuery.data ?? []}
-          mode={mentorMode(p)}
-          onClose={() => setMentorOpen(false)}
-          onChoose={chooseMentor}
-        />
-      ) : null}
+      <MentorSheet
+        visible={mentorOpen}
+        project={p}
+        current={mentorOf(p)}
+        pool={poolQuery.data ?? []}
+        faculties={facultiesQuery.data ?? []}
+        mode={mentorMode(p)}
+        onClose={() => setMentorOpen(false)}
+        onChoose={chooseMentor}
+      />
 
-      {mentorLogOpen ? (
-        <MentorLogSheet
-          log={p.myGroup?.mentorLog ?? p.mentorLog ?? []}
-          onClose={() => setMentorLogOpen(false)}
-        />
-      ) : null}
-
-      {/* Transparent blocking loader over the whole screen (and any open sheet) while a
-          group/mentor action is hitting the API. */}
-      <LoadingOverlay visible={busy} color={PT.solid} />
+      <MentorLogSheet
+        visible={mentorLogOpen}
+        log={mentorLog}
+        onClose={() => setMentorLogOpen(false)}
+      />
     </View>
   );
 };

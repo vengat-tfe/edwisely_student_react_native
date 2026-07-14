@@ -25,6 +25,8 @@ export interface ObjComputed {
   maxPerQ: number;
   perQ: number[];
   ans: (number | null)[];
+  penalty: number; // total negative marks (authoritative from the API results)
+  status: number[]; // per-question answer_status: 1 correct · 0 wrong · -1 skipped
 }
 
 const BLOOM_ORDER = ['Remember', 'Understand', 'Apply', 'Analyze', 'Evaluate', 'Create'];
@@ -97,6 +99,11 @@ export const objComputed = (): ObjComputed => {
     ? ansIdx.reduce((a, b) => (perQ[b]! < perQ[a]! ? b : a), ansIdx[0]!)
     : -1;
   const maxPerQ = Math.max(1, ...perQ);
+  const penalty = +(wrong * A.negativeMark).toFixed(2);
+  const status = A.questions.map((q, i) => {
+    const ua = ans[i];
+    return ua == null ? -1 : ua === q.answer ? 1 : 0;
+  });
   return {
     N,
     correct,
@@ -118,6 +125,8 @@ export const objComputed = (): ObjComputed => {
     maxPerQ,
     perQ,
     ans,
+    penalty,
+    status,
   };
 };
 

@@ -117,8 +117,11 @@ export const profileWriteApi = {
     postForm('/user/v2/addStudentSkills', { custom_skill: JSON.stringify(custom) }),
   updateStudentSkills: (skills: { id: number; level: string }[]) =>
     postForm('/user/v2/updateStudentSkills', { skills: JSON.stringify(skills) }),
-  removeStudentSkills: (id: number | string) =>
-    postForm('/user/v2/removeStudentSkills', { skills: String(id) }),
+  // Backend expects a JSON array of ids (e.g. [3527,3528]) — same shape as add/update and the
+  // web client. A bare id string errored, failing the whole skills save even when the add/update
+  // calls succeeded.
+  removeStudentSkills: (ids: (number | string)[]) =>
+    postForm('/user/v2/removeStudentSkills', { skills: JSON.stringify(ids.map(Number)) }),
 
   // ── Languages (v2) ──
   addStudentLanguage: (f: LanguageInput) => postForm('/user/v2/addStudentLanguage', f),

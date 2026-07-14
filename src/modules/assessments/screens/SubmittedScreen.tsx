@@ -60,7 +60,18 @@ export const SubmittedScreen = (): JSX.Element => {
           fontSize={15}
           full
           trailing={<Icon.arrowRight size={15} color={inkOn(tone.solid)} />}
-          onPress={() => navigation.popToTop()}
+          // Return to wherever the flow was launched from. An external launcher (activity
+          // wall / dashboard, marked by `origin`) PUSHED this whole assessments flow onto the
+          // ROOT stack, so pop it back OFF via the parent (root) navigator — that reveals the
+          // launcher underneath AND removes the test screens from history, so Back from the
+          // launcher won't re-enter Submitted. (`navigate(origin)` would leave the flow in the
+          // stack — the bug this replaces.) The internal inbox flow has no origin → popToTop()
+          // to the assessments inbox (unchanged).
+          onPress={() => {
+            const parent = navigation.getParent() as { goBack: () => void } | undefined;
+            if (params.origin && parent) parent.goBack();
+            else navigation.popToTop();
+          }}
         />
       </View>
     </View>

@@ -32,6 +32,21 @@ export interface FirestoreWrapper {
   setDoc<T>(path: string, data: T): Promise<void>;
   deleteDoc(path: string): Promise<void>;
   queryCollection<T>(path: string, constraints?: FirestoreQueryConstraint[]): Promise<T[]>;
+  /**
+   * Real-time listener on a SINGLE document. `listener` fires immediately with the current
+   * value and again on every server change (null when the doc doesn't exist / is deleted).
+   * Returns an unsubscribe function — call it in a cleanup to stop listening.
+   */
+  onDoc<T>(path: string, listener: (data: T | null) => void): () => void;
+  /**
+   * Real-time listener on a COLLECTION query. `listener` fires immediately with the current
+   * matching docs and again on every server change. Returns an unsubscribe function.
+   */
+  onCollection<T>(
+    path: string,
+    listener: (data: T[]) => void,
+    constraints?: FirestoreQueryConstraint[],
+  ): () => void;
 }
 
 export interface MessagingWrapper {

@@ -1,0 +1,398 @@
+// MiniQuiz — one-question-at-a-time quiz (1:1 with the prototype MiniQuiz). Each
+// answer is COMMITTED and LOCKED on the server the moment the student checks it
+// (POST /submitAnswer): the correct option is revealed from THAT response, never
+// from the payload (the answer key is gated — unanswered questions don't carry it).
+// A question, once committed, is immutable. The finalize CTA hands control back to
+// the runner (answers are already saved, so no responses are needed there).
+import { useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+
+import { Touchable } from '@core/components';
+
+import { Bar, PrimaryButton, Ring } from '../components';
+import { Icon } from '../Icons';
+import { FONTS, ST, T, type Tone } from '../theme';
+
+export interface QuizOption {
+  id: number;
+  text: string;
+  /** Present only on ANSWERED questions (gated key) — used to prefill review mode. */
+  correct?: boolean;
+}
+export interface QuizItem {
+  refId: number;
+  refTable: string;
+  text: string;
+  options: QuizOption[];
+  /** Saved pick from a previous submit — prefills review mode on a done step. */
+  chosenOptionId?: number | null;
+}
+
+/** What the server told us about ONE committed question. */
+interface Committed {
+  chosenIdx: number;
+  correctIdx: number | null;
+  correct: boolean;
+}
+
+export const MiniQuiz = ({
+  questions,
+  tone,
+  ctaLabel,
+  readOnly,
+  onCommit,
+  onComplete,
+}: {
+  questions: QuizItem[];
+  tone: Tone;
+  ctaLabel: string;
+  /** A reopened, already-scored step — everything is pre-revealed, no commits. */
+  readOnly?: boolean;
+  /**
+   * Commit one answer (POST /submitAnswer). Resolves with the revealed key for THAT
+   * question. Rejects on network/other errors (the option stays unlocked to retry).
+   */
+  onCommit: (
+    item: QuizItem,
+    optionId: number,
+  ) => Promise<{ correctOptionId: number | null; correct: boolean }>;
+  onComplete: (score: number, total: number) => void;
+}): JSX.Element => {
+  const idxOfOption = (q: QuizItem, optionId: number | null | undefined): number =>
+    optionId == null ? -1 : q.options.findIndex((o) => o.id === optionId);
+  const answeredCorrectIdx = (q: QuizItem): number => q.options.findIndex((o) => o.correct);
+
+  // Committed results, prefilled for questions the payload already marks answered.
+  const [committed, setCommitted] = useState<Record<number, Committed>>(() => {
+    const init: Record<number, Committed> = {};
+    questions.forEach((q, i) => {
+      if (q.chosenOptionId != null) {
+        const chosenIdx = idxOfOption(q, q.chosenOptionId);
+        const correctIdx = answeredCorrectIdx(q);
+        init[i] = {
+          chosenIdx,
+          correctIdx: correctIdx > -1 ? correctIdx : null,
+          correct: correctIdx > -1 && chosenIdx === correctIdx,
+        };
+      }
+    });
+    return init;
+  });
+  // The (uncommitted) selection for the current question.
+  const [sel, setSel] = useState<Record<number, number>>({});
+  const [committing, setCommitting] = useState(false);
+  const [qi, setQi] = useState(0);
+  const [finished, setFinished] = useState(
+    () => questions.length > 0 && questions.every((q) => q.chosenOptionId != null),
+  );
+
+  const total = questions.length;
+  const score = Object.values(committed).filter((c) => c.correct).length;
+  const qq = questions[qi]!;
+  const done = committed[qi]; // committed → revealed + locked
+  const chosen = done ? done.chosenIdx : sel[qi];
+  const isRevealed = done != null;
+
+  // Commit the chosen answer → reveal from the server response → lock the question.
+  const check = (): void => {
+    if (chosen == null || committing || done) return;
+    const optionId = qq.options[chosen]!.id;
+    setCommitting(true);
+    onCommit(qq, optionId)
+      .then((r) => {
+        setCommitted((c) => ({
+          ...c,
+          [qi]: {
+            chosenIdx: chosen,
+            correctIdx:
+              idxOfOption(qq, r.correctOptionId) > -1 ? idxOfOption(qq, r.correctOptionId) : null,
+            correct: r.correct,
+          },
+        }));
+      })
+      .finally(() => setCommitting(false));
+  };
+  const next = (): void => {
+    if (qi < total - 1) setQi(qi + 1);
+    else setFinished(true);
+  };
+  const complete = (): void => onComplete(score, total);
+
+  // ── RESULT ──
+  if (finished) {
+    const perfect = score === total;
+    return (
+      <View style={{ gap: 13 }}>
+        <View
+          style={[
+            styles.resultCard,
+            {
+              backgroundColor: perfect ? ST.successSoft : T.surfaceAlt,
+              borderColor: perfect ? `${ST.success}55` : T.line,
+            },
+          ]}
+        >
+          <Ring
+            value={total > 0 ? Math.round((score / total) * 100) : 0}
+            size={56}
+            stroke={6}
+            color={perfect ? ST.success : tone.solid}
+            track={T.surface}
+          >
+            <Text style={styles.ringScore}>
+              {score}/{total}
+            </Text>
+          </Ring>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.resultTitle}>
+              {perfect
+                ? 'Perfect score!'
+                : score >= Math.ceil(total / 2)
+                  ? 'Nicely done'
+                  : 'Keep practising'}
+            </Text>
+            <Text style={styles.resultSub}>
+              {score} of {total} correct
+            </Text>
+          </View>
+        </View>
+        <View style={{ gap: 7 }}>
+          {questions.map((q, i) => {
+            const c = committed[i];
+            const ok = !!c?.correct;
+            const chosenText =
+              c != null && c.chosenIdx > -1 ? q.options[c.chosenIdx]?.text : undefined;
+            const correctText = c?.correctIdx != null ? q.options[c.correctIdx]?.text : undefined;
+            return (
+              <View key={q.refId} style={styles.reviewRow}>
+                <View style={[styles.reviewMark, { backgroundColor: ok ? ST.success : ST.danger }]}>
+                  {ok ? <Icon.check size={12} color="#fff" /> : <Icon.x size={11} color="#fff" />}
+                </View>
+                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                  <Text style={styles.reviewQ} numberOfLines={2}>
+                    Q{i + 1} · {q.text}
+                  </Text>
+                  {/* Show what the student picked when wrong, plus the answer. */}
+                  {ok ? (
+                    correctText ? (
+                      <Text style={styles.reviewCorrect} numberOfLines={2}>
+                        {correctText}
+                      </Text>
+                    ) : null
+                  ) : (
+                    <>
+                      <Text style={styles.reviewWrong} numberOfLines={2}>
+                        Your answer: {chosenText ?? '—'}
+                      </Text>
+                      {correctText ? (
+                        <Text style={styles.reviewCorrect} numberOfLines={2}>
+                          Correct: {correctText}
+                        </Text>
+                      ) : null}
+                    </>
+                  )}
+                </View>
+              </View>
+            );
+          })}
+        </View>
+        <PrimaryButton label={ctaLabel} leftIcon="check" tone={tone} onPress={complete} />
+      </View>
+    );
+  }
+
+  // ── ONE QUESTION AT A TIME ──
+  const correctIdx = done?.correctIdx ?? null;
+  return (
+    <View style={{ gap: 14 }}>
+      <View style={styles.progRow}>
+        <Text style={[styles.progLabel, { color: tone.ink }]}>
+          Question {qi + 1} of {total}
+        </Text>
+        <View style={{ flex: 1 }}>
+          <Bar
+            value={Math.round(((qi + (isRevealed ? 1 : 0)) / total) * 100)}
+            color={tone.solid}
+            height={5}
+          />
+        </View>
+      </View>
+      <View style={styles.qCard}>
+        <Text style={styles.qText}>{qq.text}</Text>
+        <View style={{ gap: 9 }}>
+          {qq.options.map((opt, oi) => {
+            const isChosen = chosen === oi;
+            const isAns = isRevealed && oi === correctIdx;
+            let bg: string = T.surface;
+            let bd: string = T.line;
+            if (isRevealed) {
+              if (isAns) {
+                bg = ST.successSoft;
+                bd = ST.success;
+              } else if (isChosen) {
+                bg = `${ST.danger}10`;
+                bd = ST.danger;
+              }
+            } else if (isChosen) {
+              bd = tone.solid;
+              bg = tone.soft;
+            }
+            const markBg = isAns ? ST.success : isChosen ? tone.solid : 'transparent';
+            const markBorder = isChosen || isAns ? 'transparent' : T.line;
+            const markColor = isChosen || isAns ? '#fff' : T.muted;
+            return (
+              <Touchable
+                key={opt.id}
+                accessibilityLabel={opt.text}
+                // Locked once revealed/committing (answers are immutable).
+                disabled={isRevealed || committing}
+                onPress={() => setSel((sm) => ({ ...sm, [qi]: oi }))}
+                style={[styles.opt, { borderColor: bd, backgroundColor: bg }]}
+              >
+                <View
+                  style={[styles.optMark, { backgroundColor: markBg, borderColor: markBorder }]}
+                >
+                  {isAns ? (
+                    <Icon.check size={14} color="#fff" />
+                  ) : (
+                    <Text style={[styles.optMarkText, { color: markColor }]}>
+                      {String.fromCharCode(65 + oi)}
+                    </Text>
+                  )}
+                </View>
+                <Text style={styles.optText}>{opt.text}</Text>
+              </Touchable>
+            );
+          })}
+        </View>
+        {isRevealed && done ? (
+          <View
+            style={[
+              styles.expBox,
+              {
+                backgroundColor: done.correct ? ST.successSoft : `${ST.warning}14`,
+                borderColor: `${done.correct ? ST.success : ST.warning}55`,
+              },
+            ]}
+          >
+            <View style={styles.expHead}>
+              {done.correct ? (
+                <>
+                  <Icon.check size={14} color={ST.success} />
+                  <Text style={[styles.expLabel, { color: ST.success }]}>Correct</Text>
+                </>
+              ) : (
+                <>
+                  <Icon.x size={13} color={ST.warning} />
+                  <Text style={[styles.expLabel, { color: ST.warning }]}>Not quite</Text>
+                </>
+              )}
+            </View>
+            {!done.correct && correctIdx != null ? (
+              <Text style={styles.expText}>The highlighted option is the right answer.</Text>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+      {!isRevealed ? (
+        <PrimaryButton
+          label={committing ? 'Saving…' : 'Check answer'}
+          tone={tone}
+          onPress={check}
+          loading={committing}
+          disabled={chosen == null || readOnly}
+        />
+      ) : (
+        <PrimaryButton
+          label={qi < total - 1 ? 'Next question' : 'See results'}
+          rightIcon="arrowRight"
+          tone={tone}
+          onPress={next}
+        />
+      )}
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  resultCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 13,
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 16,
+  },
+  ringScore: { fontSize: 13, fontFamily: FONTS.monoBold, color: T.ink },
+  resultTitle: { fontSize: 15, fontFamily: FONTS.sansBold, color: T.ink },
+  resultSub: { fontSize: 12.5, color: T.muted, marginTop: 2 },
+  reviewRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 9,
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  reviewMark: {
+    width: 20,
+    height: 20,
+    borderRadius: 6,
+    marginTop: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reviewQ: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: T.ink, lineHeight: 17 },
+  reviewWrong: { fontSize: 11.5, color: ST.danger, lineHeight: 16 },
+  reviewCorrect: { fontSize: 11.5, color: ST.success, lineHeight: 16 },
+  progRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  progLabel: { fontSize: 11, fontFamily: FONTS.monoBold },
+  qCard: {
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 18,
+  },
+  qText: {
+    fontSize: 16,
+    fontFamily: FONTS.sansSemibold,
+    color: T.ink,
+    lineHeight: 24,
+    marginBottom: 14,
+  },
+  opt: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    borderRadius: 11,
+    borderWidth: 1.5,
+  },
+  optMark: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  optMarkText: { fontFamily: FONTS.monoBold, fontSize: 12.5 },
+  optText: { flex: 1, fontSize: 14, color: T.ink, fontFamily: FONTS.sansMedium },
+  expBox: {
+    marginTop: 13,
+    borderWidth: 1,
+    borderRadius: 11,
+    paddingVertical: 12,
+    paddingHorizontal: 13,
+  },
+  expHead: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  expLabel: { fontSize: 12.5, fontFamily: FONTS.sansBold },
+  expText: { fontSize: 12.5, color: T.ink, lineHeight: 19, marginTop: 5 },
+});

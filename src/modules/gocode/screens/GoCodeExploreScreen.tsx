@@ -61,6 +61,15 @@ export const GoCodeExploreScreen = (): JSX.Element => {
       levelName: lvl.level_name ?? undefined,
     });
 
+  // #6 — a language track fixes the language; tell the Editor to lock its switcher.
+  const onPickLang: Pick = (cat, lvl) =>
+    navigation.navigate('TrackDetail', {
+      categoryLevelId: lvl.category_level_id,
+      categoryName: cat.category_name,
+      levelName: lvl.level_name ?? undefined,
+      lockLanguage: true,
+    });
+
   const diffGroup = groupOf(data, 'difficulty');
   const langGroup = groupOf(data, 'language');
   const interviewGroup = groupOf(data, 'interview');
@@ -123,6 +132,7 @@ export const GoCodeExploreScreen = (): JSX.Element => {
       <ScrollView
         contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 28, gap: 18 }}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
       >
         <SearchBox
           value={q}
@@ -203,15 +213,18 @@ export const GoCodeExploreScreen = (): JSX.Element => {
             <View style={styles.grid}>
               {(pill === 'language' || norm || allLangs ? langCats : langCats.slice(0, 6)).map(
                 (cat) => {
-                  const { solved, total: tot } = sumLevels(cat.levels);
                   const lvl = bestLevel(cat.levels);
                   if (!lvl) return null;
+                  // #5 — tapping opens this one level, so show ITS counts (not the
+                  // sum across all levels) or the card number won't match the list.
+                  const solved = lvl.solved_questions;
+                  const tot = lvl.total_questions;
                   const meta = langMeta(cat.category_name);
                   return (
                     <Touchable
                       key={cat.category_id}
                       accessibilityLabel={cat.category_name}
-                      onPress={() => onPick(cat, lvl)}
+                      onPress={() => onPickLang(cat, lvl)}
                       style={[cardStyle, styles.gridCard]}
                     >
                       <View style={styles.cardHeadRow}>

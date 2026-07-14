@@ -139,6 +139,7 @@ export interface QodDTO {
   topic: string;
   level: number; // 1 Easy · 2 Medium · 3 Hard (fallback if difficulty_level_text absent)
   difficulty_level_text?: string; // preferred label when present (e.g. "Medium")
+  streak?: number; // QOD-specific daily streak (present in the home payload's qod object)
   time_on_question?: number;
   options: QodOptionDTO[];
   xp: number;
@@ -297,7 +298,7 @@ export interface QodCardVM {
   id: number;
   topic: string;
   xp: number;
-  streak: number; // stats.apt_streak (current)
+  streak: number; // qod.streak — the QOD-specific daily streak (increments on answering)
   bestStreak: number; // ⚠️ placeholder — no QOD-specific best-streak field in the API
   isAnswered: boolean;
 }
@@ -327,6 +328,7 @@ export interface HomeVM {
   coding: { topic: string; xp: number; streak: number } | null; // null ⇒ hide coding card
   stats: HubStatsVM;
   heatmap: number[]; // 28 values, each 0/1/2
+  heatDayLabels: string[]; // 7 one-letter weekday labels for the rows (window-aligned)
   heatActiveDays: number;
   heatBestRun: number;
   topics: TopicAcc[];

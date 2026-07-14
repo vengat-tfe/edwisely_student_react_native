@@ -1,17 +1,72 @@
 // Small display helpers shared by GoCode screens.
+import { ASSIGNMENT_TYPE_ID } from './constants';
 import type {
   DashboardTrack,
   Difficulty,
   GoCodeCategory,
   GoCodeCategoryType,
+  GoCodeLanguage,
   GoCodeLevel,
+  GoCodeQuestionDetails,
+  SubmissionTypeValue,
+  SubmitGoCodeBody,
 } from './types';
+
+/**
+ * Build the run/submit body, encoding the se_language_id trap (both `language_id`
+ * AND `compiler_id` = se_language_id, never the platform language_id). Shared by
+ * the Editor and the Run-output Submit so the encoding lives in exactly one place.
+ */
+export const buildSubmitBody = (args: {
+  submissionType: SubmissionTypeValue;
+  inputData: string;
+  source: string;
+  details: GoCodeQuestionDetails;
+  language: GoCodeLanguage | undefined;
+  categoryLevelId: number;
+  questionId: number;
+  timeSpent: number;
+}): SubmitGoCodeBody => ({
+  time_spent: args.timeSpent,
+  source: args.source,
+  submission_type: args.submissionType,
+  compiler_id: args.language?.se_language_id ?? 0,
+  input_data: args.inputData,
+  sphere_engine_problem_id: args.details.sphere_engine_problem_id,
+  question_id: args.questionId,
+  assignment_type_id: ASSIGNMENT_TYPE_ID,
+  language_id: args.language?.se_language_id ?? 0,
+  category_level_id: args.categoryLevelId,
+});
 
 /** Numeric difficulty_level → label (1 Easy, 2 Medium, 3 Hard). */
 export const diffFromLevel = (n: number): Difficulty =>
   n >= 3 ? 'Hard' : n === 2 ? 'Medium' : 'Easy';
 
 export const formatNumber = (n: number): string => n.toLocaleString('en-US');
+
+/**
+ * Uppercase relative-time label ("2 HR AGO") from an API datetime string
+ * ("YYYY-MM-DD HH:mm:ss"). The submission-history endpoint returns an absolute
+ * timestamp (no pre-formatted `time_ago`), so we derive it for display.
+ */
+export const timeAgo = (timestamp: string): string => {
+  const then = new Date(timestamp.replace(' ', 'T')).getTime();
+  if (Number.isNaN(then)) return '';
+  const secs = Math.max(0, Math.floor((Date.now() - then) / 1000));
+  if (secs < 60) return 'JUST NOW';
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins} MIN AGO`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs} HR AGO`;
+  const days = Math.floor(hrs / 24);
+  if (days < 7) return `${days} DAY${days > 1 ? 'S' : ''} AGO`;
+  const weeks = Math.floor(days / 7);
+  if (weeks < 5) return `${weeks} WK AGO`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months} MO AGO`;
+  return `${Math.floor(days / 365)} YR AGO`;
+};
 
 /** Sphere-Engine verdict → display meta. Only `accepted` (15) is confirmed. */
 export const verdictMeta = (

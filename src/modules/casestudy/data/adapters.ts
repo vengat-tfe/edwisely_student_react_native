@@ -7,6 +7,7 @@ import type {
   RawCaseStudy,
   RawChoiceCaseStudy,
   RawEvaluation,
+  RawGroupDetails,
   RawMessage,
   RawStudentView,
 } from '../services/caseStudyApi';
@@ -94,6 +95,7 @@ const adaptAssignedCase = (d: RawStudentView): CaseItem => {
     allocationMode: d.assignment.allocation_mode,
     selectionStartAt: d.assignment.selection_deadline_start ?? undefined,
     selectionEndAt: d.assignment.selection_deadline_end ?? undefined,
+    facultyClosed: d.assignment.is_faculty_closed === true,
   };
 };
 
@@ -122,6 +124,8 @@ const adaptChoiceCase = (cs: RawChoiceCaseStudy, a: RawAssignment, status: strin
   selectionStartAt: a.selection_deadline_start ?? undefined,
   selectionEndAt: a.selection_deadline_end ?? undefined,
   selected: cs.student_selection?.is_selected === 1,
+  availableSlots: cs.selection_info?.available_slots,
+  facultyClosed: a.is_faculty_closed === true,
 });
 
 /** studentViewCaseStudies → list of pickable cases (one for an assigned case,
@@ -130,6 +134,59 @@ export const adaptStudentView = (d: RawStudentView): CaseItem[] =>
   Array.isArray(d.case_studies)
     ? d.case_studies.map((cs) => adaptChoiceCase(cs, d.assignment, d.assignment_status))
     : [adaptAssignedCase(d)];
+
+/**
+ * viewGroupDetails → a CaseItem the FLOW screens (chat / report / waiting) can render from.
+ *
+ * studentViewCaseStudies (the `cases` list) is really only needed for the picker. Once a
+ * group exists, viewGroupDetails is the source of truth and carries everything the flow
+ * screens read (title, mode, roles, team). Resolving the case from it means re-entry never
+ * hangs on the `!c` loader guard when studentViewCaseStudies is empty / stale / errored.
+ * Build a full CaseItem so `c.scenario` / `c.objectives` (the "View case brief" sheet) still
+ * populate when the payload carries `case_study.content`; the brief/picker screens keep using
+ * the studentViewCaseStudies case (they only run before a group exists).
+ */
+export const adaptCaseFromGroupDetails = (gd: RawGroupDetails): CaseItem | null => {
+  if (!gd.group_id) return null;
+  const study = gd.case_study ?? null;
+  const isGroup = !gd.is_solo_mode;
+  const me = (gd.members ?? []).find((m) => m.is_current_user) ?? null;
+  const roles: CaseRole[] = (gd.members ?? []).map((m) => ({
+    id: slug(m.role?.title),
+    name: m.role?.title ?? '',
+    persona: m.role?.description ?? '',
+    tasks: m.role?.tasks ?? [],
+  }));
+  const groupMembers: CaseMember[] = isGroup
+    ? (gd.members ?? []).map((m) => ({
+        name: m.name,
+        roleId: slug(m.role?.title),
+        me: !!m.is_current_user,
+        av: initials(m.name),
+      }))
+    : [];
+  return {
+    id: study?.id != null ? String(study.id) : String(gd.group_id),
+    status: gd.is_case_study_completed ? 'completed' : 'available',
+    mode: isGroup ? 'group' : 'solo',
+    title: meaningful(study?.title) || 'Case study',
+    subject: '',
+    difficulty: 0,
+    durationMins: 0,
+    bloom: '',
+    tags: study?.topics_covered?.map((t) => t.name) ?? [],
+    scenario: sectionOf(study, 'problem statement').text,
+    context: sectionOf(study, 'context').text,
+    objectives: sectionOf(study, 'discussion').items,
+    myRole: slug(me?.role?.title),
+    roles,
+    groupMembers,
+    facilitator: [],
+    groupScript: [],
+    startAt: gd.time_info?.start_time ?? undefined,
+    endAt: gd.time_info?.end_time ?? undefined,
+  };
+};
 
 // ─────────────────────── live chat messages ───────────────────────
 // viewGroupDetails messages are the source of truth for both chats. A student

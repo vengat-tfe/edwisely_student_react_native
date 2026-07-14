@@ -112,9 +112,19 @@ export const adaptListItem = (raw: RawProjectListItem): Project => {
 };
 
 // ── detail ──
-/** Written response the student submitted (submit_checkpoint sends `abstract`). */
-const submissionText = (cp: RawCheckpoint): string | undefined =>
-  cp.submission?.abstract ? str(cp.submission.abstract) : undefined;
+/** Written response the student submitted. submit_checkpoint sends it as `abstract`;
+ *  get_project_details has echoed it back under different keys across builds, so read
+ *  whichever non-empty field is present (prevents the response looking "lost" on the
+ *  View/Edit Submission screen when only the attachments come back). */
+const submissionText = (cp: RawCheckpoint): string | undefined => {
+  const s = cp.submission;
+  if (!s) return undefined;
+  // First non-empty wins (an empty `abstract` must fall through to an alias, not win).
+  const found = [s.abstract, s.written_response, s.response, s.text, s.answer]
+    .map((c) => str(c).trim())
+    .find((v) => v.length > 0);
+  return found || undefined;
+};
 
 const adaptStepSub = (cp: RawCheckpoint): StepSub | undefined => {
   const rubric = adaptRubric(cp);
@@ -241,9 +251,10 @@ const adaptMentor = (
   role: m.mentor_type || 'Mentor',
   affiliation: m.affiliation ?? undefined,
   email: str(m.email),
-  // Source drives the card label + claim/change routing. A pool project's group
-  // mentor is a pool slot; otherwise it was assigned/approved by faculty.
-  source: mentorMode === 'pool' ? 'pool' : 'mapped',
+  // Source drives the card label + claim/change routing: a pool project's mentor is a
+  // pool slot; a student-sourced one is a "bring your own" (external) mentor; otherwise
+  // it was assigned by faculty.
+  source: mentorMode === 'pool' ? 'pool' : mentorMode === 'student-sourced' ? 'external' : 'mapped',
   poolId: mentorMode === 'pool' && m.mentor_id != null ? String(m.mentor_id) : undefined,
   status: (m.status || '').toLowerCase() === 'pending' ? 'pending' : 'confirmed',
 });
@@ -253,13 +264,15 @@ const adaptGroup = (
   currentUserId: number,
   mentorMode: MentorMode | null,
 ): Project['myGroup'] => {
-  const seen = new Set<number>();
+  const seen = new Set<string>();
   const members: GroupMember[] = [];
   const add = (m: RawGroupMember, pending: boolean): void => {
-    if (m?.student_id != null) {
-      if (seen.has(m.student_id)) return;
-      seen.add(m.student_id);
-    }
+    // Dedup by student_id when the API sends one, else by normalized name — so a member
+    // the API returns twice (or the creator already present in members[]) renders once.
+    const key =
+      m?.student_id != null ? `id:${m.student_id}` : `name:${str(m.name).trim().toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
     members.push({
       name: str(m.name),
       av: mIni(m.name),
@@ -306,17 +319,23 @@ export const adaptDetails = (raw: RawProjectDetails, currentUserId: number): Pro
     },
     status: p.status === 'CLOSED' ? 'closed' : undefined,
     apiStatus: p.status,
+    // Authoritative running grade from the API — the detail tile shows these directly
+    // rather than summing per-checkpoint marks.
+    marksSoFar: p.marks_so_far ?? 0,
+    totalMarks: p.total_marks ?? 0,
     formationDeadlineISO: p.team_lock_time ? iso(p.team_lock_time) : undefined,
     steps: (raw.checkpoints ?? [])
       .slice()
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
       .map(adaptStep),
     myGroup: hasRealGroup(raw.group) ? adaptGroup(raw.group, currentUserId, mMode) : null,
-    // Individual projects carry their (faculty-assigned / pool) mentor on
-    // solo_mentor. Student-sourced individuals are handled via nominations in the
-    // hook, so leave those to that path. No-op when solo_mentor is absent.
+    // Individual projects carry their APPROVED mentor on solo_mentor — including
+    // student-sourced ones once faculty approves a nomination. solo_mentor is the source
+    // of truth for the approved mentor (this is what fixes showing the latest-*nominated*
+    // mentor instead of the faculty-*approved* one). When it's absent, the hook falls
+    // back to get_nominations to surface a still-pending request.
     soloMentor:
-      mode.kind === 'individual' && mMode && mMode !== 'student-sourced' && raw.solo_mentor
+      mode.kind === 'individual' && mMode && raw.solo_mentor && raw.solo_mentor.mentor_id != null
         ? adaptMentor(raw.solo_mentor, mMode)
         : undefined,
   };

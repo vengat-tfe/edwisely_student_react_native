@@ -3,7 +3,7 @@
 // objective runner (by design).
 import { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -30,6 +30,7 @@ const drawQ = (diff: Difficulty, seenList: AdaptiveHistoryEntry[]): AdaptiveQues
 
 export const AdaptiveExamScreen = (): JSX.Element => {
   const navigation = useNavigation<NativeStackNavigationProp<AssessmentsStackParamList>>();
+  const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'AdaptiveExam'>>();
   const insets = useSafeAreaInsets();
   const A = ADP;
   const tone = TEAL;
@@ -49,7 +50,11 @@ export const AdaptiveExamScreen = (): JSX.Element => {
   const finish = (): void => {
     if (doneRef.current) return;
     doneRef.current = true;
-    navigation.replace('AssessmentsSubmitted', { kind: 'adp', answered: histRef.current.length });
+    navigation.replace('AssessmentsSubmitted', {
+      kind: 'adp',
+      answered: histRef.current.length,
+      origin: params?.origin,
+    });
   };
 
   useEffect(() => {

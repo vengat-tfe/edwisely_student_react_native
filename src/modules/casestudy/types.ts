@@ -2,6 +2,8 @@
 
 export type CasePhase =
   | 'select'
+  | 'hangtight' // pre-start: solo (or group after formation) waiting for start_time
+  | 'groupforming' // pre-start: group 202 "Groups are being formed"
   | 'brief'
   | 'individual'
   | 'group'
@@ -81,6 +83,8 @@ export interface CaseItem {
   selectionStartAt?: string; // selection_deadline_start (picker info banner)
   selectionEndAt?: string; // selection_deadline_end
   selected?: boolean; // student_selection.is_selected === 1 (chooser highlight)
+  availableSlots?: number; // selection_info.available_slots (0 → full, non-selectable)
+  facultyClosed?: boolean; // assignment.is_faculty_closed — faculty closed the assessment early
 }
 
 export interface CaseStudyData {
@@ -103,5 +107,14 @@ export interface ChatMsg {
 
 export type CaseStudyStackParamList = {
   CaseStudyList: undefined;
-  CaseStudy: { assignmentId: number };
+  CaseStudy: {
+    assignmentId: number;
+    // Selection window + start time from the Activity Wall. Non-null only for the
+    // 'student_choose' picker; drive the API gating + pre-start screens. Optional so
+    // legacy entry points (e.g. CaseStudyList) fall back to the always-both behavior.
+    selectionStart?: string | null;
+    selectionEnd?: string | null;
+    startTime?: string | null;
+    endTime?: string | null;
+  };
 };

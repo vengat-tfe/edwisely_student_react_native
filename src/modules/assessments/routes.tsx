@@ -16,7 +16,13 @@ export const AssessmentsNavigator = (): JSX.Element => (
   <Stack.Navigator screenOptions={{ headerShown: false }}>
     <Stack.Screen name="AssessmentsHome" component={InboxScreen} />
     <Stack.Screen name="AssessmentsIntro" component={IntroScreen} />
-    <Stack.Screen name="ObjectiveExam" component={ObjectiveExamScreen} />
+    {/* gestureEnabled:false — a test can't be swiped away (iOS); Android hardware back is
+        intercepted in-screen to show the exit-warning sheet. */}
+    <Stack.Screen
+      name="ObjectiveExam"
+      component={ObjectiveExamScreen}
+      options={{ gestureEnabled: false }}
+    />
     <Stack.Screen name="AdaptiveExam" component={AdaptiveExamScreen} />
     <Stack.Screen name="AssessmentsSubmitted" component={SubmittedScreen} />
     <Stack.Screen name="ObjectiveResults" component={ObjectiveResultsScreen} />

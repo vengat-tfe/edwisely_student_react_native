@@ -19,6 +19,45 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   // Brand assets store paths relative to the brand folder ('./assets/...').
   const asset = (p: string): string => `${brandRoot}${p.slice(1)}`;
 
+  // Brand Firebase config files (google-services.json / GoogleService-Info.plist). Present
+  // ONLY when the brand declares `firebase` in native.json AND you've placed the files under
+  // brands/<brand>/. When absent, the Firebase plugin + googleServicesFile are skipped so
+  // prebuild still succeeds for a brand without Firebase.
+  const fb = native.firebase;
+  const googleServicesJson = fb ? asset(fb.googleServicesJson) : undefined;
+  const googleServicesPlist = fb ? asset(fb.googleServicesPlist) : undefined;
+
+  // Android FCM small-notification icon (white silhouette / transparent bg) + tint. Only
+  // meaningful with Firebase, so gated on `fb` AND the brand declaring the asset. iOS uses
+  // the app icon — nothing to set there.
+  const notificationIconSrc =
+    fb && native.assets.notificationIcon ? asset(native.assets.notificationIcon) : undefined;
+  const notificationColor = native.assets.notificationColor ?? '#FFFFFF';
+
+  // Typed so the inline `['expo-build-properties', {…}]` entry is a proper plugin tuple, not a
+  // widened `(string | {…})[]` — otherwise it pollutes the whole `plugins` array's element type.
+  type PluginEntry = NonNullable<ExpoConfig['plugins']>[number];
+  const firebasePlugins: PluginEntry[] = fb
+    ? [
+        '@react-native-firebase/app',
+        '@react-native-firebase/messaging',
+        '@react-native-firebase/crashlytics',
+        // @react-native-firebase/firestore has no config plugin — the base `app` plugin + the
+        // installed native pod cover it (nothing to list here).
+        ['expo-build-properties', { ios: { useFrameworks: 'static' } }],
+      ]
+    : [];
+
+  // Android FCM notification icon plugin — typed as PluginEntry[] so the tuple isn't widened.
+  const notificationPlugin: PluginEntry[] = notificationIconSrc
+    ? [
+        [
+          './plugins/withNotificationIcon',
+          { iconPath: notificationIconSrc, color: notificationColor },
+        ],
+      ]
+    : [];
+
   return {
     ...config,
     newArchEnabled: true, // RN New Architecture (required by react-native-mmkv v3; all our libs support it)
@@ -33,6 +72,11 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       bundleIdentifier: native.ios.bundleIdentifier,
       buildNumber: native.ios.buildNumber,
       supportsTablet: true,
+      // Brand GoogleService-Info.plist (undefined when the brand has no Firebase → skipped).
+      googleServicesFile: googleServicesPlist,
+      // Push Notifications capability. 'development' for dev-client / local Xcode builds;
+      // an EAS release build overrides this to 'production' from its credentials.
+      entitlements: fb ? { 'aps-environment': 'development' } : undefined,
       // Expose the app's Documents folder so files saved there (react-native-blob-util →
       // DocumentDir, used by Projects + Case Study downloads) are visible/accessible in the
       // Files app under "On My iPhone › <App>". iOS has no public Downloads folder; these
@@ -41,14 +85,32 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       infoPlist: {
         UIFileSharingEnabled: true,
         LSSupportsOpeningDocumentsInPlace: true,
+        // Export compliance: the app uses only standard/exempt encryption (HTTPS/TLS,
+        // OS Keychain via expo-secure-store, Firebase over TLS) — no custom crypto. This
+        // declares the exemption so App Store Connect stops flagging "Missing Compliance"
+        // on every upload. Set to true only if proprietary/non-exempt encryption is added.
+        ITSAppUsesNonExemptEncryption: false,
+        // Bluetooth purpose string. react-native-permissions compiles its CoreBluetooth
+        // handler into the binary, so App Store review requires this key (ITMS-90683)
+        // even though it's referenced via that SDK. Declared here so it survives prebuild.
+        NSBluetoothAlwaysUsageDescription:
+          'Edwisely Student uses Bluetooth to connect with nearby devices.',
+        // Let FCM deliver data pushes while backgrounded.
+        ...(fb ? { UIBackgroundModes: ['remote-notification'] } : {}),
       },
     },
     android: {
       package: native.android.package,
       versionCode: native.android.versionCode,
-      // CAMERA is needed so expo-image-picker's requestCameraPermissionsAsync
-      // resolves correctly for the subjective-test "Take a photo" attach.
-      permissions: ['android.permission.CAMERA'],
+      // CAMERA is needed so expo-image-picker's requestCameraPermissionsAsync resolves
+      // correctly for the subjective-test "Take a photo" attach. POST_NOTIFICATIONS is the
+      // Android 13+ runtime permission FCM needs to show notifications.
+      permissions: [
+        'android.permission.CAMERA',
+        ...(fb ? ['android.permission.POST_NOTIFICATIONS'] : []),
+      ],
+      // Brand google-services.json (undefined when the brand has no Firebase → skipped).
+      googleServicesFile: googleServicesJson,
       adaptiveIcon: {
         foregroundImage: asset(native.assets.adaptiveIconForeground),
         backgroundColor: native.assets.adaptiveIconBackgroundColor,
@@ -59,6 +121,21 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       'expo-secure-store',
       'expo-localization',
       'expo-asset',
+      // Firebase (FCM push). Added ONLY when the brand ships Firebase config files, so a
+      // brand without Firebase prebuilds cleanly. `useFrameworks: static` is REQUIRED by
+      // @react-native-firebase on iOS. Prebuild wires google-services.json (Android) +
+      // GoogleService-Info.plist (iOS) natively — nothing to touch per-platform by hand.
+      ...firebasePlugins,
+      // Android FCM small-notification icon + tint (white silhouette). Brand + Firebase gated.
+      ...notificationPlugin,
+      // TRUE edge-to-edge (SDK 52 needs this lib — RN 0.76 isn't edge-to-edge by default).
+      // Makes the app draw behind a transparent status + navigation bar so each screen's own
+      // header paints the status-bar area and SLIDES with the navigation transition (native
+      // feel). `Light` parent theme keeps a light window bg (the app is light-only). Bar ICON
+      // style is driven at runtime via SystemBars.setStyle (NOT expo-status-bar, which uses
+      // deprecated APIs under edge-to-edge). enforceNavigationBarContrast default (true) keeps
+      // the nav bar readable without per-screen management.
+      ['react-native-edge-to-edge', { android: { parentTheme: 'Light' } }],
       [
         'expo-font',
         {
@@ -96,7 +173,18 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       './plugins/withReleaseSigning',
       // Adds exam-guard Android permissions, Device Admin receiver, and
       // copies device_admin.xml — survives every expo prebuild.
-      './plugins/withExamGuard',
+      // ⛔ TEMPORARILY DISABLED: the react-native-exam-guard package ships NO android/
+      // native code, so withExamGuard wires a Gradle project pointing at a missing folder
+      // → "Could not resolve project :react-native-exam-guard" fails the whole Android
+      // build. Re-enable once the coding-assessment module owner adds exam-guard's Android
+      // implementation. (Owned by that module — see TODO.md → Coding assessment.)
+      // DISABLED: the vendored `react-native-exam-guard` package ships no Android
+      // native code (no android/ folder, no com.examguard.ExamGuardPackage), so this
+      // plugin's Gradle project include + MainApplication import break the Android
+      // build ("No matching variant of project :react-native-exam-guard"). Re-enable
+      // once exam-guard's Android native module is implemented. Android-only plugin —
+      // iOS is unaffected either way.
+      // './plugins/withExamGuard',
       // Patches the iOS Podfile so RN 0.76's vendored `fmt` builds under
       // Xcode 26.4 / clang 21 (sets FMT_USE_CONSTEVAL=0). Remove once RN ships
       // an fmt that compiles cleanly on current Xcode.
@@ -117,6 +205,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       appBrand: brand,
       appEnv: process.env.APP_ENV ?? 'staging', // 'staging' | 'production'
       eas: { projectId: process.env.EAS_PROJECT_ID ?? '' },
+      // Freshworks (Freshdesk/Freshchat) is NOT wired through .env anymore — it's
+      // committed source: @core/config/environments (domain/apiKey/script src) +
+      // the brand flavor config (widget id).
     },
   };
 };

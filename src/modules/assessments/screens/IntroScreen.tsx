@@ -1,29 +1,107 @@
 // Assessment intro — 1:1 with the prototype's Intro. Dark tone hero, detail grid,
 // sections (objective) / adaptive note, instructions, monitored warning, agree gate.
-import { useState } from 'react';
+// Objective tests with a `testId` load real metadata (getObjectiveTestDetails) and
+// gate Start on test/student status; the adaptive flow stays on fake data.
+import { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Touchable } from '@core/components';
+import { Loader, Touchable } from '@core/components';
+import { showAlert } from '@core/utils';
 
 import { cardStyle, Eyebrow, GradientHeader, PrimaryButton, SecHead } from '../components';
 import { ADP, OBJ } from '../data/assessments';
+import { objErrorMessage, useObjectiveDetails } from '../hooks/useObjectiveTest';
 import { Icon, type IconName } from '../Icons';
-import type { Assessment, AssessmentsStackParamList } from '../types';
+import type { AssessmentsStackParamList, ObjTestVM } from '../types';
 import { FONTS, inkOn, ST, T, toneOf } from '../theme';
 
 type Detail = { i: IconName; v: string; l: string };
+type SectionRow = { name: string; range: string };
 
-export const IntroScreen = (): JSX.Element => {
-  const navigation = useNavigation<NativeStackNavigationProp<AssessmentsStackParamList>>();
-  const insets = useSafeAreaInsets();
-  const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'AssessmentsIntro'>>();
-  const A: Assessment = params.kind === 'obj' ? OBJ : ADP;
-  const tone = toneOf(A.kind);
-  const [agreed, setAgreed] = useState(false);
+// The API has no instructions list — show a generic monitored-test set for objective.
+const OBJ_INSTRUCTIONS = [
+  'Read each question carefully before selecting your answer.',
+  'Use the palette and Prev / Next to move between questions.',
+  'Mark questions for review and revisit them before you submit.',
+  'The timer runs continuously and the test auto-submits when it ends.',
+  'Do not switch apps or tabs — it is logged and may auto-submit your test.',
+];
 
+interface IntroView {
+  kindLabel: string;
+  course: string;
+  code: string;
+  title: string;
+  details: Detail[];
+  sections: SectionRow[] | null;
+  adaptiveNote: boolean;
+  instructions: string[];
+  startEnabled: boolean;
+  startLabel: string;
+  gate: string | null; // non-null ⇒ blocked (shown instead of the agree gate)
+}
+
+// Cumulative Q ranges from per-section counts (API gives counts, not index ranges).
+const objSections = (vm: ObjTestVM): SectionRow[] => {
+  let start = 1;
+  return vm.sections.map((s) => {
+    const end = start + Math.max(0, s.questionCount) - 1;
+    const row = { name: s.name, range: s.questionCount > 0 ? `Q${start}–${end}` : '—' };
+    start = end + 1;
+    return row;
+  });
+};
+
+const objMarking = (vm: ObjTestVM): string => {
+  if (vm.sections.length === 0) return '—';
+  const first = vm.sections[0]!;
+  const uniform = vm.sections.every(
+    (s) => s.marks === first.marks && s.negativeMarks === first.negativeMarks,
+  );
+  if (!uniform) return 'Varies';
+  return `+${first.marks}${first.negativeMarks ? ` / −${Math.abs(first.negativeMarks)}` : ''}`;
+};
+
+const objGate = (vm: ObjTestVM): { gate: string | null; startLabel: string } => {
+  if (vm.alreadySubmitted || vm.studentStatus === 'submitted')
+    return { gate: 'You have already submitted this test.', startLabel: 'Submitted' };
+  if (vm.testStatus === 'scheduled')
+    return { gate: 'This test has not started yet.', startLabel: 'Not started' };
+  if (vm.testStatus === 'ended' || vm.testStatus === 'released')
+    return { gate: 'This test has closed.', startLabel: 'Closed' };
+  if (vm.testStatus !== 'live')
+    return { gate: 'This test is not available right now.', startLabel: 'Unavailable' };
+  return { gate: null, startLabel: vm.resume ? 'Resume assessment' : 'Start assessment' };
+};
+
+const viewFromObjective = (vm: ObjTestVM): IntroView => {
+  const { gate, startLabel } = objGate(vm);
+  return {
+    kindLabel: 'Objective Test',
+    course: vm.subject,
+    code: vm.faculty,
+    title: vm.title,
+    details: [
+      { i: 'docs', v: String(vm.totalQuestions), l: 'questions' },
+      { i: 'clock', v: `${Math.round(vm.durationSec / 60)} min`, l: 'duration' },
+      { i: 'target', v: String(vm.totalMarks), l: 'total marks' },
+      { i: 'zap', v: objMarking(vm), l: 'marking' },
+    ],
+    sections: objSections(vm),
+    adaptiveNote: false,
+    instructions: OBJ_INSTRUCTIONS,
+    startEnabled: gate == null,
+    startLabel,
+    gate,
+  };
+};
+
+// Fake adaptive (or objective-without-testId) — mirrors the original prototype data.
+const viewFromFake = (kind: 'obj' | 'adp'): IntroView => {
+  const A = kind === 'obj' ? OBJ : ADP;
   const details: Detail[] = [];
   if (A.kind === 'obj') details.push({ i: 'docs', v: String(A.questions.length), l: 'questions' });
   else details.push({ i: 'docs', v: 'Adaptive', l: 'question count' });
@@ -34,10 +112,96 @@ export const IntroScreen = (): JSX.Element => {
     v: `+${A.marksPerQ}${A.negativeMark ? ` / −${A.negativeMark}` : ''}`,
     l: 'marking',
   });
+  return {
+    kindLabel: A.kindLabel,
+    course: A.course,
+    code: A.code,
+    title: A.title,
+    details,
+    sections:
+      A.kind === 'obj'
+        ? A.sections.map((s) => ({ name: s.name, range: `Q${s.from + 1}–${s.to + 1}` }))
+        : null,
+    adaptiveNote: A.kind === 'adp',
+    instructions: A.instructions,
+    startEnabled: true,
+    startLabel: 'Start assessment',
+    gate: null,
+  };
+};
+
+export const IntroScreen = (): JSX.Element => {
+  const navigation = useNavigation<NativeStackNavigationProp<AssessmentsStackParamList>>();
+  const insets = useSafeAreaInsets();
+  const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'AssessmentsIntro'>>();
+  const isRealObjective = params.kind === 'obj' && params.testId != null;
+  const testId = params.testId ?? 0;
+  const detailsQ = useObjectiveDetails(isRealObjective ? testId : 0);
+  const tone = toneOf(params.kind);
+  const [agreed, setAgreed] = useState(false);
+
+  const heroTitle = isRealObjective ? (detailsQ.data?.title ?? 'Assessment') : undefined;
+
+  // ANY error opening the test (403/404/409/422 — attempts exceeded, closed, not found,
+  // …, or offline) is terminal: the student can't proceed. Show the backend/offline
+  // message in an OK alert and CLOSE the page on OK — no inline "something went wrong".
+  // Guarded so it fires once.
+  const alertedRef = useRef(false);
+  useEffect(() => {
+    if (!isRealObjective || !detailsQ.isError || alertedRef.current) return;
+    alertedRef.current = true;
+    showAlert(objErrorMessage(detailsQ.error), () => navigation.goBack());
+  }, [isRealObjective, detailsQ.isError, detailsQ.error, navigation]);
+
+  const hero = (
+    <GradientHeader
+      from={tone.ink}
+      to={tone.solid}
+      style={{ paddingTop: insets.top + 8, paddingHorizontal: 18, paddingBottom: 22 }}
+    >
+      <View style={styles.heroRow}>
+        <Touchable
+          accessibilityLabel="Back"
+          onPress={() => navigation.goBack()}
+          style={styles.heroBack}
+        >
+          <Icon.chevronLeft size={17} color="#fff" />
+        </Touchable>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.heroKind}>{isRealObjective ? 'Objective Test' : ''}</Text>
+        </View>
+      </View>
+      <Text style={styles.heroEyebrow}>ASSESSMENT</Text>
+      {heroTitle ? <Text style={styles.heroTitle}>{heroTitle}</Text> : null}
+    </GradientHeader>
+  );
+
+  // Loading / error only apply to the real-objective fetch. Both just show the loader —
+  // on error the alert above closes the page, so there's no inline error state.
+  if (isRealObjective && (detailsQ.isPending || detailsQ.isError)) {
+    return (
+      <View style={styles.screen}>
+        {hero}
+        <Loader />
+      </View>
+    );
+  }
+
+  const v: IntroView =
+    isRealObjective && detailsQ.data ? viewFromObjective(detailsQ.data) : viewFromFake(params.kind);
 
   const start = (): void => {
-    if (!agreed) return;
-    navigation.navigate(A.kind === 'obj' ? 'ObjectiveExam' : 'AdaptiveExam');
+    if (!v.startEnabled || (v.gate == null && !agreed)) return;
+    if (params.kind === 'adp') navigation.navigate('AdaptiveExam', { origin: params.origin });
+    // REPLACE (not navigate) so the instructions screen is removed from the stack — coming
+    // back from the test (submit / exit / a "closed" error) skips the Intro entirely.
+    else
+      navigation.replace('ObjectiveExam', {
+        testId,
+        title: detailsQ.data?.title,
+        doe: detailsQ.data?.doe,
+        origin: params.origin,
+      });
   };
 
   return (
@@ -56,20 +220,21 @@ export const IntroScreen = (): JSX.Element => {
             <Icon.chevronLeft size={17} color="#fff" />
           </Touchable>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.heroKind}>{A.kindLabel}</Text>
+            <Text style={styles.heroKind}>{v.kindLabel}</Text>
             <Text style={styles.heroCode}>
-              {A.course} · {A.code}
+              {v.course}
+              {v.code ? ` · ${v.code}` : ''}
             </Text>
           </View>
         </View>
         <Text style={styles.heroEyebrow}>ASSESSMENT</Text>
-        <Text style={styles.heroTitle}>{A.title}</Text>
+        <Text style={styles.heroTitle}>{v.title}</Text>
       </GradientHeader>
 
       <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
         {/* detail grid */}
         <View style={styles.grid}>
-          {details.map((d) => {
+          {v.details.map((d) => {
             const DI = Icon[d.i];
             return (
               <View key={d.l} style={[cardStyle, styles.detailCard]}>
@@ -83,24 +248,22 @@ export const IntroScreen = (): JSX.Element => {
           })}
         </View>
 
-        {A.kind === 'obj' ? (
+        {v.sections ? (
           <View style={cardStyle}>
             <Eyebrow>Sections</Eyebrow>
             <View style={{ gap: 9, marginTop: 11 }}>
-              {A.sections.map((s, i) => (
-                <View key={s.name} style={styles.sectionRow}>
+              {v.sections.map((s, i) => (
+                <View key={`${s.name}-${i}`} style={styles.sectionRow}>
                   <View style={[styles.sectionNum, { backgroundColor: tone.soft }]}>
                     <Text style={[styles.sectionNumText, { color: tone.ink }]}>{i + 1}</Text>
                   </View>
                   <Text style={styles.sectionName}>{s.name}</Text>
-                  <Text style={styles.sectionRange}>
-                    Q{s.from + 1}–{s.to + 1}
-                  </Text>
+                  <Text style={styles.sectionRange}>{s.range}</Text>
                 </View>
               ))}
             </View>
           </View>
-        ) : (
+        ) : v.adaptiveNote ? (
           <View
             style={[
               cardStyle,
@@ -115,12 +278,12 @@ export const IntroScreen = (): JSX.Element => {
               <Text style={styles.bold}>You can&apos;t return to a previous question.</Text>
             </Text>
           </View>
-        )}
+        ) : null}
 
         <View>
           <SecHead label="Instructions" eyebrow="read before you start" />
           <View style={{ gap: 9 }}>
-            {A.instructions.map((ins, i) => (
+            {v.instructions.map((ins, i) => (
               <View key={i} style={[cardStyle, styles.insRow]}>
                 <View style={[styles.insNum, { backgroundColor: tone.soft }]}>
                   <Text style={[styles.insNumText, { color: tone.ink }]}>{i + 1}</Text>
@@ -140,35 +303,42 @@ export const IntroScreen = (): JSX.Element => {
           </Text>
         </View>
 
-        <Touchable
-          accessibilityLabel="Agree"
-          onPress={() => setAgreed((v) => !v)}
-          style={styles.agreeRow}
-        >
-          <View
-            style={[
-              styles.agreeBox,
-              agreed
-                ? { backgroundColor: tone.solid, borderWidth: 0 }
-                : { borderWidth: 1.5, borderColor: T.line },
-            ]}
-          >
-            {agreed ? <Icon.check size={13} color={inkOn(tone.solid)} /> : null}
+        {v.gate ? (
+          <View style={styles.gateBox}>
+            <Icon.bell size={15} color={ST.danger} style={{ marginTop: 1 }} />
+            <Text style={styles.gateText}>{v.gate}</Text>
           </View>
-          <Text style={styles.agreeText}>
-            I&apos;ve read the instructions and agree to take this assessment in monitored mode.
-          </Text>
-        </Touchable>
+        ) : (
+          <Touchable
+            accessibilityLabel="Agree"
+            onPress={() => setAgreed((x) => !x)}
+            style={styles.agreeRow}
+          >
+            <View
+              style={[
+                styles.agreeBox,
+                agreed
+                  ? { backgroundColor: tone.solid, borderWidth: 0 }
+                  : { borderWidth: 1.5, borderColor: T.line },
+              ]}
+            >
+              {agreed ? <Icon.check size={13} color={inkOn(tone.solid)} /> : null}
+            </View>
+            <Text style={styles.agreeText}>
+              I&apos;ve read the instructions and agree to take this assessment in monitored mode.
+            </Text>
+          </Touchable>
+        )}
       </ScrollView>
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <PrimaryButton
-          label="Start assessment"
+          label={v.startLabel}
           bg={tone.solid}
           height={50}
           fontSize={15}
           full
-          disabled={!agreed}
+          disabled={!v.startEnabled || (v.gate == null && !agreed)}
           leading={<Icon.play size={15} color={inkOn(tone.solid)} />}
           onPress={start}
         />
@@ -246,6 +416,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 15,
   },
   monitorText: { flex: 1, fontSize: 12.5, color: T.ink, lineHeight: 19 },
+  gateBox: {
+    flexDirection: 'row',
+    gap: 10,
+    backgroundColor: `${ST.danger}10`,
+    borderWidth: 1,
+    borderColor: `${ST.danger}40`,
+    borderRadius: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 15,
+  },
+  gateText: { flex: 1, fontSize: 13, color: T.ink, lineHeight: 19, fontFamily: FONTS.sansSemibold },
   agreeRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 11, padding: 2 },
   agreeBox: {
     width: 22,

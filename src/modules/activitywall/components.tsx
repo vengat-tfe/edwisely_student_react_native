@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -18,6 +19,7 @@ import {
 import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
 
 import { Touchable } from '@core/components';
+import { ensureOnline } from '@core/utils';
 
 import { Icon, type IconName } from './Icons';
 import type { FacultyItem } from './types';
@@ -25,8 +27,9 @@ import { FONTS, inkOn, ORANGE, PRIMARY, ST, T, TEAL, toneOf, type ToneKey } from
 
 const lh = (size: number, ratio: number): number => Math.round(size * ratio);
 
-// Fixed width of the WallDropdown menu (used to right-align it under its trigger).
-const MENU_WIDTH = 220;
+// Fixed width of the WallDropdown menu (used to right-align it under its trigger). Wide enough
+// to show full type/test names on one line (was 220 → some names wrapped/looked truncated).
+const MENU_WIDTH = 268;
 
 /* ───────────────────────── Page header ───────────────────────── */
 export function PageHeader({
@@ -243,6 +246,45 @@ export function DeadlineChooser({
   );
 }
 
+/**
+ * A DeadlineChooser label ("Today" / "Tomorrow" / "This weekend") or an explicit "dd/mm/yyyy"
+ * date → the planner's { dueDatetime (IST, no Z), bucketHint }. Shared by the Activity Wall and
+ * the dashboard faculty feed so "add to plan" behaves identically in both.
+ */
+export const planDeadline = (
+  label: string,
+): { dueISO: string | null; bucketHint: 'today' | 'tomorrow' | 'this_week' | 'later' } => {
+  const now = new Date();
+  const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const iso = (d: Date): string =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(
+      2,
+      '0',
+    )}T23:59`;
+  const dow = today0.getDay();
+  const daysToSun = dow === 0 ? 0 : 7 - dow;
+  if (label === 'Today') return { dueISO: iso(today0), bucketHint: 'today' };
+  if (label === 'Tomorrow') {
+    const d = new Date(today0);
+    d.setDate(d.getDate() + 1);
+    return { dueISO: iso(d), bucketHint: 'tomorrow' };
+  }
+  if (label === 'This weekend') {
+    const d = new Date(today0);
+    d.setDate(d.getDate() + daysToSun);
+    return { dueISO: iso(d), bucketHint: 'this_week' };
+  }
+  const [dd, mm, yyyy] = label.split('/').map(Number);
+  if (dd && mm && yyyy) {
+    const d = new Date(yyyy, mm - 1, dd);
+    const diff = Math.round((d.getTime() - today0.getTime()) / 86400000);
+    const bucketHint =
+      diff <= 0 ? 'today' : diff === 1 ? 'tomorrow' : diff <= daysToSun ? 'this_week' : 'later';
+    return { dueISO: iso(d), bucketHint };
+  }
+  return { dueISO: null, bucketHint: 'today' };
+};
+
 /* ───────────────────────── Feature / phase / time helpers ───────────────────────── */
 interface FeatureMeta {
   tone: ToneKey;
@@ -283,9 +325,13 @@ interface PhaseStyle {
 const PHASE: Record<string, PhaseStyle> = {
   ongoing: { fg: ST.warning, bg: ST.warningSoft, pulse: true },
   upcoming: { fg: TEAL.ink, bg: TEAL.soft },
-  pending_review: { fg: ORANGE.ink, bg: ORANGE.soft },
-  graded: { fg: ST.success, bg: ST.successSoft },
+  awaiting_results: { fg: T.muted, bg: T.surfaceAlt },
   completed: { fg: T.muted, bg: T.surfaceAlt },
+  // Window passed and the student never attempted — an amber "UNATTEMPTED" pill (matching
+  // web), shown instead of the misleading "Completed" activity-lifecycle label.
+  not_attempted: { fg: ST.warning, bg: ST.warningSoft },
+  // Results are out and graded (backend `graded: true`) — a green "GRADED" pill, matching web.
+  graded: { fg: ST.success, bg: ST.successSoft },
 };
 
 function StatusPill({ phase, label }: { phase: string; label: string }): JSX.Element {
@@ -321,6 +367,19 @@ const dayLabel = (d: Date): string => {
   if (diff === -1) return 'Yesterday';
   return `${d.getDate()} ${MON3[d.getMonth()]}`;
 };
+// Day label for the SCHEDULED start→end range: Today/Tomorrow near, else the weekday name
+// (Fri/Sat) within the week, else the date — matches the design ("Fri 9:00 AM → Sat 12:30 AM").
+const WD3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const schedDay = (d: Date): string => {
+  const diff = Math.round((startOfDay(d) - startOfDay(new Date())) / 86_400_000);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Tomorrow';
+  if (diff > 1 && diff < 7) return WD3[d.getDay()] ?? '';
+  return `${d.getDate()} ${MON3[d.getMonth()]}`;
+};
+// 24-hour "HH:MM" for the scheduled range (design shows "22:00–22:30").
+const time24 = (d: Date): string =>
+  `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 const timeLabel = (d: Date): string => {
   const ap = d.getHours() >= 12 ? 'PM' : 'AM';
   const h = d.getHours() % 12 || 12;
@@ -347,8 +406,15 @@ function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo
     };
   }
   if (a.status === 'upcoming' && start) {
+    const sameDay = !!end && startOfDay(start) === startOfDay(end);
     return {
-      text: `Starts ${dayLabel(start)} · ${timeLabel(start)}`,
+      // Same day → the day once + a time range ("Today · 22:00–22:30"). Spanning days → each end
+      // labelled ("Fri 09:00 → Sat 00:30"). No end → just the start ("Starts Today · 22:00").
+      text: !end
+        ? `Starts ${schedDay(start)} · ${time24(start)}`
+        : sameDay
+          ? `${schedDay(start)} · ${time24(start)}–${time24(end)}`
+          : `${schedDay(start)} ${time24(start)} → ${schedDay(end)} ${time24(end)}`,
       fg: tone.ink,
       bg: tone.soft,
       label: 'Scheduled',
@@ -357,36 +423,122 @@ function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo
   return null;
 }
 
-// Buttons that actually navigate somewhere (vs. informational labels like
-// "Submitted" / "Missed" / "Upcoming").
-const ACTIONABLE = ['Start', 'Resume', 'View Result'];
-
 /* ───────────────────────── Faculty activity card ───────────────────────── */
+// Features that never have a question count: Announcements (26), Projects (27), Case Studies (34).
+const NO_QUESTION_FEATURES = new Set([26, 27, 34]);
+
+// A notification's priority warrants the "IMPORTANT" badge when it's SET and not an explicit
+// low/normal level. Backend sends 1 (high) / 0 (normal); robust to string forms too (high/urgent).
+const NON_IMPORTANT_PRIORITY = new Set(['', '0', 'low', 'normal', 'medium', 'none', 'false']);
+const isImportant = (p: number | string | null): boolean =>
+  p != null && !NON_IMPORTANT_PRIORITY.has(String(p).trim().toLowerCase());
+
 export function FacultyActivity({
   a,
   added,
   onAdd,
   onAction,
+  onRead,
 }: {
   a: FacultyItem;
   added: boolean;
   onAdd: (a: FacultyItem, target: string) => void;
   onAction: (a: FacultyItem) => void;
+  /** Mark an Announcement (feature 26) as read. */
+  onRead?: (a: FacultyItem) => void;
 }): JSX.Element {
   const [picking, setPicking] = useState(false);
   const fm = featureMeta(a.featureId);
   const tone = toneOf(fm.tone);
   const Ic = Icon[fm.icon];
-  const canPlan = a.status === 'ongoing' || a.status === 'upcoming';
+  // The pill follows the ACTIVITY phase, EXCEPT two student-derived states on a completed
+  // assessment: "Unattempted" (missed it) and "Graded" (results out). The student's own
+  // "Submitted" is NOT shown — a submitted-but-still-open test reads as its activity phase
+  // ("Open · closes …"), matching web.
+  const notAttempted = !a.attempted && a.buttonPhase == null && a.status === 'completed';
+  // No "add to planner" (+) once the student has submitted — planning a done activity is
+  // pointless. Uses the raw `submitted` flag so the + drops even if a CTA (e.g. View
+  // Results) is present.
+  const canPlan = !a.submitted && (a.status === 'ongoing' || a.status === 'upcoming');
   const time = timeInfo(a, tone);
   const ring = a.status === 'ongoing' ? ST.warning : null;
   const showStatus = a.status !== 'ongoing';
 
+  // ── Case Study selection-window override ──
+  // For a case study with a non-null selection window, the card text / button / status
+  // follow the SELECTION timing (not the backend phase). Ticks every second so it flips
+  // live at the window boundaries.
+  const csWindow = a.featureId === 34 && !!a.selectionStart && !!a.selectionEnd;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!csWindow) return undefined;
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [csWindow]);
+  const csSel = ((): {
+    open: boolean;
+    timeText: string;
+    statusPhase: string;
+    statusLabel: string;
+    show: boolean;
+  } | null => {
+    if (!csWindow) return null;
+    const ss = parseDT(a.selectionStart);
+    const se = parseDT(a.selectionEnd);
+    const st = parseDT(a.start);
+    if (!ss || !se) return null;
+    // Before the window opens → Upcoming, "Selection opens …".
+    if (nowMs < ss.getTime()) {
+      return {
+        open: false,
+        timeText: `Selection opens ${schedDay(ss)} · ${time24(ss)}`,
+        statusPhase: 'upcoming',
+        statusLabel: 'Upcoming',
+        show: true,
+      };
+    }
+    // Window open → actionable picker, "Selection ends …" (no status pill).
+    if (nowMs < se.getTime()) {
+      return {
+        open: true,
+        timeText: `Selection ends ${schedDay(se)} · ${time24(se)}`,
+        statusPhase: 'ongoing',
+        statusLabel: '',
+        show: false,
+      };
+    }
+    // Window closed but the case study hasn't STARTED yet → still Upcoming, show the start time.
+    // (The backend can report "completed" here — it isn't, it just hasn't begun.)
+    if (st && nowMs < st.getTime()) {
+      return {
+        open: false,
+        timeText: `Starts ${schedDay(st)} · ${time24(st)}`,
+        statusPhase: 'upcoming',
+        statusLabel: 'Upcoming',
+        show: true,
+      };
+    }
+    // Started → the backend phase drives the card.
+    return null;
+  })();
+  const displayTime = csSel
+    ? { text: csSel.timeText, label: 'Scheduled', fg: tone.ink, bg: tone.soft, pulse: false }
+    : time;
+  const displayShowStatus = csSel ? csSel.show : showStatus;
+
   const metaBits: { icon: IconName; text: string }[] = [];
   if (a.mins != null) metaBits.push({ icon: 'clock', text: `${a.mins} min` });
-  if (a.questions != null) metaBits.push({ icon: 'docs', text: `${a.questions} Qs` });
+  // Question count only for question-based assessments. Case Studies (34), Projects (27) and
+  // Announcements (26) have no questions, and a 0 count ("0 Qs") should never render.
+  if (a.questions != null && a.questions > 0 && !NO_QUESTION_FEATURES.has(a.featureId))
+    metaBits.push({ icon: 'docs', text: `${a.questions} Qs` });
 
-  const actionable = ACTIONABLE.includes(a.action);
+  // In the open selection window the button is "Open" (actionable → navigate to the picker);
+  // otherwise the normal navigating actions style as primary.
+  const displayAction = csSel?.open ? 'Open' : a.action;
+  // Tappable only when the backend gave a button_phase (Start/Resume/View Results), or the
+  // case-study selection window is open.
+  const actionable = csSel ? csSel.open : a.buttonPhase != null;
   const actionTone = actionable ? PRIMARY : T.surfaceAlt;
   const actionColor = actionable ? inkOn(PRIMARY) : T.muted;
 
@@ -420,26 +572,89 @@ export function FacultyActivity({
         <View style={styles.headText}>
           <View style={styles.typeRow}>
             <Text style={[styles.typeText, { color: tone.ink }]}>{a.type}</Text>
-            <Text style={styles.courseText} numberOfLines={1}>
-              · {a.course}
-            </Text>
+            {/* Only show the separator + subject when there IS a subject — announcements often have
+                none, which otherwise left a dangling "·" after the type. */}
+            {a.course ? (
+              <Text style={styles.courseText} numberOfLines={1}>
+                · {a.course}
+              </Text>
+            ) : null}
           </View>
           <Text style={styles.title}>{a.title}</Text>
+          {/* Announcement body under the title, when the backend sends one. */}
+          {a.featureId === 26 && a.description ? (
+            <Text style={styles.announceBody} numberOfLines={3}>
+              {a.description}
+            </Text>
+          ) : null}
+          {/* Attachment chips — tap to open/download the file in the device handler. */}
+          {a.featureId === 26 && a.attachments.length ? (
+            <View style={styles.attachRow}>
+              {a.attachments.map((att, i) => (
+                <Touchable
+                  key={i}
+                  accessibilityLabel={`Open ${att.name}`}
+                  onPress={() => {
+                    if (ensureOnline()) void Linking.openURL(att.url).catch(() => {});
+                  }}
+                  style={styles.attachChip}
+                >
+                  <Icon.docs size={11} color={ORANGE.ink} />
+                  <Text style={styles.attachChipText} numberOfLines={1}>
+                    {att.name}
+                  </Text>
+                </Touchable>
+              ))}
+            </View>
+          ) : null}
         </View>
-        {showStatus ? <StatusPill phase={a.status} label={a.phaseLabel} /> : null}
+        {a.featureId === 26 ? (
+          // High-priority announcements get the IMPORTANT badge; the "Completed" lifecycle pill is
+          // never meaningful for a notification, so it's not shown.
+          isImportant(a.priority) ? (
+            <View style={styles.importantBadge}>
+              <View style={styles.importantDot} />
+              <Text style={styles.importantText}>IMPORTANT</Text>
+            </View>
+          ) : null
+        ) : displayShowStatus ? (
+          // Every activity phase (Upcoming / Awaiting Results / Completed …) shows as the top-right
+          // pill. For a case study in its selection window, the selection-derived status wins over
+          // the backend phase (which can wrongly say "completed" before it starts).
+          <StatusPill
+            phase={
+              csSel
+                ? csSel.statusPhase
+                : a.graded
+                  ? 'graded'
+                  : notAttempted
+                    ? 'not_attempted'
+                    : a.status
+            }
+            label={
+              csSel
+                ? csSel.statusLabel
+                : a.graded
+                  ? 'Graded'
+                  : notAttempted
+                    ? 'Unattempted'
+                    : a.phaseLabel
+            }
+          />
+        ) : null}
       </View>
 
       {/* time pill */}
-      {time ? (
-        <View style={[styles.timePill, { backgroundColor: time.bg }]}>
-          {time.pulse ? (
-            <PulseDot size={9} color={time.fg} />
+      {displayTime ? (
+        <View style={[styles.timePill, { backgroundColor: displayTime.bg }]}>
+          {displayTime.pulse ? (
+            <PulseDot size={9} color={displayTime.fg} />
           ) : (
-            <Icon.clock size={15} color={time.fg} />
+            <Icon.clock size={15} color={displayTime.fg} />
           )}
           <View style={styles.flex1}>
-            <Text style={[styles.timeLabel, { color: time.fg }]}>{time.label}</Text>
-            <Text style={[styles.timeText, { color: time.fg }]}>{time.text}</Text>
+            <Text style={[styles.timeLabel, { color: displayTime.fg }]}>{displayTime.label}</Text>
+            <Text style={[styles.timeText, { color: displayTime.fg }]}>{displayTime.text}</Text>
           </View>
         </View>
       ) : null}
@@ -456,9 +671,13 @@ export function FacultyActivity({
               </View>
             );
           })}
+          {/* Faculty name follows the meta chips inline (per design); truncates so a long name
+              doesn't break the row. */}
           <View style={styles.fromWrap}>
             <Icon.user size={11} color={T.mutedSoft} />
-            <Text style={styles.fromText}>{a.from}</Text>
+            <Text style={styles.fromText} numberOfLines={1}>
+              {a.from}
+            </Text>
           </View>
         </View>
         <View style={styles.actions}>
@@ -473,12 +692,36 @@ export function FacultyActivity({
               </Touchable>
             )
           ) : null}
-          <Touchable
-            onPress={() => onAction(a)}
-            style={[styles.actionBtn, { backgroundColor: actionTone }]}
-          >
-            <Text style={[styles.actionText, { color: actionColor }]}>{a.action}</Text>
-          </Touchable>
+          {a.featureId === 26 ? (
+            // Announcements: "Read" opens the full-view popup (title + description) and marks it
+            // seen. After reading it's a muted "Read ✓" that still re-opens the popup.
+            a.isRead ? (
+              <Touchable
+                onPress={() => onRead?.(a)}
+                style={[styles.actionBtn, { backgroundColor: T.surfaceAlt }]}
+              >
+                <Icon.check size={13} color={ST.success} />
+                <Text style={[styles.actionText, { color: T.muted }]}>Read</Text>
+              </Touchable>
+            ) : (
+              <Touchable
+                onPress={() => onRead?.(a)}
+                style={[styles.actionBtn, { backgroundColor: PRIMARY }]}
+              >
+                <Text style={[styles.actionText, { color: inkOn(PRIMARY) }]}>Read</Text>
+              </Touchable>
+            )
+          ) : actionable ? (
+            // Show a button ONLY when there's a real action (Start/Resume/View Results/Open).
+            // Non-actionable cards (Upcoming/Awaiting Results/Completed) show only the top pill —
+            // never the student phase ("Not Attempted" / "Submitted").
+            <Touchable
+              onPress={() => onAction(csSel?.open ? { ...a, action: 'Open' } : a)}
+              style={[styles.actionBtn, { backgroundColor: actionTone }]}
+            >
+              <Text style={[styles.actionText, { color: actionColor }]}>{displayAction}</Text>
+            </Touchable>
+          ) : null}
         </View>
       </View>
 
@@ -656,6 +899,44 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
   },
 
+  /* announcement (feature 26) */
+  importantBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 3,
+    paddingHorizontal: 9,
+    borderRadius: 999,
+    backgroundColor: ORANGE.soft,
+    flexShrink: 0,
+  },
+  importantDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: ORANGE.ink },
+  importantText: {
+    fontSize: 10,
+    fontFamily: FONTS.monoBold,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    color: ORANGE.ink,
+  },
+  announceBody: {
+    fontSize: 12,
+    color: T.muted,
+    marginTop: 4,
+    lineHeight: lh(12, 1.4),
+  },
+  attachRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 7 },
+  attachChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    maxWidth: '100%',
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    borderRadius: 7,
+    backgroundColor: ORANGE.soft,
+  },
+  attachChipText: { flexShrink: 1, fontSize: 11, fontFamily: FONTS.monoMedium, color: ORANGE.ink },
+
   /* card */
   card: {
     borderWidth: 1,
@@ -731,8 +1012,8 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   metaChipText: { fontSize: 10.5, fontFamily: FONTS.monoMedium, color: T.muted },
-  fromWrap: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  fromText: { fontSize: 10.5, color: T.mutedSoft },
+  fromWrap: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1, minWidth: 0 },
+  fromText: { fontSize: 10.5, color: T.mutedSoft, flexShrink: 1 },
   actions: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 7 },
   addedPill: {
     width: 32,

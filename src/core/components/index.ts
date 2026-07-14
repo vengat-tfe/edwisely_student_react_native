@@ -16,5 +16,6 @@ export { GlobalErrorHost } from './GlobalErrorHost';
 export { ToastHost } from './ToastHost';
 export { DialogHost } from './DialogHost';
 export { LoaderHost } from './LoaderHost';
+export { NotificationBanner } from './NotificationBanner';
 export { WebViewScreen } from './WebViewScreen';
 export { DateTimeModal } from './DateTimeModal';
