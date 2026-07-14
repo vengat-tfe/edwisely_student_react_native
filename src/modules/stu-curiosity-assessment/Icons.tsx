@@ -90,4 +90,17 @@ export const Icon = {
       {s('M12 11v5M12 8h.01', c, sw)}
     </>
   )),
+  helpCircle: make((c, sw) => (
+    <>
+      <Circle cx={12} cy={12} r={9} stroke={c} strokeWidth={sw} />
+      {s('M9.5 9a2.5 2.5 0 014.7 1.2c0 1.7-2.2 2.1-2.2 3.6', c, sw)}
+      {s('M12 17h.01', c, sw)}
+    </>
+  )),
+  lightbulb: make((c, sw) => (
+    <>
+      {s('M9 18h6M10 21h4', c, sw)}
+      {s('M12 2a7 7 0 00-4 12.7c.6.5 1 1.2 1 2.3h6c0-1.1.4-1.8 1-2.3A7 7 0 0012 2z', c, sw)}
+    </>
+  )),
 };

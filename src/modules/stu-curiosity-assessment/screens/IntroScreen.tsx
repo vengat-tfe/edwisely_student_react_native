@@ -1,11 +1,12 @@
 // Intro — details + instructions before starting (prototype "Intro").
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
+import { showToast } from '@core/utils';
 
 import { Eyebrow, HeroBackground, cardStyle } from '../components';
 import { useCuriosityAttemptPreview } from '../hooks/useStuCuriosityAssessment';
@@ -14,6 +15,7 @@ import { FONTS, PRIMARY, ST, T } from '../theme';
 import type { StuCuriosityAssessmentStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<StuCuriosityAssessmentStackParamList, 'Intro'>;
+type Route = RouteProp<StuCuriosityAssessmentStackParamList, 'Intro'>;
 
 const STEPS = [
   {
@@ -40,11 +42,23 @@ const STEPS = [
 
 export const IntroScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
+  const { params } = useRoute<Route>();
   const insets = useSafeAreaInsets();
-  const { data, isLoading } = useCuriosityAttemptPreview();
+  const { data, isLoading, isError, error } = useCuriosityAttemptPreview(params.assessmentId);
   const [agreed, setAgreed] = useState(false);
+  const redirectedRef = useRef(false);
 
-  if (isLoading || !data) {
+  // An invalid/expired id (403/404/409) — block the screen and bounce back
+  // instead of the global error popup, same pattern as the live/results calls.
+  useEffect(() => {
+    if (isError && !redirectedRef.current) {
+      redirectedRef.current = true;
+      showToast(typeof error.details === 'string' ? error.details : 'Something went wrong.');
+      navigation.goBack();
+    }
+  }, [isError, error, navigation]);
+
+  if (isError || isLoading || !data) {
     return (
       <View style={styles.screen}>
         <Loader
@@ -60,7 +74,7 @@ export const IntroScreen = (): JSX.Element => {
   // until a real endpoint provides them.
   const details: { icon: (p: IconProps) => JSX.Element; label: string; value: string }[] = [
     { icon: Icon.book, label: 'Questions', value: `${data.question_count} to ask` },
-    { icon: Icon.clock, label: 'Est. time', value: `${data.timelimit} min` },
+    { icon: Icon.clock, label: 'Est. time', value: `${Math.round(data.timelimit / 60)} min` },
     { icon: Icon.refresh, label: 'Attempt', value: '' },
     { icon: Icon.trophy, label: 'Best score', value: '' },
   ];

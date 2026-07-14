@@ -115,18 +115,102 @@ export interface CuriosityQuestionResult {
   depth: number;
   /** Bloom's taxonomy level, 1-6. */
   bloom: number;
-  /** Coaching hint for the next question — shown only in Results. */
-  nudge: string;
-  /** A stronger rewrite of this question — shown only in Results. */
-  stronger: string;
+  /** Coaching hint for the next question — shown only in Results. `null`
+   *  until the worker's end-pass has generated it. */
+  nudge: string | null;
+  /** A stronger rewrite of this question — shown only in Results. `null`
+   *  until the worker's end-pass has generated it. */
+  stronger: string | null;
+  /** Topic tag — results-only, and only once the worker's end-pass has tagged
+   *  the question (absent/blank until then). */
+  topicName?: string;
+  /** This question's rank among the whole class's questions — only set on the
+   *  single question `topic_analytics.highlights.best_question` names. */
+  classRank?: number;
 }
 
 export type CuriosityAttemptReason = 'time' | 'ended' | 'questions';
 
+// Observed values include GTopic/GSubTopic/GGrandTopic (and possibly more) —
+// not a closed set, so keep this a plain string rather than a strict union.
+export type CuriosityTopicType = string;
+
+interface CuriosityTopicRef {
+  topic_id: number;
+  topic_type: CuriosityTopicType;
+  topic_name: string;
+}
+
+/** A topic compared between this student and the class, e.g. the results
+ *  head's `strongest_topic` / `needs_work_topic` highlight. */
+export interface CuriosityTopicDelta extends CuriosityTopicRef {
+  my_avg: number;
+  class_avg: number;
+  delta: number;
+}
+
+export interface CuriosityTopicBestQuestion {
+  question_id: number;
+  topic_name: string | null;
+  score: number;
+  text: string;
+  class_rank: number;
+}
+
+/** One topic this student explored, with a class comparison — the
+ *  `topic_analytics.topics[]` rows on `GET /getCuriosityResults`. `class_avg_composite`/
+ *  `delta_vs_class` can be `null` when the class doesn't have enough data yet
+ *  (seen on `me.class_avg_composite` in real responses — guard the same way here). */
+export interface CuriosityTopicStat extends CuriosityTopicRef {
+  explored: boolean;
+  my_questions_count: number;
+  my_avg_composite: number;
+  my_avg_relevance: number;
+  my_avg_depth: number;
+  my_highest_bloom: number;
+  class_avg_composite: number | null;
+  delta_vs_class: number | null;
+  my_best_question: { question_id: number; score: number; text: string } | null;
+}
+
+/** A topic this student never asked about. The id/type/name triple is the only
+ *  part the API doc guarantees — `class_asked_count`/`class_avg` are optional
+ *  extras the prototype shows but aren't in the documented schema; guard for
+ *  their absence rather than assuming the backend always sends them. */
+export interface CuriosityUnexploredTopic extends CuriosityTopicRef {
+  class_asked_count?: number;
+  class_avg?: number | null;
+}
+
+/** Self-view topic analytics folded into `GET /getCuriosityResults` (own
+ *  questions by topic + class comparison + unexplored topics). `topics` is
+ *  empty until the worker's end-pass tags the questions — same readiness gate
+ *  as `coach_takeaway`/`nudge`/`stronger_rewrite`. */
+export interface CuriosityTopicAnalytics {
+  me: {
+    questions_submitted: number;
+    questions_cap: number;
+    overall_composite: number;
+    /** `null` when the class doesn't have enough submissions yet to average. */
+    class_avg_composite: number | null;
+    topics_explored: number;
+    topics_covered: number;
+  };
+  highlights: {
+    strongest_topic: CuriosityTopicDelta | null;
+    needs_work_topic: CuriosityTopicDelta | null;
+    best_question: CuriosityTopicBestQuestion | null;
+  };
+  topics: CuriosityTopicStat[];
+  unexplored_topics: CuriosityUnexploredTopic[];
+}
+
 /** One scored question WITH coaching, from the real `GET /getCuriosityResults`
  *  endpoint (FRONTEND_HANDOFF_FINAL.md §2.4) — the only place `nudge` +
  *  `stronger_rewrite` are returned. `top_question` is unreliable (always 0 in
- *  practice) — use `best_submission_id` on `CuriosityResults` instead. */
+ *  practice) — use `best_submission_id` on `CuriosityResults` instead.
+ *  `topic_id`/`topic_type`/`topic_name` arrive together with the coaching
+ *  fields (worker end-pass) — may be absent before that. */
 export interface CuriosityResultQuestion {
   id: number;
   question_number: number;
@@ -136,12 +220,18 @@ export interface CuriosityResultQuestion {
   blooms_score: number;
   score: number;
   verdict: string;
-  nudge: string;
-  stronger_rewrite: string;
+  /** `null` until the worker's end-pass has generated coaching for this question. */
+  nudge: string | null;
+  /** `null` until the worker's end-pass has generated coaching for this question. */
+  stronger_rewrite: string | null;
   top_question: number;
+  topic_id?: number;
+  topic_type?: CuriosityTopicType;
+  topic_name?: string;
 }
 
-/** Raw response from the real `GET /getCuriosityResults` endpoint. */
+/** Raw response from the real `GET /getCuriosityResults` endpoint.
+ *  `topic_analytics` is optional/`undefined` until the worker's end-pass runs. */
 export interface CuriosityResults {
   name: string;
   description: string;
@@ -152,10 +242,12 @@ export interface CuriosityResults {
   blooms_avg: number;
   total_score: number;
   best_submission_id: number;
-  coach_takeaway: string;
+  /** `null` until the worker's end-pass has generated the session takeaway. */
+  coach_takeaway: string | null;
   faculty_feedback: string | null;
   time_elapsed_seconds: number;
   questions: CuriosityResultQuestion[];
+  topic_analytics?: CuriosityTopicAnalytics;
 }
 
 export type StuCuriosityAssessmentStackParamList = {

@@ -35,9 +35,10 @@ interface Envelope<T> {
   data: T;
 }
 
-// Hardcoded while assessment selection isn't wired up yet — change this to
-// point the Intro screen at a different assessment.
-const cur_assessment_id = 33;
+// Hardcoded while `getResults` has no id source of its own yet (the Intro
+// screen now gets a real id via route params — see getAttemptPreview above).
+// Change this to point Results at a different assessment.
+const cur_assessment_id = 78;
 
 const ASSESSMENT_ID = 'sqli-primer';
 
@@ -133,11 +134,12 @@ const ASSESSMENT: CuriosityAssessmentDetail = {
 };
 
 export const stuCuriosityAssessmentApi = {
-  /** Real call — GET /getCuriosityAttempt?id=<cur_assessment_id>&mode=preview. */
-  getAttemptPreview: (): Promise<CuriosityAttemptPreview> =>
+  /** Real call — GET /getCuriosityAttempt?id=<id>&mode=preview. `id` is the real
+   *  activity id (e.g. Activity Wall's `activity_id` for feature_id 44). */
+  getAttemptPreview: (id: number): Promise<CuriosityAttemptPreview> =>
     be
       .get<Envelope<CuriosityAttemptPreview>>('/getCuriosityAttempt', {
-        params: { id: cur_assessment_id, mode: 'preview' },
+        params: { id, mode: 'preview' },
       })
       .then((res) => res.data),
 

@@ -303,6 +303,24 @@ export const BloomDots = ({ level }: { level: number }): JSX.Element => (
   </View>
 );
 
+// ── delta arrow (▲/▼ via the shared arrowUp icon, never a text glyph) ──────
+export const DeltaArrow = ({
+  value,
+  size = 10,
+  color,
+}: {
+  value: number;
+  size?: number;
+  /** Override the default success/danger tint — e.g. white on a colored hero. */
+  color?: string;
+}): JSX.Element => (
+  <Icon.arrowUp
+    size={size}
+    color={color ?? (value >= 0 ? ST.success : ST.danger)}
+    style={{ transform: [{ rotate: value >= 0 ? '0deg' : '180deg' }] }}
+  />
+);
+
 // ── expandable question card ────────────────────────────────────────────────
 export interface QCardQuestion {
   id: number;
@@ -313,8 +331,12 @@ export interface QCardQuestion {
   relevance: number;
   depth: number;
   bloom: number;
-  nudge: string;
-  stronger: string;
+  nudge: string | null;
+  stronger: string | null;
+  /** Topic tag — results-only, absent until the worker end-pass tags it. */
+  topicName?: string;
+  /** This question's rank among the class's questions (best question only). */
+  classRank?: number;
 }
 
 export const QCard = ({
@@ -346,10 +368,24 @@ export const QCard = ({
         </View>
         <View style={styles.qBody}>
           <Text style={styles.qText}>{q.text}</Text>
-          {q.top ? (
-            <View style={styles.topBadge}>
-              <Icon.trophy size={10} color={PRIMARY.solid} />
-              <Text style={styles.topBadgeText}>TOP QUESTION</Text>
+          {q.topicName || q.top || q.classRank ? (
+            <View style={styles.qBadgeRow}>
+              {q.topicName ? (
+                <Chip bg={T.surfaceAlt} color={T.muted} mono>
+                  {q.topicName.toUpperCase()}
+                </Chip>
+              ) : null}
+              {q.top ? (
+                <View style={styles.topBadge}>
+                  <Icon.trophy size={10} color={PRIMARY.solid} />
+                  <Text style={styles.topBadgeText}>TOP QUESTION</Text>
+                </View>
+              ) : null}
+              {q.classRank ? (
+                <Chip bg={ST.successSoft} color={ST.success} mono>
+                  #{q.classRank} IN CLASS
+                </Chip>
+              ) : null}
             </View>
           ) : null}
         </View>
@@ -372,7 +408,7 @@ export const QCard = ({
             <MetricBar label="Depth" value={q.depth} />
             <BloomDots level={q.bloom} />
           </View>
-          {coaching ? (
+          {coaching && q.nudge ? (
             <>
               <Eyebrow style={{ marginTop: 16 }}>Coach</Eyebrow>
               <View
@@ -387,6 +423,10 @@ export const QCard = ({
                   {q.nudge}
                 </Text>
               </View>
+            </>
+          ) : null}
+          {coaching && q.stronger ? (
+            <>
               <Eyebrow style={{ marginTop: 16 }}>Stronger phrasing</Eyebrow>
               <View style={cardStyle({ backgroundColor: T.surfaceAlt, marginTop: 9 })}>
                 <Text style={styles.strongerText}>&ldquo;{q.stronger}&rdquo;</Text>
@@ -816,12 +856,11 @@ const styles = StyleSheet.create({
   qIndexText: { fontFamily: FONTS.monoBold, fontSize: 11.5, fontWeight: '700' },
   qBody: { flex: 1, minWidth: 0 },
   qText: { fontSize: 14, color: T.ink, lineHeight: 19.6, fontFamily: FONTS.sansMedium },
+  qBadgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 },
   topBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    marginTop: 6,
-    alignSelf: 'flex-start',
     backgroundColor: PRIMARY.soft,
     paddingVertical: 2,
     paddingHorizontal: 7,

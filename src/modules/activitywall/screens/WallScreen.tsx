@@ -150,10 +150,17 @@ export function WallScreen(): JSX.Element {
     setSearch('');
   };
 
-  // Open the activity in its own flow. Subjective (feature 3) and Case Studies
-  // (feature 34) are wired; other features toast until their flows exist.
+  // Open the activity in its own flow. Subjective (feature 3), Case Studies
+  // (feature 34), and Curiosity Assessment (feature 44) are wired; other
+  // features toast until their flows exist.
   const onAction = (a: FacultyItem): void => {
-    const actionable = a.action === 'Start' || a.action === 'Resume' || a.action === 'View Result';
+    const actionable =
+      a.action === 'Start' ||
+      a.action === 'Resume' ||
+      a.action === 'View Result' ||
+      // 'Open' is Curiosity Assessment's CTA today (its raw payload doesn't map
+      // onto the shared `phase` enum yet — see activityWallApi's `actionFor`).
+      a.action === 'Open';
     if (!actionable) {
       showToast(a.phaseLabel || a.action);
       return;
@@ -178,6 +185,15 @@ export function WallScreen(): JSX.Element {
       parent?.navigate('casestudy', {
         screen: 'CaseStudy',
         params: { assignmentId: a.activityId },
+      });
+      return;
+    }
+    if (a.featureId === 44) {
+      // Intro reads the real assessment id from route params (see
+      // stu-curiosity-assessment's IntroScreen + getAttemptPreview).
+      parent?.navigate('stu-curiosity-assessment', {
+        screen: 'Intro',
+        params: { assessmentId: String(a.activityId) },
       });
       return;
     }

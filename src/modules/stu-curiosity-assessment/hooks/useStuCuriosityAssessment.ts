@@ -7,6 +7,7 @@ import type { ApiError } from '@core/api';
 import { stuCuriosityAssessmentApi } from '../services/stuCuriosityAssessmentApi';
 import type {
   CuriosityAttemptLive,
+  CuriosityAttemptPreview,
   CuriosityGradedQuestion,
   CuriosityResults,
   CuriositySubmitReason,
@@ -16,16 +17,23 @@ import type {
 export const stuCuriosityAssessmentKeys = {
   all: ['stuCuriosityAssessment'] as const,
   inbox: () => [...stuCuriosityAssessmentKeys.all, 'inbox'] as const,
-  preview: () => [...stuCuriosityAssessmentKeys.all, 'preview'] as const,
+  preview: (id: string) => [...stuCuriosityAssessmentKeys.all, 'preview', id] as const,
   live: (id: string) => [...stuCuriosityAssessmentKeys.all, 'live', id] as const,
   results: () => [...stuCuriosityAssessmentKeys.all, 'results'] as const,
 };
 
-/** Real preview call behind the Intro screen (GET /getCuriosityAttempt?mode=preview). */
-export const useCuriosityAttemptPreview = () =>
-  useQuery({
-    queryKey: stuCuriosityAssessmentKeys.preview(),
-    queryFn: stuCuriosityAssessmentApi.getAttemptPreview,
+/** Real preview call behind the Intro screen (GET /getCuriosityAttempt?mode=preview).
+ *  `assessmentId` is the real activity id the caller navigated in with (e.g.
+ *  Activity Wall's `activity_id`). `silent` + `retry:false`: an invalid/expired
+ *  id (403/404/409) is handled inline by the Intro screen instead of the global
+ *  error popup — same pattern as the live/results calls. */
+export const useCuriosityAttemptPreview = (assessmentId: string) =>
+  useQuery<CuriosityAttemptPreview, ApiError>({
+    queryKey: stuCuriosityAssessmentKeys.preview(assessmentId),
+    queryFn: () => stuCuriosityAssessmentApi.getAttemptPreview(Number(assessmentId)),
+    enabled: Boolean(assessmentId),
+    retry: false,
+    meta: { silent: true },
   });
 
 /** Real live call behind the Assessment screen (GET /getCuriosityAttempt?mode=live) —
