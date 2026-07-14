@@ -1,6 +1,6 @@
 // Objective test endpoints (OBJECTIVE_TEST_API_HANDOFF). Three separate API-gateway
-// hosts, each with /test (staging) + /prod (production) stages — bound via
-// apiFor(pickByEnv(...)) so the Bearer token + in-body-error → ApiError + global
+// hosts; the stage (test/prod) comes from environments.ts (env.environment.appEnvironment) —
+// bound via apiFor(...) so the Bearer token + in-body-error → ApiError + global
 // offline/error handling still apply (modules never touch raw axios). DTO→VM mapping
 // happens here so screens stay thin; mappers are null-safe (they run inside the
 // query promise chain — a raw throw would surface as a confusing "unknown" error).
@@ -8,7 +8,7 @@ import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 
 import { apiFor } from '@core/api';
-import { pickByEnv } from '@core/config/env';
+import { env } from '@core/config/env';
 
 import type { ObjComputed } from '../results/compute';
 import type {
@@ -36,14 +36,10 @@ export interface ObjResultVM {
   showAnswers: ObjShowAnswers;
 }
 
-// One gateway host, both stages. Endpoint paths are relative to this base.
+// One gateway host per id; the stage (test/prod) is the single source in environments.ts
+// (env.environment.appEnvironment). Endpoint paths are relative to this base.
 const host = (id: string) =>
-  apiFor(
-    pickByEnv({
-      staging: `https://${id}.execute-api.ap-south-1.amazonaws.com/test`,
-      production: `https://${id}.execute-api.ap-south-1.amazonaws.com/prod`,
-    }),
-  );
+  apiFor(`https://${id}.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`);
 
 const core = host('3zvffaau81'); // details · questions · per-answer save · final submission
 const tabswitchHost = host('w6roc55k78'); // tab-switch log
