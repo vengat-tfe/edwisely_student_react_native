@@ -28,6 +28,7 @@ import practiceTestsModule from '@modules/practice-tests';
 import profileModule from '@modules/profile';
 import projectsModule from '@modules/projects';
 import sampleModule from '@modules/sample';
+import stuCuriosityAssessmentModule from '@modules/stu-curiosity-assessment';
 import subjectiveModule from '@modules/subjective';
 import timetableModule from '@modules/timetable';
 
@@ -57,5 +58,6 @@ export const ALL_MODULES: ModuleDefinition[] = [
   activitywallModule,
   helpModule,
   practiceTestsModule,
+  stuCuriosityAssessmentModule,
   sampleModule,
 ];
