@@ -51,6 +51,21 @@ import type {
 
 type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentTest'>;
 
+// Upright syntax theme: the code editor overlays a TRANSPARENT (upright) TextInput on
+// top of the syntax-highlighted layer. atomOneDark renders comments/quotes in ITALIC,
+// whose glyph advances differ from the upright input on Android — so on a comment line
+// (e.g. `// Your solution here`) a tap lands on the wrong character and edits corrupt the
+// wrong text. Upright code lines align 1:1 and work fine. Stripping `fontStyle: italic`
+// keeps the highlighter metrically identical to the input, so taps/caret land correctly.
+const UPRIGHT_SYNTAX_STYLE = Object.fromEntries(
+  Object.entries(CodeEditorSyntaxStyles.atomOneDark).map(([key, val]) => [
+    key,
+    val && typeof val === 'object' && (val as { fontStyle?: string }).fontStyle
+      ? { ...val, fontStyle: 'normal' as const }
+      : val,
+  ]),
+) as typeof CodeEditorSyntaxStyles.atomOneDark;
+
 // ─── helpers ────────────────────────────────────────────────────────────────
 
 // ─── sub-components (defined outside to avoid remounting on parent re-render) ─
@@ -316,7 +331,7 @@ const CodePane = memo(function CodePane({
         <CodeEditor
           key={resetKey}
           language={LANG_TO_HIGHLIGHT[selectedLang] ?? 'javascript'}
-          syntaxStyle={CodeEditorSyntaxStyles.atomOneDark}
+          syntaxStyle={UPRIGHT_SYNTAX_STYLE}
           showLineNumbers
           initialValue={code}
           onChange={onChangeCode}
