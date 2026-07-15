@@ -455,7 +455,14 @@ export function FacultyActivity({
   // assessment: "Unattempted" (missed it) and "Graded" (results out). The student's own
   // "Submitted" is NOT shown — a submitted-but-still-open test reads as its activity phase
   // ("Open · closes …"), matching web.
-  const notAttempted = !a.attempted && a.buttonPhase == null && a.status === 'completed';
+  // Projects are exempt: a completed project always reads "Completed" (never "Unattempted")
+  // and stays openable for its final state/feedback (see the actionable override below).
+  const notAttempted =
+    !a.attempted && a.buttonPhase == null && a.status === 'completed' && a.featureId !== 27;
+  // Projects: the backend's "Awaiting Results" phase reads as "Completed" on the wall — the
+  // student's work is done (grading happens later), so the pill shows a settled "Completed"
+  // instead of "Awaiting Results". Display-only; the real activity_phase is unchanged.
+  const projectDone = a.featureId === 27 && a.status === 'awaiting_results';
   // No "add to planner" (+) once the student has submitted — planning a done activity is
   // pointless. Uses the raw `submitted` flag so the + drops even if a CTA (e.g. View
   // Results) is present.
@@ -534,11 +541,17 @@ export function FacultyActivity({
     metaBits.push({ icon: 'docs', text: `${a.questions} Qs` });
 
   // In the open selection window the button is "Open" (actionable → navigate to the picker);
-  // otherwise the normal navigating actions style as primary.
-  const displayAction = csSel?.open ? 'Open' : a.action;
+  // otherwise the normal navigating actions style as primary. Projects (27) always read
+  // "Open" — the detail screen owns start/resume/view, so the wall CTA is a single "Open"
+  // regardless of the backend button_phase_label (Start Test / Resume Test).
+  const displayAction = csSel?.open || a.featureId === 27 ? 'Open' : a.action;
   // Tappable only when the backend gave a button_phase (Start/Resume/View Results), or the
-  // case-study selection window is open.
-  const actionable = csSel ? csSel.open : a.buttonPhase != null;
+  // case-study selection window is open. A Project is ALWAYS openable regardless of phase
+  // (open / awaiting_results / completed) — a project card may carry no backend button_phase,
+  // but its detail screen always shows the current state (group/mentor, submissions,
+  // feedback/grade). The CTA reads "Open" (displayAction) and loads get_project_details.
+  const projectOpenable = a.featureId === 27;
+  const actionable = csSel ? csSel.open : a.buttonPhase != null || projectOpenable;
   const actionTone = actionable ? PRIMARY : T.surfaceAlt;
   const actionColor = actionable ? inkOn(PRIMARY) : T.muted;
 
@@ -629,7 +642,9 @@ export function FacultyActivity({
                   ? 'graded'
                   : notAttempted
                     ? 'not_attempted'
-                    : a.status
+                    : projectDone
+                      ? 'completed'
+                      : a.status
             }
             label={
               csSel
@@ -638,7 +653,9 @@ export function FacultyActivity({
                   ? 'Graded'
                   : notAttempted
                     ? 'Unattempted'
-                    : a.phaseLabel
+                    : projectDone
+                      ? 'Completed'
+                      : a.phaseLabel
             }
           />
         ) : null}
