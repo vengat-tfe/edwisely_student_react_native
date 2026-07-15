@@ -171,11 +171,15 @@ Pick the **brand** (e.g. `alliance`, `edwisely`) and **environment** (`staging` 
 in **one command**, then build. `npm run flavor` sets both — it copies the brand into
 `current-brand/` **and** writes `APP_BRAND` / `APP_ENV` into `.env`, which Metro, prebuild,
 **and Xcode/Android Studio all read** — so no `set` / `export` / `$env:` prefixes needed.
+So it also works from an Xcode Archive or an Android Studio signed build.
 
 ```bash
-# 1. select the flavor (re-run only when switching brand or environment)
-npm run flavor alliance production      # e.g. edwisely staging, alliance staging, …
-npm run flavor:show                     # confirm what's active → brand=alliance env=production
+# 1. select flavor (it writes APP_BRAND + APP_ENV into .env, copies the brand)
+npm run flavor <brand> <staging|production>
+# npm run flavor alliance production e.g. edwisely staging, alliance staging, …
+
+npm run flavor:show    # confirm what's active → brand=alliance env=production
+
 
 # 2. regenerate the native projects for that flavor
 npx expo prebuild --clean
