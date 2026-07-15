@@ -191,9 +191,21 @@ apiClient.interceptors.response.use(
         (serverMessage !== undefined &&
           /invalid token|log ?in again|token is missing/i.test(serverMessage));
       if (isAuthError) {
+        const original = response.config as RetriableConfig;
+        // Some module APIs are scoped to a DIFFERENT host via apiFor (e.g. the
+        // dashboard Lambda gateways) and can 401/403 for reasons unrelated to this
+        // app's own session (wrong authorizer, etc). Only the main backend's 401
+        // means "this session is invalid" — a foreign host's 401 must not refresh
+        // or log out a perfectly valid session.
+        const isMainBackend = (original.baseURL ?? apiClient.defaults.baseURL) === env.apiBaseUrl;
+        if (!isMainBackend) {
+          logger.api(
+            `⚠ AUTH 401 (in-body, foreign host) ${method} ${fullUrl(config)} → not a session failure`,
+          );
+          throw apiErrorFromStatus(401, serverMessage);
+        }
         // On 401, try a token refresh + retry the original request ONCE; only log
         // the user out if the refresh fails.
-        const original = response.config as RetriableConfig;
         logger.api(
           `⚠ AUTH 401 (in-body) ${method} ${fullUrl(config)} → ${original._retry ? 'already retried, logging out' : 'triggering refresh'}`,
         );
@@ -228,12 +240,21 @@ apiClient.interceptors.response.use(
       message: error.message,
       responseBody: error.response?.data,
     });
+    const isMainBackend = (original?.baseURL ?? apiClient.defaults.baseURL) === env.apiBaseUrl;
     if (error.response?.status === 401) {
       logger.api(
-        `⚠ AUTH 401 (http) ${method} ${url} → ${original?._retry ? 'already retried, logging out' : original ? 'triggering refresh' : 'no config, cannot retry'}`,
+        `⚠ AUTH 401 (http${isMainBackend ? '' : ', foreign host'}) ${method} ${url} → ${
+          !isMainBackend
+            ? 'not a session failure'
+            : original?._retry
+              ? 'already retried, logging out'
+              : original
+                ? 'triggering refresh'
+                : 'no config, cannot retry'
+        }`,
       );
     }
-    if (error.response?.status === 401 && original && !original._retry) {
+    if (error.response?.status === 401 && isMainBackend && original && !original._retry) {
       original._retry = true;
       const tokens = await refreshTokens();
       if (tokens) {

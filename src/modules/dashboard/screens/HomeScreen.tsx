@@ -75,6 +75,7 @@ const ROUTE: Record<string, string> = {
   quizzes: 'practice-tests',
   profile: 'profile',
   help: 'help',
+  mentoring: 'mentoring',
 };
 
 // Which Home section(s) a visit to a given target can change → refetched (silently) ONLY

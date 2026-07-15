@@ -1,0 +1,1047 @@
+// Mentoring hub — 1:1 with the prototype's MentoringHub() (+ its App() sheet wiring).
+import { useState } from 'react';
+import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { ApiError } from '@core/api';
+import { EmptyState, ErrorState, Loader, Screen, Touchable } from '@core/components';
+import { showToast } from '@core/utils';
+
+import { addToDeviceCalendar } from '../calendarExport';
+import type { PickedFile } from '../pickers';
+import {
+  Card,
+  Chip,
+  Header,
+  Icon,
+  MentorCard,
+  MentorHistorySheet,
+  MeetingCard,
+  RequestSheet,
+  RescheduleSheet,
+  SubHead,
+  TaskRow,
+  TaskSheet,
+  Tabs,
+} from '../components';
+import {
+  useAckNudge,
+  useAddTaskUpdate,
+  useGrowth,
+  useMarkTaskDone,
+  useMentor,
+  useMentorHistory,
+  useMentorSlots,
+  useMentoringFeed,
+  useMentoringMeetings,
+  useMentoringTasks,
+  useRequestMeeting,
+  useRescheduleMeeting,
+  useSubmitTask,
+  useTerms,
+} from '../hooks/useMentoring';
+import { C, FONTS, ST, T, feedMeta } from '../theme';
+import type {
+  FeedItem,
+  GrowthSummary,
+  Meeting,
+  MentorProfile,
+  MentoringStackParamList,
+  MentoringTask,
+  RequestMeetingInput,
+  SlotSelection,
+  Term,
+} from '../types';
+
+type Nav = NativeStackNavigationProp<MentoringStackParamList>;
+type TabKey = 'overview' | 'tasks' | 'meetings' | 'growth';
+type MeetingModeFilter = 'all' | '1:1' | 'group' | 'parent';
+
+const HIST_TYPES: { id: MeetingModeFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: '1:1', label: '1:1' },
+  { id: 'group', label: 'Group' },
+  { id: 'parent', label: 'Parent' },
+];
+
+export const MentoringHomeScreen = (): JSX.Element => {
+  const navigation = useNavigation<Nav>();
+  const insets = useSafeAreaInsets();
+
+  const mentorQ = useMentor();
+  const historyQ = useMentorHistory();
+  const slotsQ = useMentorSlots();
+  const tasksQ = useMentoringTasks();
+  const meetingsQ = useMentoringMeetings();
+  const feedQ = useMentoringFeed();
+  const growthQ = useGrowth();
+  // Real per-student semesters — not blocking (many students have none tagged yet).
+  const termsQ = useTerms();
+
+  const markDone = useMarkTaskDone();
+  const addUpdate = useAddTaskUpdate();
+  const submitTask = useSubmitTask();
+  const requestMeeting = useRequestMeeting();
+  const rescheduleMeeting = useRescheduleMeeting();
+  const ackNudge = useAckNudge();
+
+  const [tab, setTab] = useState<TabKey>('overview');
+  const [histOpen, setHistOpen] = useState(false);
+  const [term, setTerm] = useState('all');
+  const [mtype, setMtype] = useState<MeetingModeFilter>('all');
+  const [taskTerm, setTaskTerm] = useState('all');
+  const [openTaskId, setOpenTaskId] = useState<string | null>(null);
+  const [requestOpen, setRequestOpen] = useState(false);
+  const [rescheduleMt, setRescheduleMt] = useState<Meeting | null>(null);
+
+  const ready =
+    mentorQ.data &&
+    historyQ.data &&
+    slotsQ.data &&
+    tasksQ.data &&
+    meetingsQ.data &&
+    feedQ.data &&
+    growthQ.data;
+
+  // Not having a mentor assigned yet is a normal state for some students, not a
+  // crash — give it its own friendly screen instead of the generic error state.
+  const mentorNotFound =
+    mentorQ.isError && mentorQ.error instanceof ApiError && mentorQ.error.kind === 'notFound';
+
+  const erroredQuery = [
+    mentorNotFound ? null : mentorQ,
+    historyQ,
+    slotsQ,
+    tasksQ,
+    meetingsQ,
+    feedQ,
+    growthQ,
+  ]
+    .filter((q): q is NonNullable<typeof q> => q !== null)
+    .find((q) => q.isError);
+
+  if (mentorNotFound) {
+    return (
+      <Screen scroll={false} padded={false}>
+        <EmptyState
+          title="No mentor assigned yet"
+          body="You don't have a mentor assigned right now. Check back soon, or reach out to your department if this looks wrong."
+          actionLabel="Retry"
+          onAction={() => mentorQ.refetch()}
+        />
+      </Screen>
+    );
+  }
+
+  if (erroredQuery) {
+    return (
+      <Screen scroll={false} padded={false}>
+        <ErrorState
+          error={erroredQuery.error}
+          onRetry={() => {
+            mentorQ.refetch();
+            historyQ.refetch();
+            slotsQ.refetch();
+            tasksQ.refetch();
+            meetingsQ.refetch();
+            feedQ.refetch();
+            growthQ.refetch();
+          }}
+        />
+      </Screen>
+    );
+  }
+
+  if (!ready) {
+    return (
+      <Screen scroll={false} padded={false}>
+        <Loader />
+      </Screen>
+    );
+  }
+
+  const mentor = mentorQ.data!;
+  const history = historyQ.data!;
+  const slots = slotsQ.data!;
+  const tasks = tasksQ.data!;
+  const meetings = meetingsQ.data!;
+  const feed = feedQ.data!;
+  const growth = growthQ.data!;
+  const terms: Term[] = [{ id: 'all', label: 'All terms' }, ...(termsQ.data ?? [])];
+
+  const open = tasks.filter((t: MentoringTask) => t.status !== 'done');
+  const doneTasks = tasks.filter((t: MentoringTask) => t.status === 'done');
+  const doneFiltered = doneTasks.filter(
+    (t: MentoringTask) => taskTerm === 'all' || t.term === taskTerm,
+  );
+  const inTerm = (m: Meeting): boolean => term === 'all' || m.term === term;
+  const upcoming = meetings.filter(
+    (m: Meeting) => m.status === 'scheduled' || m.status === 'requested',
+  );
+  const pastAll = meetings.filter(
+    (m: Meeting) => (m.status === 'done' || m.status === 'cancelled') && inTerm(m),
+  );
+  const historyMeetings = pastAll.filter((m: Meeting) => mtype === 'all' || m.mode === mtype);
+  const nextMeeting = meetings.find((m: Meeting) => m.status === 'scheduled');
+  const unreadFeed = feed.filter((f: FeedItem) => f.kind === 'nudge' && !f.ack).length;
+  const lastChange = history[0];
+  const openTask = openTaskId
+    ? (tasks.find((t: MentoringTask) => t.id === openTaskId) ?? null)
+    : null;
+
+  const handleMarkDone = (id: string): void => {
+    markDone.mutate(id, {
+      onSuccess: () => {
+        setOpenTaskId(null);
+        showToast('Marked done · your mentor notified');
+      },
+    });
+  };
+  const handleAddUpdate = (id: string, text: string): void => {
+    addUpdate.mutate({ id, text }, { onSuccess: () => showToast('Update posted') });
+  };
+  const handleSubmitTask = (id: string, file: PickedFile): void => {
+    submitTask.mutate(
+      { id, file },
+      {
+        onSuccess: () => {
+          setOpenTaskId(null);
+          showToast('Submitted for review');
+        },
+      },
+    );
+  };
+  const handleRequestMeeting = (input: RequestMeetingInput): void => {
+    requestMeeting.mutate(input, {
+      onSuccess: () => {
+        setRequestOpen(false);
+        showToast('Meeting request sent');
+      },
+      onError: () => {
+        // Most likely someone else just took the same slot (409) - refresh
+        // so the picker drops it instead of letting the student retry blind.
+        void slotsQ.refetch();
+        showToast('That slot just got taken — pick another time');
+      },
+    });
+  };
+  const handleReschedule = (meeting: Meeting, sel: SlotSelection, note: string): void => {
+    rescheduleMeeting.mutate(
+      { id: meeting.id, sel, note: note || undefined },
+      {
+        onSuccess: () => {
+          setRescheduleMt(null);
+          showToast('New time requested');
+        },
+      },
+    );
+  };
+  const handleAck = (id: string): void => {
+    ackNudge.mutate(id, { onSuccess: () => showToast('Acknowledged') });
+  };
+  const handleJoin = (m: Meeting): void => {
+    if (!m.joinLink) {
+      showToast('No online link for this meeting');
+      return;
+    }
+    Linking.openURL(m.joinLink).catch(() => showToast('Could not open the meeting link'));
+  };
+  const handleCalendar = (m: Meeting): void => {
+    if (!m.startsAt) {
+      showToast('No exact time set yet — ask your mentor to confirm a time first');
+      return;
+    }
+    addToDeviceCalendar({
+      title: m.title,
+      start: new Date(m.startsAt),
+      durationMinutes: 30,
+      location: m.where,
+      description: m.agenda,
+    }).catch(() => showToast('Could not add to calendar'));
+  };
+  return (
+    <View style={styles.root}>
+      <Header
+        title="Mentoring"
+        subtitle="Guidance & support"
+        onBack={() => navigation.goBack()}
+        topInset={insets.top}
+        right={
+          <Touchable
+            accessibilityLabel="Messages"
+            onPress={() => navigation.navigate('Messages')}
+            style={styles.msgBtn}
+          >
+            <Icon.chat size={17} color="#fff" />
+            {unreadFeed > 0 ? <View style={styles.msgDot} /> : null}
+          </Touchable>
+        }
+      />
+      <Tabs
+        active={tab}
+        onChange={(k) => setTab(k as TabKey)}
+        tabs={[
+          { k: 'overview', label: 'Overview', icon: Icon.star },
+          { k: 'tasks', label: 'To-dos', icon: Icon.flag, count: open.length },
+          { k: 'meetings', label: 'Meetings', icon: Icon.calendar, count: upcoming.length },
+          { k: 'growth', label: 'Growth', icon: Icon.trend },
+        ]}
+      />
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={styles.body}
+        showsVerticalScrollIndicator={false}
+      >
+        {tab === 'overview' ? (
+          <OverviewTab
+            mentor={mentor}
+            open={open}
+            nextMeeting={nextMeeting}
+            feed={feed}
+            unreadFeed={unreadFeed}
+            lastChangeWhen={lastChange?.when}
+            onMessage={() => navigation.navigate('Messages')}
+            onRequest={() => setRequestOpen(true)}
+            onOpenTask={setOpenTaskId}
+            onSeeAllTasks={() => setTab('tasks')}
+            onSeeAllMeetings={() => setTab('meetings')}
+            onJoin={handleJoin}
+            onCalendar={handleCalendar}
+            onReschedule={setRescheduleMt}
+            onOpenHistory={() => setHistOpen(true)}
+            onAck={handleAck}
+          />
+        ) : null}
+        {tab === 'tasks' ? (
+          <TasksTab
+            open={open}
+            doneTasks={doneTasks}
+            doneFiltered={doneFiltered}
+            terms={terms}
+            taskTerm={taskTerm}
+            setTaskTerm={setTaskTerm}
+            onOpenTask={setOpenTaskId}
+          />
+        ) : null}
+        {tab === 'meetings' ? (
+          <MeetingsTab
+            upcoming={upcoming}
+            pastAll={pastAll}
+            history={historyMeetings}
+            terms={terms}
+            term={term}
+            setTerm={setTerm}
+            mtype={mtype}
+            setMtype={setMtype}
+            onRequest={() => setRequestOpen(true)}
+            onJoin={handleJoin}
+            onCalendar={handleCalendar}
+            onReschedule={setRescheduleMt}
+          />
+        ) : null}
+        {tab === 'growth' ? <GrowthTab growth={growth} /> : null}
+      </ScrollView>
+
+      {openTask ? (
+        <TaskSheet
+          task={openTask}
+          mentor={mentor}
+          insets={insets}
+          onClose={() => setOpenTaskId(null)}
+          onMarkDone={handleMarkDone}
+          onAddUpdate={handleAddUpdate}
+          onSubmit={handleSubmitTask}
+        />
+      ) : null}
+      {requestOpen ? (
+        <RequestSheet
+          mentorLast={mentor.last}
+          slots={slots}
+          insets={insets}
+          onClose={() => setRequestOpen(false)}
+          onSubmit={handleRequestMeeting}
+        />
+      ) : null}
+      {rescheduleMt ? (
+        <RescheduleSheet
+          meeting={rescheduleMt}
+          mentorLast={mentor.last}
+          slots={slots}
+          insets={insets}
+          onClose={() => setRescheduleMt(null)}
+          onSubmit={handleReschedule}
+        />
+      ) : null}
+      {histOpen ? (
+        <MentorHistorySheet history={history} insets={insets} onClose={() => setHistOpen(false)} />
+      ) : null}
+    </View>
+  );
+};
+
+// ── Overview tab ────────────────────────────────────────────────────
+const OverviewTab = ({
+  mentor,
+  open,
+  nextMeeting,
+  feed,
+  unreadFeed,
+  lastChangeWhen,
+  onMessage,
+  onRequest,
+  onOpenTask,
+  onSeeAllTasks,
+  onSeeAllMeetings,
+  onJoin,
+  onCalendar,
+  onReschedule,
+  onOpenHistory,
+  onAck,
+}: {
+  mentor: MentorProfile;
+  open: MentoringTask[];
+  nextMeeting?: Meeting;
+  feed: FeedItem[];
+  unreadFeed: number;
+  lastChangeWhen?: string;
+  onMessage: () => void;
+  onRequest: () => void;
+  onOpenTask: (id: string) => void;
+  onSeeAllTasks: () => void;
+  onSeeAllMeetings: () => void;
+  onJoin: (m: Meeting) => void;
+  onCalendar: (m: Meeting) => void;
+  onReschedule: (m: Meeting) => void;
+  onOpenHistory: () => void;
+  onAck: (id: string) => void;
+}): JSX.Element => {
+  const stats = [
+    { v: open.length, l: 'open to-dos', Ic: Icon.flag, tone: C.plum },
+    {
+      v: nextMeeting ? nextMeeting.when.split(' ')[0]! : '—',
+      l: 'next meeting',
+      Ic: Icon.calendar,
+      tone: C.lilac,
+    },
+    { v: unreadFeed, l: 'new nudges', Ic: Icon.bell, tone: C.plum },
+  ];
+
+  return (
+    <View style={{ gap: 18 }}>
+      <MentorCard mentor={mentor} onMessage={onMessage} onRequest={onRequest} />
+
+      {lastChangeWhen ? (
+        <Touchable
+          accessibilityLabel="Mentor history"
+          onPress={onOpenHistory}
+          style={styles.historyBanner}
+        >
+          <View style={styles.historyIcon}>
+            <Icon.history size={15} color={C.lilac.solid} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.historyTitle}>
+              Reassigned to Dr. {mentor.last} on {lastChangeWhen}
+            </Text>
+            <Text style={styles.historySub}>Tap to see why & your mentor history</Text>
+          </View>
+          <Icon.chevronRight size={15} color={C.lilac.solid} />
+        </Touchable>
+      ) : null}
+
+      <View style={styles.statsRow}>
+        {stats.map((s, i) => (
+          <Card key={i} style={styles.statCard}>
+            <s.Ic size={14} color={s.tone.solid} />
+            <Text style={styles.statValue}>{s.v}</Text>
+            <Text style={styles.statLabel}>{s.l}</Text>
+          </Card>
+        ))}
+      </View>
+
+      {nextMeeting ? (
+        <View>
+          <SubHead label="Up next" action="All meetings" onAction={onSeeAllMeetings} />
+          <MeetingCard
+            meeting={nextMeeting}
+            onJoin={onJoin}
+            onCalendar={onCalendar}
+            onReschedule={onReschedule}
+          />
+        </View>
+      ) : null}
+
+      {open.length > 0 ? (
+        <View>
+          <SubHead label="To-dos from your mentor" action="See all" onAction={onSeeAllTasks} />
+          <View style={{ gap: 9 }}>
+            {[...open]
+              .sort((a, b) => (a.status === 'overdue' ? -1 : 0) - (b.status === 'overdue' ? -1 : 0))
+              .slice(0, 3)
+              .map((t) => (
+                <TaskRow key={t.id} task={t} onOpen={onOpenTask} />
+              ))}
+          </View>
+        </View>
+      ) : null}
+
+      <View>
+        <SubHead label={`From Dr. ${mentor.last}`} />
+        <View style={{ gap: 9 }}>
+          {feed.map((f) => {
+            const meta = feedMeta(f.kind);
+            const FI = Icon[meta.icon];
+            const isNudge = f.kind === 'nudge';
+            const clickable = f.kind === 'mentor';
+            return (
+              <Card
+                key={f.id}
+                onPress={clickable ? onOpenHistory : undefined}
+                style={[
+                  styles.feedCard,
+                  { borderColor: isNudge && !f.ack ? `${meta.tone.solid}40` : T.line },
+                ]}
+              >
+                <View style={styles.feedIcon}>
+                  <FI size={15} color="#fff" />
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.feedText}>{f.text}</Text>
+                  <Text style={styles.feedWhen}>{f.when}</Text>
+                  {isNudge && !f.ack ? (
+                    <View style={styles.feedActions}>
+                      <Touchable
+                        accessibilityLabel="Got it"
+                        onPress={() => onAck(f.id)}
+                        style={styles.feedAckBtn}
+                      >
+                        <Icon.check size={12} color="#fff" />
+                        <Text style={styles.feedAckBtnText}>Got it</Text>
+                      </Touchable>
+                      <Touchable
+                        accessibilityLabel="Reply"
+                        onPress={onMessage}
+                        style={styles.feedReplyBtn}
+                      >
+                        <Text style={styles.feedReplyBtnText}>Reply</Text>
+                      </Touchable>
+                    </View>
+                  ) : null}
+                  {isNudge && f.ack ? (
+                    <View style={styles.feedAcked}>
+                      <Icon.check size={12} color={ST.success} />
+                      <Text style={styles.feedAckedText}>Acknowledged</Text>
+                    </View>
+                  ) : null}
+                </View>
+                {clickable ? <Icon.chevronRight size={15} color={T.mutedSoft} /> : null}
+              </Card>
+            );
+          })}
+        </View>
+      </View>
+    </View>
+  );
+};
+
+// ── To-dos tab ──────────────────────────────────────────────────────
+const TasksTab = ({
+  open,
+  doneTasks,
+  doneFiltered,
+  terms,
+  taskTerm,
+  setTaskTerm,
+  onOpenTask,
+}: {
+  open: MentoringTask[];
+  doneTasks: MentoringTask[];
+  doneFiltered: MentoringTask[];
+  terms: Term[];
+  taskTerm: string;
+  setTaskTerm: (id: string) => void;
+  onOpenTask: (id: string) => void;
+}): JSX.Element => (
+  <View style={{ gap: 16 }}>
+    <Text style={styles.introText}>
+      To-dos your mentor assigned. Open one to post an update or mark it done — your mentor sees it
+      instantly.
+    </Text>
+    {open.length > 0 ? (
+      <View>
+        <SubHead label={`Open · ${open.length}`} />
+        <View style={{ gap: 9 }}>
+          {open.map((t) => (
+            <TaskRow key={t.id} task={t} onOpen={onOpenTask} />
+          ))}
+        </View>
+      </View>
+    ) : null}
+    <View>
+      <SubHead label={`Completed · ${doneTasks.length}`} />
+      <View style={styles.chipsRow}>
+        {terms.map((tm) => {
+          const on = taskTerm === tm.id;
+          const n =
+            tm.id === 'all' ? doneTasks.length : doneTasks.filter((t) => t.term === tm.id).length;
+          return (
+            <Touchable
+              key={tm.id}
+              accessibilityLabel={tm.label}
+              onPress={() => setTaskTerm(tm.id)}
+              style={[
+                styles.termChip,
+                {
+                  borderColor: on ? C.plum.solid : T.line,
+                  backgroundColor: on ? C.plum.soft : T.surface,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.termChipText,
+                  {
+                    color: on ? C.plum.ink : T.muted,
+                    fontFamily: on ? FONTS.sansBold : FONTS.sansMedium,
+                  },
+                ]}
+              >
+                {tm.label}
+              </Text>
+              {n > 0 ? (
+                <Text style={[styles.termChipCount, { color: on ? C.plum.solid : T.mutedSoft }]}>
+                  {n}
+                </Text>
+              ) : null}
+            </Touchable>
+          );
+        })}
+      </View>
+      {doneFiltered.length === 0 ? (
+        <Card style={styles.emptyCard}>
+          <Text style={styles.emptyText}>
+            Nothing completed{taskTerm !== 'all' ? ' this term' : ' yet'}.
+          </Text>
+        </Card>
+      ) : (
+        <View style={{ gap: 9 }}>
+          {doneFiltered.map((t) => (
+            <TaskRow key={t.id} task={t} onOpen={onOpenTask} />
+          ))}
+        </View>
+      )}
+    </View>
+  </View>
+);
+
+// ── Meetings tab ────────────────────────────────────────────────────
+const MeetingsTab = ({
+  upcoming,
+  pastAll,
+  history,
+  terms,
+  term,
+  setTerm,
+  mtype,
+  setMtype,
+  onRequest,
+  onJoin,
+  onCalendar,
+  onReschedule,
+}: {
+  upcoming: Meeting[];
+  pastAll: Meeting[];
+  history: Meeting[];
+  terms: Term[];
+  term: string;
+  setTerm: (id: string) => void;
+  mtype: MeetingModeFilter;
+  setMtype: (m: MeetingModeFilter) => void;
+  onRequest: () => void;
+  onJoin: (m: Meeting) => void;
+  onCalendar: (m: Meeting) => void;
+  onReschedule: (m: Meeting) => void;
+}): JSX.Element => (
+  <View style={{ gap: 16 }}>
+    <Touchable
+      accessibilityLabel="Request a 1:1 with your mentor"
+      onPress={onRequest}
+      style={styles.requestBtn}
+    >
+      <Icon.plus size={14} color="#fff" />
+      <Text style={styles.requestBtnText}>Request a 1:1 with your mentor</Text>
+    </Touchable>
+
+    <View>
+      <SubHead label={`Upcoming · ${upcoming.length}`} />
+      {upcoming.length === 0 ? (
+        <Card style={styles.emptyCard}>
+          <Text style={styles.emptyText}>No meetings scheduled. Request one above.</Text>
+        </Card>
+      ) : (
+        <View style={{ gap: 11 }}>
+          {upcoming.map((m) => (
+            <MeetingCard
+              key={m.id}
+              meeting={m}
+              onJoin={onJoin}
+              onCalendar={onCalendar}
+              onReschedule={onReschedule}
+            />
+          ))}
+        </View>
+      )}
+    </View>
+
+    <View>
+      <SubHead label={`History · ${pastAll.length}`} />
+      <View style={styles.chipsRow}>
+        {terms.map((tm) => {
+          const on = term === tm.id;
+          return (
+            <Touchable
+              key={tm.id}
+              accessibilityLabel={tm.label}
+              onPress={() => setTerm(tm.id)}
+              style={[
+                styles.termChip,
+                {
+                  borderColor: on ? C.plum.solid : T.line,
+                  backgroundColor: on ? C.plum.soft : T.surface,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.termChipText,
+                  {
+                    color: on ? C.plum.ink : T.muted,
+                    fontFamily: on ? FONTS.sansBold : FONTS.sansMedium,
+                  },
+                ]}
+              >
+                {tm.label}
+              </Text>
+            </Touchable>
+          );
+        })}
+      </View>
+      <View style={[styles.chipsRow, { marginBottom: 11 }]}>
+        {HIST_TYPES.map((ht) => {
+          const n =
+            ht.id === 'all' ? pastAll.length : pastAll.filter((m) => m.mode === ht.id).length;
+          const on = mtype === ht.id;
+          return (
+            <Touchable
+              key={ht.id}
+              accessibilityLabel={ht.label}
+              onPress={() => setMtype(ht.id)}
+              style={[
+                styles.modeChip,
+                {
+                  borderColor: on ? C.plum.solid : T.line,
+                  backgroundColor: on ? C.plum.soft : T.surface,
+                },
+              ]}
+            >
+              {ht.id === 'parent' ? (
+                <Icon.shield size={10} color={on ? C.plum.solid : T.mutedSoft} />
+              ) : null}
+              <Text
+                style={[
+                  styles.modeChipText,
+                  {
+                    color: on ? C.plum.ink : T.muted,
+                    fontFamily: on ? FONTS.sansBold : FONTS.sansMedium,
+                  },
+                ]}
+              >
+                {ht.label}
+              </Text>
+              {n > 0 ? (
+                <Text style={[styles.termChipCount, { color: on ? C.plum.solid : T.mutedSoft }]}>
+                  {n}
+                </Text>
+              ) : null}
+            </Touchable>
+          );
+        })}
+      </View>
+      {mtype === 'parent' ? (
+        <View style={styles.parentNote}>
+          <Icon.shield size={12} color={T.mutedSoft} style={{ marginTop: 1 }} />
+          <Text style={styles.parentNoteText}>
+            Meetings your mentor held with your guardian. You see when they happened and a shared
+            summary — not the full private notes.
+          </Text>
+        </View>
+      ) : null}
+      {history.length === 0 ? (
+        <Card style={styles.emptyCard}>
+          <Text style={styles.emptyText}>
+            Nothing here{term !== 'all' || mtype !== 'all' ? ' for this filter' : ' yet'}.
+          </Text>
+        </Card>
+      ) : (
+        <View style={{ gap: 11 }}>
+          {history.map((m) => (
+            <MeetingCard key={m.id} meeting={m} />
+          ))}
+        </View>
+      )}
+    </View>
+  </View>
+);
+
+// ── Growth tab ──────────────────────────────────────────────────────
+const GrowthTab = ({ growth }: { growth: GrowthSummary }): JSX.Element => (
+  <View style={{ gap: 18 }}>
+    <Text style={styles.introText}>
+      A supportive read from your mentor — to guide your next steps, never to rank you.
+    </Text>
+
+    {growth.narrative || growth.readinessLabel ? (
+      <Card style={styles.focusRow}>
+        <View style={{ flex: 1, gap: 4 }}>
+          {growth.readinessLabel ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Chip
+                bg={
+                  growth.state === 'at_risk'
+                    ? ST.dangerSoft
+                    : growth.state === 'thriving'
+                      ? ST.successSoft
+                      : ST.infoSoft
+                }
+                color={
+                  growth.state === 'at_risk'
+                    ? ST.danger
+                    : growth.state === 'thriving'
+                      ? ST.success
+                      : ST.info
+                }
+              >
+                {growth.readinessLabel}
+              </Chip>
+              {growth.health != null ? (
+                <Text style={{ fontSize: 11, color: T.muted }}>{growth.health}/10</Text>
+              ) : null}
+            </View>
+          ) : null}
+          {growth.narrative ? <Text style={styles.focusText}>{growth.narrative}</Text> : null}
+        </View>
+      </Card>
+    ) : null}
+
+    {[
+      {
+        label: 'Your strengths',
+        items: growth.strengths,
+        tone: ST.success,
+        soft: ST.successSoft,
+        Ic: Icon.star,
+        emptyLabel: 'No strengths recorded yet — check back after your next assessment.',
+      },
+      {
+        label: 'Areas to grow',
+        items: growth.grow,
+        tone: ST.warning,
+        soft: ST.warningSoft,
+        Ic: Icon.trend,
+        emptyLabel: 'Nothing flagged to work on right now.',
+      },
+      {
+        label: 'Opportunities for you',
+        items: growth.opportunities,
+        tone: ST.info,
+        soft: ST.infoSoft,
+        Ic: Icon.sparkles,
+        emptyLabel: 'No opportunities surfaced yet.',
+      },
+      {
+        label: 'Challenges to watch',
+        items: growth.challenges,
+        tone: ST.danger,
+        soft: ST.dangerSoft,
+        Ic: Icon.shield,
+        emptyLabel: 'No challenges flagged right now.',
+      },
+    ].map((sec, i) => (
+      <View key={i}>
+        <SubHead label={sec.label} />
+        <Card style={styles.listCard}>
+          {sec.items.length === 0 ? (
+            <Text style={styles.emptyGrowthText}>{sec.emptyLabel}</Text>
+          ) : (
+            <View style={{ gap: 9 }}>
+              {sec.items.map((x, j) => (
+                <View key={j} style={styles.listRow}>
+                  <View style={[styles.listIcon, { backgroundColor: sec.soft }]}>
+                    <sec.Ic size={12} color={sec.tone} />
+                  </View>
+                  <Text style={styles.listText}>{x}</Text>
+                </View>
+              ))}
+            </View>
+          )}
+        </Card>
+      </View>
+    ))}
+  </View>
+);
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: T.bg },
+  body: { padding: 16, paddingBottom: 26 },
+  msgBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.25)',
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  msgDot: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    width: 14,
+    height: 14,
+    borderRadius: 8,
+    backgroundColor: ST.danger,
+    borderWidth: 1.5,
+    borderColor: '#5A3066',
+  },
+  historyBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    paddingVertical: 11,
+    paddingHorizontal: 13,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: `${C.lilac.solid}33`,
+    backgroundColor: C.lilac.soft,
+  },
+  historyIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    backgroundColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  historyTitle: { fontSize: 12.5, fontFamily: FONTS.sansBold, color: C.lilac.ink },
+  historySub: { fontSize: 11, color: T.muted, marginTop: 1 },
+  statsRow: { flexDirection: 'row', gap: 9 },
+  statCard: { flex: 1, paddingVertical: 12, paddingHorizontal: 12 },
+  statValue: { fontSize: 17, fontFamily: FONTS.monoBold, color: T.ink, marginTop: 5 },
+  statLabel: {
+    fontSize: 8.5,
+    fontFamily: FONTS.mono,
+    color: T.mutedSoft,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+  },
+  introText: { fontSize: 12, color: T.muted, lineHeight: 18 },
+  chipsRow: { flexDirection: 'row', gap: 7, flexWrap: 'wrap', marginBottom: 9 },
+  termChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1.5,
+    borderRadius: 999,
+    paddingVertical: 6,
+    paddingHorizontal: 13,
+  },
+  termChipText: { fontSize: 11.5 },
+  termChipCount: { fontSize: 10, fontFamily: FONTS.mono },
+  modeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingVertical: 5,
+    paddingHorizontal: 11,
+  },
+  modeChipText: { fontSize: 11.5 },
+  emptyCard: { alignItems: 'center', paddingVertical: 24, paddingHorizontal: 16 },
+  emptyText: { color: T.mutedSoft, fontSize: 12.5 },
+  parentNote: { flexDirection: 'row', gap: 6, marginBottom: 10 },
+  parentNoteText: { flex: 1, fontSize: 11, color: T.mutedSoft, lineHeight: 16 },
+  requestBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 42,
+    borderRadius: 10,
+    backgroundColor: C.plum.solid,
+  },
+  requestBtnText: { fontSize: 14, fontFamily: FONTS.sansSemibold, color: '#fff' },
+  feedCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 11,
+    paddingVertical: 12,
+    paddingHorizontal: 13,
+  },
+  feedIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    backgroundColor: C.plum.solid,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  feedText: { fontSize: 12.5, color: T.ink, lineHeight: 18 },
+  feedWhen: { fontSize: 9.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 3 },
+  feedActions: { flexDirection: 'row', gap: 8, marginTop: 9 },
+  feedAckBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 30,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    backgroundColor: C.plum.solid,
+  },
+  feedAckBtnText: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: '#fff' },
+  feedReplyBtn: {
+    height: 30,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  feedReplyBtnText: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: T.ink },
+  feedAcked: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 6 },
+  feedAckedText: { fontSize: 10.5, fontFamily: FONTS.sansSemibold, color: ST.success },
+  focusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    paddingVertical: 12,
+    paddingHorizontal: 13,
+  },
+  focusText: { flex: 1, minWidth: 0, fontSize: 13, fontFamily: FONTS.sansSemibold, color: T.ink },
+  listCard: { paddingVertical: 14, paddingHorizontal: 15 },
+  listRow: { flexDirection: 'row', gap: 9 },
+  listIcon: {
+    width: 22,
+    height: 22,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  listText: { flex: 1, fontSize: 13, color: T.ink, lineHeight: 18, paddingTop: 2 },
+  emptyGrowthText: { fontSize: 12.5, color: T.mutedSoft, lineHeight: 18 },
+});

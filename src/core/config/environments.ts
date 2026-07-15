@@ -34,7 +34,10 @@ const FRESHWORKS = {
 
 export const ENVIRONMENTS: Record<AppEnv, EnvironmentConfig> = {
   staging: {
-    apiBaseUrl: 'https://studenthackathon.edwisely.com',
+    // TEMPORARY local testing override — points at a Flask dev server running on
+    // this machine (10.0.2.2 = host loopback from the Android emulator's view).
+    // REVERT to 'https://studenthackathon.edwisely.com' before committing.
+    apiBaseUrl: 'http://10.0.2.2:5057',
     appEnvironment: 'test',
     ...FRESHWORKS,
   },

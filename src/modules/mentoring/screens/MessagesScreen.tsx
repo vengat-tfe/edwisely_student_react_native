@@ -1,0 +1,176 @@
+// Mentor chat thread — 1:1 with the prototype's MessagesScreen().
+import { useRef, useState } from 'react';
+import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { Loader, Touchable } from '@core/components';
+
+import { Header, Icon } from '../components';
+import { useMentor, useMentoringThread, useSendMessage } from '../hooks/useMentoring';
+import { C, FONTS, T } from '../theme';
+import type { ChatMessage } from '../types';
+
+export const MessagesScreen = (): JSX.Element => {
+  const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
+  const mentorQ = useMentor();
+  const threadQ = useMentoringThread();
+  const sendMessage = useSendMessage();
+
+  const [text, setText] = useState('');
+  const scrollRef = useRef<ScrollView>(null);
+  const didInitialScroll = useRef(false);
+
+  if (!mentorQ.data || !threadQ.data) {
+    return (
+      <View style={styles.fill}>
+        <Loader />
+      </View>
+    );
+  }
+
+  const mentor = mentorQ.data;
+  const thread = threadQ.data;
+
+  const send = (): void => {
+    const value = text.trim();
+    if (!value) return;
+    setText('');
+    sendMessage.mutate(value);
+  };
+
+  return (
+    <KeyboardAvoidingView style={styles.fill} behavior="padding">
+      <Header
+        title={mentor.name}
+        subtitle={mentor.role}
+        onBack={() => navigation.goBack()}
+        topInset={insets.top}
+        right={
+          <View style={styles.avatar}>
+            <Text style={styles.avatarText}>{mentor.avatar}</Text>
+          </View>
+        }
+      />
+      <ScrollView
+        ref={scrollRef}
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        onContentSizeChange={() => {
+          scrollRef.current?.scrollToEnd({ animated: didInitialScroll.current });
+          didInitialScroll.current = true;
+        }}
+      >
+        {thread.map((m: ChatMessage) => {
+          const mine = m.who === 'you';
+          return (
+            <View
+              key={m.id}
+              style={[styles.msgRow, { justifyContent: mine ? 'flex-end' : 'flex-start' }]}
+            >
+              <View
+                style={[
+                  styles.bubble,
+                  mine
+                    ? { backgroundColor: C.plum.solid, borderBottomRightRadius: 4 }
+                    : {
+                        backgroundColor: T.surface,
+                        borderWidth: 1,
+                        borderColor: T.line,
+                        borderBottomLeftRadius: 4,
+                      },
+                ]}
+              >
+                <Text style={[styles.msgText, { color: mine ? '#fff' : T.ink }]}>{m.text}</Text>
+                <Text
+                  style={[
+                    styles.msgWhen,
+                    {
+                      color: mine ? 'rgba(255,255,255,0.75)' : T.mutedSoft,
+                      textAlign: mine ? 'right' : 'left',
+                    },
+                  ]}
+                >
+                  {m.when}
+                </Text>
+              </View>
+            </View>
+          );
+        })}
+      </ScrollView>
+
+      <View style={[styles.composer, { paddingBottom: 12 + insets.bottom }]}>
+        <TextInput
+          value={text}
+          onChangeText={setText}
+          placeholder={`Message Dr. ${mentor.name.split(' ').slice(-1)[0]}…`}
+          placeholderTextColor={T.mutedSoft}
+          style={styles.input}
+          multiline
+          returnKeyType="send"
+          onSubmitEditing={send}
+        />
+        <Touchable
+          accessibilityLabel="Send"
+          onPress={send}
+          disabled={!text.trim()}
+          style={[styles.sendBtn, { opacity: text.trim() ? 1 : 0.5 }]}
+        >
+          <Icon.send size={16} color="#fff" />
+        </Touchable>
+      </View>
+    </KeyboardAvoidingView>
+  );
+};
+
+const styles = StyleSheet.create({
+  fill: { flex: 1, backgroundColor: T.bg },
+  avatar: {
+    width: 38,
+    height: 38,
+    borderRadius: 38,
+    backgroundColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: { fontSize: 14, fontFamily: FONTS.sansBold, color: C.plum.ink },
+  scroll: { flex: 1 },
+  scrollContent: { padding: 16, gap: 10 },
+  msgRow: { flexDirection: 'row' },
+  bubble: { maxWidth: '78%', paddingVertical: 9, paddingHorizontal: 13, borderRadius: 14 },
+  msgText: { fontSize: 13.5, lineHeight: 19 },
+  msgWhen: { fontSize: 9.5, fontFamily: FONTS.mono, marginTop: 3 },
+  composer: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 9,
+    paddingTop: 12,
+    paddingHorizontal: 14,
+    borderTopWidth: 1,
+    borderTopColor: T.line,
+    backgroundColor: T.surface,
+  },
+  input: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    fontSize: 13.5,
+    color: T.ink,
+    backgroundColor: T.bg,
+    maxHeight: 100,
+  },
+  sendBtn: {
+    width: 44,
+    height: 42,
+    borderRadius: 10,
+    backgroundColor: C.plum.solid,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});

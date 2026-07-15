@@ -1,0 +1,448 @@
+// Real API — wired to the StudentmentoringBE `/studentMentoring/*` blueprint (same
+// host as auth, default `api` client). Keep every exported function's name/return
+// type identical to the fake API this replaced, so hooks/screens never change (see
+// ADDING_A_FEATURE.md → "No API yet?").
+//
+// GROWTH's placement-specific fields (readiness/target/applications/offer/focus)
+// stay static — the backend only supplies the SWOC-based strengths/weaknesses/
+// opportunities.
+import { api } from '@core/api';
+
+import type { PickedFile } from '../pickers';
+import type {
+  ChatMessage,
+  FeedItem,
+  Meeting,
+  MentorHistoryEntry,
+  MentorProfile,
+  MentorSlotDay,
+  MentoringTask,
+  RequestMeetingInput,
+  GrowthSummary,
+  SlotSelection,
+  Term,
+} from '../types';
+
+interface Envelope<T> {
+  status: string;
+  message?: string;
+  data: T;
+}
+
+const nowLabel = 'Just now';
+
+const timeAgo = (iso: string | null | undefined): string => {
+  if (!iso) return '';
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return iso;
+  const diffMs = Date.now() - then;
+  const min = Math.round(diffMs / 60000);
+  if (min < 1) return nowLabel;
+  if (min < 60) return `${min} min${min === 1 ? '' : 's'} ago`;
+  const hr = Math.round(min / 60);
+  if (hr < 24) return `${hr} hour${hr === 1 ? '' : 's'} ago`;
+  const day = Math.round(hr / 24);
+  if (day < 7) return `${day} day${day === 1 ? '' : 's'} ago`;
+  const week = Math.round(day / 7);
+  if (week < 5) return `${week} week${week === 1 ? '' : 's'} ago`;
+  return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+};
+
+const inferFileKind = (mimeType: string | null, fileName: string): 'link' | 'doc' | 'pdf' => {
+  const hay = `${mimeType ?? ''} ${fileName}`.toLowerCase();
+  if (hay.includes('pdf')) return 'pdf';
+  if (hay.includes('word') || hay.includes('.doc')) return 'doc';
+  return 'link';
+};
+
+// ── DTOs (raw backend shapes) ──────────────────────────────────────
+interface MentorDTO {
+  mentor_college_account_id: number;
+  name: string;
+  initials: string;
+  role: string | null;
+  department: string | null;
+  email: string | null;
+  mobile_number: string | null;
+  since: string | null;
+  last_met: string | null;
+}
+interface MentorHistoryEntryDTO {
+  id: number;
+  mentor_college_account_id: number;
+  mentor_name: string;
+  is_active: boolean;
+  assigned_at: string;
+  unassigned_at: string | null;
+  reason: string;
+}
+interface TaskListItemDTO {
+  id: number;
+  title: string;
+  type: string;
+  assigned_on: string;
+  due: string;
+  status: string;
+  submission_required: boolean;
+  academic_year_id: number | null;
+  thread_count: number;
+  is_group: boolean;
+}
+interface TaskAttachmentDTO {
+  id: number;
+  file_name: string;
+  file_url: string;
+  mime_type: string | null;
+  size_bytes: number | null;
+  created_at: string;
+}
+interface TaskThreadEntryDTO {
+  id: number;
+  kind: string;
+  actor_type: string;
+  actor_name: string | null;
+  when_text: string;
+  text: string;
+  created_at: string;
+}
+interface TaskDetailDTO {
+  id: number;
+  title: string;
+  type: string;
+  assigned_on: string;
+  due: string;
+  status: string;
+  note: string | null;
+  submission_required: boolean;
+  mentor_name: string | null;
+  resources: TaskAttachmentDTO[];
+  my_attachments: TaskAttachmentDTO[];
+  thread: TaskThreadEntryDTO[];
+}
+interface MeetingDTO {
+  id: number;
+  title: string;
+  mode: string;
+  when_text: string;
+  where_text: string | null;
+  platform: string | null;
+  join_link: string | null;
+  agenda: string | null;
+  status: string;
+  origin: string;
+  requested_slot: string | null;
+  reschedule_note: string | null;
+  cancel_reason: string | null;
+  cancelled_by: string | null;
+  rescheduled_from: string | null;
+  academic_year_id: number | null;
+  notes: string | null;
+  outcome: string | null;
+  starts_at: string | null;
+  action_item_count: number;
+  action_items?: { id: number; text: string }[];
+}
+interface FeedItemDTO {
+  id: number;
+  kind: string;
+  detail: string;
+  created_at: string;
+  actor_name: string | null;
+  ack: boolean | null;
+}
+interface ChatMessageDTO {
+  id: number;
+  sender: string;
+  text: string;
+  created_at: string;
+}
+interface GrowthDTO {
+  health: number | null;
+  health_delta: number | null;
+  state: string;
+  readiness_label: string;
+  narrative: string | null;
+  generated_at: string;
+  strengths: string[];
+  weaknesses: string[];
+  challenges: string[];
+  opportunities: string[];
+}
+
+// ── mappers ─────────────────────────────────────────────────────────
+const mapMentor = (d: MentorDTO): MentorProfile => {
+  const [first, ...rest] = (d.name ?? '').split(' ');
+  return {
+    name: d.name,
+    first: first ?? '',
+    last: rest.join(' '),
+    avatar: d.initials,
+    role: [d.role, d.department].filter(Boolean).join(' · '),
+    email: d.email ?? '',
+    phone: d.mobile_number ?? '',
+    lastMet: timeAgo(d.last_met),
+    since: d.since
+      ? new Date(d.since).toLocaleDateString(undefined, {
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+        })
+      : '',
+  };
+};
+
+const mapHistory = (rows: MentorHistoryEntryDTO[]): MentorHistoryEntry[] =>
+  rows.map((row, i) => ({
+    id: String(row.id),
+    when: timeAgo(row.assigned_at) || row.assigned_at,
+    to: row.mentor_name,
+    from: i === 0 ? null : (rows[i - 1]?.mentor_name ?? null),
+    reason: row.reason,
+  }));
+
+// The list endpoint only returns a thread COUNT (not the full thread — that's a
+// separate detail-view fetch). TaskRow only ever reads `thread.length` for its
+// message-count badge, so pad with empty placeholders to preserve that count
+// without a second round-trip per row.
+const mapTask = (t: TaskListItemDTO): MentoringTask => ({
+  id: String(t.id),
+  title: t.title,
+  type: t.type as MentoringTask['type'],
+  due: t.due,
+  status: t.status as MentoringTask['status'],
+  action: t.submission_required ? 'submit' : undefined,
+  group: t.is_group,
+  term: t.academic_year_id != null ? String(t.academic_year_id) : undefined,
+  thread: Array.from({ length: t.thread_count }, (_, i) => ({
+    id: `count-${i}`,
+    who: 'mentor' as const,
+    when: '',
+    text: '',
+  })),
+});
+
+const mapTaskDetail = (t: TaskDetailDTO): MentoringTask => {
+  const thread = t.thread.map((e) => ({
+    id: String(e.id),
+    who: (e.actor_type === 'student' ? 'you' : 'mentor') as 'you' | 'mentor',
+    when: timeAgo(e.created_at),
+    text: e.text,
+  }));
+  const feedbackEntry = [...t.thread].reverse().find((e) => e.kind === 'feedback');
+  return {
+    id: String(t.id),
+    title: t.title,
+    type: t.type as MentoringTask['type'],
+    due: t.due,
+    status: t.status as MentoringTask['status'],
+    action: t.submission_required ? 'submit' : undefined,
+    note: t.note ?? undefined,
+    feedback: feedbackEntry?.text,
+    resources: t.resources.map((r) => ({
+      id: String(r.id),
+      name: r.file_name,
+      kind: inferFileKind(r.mime_type, r.file_name),
+      url: r.file_url,
+    })),
+    attachments: t.my_attachments.map((a) => ({
+      id: String(a.id),
+      name: a.file_name,
+      kind: inferFileKind(a.mime_type, a.file_name),
+      by: 'you' as const,
+      when: timeAgo(a.created_at),
+      url: a.file_url,
+    })),
+    thread,
+  };
+};
+
+const mapMeeting = (m: MeetingDTO): Meeting => ({
+  id: String(m.id),
+  title: m.title,
+  mode: m.mode as Meeting['mode'],
+  when: m.when_text,
+  where: m.where_text ?? '',
+  online: Boolean(m.join_link),
+  joinLink: m.join_link ?? undefined,
+  platform: (m.platform as Meeting['platform']) ?? undefined,
+  startsAt: m.starts_at ?? undefined,
+  status: m.status as Meeting['status'],
+  term: m.academic_year_id != null ? String(m.academic_year_id) : undefined,
+  rescheduledFrom: m.rescheduled_from ?? undefined,
+  requestedSlot: m.requested_slot ?? undefined,
+  rescheduleNote: m.reschedule_note ?? undefined,
+  agenda: m.agenda ?? undefined,
+  notes: m.notes ?? undefined,
+  actionItems: m.action_items?.map((a) => a.text),
+  cancelledBy: m.cancelled_by ? (m.cancelled_by === 'student' ? 'you' : 'mentor') : undefined,
+  cancelReason: m.cancel_reason ?? undefined,
+});
+
+const mapFeedItem = (f: FeedItemDTO): FeedItem => ({
+  id: String(f.id),
+  kind: f.kind as FeedItem['kind'],
+  when: timeAgo(f.created_at),
+  text: f.detail,
+  actorName: f.actor_name ?? undefined,
+  ack: f.kind === 'nudge' ? (f.ack ?? false) : undefined,
+});
+
+const mapChatMessage = (m: ChatMessageDTO): ChatMessage => ({
+  id: String(m.id),
+  who: m.sender === 'student' ? 'you' : 'mentor',
+  text: m.text,
+  when: timeAgo(m.created_at),
+});
+
+const STATIC_GROWTH: GrowthSummary = {
+  strengths: ['Strong DSA fundamentals', 'Consistent academic record', 'Active in coding clubs'],
+  grow: ['Speaking up in group discussions', 'More system-design practice'],
+  opportunities: ['Eligible for GSoC this cycle', 'Eligible for tier-1 placement drives'],
+  challenges: [],
+};
+
+export const TERMS: Term[] = [
+  { id: 'all', label: 'All terms' },
+  { id: 'sem5', label: 'Sem 5 · 2026' },
+  { id: 'sem4', label: 'Sem 4 · 2025' },
+];
+
+export const slotLabel = (sel: SlotSelection | null): string =>
+  !sel ? '' : sel.mode === 'slot' ? `${sel.day} · ${sel.time}` : sel.window;
+
+// In-memory store backing the still-fake submitTask (see header comment).
+export const mentoringApi = {
+  getMentor: (): Promise<MentorProfile> =>
+    api.get<Envelope<MentorDTO>>('/studentMentoring/mentor').then((res) => mapMentor(res.data)),
+
+  getMentorHistory: (): Promise<MentorHistoryEntry[]> =>
+    api
+      .get<Envelope<MentorHistoryEntryDTO[]>>('/studentMentoring/mentorHistory')
+      .then((res) => mapHistory(res.data ?? [])),
+
+  // Real availability, set by the mentor (see MobileMonitoring's "Manage
+  // availability" sheet) - only their still-open, upcoming slots come back.
+  getMentorSlots: (): Promise<MentorSlotDay[]> =>
+    api
+      .get<Envelope<MentorSlotDay[]>>('/studentMentoring/mentorSlots')
+      .then((res) => res.data ?? []),
+
+  // Real per-student semesters (student_stats_subject_section_faculty.semester_id) —
+  // mirrors fetch_available_semesters() in the mentor-side backend. Many students
+  // will have no semester_id tagged yet and get an empty list — that's expected.
+  getTerms: (): Promise<Term[]> =>
+    api
+      .get<Envelope<{ id: number; label: string }[]>>('/studentMentoring/terms')
+      .then((res) => (res.data ?? []).map((t) => ({ id: String(t.id), label: t.label })))
+      .catch(() => []),
+
+  listTasks: (): Promise<MentoringTask[]> =>
+    api
+      .get<Envelope<TaskListItemDTO[]>>('/studentMentoring/tasks')
+      .then((res) => (res.data ?? []).map(mapTask)),
+
+  listMeetings: (): Promise<Meeting[]> =>
+    api
+      .get<Envelope<MeetingDTO[]>>('/studentMentoring/meetings')
+      .then((res) => (res.data ?? []).map(mapMeeting)),
+
+  getThread: (): Promise<ChatMessage[]> =>
+    api
+      .get<Envelope<ChatMessageDTO[]>>('/studentMentoring/messages')
+      .then((res) => (res.data ?? []).map(mapChatMessage)),
+
+  listFeed: (): Promise<FeedItem[]> =>
+    api
+      .get<Envelope<FeedItemDTO[]>>('/studentMentoring/feed')
+      .then((res) => (res.data ?? []).map(mapFeedItem)),
+
+  getGrowth: (): Promise<GrowthSummary> =>
+    api.get<Envelope<GrowthDTO | null>>('/studentMentoring/growth').then((res) => {
+      const dto = res.data;
+      // No insight generated yet for this student — only THEN fall back to
+      // placeholder copy. Once a real insight exists, always show it as-is
+      // (including genuinely-empty quadrants) rather than papering over it
+      // with static text that would look like a real mentor assessment.
+      if (!dto) return STATIC_GROWTH;
+      return {
+        strengths: dto.strengths,
+        grow: dto.weaknesses,
+        opportunities: dto.opportunities,
+        challenges: dto.challenges,
+        health: dto.health ?? undefined,
+        healthDelta: dto.health_delta ?? undefined,
+        state: dto.state as GrowthSummary['state'],
+        readinessLabel: dto.readiness_label,
+        narrative: dto.narrative ?? undefined,
+      };
+    }),
+
+  markTaskDone: async (id: string): Promise<MentoringTask> => {
+    await api.post(`/studentMentoring/tasks/${Number(id)}/done`);
+    return api
+      .get<Envelope<TaskDetailDTO>>(`/studentMentoring/tasks/${Number(id)}`)
+      .then((res) => mapTaskDetail(res.data));
+  },
+
+  addTaskUpdate: async (id: string, text: string): Promise<MentoringTask> => {
+    await api.post(`/studentMentoring/tasks/${Number(id)}/updates`, { text });
+    return api
+      .get<Envelope<TaskDetailDTO>>(`/studentMentoring/tasks/${Number(id)}`)
+      .then((res) => mapTaskDetail(res.data));
+  },
+
+  submitTask: async (id: string, file: PickedFile): Promise<MentoringTask> => {
+    const fd = new FormData();
+    fd.append('file', {
+      uri: file.uri,
+      name: file.name,
+      type: file.mimeType,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- RN FormData file part
+    } as any);
+    // Content-Type undefined → RN sets multipart + boundary; identity transform stops
+    // axios from JSON-serialising the FormData (same pattern as attendanceApi.ts).
+    await api.post(`/studentMentoring/tasks/${Number(id)}/submit`, fd, {
+      headers: { 'Content-Type': undefined },
+      transformRequest: (d) => d,
+    });
+    return api
+      .get<Envelope<TaskDetailDTO>>(`/studentMentoring/tasks/${Number(id)}`)
+      .then((res) => mapTaskDetail(res.data));
+  },
+
+  sendMessage: async (text: string): Promise<ChatMessage> => {
+    const res = await api.post<Envelope<{ id: number }>>('/studentMentoring/messages', { text });
+    return { id: String(res.data.id), who: 'you', text, when: nowLabel };
+  },
+
+  requestMeeting: async ({ reason, sel }: RequestMeetingInput): Promise<Meeting> => {
+    const label = slotLabel(sel);
+    const res = await api.post<Envelope<{ id: number }>>('/studentMentoring/meetings/request', {
+      reason,
+      slot_label: label,
+      // A real slot the mentor made available - the backend derives the
+      // authoritative when_text from it and books it immediately, ignoring
+      // slot_label. Free-text "preferred window" requests have no slot_id.
+      slot_id: sel.mode === 'slot' ? Number(sel.slotId) : undefined,
+    });
+    return api
+      .get<Envelope<MeetingDTO>>(`/studentMentoring/meetings/${res.data.id}`)
+      .then((r) => mapMeeting(r.data));
+  },
+
+  rescheduleMeeting: async (id: string, sel: SlotSelection, note?: string): Promise<Meeting> => {
+    const label = slotLabel(sel);
+    await api.post(`/studentMentoring/meetings/${Number(id)}/reschedule`, {
+      slot_label: label,
+      note,
+    });
+    return api
+      .get<Envelope<MeetingDTO>>(`/studentMentoring/meetings/${Number(id)}`)
+      .then((res) => mapMeeting(res.data));
+  },
+
+  ackNudge: async (id: string): Promise<FeedItem> => {
+    await api.post(`/studentMentoring/feed/${Number(id)}/ack`);
+    return { id, kind: 'nudge', when: nowLabel, text: '', ack: true };
+  },
+};
