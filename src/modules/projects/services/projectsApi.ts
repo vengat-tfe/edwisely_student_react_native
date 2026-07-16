@@ -202,9 +202,10 @@ export const projectsApi = {
       action: action === 'accept' ? 'Accept' : 'Reject',
     };
     // Forward the decline reason so the inviter can see why (the UI collected this note
-    // but previously dropped it). Sent only on decline and only when non-empty.
+    // but previously dropped it). Sent only on decline and only when non-empty. The
+    // backend reads it from `decline_note` (NOT `note`).
     const trimmed = note?.trim();
-    if (action === 'decline' && trimmed) fields.note = trimmed;
+    if (action === 'decline' && trimmed) fields.decline_note = trimmed;
     return api.post(`${BASE}/respond_to_invitation`, form(fields), { headers: FORM_HEADERS });
   },
 
