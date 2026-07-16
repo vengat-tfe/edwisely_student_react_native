@@ -7,12 +7,16 @@
 // "No internet" alert in @core/api request(). emit() therefore pre-checks the network
 // snapshot and queues events (original timestamps kept) until connectivity returns.
 //
-// ⚠️ PLATFORM: identical on iOS + Android (AppState + NetInfo via @core/hooks). iOS
-// counts `inactive` (app switcher / notification shade) as a switch too — accepted.
+// ⚠️ PLATFORM: identical on iOS + Android (AppState + NetInfo via @core/hooks). ONE leave of
+// the exam = ONE count, whatever the student does from the minimised / app-switcher state
+// (reopen us, switch to another app, or swipe-kill). iOS counts `inactive` (app switcher /
+// notification shade / Face ID / permission sheet) as that leave too — accepted (see the
+// AppState effect below for why and the false-positive trade-off).
 import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
 import { getNetworkSnapshot, useNetwork } from '@core/hooks';
+import { storage } from '@core/storage';
 
 import { practiceTestsApi } from '../services/practiceTestsApi';
 import type { ProctorEventCode } from '../types';
@@ -24,6 +28,16 @@ interface QueuedEvent {
 }
 
 const QUEUE_CAP = 20;
+
+// ── app-switch count persistence (survives a full app-kill) ─────────────────────
+// MMKV is SYNCHRONOUS, so the write inside the background handler lands before the OS can
+// terminate the process. The count is then re-read on resume and re-enforced against the
+// limit — closing the "kill the app to reset the counter" bypass. Keyed per practice_id.
+const switchesKey = (practiceId: number): string => `pt.proctor.switches.${practiceId}`;
+export const readPersistedSwitches = (practiceId: number): number =>
+  storage.getNumber(switchesKey(practiceId)) ?? 0;
+export const clearPersistedSwitches = (practiceId: number): void =>
+  storage.remove(switchesKey(practiceId));
 
 export interface ProctorEventsApi {
   /** Total app switches this session (seeded from the server's tab_switch_count on resume). */
@@ -46,6 +60,11 @@ export const useProctorEvents = (
   const practiceIdRef = useRef(practiceId);
   const onTabReturnRef = useRef(onTabReturn);
   onTabReturnRef.current = onTabReturn;
+  // Are we currently in an "away" episode — i.e. the student has left the exam view? An
+  // episode OPENS on the first transition out of `active` (`inactive` OR `background`,
+  // whichever the OS reports first) and CLOSES on the return to `active`. It's what makes
+  // one leave count exactly once and gates the return-to-foreground warning.
+  const awayRef = useRef(false);
 
   const send = (e: QueuedEvent): void => {
     void practiceTestsApi
@@ -80,14 +99,37 @@ export const useProctorEvents = (
   }, [practiceId, active]);
 
   // App switches → tabHidden {count} / tabVisible (+ runner callback for warnings).
+  // ONE leave of the exam = ONE count. We increment on the FIRST non-active state so that:
+  //   • iOS `active → inactive → background` (minimise → switch to another app) counts ONCE,
+  //     on the `inactive`, NOT twice — the later `background` is absorbed by the open episode.
+  //   • iOS `active → inactive → active` (peek the app switcher / minimise and come straight
+  //     back — the screenshot state) is now counted too; previously it was MISSED because it
+  //     never reached `background`.
+  //   • a swipe-kill from the switcher is already counted (at `inactive`) and persisted, so
+  //     the boot-time reconciliation re-enforces it on reopen — see useTestRunner boot().
+  //   • Android (which may jump straight to `background`) still counts once, on whichever
+  //     state it reports first.
+  // ⚠️ PLATFORM: iOS trade-off — the app switcher and benign system `inactive` blips (Control
+  // Center, notification shade, Face ID / permission sheet, incoming-call banner) are the SAME
+  // AppState from JS, so those now count as a leave too. Accepted to satisfy "minimise must
+  // count"; if it proves too aggressive in testing, gate the count behind a short debounce
+  // (start a timer on `inactive`, cancel it if we return to `active` within ~400ms).
   useEffect(() => {
     const sub = AppState.addEventListener('change', (s) => {
       if (!activeRef.current) return;
-      if (s === 'background' || s === 'inactive') {
+      if ((s === 'inactive' || s === 'background') && !awayRef.current) {
+        // Student left the exam view — open the episode and count this leave exactly once.
+        awayRef.current = true;
         countRef.current += 1;
+        // Write-through BEFORE the emit — a synchronous MMKV write is the one thing that
+        // reliably persists even as the OS is tearing the app down (swipe-kill from here).
+        // Persisting at the earliest point (`inactive`) is what makes a kill still count.
+        storage.setNumber(switchesKey(practiceIdRef.current), countRef.current);
         setTabSwitchCount(countRef.current);
         emitRef.current('tabHidden', { count: countRef.current });
-      } else if (s === 'active') {
+      } else if (s === 'active' && awayRef.current) {
+        // Back in the exam — close the episode and run the warn / auto-submit check.
+        awayRef.current = false;
         emitRef.current('tabVisible');
         onTabReturnRef.current(countRef.current);
       }

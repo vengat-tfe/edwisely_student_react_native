@@ -55,7 +55,11 @@ export const inkOn = (hex: string): string => {
 };
 
 // Skill level → bar fill %, and level → semantic color (parity with prototype).
-export const SKILL_LEVEL: Record<string, number> = { Advanced: 90, Intermediate: 62, Beginner: 35 };
+export const SKILL_LEVEL: Record<string, number> = {
+  Advanced: 100,
+  Intermediate: 62,
+  Beginner: 35,
+};
 export const lvlColor = (lv: string): string =>
   lv === 'Advanced' ? ST.success : lv === 'Intermediate' ? '#7E4A8E' : T.muted;
 

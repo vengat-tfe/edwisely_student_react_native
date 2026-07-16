@@ -1,6 +1,6 @@
 // Shared presentational atoms for the Course module (transcribed from the prototype).
 import { useState, type ReactNode } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import { ActivityIndicator, Image, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import Svg, { Circle, Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
 import { Touchable } from '@core/components';
@@ -83,28 +83,43 @@ export const Ring = ({
 };
 
 // Solid plum avatar (prototype uses a 135° gradient; a solid plum reads the same at this size).
+// With `uri` it shows the photo and falls back to the initials circle on load error.
 export const Avatar = ({
   initials,
   size = 28,
+  uri,
 }: {
   initials: string;
   size?: number;
-}): JSX.Element => (
-  <View
-    style={{
-      width: size,
-      height: size,
-      borderRadius: size,
-      backgroundColor: ORANGE.solid,
-      alignItems: 'center',
-      justifyContent: 'center',
-    }}
-  >
-    <Text style={{ color: '#fff', fontSize: size * 0.38, fontFamily: FONTS.sansBold }}>
-      {initials}
-    </Text>
-  </View>
-);
+  uri?: string | null;
+}): JSX.Element => {
+  const [imgError, setImgError] = useState(false);
+  if (uri && !imgError) {
+    return (
+      <Image
+        source={{ uri }}
+        onError={() => setImgError(true)}
+        style={{ width: size, height: size, borderRadius: size, backgroundColor: T.surfaceAlt }}
+      />
+    );
+  }
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size,
+        backgroundColor: ORANGE.solid,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <Text style={{ color: '#fff', fontSize: size * 0.38, fontFamily: FONTS.sansBold }}>
+        {initials}
+      </Text>
+    </View>
+  );
+};
 
 const hex = (bx: number, by: number, w: number, h: number): string =>
   [
@@ -200,8 +215,16 @@ export const SubHead = ({
 }): JSX.Element => (
   <View style={styles.subHead}>
     {Ic ? <Ic size={14} color={color} /> : null}
-    <Text style={styles.subLabel}>{label}</Text>
-    {eyebrow ? <Text style={styles.subEyebrow}>· {eyebrow}</Text> : null}
+    <Text style={styles.subLabel} numberOfLines={1}>
+      {label}
+    </Text>
+    {/* SGC-15/17: a long eyebrow ellipsizes on one line instead of spilling past the
+        card's right edge. */}
+    {eyebrow ? (
+      <Text style={styles.subEyebrow} numberOfLines={1}>
+        · {eyebrow}
+      </Text>
+    ) : null}
     {right ? <View style={{ marginLeft: 'auto' }}>{right}</View> : null}
   </View>
 );
@@ -294,6 +317,7 @@ const styles = StyleSheet.create({
     color: T.mutedSoft,
     textTransform: 'uppercase',
     letterSpacing: 0.4,
+    flexShrink: 1,
   },
   solid: { borderRadius: 9, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
   solidLabel: { fontFamily: FONTS.sansSemibold },

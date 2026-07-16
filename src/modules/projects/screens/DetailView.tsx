@@ -228,9 +228,7 @@ export const DetailView = ({
     (s) => s.sub?.state === 'submitted' || s.sub?.state === 'graded',
   ).length;
   const gradedSteps = p.steps.filter((s) => s.sub?.state === 'graded');
-  const earned = gradedSteps.reduce((a, s) => a + (s.sub?.marks ?? 0), 0);
   const gradedMax = gradedSteps.reduce((a, s) => a + s.maxMarks, 0);
-  const totalMax = p.steps.reduce((a, s) => a + s.maxMarks, 0);
   const firstSub = p.steps.some((s) => s.sub?.state === 'submitted' || s.sub?.state === 'graded');
   const deadline = p.formationDeadlineISO ? new Date(p.formationDeadlineISO).getTime() : null;
   const editable = (!deadline || Date.now() < deadline) && !firstSub;
@@ -297,10 +295,9 @@ export const DetailView = ({
             <View style={{ alignItems: 'flex-end' }}>
               <Eyebrow style={{ fontSize: 9 }}>{st === 'closed' ? 'Final' : 'So far'}</Eyebrow>
               <Text style={styles.gradeBig}>
-                {earned}
-                <Text style={styles.gradeMax}>/{gradedMax}</Text>
+                {p.marksSoFar ?? 0}
+                <Text style={styles.gradeMax}>/{p.totalMarks ?? 0}</Text>
               </Text>
-              <Text style={styles.gradeTotal}>of {totalMax}</Text>
             </View>
           ) : null}
         </View>
@@ -851,7 +848,6 @@ const styles = StyleSheet.create({
   progDates: { fontSize: 11, color: T.muted, marginTop: 3, fontFamily: FONTS.mono },
   gradeBig: { fontSize: 20, fontFamily: FONTS.monoBold, color: T.ink },
   gradeMax: { fontSize: 12, color: T.mutedSoft },
-  gradeTotal: { fontSize: 9.5, color: T.mutedSoft, fontFamily: FONTS.mono },
   aboutText: { fontSize: 13.5, color: T.ink, lineHeight: 22, marginTop: 8 },
   instructionsBox: {
     flexDirection: 'row',

@@ -79,6 +79,10 @@ const humanizeEvent = (code: string): string =>
  *  so no device-timezone/Intl surprises). */
 const eventTime = (stamp: string): string => /(\d{2}:\d{2}:\d{2})/.exec(stamp)?.[1] ?? '';
 
+/** monitoringStarted/-Stopped is a session-lifecycle marker, NOT a violation — hidden from
+ *  the proctoring log so a clean attempt doesn't read as "1 event". */
+const isMonitoringEvent = (code: string): boolean => /monitoring/i.test(code);
+
 /** Severity → badge colors (LOW green · MEDIUM amber · HIGH/CRITICAL red). */
 const SEVERITY: Record<string, { fg: string; bg: string }> = {
   LOW: { fg: ST.success, bg: 'transparent' },
@@ -147,11 +151,13 @@ const TrendChart = ({ a, tone }: { a: QuizAnalysis; tone: Tone }): JSX.Element =
 
 const OverviewTab = ({ a, tone }: { a: QuizAnalysis; tone: Tone }): JSX.Element => {
   const o = a.overview;
+  // Drop lifecycle markers (monitoringStarted) first — only real violations belong in the log.
   // Newest first, like the reference (timestamps are fixed-width IST strings, so a plain
   // string compare orders them correctly).
-  const events = [...(o.proctoring.events ?? [])].sort((x, y) =>
-    y.timestamp.localeCompare(x.timestamp),
-  );
+  const events = [...(o.proctoring.events ?? [])]
+    .filter((e) => !isMonitoringEvent(e.event_code))
+    .sort((x, y) => y.timestamp.localeCompare(x.timestamp));
+  const clean = events.length === 0;
   return (
     <View style={{ gap: 14 }}>
       <StatCells
@@ -212,13 +218,15 @@ const OverviewTab = ({ a, tone }: { a: QuizAnalysis; tone: Tone }): JSX.Element 
       <View style={styles.card}>
         <View style={styles.proctorHead}>
           <Text style={styles.proctorTitle}>Proctoring log</Text>
-          <View style={styles.proctorCountPill}>
-            <Text style={styles.proctorCountText}>
+          <View style={[styles.proctorCountPill, clean && styles.proctorCountPillClean]}>
+            <Text style={[styles.proctorCountText, clean && styles.proctorCountTextClean]}>
               {events.length} event{events.length !== 1 ? 's' : ''}
             </Text>
           </View>
         </View>
-        {events.length > 0 ? (
+        {clean ? (
+          <Text style={styles.proctorClean}>No violations recorded during this test.</Text>
+        ) : (
           <View style={{ gap: 8 }}>
             {events.map((ev, i) => {
               const sev = SEVERITY[ev.severity] ?? { fg: ST.success, bg: 'transparent' };
@@ -235,7 +243,7 @@ const OverviewTab = ({ a, tone }: { a: QuizAnalysis; tone: Tone }): JSX.Element 
               );
             })}
           </View>
-        ) : null}
+        )}
       </View>
     </View>
   );
@@ -804,6 +812,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
   },
   proctorCountText: { fontSize: 11, fontFamily: FONTS.monoBold, color: ST.danger },
+  proctorCountPillClean: { backgroundColor: ST.successSoft },
+  proctorCountTextClean: { color: ST.success },
+  proctorClean: { fontSize: 12.5, color: T.muted, lineHeight: 18 },
   proctorRow: {
     flexDirection: 'row',
     alignItems: 'center',

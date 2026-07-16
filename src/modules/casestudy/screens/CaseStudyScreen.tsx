@@ -412,11 +412,6 @@ export const CaseStudyScreen = (): JSX.Element => {
   // closed the assessment → a static "Assessment closed" screen (lock, no report, no APIs).
   // Set from the create_conversation faculty_closed response and from is_faculty_closed on load.
   const [facultyClosedBlocked, setFacultyClosedBlocked] = useState(false);
-  // Group mode: the assessment_closed socket arrived on the group chat/waiting screen. On the
-  // chat, the student is allowed to finish; this flag tells "Submit group phase" (doSubmitG) to
-  // run the submit → evaluate → report sequence and end at the Assessment Closed screen (rather
-  // than the normal "wait for teammates" path, which would never resolve once faculty closed).
-  const [facultyClosedLive, setFacultyClosedLive] = useState(false);
   // Individual AI credits exhausted → auto-submit the individual phase (no manual button).
   // Solo: submit → indEval → report (auto-navigates). Group: submit → indEval, then show
   // "Move to group phase". `noCreditMoveReady` flips once the group submit/eval finishes.
@@ -525,7 +520,6 @@ export const CaseStudyScreen = (): JSX.Element => {
       setClosedByFaculty(false);
       setTimeoutEvaluating(false);
       setFacultyClosedBlocked(false);
-      setFacultyClosedLive(false);
       setIConcluded(false);
       setGConcluded(false);
       setNoCreditMoveReady(false);
@@ -704,26 +698,12 @@ export const CaseStudyScreen = (): JSX.Element => {
       setGMsgs((prev) => [...prev, { from: 'member', who, text }]);
     },
     onMemberStatus: (data: MemberStatusPayload) => {
-      // Faculty closed the assessment while we're connected (the socket only runs on the group-
-      // phase screens: ireport waiting + group chat). Faculty close always ends at the report:
-      //   • Group CHAT → let the student finish; their "Submit group phase" (doSubmitG) runs the
-      //     submit → evaluate → report sequence. Just a soft toast here, no kick.
-      //   • Group WAITING (ireport) → nothing left to submit, so run the report sequence now
-      //     (pre-group: report only; pre-final: group-eval + report), show the Assessment Closed
-      //     screen until generateReport responds, then auto-navigate to the report.
-      // Individual-phase students reach the same end via force_submit on their next dialogue reply.
-      if (data.type === 'assessment_closed') {
-        setFacultyClosedLive(true); // so doSubmitG runs submit → eval → report and ends at Closed
-        if (phase === 'group') {
-          showToast(
-            data.message ??
-              'Faculty has closed this assessment. Submit the group phase to finish your case study.',
-          );
-          return;
-        }
-        triggerTimeout(phase); // ireport waiting → generate the report, then navigate to it
-        return;
-      }
+      // Close-assessment flow: the faculty/expiry close is NOT delivered over the socket — it
+      // arrives on the group_dialogue / create_group_conversation HTTP responses (handled in
+      // sendG / startGroup, per the Force-Submit handoff; confirmed on-device: the socket only
+      // ever emits response/message/status, never an assessment_closed). So this handler just
+      // tracks member status. A close learned incidentally from the gd refetch below (is_faculty_
+      // closed) is picked up by the viewGroupDetails effect for the WAITING screen.
       // Patch the live status map straight from the event — the roster/gate read statusOf()
       // which keeps THIS value as the source of truth, even if the refetch below lags.
       if (typeof data.student_id === 'number' && typeof data.assignment_status === 'string') {
@@ -890,6 +870,21 @@ export const CaseStudyScreen = (): JSX.Element => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
 
+  // Group-phase WAITING screens (Group Phase Start / Submit Waiting, phase 'ireport'): poll
+  // viewGroupDetails so a faculty close is caught LIVE here. The close is NOT pushed over the
+  // socket — it rides the group_dialogue / create_group_conversation HTTP responses, which a
+  // waiting (non-sending) student isn't producing — so without this poll an idle "last one
+  // waiting" student would only learn of it on an incidental refetch. gd.is_faculty_closed →
+  // the viewGroupDetails effect runs the report sequence; report_exists advances to the report.
+  // The active group CHAT detects its own close via the group_dialogue response, so this is
+  // waiting-only. 15s matches the documented viewGroupDetails cadence.
+  useEffect(() => {
+    if (phase !== 'ireport') return undefined;
+    const id = setInterval(() => void gdQ.refetch(), 15000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
   // ── resume: on entering a case, jump to the screen the server state implies ──
   // (runs once per case entry; manual back-navigation afterwards is respected).
   // Wait for a fetch THIS mount (isFetchedAfterMount) before deciding: on re-entry RQ
@@ -987,18 +982,46 @@ export const CaseStudyScreen = (): JSX.Element => {
     }
     setTimeoutEvaluating(true);
     evalTriggered.current = true; // stop the other auto-eval effects from double-firing
+    // Each step is guarded independently: on close the server may have already auto-concluded,
+    // so submit can 400 ("already submitted") — swallow it and STILL run eval + report (the whole
+    // point of this flow; a coarse try/catch would skip them). Order is preserved: eval before
+    // report (generateReport reads the evaluation rubric).
     const submitIndividualThenEval = async (): Promise<void> => {
-      if (convId) await caseStudyApi.submitIndividual({ conversation_id: convId });
-      if (sid)
-        await caseStudyApi.generateIndividualEvaluation({ student_id: sid, group_id: groupId });
+      if (convId) {
+        try {
+          await caseStudyApi.submitIndividual({ conversation_id: convId });
+        } catch {
+          /* already submitted/concluded — proceed to eval */
+        }
+      }
+      if (sid) {
+        try {
+          await caseStudyApi.generateIndividualEvaluation({ student_id: sid, group_id: groupId });
+        } catch {
+          /* proceed to report — the gd refetch / poll fallback reconciles */
+        }
+      }
     };
     const createSubmitGroup = async (): Promise<void> => {
-      if (csId)
-        await caseStudyApi.createGroupConversation({ group_id: groupId, case_study_id: csId });
-      await caseStudyApi.submitGroup({ group_id: groupId });
+      if (csId) {
+        try {
+          await caseStudyApi.createGroupConversation({ group_id: groupId, case_study_id: csId });
+        } catch {
+          /* group conversation may already exist — proceed to submit */
+        }
+      }
+      try {
+        await caseStudyApi.submitGroup({ group_id: groupId });
+      } catch {
+        /* already submitted — proceed to eval */
+      }
     };
     const groupEvalThenReport = async (): Promise<void> => {
-      await caseStudyApi.generateGroupEvaluation({ group_id: groupId });
+      try {
+        await caseStudyApi.generateGroupEvaluation({ group_id: groupId });
+      } catch {
+        /* proceed to report — the gd refetch / greport poll fallback reconciles */
+      }
       await generateReportAndSyncGd({ group_id: groupId });
     };
     try {
@@ -1047,14 +1070,17 @@ export const CaseStudyScreen = (): JSX.Element => {
   //   • the `assessment_closed` socket status in the group phase (faculty closed it), and
   //   • `force_submit: true` on a socraticDialogue reply in the individual phase.
   // All three show the Time Out UI and run the same mode/phase evaluation sequence.
-  const triggerTimeout = (timedOutPhase: CasePhase): void => {
+  const triggerTimeout = (timedOutPhase: CasePhase, forceByFaculty = false): void => {
     if (timedOutRef.current) return;
     timedOutRef.current = true;
     groupStarting.current = true; // our sequence owns create_group_conversation now
     // CSM-S06: "Time's up" is ONLY for a genuine end_time expiry. Any trigger that fires
     // before end_time (the assessment_closed socket status or a force_submit reply) is a
     // faculty force-close → render the web-parity "Assessment closed" screen instead.
-    const byFaculty = !(tEnd !== null && Date.now() >= tEnd);
+    // forceByFaculty=true when the trigger is an explicit faculty-close signal (the socket
+    // assessment_closed status, or the is_assessment_closed_by_faculty dialogue flag) — treat
+    // it as a faculty close even if end_time has coincidentally passed.
+    const byFaculty = forceByFaculty || !(tEnd !== null && Date.now() >= tEnd);
     setClosedByFaculty(byFaculty);
     setTimedOut(true);
     // Mark the eval as running up-front so the faculty-close auto-navigate effect (which fires
@@ -1104,8 +1130,15 @@ export const CaseStudyScreen = (): JSX.Element => {
   // timedOutRef guard makes this idempotent with the live socket path, so they never double-run.
   useEffect(() => {
     if (isSolo || gd?.is_faculty_closed !== true || timedOutRef.current) return;
-    if (phase === 'ireport') triggerTimeout('ireport');
-    else if (phase === 'group') setFacultyClosedLive(true);
+    // Faculty close learned from viewGroupDetails (revisit / reconnect / a socket event missed
+    // while backgrounded). ONLY the WAITING screen auto-completes here — nothing is left for the
+    // student to do, so run the report sequence for its gate. We deliberately do NOT force-submit
+    // when the student is in the GROUP CHAT: doing that on entry would kick them the instant they
+    // open the chat and tear the socket down (and would misfire if is_faculty_closed is stale).
+    // The in-chat auto-submit is driven by the LIVE socket event (onMemberStatus) while connected;
+    // if that was missed, "Submit group phase" (doSubmitG, guarded on is_faculty_closed) still runs
+    // the full close sequence, and on revisit after a completed close resumeTarget lands the report.
+    if (phase === 'ireport') triggerTimeout('ireport', true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gd?.is_faculty_closed, phase, isSolo]);
 
@@ -1219,9 +1252,11 @@ export const CaseStudyScreen = (): JSX.Element => {
         role_id: isSolo ? -1 : (roleId as number), // solo has no role → sentinel -1
       });
       // Faculty-close · Rule 1: this student never started and faculty closed the assessment.
-      // The API returns status 200 with no conversation → show the Assessment Closed screen and
-      // stop. No conversation, no report generation, no follow-up API calls.
+      // The API returns status 200 with no conversation (and the new is_assessment_closed_by_
+      // faculty:1 flag) → show the Assessment Closed screen and stop. No conversation, no report
+      // generation, no follow-up API calls. The not-started effect re-blocks this on revisit.
       if (
+        res.is_assessment_closed_by_faculty === 1 ||
         res.assessment_closed === true ||
         res.conclusion_reason === 'faculty_closed' ||
         res.can_access === false
@@ -1255,6 +1290,16 @@ export const CaseStudyScreen = (): JSX.Element => {
       // Individual phase is pure HTTP — the AI reply (and updated credits) come back in
       // the response body, so no poll/refetch is needed.
       const res = await caseStudyApi.individualDialogue({ conversation_id: convId, message: txt });
+      // Faculty closed the assessment mid-chat (new close-assessment flow): the reply carries
+      // is_assessment_closed_by_faculty:1. Do NOT append the AI reply — force-submit now
+      // (submit_individual → generateIndividualEvaluation → generateReport) and show the
+      // Assessment Closed screen until the report lands, then auto-navigate to the report.
+      // forceByFaculty=true makes it the faculty-close ("Assessment closed", auto-nav) screen.
+      if (res.is_assessment_closed_by_faculty === 1) {
+        setAiTyping(false);
+        triggerTimeout('individual', true);
+        return;
+      }
       const reply = typeof res.response === 'string' ? res.response.trim() : '';
       if (reply) setIMsgs((m) => [...m, { from: 'ai', text: reply }]);
       // Credits: prefer a flat number, else compute from the `credits` object (limit − used).
@@ -1271,7 +1316,7 @@ export const CaseStudyScreen = (): JSX.Element => {
       // flags it here. Show the Time Out UI and run the right evaluation/report sequence:
       // solo → individual + report; group → individual + group + report. The report opens
       // when the student taps "View my report" (solo lands on their rubric).
-      if (res.force_submit === true) {
+      if (res.force_submit === true || res.assessment_closed === true) {
         setAiTyping(false);
         triggerTimeout('individual');
       } else if (res.is_conclusion === true) {
@@ -1307,6 +1352,19 @@ export const CaseStudyScreen = (): JSX.Element => {
         group_id: groupId,
         case_study_id: csId,
       });
+      // Close-assessment flow: the create_group_conversation RESPONSE carries the close flag
+      // (faculty close or expiry) at group entry — force-submit the group (submit_group → group
+      // eval → report) instead of entering the chat, and show the Assessment Closed screen until
+      // the report lands. groupStarting.current stays true (triggerTimeout owns it now).
+      if (
+        res.is_assessment_closed_by_faculty === 1 ||
+        res.force_submit === true ||
+        res.assessment_closed === true
+      ) {
+        setProcessing(false);
+        triggerTimeout('group', true);
+        return;
+      }
       if (res.initial_message) setGMsgs([{ from: 'ai', text: res.initial_message }]);
     } catch (e) {
       groupStarting.current = false; // failed — let the student retry via the button
@@ -1357,7 +1415,25 @@ export const CaseStudyScreen = (): JSX.Element => {
     try {
       // Fire-and-confirm: the AI reply does NOT come back here — it's pushed to every
       // member over the socket. No refetch needed for the chat.
-      await caseStudyApi.groupDialogue({ group_id: groupId, message: txt, ai_enabled: aiOn });
+      const res = await caseStudyApi.groupDialogue({
+        group_id: groupId,
+        message: txt,
+        ai_enabled: aiOn,
+      });
+      // Close-assessment flow: the group_dialogue RESPONSE carries the close flag (faculty close
+      // or expiry) — this is the group-phase close channel, NOT the socket. Do NOT wait for the AI
+      // reply; force-submit the group (submit_group → generateGroupEvaluation → generateReport) and
+      // route to the report. byFaculty=true → the Assessment Closed screen + auto-navigate.
+      if (
+        res.is_assessment_closed_by_faculty === 1 ||
+        res.force_submit === true ||
+        res.assessment_closed === true
+      ) {
+        setAiTyping(false);
+        clearTypingTimeout();
+        triggerTimeout('group', true);
+        return;
+      }
     } catch {
       if (aiOn) {
         setAiTyping(false);
@@ -1401,11 +1477,13 @@ export const CaseStudyScreen = (): JSX.Element => {
     setConfirmSubmit(null);
     const groupId = gd?.group_id;
     if (!groupId) return;
-    // Faculty closed while in the group chat: submit → evaluate → report NOW (don't wait for
-    // teammates — that "pre-final" wait would never resolve once faculty closed), show the
-    // Assessment Closed screen until generateReport responds, then navigate to the report.
-    if (facultyClosedLive || gd?.is_faculty_closed === true) {
-      triggerTimeout('group');
+    // Fallback for a race where the student taps "Submit group phase" in the same frame the
+    // faculty-close socket event arrives (the socket handler normally auto-triggers first). Submit
+    // → evaluate → report NOW (don't wait for teammates — that "pre-final" wait would never resolve
+    // once faculty closed); the Assessment Closed screen holds until generateReport responds, then
+    // navigates to the report. Idempotent with the socket path via the timedOutRef guard.
+    if (gd?.is_faculty_closed === true) {
+      triggerTimeout('group', true);
       return;
     }
     setProcessing(true); // blocking loader through submit → evaluate → report

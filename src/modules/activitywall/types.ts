@@ -2,17 +2,10 @@
 // backend's getActivityWall `activity` object (see services/activityWallApi.ts).
 
 /**
- * Backend ACTIVITY-lifecycle phase (student-independent) — drives the status pill.
- * The phase model was split into activity_phase / student_phase / button_phase; this is the
- * activity_phase side. Legacy `pending_review`/`graded` kept for the transition window.
+ * Backend ACTIVITY-lifecycle phase (student-independent) — drives the status pill. This is the
+ * `activity_phase` side of the split model (activity_phase / student_phase / button_phase).
  */
-export type ActivityStatus =
-  | 'upcoming'
-  | 'ongoing'
-  | 'awaiting_results'
-  | 'completed'
-  | 'pending_review'
-  | 'graded';
+export type ActivityStatus = 'upcoming' | 'ongoing' | 'awaiting_results' | 'completed';
 
 /** Backend button_phase — the ONE actionable CTA, or null (no button). */
 export type ButtonPhase = 'start_test' | 'resume_test' | 'view_results';
@@ -49,10 +42,21 @@ export interface FacultyItem {
   status: ActivityStatus;
   /** activity_phase_label, e.g. "Completed" — the status-pill text (activity lifecycle). */
   phaseLabel: string;
+  /** student_phase — the STUDENT's own progress (not_attempted / resume / submitted / view_results). */
+  studentPhase: string | null;
+  /** student_phase_label, e.g. "Not Attempted" — shown in the top pill when the student missed the
+   *  assessment (window passed, no attempt), replacing the misleading activity-lifecycle label. */
+  studentPhaseLabel: string;
   attempted: boolean;
   submitted: boolean;
   graded: boolean;
   resultsReleased: boolean;
+  /** Marks scored (only meaningful once results_released). */
+  score: number | null;
+  /** Score as a percentage (only meaningful once results_released). */
+  scorePercentage: number | null;
+  /** Total marks for the activity. */
+  marks: number | null;
   /**
    * button_phase — backend-computed CTA (start_test / resume_test / view_results) or null when
    * there is no actionable button. Routing + "is this tappable?" both key off this.
@@ -64,6 +68,23 @@ export interface FacultyItem {
    * muted button still reads sensibly.
    */
   action: string;
+  /**
+   * Announcement (feature 26) fields.
+   * priority — backend sends 1 (high → the "IMPORTANT" badge) or 0 (normal). isRead — whether the
+   * student has read it. description — the announcement body (shown in the Read popup).
+   */
+  priority: number | string | null;
+  isRead: boolean;
+  description: string;
+  /** Files attached to a notification — shown as tappable chips on the card. */
+  attachments: WallAttachment[];
+}
+
+/** A notification attachment (feature 26). */
+export interface WallAttachment {
+  name: string;
+  extension: string;
+  url: string;
 }
 
 /** An item the student added to their plan, with a chosen target deadline. */

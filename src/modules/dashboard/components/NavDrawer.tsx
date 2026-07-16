@@ -106,6 +106,29 @@ const GROUPS: NavGroup[] = [
 
 const PANEL = 280;
 
+// Header avatar with a broken-image fallback: shows the photo only when it's a real, loadable URL
+// — a blank/whitespace URL, or one the backend returns broken, falls back to the name's initials
+// (matches the profile screen's Avatar, so both are consistent).
+const HeaderAvatar = ({
+  photo,
+  initials,
+}: {
+  photo?: string | null;
+  initials: string;
+}): JSX.Element => {
+  const [errored, setErrored] = useState(false);
+  const showPhoto = !!photo && photo.trim() !== '' && !errored;
+  return showPhoto ? (
+    <Image
+      source={{ uri: photo! }}
+      onError={() => setErrored(true)}
+      style={styles.headerAvatarImg}
+    />
+  ) : (
+    <Text style={styles.headerAvatarText}>{initials}</Text>
+  );
+};
+
 export const NavDrawer = ({
   open,
   onClose,
@@ -164,11 +187,7 @@ export const NavDrawer = ({
           <GradientFill colors={[C.orange.ink, C.orange.solid, C.teal.solid]} dir={135} />
           <View style={styles.headerTop}>
             <View style={styles.headerAvatar}>
-              {student?.photo ? (
-                <Image source={{ uri: student.photo }} style={styles.headerAvatarImg} />
-              ) : (
-                <Text style={styles.headerAvatarText}>{student?.avatar ?? 'ST'}</Text>
-              )}
+              <HeaderAvatar photo={student?.photo} initials={student?.avatar ?? 'ST'} />
             </View>
             <Touchable accessibilityLabel="Close menu" onPress={onClose} style={styles.headerClose}>
               <Icon.x size={16} color="#fff" />

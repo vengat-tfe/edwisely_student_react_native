@@ -23,6 +23,7 @@ import type { PracticeTestsStackParamList } from '@modules/practice-tests';
 import type { ProfileStackParamList } from '@modules/profile';
 import type { ProjectsStackParamList } from '@modules/projects';
 import type { SampleStackParamList } from '@modules/sample';
+import type { StuCuriosityAssessmentStackParamList } from '@modules/stu-curiosity-assessment';
 import type { SubjectiveStackParamList } from '@modules/subjective';
 import type { TimetableStackParamList } from '@modules/timetable';
 import type { GoCodeStackParamList } from '@modules/gocode';
@@ -51,6 +52,7 @@ export type RootStackParamList = {
   gocode: NavigatorScreenParams<GoCodeStackParamList>;
   help: NavigatorScreenParams<HelpStackParamList>;
   sample: NavigatorScreenParams<SampleStackParamList>;
+  'stu-curiosity-assessment': NavigatorScreenParams<StuCuriosityAssessmentStackParamList>;
   // Always-present shared route: generic in-app browser (Terms/Privacy/…).
   WebView: { title?: string; url: string };
 };

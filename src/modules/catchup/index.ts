@@ -11,3 +11,9 @@ const catchupModule = defineModule({
 export default catchupModule;
 
 export type { CatchupStackParamList } from './types';
+
+// Public API — the course module's Overview ("Start a catch-up", slipping/spotlight
+// actions) builds a remediation track and opens the runner, exactly like CatchupScreen.
+export { catchupApi } from './services/catchupApi';
+export { catchupKeys } from './hooks/useCatchup';
+export type { BuildTrackBody, TopicRef, TrackRunner } from './apiTypes';

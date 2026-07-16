@@ -85,6 +85,10 @@ networking/storage.
 
 ## How to add a NEW BRAND FLAVOR
 
+> 📄 **Generating an installable build for a brand (with Android Studio / Xcode)?**
+> Follow [`NEW_BRAND_BUILD.md`](NEW_BRAND_BUILD.md) — a single self-contained runbook:
+> create the brand → set brand + environment → build in Android Studio & Xcode.
+
 1. Copy the template: `cp -r brands/default brands/<brandId>`.
 2. Edit `brands/<brandId>/native.json` — **build-time** values (app name, bundle
    id, scheme, versions, icon/splash paths). The app NAME is a native value here,
@@ -112,6 +116,36 @@ networking/storage.
      ```
      `--clean` wipes the previous brand's `android/`+`ios/` so a stale
      `app_name`/bundle id can't leak into the new build.
+
+## Generating a build (brand + env) — the 2-step rule
+
+Both the **brand** (`APP_BRAND`) and the **backend env** (`APP_ENV` = `staging` |
+`production`) are build-time selectors. `npm run flavor` sets **both at once** — it copies
+`brands/<brand>/ → current-brand/` **and** writes `APP_BRAND`/`APP_ENV` into `.env`. Because
+`.env` is read by Metro, `expo prebuild`, **and Xcode's `expo export:embed`**, every build
+path (CLI or Xcode Archive) picks up the same flavor — no `export`/`set`/`$env:` prefixes,
+no per-OS shell syntax.
+
+**Every build = 2 steps:**
+
+```bash
+# 1. select the flavor (re-run only when switching brand or env)
+npm run flavor alliance production      # or: edwisely staging, …
+npm run flavor:show                     # optional — prints the active brand + env
+
+# 2. build (no APP_BRAND/APP_ENV prefix needed — .env carries them)
+npx expo prebuild --clean               # regenerate native projects for the flavor
+npm run ios          # or  npm run android           (dev)
+# iOS release: open ios/<AppName>.xcworkspace → Product ▸ Archive
+# Android release: cd android && ./gradlew assembleRelease   (or bundleRelease)
+```
+
+- **Fresh clone:** `.env` doesn't exist yet → run `npm run flavor <brand> <env>` **before
+  your first build**, or it defaults to `edwisely` / `staging`.
+- **EAS / cloud:** unaffected — the brand/env come from the profile `env` (see the EAS
+  step above), not from `.env`.
+- **Windows:** the `flavor` scripts are plain Node, so `npm run flavor …` works identically
+  on macOS and Windows (the old `set`/`$env:`/`APP_BRAND=…` prefixes are no longer needed).
 
 ## Build-time vs runtime
 

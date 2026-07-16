@@ -14,7 +14,7 @@
 //
 // ⚠️ WebView-based: this must be run and tuned on a device/simulator (editor height,
 //    keyboard interplay). It can't be exercised by tsc/lint alone.
-import { useEffect, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
   CoreBridge,
@@ -120,17 +120,21 @@ const EDITOR_CSS = `
   .ProseMirror pre code { background: none; padding: 0; color: inherit; }
 `;
 
-export const RichTextEditor = ({
-  initialHtml,
-  onChange,
-  minHeight = 180,
-}: {
-  /** Existing response (HTML or plain text) to prefill when viewing/editing. */
-  initialHtml?: string;
-  /** Called with the current HTML whenever the content changes. */
-  onChange: (html: string) => void;
-  minHeight?: number;
-}): JSX.Element => {
+export interface RichTextEditorHandle {
+  /** Blur the underlying WebView editor to dismiss the keyboard. */
+  blur: () => void;
+}
+
+export const RichTextEditor = forwardRef<
+  RichTextEditorHandle,
+  {
+    /** Existing response (HTML or plain text) to prefill when viewing/editing. */
+    initialHtml?: string;
+    /** Called with the current HTML whenever the content changes. */
+    onChange: (html: string) => void;
+    minHeight?: number;
+  }
+>(({ initialHtml, onChange, minHeight = 180 }, ref) => {
   const editor = useEditorBridge({
     autofocus: false,
     avoidIosKeyboard: true,
@@ -144,6 +148,11 @@ export const RichTextEditor = ({
   });
   const editorState = useBridgeState(editor);
   const html = useEditorContent(editor, { type: 'html' });
+
+  // Let the parent dismiss the keyboard on an outside tap — the editor is a WebView, so
+  // a tap elsewhere can't blur it the way it blurs a native TextInput; the parent calls
+  // this to blur it explicitly.
+  useImperativeHandle(ref, () => ({ blur: () => editor.blur() }), [editor]);
 
   // iOS flicker fix: TenTap remounts its WebView once, right after the first load, as a
   // workaround for a react-native-webview blank-view bug (RichText.tsx → the `key` swap
@@ -208,7 +217,8 @@ export const RichTextEditor = ({
       </View>
     </View>
   );
-};
+});
+RichTextEditor.displayName = 'RichTextEditor';
 
 const styles = StyleSheet.create({
   wrap: {

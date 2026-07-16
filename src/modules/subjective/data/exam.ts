@@ -11,6 +11,13 @@ import type {
 
 type BaseQuestion = Omit<Question, 'score'>;
 
+/** Per-question upload rules — STATIC (broader than the faculty one_go/bulk config).
+ *  Shared by the attach UI (SubjectiveScreen) AND the instructions line so both always
+ *  advertise the SAME formats/limits. */
+export const PERQ_MAX_FILES = 3;
+export const PERQ_MAX_SIZE_MB = 10;
+export const PERQ_FORMATS = ['PDF', 'DOCX', 'PNG', 'JPG', 'JPEG'];
+
 const BASE: BaseQuestion[] = [
   {
     part: 'A',
@@ -156,7 +163,7 @@ export const buildExam = (count: 5 | 20): Exam => {
     instructions: [
       `This is a subjective (descriptive) assessment with ${count} questions totalling ${total} marks.`,
       'You may upload one combined answer file for the whole paper, or answer question by question.',
-      'Write clearly, show all derivations, and label diagrams. Handwritten answers may be scanned as PDF or images.',
+      'Write clearly, show all derivations, and label diagrams. Handwritten answers may be scanned and attached.',
       'Accepted formats: PDF, DOCX, PNG, JPG. Up to 3 files, max 10 MB each.',
       'The test is full screen and monitored. Submit before the timer ends; late submissions are not accepted.',
     ],
@@ -322,14 +329,15 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
   };
 
   // The test API returns no instructions; keep the prototype guidance but fix the
-  // first line (counts) and the upload line (point 4). The upload line is shown
-  // for one_go only, built from the real rules; per-question drops it entirely.
+  // first line (counts) and the upload line (point 4). Bulk uses the faculty one_go
+  // rules; per-question uses the static PERQ_* rules — so the instructions list the
+  // SAME formats the attach box shows inside the test (was "PDF or images" only).
   const uploadLine =
     mode === 'bulk'
       ? `Accepted formats: ${upload.formats.join(', ')}. ${
           upload.maxFiles === 1 ? '1 file' : `Up to ${upload.maxFiles} files`
         }, max ${upload.maxSizeMB} MB each.`
-      : undefined;
+      : `Accepted formats: ${PERQ_FORMATS.join(', ')}. Up to ${PERQ_MAX_FILES} files, max ${PERQ_MAX_SIZE_MB} MB each.`;
   // The mode line reflects the faculty-configured submission_mode (not a generic
   // "you may do either"), so students know exactly how they'll answer.
   const modeLine =

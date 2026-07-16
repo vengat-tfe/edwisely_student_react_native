@@ -1,7 +1,7 @@
 // Form + row controls for the Profile module (1:1 with the prototype's PRow,
 // PCard, EInput, MSelect, MMonthYear, AddBtn, RmBtn, EditItem, MFile, DocChip,
 // MVerifyPill). Native pickers replace web inputs.
-import type { ComponentType, ReactNode } from 'react';
+import { useState, type ComponentType, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   StyleSheet,
@@ -15,6 +15,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { Touchable } from '@core/components';
 import { showToast } from '@core/utils';
 
+import { useAnchor } from '../anchor';
 import { Icon, type IconProps } from '../Icons';
 import { FONTS, inkOn, ORANGE, ST, T, type Tone } from '../theme';
 import { MONTHS_M } from '../validation';
@@ -55,6 +56,11 @@ export const EInput = ({
   inputMode,
   prefix,
   maxLength,
+  limit,
+  counter,
+  editable = true,
+  anchor,
+  onBlur,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -66,32 +72,51 @@ export const EInput = ({
   inputMode?: 'numeric' | 'email' | 'url';
   prefix?: string;
   maxLength?: number;
+  /** Character cap: hard-blocks typing past it. By default shows an inline "Maximum N
+   *  characters" note only once the cap is reached; with `counter` it shows a live N/limit. */
+  limit?: number;
+  /** Show a live "N/limit" counter (used for the long 400-char fields). */
+  counter?: boolean;
+  /** false → read-only (e.g. a verified phone/email); keeps the value visible. */
+  editable?: boolean;
+  /** Validation-path key so Save can scroll to this field when it's the first error. */
+  anchor?: string;
+  onBlur?: () => void;
 }): JSX.Element => {
   const bad = !!error;
+  const atCap = limit != null && value.length >= limit;
+  const anchorRef = useAnchor(anchor);
   const font = mono ? FONTS.mono : FONTS.sans;
   const body = (
     <TextInput
       value={value}
       onChangeText={onChange}
+      onBlur={onBlur}
+      editable={editable}
       placeholder={placeholder}
       placeholderTextColor={T.mutedSoft}
       keyboardType={kbFor(inputMode)}
       autoCapitalize={inputMode === 'email' || inputMode === 'url' ? 'none' : 'sentences'}
       multiline={area}
       numberOfLines={area ? (rows ?? 3) : undefined}
-      maxLength={maxLength}
+      maxLength={limit ?? maxLength}
       style={[
         styles.input,
         { fontFamily: font, borderColor: bad ? ST.danger : T.line },
         // Single-line: fixed compact height (Android otherwise renders inconsistent,
         // taller boxes); content scrolls horizontally. Multiline: grow to `rows`.
-        area ? { height: (rows ?? 3) * 20 + 16, textAlignVertical: 'top' } : styles.inputSingle,
+        // ⚠️ PLATFORM: includeFontPadding:false — Android adds extra per-line font padding
+        // to multiline inputs (blank space around each line); no-op on iOS.
+        area
+          ? { height: (rows ?? 3) * 20 + 16, textAlignVertical: 'top', includeFontPadding: false }
+          : styles.inputSingle,
         prefix ? styles.inputNoBorder : null,
+        !editable ? styles.inputDisabled : null,
       ]}
     />
   );
   return (
-    <View>
+    <View ref={anchorRef}>
       {prefix ? (
         <View style={[styles.prefixWrap, { borderColor: bad ? ST.danger : T.line }]}>
           <Text style={styles.prefix}>{prefix}</Text>
@@ -100,7 +125,15 @@ export const EInput = ({
       ) : (
         body
       )}
-      {bad ? <Text style={styles.errText}>{error}</Text> : null}
+      {bad ? (
+        <Text style={styles.errText}>{error}</Text>
+      ) : counter && limit != null ? (
+        <Text style={[styles.counterText, atCap ? { color: ST.warning } : null]}>
+          {value.length}/{limit}
+        </Text>
+      ) : atCap ? (
+        <Text style={styles.capText}>Maximum {limit} characters</Text>
+      ) : null}
     </View>
   );
 };
@@ -166,6 +199,8 @@ export const MSelect = ({
   error,
   valueColor,
   searchable,
+  placeholder,
+  anchor,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -173,20 +208,29 @@ export const MSelect = ({
   error?: string | null;
   valueColor?: string;
   searchable?: boolean;
-}): JSX.Element => (
-  <Dropdown
-    value={value}
-    options={options}
-    onChange={onChange}
-    error={!!error}
-    valueColor={valueColor}
-    searchable={searchable}
-  />
-);
+  placeholder?: string;
+  anchor?: string;
+}): JSX.Element => {
+  const anchorRef = useAnchor(anchor);
+  return (
+    <View ref={anchorRef}>
+      <Dropdown
+        value={value}
+        options={options}
+        onChange={onChange}
+        error={!!error}
+        valueColor={valueColor}
+        searchable={searchable}
+        placeholder={placeholder}
+      />
+    </View>
+  );
+};
 
 const YEARS_MY = (() => {
   const ys: string[] = [''];
-  const cy = new Date().getFullYear() + 1;
+  // Cap at the current year — no future years (an ongoing entry uses "Present", not a future year).
+  const cy = new Date().getFullYear();
   for (let y = cy; y >= 1985; y--) ys.push(String(y));
   return ys;
 })();
@@ -196,13 +240,21 @@ export const MMonthYear = ({
   value,
   onChange,
   allowPresent,
+  noFuture,
   error,
+  anchor,
 }: {
   value: string;
   onChange: (v: string) => void;
   allowPresent?: boolean;
+  /** Block future dates — e.g. a certification completion date can't be in the future.
+   *  Years are already capped at the current year; this also hides future months once the
+   *  current year is picked. */
+  noFuture?: boolean;
   error?: string | null;
+  anchor?: string;
 }): JSX.Element => {
+  const anchorRef = useAnchor(anchor);
   const isPresent = value === 'Present';
   const parts = !value || isPresent ? [] : String(value).trim().split(/\s+/);
   // A lone token is a month if it's a known month name, otherwise a year — so a month
@@ -218,15 +270,21 @@ export const MMonthYear = ({
     else yr = parts[0] ?? '';
   }
   const compose = (m: string, y: string): string => (m && y ? `${m} ${y}` : y ? y : m ? m : '');
+  // When the chosen year is the current year, hide months after the current one.
+  const now = new Date();
+  const monthOpts =
+    noFuture && yr === String(now.getFullYear())
+      ? ['', ...MONTHS_M.slice(0, now.getMonth() + 1)]
+      : ['', ...MONTHS_M];
   return (
-    <View style={{ gap: 6 }}>
+    <View ref={anchorRef} style={{ gap: 6 }}>
       <View style={{ flexDirection: 'row', gap: 6 }}>
         <View style={{ flex: 1 }}>
           <Dropdown
             value={isPresent ? '' : (mo ?? '')}
             placeholder="Month"
             disabled={isPresent}
-            options={['', ...MONTHS_M]}
+            options={monthOpts}
             onChange={(m) => onChange(compose(m, yr))}
           />
         </View>
@@ -306,13 +364,17 @@ export const MFile = ({
   onChange,
   label,
   onPick,
+  error,
 }: {
   file: string | null;
   onChange: (v: string | null) => void;
   label?: string;
   /** Surfaces the picked file for upload (uri/name/type) — onChange keeps the display name. */
   onPick?: (f: { uri: string; name: string; type: string } | null) => void;
+  /** Inline error under the file chip (e.g. duplicate document). */
+  error?: string | null;
 }): JSX.Element => {
+  const [removing, setRemoving] = useState(false);
   const pick = async (): Promise<void> => {
     try {
       const res = await DocumentPicker.getDocumentAsync({
@@ -328,26 +390,42 @@ export const MFile = ({
       showToast('Could not open the file picker');
     }
   };
+  // The attachment is cleared from the form here; it's persisted on the profile Save. Show a
+  // brief spinner on the row first so the tap has visible feedback before the chip disappears.
+  const remove = (): void => {
+    if (removing) return;
+    setRemoving(true);
+    setTimeout(() => {
+      onChange(null);
+      onPick?.(null);
+      setRemoving(false);
+    }, 1000);
+  };
   return (
     <View>
       <ELabel>{label ?? 'Supporting document'}</ELabel>
       {file ? (
-        <View style={styles.fileChip}>
+        <View style={[styles.fileChip, error ? { borderColor: ST.danger } : null]}>
           <View style={styles.pdfBadge}>
             <Text style={styles.pdfBadgeText}>PDF</Text>
           </View>
-          <Text style={styles.fileName} numberOfLines={1}>
+          <Text style={[styles.fileName, removing ? { opacity: 0.5 } : null]} numberOfLines={1}>
             {docName(file)}
           </Text>
-          <Touchable
-            accessibilityLabel="Remove file"
-            onPress={() => {
-              onChange(null);
-              onPick?.(null);
-            }}
-          >
-            <Icon.x size={15} color={ST.danger} />
-          </Touchable>
+          {removing ? (
+            <ActivityIndicator size="small" color={ST.danger} style={styles.fileRemoveBtn} />
+          ) : (
+            <Touchable
+              accessibilityLabel="Remove file"
+              onPress={remove}
+              // Enlarged tap target — the bare 15px icon was hard to hit, so the remove felt
+              // unresponsive / needed several taps. Padding + hitSlop make a single tap register.
+              style={styles.fileRemoveBtn}
+              hitSlop={10}
+            >
+              <Icon.x size={15} color={ST.danger} />
+            </Touchable>
+          )}
         </View>
       ) : (
         <Touchable
@@ -359,6 +437,7 @@ export const MFile = ({
           <Text style={styles.attachText}>Attach document</Text>
         </Touchable>
       )}
+      {error ? <Text style={styles.errText}>{error}</Text> : null}
     </View>
   );
 };
@@ -477,6 +556,9 @@ const styles = StyleSheet.create({
   },
   inputSingle: { height: 38, paddingVertical: 0, textAlignVertical: 'center' },
   inputNoBorder: { borderWidth: 0, flex: 1, backgroundColor: 'transparent', borderRadius: 0 },
+  inputDisabled: { backgroundColor: T.surfaceAlt, color: T.muted },
+  capText: { fontSize: 10.5, color: ST.warning, marginTop: 3 },
+  counterText: { fontSize: 10.5, color: T.mutedSoft, marginTop: 3, textAlign: 'right' },
   prefixWrap: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -632,6 +714,7 @@ const styles = StyleSheet.create({
   },
   pdfBadgeText: { fontSize: 7, fontFamily: FONTS.monoBold, color: ST.danger },
   fileName: { flex: 1, fontSize: 12, fontFamily: FONTS.sansSemibold, color: T.ink },
+  fileRemoveBtn: { padding: 6, marginRight: -4 },
   attachBtn: {
     flexDirection: 'row',
     alignItems: 'center',

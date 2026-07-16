@@ -24,9 +24,8 @@ import { Touchable } from '@core/components';
 import { ensureOnline, showAlert, showToast, withLoader } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { plannerApi } from '@modules/planner';
-import type { BucketHint } from '@modules/planner';
 
-import { FacultyActivity, PageHeader, WallDropdown } from '../components';
+import { FacultyActivity, PageHeader, WallDropdown, planDeadline } from '../components';
 import { Icon } from '../Icons';
 import {
   fetchActivityWall,
@@ -62,10 +61,15 @@ export function WallScreen(): JSX.Element {
   // Session-local "just added" set — keyed by activity id, for instant ✓ feedback before the
   // planner refetch lands. Persistent ✓ across refresh comes from `plannedKeys` below.
   const [plan, setPlan] = useState<Set<number>>(new Set());
+  // Session-local "just read" set for Announcements — instant "Read ✓" before a refetch. Persists
+  // across refresh once the backend returns `is_read` on the wall response.
+  const [read, setRead] = useState<Set<number>>(new Set());
   const qc = useQueryClient();
   // Set when we navigate INTO an activity (Start/Resume/View Results). On returning to the wall we
   // silently refetch so a just-started/submitted activity shows its fresh status/button.
   const openedActivityRef = useRef(false);
+  // Skip the refetch on the very first focus (the initial mount already fetches).
+  const firstFocus = useRef(true);
 
   // Current semester from the login session (getProfile already ran at login and stored it in
   // Redux) — no extra getProfile call here. The dropdown is Semester 1…current.
@@ -118,9 +122,20 @@ export function WallScreen(): JSX.Element {
     initialPageParam: 1,
     getNextPageParam: (last) =>
       last.page * last.pageSize < last.total ? last.page + 1 : undefined,
+    // Always treat wall data as stale so switching filter/tab (a new queryKey) refetches the
+    // latest from the server instead of showing a cached page (faculty edits show without a
+    // manual refresh).
+    staleTime: 0,
   });
 
-  const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
+  const items = useMemo(() => {
+    const flat = query.data?.pages.flatMap((p) => p.items) ?? [];
+    // Upcoming (not-yet-started) activities float to the top so students see what's next first;
+    // everything else keeps the server order. Stable partition (not sort) preserves that order.
+    const upcoming = flat.filter((a) => a.status === 'upcoming');
+    const rest = flat.filter((a) => a.status !== 'upcoming');
+    return [...upcoming, ...rest];
+  }, [query.data]);
 
   // Subject chips + misc = the student's FULL set of subjects for the semester. Keyed by semId
   // ONLY (no search / course / type), so the chips stay STABLE — they don't vanish while typing
@@ -129,6 +144,7 @@ export function WallScreen(): JSX.Element {
     queryKey: ['activitywall', 'facets', semId],
     queryFn: () => fetchActivityWall({ phase: 'all', page: 1, pageSize: 1, semesterId: semId }),
     enabled: semId != null,
+    staleTime: 0,
   });
   const subjects: SubjectCount[] = facetsQuery.data?.counts?.subjects ?? [];
   const miscCount = facetsQuery.data?.counts?.misc?.count ?? 0;
@@ -143,13 +159,16 @@ export function WallScreen(): JSX.Element {
   const isPlanned = (a: FacultyItem): boolean =>
     plan.has(a.activityId) || plannedKeys.has(`${a.featureId}:${a.activityId}`);
 
-  // Returning to the wall after starting/submitting an activity → silently refetch every wall
-  // query (list + tab/subject counts) so the card's status/button reflects the new state. Only
-  // fires when we actually went INTO an activity (openedActivityRef), so a normal tab-back is free.
+  // Every time the wall regains focus (returning from an activity, another tab, or the app coming
+  // back) → silently refetch so faculty-side edits (times, status, new activities) show up without
+  // a manual pull-to-refresh. Skips the very first focus (the initial mount already fetches).
   useFocusEffect(
     useCallback(() => {
-      if (!openedActivityRef.current) return;
       openedActivityRef.current = false;
+      if (firstFocus.current) {
+        firstFocus.current = false;
+        return;
+      }
       void qc.invalidateQueries({ queryKey: ['activitywall'] });
     }, [qc]),
   );
@@ -190,13 +209,18 @@ export function WallScreen(): JSX.Element {
     setSearch('');
   };
 
-  // Open the activity in its own flow. Subjective (feature 3) and Case Studies
-  // (feature 34) are wired; other features toast until their flows exist.
+  // Open the activity in its own flow. Subjective (feature 3), Case Studies
+  // (feature 34), and Curiosity Assessment (feature 44) are wired; other
+  // features toast until their flows exist.
   const onAction = (a: FacultyItem): void => {
     // A submitted case study resolves to "Open" (csSel injects action:'Open') — open it so its own
     // flow resumes to the report (CaseStudyScreen runs studentViewCaseStudies + viewGroupDetails).
     const isCaseStudyOpen = a.featureId === 34 && a.action === 'Open';
-    const actionable = a.buttonPhase != null || isCaseStudyOpen;
+    // A Project is always openable regardless of phase — it may carry no backend button_phase
+    // when awaiting_results / completed, yet its card shows an "Open" CTA — so let any project
+    // through to the projects navigation below.
+    const isProjectOpen = a.featureId === 27;
+    const actionable = a.buttonPhase != null || isCaseStudyOpen || isProjectOpen;
     if (!actionable) {
       showToast(a.phaseLabel || a.action);
       return;
@@ -262,42 +286,40 @@ export function WallScreen(): JSX.Element {
       });
       return;
     }
+    if (a.featureId === 44) {
+      // Intro reads the real assessment id from route params (see
+      // stu-curiosity-assessment's IntroScreen + getAttemptPreview).
+      parent?.navigate('stu-curiosity-assessment', {
+        screen: 'Intro',
+        params: { assessmentId: String(a.activityId) },
+      });
+      return;
+    }
+    if (a.featureId === 27) {
+      // Projects — the projects detail screen fetches by project_id; the wall's
+      // activity_id is the project id for a project activity. Back pops the projects
+      // route straight back to the wall (mirrors casestudy/coding/subjective).
+      parent?.navigate('projects', {
+        screen: 'ProjectsDetail',
+        params: { projectId: String(a.activityId) },
+      });
+      return;
+    }
     showToast(`${a.type} isn't available in the app yet`);
   };
 
-  // DeadlineChooser hands back one of the quick labels ("Today" / "Tomorrow" / "This weekend")
-  // or an explicit "dd/mm/yyyy" date → resolve to the API's { dueDatetime, bucketHint }. Matches
-  // the planner's own convention: IST-local, no Z, deadline defaults to 23:59.
-  const planDeadline = (label: string): { dueISO: string | null; bucketHint: BucketHint } => {
-    const now = new Date();
-    const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const iso = (d: Date): string =>
-      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-        d.getDate(),
-      ).padStart(2, '0')}T23:59`;
-    const dow = today0.getDay(); // 0=Sun … 6=Sat
-    const daysToSun = dow === 0 ? 0 : 7 - dow; // end of THIS week
-    if (label === 'Today') return { dueISO: iso(today0), bucketHint: 'today' };
-    if (label === 'Tomorrow') {
-      const d = new Date(today0);
-      d.setDate(d.getDate() + 1);
-      return { dueISO: iso(d), bucketHint: 'tomorrow' };
-    }
-    if (label === 'This weekend') {
-      const d = new Date(today0);
-      d.setDate(d.getDate() + daysToSun);
-      return { dueISO: iso(d), bucketHint: 'this_week' };
-    }
-    // Explicit "dd/mm/yyyy" → derive the bucket from the date's distance from today.
-    const [dd, mm, yyyy] = label.split('/').map(Number);
-    if (dd && mm && yyyy) {
-      const d = new Date(yyyy, mm - 1, dd);
-      const diff = Math.round((d.getTime() - today0.getTime()) / 86400000);
-      const bucketHint: BucketHint =
-        diff <= 0 ? 'today' : diff === 1 ? 'tomorrow' : diff <= daysToSun ? 'this_week' : 'later';
-      return { dueISO: iso(d), bucketHint };
-    }
-    return { dueISO: null, bucketHint: 'today' };
+  // Mark an Announcement (feature 26) as read — optimistic "Read ✓" now, persisted via the shared
+  // seen endpoint (backend should also return `is_read` on the wall so it survives a refresh).
+  const markRead = (a: FacultyItem): void => {
+    // Read → show the notification's full view (title + description) in a popup; attachments are
+    // NOT shown here (per backend). Mark it seen via the shared endpoint.
+    showAlert(
+      a.description.trim() || 'No additional details for this notification.',
+      undefined,
+      a.title,
+    );
+    setRead((r) => (r.has(a.activityId) ? r : new Set(r).add(a.activityId)));
+    void markSeenResults(a.activityId, a.featureId).catch(() => {});
   };
 
   // Persist the activity to My Planner (backend links it via activity_type=feature_id +
@@ -479,10 +501,11 @@ export function WallScreen(): JSX.Element {
           keyExtractor={(a) => a.id}
           renderItem={({ item }) => (
             <FacultyActivity
-              a={item}
+              a={item.isRead || read.has(item.activityId) ? { ...item, isRead: true } : item}
               added={isPlanned(item)}
               onAdd={addToPlan}
               onAction={onAction}
+              onRead={markRead}
             />
           )}
           ItemSeparatorComponent={() => <View style={styles.sep} />}
