@@ -14,7 +14,9 @@ export interface ActiveSession {
   runningMode: 'run' | 'submit' | 'custom' | null;
   autoSubmitted: boolean;
   langs: Language[];
-  codes: string[];
+  // Per problem, code is kept per-language so switching languages never loses
+  // what was written in the previous one.
+  codes: Partial<Record<Language, string>>[];
   customInputs: string[];
   results: (ProblemResult | null)[];
   submissions: SubmissionRecord[][];
@@ -49,7 +51,7 @@ const slice = createSlice({
         runningMode: null,
         autoSubmitted: false,
         langs,
-        codes,
+        codes: codes.map((code, i) => ({ [langs[i]!]: code })),
         customInputs: codes.map(() => ''),
         results: codes.map(() => null),
         submissions: codes.map(() => []),
@@ -72,7 +74,13 @@ const slice = createSlice({
       if (state.session) state.session.langs[action.payload.pi] = action.payload.lang;
     },
     setCode: (state, action: PayloadAction<{ pi: number; code: string }>) => {
-      if (state.session) state.session.codes[action.payload.pi] = action.payload.code;
+      if (!state.session) return;
+      const { pi, code } = action.payload;
+      const lang = state.session.langs[pi];
+      if (!lang) return;
+      const perProblem = state.session.codes[pi] ?? {};
+      perProblem[lang] = code;
+      state.session.codes[pi] = perProblem;
     },
     setCustomInput: (state, action: PayloadAction<{ pi: number; input: string }>) => {
       if (state.session) state.session.customInputs[action.payload.pi] = action.payload.input;

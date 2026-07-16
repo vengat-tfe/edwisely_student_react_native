@@ -93,6 +93,7 @@ export const en = {
     agree:
       'I have read and understood the instructions. I agree to complete this test honestly and without external assistance.',
     startCodingTest: 'Start coding test',
+    resumeCodingTest: 'Resume coding test',
     submissions: 'Submissions',
   },
 } as const;

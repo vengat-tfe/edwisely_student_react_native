@@ -1,8 +1,94 @@
+diff --git a/node_modules/@rivascva/react-native-code-editor/lib/typescript/CodeEditor.d.ts b/node_modules/@rivascva/react-native-code-editor/lib/typescript/CodeEditor.d.ts
+index 5c1f47c..3417658 100644
+--- a/node_modules/@rivascva/react-native-code-editor/lib/typescript/CodeEditor.d.ts
++++ b/node_modules/@rivascva/react-native-code-editor/lib/typescript/CodeEditor.d.ts
+@@ -71,6 +71,16 @@ declare type Props = {
+      * Focus the code editor on component mount.
+      */
+     autoFocus?: boolean;
++    /**
++     * Hide the native copy/cut/paste/select-all context menu on text selection.
++     */
++    contextMenuHidden?: boolean;
++    /**
++     * Reject any single change that inserts more than one character at once
++     * (a paste — typing, even fast, only ever grows the value by 1 char per
++     * native onChangeText call). Called when a paste is detected and blocked.
++     */
++    onPasteBlocked?: () => void;
+ };
+ declare const CodeEditorWithForwardRef: React.ForwardRefExoticComponent<Props & React.RefAttributes<TextInput>>;
+ export default CodeEditorWithForwardRef;
 diff --git a/node_modules/@rivascva/react-native-code-editor/src/CodeEditor.tsx b/node_modules/@rivascva/react-native-code-editor/src/CodeEditor.tsx
-index fc44a54..a57de04 100644
+index fc44a54..c13c0e0 100644
 --- a/node_modules/@rivascva/react-native-code-editor/src/CodeEditor.tsx
 +++ b/node_modules/@rivascva/react-native-code-editor/src/CodeEditor.tsx
-@@ -214,20 +214,11 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
+@@ -6,6 +6,7 @@ import {
+     StyleSheet,
+     Platform,
+     ColorValue,
++    ViewStyle,
+     NativeSyntheticEvent,
+     TextInputScrollEventData,
+     TextInputKeyPressEventData,
+@@ -103,6 +104,18 @@ type Props = {
+      * Focus the code editor on component mount.
+      */
+     autoFocus?: boolean;
++
++    /**
++     * Hide the native copy/cut/paste/select-all context menu on text selection.
++     */
++    contextMenuHidden?: boolean;
++
++    /**
++     * Reject any single change that inserts more than one character at once
++     * (a paste — typing, even fast, only ever grows the value by 1 char per
++     * native onChangeText call). Called when a paste is detected and blocked.
++     */
++    onPasteBlocked?: () => void;
+ };
+ 
+ type PropsWithForwardRef = Props & {
+@@ -125,6 +138,8 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
+         showLineNumbers = false,
+         readOnly = false,
+         autoFocus = true,
++        contextMenuHidden = false,
++        onPasteBlocked,
+         forwardedRef,
+     } = props;
+ 
+@@ -145,6 +160,7 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
+     } = addedStyle;
+ 
+     const [value, setValue] = useState<string>(initialValue);
++    const valueRef = useRef<string>(initialValue);
+     const highlighterRef = useRef<ScrollView>(null);
+     const inputRef = useRef<TextInput>(null);
+     const inputSelection = useRef<TextInputSelectionType>({ start: 0, end: 0 });
+@@ -203,7 +219,19 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
+     };
+ 
+     const handleChangeText = (text: string) => {
+-        setValue(Strings.convertTabsToSpaces(text));
++        const converted = Strings.convertTabsToSpaces(text);
++        // A native onChangeText only ever grows the value by exactly 1 character
++        // per real keystroke (auto-indent/auto-brace are disabled — see handleKeyPress
++        // below). A bigger single-call jump is a paste (long-press menu, keyboard
++        // clipboard strip, or hardware Ctrl+V) — reject it and keep the prior value.
++        if (converted.length - valueRef.current.length > 1) {
++            if (onPasteBlocked) {
++                onPasteBlocked();
++            }
++            return;
++        }
++        valueRef.current = converted;
++        setValue(converted);
+     };
+ 
+     const handleScroll = (e: NativeSyntheticEvent<TextInputScrollEventData>) => {
+@@ -214,20 +242,11 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
  
      const handleKeyPress = (e: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
          const key = e.nativeEvent.key;
@@ -28,3 +114,29 @@ index fc44a54..a57de04 100644
          if (onKeyPress) {
              onKeyPress(key);
          }
+@@ -238,7 +257,7 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
+     };
+ 
+     return (
+-        <View style={{ width, height, marginTop, marginBottom }}>
++        <View style={{ width, height, marginTop, marginBottom } as ViewStyle}>
+             <SyntaxHighlighter
+                 language={language}
+                 addedStyle={addedStyle}
+@@ -273,6 +292,7 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
+                 autoFocus={autoFocus}
+                 keyboardType="ascii-capable"
+                 editable={!readOnly}
++                contextMenuHidden={contextMenuHidden}
+                 ref={inputRef}
+                 multiline
+             />
+diff --git a/node_modules/@rivascva/react-native-code-editor/src/SyntaxHighlighter.tsx b/node_modules/@rivascva/react-native-code-editor/src/SyntaxHighlighter.tsx
+index fb5d53c..240bc85 100644
+--- a/node_modules/@rivascva/react-native-code-editor/src/SyntaxHighlighter.tsx
++++ b/node_modules/@rivascva/react-native-code-editor/src/SyntaxHighlighter.tsx
+@@ -1,3 +1,4 @@
++// @ts-nocheck
+ import React from 'react';
+ import { View, ScrollView, Text, Platform, ColorValue, TextStyle } from 'react-native';
+ import Highlighter, { SyntaxHighlighterProps as HighlighterProps } from 'react-syntax-highlighter';
