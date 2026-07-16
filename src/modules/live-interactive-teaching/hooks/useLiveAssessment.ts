@@ -17,11 +17,14 @@ export interface LiveSessionInput {
   testId: number;
   code: string;
   studentId: number;
+  /** `reveal_correct` from validateCode (informational; the timer-end reveal is gated on the
+   *  metadata `auto_result === 1`). */
+  revealCorrect: string;
   /** profile fields for the join / status writes (from validateCode). */
   student: LiveStudentDoc;
 }
 
-export type LivePhase = 'waiting' | 'live' | 'timeout' | 'reveal' | 'completed';
+export type LivePhase = 'waiting' | 'getready' | 'live' | 'timeout' | 'reveal' | 'completed';
 
 export interface LiveState {
   phase: LivePhase;
@@ -29,10 +32,12 @@ export interface LiveState {
   total: number;
   question: LiveQuestionDoc | null;
   options: LiveOption[];
-  remainingSec: number | null; // null = untimed / not started
+  remainingSec: number | null; // answering seconds left (null = untimed / not started)
+  getReadyLeft: number | null; // "starts in X" seconds during the get-ready lead-in (else null)
   autoResult: number; // 1 reveal correct/wrong · 0 attempted/unattempted
   isSubmitted: boolean;
-  isReveal: boolean; // faculty published the answer for this question
+  isReveal: boolean; // the correct answer is revealed (answer timer ended, auto_result 1)
+  revealMode: boolean; // per-question reveal is on (auto_result === 1)
   selectedId: number | null; // selected option id (null = none)
   chips: { correct: number; wrong: number; correctLabel: string; wrongLabel: string };
 }
@@ -60,13 +65,15 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
 
   const bankRef = useRef<LiveQuestionDoc[]>([]);
   bankRef.current = bank;
-  const startRef = useRef<number>(Date.now()); // for time_spent
+  const liveQRef = useRef<LiveQuestionDoc | null>(null);
+  liveQRef.current = liveQ;
+  const startRef = useRef<number>(Date.now()); // for time_spent (device entering time)
   const submittedRef = useRef(false);
   submittedRef.current = isSubmitted;
   const selectedRef = useRef<number | null>(null);
   selectedRef.current = selectedId;
   const seenSentRef = useRef(false);
-  const publishRef = useRef(-1);
+  const publishRef = useRef(-1); // highest publish_answer index already revealed (monotonic)
   const curIdxRef = useRef(0);
   const qUnsubRef = useRef<(() => void) | null>(null);
   const endedRef = useRef(false);
@@ -238,35 +245,41 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
         return;
       }
 
-      // Auto-result reveal: faculty published an answer for the current question.
-      if (
-        (data.auto_result ?? 0) === 1 &&
-        (data.publish_answer ?? -1) >= 0 &&
-        publishRef.current < (data.publish_answer ?? -1)
-      ) {
-        const pubIdx = data.publish_answer ?? 0;
-        if (!submittedRef.current) submitRef.current(true);
-        publishRef.current = pubIdx;
-        const q = bankRef.current[pubIdx - 1];
-        if (q) {
-          setLiveQ(q);
-          setIsReveal(true);
-        }
-        void refreshChips(data.current_question ?? 0);
-        return;
-      }
-
-      // Question advance.
       const idx = data.current_question ?? 0;
-      if (idx > 0 && idx <= bankRef.current.length) {
-        const q = bankRef.current[idx - 1]!;
-        // A new question arrived while the previous was unsubmitted → auto-submit it first.
-        if (liveQ && liveQ.id !== q.id && !submittedRef.current) submitRef.current(true);
-        loadQuestion(q);
+      const curQ = idx > 0 && idx <= bankRef.current.length ? bankRef.current[idx - 1]! : null;
+
+      // ADVANCE WINS: if current_question points to a NEW question, load it (resetting the
+      // submitted / reveal state). This runs on EVERY real question change, so a pending reveal can
+      // never freeze the flow — the next question loads even if publish_answer is set this snapshot.
+      if (curQ && liveQRef.current?.id !== curQ.id) {
+        // A new question arrived while the previous was still unsubmitted → auto-submit it first.
+        if (liveQRef.current && !submittedRef.current) submitRef.current(true);
+        loadQuestion(curQ);
         if (!seenSentRef.current) {
           seenSentRef.current = true;
           liveApi.updateSeenStatus(input.testId);
         }
+        void refreshChips(idx);
+        return;
+      }
+
+      // REVEAL: only when the faculty enabled it (metadata auto_result === 1 — this is what decides
+      // "graded assessment that shows the answer" vs "poll", regardless of test_type). Triggered by
+      // the faculty PUBLISHING the answer (publish_answer = that question's 1-based index, usually at
+      // its timer-end). Show the correct answer; it holds until the faculty advances current_question
+      // (handled above). publishRef is monotonic so the same publish never re-fires.
+      const pub = data.publish_answer ?? -1;
+      if (
+        (data.auto_result ?? 0) === 1 &&
+        pub > 0 &&
+        pub <= bankRef.current.length &&
+        publishRef.current < pub
+      ) {
+        publishRef.current = pub;
+        const rq = bankRef.current[pub - 1]!;
+        if (!submittedRef.current) submitRef.current(true); // lock/write the answer before revealing
+        if (liveQRef.current?.id !== rq.id) setLiveQ(rq); // keep the enriched doc if already on it
+        setIsReveal(true);
       }
       void refreshChips(idx);
     });
@@ -292,23 +305,9 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     if (n <= 0 || n > bank.length) return;
     const q = bank[n - 1];
     if (!q || q.id == null || liveQ?.id === q.id) return; // already placed by the master listener
-    const published = (data.auto_result ?? 0) === 1 && (data.publish_answer ?? -1) === n;
-    if (published) {
-      publishRef.current = data.publish_answer ?? -1;
-      setLiveQ(q);
-      setIsReveal(true);
-      void liveApi
-        .readAnswer(id, q.id, uid)
-        .then((ans) => {
-          if (ans?.selected_option != null) {
-            setSelectedId(ans.selected_option);
-            selectedRef.current = ans.selected_option;
-          }
-        })
-        .catch(() => undefined);
-    } else {
-      loadQuestion(q);
-    }
+    // Late / rejoin entry just loads the current question; the faculty's next publish drives the
+    // reveal from there (publish_answer points at the FINISHED question, current_question the next).
+    loadQuestion(q);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bank]);
 
@@ -347,20 +346,6 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveQ?.id, isReveal, completed]);
 
-  // ── auto_result 1: reveal the correct answer the moment the question TIMER ENDS ─────────────
-  // Client-side, matching the prototype ("the correct answer appears when the timer ends") — no
-  // dependence on a faculty "publish". Fires whether the student answered, answered wrong, or
-  // didn't answer at all. The reveal then STAYS (isReveal stops the timer) until the faculty
-  // advances (current_question changes → loadQuestion clears it) or ends the test. For
-  // auto_result 0 this never fires, so a timed-out question shows the blocked "time's up" state
-  // and correctness is only revealed on the final results page.
-  useEffect(() => {
-    if (autoResult === 1 && remainingSec === 0 && !isReveal && !completed && liveQ != null) {
-      publishRef.current = curIdxRef.current;
-      setIsReveal(true);
-    }
-  }, [autoResult, remainingSec, isReveal, completed, liveQ]);
-
   // Cleanup all listeners on unmount.
   useEffect(
     () => () => {
@@ -393,15 +378,29 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     [id, uid, input.testId, input.student],
   );
 
+  // Get-ready lead-in: the faculty publishes ques_published_time ~10s ahead, so remainingSec
+  // (= timelimit − (now − ques_published_time)) stays ABOVE timelimit until the question actually
+  // starts. That excess is the "starts in X" countdown; once it crosses into ≤ timelimit it's the
+  // live answering timer. Late joiners (already ≤ timelimit) skip get-ready.
+  const timelimit = question?.timelimit ?? null;
+  const inGetReady = remainingSec != null && timelimit != null && remainingSec > timelimit;
+  const getReadyLeft =
+    inGetReady && remainingSec != null && timelimit != null ? remainingSec - timelimit : null;
+
   const phase: LivePhase = completed
     ? 'completed'
     : isReveal
       ? 'reveal'
       : currentIndex <= 0
         ? 'waiting'
-        : remainingSec === 0 && !isSubmitted
-          ? 'timeout'
-          : 'live';
+        : inGetReady
+          ? 'getready'
+          : remainingSec === 0 && !isSubmitted
+            ? 'timeout'
+            : 'live';
+
+  // Per-question reveal is on when the faculty toggled auto_result.
+  const revealMode = autoResult === 1;
 
   const state: LiveState = {
     phase,
@@ -410,9 +409,11 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     question,
     options,
     remainingSec,
+    getReadyLeft,
     autoResult,
     isSubmitted,
     isReveal,
+    revealMode,
     selectedId,
     chips,
   };

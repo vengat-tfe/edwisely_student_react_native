@@ -40,15 +40,14 @@ const mmss = (s: number): string =>
 
 /* ── After submit, before reveal — "answer locked" placeholder (1:1 with the prototype) ── */
 const AnsweredWaiting = ({
-  autoResult,
+  revealMode,
   remainingSec,
   tone,
 }: {
-  autoResult: number;
+  revealMode: boolean;
   remainingSec: number | null;
   tone: typeof TEAL;
 }): JSX.Element => {
-  const immediate = autoResult === 1;
   return (
     <View style={{ marginTop: 16 }}>
       <View style={styles.lockedChip}>
@@ -60,10 +59,10 @@ const AnsweredWaiting = ({
           <Icon.clock size={18} color={T.mutedSoft} />
         </View>
         <Text style={styles.waitCardHead}>
-          {immediate ? 'Hang tight — the class is still answering' : 'Scores revealed at the end'}
+          {revealMode ? 'Hang tight — the class is still answering' : 'Scores revealed at the end'}
         </Text>
         <Text style={styles.waitCardSub}>
-          {immediate
+          {revealMode
             ? 'The correct answer appears when the timer ends, so nobody sees it early.'
             : 'Your faculty is showing all answers and your score on the results page once the class finishes.'}
         </Text>
@@ -320,6 +319,7 @@ export const LessonScreen = (): JSX.Element => {
     testId: params.testId,
     code: params.code,
     studentId: params.studentId,
+    revealCorrect: params.revealCorrect,
     student: params.student,
   });
 
@@ -418,7 +418,15 @@ export const LessonScreen = (): JSX.Element => {
       <ScreenWash soft={tone.soft} />
       <PageHeader title={params.title} subtitle="Live class" onBack={requestExit} tone={tone} />
 
-      {live.phase === 'waiting' || !q ? (
+      {live.phase === 'getready' ? (
+        /* Get-ready lead-in before the question starts (faculty publishes ques_published_time ~10s
+           ahead). Big countdown = ques_published_time − now; flips to the live question at 0. */
+        <View style={styles.getReadyBox}>
+          <Text style={[styles.getReadyNum, { color: tone.solid }]}>{live.getReadyLeft ?? ''}</Text>
+          <Text style={styles.getReadyTitle}>Question {live.currentIndex} starts in…</Text>
+          <Text style={styles.getReadyHint}>Get ready</Text>
+        </View>
+      ) : live.phase === 'waiting' || !q ? (
         <View style={styles.center}>
           <PulseDot size={8} color={tone.solid} />
           <Text style={styles.waitText}>Please wait for your faculty to start…</Text>
@@ -500,7 +508,7 @@ export const LessonScreen = (): JSX.Element => {
             ) : live.isSubmitted ? (
               /* ── Answered, waiting (immediate vs end placeholder) ── */
               <AnsweredWaiting
-                autoResult={live.autoResult}
+                revealMode={live.revealMode}
                 remainingSec={live.remainingSec}
                 tone={tone}
               />
@@ -568,6 +576,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
   },
   waitText: { fontFamily: FONTS.sans, fontSize: 13.5, color: T.muted, textAlign: 'center' },
+  // get-ready interstitial ("Question N starts in… / <count> / Get ready")
+  getReadyBox: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
+  getReadyNum: { fontFamily: FONTS.serif, fontSize: 72, lineHeight: 78 },
+  getReadyTitle: {
+    fontFamily: FONTS.sansBold,
+    fontSize: 22,
+    color: T.ink,
+    letterSpacing: -0.3,
+    marginTop: 10,
+    textAlign: 'center',
+  },
+  getReadyHint: { fontFamily: FONTS.mono, fontSize: 14, color: T.muted, marginTop: 8 },
   qBody: { padding: 18, paddingBottom: 30 },
   qNum: {
     fontFamily: FONTS.monoBold,

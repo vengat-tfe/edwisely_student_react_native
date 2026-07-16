@@ -75,8 +75,14 @@ const ROUTE: Record<string, string> = {
   quizzes: 'practice-tests',
   profile: 'profile',
   help: 'help',
-  // "Join code" quick action → Live Interactive Teaching (lands on its JoinSession screen).
+  // "Join code" quick action + the Engage "Live …" drawer items all open Live Interactive
+  // Teaching at its JoinSession (code/QR entry). There's no direct-to-lobby deep link: the
+  // lobby/live screens need a validated session (LiveJoinParams from validateCode), so the
+  // entered code — not the menu item — decides survey vs. class (via test_type).
   join: 'live-interactive-teaching',
+  'live-interactive': 'live-interactive-teaching',
+  'live-survey': 'live-interactive-teaching',
+  'live-class': 'live-interactive-teaching',
 };
 
 // Which Home section(s) a visit to a given target can change → refetched (silently) ONLY

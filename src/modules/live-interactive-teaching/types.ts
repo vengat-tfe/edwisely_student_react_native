@@ -109,6 +109,9 @@ export interface LiveJoinParams {
   studentId: number;
   title: string;
   testType: number; // 1 = assessment · 2 = survey
+  /** `reveal_correct` from validateCode ('each-question' | 'on-end' | …). Enables the per-question
+   *  reveal when 'each-question' (OR when metadata `auto_result === 1`). */
+  revealCorrect: string;
   student: LiveStudentDoc;
 }
 

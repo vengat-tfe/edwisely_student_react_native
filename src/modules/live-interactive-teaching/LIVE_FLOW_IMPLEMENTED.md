@@ -55,25 +55,31 @@ How the wired student flow actually runs, end to end. Companion to
      unsubmitted → **auto-submit prior**; first real question → **`updateSeenStatus` (REST) once**.
    - `auto_result === 1` and `publish_answer` advanced → **reveal** (faculty-published path — a
      backup to the timer-driven reveal below).
-10. **Timer + reveal.** Attach `onDoc Questions/{qid}` (live `timelimit` extensions). Remaining =
-    `timelimit − (now − ques_published_time)`, clamped 0. 1s countdown; at **0**: a real selection
-    auto-submits, no selection records an empty timeout.
-    - **`auto_result 1`:** timer 0 → **reveal the correct answer CLIENT-SIDE** (prototype: "the
-      correct answer appears when the timer ends") — for answered / wrong / **not-answered** alike.
-      Chip: **Correct** (green) · **Not quite** (red) · **No answer** (grey). Options recolour
-      (correct green, your wrong pick red), `presentation_notes` → "Why". The reveal **STAYS** until
-      the faculty advances (`current_question` changes → next question) or ends. Footer:
-      _"Waiting for your faculty to continue…"_ — or, on the **last** question,
-      _"Waiting for your faculty to end the assessment…"_.
-    - **`auto_result 0`:** timer 0 → **no reveal**; a timed-out unanswered question shows the blocked
-      "time's up" state. Correctness is only revealed on the final results page.
+10. **Get-ready + timer + reveal (faculty-paced).** Attach `onDoc Questions/{qid}` (live `timelimit`
+    extensions). The faculty publishes `ques_published_time` **~10 s ahead** (a lead-in they also
+    show), so `value = timelimit − (now − ques_published_time)` drives BOTH phases:
+    - **Get-ready** while `value > timelimit` → a full-screen _"Question N starts in… / \<count\> /
+      Get ready"_ interstitial; countdown = `value − timelimit` (= `ques_published_time − now`). Late
+      joiners (already `value ≤ timelimit`) skip it.
+    - **Answering** while `0 < value ≤ timelimit` → question + options; remaining timer = `value`. At
+      **0**: a real selection auto-submits (locks), no selection records the empty
+      `selected_option: null` timeout.
+    - **Reveal** — gated on metadata **`auto_result === 1`** (this — NOT `test_type` — is what makes a
+      test "graded, shows the answer" vs a plain poll; a `test_type: 2` survey with `auto_result: 1`
+      reveals too), triggered by metadata **`publish_answer`** (the faculty publishes the finished
+      question's **1-based index**, usually arriving at that question's timer-end — NOT the student's
+      own countdown). When `publish_answer` advances → show that question's correct answer CLIENT-SIDE
+      for answered / wrong / not-answered alike. Chip **Correct** / **Not quite** / **No answer**;
+      options recolour; `presentation_notes` → "Why". The reveal **STAYS** until the faculty advances
+      `current_question` (→ the next question's get-ready) or ends. **Rendered on BOTH runners** —
+      `LessonScreen` and `SurveyScreen` (`PollReveal`) — so the reveal follows `auto_result`, not the
+      screen. `auto_result 0` → no reveal (timed-out question shows the blocked "time's up" state;
+      correctness only on results / never for a poll). The advance ALWAYS wins over a pending reveal,
+      so the next question can never freeze the flow.
 11. **Render.** `name` (HTML via `RichText` / plain) + `question_image` (tap → `ImageViewer`);
     options from `questions_options` (letter, HTML/plain `name`, `option_image` tap → viewer).
-12. **Select + submit.** `select(optionId)` → **Submit**:
-    - correctness decided **client-side** (`is_answer === 1`);
-    - **FS answer write** `setDoc Questions/{qid}/students/{uid} { answered_at: serverTimestamp(),
-is_correct, selected_option (null if none), time_spent, id }` (merge);
-    - **REST** `submitLiveQuestion` (form-encoded, fire-and-forget).
+12. **Select + submit.** `select(optionId)` → **Submit**: - correctness decided **client-side** (`is_answer === 1`); - **FS answer write** `setDoc Questions/{qid}/students/{uid} { answered_at: serverTimestamp(),
+is_correct, selected_option (null if none), time_spent, id }` (merge); - **REST** `submitLiveQuestion` (form-encoded, fire-and-forget).
 13. **Live score chips.** Read all `Questions` + each `students/{uid}` answer → Correct/Wrong
     (`auto_result 1`) or Attempted/Unattempted (`auto_result 0`).
 14. **Anti-cheat.** `AppState` background: **2nd+** while a question is active → auto-submit +

@@ -32,11 +32,13 @@ type Rt = RouteProp<LiveInteractiveTeachingStackParamList, 'SurveyLive'>;
 
 const letter = (i: number): string => String.fromCharCode(65 + i);
 
-/* ── One poll option (HTML/plain + optional image, selection only — no correctness) ── */
+/* ── One poll option (HTML/plain + optional image). Selection only, EXCEPT when the faculty
+   reveals answers (auto_result 1) — then it also shows correct (green) / your wrong pick (red). ── */
 const OptionRow = ({
   opt,
   index,
   selected,
+  reveal = false,
   disabled,
   onPress,
   onImage,
@@ -44,27 +46,47 @@ const OptionRow = ({
   opt: LiveOption;
   index: number;
   selected: boolean;
+  reveal?: boolean;
   disabled: boolean;
   onPress: () => void;
   onImage: (uri: string) => void;
 }): JSX.Element => {
+  const isCorrect = reveal && opt.is_answer === 1;
+  const isWrongPick = reveal && selected && opt.is_answer !== 1;
+  const border = isCorrect
+    ? ST.success
+    : isWrongPick
+      ? ST.danger
+      : selected
+        ? ORANGE.solid
+        : T.line;
+  const bg = isCorrect
+    ? ST.successSoft
+    : isWrongPick
+      ? `${ST.danger}14`
+      : selected
+        ? ORANGE.soft
+        : T.surface;
   const name = opt.name ?? '';
   return (
     <Touchable
       accessibilityLabel={`Option ${letter(index)}`}
       disabled={disabled}
       onPress={onPress}
-      style={[
-        styles.optRow,
-        {
-          borderColor: selected ? ORANGE.solid : T.line,
-          backgroundColor: selected ? ORANGE.soft : T.surface,
-        },
-      ]}
+      style={[styles.optRow, { borderColor: border, backgroundColor: bg }]}
     >
-      <View style={[styles.optLetter, { backgroundColor: selected ? ORANGE.solid : T.surfaceAlt }]}>
+      <View
+        style={[
+          styles.optLetter,
+          { backgroundColor: selected || isCorrect ? ORANGE.solid : T.surfaceAlt },
+        ]}
+      >
         <Text
-          style={{ color: selected ? '#fff' : T.muted, fontFamily: FONTS.monoBold, fontSize: 12 }}
+          style={{
+            color: selected || isCorrect ? '#fff' : T.muted,
+            fontFamily: FONTS.monoBold,
+            fontSize: 12,
+          }}
         >
           {letter(index)}
         </Text>
@@ -118,6 +140,71 @@ const SurveyWaiting = ({ remainingSec }: { remainingSec: number | null }): JSX.E
   </View>
 );
 
+/* ── Reveal (auto_result 1): the faculty published the answer → show correct/wrong. Same shape as
+   the assessment reveal, adapted to the poll screen's tone. Only used for option questions. ── */
+const PollReveal = ({
+  options,
+  selectedId,
+  presentationNotes,
+  onImage,
+}: {
+  options: LiveOption[];
+  selectedId: number | null;
+  presentationNotes?: string;
+  onImage: (uri: string) => void;
+}): JSX.Element => {
+  const answered = selectedId != null;
+  const answeredCorrect = answered && options.find((o) => o.id === selectedId)?.is_answer === 1;
+  const tone = !answered ? T.mutedSoft : answeredCorrect ? ST.success : ST.danger;
+  const label = !answered
+    ? 'Time’s up — no answer submitted'
+    : answeredCorrect
+      ? 'Correct'
+      : 'Not quite';
+  return (
+    <View style={{ marginTop: 14 }}>
+      <View
+        style={[styles.revealChip, { backgroundColor: !answered ? T.surfaceAlt : `${tone}14` }]}
+      >
+        {answeredCorrect ? (
+          <Icon.check size={15} color={ST.success} />
+        ) : answered ? (
+          <Icon.x size={14} color={ST.danger} />
+        ) : (
+          <Icon.clock size={14} color={T.mutedSoft} />
+        )}
+        <Text style={[styles.revealChipText, { color: tone }]}>{label}</Text>
+      </View>
+      <View style={{ gap: 8 }}>
+        {options.map((opt, i) => (
+          <OptionRow
+            key={opt.id ?? i}
+            opt={opt}
+            index={i}
+            selected={selectedId === opt.id}
+            reveal
+            disabled
+            onPress={() => undefined}
+            onImage={onImage}
+          />
+        ))}
+      </View>
+      {presentationNotes ? (
+        <View style={styles.whyCard}>
+          <Text style={styles.whyText}>
+            <Text style={styles.whyLabel}>Why: </Text>
+            {presentationNotes.replace(/<[^>]+>/g, '')}
+          </Text>
+        </View>
+      ) : null}
+      <View style={styles.waitFooter}>
+        <PulseDot size={7} color={ORANGE.solid} />
+        <Text style={styles.waitFooterText}>Waiting for your faculty</Text>
+      </View>
+    </View>
+  );
+};
+
 export const SurveyScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Rt>();
@@ -127,6 +214,7 @@ export const SurveyScreen = (): JSX.Element => {
     testId: params.testId,
     code: params.code,
     studentId: params.studentId,
+    revealCorrect: params.revealCorrect,
     student: params.student,
   });
 
@@ -206,7 +294,15 @@ export const SurveyScreen = (): JSX.Element => {
       <ScreenWash soft={tone.soft} />
       <PageHeader title={params.title} subtitle="Live poll" onBack={requestExit} tone={tone} />
 
-      {live.phase === 'waiting' || !q ? (
+      {live.phase === 'getready' ? (
+        /* Get-ready lead-in before the question starts (faculty publishes ques_published_time ~10s
+           ahead). Big countdown = ques_published_time − now; flips to the live question at 0. */
+        <View style={styles.getReadyBox}>
+          <Text style={[styles.getReadyNum, { color: tone.solid }]}>{live.getReadyLeft ?? ''}</Text>
+          <Text style={styles.getReadyTitle}>Question {live.currentIndex} starts in…</Text>
+          <Text style={styles.getReadyHint}>Get ready</Text>
+        </View>
+      ) : live.phase === 'waiting' || !q ? (
         <View style={styles.center}>
           <PulseDot size={8} color={tone.solid} />
           <Text style={styles.waitText}>Please wait for your faculty to start…</Text>
@@ -240,7 +336,15 @@ export const SurveyScreen = (): JSX.Element => {
               </Touchable>
             ) : null}
 
-            {live.isSubmitted ? (
+            {live.isReveal && hasOptions ? (
+              /* Faculty published the answer (auto_result 1) — show correct/wrong. */
+              <PollReveal
+                options={live.options}
+                selectedId={live.selectedId}
+                presentationNotes={q.presentation_notes}
+                onImage={setViewer}
+              />
+            ) : live.isSubmitted ? (
               /* Answered — options/input are replaced by the locked placeholder. */
               <SurveyWaiting remainingSec={live.remainingSec} />
             ) : hasOptions ? (
@@ -274,7 +378,7 @@ export const SurveyScreen = (): JSX.Element => {
             ) : null}
           </KeyboardAwareScrollView>
 
-          {!live.isSubmitted && live.phase !== 'timeout' ? (
+          {!live.isSubmitted && !live.isReveal && live.phase !== 'timeout' ? (
             <View style={styles.footer}>
               <PrimaryButton
                 label="Submit"
@@ -312,6 +416,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
   },
   waitText: { fontFamily: FONTS.sans, fontSize: 13.5, color: T.muted, textAlign: 'center' },
+  // get-ready interstitial ("Question N starts in… / <count> / Get ready")
+  getReadyBox: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
+  getReadyNum: { fontFamily: FONTS.serif, fontSize: 72, lineHeight: 78 },
+  getReadyTitle: {
+    fontFamily: FONTS.sansBold,
+    fontSize: 22,
+    color: T.ink,
+    letterSpacing: -0.3,
+    marginTop: 10,
+    textAlign: 'center',
+  },
+  getReadyHint: { fontFamily: FONTS.mono, fontSize: 14, color: T.muted, marginTop: 8 },
   qBody: { padding: 18, paddingBottom: 30 },
   qNum: {
     fontFamily: FONTS.monoBold,
@@ -414,6 +530,30 @@ const styles = StyleSheet.create({
     marginTop: 16,
   },
   waitFooterText: { fontFamily: FONTS.sans, fontSize: 12, color: T.mutedSoft, textAlign: 'center' },
+  // reveal (auto_result 1) — correct/wrong chip + "Why" note
+  revealChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    alignSelf: 'flex-start',
+    paddingVertical: 8,
+    paddingHorizontal: 13,
+    borderRadius: 999,
+    marginBottom: 14,
+    marginTop: 14,
+  },
+  revealChipText: { fontFamily: FONTS.sansBold, fontSize: 13 },
+  whyCard: {
+    backgroundColor: ORANGE.soft,
+    borderWidth: 1,
+    borderColor: `${ORANGE.solid}33`,
+    borderRadius: 10,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    marginTop: 12,
+  },
+  whyText: { fontFamily: FONTS.sans, fontSize: 12, color: T.muted, lineHeight: 19 },
+  whyLabel: { fontFamily: FONTS.sansSemibold, color: ORANGE.ink },
   footer: { paddingHorizontal: 18, paddingBottom: 18, paddingTop: 6 },
   doneIcon: {
     width: 66,
