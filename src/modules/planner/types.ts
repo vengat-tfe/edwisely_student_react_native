@@ -101,12 +101,18 @@ export interface TaskDTO {
   time_of_day: string | null;
   is_completed: number;
   is_overdue: boolean;
+  // Present when the task was created from an activity (features.id + activity PK). Used to
+  // tell an activity card it's already in the planner (so it shows ✓, not +).
+  activity_type?: number | null;
+  activity_id?: number | null;
 }
 export interface CompletedTaskDTO {
   id: number;
   title: string;
   due_datetime: string | null;
   completed_at: string | null; // UTC +Z
+  activity_type?: number | null;
+  activity_id?: number | null;
 }
 export interface TasksDataDTO {
   tasks: { today: TaskDTO[]; tomorrow: TaskDTO[]; this_week: TaskDTO[]; later: TaskDTO[] };
@@ -143,6 +149,11 @@ export interface TaskInsertInput {
   dueDatetime?: string | null;
   timeOfDay?: string | null;
   bucketHint?: BucketHint;
+  // When the task is created FROM an activity (e.g. the Activity Wall "Add to Planner"),
+  // link it back: activityType = features.id, activityId = the activity's PK. Backend also
+  // stamps student_activity_tracker.task_id so the activity knows it's planned.
+  activityType?: number;
+  activityId?: number;
 }
 
 export type PlannerStackParamList = {

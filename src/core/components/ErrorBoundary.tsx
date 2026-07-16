@@ -13,9 +13,10 @@ interface ErrorBoundaryState {
 }
 
 /**
- * Root error boundary. Catches render-time crashes, routes them to the logger
- * seam (which forwards to firebase.crashlytics once wired), and shows the
- * standard ErrorState with a reset action. Must sit INSIDE Theme + i18n.
+ * Root error boundary. Catches render-time crashes, logs them via the logger seam,
+ * and shows the standard ErrorState with a reset action. (These are recovered, so they
+ * count as non-fatal — Crashlytics is set to fatal + ANR only, so they aren't reported.)
+ * Must sit INSIDE Theme + i18n.
  */
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   override state: ErrorBoundaryState = { error: null };

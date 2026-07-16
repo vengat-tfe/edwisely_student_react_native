@@ -1,0 +1,59 @@
+// Server state for catch-up tracks via TanStack Query. Explicit data generics so
+// results are concrete (a bare useQuery would infer `data` as any).
+import { useQuery, type UseQueryResult } from '@tanstack/react-query';
+
+import { catchupApi } from '../services/catchupApi';
+import type {
+  CourseInsightsData,
+  MyTracks,
+  Subject,
+  TrackRunner,
+  WeakTopicsData,
+} from '../apiTypes';
+
+export const catchupKeys = {
+  all: ['catchup'] as const,
+  tracks: () => [...catchupKeys.all, 'tracks'] as const,
+  track: (id: number) => [...catchupKeys.all, 'track', id] as const,
+  subjects: () => [...catchupKeys.all, 'subjects'] as const,
+  weakTopics: (csm: number) => [...catchupKeys.all, 'weakTopics', csm] as const,
+  insights: (csm: number) => [...catchupKeys.all, 'insights', csm] as const,
+};
+
+/** GET /getTracks — my active + completed tracks. `enabled` gates it to the tab. */
+export const useTracks = (enabled = true): UseQueryResult<MyTracks, Error> =>
+  useQuery({ queryKey: catchupKeys.tracks(), queryFn: catchupApi.getTracks, enabled });
+
+/** The subjects list (GET /getCourses) for the picker + course insights. */
+export const useSubjects = (enabled = true): UseQueryResult<Subject[], Error> =>
+  useQuery({ queryKey: catchupKeys.subjects(), queryFn: catchupApi.getSubjects, enabled });
+
+/** GET /getWeakTopics?csm= — weak topics for the chosen subject. */
+export const useWeakTopics = (csm: number | null): UseQueryResult<WeakTopicsData, Error> =>
+  useQuery({
+    queryKey: catchupKeys.weakTopics(csm ?? 0),
+    queryFn: () => catchupApi.getWeakTopics(csm as number),
+    enabled: csm != null,
+  });
+
+/**
+ * GET /getTrack?track_id= — the runner. buildTrack callers seed this cache with the
+ * runner they got back, so opening a just-built track renders instantly.
+ */
+export const useTrack = (trackId: number): UseQueryResult<TrackRunner, Error> =>
+  useQuery({
+    queryKey: catchupKeys.track(trackId),
+    queryFn: () => catchupApi.getTrack(trackId),
+  });
+
+/** GET /getCourseInsights?csm= — one subject's insight card. */
+export const useCourseInsights = (
+  csm: number | null,
+  enabled = true,
+): UseQueryResult<CourseInsightsData, Error> =>
+  useQuery({
+    queryKey: catchupKeys.insights(csm ?? 0),
+    queryFn: () => catchupApi.getCourseInsights(csm as number),
+    enabled: enabled && csm != null,
+    staleTime: 5 * 60_000, // server stamps computed_at — no need to refetch per focus
+  });

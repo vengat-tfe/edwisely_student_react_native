@@ -3,17 +3,21 @@
 // actions, and the layout-driven sections (pinned Quick stats + the getDashboardLayout
 // sections). Data comes from the live Student Dashboard V2 API via useHome(), with a
 // per-section fake fallback. As the root screen it owns the Android double-back-to-exit.
-import { useState, type ReactNode } from 'react';
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { flavorConfig } from '@brand';
+import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
 import { useDoubleBackExit } from '@core/hooks';
-import { showConfirm, showToast } from '@core/utils';
+import { ensureOnline, showAlert, showConfirm, showToast, withLoader } from '@core/utils';
+import { DeadlineChooser, planDeadline } from '@modules/activitywall';
 import { selectAuthProfile, useLogout } from '@modules/auth';
+import { plannerApi } from '@modules/planner';
 
 import {
   ChallengeSection,
@@ -24,7 +28,6 @@ import {
 import {
   GamesSection,
   InsightsSection,
-  KnowledgeByteReader,
   KnowledgeSection,
   PeersSection,
   WellbeingSection,
@@ -35,6 +38,7 @@ import { FALLBACK_STUDENT } from '../services/dashboardApi';
 import { dashboardRemote } from '../services/dashboardRemote';
 import { GradientFill, HexDecor, Ring, SubHead } from '../components/primitives';
 import {
+  dashboardKeys,
   useChallenge,
   useCourses,
   useDashboardLayout,
@@ -50,7 +54,7 @@ import {
 } from '../hooks/useDashboard';
 import { Icon, type IconProps } from '../Icons';
 import { C, FONTS, ST, T, type Tone } from '../theme';
-import type { Course, FacultyItem, KnowledgeReader, Kpi } from '../types';
+import type { Course, FacultyItem, Kpi } from '../types';
 
 type IconCmp = (p: IconProps) => JSX.Element;
 
@@ -66,7 +70,26 @@ const ROUTE: Record<string, string> = {
   projects: 'projects',
   attendance: 'attendance',
   gocode: 'gocode',
+  catchup: 'catchup',
+  outcomes: 'outcomes',
+  quizzes: 'practice-tests',
   profile: 'profile',
+  help: 'help',
+};
+
+// Which Home section(s) a visit to a given target can change → refetched (silently) ONLY
+// when the student comes back from that specific target. Targets not listed here (personality,
+// projects, profile, …) have no matching Home section, so returning refetches nothing.
+const ROUTE_SECTION: Record<string, string[]> = {
+  // Adding/completing a task in the planner changes both the planner list AND the `tasks_due`
+  // KPI in the stats row → refetch both silently on return (else the count stayed stale until
+  // the app was restarted).
+  planner: ['my_planner', 'stats'],
+  wall: ['faculty_feed', 'live_activity'],
+  challenges: ['challenges'],
+  timetable: ['today_timetable'],
+  course: ['my_courses'],
+  around: ['around_you'],
 };
 
 const QUICK: { label: string; icon: IconCmp; k: string; m?: string }[] = [
@@ -89,9 +112,13 @@ const initialsOf = (name?: string): string =>
     .map((w) => w[0] ?? '')
     .join('')
     .toUpperCase();
-// The backend `section` may already include "Section" — don't double-prefix it.
-const sectionLabel = (section: string): string =>
-  /^section/i.test(section.trim()) ? section.trim() : `Section ${section.trim()}`;
+// The backend `section` may already include the word "Section" (e.g. "Section A") — don't
+// prepend another. Match "section" ANYWHERE (not just at the start), else it double-prefixes
+// values like "A Section" / "CSE - Section A" → "Section … Section …".
+const sectionLabel = (section: string): string => {
+  const s = section.trim();
+  return /section/i.test(s) ? s : `Section ${s}`;
+};
 
 // Header brand: name from the active brand config, ".ai" is a static suffix (Edwisely → Edwisely.ai).
 const BRAND_NAME = flavorConfig.login.displayName;
@@ -141,7 +168,6 @@ export const HomeScreen = (): JSX.Element => {
   // Root/landing screen → Android "press back again to exit" (no-op on iOS).
   useDoubleBackExit();
   const [drawer, setDrawer] = useState(false);
-  const [openByte, setOpenByte] = useState<KnowledgeReader | null>(null);
   const [customize, setCustomize] = useState(false);
   // Local override of the server order while customizing (null = use the fetched order).
   const [localOrder, setLocalOrder] = useState<string[] | null>(null);
@@ -164,6 +190,38 @@ export const HomeScreen = (): JSX.Element => {
   const gamesQ = useGames(has('play_learn'));
   const knowledgeQ = useKnowledge(has('knowledge_bytes'));
   const peersQ = usePeers(has('around_you'));
+
+  // "Add to Planner" on faculty-feed cards — mirrors the Activity Wall. Session-local ✓ set for
+  // instant feedback + the planner's own tasks (keyed "<feature>:<activity>") so ✓ survives a
+  // refresh and blocks duplicates.
+  const [facPlan, setFacPlan] = useState<Set<number>>(new Set());
+  const facPlannedQuery = useQuery({
+    queryKey: ['dashboard', 'plannedKeys'],
+    queryFn: plannerApi.getPlannedActivityKeys,
+    enabled: has('faculty_feed'),
+  });
+  const facPlannedKeys = useMemo(() => new Set(facPlannedQuery.data ?? []), [facPlannedQuery.data]);
+  const isFacPlanned = (a: FacultyItem): boolean =>
+    a.activityId != null &&
+    (facPlan.has(a.activityId) ||
+      (a.featureId != null && facPlannedKeys.has(`${a.featureId}:${a.activityId}`)));
+
+  // Returning to Home → silently refetch ONLY the section(s) for wherever the student just
+  // went (marked in `pendingRef` when navigating away — see `go`/`openActivity`). So opening
+  // the Planner refetches only `my_planner`; the Activity Wall / an activity refetches only
+  // the faculty feed; an OS-level tab-back (no in-app navigation) refetches nothing. Silent
+  // (stale-while-revalidate → no loader flicker); mounted sections only.
+  const qc = useQueryClient();
+  const pendingRef = useRef<Set<string>>(new Set());
+  useFocusEffect(
+    useCallback(() => {
+      const pending = pendingRef.current;
+      if (pending.size === 0) return;
+      pending.forEach((k) => void qc.invalidateQueries({ queryKey: dashboardKeys.section(k) }));
+      pending.clear();
+    }, [qc]),
+  );
+
   // Same confirm dialog as the existing dashboard's Log out.
   const confirmLogout = (): void =>
     showConfirm({
@@ -175,32 +233,103 @@ export const HomeScreen = (): JSX.Element => {
       onConfirm: () => void logout(),
     });
 
-  // Navigate to a real module if we have one, else toast.
+  // Navigate to a real module if we have one, else toast. Mark the section(s) that target
+  // can change so they refetch (only) when the student returns to Home.
   const go = (target: string, msg?: string): void => {
     const route = ROUTE[target];
-    if (route)
+    if (route) {
+      (ROUTE_SECTION[target] ?? []).forEach((k) => pendingRef.current.add(k));
       (navigation.getParent() as { navigate: (n: string) => void } | undefined)?.navigate(route);
-    else showToast(msg ?? 'Coming soon');
+    } else showToast(msg ?? 'Coming soon');
+  };
+
+  // Add a faculty-feed activity to My Planner (same flow as the wall's + button): create a real
+  // planner task from the chosen deadline, mark ✓, and silently refetch the planner + stats.
+  const addFacultyToPlan = (a: FacultyItem, target: string): void => {
+    const activityId = a.activityId;
+    const activityType = a.featureId;
+    if (activityId == null || activityType == null || isFacPlanned(a)) return;
+    if (!ensureOnline()) return;
+    const { dueISO, bucketHint } = planDeadline(target);
+    void withLoader('Adding…', () =>
+      plannerApi.insertTask({
+        title: a.title.slice(0, 250),
+        dueDatetime: dueISO,
+        timeOfDay: null,
+        bucketHint,
+        activityType,
+        activityId,
+      }),
+    )
+      .then((res) => {
+        setFacPlan((p) => new Set(p).add(activityId));
+        void qc.invalidateQueries({ queryKey: ['dashboard', 'plannedKeys'] });
+        void qc.invalidateQueries({ queryKey: dashboardKeys.section('my_planner') });
+        void qc.invalidateQueries({ queryKey: dashboardKeys.section('stats') });
+        showToast(res.message || 'Added to your plan');
+      })
+      .catch((e) => {
+        if (isOfflineError(e)) return;
+        showAlert('Could not add to your plan. Please try again.');
+      });
+  };
+
+  // Open a URL in the in-app WebView (same root route the login Terms/Privacy uses).
+  const openWeb = (title: string, url: string): void => {
+    if (!ensureOnline()) return;
+    (
+      navigation.getParent() as
+        | { navigate: (n: string, p: { title: string; url: string }) => void }
+        | undefined
+    )?.navigate('WebView', { title, url });
   };
 
   // Open an activity straight in its own flow (mirrors the Activity Wall): Subjective
   // (feature 3) → the subjective test; Case Studies (feature 34) → the case-study flow.
   // Anything else (or missing ids) falls back to the full Activity Wall list.
   const openActivity = (activityId?: number, featureId?: number, action?: string): void => {
+    // Non-actionable states (backend button_phase was null → these labels): don't navigate into
+    // the flow — e.g. an already-Submitted test must NOT re-open the answering screen. Just toast.
+    if (action === 'Submitted' || action === 'Upcoming' || action === 'Closed') {
+      showToast(action);
+      return;
+    }
     const parent = navigation.getParent() as
       | { navigate: (n: string, p?: unknown) => void }
       | undefined;
+    // Opening / finishing / viewing an activity can change the faculty feed + live activity
+    // (status, "new result" badge) → refetch those when the student returns.
+    pendingRef.current.add('faculty_feed');
+    pendingRef.current.add('live_activity');
     const wantsResult = action === 'View Result' || action === 'Review';
+    // Mark the result as seen (clears the "new result" badge) — mirrors the Activity Wall,
+    // which calls this on every "View Result" tap. Fire-and-forget for any feature.
+    if (activityId && featureId != null && wantsResult)
+      void dashboardRemote
+        .markSeenResults({ activity_id: activityId, feature_id: featureId })
+        .catch(() => {});
     if (activityId && featureId === 1) {
-      // Objective test → the answering flow (Intro gates Start on test_status === 'live',
-      // i.e. now within start_time..end_time). Objective results aren't wired yet.
+      // Objective test. View Result/Review → the results scorecard (server-gated by the
+      // results-release check); else the answering flow (Intro gates Start on test_status).
       if (wantsResult) {
-        showToast('Results coming soon');
+        parent?.navigate('assessments', {
+          screen: 'ObjectiveResults',
+          params: { testId: activityId },
+        });
         return;
       }
       parent?.navigate('assessments', {
         screen: 'AssessmentsIntro',
-        params: { kind: 'obj', testId: activityId },
+        // origin → Submitted's "Back to assessments" returns here (the dashboard).
+        params: { kind: 'obj', testId: activityId, origin: 'dashboard' },
+      });
+      return;
+    }
+    if (activityId && featureId === 4) {
+      // Coding assessment. Result on View/Review, else the instructions/test flow.
+      parent?.navigate('coding-assessment', {
+        screen: wantsResult ? 'CodingAssessmentResult' : 'CodingAssessmentInstructions',
+        params: { id: String(activityId) },
       });
       return;
     }
@@ -272,6 +401,7 @@ export const HomeScreen = (): JSX.Element => {
         name: authProfile.name || baseStudent.name,
         first: (authProfile.name || baseStudent.name).trim().split(/\s+/)[0] || baseStudent.first,
         avatar: initialsOf(authProfile.name) || baseStudent.avatar,
+        photo: authProfile.profile_pic || null,
         program:
           [authProfile.course_title, authProfile.department_full || authProfile.department]
             .filter(Boolean)
@@ -315,12 +445,23 @@ export const HomeScreen = (): JSX.Element => {
     persistReorder(arr);
   };
   const hideSection = (key: string): void => {
-    setLocalOrder(effectiveOrder.filter((k) => k !== key));
-    // Only layout-tracked sections persist server-side; app-only keys aren't registered.
-    if (!ADDABLE.includes(key)) return;
-    void dashboardRemote
-      .updateLayout({ dashboard_type: 'student_home', op: 'remove', section_key: key })
-      .catch(() => {});
+    // Confirm before removing a section from the home layout.
+    const title = SECTION_TITLES[key] ?? sectionLabel(key);
+    showConfirm({
+      title: 'Remove section',
+      message: `Remove "${title}" from your home?`,
+      confirmText: 'Remove',
+      cancelText: 'Cancel',
+      destructive: true,
+      onConfirm: () => {
+        setLocalOrder(effectiveOrder.filter((k) => k !== key));
+        // Only layout-tracked sections persist server-side; app-only keys aren't registered.
+        if (!ADDABLE.includes(key)) return;
+        void dashboardRemote
+          .updateLayout({ dashboard_type: 'student_home', op: 'remove', section_key: key })
+          .catch(() => {});
+      },
+    });
   };
   const addSection = (key: string): void => {
     setLocalOrder([...effectiveOrder, key]);
@@ -373,7 +514,8 @@ export const HomeScreen = (): JSX.Element => {
   const renderSection = (key: string): JSX.Element | null => {
     switch (key) {
       case 'stats':
-        if (statsQ.isPending || !statsQ.data) return <SectionSkeleton sectionKey="stats" />;
+        if (statsQ.isPending) return <SectionSkeleton sectionKey="stats" />;
+        if (!statsQ.data?.length) return null;
         return (
           <View>
             <SubHead label="Quick stats" />
@@ -442,7 +584,7 @@ export const HomeScreen = (): JSX.Element => {
                   <Text style={styles.upnextEnd}>{focus.end}</Text>
                 </View>
                 <View style={styles.upnextDivider} />
-                <View style={{ flex: 1 }}>
+                <View style={styles.upnextMid}>
                   <Text style={styles.upnextCourse} numberOfLines={1}>
                     {focus.course}
                   </Text>
@@ -454,7 +596,9 @@ export const HomeScreen = (): JSX.Element => {
                     </Text>
                     <View style={styles.roomRow}>
                       <Icon.flag size={11} color={T.mutedSoft} />
-                      <Text style={styles.roomText}>{focus.room}</Text>
+                      <Text style={styles.roomText} numberOfLines={1}>
+                        {focus.room}
+                      </Text>
                     </View>
                   </View>
                 </View>
@@ -475,8 +619,8 @@ export const HomeScreen = (): JSX.Element => {
         );
       }
       case 'faculty_feed': {
-        if (facultyQ.isPending || !facultyQ.data)
-          return <SectionSkeleton sectionKey="faculty_feed" />;
+        if (facultyQ.isPending) return <SectionSkeleton sectionKey="faculty_feed" />;
+        if (!facultyQ.data?.length) return null;
         const faculty = facultyQ.data;
         return (
           <View>
@@ -487,6 +631,8 @@ export const HomeScreen = (): JSX.Element => {
                   key={a.id}
                   a={a}
                   onPress={() => openActivity(a.activityId, a.featureId, a.action)}
+                  added={isFacPlanned(a)}
+                  onAdd={addFacultyToPlan}
                 />
               ))}
             </View>
@@ -502,16 +648,16 @@ export const HomeScreen = (): JSX.Element => {
         );
       }
       case 'challenges':
-        if (challengeQ.isPending || !challengeQ.data)
-          return <SectionSkeleton sectionKey="challenges" />;
+        if (challengeQ.isPending) return <SectionSkeleton sectionKey="challenges" />;
+        if (!challengeQ.data) return null;
         return <ChallengeSection challenge={challengeQ.data} go={go} />;
       case 'my_planner':
-        if (plannerQ.isPending || !plannerQ.data)
-          return <SectionSkeleton sectionKey="my_planner" />;
+        if (plannerQ.isPending) return <SectionSkeleton sectionKey="my_planner" />;
+        if (!plannerQ.data) return null;
         return <PlanSection plan={plannerQ.data} go={go} />;
       case 'my_courses': {
-        if (coursesQ.isPending || !coursesQ.data)
-          return <SectionSkeleton sectionKey="my_courses" />;
+        if (coursesQ.isPending) return <SectionSkeleton sectionKey="my_courses" />;
+        if (!coursesQ.data?.length) return null;
         const courses = coursesQ.data;
         return (
           <View>
@@ -536,22 +682,18 @@ export const HomeScreen = (): JSX.Element => {
       case 'insights_actions':
         if (insightsQ.isPending || !insightsQ.data)
           return <SectionSkeleton sectionKey="insights_actions" />;
-        return <InsightsSection insights={insightsQ.data} go={go} />;
+        return <InsightsSection deck={insightsQ.data} go={go} />;
       case 'play_learn':
-        if (gamesQ.isPending || !gamesQ.data) return <SectionSkeleton sectionKey="play_learn" />;
+        if (gamesQ.isPending) return <SectionSkeleton sectionKey="play_learn" />;
+        if (!gamesQ.data?.length) return null;
         return <GamesSection games={gamesQ.data} go={go} />;
       case 'knowledge_bytes':
-        if (knowledgeQ.isPending || !knowledgeQ.data)
-          return <SectionSkeleton sectionKey="knowledge_bytes" />;
-        return (
-          <KnowledgeSection
-            cards={knowledgeQ.data.cards}
-            bytes={knowledgeQ.data.bytes}
-            onOpen={setOpenByte}
-          />
-        );
+        if (knowledgeQ.isPending) return <SectionSkeleton sectionKey="knowledge_bytes" />;
+        if (!knowledgeQ.data?.cards.length) return null;
+        return <KnowledgeSection cards={knowledgeQ.data.cards} onOpen={openWeb} />;
       case 'around_you':
-        if (peersQ.isPending || !peersQ.data) return <SectionSkeleton sectionKey="around_you" />;
+        if (peersQ.isPending) return <SectionSkeleton sectionKey="around_you" />;
+        if (!peersQ.data?.length) return null;
         return <PeersSection peers={peersQ.data} go={go} />;
       default:
         return null;
@@ -573,8 +715,10 @@ export const HomeScreen = (): JSX.Element => {
           <HexDecor size={110} bottom={-26} left={-30} opacity={0.07} />
           <Text style={styles.heroDate}>{dateStr.toUpperCase()}</Text>
           <Text style={styles.heroGreeting}>
-            {greeting}, {student.first}.
+            {greeting}
+            {student.first ? `, ${student.first}` : ''}.
           </Text>
+          {/* Points/XP pill — DUMMY data (no gamification endpoint yet). */}
           <View style={styles.pointsRow}>
             <Touchable
               accessibilityLabel="Your points"
@@ -698,8 +842,6 @@ export const HomeScreen = (): JSX.Element => {
         student={student}
         onLogout={confirmLogout}
       />
-      {/* Full-screen bottom-sheet reader — rendered at the root so it covers the screen. */}
-      {openByte ? <KnowledgeByteReader byte={openByte} onClose={() => setOpenByte(null)} /> : null}
     </View>
   );
 };
@@ -797,10 +939,27 @@ const FAC_ICON: Record<string, IconCmp> = {
   'Curiosity Check': Icon.sparkles,
   'Doubt reply': Icon.chat,
 };
-const FacultyCard = ({ a, onPress }: { a: FacultyItem; onPress: () => void }): JSX.Element => {
+const FacultyCard = ({
+  a,
+  onPress,
+  added,
+  onAdd,
+}: {
+  a: FacultyItem;
+  onPress: () => void;
+  added?: boolean;
+  onAdd?: (a: FacultyItem, target: string) => void;
+}): JSX.Element => {
+  const [picking, setPicking] = useState(false);
   const TI = FAC_ICON[a.type] ?? Icon.docs;
   const tone = a.type === 'Live class' || a.type === 'Coding Test' ? C.teal : C.orange;
   const important = a.status === 'pinned';
+  // Plannable when it's an ongoing (status 'open') or upcoming activity with real ids.
+  const canPlan =
+    !!onAdd &&
+    a.activityId != null &&
+    a.featureId != null &&
+    (a.status === 'open' || a.action === 'Upcoming');
   const live = a.status === 'live';
   const open = a.status === 'open' || (a.due ?? '').toLowerCase().includes('open now');
   const ring = live ? ST.success : open ? ST.warning : null;
@@ -820,9 +979,7 @@ const FacultyCard = ({ a, onPress }: { a: FacultyItem; onPress: () => void }): J
     timeText = a.due;
   }
   return (
-    <Touchable
-      accessibilityLabel={a.title}
-      onPress={onPress}
+    <View
       style={[
         styles.facCard,
         {
@@ -832,51 +989,85 @@ const FacultyCard = ({ a, onPress }: { a: FacultyItem; onPress: () => void }): J
         },
       ]}
     >
-      <View
-        style={[
-          styles.facIcon,
-          {
-            backgroundColor: tone.soft,
-            borderColor: ring ?? 'transparent',
-            borderWidth: ring ? 1.5 : 0,
-          },
-        ]}
-      >
-        <TI size={17} color={tone.solid} />
-      </View>
-      <View style={{ flex: 1 }}>
-        <View style={styles.facTopRow}>
-          <Text style={[styles.facType, { color: tone.ink }]}>{a.type.toUpperCase()}</Text>
-          <Text style={styles.facCourse}>· {a.course}</Text>
-        </View>
-        <Text style={styles.facTitle}>{a.title}</Text>
-        {timeText ? (
-          <View style={[styles.facTime, { backgroundColor: timeBg }]}>
-            <Icon.clock size={11} color={timeFg} />
-            <Text style={[styles.facTimeText, { color: timeFg }]}>{timeText}</Text>
+      <View style={styles.facRow}>
+        <Touchable accessibilityLabel={a.title} onPress={onPress} style={styles.facRowTap}>
+          <View
+            style={[
+              styles.facIcon,
+              {
+                backgroundColor: tone.soft,
+                borderColor: ring ?? 'transparent',
+                borderWidth: ring ? 1.5 : 0,
+              },
+            ]}
+          >
+            <TI size={17} color={tone.solid} />
           </View>
+          <View style={{ flex: 1 }}>
+            <View style={styles.facTopRow}>
+              <Text style={[styles.facType, { color: tone.ink }]}>{a.type.toUpperCase()}</Text>
+              <Text style={styles.facCourse}>· {a.course}</Text>
+            </View>
+            <Text style={styles.facTitle}>{a.title}</Text>
+            {timeText ? (
+              <View style={[styles.facTime, { backgroundColor: timeBg }]}>
+                <Icon.clock size={11} color={timeFg} />
+                <Text style={[styles.facTimeText, { color: timeFg }]}>{timeText}</Text>
+              </View>
+            ) : null}
+            <View style={styles.facMetaRow}>
+              {a.mins != null ? (
+                <View style={styles.facMeta}>
+                  <Icon.refresh size={10} color={T.mutedSoft} />
+                  <Text style={styles.facMetaText}>{a.mins} min</Text>
+                </View>
+              ) : null}
+              {/* CSM-S01: Case Studies (feature 34) have no questions — hide the count for them. */}
+              {a.questions != null && a.featureId !== 34 ? (
+                <View style={styles.facMeta}>
+                  <Icon.docs size={10} color={T.mutedSoft} />
+                  <Text style={styles.facMetaText}>{a.questions} questions</Text>
+                </View>
+              ) : null}
+              {/* Faculty name always leads left on its own line (see facFrom). */}
+              <Text style={styles.facFrom}>{a.from}</Text>
+            </View>
+          </View>
+        </Touchable>
+        {canPlan ? (
+          added ? (
+            <View style={[styles.facPlusBtn, styles.facAddedBtn]}>
+              <Icon.check size={15} color={ST.success} />
+            </View>
+          ) : (
+            <Touchable
+              accessibilityLabel="Add to planner"
+              onPress={() => setPicking((p) => !p)}
+              style={styles.facPlusBtn}
+            >
+              <Icon.plus size={15} color={T.muted} />
+            </Touchable>
+          )
         ) : null}
-        <View style={styles.facMetaRow}>
-          {a.mins != null ? (
-            <View style={styles.facMeta}>
-              <Icon.refresh size={10} color={T.mutedSoft} />
-              <Text style={styles.facMetaText}>{a.mins} min</Text>
-            </View>
-          ) : null}
-          {a.questions != null ? (
-            <View style={styles.facMeta}>
-              <Icon.docs size={10} color={T.mutedSoft} />
-              <Text style={styles.facMetaText}>{a.questions} questions</Text>
-            </View>
-          ) : null}
-          <Text style={styles.facFrom}>{a.from}</Text>
-        </View>
+        <Touchable
+          accessibilityLabel={a.action}
+          onPress={onPress}
+          style={[styles.facAction, { backgroundColor: live ? ST.success : C.orange.solid }]}
+        >
+          {live ? <Icon.play size={11} color="#fff" /> : null}
+          <Text style={styles.facActionText}>{a.action}</Text>
+        </Touchable>
       </View>
-      <View style={[styles.facAction, { backgroundColor: live ? ST.success : C.orange.solid }]}>
-        {live ? <Icon.play size={11} color="#fff" /> : null}
-        <Text style={styles.facActionText}>{a.action}</Text>
-      </View>
-    </Touchable>
+      {canPlan && picking && !added ? (
+        <DeadlineChooser
+          onPick={(d) => {
+            onAdd?.(a, d);
+            setPicking(false);
+          }}
+          onCancel={() => setPicking(false)}
+        />
+      ) : null}
+    </View>
   );
 };
 
@@ -904,8 +1095,9 @@ const CourseCard = ({
         </Ring>
       </View>
       <View style={styles.courseBody}>
-        <Text style={styles.courseCode}>{c.code}</Text>
-        <Text style={styles.courseName} numberOfLines={1}>
+        {/* Subject code/ID intentionally not shown — the clean course name is enough; the code
+            stays in data only (used as the list key). */}
+        <Text style={styles.courseName} numberOfLines={2}>
           {c.name}
         </Text>
         <View style={styles.courseNext}>
@@ -1158,6 +1350,10 @@ const styles = StyleSheet.create({
   upnextStart: { fontSize: 19, fontFamily: FONTS.monoBold, color: T.ink, lineHeight: 20 },
   upnextEnd: { fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 2 },
   upnextDivider: { width: 1, alignSelf: 'stretch', backgroundColor: T.lineSoft },
+  // minWidth:0 lets this flex column actually shrink (RN flex children default to min-width:auto,
+  // which was pushing the course/room past the countdown pill → overlap). Pairs with countdown's
+  // flexShrink:0 so the pill always keeps its full width and the middle yields instead.
+  upnextMid: { flex: 1, minWidth: 0 },
   upnextCourse: { fontSize: 14.5, fontFamily: FONTS.sansBold, color: T.ink },
   upnextMeta: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
   modeChip: {
@@ -1170,8 +1366,8 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     overflow: 'hidden',
   },
-  roomRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  roomText: { fontSize: 11.5, color: T.muted },
+  roomRow: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1, minWidth: 0 },
+  roomText: { fontSize: 11.5, color: T.muted, flexShrink: 1 },
   countdown: {
     fontSize: 10.5,
     fontFamily: FONTS.monoBold,
@@ -1179,17 +1375,28 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     borderRadius: 999,
     overflow: 'hidden',
+    flexShrink: 0,
   },
   // faculty
   facCard: {
     ...card,
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 11,
     paddingVertical: 12,
     paddingHorizontal: 13,
     borderLeftWidth: 3,
   },
+  facRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  facRowTap: { flex: 1, flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
+  facPlusBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  facAddedBtn: { backgroundColor: ST.successSoft, borderColor: 'transparent' },
   facIcon: {
     width: 38,
     height: 38,
@@ -1235,7 +1442,10 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   facMetaText: { fontSize: 10, fontFamily: FONTS.monoMedium, color: T.muted },
-  facFrom: { fontSize: 10, color: T.mutedSoft, marginLeft: 'auto' },
+  // Faculty name always leads left on its OWN line (width:100% forces it to wrap below the meta
+  // chips) — consistent across cards with chips (Objective) and without (Case Studies). Was
+  // marginLeft:'auto', which right-aligned it whenever meta chips were present.
+  facFrom: { fontSize: 10, color: T.mutedSoft, width: '100%', marginTop: 1 },
   facAction: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1301,6 +1511,9 @@ const styles = StyleSheet.create({
     color: T.ink,
     lineHeight: 16,
     marginTop: 1,
+    // Reserve 2 lines so cards keep equal height (no code line above the name), whether the name
+    // wraps to 1 or 2 lines.
+    minHeight: 32,
   },
   courseNext: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 6 },
   courseNextText: { fontSize: 10.5, color: T.muted },

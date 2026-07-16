@@ -77,6 +77,9 @@ export interface MemberStatusPayload {
   type?: string;
   assignment_id?: number;
   message?: string;
+  // Faculty-close: true means in-progress students are NOT kicked (soft toast, keep going);
+  // false/absent means kick → run the evaluation/report sequence.
+  allow_in_progress?: boolean;
   [key: string]: unknown;
 }
 

@@ -166,7 +166,36 @@ function withExamGuardMainApplication(config) {
 
 // ─── Main plugin ─────────────────────────────────────────────────────────────
 
+// The vendored `react-native-exam-guard` ships JS ONLY — its Android native module
+// (Kotlin `ExamGuardPackage`/`ExamGuardNative` + `android/build.gradle` +
+// `res/xml/device_admin.xml`) is not present in the package (nor in git history).
+// Wiring a Gradle project that has no code fails the build with
+// "No matching variant of project :react-native-exam-guard", and the device-admin
+// receiver's `@xml/device_admin` reference would fail resource compilation. So when
+// that native folder is absent we SKIP every Android wiring step — the JS-level
+// guards still run (they already tolerate the missing native module, exactly as on
+// iOS, which also ships no native impl here). This auto-re-enables the moment a real
+// `android/` implementation is added to the package.
+function examGuardAndroidPresent() {
+  try {
+    const pkgDir = path.dirname(require.resolve('react-native-exam-guard/package.json'));
+    return fs.existsSync(path.join(pkgDir, 'android', 'build.gradle'));
+  } catch {
+    return false;
+  }
+}
+
 function withExamGuard(config) {
+  if (!examGuardAndroidPresent()) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      '[withExamGuard] react-native-exam-guard has no android/ native module — ' +
+        'skipping Android native wiring so the build can proceed. ExamGuard native ' +
+        'lockdown is unavailable on Android until that native code is added to the package.',
+    );
+    return config;
+  }
+
   // 1. AndroidManifest permissions + receiver
   config = withAndroidManifest(config, (cfg) => {
     const manifest = cfg.modResults.manifest;

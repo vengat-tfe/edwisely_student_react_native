@@ -3,11 +3,14 @@
 // (response envelope is { status, message, data }). All API→view-model mapping
 // lives in ONE place (`map`), so any backend shape drift is a one-function fix.
 import { apiFor } from '@core/api';
+import { env } from '@core/config/env';
 
-import type { ActivityStatus, FacultyItem } from '../types';
+import type { ActivityStatus, ButtonPhase, FacultyItem } from '../types';
 
-// student_base from the "Edwisely — v2 Dashboard APIs" Postman collection.
-const wall = apiFor('https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/test');
+// student_base from the "Edwisely — v2 Dashboard APIs" Postman collection. The env stage
+// (test/prod) is the single source in environments.ts (env.environment.appEnvironment).
+const WALL = 'https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com';
+const wall = apiFor(`${WALL}/${env.environment.appEnvironment}`);
 
 interface Envelope<T> {
   status: number;
@@ -32,13 +35,25 @@ interface RawActivity {
   time_limit?: number | null;
   questions_count?: number | null;
   marks?: number | null;
-  phase?: string;
-  phase_label?: string;
+  score?: number | null;
+  score_percentage?: number | null;
+  // Phase model (split): activity lifecycle · student progress · the CTA to show.
+  activity_phase?: string;
+  activity_phase_label?: string;
+  student_phase?: string | null;
+  student_phase_label?: string | null;
+  button_phase?: ButtonPhase | null;
+  button_phase_label?: string | null;
   attempted?: boolean;
   submitted?: boolean;
   graded?: boolean;
   results_released?: boolean;
   faculty_name?: string | null;
+  // Announcement (feature 26) fields.
+  description?: string | null;
+  priority?: number | string | null;
+  is_read?: boolean | number;
+  attachments?: { name: string; extension: string; url: string }[] | null;
 }
 
 interface RawCounts {
@@ -84,48 +99,59 @@ const mapCounts = (c?: RawCounts): WallCounts => ({
   },
 });
 
-/** Resolve the CTA label from phase + attempt/result flags. */
-const actionFor = (a: RawActivity): string => {
-  switch (a.phase) {
-    case 'ongoing':
-      return a.attempted && !a.submitted ? 'Resume' : 'Start';
-    case 'upcoming':
-      return 'Upcoming';
-    case 'pending_review':
-      return 'Submitted';
-    case 'graded':
-      return a.results_released ? 'View Result' : 'Submitted';
-    case 'completed':
-      if (a.attempted) return a.results_released ? 'View Result' : 'Submitted';
-      return 'Missed';
-    default:
-      return 'Open';
-  }
+// Fallback CTA label if the backend omits button_phase_label for a known button_phase.
+const BTN_FALLBACK: Record<ButtonPhase, string> = {
+  start_test: 'Start Test',
+  resume_test: 'Resume Test',
+  view_results: 'View Results',
 };
 
-const map = (a: RawActivity): FacultyItem => ({
-  id: String(a.activity_id),
-  activityId: a.activity_id,
-  featureId: a.feature_id,
-  type: a.display_name ?? 'Activity',
-  from: (a.faculty_name ?? '').trim() || 'Faculty',
-  course: a.subject_name ?? '',
-  courseId: a.college_subject_mapping_id,
-  title: a.activity_name ?? '',
-  start: a.start_time ?? null,
-  end: a.end_time ?? null,
-  selectionStart: a.selection_deadline_start ?? null,
-  selectionEnd: a.selection_deadline_end ?? null,
-  mins: a.time_limit ? Math.round(a.time_limit / 60) : null,
-  questions: a.questions_count ?? null,
-  status: (a.phase as ActivityStatus) ?? 'completed',
-  phaseLabel: a.phase_label ?? '',
-  attempted: !!a.attempted,
-  submitted: !!a.submitted,
-  graded: !!a.graded,
-  resultsReleased: !!a.results_released,
-  action: actionFor(a),
-});
+const map = (a: RawActivity): FacultyItem => {
+  const status = (a.activity_phase ?? 'completed') as ActivityStatus;
+  // Pill = the ACTIVITY lifecycle label. Button text = the CTA when there's a button_phase; for a
+  // non-actionable card the pill carries the state, so the button (when shown) never uses the
+  // student phase — 'upcoming' reads better as the lifecycle label than "Not Attempted".
+  const activityLabel = a.activity_phase_label ?? '';
+  const buttonPhase: ButtonPhase | null = a.button_phase ?? null;
+  const action = buttonPhase
+    ? (a.button_phase_label ?? BTN_FALLBACK[buttonPhase])
+    : status === 'upcoming'
+      ? activityLabel
+      : (a.student_phase_label ?? activityLabel);
+  return {
+    id: String(a.activity_id),
+    activityId: a.activity_id,
+    featureId: a.feature_id,
+    type: a.display_name ?? 'Activity',
+    from: (a.faculty_name ?? '').trim() || 'Faculty',
+    course: a.subject_name ?? '',
+    courseId: a.college_subject_mapping_id,
+    title: a.activity_name ?? '',
+    start: a.start_time ?? null,
+    end: a.end_time ?? null,
+    selectionStart: a.selection_deadline_start ?? null,
+    selectionEnd: a.selection_deadline_end ?? null,
+    mins: a.time_limit ? Math.round(a.time_limit / 60) : null,
+    questions: a.questions_count ?? null,
+    status,
+    phaseLabel: activityLabel,
+    studentPhase: a.student_phase ?? null,
+    studentPhaseLabel: a.student_phase_label ?? '',
+    attempted: !!a.attempted,
+    submitted: !!a.submitted,
+    graded: !!a.graded,
+    resultsReleased: !!a.results_released,
+    score: a.score ?? null,
+    scorePercentage: a.score_percentage ?? null,
+    marks: a.marks ?? null,
+    buttonPhase,
+    action,
+    priority: a.priority ?? null,
+    isRead: !!a.is_read,
+    description: a.description ?? '',
+    attachments: (a.attachments ?? []).filter((f) => f && f.url),
+  };
+};
 
 export interface WallParams {
   /** all = everything · to_do = upcoming+ongoing not attempted · graded = attempted/ended. */

@@ -6,18 +6,17 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { SystemBars } from 'react-native-edge-to-edge';
-import * as Sharing from 'expo-sharing';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useSelector } from 'react-redux';
 import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
 import { ApiError } from '@core/api';
-import { ErrorState, Loader, LoadingOverlay, Touchable } from '@core/components';
-import { logger, showAlert, showToast } from '@core/utils';
-import { selectAuthProfile } from '@modules/auth';
+import { ErrorState, Loader, Touchable } from '@core/components';
+import { storage } from '@core/storage';
+import { hideLoader, logger, showAlert, showLoader, showToast } from '@core/utils';
 
 import { QuestionBody } from '../components';
+import { FileViewer } from '../FileViewer';
 import {
   useRecordProctorAction,
   useSubjectiveTest,
@@ -30,10 +29,11 @@ import {
   useUploadAnswerSheet,
 } from '../hooks/useSubjective';
 import { useProctoring } from '../hooks/useProctoring';
+import { PERQ_FORMATS, PERQ_MAX_FILES, PERQ_MAX_SIZE_MB } from '../data/exam';
 import { pickAttachment, type AttachSource, type PickedFile } from '../pickers';
 import { SubjectiveResultsScreen } from './SubjectiveResultsScreen';
 import { Icon } from '../Icons';
-import { FONTS, HERO_GRADIENT, PRIMARY, ST, T, TEAL, sevColor } from '../theme';
+import { FONTS, HERO_GRADIENT, PRIMARY, ST, T, sevColor } from '../theme';
 import {
   SubmissionType,
   type AnswerMode,
@@ -49,11 +49,17 @@ import {
 // Hardcoded until the dashboard passes a questionnaire_id through (mirrors the
 // course module's TEST_SUBJECT). Current live test id.
 const TEST_QUESTIONNAIRE_ID = 1851;
-// Per-question (question-by-question) upload rules. Broader than the combined
-// (one_go) flow, which is PDF-only per the faculty config.
-const PERQ_MAX_FILES = 3;
-const PERQ_MAX_SIZE_MB = 10;
-const PERQ_FORMATS = ['PDF', 'DOCX', 'PNG', 'JPG', 'JPEG'];
+// Per-question upload rules (PERQ_FORMATS / PERQ_MAX_FILES / PERQ_MAX_SIZE_MB) now live in
+// data/exam.ts so the instructions line and the attach UI advertise the SAME rules.
+// Two picks are the "same file" if they share a uri, or the same name + byte size
+// (the case of re-selecting the same document, which the picker returns identically).
+const isSameFile = (a: PickedFile, b: PickedFile): boolean =>
+  a.uri === b.uri || (a.name.toLowerCase() === b.name.toLowerCase() && a.sizeBytes === b.sizeBytes);
+// Friendly label for an already-uploaded file, from its URL's last path segment.
+const savedFileLabel = (url: string, index: number): string => {
+  const base = decodeURIComponent((url.split('?')[0] ?? '').split('/').pop() ?? '');
+  return base || `Answer file ${index + 1}`;
+};
 const fmt = (s: number): string =>
   `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 const hexPoints = (bx: number, by: number, w: number, h: number): string =>
@@ -162,16 +168,22 @@ const SubjectiveFlow = ({
 }): JSX.Element => {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const profile = useSelector(selectAuthProfile);
 
-  // The upload endpoints reject files whose name doesn't carry the student's roll
-  // number ("you can only upload your own answer sheet"). Prefix the filename with
-  // the roll number for the API while leaving the on-screen name untouched.
-  const withRollName = (file: PickedFile): PickedFile => {
-    const roll = profile?.roll_number?.trim();
-    if (!roll) return file;
-    const prefix = `${roll}_`;
-    return file.name.startsWith(prefix) ? file : { ...file, name: `${prefix}${file.name}` };
+  // Local wall-clock deadline for THIS attempt, so resuming continues from the time
+  // that's actually left instead of restarting the timer. The backend's
+  // remaining_test_duration isn't reliably reduced on resume, so we pin a deadline
+  // when the test first starts and restore from it on resume (same device).
+  const deadlineKey = `subjective:deadline:${questionnaireId}`;
+  const resolveRemainingSecs = (): number => {
+    const deadline = storage.getNumber(deadlineKey);
+    if (deadline != null) {
+      // Resuming: seconds left on the pinned deadline, but never MORE than the server
+      // reports — so the server can only ever shorten the remaining time, never extend it.
+      return Math.max(0, Math.min(exam.remainingSec, Math.round((deadline - Date.now()) / 1000)));
+    }
+    // First start on this device → trust the server's remaining and pin the deadline.
+    storage.setNumber(deadlineKey, Date.now() + exam.remainingSec * 1000);
+    return exam.remainingSec;
   };
 
   // ── API mutations (per-Q submit / bulk upload / final submit / telemetry) ──
@@ -181,11 +193,22 @@ const SubjectiveFlow = ({
   const timeSpent = useUpdateTimeSpent();
   const fetchToken = useSubjectiveToken();
   const recordProctor = useRecordProctorAction();
-  // Per-question save shows inline "Saving…" on the Save & next button (no blocking
-  // overlay). The blocking "Submitting…" overlay is only for the final submit / bulk
-  // upload — saving a single answer isn't submitting the assessment.
   const saving = submitQuestion.isPending;
-  const submitting = uploadSheet.isPending || submitTestM.isPending;
+  // True for the WHOLE final-submit sequence (auto or manual: time-spent → save → submit,
+  // or bulk upload → submit). While set, an OPAQUE "Submitting…" screen (see the early
+  // return below) covers everything — so the test / "Resume assessment" instructions don't
+  // sit dimmed behind the loader during auto-submit.
+  const [finalizing, setFinalizing] = useState(false);
+  // Dim global blocking loader (<LoaderHost/>) — for the quick per-question Save & Next only
+  // (save answer + its time-spent). The final submit is NOT here; it's covered by the opaque
+  // "Submitting…" screen. Reads keep their own <Loader>; telemetry stays silent.
+  const busy = (saving || timeSpent.isPending) && !finalizing;
+  useEffect(() => {
+    if (!busy) return undefined;
+    showLoader('Saving…');
+    return () => hideLoader();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy]);
 
   const [screen, setScreen] = useState<SubjectiveScreenName>('instructions');
   const [agreed, setAgreed] = useState(false);
@@ -202,15 +225,30 @@ const SubjectiveFlow = ({
   const [attachments, setAttachments] = useState<PickedFile[][]>(() =>
     exam.questions.map(() => []),
   );
+  // Which questions have actually been PERSISTED to the server (submitSubjectiveTestQuestion
+  // succeeded) — drives the progress bar + palette "done" state. Typing alone must NOT
+  // mark a question done; only a successful save does. Seeded from the resumed attempt
+  // (a saved answer/file already on the server counts as done).
+  const [saved, setSaved] = useState<boolean[]>(() =>
+    exam.questions.map((q) => Boolean(q.savedAnswer?.trim()) || (q.savedFileUrls?.length ?? 0) > 0),
+  );
   const [bulkAttachments, setBulkAttachments] = useState<PickedFile[]>([]);
   const [secs, setSecs] = useState(exam.remainingSec);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // "Flag for review" marks in the question palette (local UI aid, not submitted).
+  // Toggled by long-pressing a palette cell.
+  const [flagged, setFlagged] = useState<boolean[]>(() => exam.questions.map(() => false));
   // Which target the attach chooser is open for (null = closed). Per-question files
   // go to the current question; bulk files are validated against the one_go rules.
   const [attachKind, setAttachKind] = useState<'perq' | 'bulk' | null>(null);
+  // File open in the in-app viewer (null = closed). Handles both locally-picked files
+  // (uri = file://) and already-uploaded ones from a resume (uri = https URL).
+  const [viewTarget, setViewTarget] = useState<{ uri: string; name?: string } | null>(null);
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
   const startEpoch = useRef(Date.now());
+  // Fires the one-time "5 minutes remaining" heads-up (before the final red-timer urgency).
+  const warned5 = useRef(false);
 
   // Report each distraction (tab switch / app left / call) to the backend, then
   // enforce the configured tab-switch threshold from the returned counts.
@@ -254,6 +292,13 @@ const SubjectiveFlow = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qi, screen, mode]);
 
+  // End-of-test thresholds SCALED to the total duration, so they work for a 2-hour test
+  // AND a 1-minute one (a fixed "5 min" would fire at the very start of a short test).
+  // Warn at 20% remaining (capped at 5 min); red timer at 10% remaining (capped at 2 min).
+  const totalSecs = Math.max(1, exam.durationMin * 60);
+  const warnAtSecs = Math.min(300, Math.max(1, Math.round(totalSecs * 0.2)));
+  const redAtSecs = Math.min(120, Math.round(totalSecs * 0.1));
+
   // Whole-test countdown; auto-submit (type 1 = timer expired) at 0.
   useEffect(() => {
     if (screen !== 'test') return;
@@ -262,18 +307,20 @@ const SubjectiveFlow = ({
       else finalizeTest(SubmissionType.timerExpired);
       return;
     }
+    // One-time heads-up near the end so the student can wrap up before auto-submit. The
+    // threshold and message reflect how much time is ACTUALLY left (accurate for both a
+    // 5-min warning on a long test and a few-seconds warning on a very short one). The red
+    // timer (≤ redAtSecs) is the final urgency cue. Non-blocking toast — never steals time.
+    if (!warned5.current && secs <= warnAtSecs) {
+      warned5.current = true;
+      showToast(`Only ${fmt(secs)} left — review and submit before the timer ends.`);
+    }
     const t = setTimeout(() => setSecs((s) => s - 1), 1000);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen, secs]);
 
   const backHome = (): void => navigation.goBack();
-  // A question is answered once it has typed text, a freshly attached file, or a
-  // previously-uploaded file from a resumed attempt (savedFileUrl).
-  const isAnswered = (i: number): boolean =>
-    (answers[i] ?? '').trim().length > 0 ||
-    (attachments[i]?.length ?? 0) > 0 ||
-    Boolean(exam.questions[i]?.savedFileUrl);
 
   // Upload rules differ by mode: per-question allows the broad set (PDF/DOCX/PNG/
   // JPG/JPEG, 10 MB); combined (bulk) uses the faculty-configured one_go rules
@@ -313,10 +360,19 @@ const SubjectiveFlow = ({
       showToast(err);
       return;
     }
+    // Block re-attaching a file that's already in this target (same-named files also
+    // collide server-side once roll-number-prefixed, so keep the list unique).
+    const existing = kind === 'bulk' ? bulkAttachments : (attachments[qi] ?? []);
+    if (existing.some((f) => isSameFile(f, file))) {
+      showToast('That file is already attached.');
+      return;
+    }
     if (kind === 'bulk') {
       setBulkAttachments((b) => [...b, file]);
     } else {
-      if ((attachments[qi]?.length ?? 0) >= PERQ_MAX_FILES) {
+      // Count already-uploaded (saved) files toward the per-question limit too.
+      const savedCount = exam.questions[qi]?.savedFileUrls?.length ?? 0;
+      if (savedCount + (attachments[qi]?.length ?? 0) >= PERQ_MAX_FILES) {
         showToast(`You can attach up to ${PERQ_MAX_FILES} files per question.`);
         return;
       }
@@ -348,31 +404,33 @@ const SubjectiveFlow = ({
     return opts;
   };
 
-  // Open an attached file in the OS preview so the student can verify it. Wrapped
-  // in runTrusted so the app-background it causes isn't flagged as a tab switch.
-  const openAttachment = (file: PickedFile): void => {
-    void proctor
-      .runTrusted(async () => {
-        if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(file.uri);
-        else showToast('Can’t open this file on this device.');
-      })
-      .catch(() => showToast('Couldn’t open the file. Please try again.'));
-  };
+  // Open an attached file in the in-app viewer so the student can verify it —
+  // stays inside the app (no OS share sheet, no tab-switch flag), image/PDF/etc.
+  const openAttachment = (file: PickedFile): void =>
+    setViewTarget({ uri: file.uri, name: file.name });
+  // Open an already-uploaded file (remote URL) from a resumed attempt.
+  const openSavedFile = (url: string): void => setViewTarget({ uri: url });
 
   const startTest = (m: AnswerMode): void => {
-    // Resume → jump straight to the first unanswered question; fresh → start at Q1.
-    const firstUnanswered = exam.questions.findIndex((_, i) => !isAnswered(i));
-    const startQi = exam.resume && firstUnanswered !== -1 ? firstUnanswered : 0;
+    // Resume → jump straight to the first unsaved question; fresh → start at Q1.
+    const firstUnsaved = saved.findIndex((v) => !v);
+    const startQi = exam.resume && firstUnsaved !== -1 ? firstUnsaved : 0;
     setMode(m);
     setQi(startQi);
-    setSecs(exam.remainingSec);
+    setSecs(resolveRemainingSecs());
     startEpoch.current = Date.now();
     qShownAt.current = Date.now();
     enforcedRef.current = false;
+    // Arm the 5-min warning fresh for this attempt (fires when secs first hits ≤ 300, or
+    // immediately if a resume begins with under 5 minutes left).
+    warned5.current = false;
     setScreen('test');
     // The per-question token is fetched by the effect above once screen → 'test'.
   };
   const goReceipt = (): void => {
+    // Attempt is over — drop the pinned timer deadline so a future (re)attempt starts clean.
+    storage.remove(deadlineKey);
+    setFinalizing(false);
     setSubmitOpen(false);
     setPaletteOpen(false);
     setScreen('receipt');
@@ -387,38 +445,68 @@ const SubjectiveFlow = ({
       after?.();
       return;
     }
+    const savedIdx = qi;
     submitQuestion.mutate(
       {
         questionnaireId,
         questionId: q.id,
         answer: answers[qi] ?? '',
-        files: (attachments[qi] ?? []).map(withRollName),
+        files: attachments[qi] ?? [],
       },
       {
-        onSuccess: (res) => (res.expired ? goReceipt() : after?.()),
+        onSuccess: (res) => {
+          if (res.expired) {
+            goReceipt();
+            return;
+          }
+          // Mark "answered" from what was ACTUALLY saved: text / attachment / previously-
+          // uploaded file → answered; all cleared → un-mark. So erasing an answer and saving
+          // removes the palette/progress "answered" state instead of leaving it stuck.
+          const answered =
+            (answers[savedIdx] ?? '').trim().length > 0 ||
+            (attachments[savedIdx]?.length ?? 0) > 0 ||
+            (exam.questions[savedIdx]?.savedFileUrls?.length ?? 0) > 0;
+          setSaved((s) =>
+            s[savedIdx] === answered ? s : s.map((v, i) => (i === savedIdx ? answered : v)),
+          );
+          after?.();
+        },
       },
     );
   };
 
-  // "Save & next": report time spent on this question (updateSubjectiveTimespent,
-  // fire-and-forget), submit the answer, then advance once the submit succeeds.
+  // "Save & next": report time spent (fire-and-forget), then persist + advance.
+  //  • Has text/attachment → save (marks answered).
+  //  • Was answered but now CLEARED → save the empty answer so the server clears it and the
+  //    question is un-marked (fixes "erased the answer but it's still marked answered").
+  //  • Untouched empty question → just advance (don't submit / don't mark).
+  //  • Untouched question with only a server-side upload (resume) → just advance, so an empty
+  //    re-submit doesn't wipe the uploaded file.
   const saveAndNext = (): void => {
     const q = exam.questions[qi];
     const spent = Math.round((Date.now() - qShownAt.current) / 1000);
     if (q?.id && spent > 0) {
       timeSpent.mutate({ questionnaireId, questionId: q.id, timetaken: spent });
     }
-    saveCurrentQuestion(() => setQi((i) => Math.min(exam.qCount - 1, i + 1)));
+    const advance = (): void => setQi((i) => Math.min(exam.qCount - 1, i + 1));
+    const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
+    const wasSaved = saved[qi] ?? false;
+    const hasServerUpload = (exam.questions[qi]?.savedFileUrls?.length ?? 0) > 0;
+    if (hasInput || (wasSaved && !hasServerUpload)) saveCurrentQuestion(advance);
+    else advance();
   };
 
   // Final submission (type: 1 timer / 2 system / 3 manual). Success and `expired`
   // (in-body 204, already submitted) both end at the receipt; other errors alert.
   const finalizeTest = (type: SubmissionTypeValue): void => {
+    setFinalizing(true);
     submitTestM.mutate(
       { questionnaireId, submissionType: type },
       {
         onSuccess: () => goReceipt(),
         onError: (err) => {
+          // Back to the test so the student can retry; drop the "Submitting…" screen.
+          setFinalizing(false);
           const msg =
             err instanceof ApiError && typeof err.details === 'string'
               ? err.details
@@ -435,18 +523,44 @@ const SubjectiveFlow = ({
   // only when the student typed/attached something — otherwise just finalize. This
   // also fixes the last question never being saved (it has no "Save & next").
   const finalizePerQ = async (type: SubmissionTypeValue): Promise<void> => {
+    // Cover the whole sequence (time-spent + per-Q save + final submit) with the opaque
+    // "Submitting…" screen, not just the final submit.
+    setFinalizing(true);
     const q = exam.questions[qi];
+    const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
     if (q?.id) {
+      // 1. Time spent FIRST — the backend's submit logic keys off updateSubjectiveTimespent.
       const spent = Math.max(1, Math.round((Date.now() - qShownAt.current) / 1000));
       try {
         await timeSpent.mutateAsync({ questionnaireId, questionId: q.id, timetaken: spent });
       } catch {
         // Telemetry is best-effort — never block the submit on it.
       }
+      // 2. If the student typed/attached anything on this (current) question, run the
+      //    same Save & Next persist and AWAIT it, so the answer reaches faculty BEFORE
+      //    the final submit fires. A failed save still falls through to finalize so the
+      //    test never hangs on an expired timer / auto-submit.
+      if (hasInput) {
+        const savedIdx = qi;
+        try {
+          const res = await submitQuestion.mutateAsync({
+            questionnaireId,
+            questionId: q.id,
+            answer: answers[qi] ?? '',
+            files: attachments[qi] ?? [],
+          });
+          if (res.expired) {
+            goReceipt();
+            return;
+          }
+          setSaved((s) => (s[savedIdx] ? s : s.map((v, i) => (i === savedIdx ? true : v))));
+        } catch {
+          // Save failed — surfaced by the mutation's own error handling; still finalize.
+        }
+      }
     }
-    const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
-    if (q?.id && hasInput) saveCurrentQuestion(() => finalizeTest(type));
-    else finalizeTest(type);
+    // 3. Only now initiate the final submit (submitSubjectiveTest).
+    finalizeTest(type);
   };
 
   // Tab-switch threshold enforcement: warn as the student nears the limit, and
@@ -477,21 +591,41 @@ const SubjectiveFlow = ({
   // (one call per file, sequentially), then finalize the test. If any upload
   // fails its error surfaces via the global popup and we stop before finalizing.
   const submitBulk = async (): Promise<void> => {
+    // Bulk mode REQUIRES the combined answer file — never finalize with nothing uploaded
+    // (the empty loop would otherwise submit an assignment with no file).
+    if (bulkAttachments.length === 0) {
+      setSubmitOpen(false);
+      showAlert('Please upload your answer file before submitting.');
+      return;
+    }
+    setFinalizing(true);
     try {
       for (const file of bulkAttachments) {
-        await uploadSheet.mutateAsync({ questionnaireId, file: withRollName(file) });
+        await uploadSheet.mutateAsync({ questionnaireId, file });
       }
       finalizeTest(SubmissionType.manual);
     } catch {
-      // uploadAnswerSheet surfaces the error itself; leave the student on the test.
+      // Upload failed — surfaced by the mutation itself; drop the "Submitting…" screen so
+      // the student stays on the test and can retry.
+      setFinalizing(false);
     }
   };
 
-  const ansCount = answers.filter((a) => a.trim().length > 0).length;
-  const fileCount = attachments.reduce((n, files) => n + files.length, 0);
+  // "Answered" = typed text OR at least one attachment (freshly picked or already
+  // uploaded on a resume). An upload with no text still counts as an answer.
+  const ansCount = exam.questions.filter(
+    (q, i) =>
+      (answers[i] ?? '').trim().length > 0 ||
+      (attachments[i]?.length ?? 0) > 0 ||
+      (q.savedFileUrls?.length ?? 0) > 0,
+  ).length;
+  const fileCount = exam.questions.reduce(
+    (n, q, i) => n + (attachments[i]?.length ?? 0) + (q.savedFileUrls?.length ?? 0),
+    0,
+  );
   // A question counts as completed once it's answered (text, attachment, or a
   // previously-uploaded file from a resumed attempt).
-  const completedCount = exam.questions.filter((_, i) => isAnswered(i)).length;
+  const completedCount = saved.filter(Boolean).length;
 
   // ── shared bits ──
   const networkBanner =
@@ -534,11 +668,12 @@ const SubjectiveFlow = ({
   ) : null;
 
   const examTop = (sub: string, withPalette: boolean): JSX.Element => {
-    const low = secs <= 120;
-    // Per-question mode: bar = questions completed / total. Bulk mode: bar = files
-    // added / max files (each of the up-to-3 files fills a third).
+    const low = secs <= redAtSecs;
+    // Per-question mode: bar tracks the CURRENT position (Q x of N) so it matches the
+    // "Q x / N" label and moves as the student navigates (palette jump / next / prev) —
+    // not the saved count. Bulk mode: bar = files added / max files.
     const progress = withPalette
-      ? Math.round((completedCount / Math.max(1, exam.qCount)) * 100)
+      ? Math.round(((qi + 1) / Math.max(1, exam.qCount)) * 100)
       : Math.round((bulkAttachments.length / Math.max(1, exam.upload.maxFiles)) * 100);
     return (
       <View style={[styles.examTop, { paddingTop: insets.top + 10 }]}>
@@ -576,6 +711,22 @@ const SubjectiveFlow = ({
       </View>
     );
   };
+
+  // ════════ SUBMITTING ════════
+  // The whole assessment is being finalized (auto-submit at timer end, proctor auto-submit,
+  // or manual submit). Show a clean OPAQUE screen so the test / "Resume assessment" screen
+  // isn't visible dimmed behind the loader. Wins over every other screen state.
+  if (finalizing) {
+    return (
+      <View style={styles.root}>
+        <Loader
+          label="Submitting your assessment…"
+          color={PRIMARY.solid}
+          labelStyle={{ fontFamily: FONTS.serif }}
+        />
+      </View>
+    );
+  }
 
   // ════════ INSTRUCTIONS ════════
   if (screen === 'instructions') {
@@ -666,13 +817,26 @@ const SubjectiveFlow = ({
                 <Text style={styles.insTx}>{t}</Text>
               </View>
             ))}
-            <View style={styles.warnBanner}>
-              <Icon.shield size={18} color={ST.warning} />
-              <Text style={styles.warnTx}>
-                This is a monitored, full-screen exam. Tab switches, focus loss and network drops
-                are logged. Repeated violations flag your attempt for review.
-              </Text>
-            </View>
+            {exam.monitored ? (
+              <View style={styles.warnBanner}>
+                <Icon.shield size={18} color={ST.warning} />
+                <Text style={styles.warnTx}>
+                  This is a monitored, full-screen exam. Tab switches, focus loss and network drops
+                  are logged. Repeated violations flag your attempt for review.
+                </Text>
+              </View>
+            ) : (
+              // Open-book / proctoring off — no monitoring, so don't imply otherwise.
+              <View
+                style={[styles.warnBanner, { backgroundColor: T.surfaceAlt, borderColor: T.line }]}
+              >
+                <Icon.info size={18} color={T.muted} />
+                <Text style={styles.warnTx}>
+                  This is an open-book assessment — tab switches and focus changes aren&apos;t
+                  monitored. Just submit before the timer ends.
+                </Text>
+              </View>
+            )}
             <Touchable
               accessibilityLabel="Agree"
               onPress={() => setAgreed((v) => !v)}
@@ -687,8 +851,9 @@ const SubjectiveFlow = ({
                 {agreed ? <Icon.check size={13} color="#fff" strokeWidth={2.4} /> : null}
               </View>
               <Text style={styles.agreeTx}>
-                I&apos;ve read the instructions and agree to take this exam in full-screen,
-                monitored mode.
+                {exam.monitored
+                  ? "I've read the instructions and agree to take this exam in full-screen, monitored mode."
+                  : "I've read the instructions and agree to take this exam."}
               </Text>
             </Touchable>
           </View>
@@ -733,7 +898,17 @@ const SubjectiveFlow = ({
                 <Text style={styles.label}>{q.topic.toUpperCase()}</Text>
                 <Text style={styles.marks}>{q.marks} marks</Text>
               </View>
-              <QuestionBody html={q.q} textStyle={styles.qText} />
+              {/* Cap the question height so a very long prompt scrolls WITHIN this box
+                  instead of pushing the answer input far down the page. Short questions
+                  render fully (content below the cap → no inner scroll). */}
+              <ScrollView
+                style={styles.questionScroll}
+                nestedScrollEnabled
+                showsVerticalScrollIndicator
+                keyboardShouldPersistTaps="handled"
+              >
+                <QuestionBody html={q.q} textStyle={styles.qText} />
+              </ScrollView>
               <Text style={[styles.label, { marginBottom: 8 }]}>YOUR ANSWER</Text>
               <TextInput
                 value={answers[qi]}
@@ -741,11 +916,36 @@ const SubjectiveFlow = ({
                 multiline
                 placeholder="Type your answer here…"
                 placeholderTextColor={T.mutedSoft}
+                // Proctoring: when disable_copy_paste is set, hide the selection/copy/paste
+                // context menu so the student can't paste (or copy) in the answer field.
+                contextMenuHidden={exam.disableCopyPaste}
                 style={styles.textarea}
               />
               <Text style={[styles.label, { marginTop: 15, marginBottom: 8 }]}>
-                ATTACH HANDWRITTEN SCAN <Text style={styles.optional}>· optional</Text>
+                ATTACH HANDWRITTEN SCAN
               </Text>
+              {/* Already-uploaded files from a resumed attempt — view-only (on the server
+                  already, so no delete); new files add on top and stay removable. */}
+              {(q.savedFileUrls ?? []).map((url, si) => (
+                <View key={`saved-${si}`} style={styles.fileChip}>
+                  <Touchable
+                    accessibilityLabel="View uploaded file"
+                    onPress={() => openSavedFile(url)}
+                    style={styles.fileChipMain}
+                  >
+                    <Icon.file size={16} color={ST.successInk} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.fileName} numberOfLines={1}>
+                        {savedFileLabel(url, si)}
+                      </Text>
+                      <Text style={styles.fileMeta}>Uploaded · tap to view</Text>
+                    </View>
+                  </Touchable>
+                  <View style={styles.uploadedTag}>
+                    <Text style={styles.uploadedTagText}>UPLOADED</Text>
+                  </View>
+                </View>
+              ))}
               {(attachments[qi] ?? []).map((file, fi) => (
                 <View key={`${file.uri}-${fi}`} style={styles.fileChip}>
                   <Touchable
@@ -773,7 +973,7 @@ const SubjectiveFlow = ({
                   </Touchable>
                 </View>
               ))}
-              {(attachments[qi]?.length ?? 0) < PERQ_MAX_FILES ? (
+              {(q.savedFileUrls?.length ?? 0) + (attachments[qi]?.length ?? 0) < PERQ_MAX_FILES ? (
                 <Touchable
                   accessibilityLabel="Attach a scan"
                   onPress={() => setAttachKind('perq')}
@@ -791,13 +991,17 @@ const SubjectiveFlow = ({
               )}
             </KeyboardAwareScrollView>
             <View style={[styles.examFoot, { paddingBottom: insets.bottom + 11 }]}>
-              <Touchable
-                accessibilityLabel="Submit"
-                onPress={() => setSubmitOpen(true)}
-                style={styles.footGhostSm}
-              >
-                <Text style={styles.footGhostText}>Submit</Text>
-              </Touchable>
+              {/* On the LAST question the "Review & submit" primary button already opens the
+                  submit sheet, so the separate "Submit" shortcut is redundant — hide it. */}
+              {!last ? (
+                <Touchable
+                  accessibilityLabel="Submit"
+                  onPress={() => setSubmitOpen(true)}
+                  style={styles.footGhostSm}
+                >
+                  <Text style={styles.footGhostText}>Submit</Text>
+                </Touchable>
+              ) : null}
               <Touchable
                 accessibilityLabel="Previous"
                 disabled={qi === 0}
@@ -908,8 +1112,15 @@ const SubjectiveFlow = ({
             <View style={[styles.examFoot, { paddingBottom: insets.bottom + 11 }]}>
               <Touchable
                 accessibilityLabel="Submit assignment"
-                onPress={() => setSubmitOpen(true)}
-                style={[styles.footPrimary, { flex: 1 }]}
+                onPress={() =>
+                  bulkAttachments.length === 0
+                    ? showAlert('Please upload your answer file before submitting.')
+                    : setSubmitOpen(true)
+                }
+                style={[
+                  styles.footPrimary,
+                  { flex: 1, opacity: bulkAttachments.length === 0 ? 0.5 : 1 },
+                ]}
               >
                 <Icon.check size={15} color="#fff" />
                 <Text style={styles.footPrimaryText}>Submit assignment</Text>
@@ -934,8 +1145,9 @@ const SubjectiveFlow = ({
               <Text style={styles.sheetSub}>Tap any question to jump to it.</Text>
               <View style={styles.palGrid}>
                 {exam.questions.map((_, i) => {
-                  const done = isAnswered(i);
+                  const done = saved[i] ?? false;
                   const cur = i === qi;
+                  const isFlagged = flagged[i] ?? false;
                   return (
                     <Touchable
                       key={i}
@@ -944,6 +1156,7 @@ const SubjectiveFlow = ({
                         setQi(i);
                         setPaletteOpen(false);
                       }}
+                      onLongPress={() => setFlagged((f) => f.map((v, k) => (k === i ? !v : v)))}
                       style={[
                         styles.palCell,
                         cur
@@ -966,9 +1179,34 @@ const SubjectiveFlow = ({
                       >
                         {i + 1}
                       </Text>
+                      {isFlagged ? <View style={styles.palFlag} /> : null}
                     </Touchable>
                   );
                 })}
+              </View>
+              {/* Status legend — matches the palette cell states. */}
+              <View style={styles.palLegend}>
+                <View style={styles.legItem}>
+                  <View style={[styles.legDot, { backgroundColor: PRIMARY.solid }]} />
+                  <Text style={styles.legText}>Answered</Text>
+                </View>
+                <View style={styles.legItem}>
+                  <View
+                    style={[
+                      styles.legDot,
+                      { borderWidth: 2, borderColor: PRIMARY.solid, backgroundColor: PRIMARY.soft },
+                    ]}
+                  />
+                  <Text style={styles.legText}>Current</Text>
+                </View>
+                <View style={styles.legItem}>
+                  <View style={[styles.legDot, { borderWidth: 1, borderColor: T.line }]} />
+                  <Text style={styles.legText}>Not answered</Text>
+                </View>
+                <View style={styles.legItem}>
+                  <View style={[styles.legDot, { backgroundColor: ST.warning }]} />
+                  <Text style={styles.legText}>Flagged</Text>
+                </View>
               </View>
               <Touchable
                 accessibilityLabel="Submit test"
@@ -980,6 +1218,13 @@ const SubjectiveFlow = ({
               >
                 <Icon.check size={14} color="#fff" />
                 <Text style={styles.sheetPrimaryText}>Submit test</Text>
+              </Touchable>
+              <Touchable
+                accessibilityLabel="Close"
+                onPress={() => setPaletteOpen(false)}
+                style={[styles.sheetGhost, { marginTop: 10 }]}
+              >
+                <Text style={styles.sheetGhostText}>Close</Text>
               </Touchable>
             </View>
           </View>
@@ -1091,7 +1336,11 @@ const SubjectiveFlow = ({
         ) : null}
 
         {blurOverlay}
-        <LoadingOverlay visible={submitting} label="Submitting…" color={PRIMARY.solid} />
+        <FileViewer
+          uri={viewTarget?.uri ?? null}
+          name={viewTarget?.name}
+          onClose={() => setViewTarget(null)}
+        />
       </View>
     );
   }
@@ -1101,8 +1350,15 @@ const SubjectiveFlow = ({
     const summary =
       mode === 'bulk'
         ? `${bulkAttachments.length} file${bulkAttachments.length !== 1 ? 's' : ''} uploaded · combined submission`
-        : `${ansCount} of ${exam.qCount} answered · ${fileCount} photos attached`;
-    const log: IntegrityEvent[] = proctor.events.slice(-4);
+        : // Count what actually reached the server (saved answers), so it matches the
+          // faculty side — not local typed text. Fixes "0 of 3" when Q1 was auto-saved
+          // on timer expiry.
+          `${completedCount} of ${exam.qCount} submitted${
+            fileCount > 0 ? ` · ${fileCount} file${fileCount !== 1 ? 's' : ''} attached` : ''
+          }`;
+    // Show EVERY recorded integrity event (the card scrolls with the receipt) so the list
+    // matches the "N events" count — was sliced to the last 4, so 10 events showed only 4.
+    const log: IntegrityEvent[] = proctor.events;
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <View style={styles.head}>
@@ -1114,7 +1370,8 @@ const SubjectiveFlow = ({
             <Text style={styles.headSub}>{exam.title}</Text>
           </View>
         </View>
-        <ScrollView contentContainerStyle={{ padding: 16, gap: 15 }}>
+        {/* Static top — the submission summary stays put while the log scrolls under it. */}
+        <View style={{ paddingHorizontal: 16, paddingTop: 16 }}>
           <View
             style={[styles.card, styles.row, { borderColor: '#1A946266', padding: 17, gap: 14 }]}
           >
@@ -1126,6 +1383,17 @@ const SubjectiveFlow = ({
               <Text style={styles.receiptSub}>{summary}</Text>
             </View>
           </View>
+        </View>
+        {/* Only the proctoring log scrolls. */}
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{
+            paddingHorizontal: 16,
+            paddingTop: 15,
+            paddingBottom: 12,
+            gap: 15,
+          }}
+        >
           <View style={[styles.card, { padding: 0, overflow: 'hidden' }]}>
             <View style={styles.logHead}>
               <Icon.shield size={15} color={T.muted} />
@@ -1144,6 +1412,20 @@ const SubjectiveFlow = ({
               ))
             )}
           </View>
+        </ScrollView>
+        {/* Sticky footer — the "results released by faculty" note + "Back to dashboard" stay
+            pinned to the bottom no matter how long the log is. Results aren't viewable here. */}
+        <View
+          style={{
+            paddingHorizontal: 16,
+            paddingTop: 12,
+            paddingBottom: insets.bottom + 13,
+            gap: 12,
+            borderTopWidth: 1,
+            borderTopColor: T.line,
+            backgroundColor: T.bg,
+          }}
+        >
           <Text style={styles.centerNote}>
             Results will be released by your faculty. You&apos;ll get a notification when grades are
             published.
@@ -1151,19 +1433,11 @@ const SubjectiveFlow = ({
           <Touchable
             accessibilityLabel="Back to dashboard"
             onPress={backHome}
-            style={styles.lgGhost}
+            style={styles.lgPrimary}
           >
-            <Text style={styles.lgGhostText}>Back to dashboard</Text>
+            <Text style={styles.lgPrimaryText}>Back to dashboard</Text>
           </Touchable>
-          <Touchable
-            accessibilityLabel="View results"
-            onPress={() => setScreen('results')}
-            style={[styles.lgPrimary, { backgroundColor: TEAL.solid }]}
-          >
-            <Text style={styles.lgPrimaryText}>View results</Text>
-            <Icon.arrowR size={15} color="#fff" />
-          </Touchable>
-        </ScrollView>
+        </View>
       </View>
     );
   }
@@ -1431,12 +1705,16 @@ const styles = StyleSheet.create({
   qmeta: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 12 },
   qmetaSm: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
   label: { fontFamily: FONTS.monoBold, fontSize: 10.5, color: T.muted, letterSpacing: 0.4 },
-  optional: { fontFamily: FONTS.sansMedium, color: T.mutedSoft },
   marks: { marginLeft: 'auto', fontFamily: FONTS.monoBold, fontSize: 11.5, color: PRIMARY.ink },
   qText: { fontSize: 14.5, color: T.ink, lineHeight: 22, marginBottom: 16 },
+  // Bounds a long question so it scrolls internally; short questions size to content.
+  questionScroll: { maxHeight: 280, marginBottom: 4 },
   qCardText: { fontSize: 13, color: T.ink, lineHeight: 20 },
   textarea: {
     minHeight: 120,
+    // Cap growth so a long answer scrolls WITHIN the box instead of stretching the
+    // page and pushing the footer/navigation off-screen.
+    maxHeight: 260,
     borderWidth: 1,
     borderColor: T.line,
     borderRadius: 12,
@@ -1460,6 +1738,19 @@ const styles = StyleSheet.create({
   fileChipMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 9 },
   fileName: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: ST.successInk },
   fileMeta: { fontSize: 11, color: ST.success },
+  // "UPLOADED" badge replacing the delete (X) on already-submitted files.
+  uploadedTag: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: ST.successSoft,
+  },
+  uploadedTagText: {
+    fontFamily: FONTS.monoBold,
+    fontSize: 8.5,
+    letterSpacing: 0.4,
+    color: ST.successInk,
+  },
   dropzone: {
     borderWidth: 1.5,
     borderColor: T.line,
@@ -1583,6 +1874,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // Amber corner marker on a flagged palette cell (overlays any base state).
+  palFlag: {
+    position: 'absolute',
+    top: 3,
+    right: 3,
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: ST.warning,
+  },
+  palLegend: { flexDirection: 'row', flexWrap: 'wrap', gap: 14, marginTop: 14 },
+  legItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  legDot: { width: 12, height: 12, borderRadius: 4, backgroundColor: T.surface },
+  legText: { fontFamily: FONTS.mono, fontSize: 11.5, color: T.muted },
   sheetPrimary: {
     flexDirection: 'row',
     height: 46,
@@ -1684,16 +1989,6 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     paddingHorizontal: 8,
   },
-  lgGhost: {
-    height: 48,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: T.line,
-    borderRadius: 13,
-    backgroundColor: T.surface,
-  },
-  lgGhostText: { fontFamily: FONTS.sansSemibold, fontSize: 15, color: T.ink },
   lgPrimary: {
     height: 48,
     flexDirection: 'row',

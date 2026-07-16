@@ -3,13 +3,16 @@
 // apply. viewGroupDetails is the source of truth that drives the whole flow;
 // socraticDialogue handles every chat interaction; the evaluation/report calls
 // finalize each phase.
-// TODO: move this host into env/flavor config instead of hardcoding it here.
 import { ApiError, apiFor } from '@core/api';
+import { env } from '@core/config/env';
 
-const ROOT = 'https://dmj2bmy0id.execute-api.ap-south-1.amazonaws.com/test';
+// Env stage (test/prod) is the single source in environments.ts (env.environment.appEnvironment).
+const CASE = 'https://dmj2bmy0id.execute-api.ap-south-1.amazonaws.com';
+const ROOT = `${CASE}/${env.environment.appEnvironment}`;
 const v3 = apiFor(`${ROOT}/v3`);
 // Activity wall (case-study list) lives on a different gateway.
-const wall = apiFor('https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com/test');
+const WALL = 'https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com';
+const wall = apiFor(`${WALL}/${env.environment.appEnvironment}`);
 
 // AI-backed calls (Socratic dialogue replies, evaluations, report generation) can take
 // far longer than the global 15s axios timeout — Bedrock generation routinely runs 10–30s
@@ -65,6 +68,8 @@ export interface RawAssignment {
   expiry_date: string | null;
   selection_deadline_start?: string | null; // window the student may pick a case study
   selection_deadline_end?: string | null;
+  is_faculty_closed?: boolean; // true if faculty closed the assessment early (see faculty-close handoff)
+  faculty_closed_at?: string | null;
 }
 
 export interface RawRole {
@@ -195,13 +200,22 @@ export interface RawGroupDetails {
   is_case_study_completed?: boolean;
   is_solo_mode?: boolean;
   mode?: string;
+  is_faculty_closed?: boolean; // NEW — true if faculty explicitly closed the assessment early
 }
 
 // ─────────────────────── socraticDialogue responses ───────────────────────
 export interface RawConversationCreated {
-  conversation_id: string;
-  response: string;
-  is_new: boolean;
+  conversation_id?: string;
+  response?: string;
+  is_new?: boolean;
+  // Faculty-close: create_conversation returns status 200 with NO conversation_id when the
+  // student hasn't started and faculty has closed the assessment. The screen must detect this
+  // and show the Assessment Closed screen — no report, no follow-up API calls.
+  is_assessment_closed_by_faculty?: number; // 1|0 — faculty closed for all (new close-assessment flow)
+  assessment_closed?: boolean;
+  force_submit?: boolean;
+  conclusion_reason?: string; // 'faculty_closed' → blocked
+  can_access?: boolean;
 }
 
 export interface RawDialogueReply {
@@ -217,10 +231,16 @@ export interface RawDialogueReply {
   };
   is_conclusion?: boolean;
   id?: number | null;
-  // true when the faculty closed the case study (or the timer ended) and the backend
-  // force-submitted this student's individual phase — the app then runs the evaluation/
-  // report sequence and shows the Time Out UI.
+  // true when the timer ended and the backend force-submitted this student's individual
+  // phase — the app then runs the evaluation/report sequence and shows the Time Out UI.
+  // (Expiry also sets assessment_closed:true alongside it.)
   force_submit?: boolean;
+  assessment_closed?: boolean;
+  // 1 when the FACULTY closed the assessment for all (new close-assessment flow) — distinct
+  // from the expiry force_submit boolean. Read on every individual_dialogue reply: on 1 the
+  // app force-submits (submit_individual → generateIndividualEvaluation → generateReport) and
+  // shows the Assessment Closed screen until the report lands, then routes to the report.
+  is_assessment_closed_by_faculty?: number;
 }
 
 export interface RawSubmitIndividual {
@@ -232,15 +252,26 @@ export interface RawSubmitIndividual {
   group_id: number;
 }
 
-export interface RawGroupConversationCreated {
+// Close-assessment flow: the group create/dialogue RESPONSES carry the close flags (per the
+// Force-Submit handoff) — faculty close as is_assessment_closed_by_faculty:1, expiry as
+// force_submit:true + assessment_closed:true. This is the group-phase close channel (NOT the
+// socket — the socket only pushes AI replies / member messages / member-status changes).
+interface RawGroupCloseFlags {
+  is_assessment_closed_by_faculty?: number; // 1|0 — faculty closed for all
+  force_submit?: boolean; // timer expired
+  assessment_closed?: boolean; // accompanies expiry
+}
+
+export interface RawGroupConversationCreated extends RawGroupCloseFlags {
   conversation_id: string;
   initial_message: string;
   is_new: boolean;
 }
 
 // Group dialogue is fire-and-confirm: the AI reply does NOT come back here — it arrives
-// over the websocket (`response` event). The HTTP body is just an ack: { ok, group_id }.
-export interface RawGroupDialogueReply {
+// over the websocket (`response` event). The HTTP body is just an ack: { ok, group_id } —
+// plus the close flags above when the assessment ended on this turn.
+export interface RawGroupDialogueReply extends RawGroupCloseFlags {
   ok: boolean;
   group_id: number;
 }

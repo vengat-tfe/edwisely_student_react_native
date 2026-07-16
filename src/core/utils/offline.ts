@@ -8,11 +8,10 @@ import { showAlert } from './alert';
 export const OFFLINE_MESSAGE =
   'No internet connection. Please check your connection and try again.';
 
-/** True only when connected AND the internet is reachable. */
-export const isOnline = (): boolean => {
-  const net = getNetworkSnapshot();
-  return net.isConnected && net.isInternetReachable;
-};
+/** Online for GATING = a network interface is up (isConnected). We deliberately do NOT AND
+ *  in isInternetReachable — it's a heuristic probe that false-negatives on a working
+ *  connection, so gating on it blocks good requests. */
+export const isOnline = (): boolean => getNetworkSnapshot().isConnected;
 
 /** Show the offline alert (OK button). No throttle: every tap should get feedback, and
  *  <DialogHost/> already keeps a single dialog, so simultaneous calls show ONE popup. */

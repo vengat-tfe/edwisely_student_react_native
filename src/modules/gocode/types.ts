@@ -313,19 +313,30 @@ export interface HintTier {
 export type GoCodeStackParamList = {
   GoCodeHome: undefined;
   GoCodeExplore: undefined;
-  TrackDetail: { categoryLevelId: number; categoryName?: string; levelName?: string };
+  TrackDetail: {
+    categoryLevelId: number;
+    categoryName?: string;
+    levelName?: string;
+    /** Entered via the "By language" flow — the language is fixed, so the Editor
+     *  hides its language switcher (#6). Forwarded to ProblemDetail → Editor. */
+    lockLanguage?: boolean;
+  };
   ProblemDetail: {
     categoryLevelId: number;
     questionId: number;
     categoryName?: string;
     levelName?: string;
     tab?: 'desc' | 'hints' | 'subs';
+    /** See TrackDetail.lockLanguage (#6). */
+    lockLanguage?: boolean;
   };
   Editor: {
     categoryLevelId: number;
     questionId: number;
     readOnly?: boolean;
     source?: string;
+    /** Hide the language switcher — the language was fixed by the entry flow (#6). */
+    lockLanguage?: boolean;
     /** Read-only "My code" result summary (#28) — derived from a past submission. */
     passedTests?: number;
     totalTests?: number;

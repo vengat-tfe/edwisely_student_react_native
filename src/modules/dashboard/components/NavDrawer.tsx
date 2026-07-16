@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Animated,
   BackHandler,
+  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -58,7 +59,7 @@ const GROUPS: NavGroup[] = [
     items: [
       { label: 'GoCode', icon: Icon.code, k: 'gocode' },
       { label: 'Challenges', icon: Icon.flame, k: 'challenges' },
-      { label: 'Quizzes & tests', icon: Icon.docs, k: 'quizzes', m: soon('Quizzes & tests') },
+      { label: 'Quizzes & tests', icon: Icon.docs, k: 'quizzes' },
     ],
   },
   {
@@ -97,18 +98,36 @@ const GROUPS: NavGroup[] = [
     label: 'Insights',
     icon: Icon.bulb,
     items: [
-      { label: 'Catch up tracks', icon: Icon.bulb, k: 'catchup', m: soon('Catch up tracks') },
-      {
-        label: 'Remedial outcomes',
-        icon: Icon.target,
-        k: 'remedial',
-        m: soon('Remedial outcomes'),
-      },
+      { label: 'Catch up tracks', icon: Icon.bulb, k: 'catchup' },
+      { label: 'Logs & outcomes', icon: Icon.target, k: 'outcomes' },
     ],
   },
 ];
 
 const PANEL = 280;
+
+// Header avatar with a broken-image fallback: shows the photo only when it's a real, loadable URL
+// — a blank/whitespace URL, or one the backend returns broken, falls back to the name's initials
+// (matches the profile screen's Avatar, so both are consistent).
+const HeaderAvatar = ({
+  photo,
+  initials,
+}: {
+  photo?: string | null;
+  initials: string;
+}): JSX.Element => {
+  const [errored, setErrored] = useState(false);
+  const showPhoto = !!photo && photo.trim() !== '' && !errored;
+  return showPhoto ? (
+    <Image
+      source={{ uri: photo! }}
+      onError={() => setErrored(true)}
+      style={styles.headerAvatarImg}
+    />
+  ) : (
+    <Text style={styles.headerAvatarText}>{initials}</Text>
+  );
+};
 
 export const NavDrawer = ({
   open,
@@ -120,7 +139,7 @@ export const NavDrawer = ({
   open: boolean;
   onClose: () => void;
   go: (target: string, msg?: string) => void;
-  student?: { name: string; avatar: string; program: string; meta: string };
+  student?: { name: string; avatar: string; program: string; meta: string; photo?: string | null };
   onLogout?: () => void;
 }): JSX.Element | null => {
   const insets = useSafeAreaInsets();
@@ -168,7 +187,7 @@ export const NavDrawer = ({
           <GradientFill colors={[C.orange.ink, C.orange.solid, C.teal.solid]} dir={135} />
           <View style={styles.headerTop}>
             <View style={styles.headerAvatar}>
-              <Text style={styles.headerAvatarText}>{student?.avatar ?? 'ST'}</Text>
+              <HeaderAvatar photo={student?.photo} initials={student?.avatar ?? 'ST'} />
             </View>
             <Touchable accessibilityLabel="Close menu" onPress={onClose} style={styles.headerClose}>
               <Icon.x size={16} color="#fff" />
@@ -240,11 +259,7 @@ export const NavDrawer = ({
             icon={Icon.sparkles}
             onPress={() => pick('whatsnew', soon("What's new"))}
           />
-          <Flat
-            label="Help center"
-            icon={Icon.info}
-            onPress={() => pick('help', soon('Help center'))}
-          />
+          <Flat label="Help center" icon={Icon.info} onPress={() => pick('help')} />
           <Flat
             label="Log out"
             icon={Icon.shield}
@@ -325,6 +340,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   headerAvatarText: { fontSize: 16, fontFamily: FONTS.sansBold, color: C.orange.ink },
+  headerAvatarImg: { width: 44, height: 44, borderRadius: 44 },
   headerClose: {
     width: 32,
     height: 32,

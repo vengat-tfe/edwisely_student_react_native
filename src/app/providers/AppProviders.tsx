@@ -22,6 +22,7 @@ import {
   ErrorBoundary,
   GlobalErrorHost,
   LoaderHost,
+  NotificationBanner,
   OfflineBanner,
   ToastHost,
 } from '@core/components';
@@ -66,6 +67,9 @@ export const AppProviders = ({ children }: AppProvidersProps): JSX.Element => (
                 <LoaderHost />
                 <ToastHost />
                 <DialogHost />
+                {/* Top-anchored in-app banner for FOREGROUND FCM messages (mounted last so it
+                    paints above screen content). */}
+                <NotificationBanner />
               </ErrorBoundary>
             </ThemeProvider>
           </QueryClientProvider>

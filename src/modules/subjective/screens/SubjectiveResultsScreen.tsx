@@ -3,7 +3,7 @@
 // Exam is loaded. Handles both graded and not-yet-graded (pending) states and
 // shows the student's submitted answers + any uploaded files.
 import { useEffect, useState } from 'react';
-import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, G } from 'react-native-svg';
@@ -13,6 +13,7 @@ import { ErrorState, Loader, Touchable } from '@core/components';
 import { showAlert } from '@core/utils';
 
 import { QuestionBody } from '../components';
+import { FileViewer } from '../FileViewer';
 import { useSubjectiveResults } from '../hooks/useSubjective';
 import { Icon } from '../Icons';
 import { FONTS, PRIMARY, ST, T, TEAL, scoreColor } from '../theme';
@@ -22,10 +23,6 @@ interface Props {
   testId: number;
   onExit: () => void;
 }
-
-const openUrl = (url: string): void => {
-  void Linking.openURL(url);
-};
 
 const ResultRing = ({ pct }: { pct: number }): JSX.Element => {
   const size = 64;
@@ -71,6 +68,9 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
   const { data, isLoading, isError, error, refetch } = useSubjectiveResults(testId);
   const result: SubjectiveResult | undefined = data;
   const [sel, setSel] = useState<number | null>(null);
+  // Uploaded answer file open in the in-app viewer (null = closed) — replaces opening
+  // the raw URL in the browser (which rendered as plain text).
+  const [viewUrl, setViewUrl] = useState<string | null>(null);
 
   // 204 = no results to show → alert, and on OK go back to the list page.
   const noResults = isError && error instanceof ApiError && error.status === 204;
@@ -178,7 +178,7 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
             {q.answerUrl ? (
               <Touchable
                 accessibilityLabel="Open uploaded file"
-                onPress={() => openUrl(q.answerUrl as string)}
+                onPress={() => setViewUrl(q.answerUrl as string)}
                 style={s.fileChip}
               >
                 <Icon.file size={16} color={TEAL.ink} />
@@ -240,38 +240,39 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
               </Text>
             </View>
           ) : null}
-
-          <View style={s.row9}>
-            <Touchable
-              accessibilityLabel="Previous"
-              disabled={first}
-              onPress={() => setSel((i) => Math.max(0, (i ?? 0) - 1))}
-              style={[s.navBtn, { opacity: first ? 0.4 : 1 }]}
-            >
-              <Icon.chevL size={15} color={T.ink} />
-              <Text style={s.navText}>Previous</Text>
-            </Touchable>
-            {last ? (
-              <Touchable
-                accessibilityLabel="All questions"
-                onPress={() => setSel(null)}
-                style={[s.navBtn, s.navPrimary]}
-              >
-                <Icon.grid size={14} color="#fff" />
-                <Text style={[s.navText, { color: '#fff' }]}>All questions</Text>
-              </Touchable>
-            ) : (
-              <Touchable
-                accessibilityLabel="Next"
-                onPress={() => setSel((i) => Math.min(flat.length - 1, (i ?? 0) + 1))}
-                style={[s.navBtn, s.navPrimary]}
-              >
-                <Text style={[s.navText, { color: '#fff' }]}>Next</Text>
-                <Icon.chevR size={15} color="#fff" />
-              </Touchable>
-            )}
-          </View>
         </ScrollView>
+        {/* Sticky pager — stays reachable even when the feedback above is very long. */}
+        <View style={[s.footBar, { paddingBottom: insets.bottom + 11 }]}>
+          <Touchable
+            accessibilityLabel="Previous"
+            disabled={first}
+            onPress={() => setSel((i) => Math.max(0, (i ?? 0) - 1))}
+            style={[s.navBtn, { opacity: first ? 0.4 : 1 }]}
+          >
+            <Icon.chevL size={15} color={T.ink} />
+            <Text style={s.navText}>Previous</Text>
+          </Touchable>
+          {last ? (
+            <Touchable
+              accessibilityLabel="All questions"
+              onPress={() => setSel(null)}
+              style={[s.navBtn, s.navPrimary]}
+            >
+              <Icon.grid size={14} color="#fff" />
+              <Text style={[s.navText, { color: '#fff' }]}>All questions</Text>
+            </Touchable>
+          ) : (
+            <Touchable
+              accessibilityLabel="Next"
+              onPress={() => setSel((i) => Math.min(flat.length - 1, (i ?? 0) + 1))}
+              style={[s.navBtn, s.navPrimary]}
+            >
+              <Text style={[s.navText, { color: '#fff' }]}>Next</Text>
+              <Icon.chevR size={15} color="#fff" />
+            </Touchable>
+          )}
+        </View>
+        <FileViewer uri={viewUrl} onClose={() => setViewUrl(null)} />
       </View>
     );
   }
@@ -339,7 +340,7 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
         {result.answerSheetUrl ? (
           <Touchable
             accessibilityLabel="Open answer sheet"
-            onPress={() => openUrl(result.answerSheetUrl as string)}
+            onPress={() => setViewUrl(result.answerSheetUrl as string)}
             style={[s.card, s.fileChip, { marginTop: 0 }]}
           >
             <Icon.file size={16} color={TEAL.ink} />
@@ -388,10 +389,35 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
           );
         })}
 
+        {/* Test integrity / proctoring log — BELOW "By question" (per design) so a long log
+            never pushes the score grid off-screen. */}
+        {result.proctorActions.length > 0 ? (
+          <View style={s.card}>
+            <View style={s.row1}>
+              <Icon.shield size={14} color={T.muted} />
+              <Text style={s.label}>PROCTORING LOG</Text>
+              <Text style={[s.byqHint, { marginLeft: 'auto' }]}>
+                {result.proctorActions.length} event
+                {result.proctorActions.length !== 1 ? 's' : ''}
+              </Text>
+            </View>
+            {result.proctorActions.map((e, i) => (
+              <View key={i} style={s.proctorRow}>
+                <View style={s.proctorDot} />
+                <Text style={s.proctorMsg} numberOfLines={1}>
+                  {e.label}
+                </Text>
+                <Text style={s.proctorAt}>{e.at}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
         <Touchable accessibilityLabel="Back to dashboard" onPress={onExit} style={s.lgPrimary}>
           <Text style={s.lgPrimaryText}>Back to dashboard</Text>
         </Touchable>
       </ScrollView>
+      <FileViewer uri={viewUrl} onClose={() => setViewUrl(null)} />
     </View>
   );
 };
@@ -400,7 +426,6 @@ const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: T.bg },
   row: { flexDirection: 'row', alignItems: 'center' },
   row1: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  row9: { flexDirection: 'row', gap: 9 },
   head: {
     flexDirection: 'row',
     // Top-aligned so a long, multi-line test name reads cleanly beside the back button.
@@ -531,6 +556,20 @@ const s = StyleSheet.create({
     padding: 12,
   },
   pendingText: { flex: 1, fontSize: 12.5, color: T.muted, lineHeight: 19 },
+  proctorRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 9 },
+  proctorDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: ST.warning },
+  proctorMsg: { flex: 1, fontSize: 12.5, color: T.ink },
+  proctorAt: { fontFamily: FONTS.mono, fontSize: 10.5, color: T.mutedSoft },
+  // Sticky footer holding the pager below the scrollable detail content.
+  footBar: {
+    flexDirection: 'row',
+    gap: 9,
+    paddingHorizontal: 16,
+    paddingTop: 11,
+    borderTopWidth: 1,
+    borderTopColor: T.line,
+    backgroundColor: T.surface,
+  },
   navBtn: {
     flex: 1,
     height: 46,

@@ -84,6 +84,7 @@ export const ProblemDetailScreen = (): JSX.Element => {
       categoryLevelId: params.categoryLevelId,
       questionId: params.questionId,
       readOnly,
+      lockLanguage: params.lockLanguage,
       source: sub?.source,
       // Read-only "My code" gets the submission's test breakdown (#28).
       passedTests: sub?.testcases.filter((t) => t.status_code === STATUS_ACCEPTED).length,
@@ -101,7 +102,7 @@ export const ProblemDetailScreen = (): JSX.Element => {
         title={
           <Text style={styles.titleRow}>
             <Text style={styles.titleNum}>
-              {d ? String(d.difficulty_level).padStart(2, '0') : '01'} /{' '}
+              {summary ? String(summary.order_index).padStart(2, '0') : '—'} /{' '}
             </Text>
             {d?.title ?? 'Problem'}
           </Text>

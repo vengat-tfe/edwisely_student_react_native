@@ -83,6 +83,8 @@ export interface CaseItem {
   selectionStartAt?: string; // selection_deadline_start (picker info banner)
   selectionEndAt?: string; // selection_deadline_end
   selected?: boolean; // student_selection.is_selected === 1 (chooser highlight)
+  availableSlots?: number; // selection_info.available_slots (0 → full, non-selectable)
+  facultyClosed?: boolean; // assignment.is_faculty_closed — faculty closed the assessment early
 }
 
 export interface CaseStudyData {

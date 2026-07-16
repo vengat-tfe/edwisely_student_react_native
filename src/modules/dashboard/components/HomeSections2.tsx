@@ -16,9 +16,18 @@ import {
 import { Touchable } from '@core/components';
 
 import { Avatar, GradientFill, HexIcon, SubHead } from './primitives';
+import { useInsightActions } from '../hooks/useDashboard';
 import { Icon, type IconProps } from '../Icons';
 import { C, FONTS, inkOn, PRIMARY, ST, T, type Tone } from '../theme';
-import type { Game, Insight, InsightKind, KnowledgeByte, KnowledgeReader, Peer } from '../types';
+import type {
+  Game,
+  Insight,
+  InsightKind,
+  InsightsDeck,
+  KnowledgeByte,
+  KnowledgeReader,
+  Peer,
+} from '../types';
 
 type Go = (target: string, msg?: string) => void;
 type IconCmp = (p: IconProps) => JSX.Element;
@@ -219,25 +228,58 @@ export const WellbeingSection = ({ first, go }: { first: string; go: Go }): JSX.
 };
 
 // ── Insights & actions ──
-const RANK: Record<InsightKind, number> = { urgent: 0, attention: 1, opportunity: 2, good: 3 };
-export const InsightsSection = ({ insights, go }: { insights: Insight[]; go: Go }): JSX.Element => {
-  const [done, setDone] = useState<string[]>([]);
-  const [added, setAdded] = useState<string[]>([]);
+// `action.primary.dest` → a dashboard route key (undefined → toast "coming soon"). Route by
+// dest, NOT category (the same category can point to different dests per student).
+const DEST_ROUTE: Record<string, string | undefined> = {
+  course_study: 'course',
+  practice: 'course',
+  course_insights: 'course',
+  improve: 'course',
+  gocode: 'gocode',
+  daily: 'challenges',
+  attendance: 'attendance',
+};
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const shortDate = (iso: string): string => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  return m ? `${MONTHS[Number(m[2]) - 1]} ${Number(m[3])}` : iso;
+};
+const ymd = (d: Date): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+// +Plan quick chips → concrete YYYY-MM-DD.
+const planChips = (): { label: string; date: string }[] => {
+  const today = new Date();
+  const tomorrow = new Date(today);
+  tomorrow.setDate(today.getDate() + 1);
+  const weekend = new Date(today);
+  weekend.setDate(today.getDate() + ((6 - today.getDay() + 7) % 7 || 6));
+  return [
+    { label: 'Today', date: ymd(today) },
+    { label: 'Tomorrow', date: ymd(tomorrow) },
+    { label: 'Weekend', date: ymd(weekend) },
+  ];
+};
+
+export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): JSX.Element => {
+  const { act, plan, dismiss } = useInsightActions();
   const [expanded, setExpanded] = useState(false);
-  const toggle = (id: string): void =>
-    setDone((d) => (d.includes(id) ? d.filter((x) => x !== id) : [...d, id]));
-  const act = (ins: Insight): void => {
-    if (!done.includes(ins.id)) {
-      setDone((d) => [...d, ins.id]);
-      go('', 'Nice! +15 XP');
-    }
+  const [planningId, setPlanningId] = useState<number | null>(null);
+
+  // Completed (acted) insights are removed from the deck, not shown greyed-out/struck.
+  const cards = deck.cards.filter((c) => !c.acted);
+  const pending = cards.length;
+  const VISIBLE = 3;
+  const list = expanded ? cards : cards.slice(0, VISIBLE);
+
+  // Act = POST /actCard (optimistic acted:true) then route by dest.
+  const openCard = (ins: Insight): void => {
+    if (!ins.action) return;
+    act(ins.id);
+    const route = DEST_ROUTE[ins.action.dest];
+    if (route) go(route);
+    else go('', `${ins.action.label} — coming soon`);
   };
-  const active = insights
-    .filter((x) => !done.includes(x.id))
-    .sort((a, b) => RANK[a.kind] - RANK[b.kind]);
-  const ordered = [...active, ...insights.filter((x) => done.includes(x.id))];
-  const VISIBLE = 2;
-  const list = expanded ? ordered : ordered.slice(0, VISIBLE);
+
   return (
     <View style={styles.insCard}>
       <View style={styles.insHead}>
@@ -245,84 +287,145 @@ export const InsightsSection = ({ insights, go }: { insights: Insight[]; go: Go 
           <View style={styles.insDot} />
         </View>
         <Text style={styles.insTitle}>Insights &amp; actions</Text>
-        <Text style={styles.insCount}>{active.length}</Text>
+        <Text style={styles.insCount}>{pending}</Text>
       </View>
+
+      {deck.doneForDay ? (
+        <View style={styles.insDone}>
+          <Icon.check size={14} color={ST.success} />
+          <Text style={styles.insDoneText}>You&rsquo;re all caught up for today.</Text>
+        </View>
+      ) : null}
+
+      {cards.length === 0 && !deck.doneForDay ? (
+        <Text style={styles.insEmptyText}>Nothing needs your attention right now.</Text>
+      ) : null}
+
       <View style={{ gap: 8 }}>
         {list.map((ins) => {
-          const isDone = done.includes(ins.id);
-          const isAdded = added.includes(ins.id);
+          const isPlanning = planningId === ins.id;
           return (
             <View
               key={ins.id}
-              style={[
-                styles.insItem,
-                {
-                  borderLeftColor: INSIGHT_DOT[ins.kind],
-                  opacity: isDone ? 0.6 : 1,
-                  backgroundColor: isDone ? T.surfaceAlt : T.surface,
-                },
-              ]}
+              style={[styles.insItem, { backgroundColor: ins.acted ? T.surfaceAlt : T.surface }]}
             >
-              <Touchable
-                accessibilityLabel="Done"
-                onPress={() => toggle(ins.id)}
-                style={[
-                  styles.insCheck,
-                  isDone ? { backgroundColor: PRIMARY, borderColor: PRIMARY } : null,
-                ]}
-              >
-                {isDone ? <Icon.check size={11} color="#fff" /> : null}
-              </Touchable>
+              {/* Urgency accent as an absolute bar, not borderLeftColor — Android doesn't render a
+                  per-side border color together with borderRadius (the accent goes invisible). An
+                  overlaid View works identically on both platforms. */}
+              <View style={[styles.insAccent, { backgroundColor: INSIGHT_DOT[ins.kind] }]} />
               <View style={{ flex: 1 }}>
-                <Text style={[styles.insItemTitle, isDone ? styles.strike : null]}>
-                  {ins.title}
-                </Text>
-                {!isDone ? <Text style={styles.insItemMeta}>{ins.meta}</Text> : null}
-                {!isDone ? (
-                  <View style={styles.insActions}>
-                    <Touchable
-                      accessibilityLabel={ins.cta}
-                      onPress={() => act(ins)}
-                      style={styles.insCta}
-                    >
-                      <Text style={styles.insCtaText}>{ins.cta}</Text>
-                      <Icon.arrowRight size={11} color={inkOn(PRIMARY)} />
-                    </Touchable>
-                    {ins.plannable ? (
-                      isAdded ? (
-                        <View style={styles.insPlanned}>
+                <View style={styles.insItemHead}>
+                  {ins.isFresh && !ins.acted ? <View style={styles.insFresh} /> : null}
+                  <Text
+                    style={[styles.insItemTitle, ins.acted ? styles.strike : null]}
+                    numberOfLines={3}
+                  >
+                    {ins.title}
+                  </Text>
+                </View>
+                {ins.sub ? <Text style={styles.insItemMeta}>{ins.sub}</Text> : null}
+
+                {ins.evidence.length ? (
+                  <View style={styles.insEvidence}>
+                    {ins.evidence.map((e, i) => (
+                      <View key={i} style={styles.insChip}>
+                        <Text style={styles.insChipText}>
+                          {e.label}: {e.value}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+
+                {isPlanning ? (
+                  <View style={styles.insPlanRow}>
+                    {planChips().map((c) => (
+                      <Touchable
+                        key={c.label}
+                        accessibilityLabel={`Plan ${c.label}`}
+                        onPress={() => {
+                          plan(ins, c.date);
+                          setPlanningId(null);
+                          go('', `Planned for ${c.label.toLowerCase()}`);
+                        }}
+                        style={styles.insDateChip}
+                      >
+                        <Text style={styles.insDateChipText}>{c.label}</Text>
+                      </Touchable>
+                    ))}
+                  </View>
+                ) : null}
+
+                <View style={styles.insActions}>
+                  {ins.acted ? (
+                    <View style={styles.insPlanned}>
+                      <Icon.check size={12} color={ST.success} />
+                      <Text style={styles.insPlannedText}>Done</Text>
+                    </View>
+                  ) : (
+                    <>
+                      {ins.action ? (
+                        <Touchable
+                          accessibilityLabel={ins.action.label}
+                          onPress={() => openCard(ins)}
+                          style={styles.insCta}
+                        >
+                          <Text style={styles.insCtaText} numberOfLines={1}>
+                            {ins.action.label}
+                          </Text>
+                          <Icon.arrowRight size={11} color={inkOn(PRIMARY)} />
+                        </Touchable>
+                      ) : null}
+                      {ins.planned ? (
+                        <Touchable
+                          accessibilityLabel="Remove from plan"
+                          onPress={() => {
+                            plan(ins, null);
+                            go('', 'Removed from plan');
+                          }}
+                          style={styles.insPlanned}
+                        >
                           <Icon.check size={12} color={ST.success} />
-                          <Text style={styles.insPlannedText}>In plan</Text>
-                        </View>
-                      ) : (
+                          <Text style={styles.insPlannedText}>
+                            Planned{ins.targetDate ? ` · ${shortDate(ins.targetDate)}` : ''}
+                          </Text>
+                        </Touchable>
+                      ) : ins.kind === 'good' ? null : (
+                        // Green (good/recognition) cards have nothing to plan — hide Plan.
                         <Touchable
                           accessibilityLabel="Plan"
-                          onPress={() => {
-                            setAdded((a) => [...a, ins.id]);
-                            go('', 'Added to your plan');
-                          }}
+                          onPress={() => setPlanningId(isPlanning ? null : ins.id)}
                           style={styles.insPlanBtn}
                         >
                           <Icon.plus size={11} color={T.muted} />
                           <Text style={styles.insPlanText}>Plan</Text>
                         </Touchable>
-                      )
-                    ) : null}
-                  </View>
-                ) : null}
+                      )}
+                    </>
+                  )}
+                  <View style={{ flex: 1 }} />
+                  <Touchable
+                    accessibilityLabel="Dismiss"
+                    onPress={() => dismiss(ins.id)}
+                    style={styles.insDismiss}
+                  >
+                    <Icon.x size={13} color={T.mutedSoft} />
+                  </Touchable>
+                </View>
               </View>
             </View>
           );
         })}
       </View>
-      {ordered.length > VISIBLE ? (
+
+      {cards.length > VISIBLE ? (
         <Touchable
           accessibilityLabel="Toggle"
           onPress={() => setExpanded((x) => !x)}
           style={styles.insMore}
         >
           <Text style={styles.insMoreText}>
-            {expanded ? 'Show less' : `+${ordered.length - VISIBLE} more`}
+            {expanded ? 'Show less' : `+${cards.length - VISIBLE} more`}
           </Text>
           <Icon.chevronDown
             size={12}
@@ -333,7 +436,7 @@ export const InsightsSection = ({ insights, go }: { insights: Insight[]; go: Go 
       ) : null}
       <Touchable
         accessibilityLabel="Insights log"
-        onPress={() => go('', 'Insights log & outcomes — coming soon')}
+        onPress={() => go('outcomes')}
         style={styles.insLog}
       >
         <Icon.trend size={12} color={T.muted} />
@@ -382,12 +485,10 @@ export const GamesSection = ({ games, go }: { games: Game[]; go: Go }): JSX.Elem
 // ── Knowledge bytes (carousel only; the reader is rendered at the SCREEN root) ──
 export const KnowledgeSection = ({
   cards,
-  bytes,
   onOpen,
 }: {
   cards: KnowledgeByte[];
-  bytes: KnowledgeReader[];
-  onOpen: (b: KnowledgeReader) => void;
+  onOpen: (title: string, url: string) => void;
 }): JSX.Element => (
   <View>
     <SubHead label="Knowledge bytes" />
@@ -398,15 +499,12 @@ export const KnowledgeSection = ({
     >
       {cards.map((b, i) => {
         const tn = tone(b.accent);
-        // Prototype quirk: a card opens reader `i % bytes.length` (different content).
+        // Tapping a byte opens the source article in the in-app WebView (same as login Terms/Privacy).
         return (
           <Touchable
             key={i}
             accessibilityLabel={b.title}
-            onPress={() => {
-              const r = bytes[i % bytes.length];
-              if (r) onOpen(r);
-            }}
+            onPress={() => b.url && onOpen(b.title, b.url)}
             style={styles.kbCard}
           >
             <View style={[styles.kbHeader, { backgroundColor: tn.soft }]}>
@@ -667,11 +765,15 @@ const styles = StyleSheet.create({
     gap: 10,
     borderWidth: 1,
     borderColor: T.line,
-    borderLeftWidth: 3,
     borderRadius: 10,
     paddingVertical: 10,
     paddingHorizontal: 12,
+    // clip the absolute accent bar to the rounded corners
+    overflow: 'hidden',
   },
+  // Left urgency accent (replaces borderLeftColor for Android). paddingLeft on insItem (12)
+  // already leaves room so the 3px bar doesn't overlap the content.
+  insAccent: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 3 },
   insCheck: {
     width: 18,
     height: 18,
@@ -689,7 +791,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    flexWrap: 'wrap',
+    // nowrap so the dismiss (X) stays anchored on this row instead of dropping to a new line when
+    // the CTA label is long. The CTA truncates instead (see insCta flexShrink).
+    flexWrap: 'nowrap',
     marginTop: 9,
   },
   insCta: {
@@ -700,6 +804,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 13,
     borderRadius: 9,
     backgroundColor: PRIMARY,
+    // allow the CTA to shrink (its label truncates) so the row never overflows/wraps.
+    flexShrink: 1,
+    minWidth: 0,
   },
   insCtaText: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: inkOn(PRIMARY) },
   insPlanBtn: {
@@ -737,6 +844,41 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   insLogText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: T.muted },
+  insDone: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    marginBottom: 8,
+    borderRadius: 9,
+    backgroundColor: ST.successSoft,
+  },
+  insDoneText: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: ST.success },
+  insEmptyText: { fontSize: 12, color: T.muted, lineHeight: 17, paddingVertical: 6 },
+  insItemHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  insFresh: { width: 6, height: 6, borderRadius: 3, backgroundColor: PRIMARY, marginTop: 1 },
+  insEvidence: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 },
+  insChip: {
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+    borderRadius: 999,
+    backgroundColor: T.surfaceAlt,
+    borderWidth: 1,
+    borderColor: T.line,
+  },
+  insChipText: { fontSize: 10.5, fontFamily: FONTS.sansSemibold, color: T.muted },
+  insPlanRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
+  insDateChip: {
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: PRIMARY,
+    backgroundColor: T.surface,
+  },
+  insDateChipText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: PRIMARY },
+  insDismiss: { width: 26, height: 26, alignItems: 'center', justifyContent: 'center' },
   // games
   gameCard: {
     flexDirection: 'row',

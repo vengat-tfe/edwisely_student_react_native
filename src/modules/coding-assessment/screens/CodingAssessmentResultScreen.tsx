@@ -155,7 +155,7 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
     <Screen scroll={false} padded={false} style={{ backgroundColor: T.bg }}>
       {/* Header */}
       <View style={styles.header}>
-        <Touchable onPress={() => navigation.goBack()} style={styles.backBtn}>
+        <Touchable onPress={() => navigation.getParent()?.goBack()} style={styles.backBtn}>
           <Icon name="chevL" size={16} color={T.muted} />
         </Touchable>
         <View style={styles.headerText}>
@@ -278,8 +278,10 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
             {' were raised during this attempt.'}
           </Text>
         </View>
-        <Touchable onPress={() => navigation.popToTop()} style={styles.dashBtn}>
-          <Text style={styles.dashBtnTx}>Back to dashboard</Text>
+        {/* Exit the whole coding-assessment stack back to the caller (the Tasks page),
+            NOT popToTop() which lands on this stack's own first screen (SGC-19). */}
+        <Touchable onPress={() => navigation.getParent()?.goBack()} style={styles.dashBtn}>
+          <Text style={styles.dashBtnTx}>Back to tasks</Text>
         </Touchable>
       </ScrollView>
     </Screen>

@@ -18,12 +18,15 @@ import type { CourseStackParamList } from '@modules/course';
 import type { DashboardStackParamList } from '@modules/dashboard';
 import type { PersonalityStackParamList } from '@modules/personality';
 import type { PlannerStackParamList } from '@modules/planner';
+import type { PracticeTestsStackParamList } from '@modules/practice-tests';
 import type { ProfileStackParamList } from '@modules/profile';
 import type { ProjectsStackParamList } from '@modules/projects';
 import type { SampleStackParamList } from '@modules/sample';
+import type { StuCuriosityAssessmentStackParamList } from '@modules/stu-curiosity-assessment';
 import type { SubjectiveStackParamList } from '@modules/subjective';
 import type { TimetableStackParamList } from '@modules/timetable';
 import type { GoCodeStackParamList } from '@modules/gocode';
+import type { HelpStackParamList } from '@modules/help';
 
 export type RootStackParamList = {
   auth: NavigatorScreenParams<AuthStackParamList>;
@@ -41,10 +44,13 @@ export type RootStackParamList = {
   activitywall: NavigatorScreenParams<ActivitywallStackParamList>;
   assessments: NavigatorScreenParams<AssessmentsStackParamList>;
   'coding-assessment': NavigatorScreenParams<CodingAssessmentStackParamList>;
+  'practice-tests': NavigatorScreenParams<PracticeTestsStackParamList>;
   profile: NavigatorScreenParams<ProfileStackParamList>;
   attendance: NavigatorScreenParams<AttendanceStackParamList>;
   gocode: NavigatorScreenParams<GoCodeStackParamList>;
+  help: NavigatorScreenParams<HelpStackParamList>;
   sample: NavigatorScreenParams<SampleStackParamList>;
+  'stu-curiosity-assessment': NavigatorScreenParams<StuCuriosityAssessmentStackParamList>;
   // Always-present shared route: generic in-app browser (Terms/Privacy/…).
   WebView: { title?: string; url: string };
 };

@@ -1,178 +1,73 @@
-// Course data model (fake — no API yet). Mirrors the prototype's data objects 1:1.
+// Course module data model — API shapes (verified live against the test env) +
+// navigation params. The prototype's fake data model was removed when the module
+// went end-to-end on real endpoints.
 import type { ComponentType } from 'react';
 
 import type { IconProps } from './Icons';
 
 export type IconCmp = ComponentType<IconProps>;
 
-export interface Course {
-  code: string;
-  name: string;
-  progress: number;
-  next: string;
-  grade: string;
-  faculty: string;
-  rank: number;
-  hours: string;
-}
-
-export type ReasonKey = 'trajectory' | 'cumulative' | 'idle';
-export interface SwocFocus {
-  topic: string;
-  unit: string;
-  reason: ReasonKey;
-  signal: string;
-}
-export interface Attendance {
-  pct: number;
-  present: number;
-  total: number;
-}
-
-export interface TopicResource {
-  title: string;
-  kind: string;
-  mins?: number;
-  by: string;
-  icon: IconCmp;
-}
-
-export type QuizStatus = 'active' | 'completed';
-export interface Quiz {
-  id: string;
-  code: string;
-  title: string;
-  scope: string;
-  qCount: number;
-  status: QuizStatus;
-  score?: number;
-  correct?: number;
-  total?: number;
-  when: string;
-}
-
-export interface Instructor {
-  name: string;
-  role: string;
-  office: string;
-}
-export interface ScheduleDay {
-  day: string;
-  time: string;
-  room: string;
-  mode: string;
-}
-export interface Announcement {
-  title: string;
-  when: string;
-  body: string;
-}
-export interface ResumePoint {
-  topic: string;
-  unit: string;
-  card: number;
-  cards: number;
-}
-export interface NextClass {
-  when: string;
-  topic: string;
-  ready: number;
-}
-export interface Outcome {
-  code: string;
-  text: string;
-  attainment: number;
-}
-export interface TopicItem {
-  name: string;
-  cards: number;
-  done: boolean;
-  current?: boolean;
-  mastery: number;
-}
-export interface Material {
-  title: string;
-  kind: string;
-  icon: IconCmp;
-  by: string;
-  when?: string;
-  mins?: number;
-  done?: boolean;
-  new?: boolean;
-}
-export interface Unit {
-  name: string;
-  pct: number;
-  current?: boolean;
-  topics: TopicItem[];
-  materials?: Material[];
-}
-export interface Spotlight {
-  kind: string;
-  title: string;
-  desc: string;
-  icon: IconCmp;
-  by: string;
-}
-export type TaskKind = 'pending' | 'upcoming' | 'completed';
-export type TaskStatusKey = 'todo' | 'submitted' | 'graded';
-export interface Task {
-  type: string;
-  title: string;
-  kind: TaskKind;
-  start: string;
-  end: string;
-  status: TaskStatusKey;
-  score?: string;
-}
-export interface PracticeItem {
-  title: string;
-  kind: string;
-  items: number;
-  accuracy: number | null;
-  weak?: boolean;
-}
-export interface Grade {
-  name: string;
-  score: number;
-  max: number;
-  weight: string;
-}
-
-export interface CourseDetail {
-  instructor: Instructor;
-  scheduleDays: ScheduleDay[];
-  credits: number;
-  announcement: Announcement;
-  resume: ResumePoint;
-  nextClass: NextClass;
-  outcomes: Outcome[];
-  units: Unit[];
-  spotlight: Spotlight[];
-  materials: Material[];
-  tasks: Task[];
-  practice: PracticeItem[];
-  grades: Grade[];
-}
-
-export type DeckCardKind = 'concept' | 'visual' | 'mcq';
-export interface DeckCard {
-  kind: DeckCardKind;
-  kicker: string;
-  title: string;
-  body: string;
-  bullets?: string[] | null;
-  callout?: string;
-  code?: string;
-  options?: string[];
-  answer?: number;
-  explain?: string;
-}
-
 export type CourseStackParamList = {
   CoursesList: undefined;
-  CourseDetail: { code: string };
+  // Ids come from getCourses. csmId+sectionId are the API triple; the display fields
+  // are passed through so the hero paints instantly (and survive a cold deep link as
+  // optionals). ⚠️ `code` is subject_code and CAN be null — never show csmId instead.
+  CourseDetail: {
+    csmId: number;
+    sectionId: number;
+    accountId?: number;
+    name: string;
+    code?: string | null;
+    faculty?: string;
+    completionPct?: number;
+    performance?: number;
+    participation?: number;
+    toneIndex?: number;
+    semesterId?: number;
+    sectionName?: string;
+    unitsCount?: number;
+    topicsCount?: number;
+  };
 };
+
+// ───── getCourses (dashboard lambda) ─────
+// Raw item from GET /getCourses. Only the consumed fields are typed.
+export interface ApiCourseListItem {
+  college_subject_mapping_id: number;
+  section_id: number;
+  section_name?: string;
+  semester_id?: number;
+  elective?: 0 | 1;
+  subject_id?: number;
+  subject_name?: string;
+  subject_code?: string | null;
+  units_count?: number;
+  topics_count?: number;
+  college_account_details?: { college_account_id?: number; faculty_name?: string }[];
+  stats?: {
+    course_completion_percentage?: number;
+    participation?: number;
+    performance?: number;
+  };
+}
+
+/** UI-friendly course-list item (mapped once in courseApi.getCourses). */
+export interface CourseListItem {
+  csmId: number;
+  sectionId: number;
+  sectionName: string | null;
+  semesterId: number | null;
+  elective: boolean;
+  name: string;
+  code: string | null;
+  unitsCount: number;
+  topicsCount: number;
+  accountId: number | null;
+  faculty: string | null;
+  completionPct: number;
+  participation: number;
+  performance: number;
+}
 
 // ───────────────────────── Course Page API (real backend) ─────────────────────────
 // Student course-page Lambda. Envelope: { status, message, data }. The @core/api
@@ -213,7 +108,8 @@ export interface CoWhereLeft {
   last_opened_at: string | null;
 }
 export interface CoFaculty {
-  faculty_id?: number;
+  // ⚠️ live backend returns this as a STRING (e.g. "6310") — Number() it before use.
+  faculty_id?: number | string;
   faculty_name?: string;
   email?: string;
   role_name?: string;
@@ -240,19 +136,108 @@ export interface CoStats {
   time_spent_in_sec: number;
   time_spent: string;
 }
+/** A topic ref as the catch-up/remediation APIs expect it. */
+export interface CoTopicRef {
+  code: string;
+  name: string;
+  type: string; // GGrandTopic | GTopic | GSubTopic
+}
+
+/** strongest_topics / weakest_topics entry. */
+export interface CoTopicMastery extends CoTopicRef {
+  mastery: number;
+  state?: string; // 'weak' | 'strong' | …
+  unit_id?: number;
+}
+
+/** where_you_are_slipping entry (focus area with a remediation action). */
+export interface CoSlipping {
+  topic: CoTopicRef;
+  /** Signal line, e.g. "Weak - 0%" or "78% → 64% → 48% over last 3 checks". */
+  headline?: string;
+  /** 'deep_weak' | 'weak' | 'declining' | 'higher_order' | 'stale' | 'cohort_gap' … */
+  reason?: string;
+  severity?: number;
+  level?: string;
+  unit?: string | null;
+  evidence?: { mastery?: number };
+  action?: {
+    dest?: string; // 'remediation'
+    label?: string;
+    /** 'resume' when the topic already has an in-progress catch-up track. */
+    mode?: string;
+    /** existing track id to resume (getTrack?track_id=…) — present when mode==='resume'. */
+    remediation_id?: number;
+    params?: { csm?: number; topics?: CoTopicRef[] };
+  };
+}
+
+/** spotlight entry — same insight-card shape the dashboard uses. */
+export interface CoSpotlight {
+  id: number;
+  title: string;
+  sub?: string;
+  category?: string; // e.g. 'get_moving'
+  type?: string; // 'attention' | 'urgent' | …
+  impact_score?: number;
+  is_urgent?: boolean;
+  is_fresh?: boolean;
+  csm?: number;
+  evidence?: { label?: string; value?: string }[];
+  action?: {
+    primary?: {
+      dest?: string; // 'improve' → catch-up
+      label?: string;
+      /** 'resume' when the improve/remediation topic already has an in-progress track. */
+      mode?: string;
+      /** existing track id to resume (getTrack?track_id=…) — present when mode==='resume'. */
+      remediation_id?: number;
+      payload?: { csm?: number; scope_label?: string; topics?: CoTopicRef[] };
+    } | null;
+    alternates?: unknown[];
+  } | null;
+  planned?: boolean;
+  target_date?: string | null;
+}
+
+/** due_soon entry — shape unconfirmed across backends (empty in test data); keep loose. */
+export interface CoDueSoon {
+  title?: string;
+  name?: string;
+  end?: string;
+  end_time?: string;
+  due?: string;
+  [k: string]: unknown;
+}
+
+/** upcoming_classes / classes_schedule entry — loose (empty in test data). */
+export interface CoClassSlot {
+  day?: string;
+  date?: string;
+  time?: string;
+  start_time?: string;
+  end_time?: string;
+  room?: string;
+  location?: string;
+  mode?: string;
+  class_type?: string;
+  topic?: string;
+  [k: string]: unknown;
+}
+
 export interface CourseOverview {
   syllabus: { syllabus: CoUnit[] };
   where_u_left: CoWhereLeft;
   faculty_details: CoFaculty; // {} when no college_account_id
   course_outcomes: CoOutcome[];
   stats: CoStats;
-  due_soon: unknown[];
-  upcoming_classes: unknown[];
-  classes_schedule: unknown[];
-  where_you_are_slipping: unknown[];
-  strongest_topics: unknown[];
-  weakest_topics: unknown[];
-  spotlight: unknown[];
+  due_soon: CoDueSoon[];
+  upcoming_classes: CoClassSlot[];
+  classes_schedule: CoClassSlot[];
+  where_you_are_slipping: CoSlipping[];
+  strongest_topics: CoTopicMastery[];
+  weakest_topics: CoTopicMastery[];
+  spotlight: CoSpotlight[];
 }
 
 /** The (subject_mapping, section, account) triple every Course-page endpoint needs. */
@@ -262,34 +247,22 @@ export interface SubjectRef {
   accountId?: number;
 }
 
+/** Overview syllabus mapped for the drawer + syllabus/unit cards. "Topics" in the
+ *  UI are the syllabus_names entries (matches the web app's unit topic lists). */
+export interface SylUnitVM {
+  unitId: number;
+  name: string;
+  pct: number;
+  current: boolean;
+  topics: { name: string; done: boolean; current: boolean }[];
+}
+
 // ───── getStudyContent ─────
-export interface CoCard {
-  id: number;
-  title: string;
-  card_name: string;
-  card_code: string;
-  card_url: string;
-  html: string;
-  order: number | null;
-  active_status: number | string;
-  is_simulation: number; // 0 = card, 1 = simulation
-}
-export interface CoStudyTopic {
-  topic_id: number;
-  topic_type: string;
-  topic_code: string;
-  topic_name: string;
-  cards: CoCard[];
-}
-export interface CoStudySyllabus {
-  syllabus_name: string;
-  topics: CoStudyTopic[];
-  simulations: CoStudyTopic[];
-}
-export interface CoStudyUnit {
+// ⚠️ Shape change (verified live): units are FLAT {unit_id, unit_name} — the
+// topics/cards tree moved to getUnitStudyContent (fetched lazily per unit).
+export interface StudyUnit {
   unit_id: number;
   unit_name: string;
-  syllabuses: CoStudySyllabus[];
 }
 export interface CoMaterialTag {
   topic_code: string;
@@ -314,34 +287,106 @@ export interface CoMaterial {
   faculty_id?: number;
 }
 export interface StudyContent {
-  units: CoStudyUnit[];
+  units: StudyUnit[];
   materials: CoMaterial[];
 }
 
+// ───── getUnitStudyContent (per-unit topics → decks → HTML cards) ─────
+export interface UnitProgress {
+  viewed_count: number;
+  total_count: number;
+  progress_percentage: number;
+  last_opened_deck_id?: number | null;
+  last_opened_card_id?: number | null;
+}
+export interface UnitCard {
+  id: number; // topic_concept_summary_id (trackCardProgress + audio tcs_id)
+  deck_id: number;
+  card_code: string;
+  card_name: string;
+  title: string;
+  /** S3 url of the standalone card page (fallback when `html` is empty / simulation). */
+  card_url: string;
+  /** FULL HTML document — rendered in a WebView. */
+  html: string;
+  order: number | null;
+  active_status: number | string;
+  is_simulation: number; // 0 = card, 1 = simulation
+  is_viewed?: boolean;
+  last_opened_at?: string | null;
+}
+export interface UnitTopic {
+  topic_id: number;
+  topic_type: string;
+  topic_code: string;
+  topic_name: string;
+  topic_progress?: UnitProgress;
+  cards: UnitCard[];
+}
+export interface UnitSyllabus {
+  syllabus_name: string;
+  last_opened_deck_id?: number | null;
+  last_opened_card_id?: number | null;
+  simulations?: unknown[];
+  topics: UnitTopic[];
+}
+export interface UnitStudyContent {
+  syllabuses: UnitSyllabus[];
+  unit_progress?: UnitProgress;
+  swoc?: unknown;
+  last_opened_card?: unknown;
+}
+
 // ───── getPracticeTestsInfo ─────
+// ⚠️ The payload no longer returns name/description/topic_code reliably — title/scope
+// are derived client-side by matching `topics` against the syllabus units (as on web).
 export interface CoPracticeTest {
   id: number;
-  name: string;
-  description: string;
+  name?: string | null;
+  description?: string | null;
+  topic_id?: number;
+  topic_code?: string | null;
+  topics?: { topic_id?: number; topic_code?: string; topic_name?: string }[];
+  test_type?: string;
+  start_time?: string;
+  end_time?: string;
+  created_at?: string;
+  submission_type?: string;
+  total_questions?: number;
+  correct_questions?: number | null;
+  wrong_questions?: number | null;
+  unattempted_questions?: number | null;
+  performance?: number | null;
+  time_spent?: number | null;
+  tab_switch?: number;
+}
+export interface PracticeRecTopic {
   topic_id: number;
   topic_code: string;
-  test_type: string;
-  start_time: string;
-  end_time: string;
-  created_at: string;
-  submission_type: string;
-  total_questions: number;
-  correct_questions: number | null;
-  wrong_questions: number | null;
-  unattempted_questions: number | null;
-  performance: number | null;
-  time_spent: number | null;
-  tab_switch: number;
+  topic_name: string;
+  mastery_pct?: number;
+}
+export interface PracticeRecommendation {
+  id: string;
+  title: string;
+  reason?: string;
+  focus?: boolean;
+  topic_count?: number;
+  weakest_mastery?: number;
+  topics?: PracticeRecTopic[];
+  /** Pre-built start call descriptor (adaptive_practice lambda) — not executed by this module. */
+  start?: {
+    api?: string;
+    method?: string;
+    path?: string;
+    content_type?: string;
+    payload?: Record<string, unknown>;
+  };
 }
 export interface PracticeTestsInfo {
   in_progress: CoPracticeTest[];
   completed: CoPracticeTest[];
-  recommendations: unknown[];
+  recommendations: PracticeRecommendation[];
 }
 
 // ───── trackCardProgress (POST) ─────
@@ -350,4 +395,243 @@ export interface TrackCardInput {
   deck_id: number;
   topic_concept_summary_id: number;
   time_spent_in_sec?: number;
+}
+
+// ───── getCourseAnalytics — ONE endpoint powers the whole Analytics tab ─────
+// Read-only; the frontend renders `data.*` verbatim and computes NOTHING (per
+// STUDENT_ANALYTICS_HANDOFF.md). Typed nullable-safe: sparse data is normal for a
+// low-activity student (empty trends, null class counts, zero points).
+
+export interface AnKpi {
+  performance: number | null;
+  attendance: number | null;
+  /** May be null — then the KPI/card omit the "X of Y classes" sub. */
+  attendance_classes: { attended: number | null; total: number | null } | null;
+  practice: number | null;
+  practice_count: number | null;
+  /** `total` = full deck count in the syllabus (can be large, e.g. 336). */
+  reading: { opened: number | null; total: number | null; mastery: number | null } | null;
+}
+
+export interface AnAssessment {
+  name: string;
+  type: string;
+  score: number;
+  max: number;
+  percentage: number;
+  at: string;
+}
+export interface AnPerformance {
+  performance: number | null;
+  assessment_count: number;
+  assessments: AnAssessment[];
+}
+
+/** weekly_trend entry — shape unconfirmed across backends (sample is []); keep loose. */
+export interface AnAttendanceWeek {
+  week?: string | number;
+  pct?: number;
+  percentage?: number;
+  [k: string]: unknown;
+}
+export interface AnAttendance {
+  pct: number | null;
+  attended: number | null;
+  total: number | null;
+  weekly_trend: AnAttendanceWeek[];
+  /** false → this course has no attendance tracking; hide the whole attendance block. */
+  available?: boolean;
+}
+
+export type TopicState = 'strong' | 'borderline' | 'weak' | (string & {});
+export interface AnTopic {
+  code: string;
+  name: string;
+  mastery: number;
+  state: TopicState;
+}
+export interface AnTopicAnalysis {
+  /** decks OPENED (reading), not tests taken. */
+  studied: number;
+  not_started: number;
+  total: number;
+  topics: AnTopic[];
+  weakest: { code: string; name: string; mastery: number; line: string } | null;
+}
+
+export interface AnUnit {
+  unit_id: number;
+  unit_name: string;
+  topic_count: number;
+  decks_read: number;
+  decks_total: number;
+  /** decks read / total — READING progress, NOT mastery; drives the unit bar. */
+  completion: number;
+  avg_mastery: number;
+  now: boolean;
+}
+export interface AnUnitAnalysis {
+  units: AnUnit[];
+  complete: number;
+  total: number;
+}
+
+export interface AnPracticeTest {
+  performance: number;
+  correct: number;
+  total: number;
+  at: string;
+}
+export interface AnPracticeTrend {
+  /** oldest → newest (pre-sorted by the API). */
+  tests: AnPracticeTest[];
+  count: number;
+  avg: number;
+}
+
+export interface AnTimeWeek {
+  /** period label (the API key is `label`, e.g. "202628" = ISO year+week). */
+  label: string;
+  reading: number;
+  practice: number;
+  assignments: number;
+}
+export interface AnTimeSpent {
+  /** The API key is `buckets` (NOT `weeks`); each has {label, reading, practice, assignments}. */
+  buckets: AnTimeWeek[];
+  granularity?: string;
+  total_hours?: number;
+  /** ['reading','practice','assignments'] — NO "Lectures". */
+  categories?: string[];
+}
+
+export interface AnLbRow {
+  student_id: number;
+  name: string;
+  roll_number: string;
+  gender?: string;
+  /** May be a shared default placeholder URL. */
+  profile_pic?: string;
+  points: number;
+  streak: number;
+  solved: number;
+  rank: number;
+  is_you: boolean;
+}
+export interface AnLeaderboard {
+  you_rank: number;
+  section_size: number;
+  you: AnLbRow | null;
+  /** Top ranks (already includes `you` when you're near the top). */
+  top: AnLbRow[];
+  /** Full section roster for the "view full" sheet. */
+  section_all_students: AnLbRow[];
+}
+
+export interface AnSwocItem {
+  refs?: CoTopicRef[];
+  evidence?: { label: string; value: string }[];
+  headline: string;
+}
+export interface AnSwoc {
+  quadrants: {
+    strengths: AnSwocItem[];
+    weaknesses: AnSwocItem[];
+    opportunities: AnSwocItem[];
+    challenges: AnSwocItem[];
+  };
+  health?: number | null;
+  state?: string | null;
+  narrative?: string | null;
+  recommendation?: {
+    sub?: string;
+    headline?: string;
+    track_params?: {
+      cos?: unknown[];
+      focus?: string;
+      topics?: CoTopicRef[];
+      duration_days?: number | null;
+    };
+  } | null;
+}
+
+export interface AnAiSummary {
+  /** 1–2 line coach summary; always present. */
+  read: string;
+  /** debug field ('cache' | …) — ignore. */
+  source?: string;
+}
+
+export interface CourseAnalytics {
+  kpi: AnKpi;
+  ai_summary: AnAiSummary;
+  performance: AnPerformance;
+  attendance: AnAttendance;
+  topic_analysis: AnTopicAnalysis;
+  unit_analysis: AnUnitAnalysis;
+  practice_trend: AnPracticeTrend;
+  time_spent: AnTimeSpent;
+  leaderboard: AnLeaderboard;
+  swoc: AnSwoc;
+}
+
+// ───── Adaptive practice player (studenthackathon.edwisely.com/adaptive/*) ─────
+// The real self-paced practice flow (traced from the web): startTest → getNextQuestion
+// → logResponse (per answer) → endTest → result. On the DEFAULT @core/api base.
+
+/** A topic as startTest expects it (from a recommendation). */
+export interface AdaptiveTopic {
+  topic_id: number;
+  topic_code: string;
+  topic_name: string;
+  /** GGrandTopic | GTopic | GSubTopic — REQUIRED by /adaptive/startTest to resolve
+   *  questions; omitting it makes the backend allocate 0 questions. Resolved from the
+   *  overview syllabus tree (CoTopic.topic_type) by topic_id. */
+  topic_type: string;
+}
+export interface AdaptiveStart {
+  practice_id: number;
+  total_questions: number;
+  started_at?: string;
+}
+export interface AdaptiveOption {
+  option_id: number | string;
+  option_text: string;
+  option_img?: string | null;
+}
+export interface AdaptiveQuestion {
+  question_id: number;
+  question_text: string;
+  question_img?: string | null;
+  options: AdaptiveOption[];
+  blooms_name?: string;
+  difficulty_level?: number;
+  topic_id?: number;
+  solution?: string | null;
+  solution_image?: string | null;
+}
+export interface AdaptiveProgress {
+  answered_count: number;
+  correct_count: number;
+  wrong_count: number;
+  skipped_count: number;
+}
+export interface AdaptiveNext {
+  test_complete: boolean;
+  practice_id: number;
+  question_number: number;
+  total_questions: number;
+  progress: AdaptiveProgress;
+  question: AdaptiveQuestion | null;
+  elapsed_seconds?: number;
+}
+export interface AdaptiveResult {
+  practice_id: number;
+  total_questions: number;
+  correct_questions: number;
+  wrong_questions: number;
+  unattempted_questions: number;
+  performance: number;
+  time_spent: number;
+  end_time?: string;
 }

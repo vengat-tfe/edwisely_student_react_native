@@ -1,16 +1,18 @@
 // Objective results — 1:1 with the prototype. Tabs: Overview · Topics · Bloom's ·
 // Time · Integrity · Review.
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Touchable } from '@core/components';
+import { Loader, Touchable } from '@core/components';
+import { showAlert } from '@core/utils';
 
 import { cardStyle, GradientFill } from '../components';
-import { OBJ_RESULT } from '../data/results';
+import { objErrorMessage, useObjectiveResults } from '../hooks/useObjectiveTest';
+import type { ObjResultVM } from '../services/objectiveApi';
 import { Icon } from '../Icons';
-import { accColor, fmtT, objComputed } from '../results/compute';
+import { accColor, fmtT } from '../results/compute';
 import {
   BarRow,
   Callout,
@@ -23,6 +25,7 @@ import {
   SecLabel,
   StatCard,
 } from '../results/parts';
+import type { AssessmentsStackParamList } from '../types';
 import { FONTS, ORANGE, ST, T } from '../theme';
 
 const GRAD = '#4A2858'; // objective gradient end (prototype TONES.objective.grad)
@@ -38,10 +41,38 @@ const TABS: [string, string][] = [
 export const ObjectiveResultsScreen = (): JSX.Element => {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'ObjectiveResults'>>();
   const tone = ORANGE;
-  const A = OBJ_RESULT;
-  const d = objComputed();
   const [tab, setTab] = useState('overview');
+  const resultsQ = useObjectiveResults(params.testId);
+
+  // A terminal error (403 results-not-released / not-enrolled / 404 / …) → show the backend
+  // message and close the page on OK. Fires once.
+  const alertedRef = useRef(false);
+  useEffect(() => {
+    if (!resultsQ.isError || alertedRef.current) return;
+    alertedRef.current = true;
+    showAlert(objErrorMessage(resultsQ.error), () => navigation.goBack());
+  }, [resultsQ.isError, resultsQ.error, navigation]);
+
+  if (!resultsQ.data) {
+    // Loading, or error (the alert above closes the page) — just show the loader meanwhile.
+    return (
+      <View style={styles.screen}>
+        <ResultHeader
+          title="Test results"
+          sub=""
+          rightTop=""
+          rightBottom=""
+          onBack={() => navigation.goBack()}
+          insetsTop={insets.top}
+        />
+        <Loader />
+      </View>
+    );
+  }
+
+  const { result: A, computed: d, showAnswers }: ObjResultVM = resultsQ.data;
 
   const reviewItems: ReviewItem[] = A.questions.map((q, i) => ({
     q: q.q,
@@ -113,7 +144,7 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
               <StatCard v={d.correct} l="correct" c={ST.success} />
               <StatCard v={d.wrong} l="wrong" c={ST.danger} />
               <StatCard v={d.skipped} l="skipped" c={T.muted} />
-              <StatCard v={`−${(d.wrong * A.negativeMark).toFixed(2)}`} l="penalty" c={ST.danger} />
+              <StatCard v={`−${d.penalty.toFixed(2)}`} l="penalty" c={ST.danger} />
               <StatCard v={`${d.accAtt}%`} l="accuracy" c={accColor(d.accAtt)} />
             </View>
 
@@ -296,9 +327,8 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
                 ) : null}
                 <View style={styles.chartBars}>
                   {d.perQ.map((s, i) => {
-                    const ua = d.ans[i];
-                    const ok = ua != null && ua === A.questions[i]!.answer;
-                    const cc = ua == null ? T.line : ok ? ST.success : ST.danger;
+                    const st = d.status[i] ?? -1; // 1 correct · 0 wrong · -1 skipped
+                    const cc = st === -1 ? T.line : st === 1 ? ST.success : ST.danger;
                     const above = s > d.median && d.median > 0;
                     return (
                       <View key={i} style={styles.chartCol}>
@@ -350,7 +380,18 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
 
         {tab === 'integrity' ? <IntegrityTab proctor={A.proctor} /> : null}
 
-        {tab === 'review' ? <ReviewTab items={reviewItems} tone={tone} /> : null}
+        {tab === 'review' ? (
+          showAnswers === 'with_answers' ? (
+            <ReviewTab items={reviewItems} tone={tone} />
+          ) : (
+            <View style={cardStyle}>
+              <SecLabel label="review" title="Question review" />
+              <Text style={styles.bloomNote}>
+                Question-by-question review isn&apos;t available for this test.
+              </Text>
+            </View>
+          )
+        ) : null}
       </ScrollView>
     </View>
   );

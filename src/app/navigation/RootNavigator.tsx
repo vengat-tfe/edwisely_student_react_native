@@ -11,10 +11,16 @@ import { SystemBars } from 'react-native-edge-to-edge';
 import { setUnauthorizedHandler } from '@core/api';
 import { WebViewScreen } from '@core/components';
 import { env } from '@core/config/env';
+import { firebase } from '@core/firebase';
 import { resolveEnabledModules } from '@core/module';
 import { useTheme } from '@core/theme';
 import { ALL_MODULES } from '@modules';
-import { authLoggedOut, selectIsAuthenticated, useSessionBootstrap } from '@modules/auth';
+import {
+  authLoggedOut,
+  selectAuthProfile,
+  selectIsAuthenticated,
+  useSessionBootstrap,
+} from '@modules/auth';
 import { useAppDispatch, useAppSelector } from '@store';
 
 import { SplashScreen } from '../SplashScreen';
@@ -67,8 +73,17 @@ const syncStatusBar = (): void => {
 export const RootNavigator = (): JSX.Element => {
   const { isRestoring } = useSessionBootstrap();
   const isAuthed = useAppSelector(selectIsAuthenticated);
+  const userId = useAppSelector(selectAuthProfile)?.user_id;
   const dispatch = useAppDispatch();
   const theme = useTheme();
+
+  // Tag Crashlytics reports (fatal crashes + ANRs) with the signed-in student so a report
+  // is traceable to a user. ONE place: login, cold-start restore, and logout all flow
+  // through the auth store, so this single effect covers every session transition. Cleared
+  // to anonymous on logout / guest.
+  useEffect(() => {
+    firebase.crashlytics.setUserId(isAuthed && userId ? String(userId) : null);
+  }, [isAuthed, userId]);
 
   const modules = useMemo(() => resolveEnabledModules(ALL_MODULES, env.flavor.enabledModules), []);
   const visible = modules.filter((m) => (isAuthed ? m.navEntry.protected : !m.navEntry.protected));

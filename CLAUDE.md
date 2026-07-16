@@ -208,6 +208,29 @@ when a 2nd module actually needs it OR it's a true module-agnostic primitive
 logic (`@core` can't import `@modules`). Promotion is additive + owner-reviewed. Full
 rule: `CONVENTIONS.md` → "Components — reuse core first; promote only true generics".
 
+## Firebase — go through the `@core/firebase` seam, NEVER the SDK
+
+All Firebase (FCM messaging, Crashlytics, Firestore read/write/**listen**) is defined
+ONCE in `src/core/firebase` behind typed wrappers. Modules call
+`firebase.<service>.<method>()` from `@core/firebase` — they NEVER import a
+`@react-native-firebase/*` SDK (ESLint bans it inside `src/modules`). This applies to
+**any Firestore/Firebase task, in any module, by any developer** — there must be exactly
+one implementation of each Firebase concern; **no duplication, no second call path.**
+
+- **Firestore** — `firebase.firestore.getDoc / setDoc / deleteDoc / queryCollection`
+  (one-shot) and `onDoc / onCollection` (real-time listeners returning an unsubscribe —
+  always return it from the effect cleanup).
+- **Crashlytics** — tracks **fatal crashes + ANRs only** (both automatic — nothing to
+  call). Non-fatal reporting is intentionally OFF (`logger.error` does NOT forward to
+  Crashlytics); don't add `recordError`/`log` calls unless that decision changes.
+  `setUserId` is already wired in `RootNavigator` on every session change.
+- **Messaging** — `firebase.messaging.requestPermission / getToken / onMessage`.
+- **Missing a method?** EXTEND the seam (interface in `types.ts` → real impl in
+  `*.rnfb.ts` with the lazy-require guard → no-op in the stub) — do NOT reach around it.
+- **Native/console setup, per-brand config files, and full usage examples:** `FIREBASE.md`.
+  Adding/removing a Firebase native dep or brand config is a native change → rebuild
+  (`prebuild --clean` + run).
+
 ## Loading states — `<Loader>` by default, `Skeleton` for known layouts
 
 Use the shared `@core/components` loaders — never a bare `ActivityIndicator` or a

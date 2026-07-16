@@ -127,15 +127,18 @@ export interface AdaResultData {
 export type AssessmentsStackParamList = {
   AssessmentsHome: undefined;
   // `testId` present for real objective tests (from an external list); the fake
-  // adaptive flow omits it.
-  AssessmentsIntro: { kind: AssessKind; testId?: number };
+  // adaptive flow omits it. `origin` = the ROOT route that launched this flow (e.g.
+  // 'activitywall' | 'dashboard'); threaded through to Submitted so its "Back to
+  // assessments" returns to where the user came from instead of popToTop()'ing the
+  // inner stack. Absent for the internal inbox flow → that keeps popping to the inbox.
+  AssessmentsIntro: { kind: AssessKind; testId?: number; origin?: string };
   // `title` + `doe` (deadline) passed from the Intro (already fetched) so the exam doesn't
   // re-fetch details. `doe` caps the timer: effective time = min(remaining_test_duration,
   // time-until-doe).
-  ObjectiveExam: { testId: number; title?: string; doe?: string };
-  AdaptiveExam: undefined;
-  AssessmentsSubmitted: { kind: AssessKind; answered: number };
-  ObjectiveResults: undefined;
+  ObjectiveExam: { testId: number; title?: string; doe?: string; origin?: string };
+  AdaptiveExam: { origin?: string } | undefined;
+  AssessmentsSubmitted: { kind: AssessKind; answered: number; origin?: string };
+  ObjectiveResults: { testId: number };
   AdaptiveResults: undefined;
 };
 
@@ -315,4 +318,81 @@ export interface ObjAnswerPayload {
   question_section_marks: number;
   started_time: string;
   isBookMarked: boolean;
+}
+
+// ── GET /getObjectiveTestResults (results scorecard) ──
+export type ObjShowAnswers = 'none' | 'score_only' | 'with_answers';
+
+export interface ObjResultOptionDTO {
+  id: number;
+  text: string;
+  is_correct: boolean | null; // null when show_answers = score_only/none
+  is_selected: boolean;
+}
+export interface ObjResultQuestionDTO {
+  order: number;
+  question_id: number;
+  question_text: string;
+  question_img: string;
+  section_id: number;
+  section_name: string;
+  blooms_level: number;
+  blooms_label: string;
+  difficulty_level: number;
+  answer_status: number; // 1 correct · 0 wrong · -1 skipped
+  time_spent: number;
+  marks_scored: number;
+  selected_option_id: string | number | null;
+  options: ObjResultOptionDTO[];
+  solution: string;
+  solution_image: string;
+}
+export interface ObjResultsDTO {
+  test: {
+    id: number;
+    name: string;
+    total_marks: number;
+    timelimit: number;
+    pass_pct: number;
+    show_answers: string;
+  };
+  summary: {
+    score: number;
+    total: number;
+    score_pct: number;
+    label: string;
+    correct: number;
+    wrong: number;
+    skipped: number;
+    penalty: number;
+    accuracy_pct: number;
+    time_spent: number;
+    flags: number;
+  };
+  sections: {
+    id: number;
+    name: string;
+    correct: number;
+    wrong: number;
+    skipped: number;
+    total: number;
+    pct: number;
+    time: number;
+  }[];
+  topics: {
+    topic_id: number;
+    topic_name: string;
+    correct: number;
+    total: number;
+    unanswered: number;
+    pct: number;
+  }[];
+  blooms: { level: number; label: string; correct: number; total: number; pct: number }[];
+  questions: ObjResultQuestionDTO[];
+  time: {
+    total: number;
+    avg_per_question: number;
+    fastest: { order: number; time: number; question_id: number };
+    slowest: { order: number; time: number; question_id: number };
+  };
 }

@@ -112,6 +112,10 @@ export interface Project {
   instructions: string;
   timeline: Timeline;
   steps: Step[];
+  /** Running grade straight from get_project_details: marks earned so far and the project
+   *  total. The detail grade tile uses these instead of summing per-checkpoint marks. */
+  marksSoFar?: number;
+  totalMarks?: number;
   status?: 'closed';
   /** Raw status string from the API (ACTIVE | CLOSED | UPCOMING | …) — drives the status pill. */
   apiStatus?: string;

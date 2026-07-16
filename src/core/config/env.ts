@@ -33,6 +33,11 @@ export interface Env {
   apiBaseUrl: string;
   /** College ids the active brand serves (= flavor.collegeIds). */
   collegeIds: number[];
+  /** Freshdesk Help Center creds (= environment.freshdesk; empty → Help Center error state). */
+  freshdesk: { domain: string; apiKey: string };
+  /** Freshchat webchat widget ("Chat with us") — script src from the environment
+   *  config, widget id from the brand flavor. Empty → the chat popup is hidden. */
+  freshchat: { scriptSrc: string; widgetId: string };
   isDev: boolean;
 }
 
@@ -43,6 +48,11 @@ export const env: Env = {
   flavor: flavorConfig,
   apiBaseUrl: environment.apiBaseUrl,
   collegeIds: flavorConfig.collegeIds,
+  freshdesk: environment.freshdesk,
+  freshchat: {
+    scriptSrc: environment.freshchatScriptSrc,
+    widgetId: flavorConfig.freshchat?.widgetId ?? '',
+  },
   isDev,
 };
 

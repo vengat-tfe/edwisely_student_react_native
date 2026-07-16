@@ -115,10 +115,13 @@ export const DocPreview = ({
     try {
       const name = nameOf(file);
       const mime = mimeForName(name);
-      const ok = localUri
+      const res = localUri
         ? await saveLocalFile(localUri, name, mime)
         : await downloadAndSaveFile(file, name, mime);
-      showToast(ok ? 'Saved to your device' : 'Download was cancelled');
+      // Only claim success on a confirmed Android save. iOS ('shared') hands off to the
+      // share sheet with no outcome signal, so we don't show a misleading "Saved".
+      if (res === 'saved') showToast('Saved to your device');
+      else if (res === false) showToast('Download was cancelled');
     } catch {
       showToast('Could not save the file');
     } finally {

@@ -1,10 +1,9 @@
 /**
  * Central logger seam. No-op in production builds; routes to console in dev.
- * The ErrorBoundary and api error path call `logger.error` — later this also
- * forwards to firebase.crashlytics without touching callers.
+ * The ErrorBoundary and api error path call `logger.error`. Crashlytics tracks only
+ * fatal crashes + ANRs (automatic) — non-fatal forwarding is intentionally off (see
+ * `logger.error`); flip it back on via `firebase.crashlytics.recordError` if ever needed.
  */
-import { firebase } from '@core/firebase';
-
 type LogArgs = readonly unknown[];
 
 const isDev = typeof __DEV__ !== 'undefined' ? __DEV__ : process.env.NODE_ENV !== 'production';
@@ -43,8 +42,9 @@ export const logger = {
   },
   error: (error: unknown, context?: Record<string, unknown>): void => {
     if (isDev) console.error('[error]', error, context ?? '');
-    // Crashlytics seam (no-op until the real SDK is wired in Phase C swap).
-    if (error instanceof Error) firebase.crashlytics.recordError(error, context);
+    // NOTE: non-fatal reporting is intentionally OFF for now — Crashlytics tracks only
+    // fatal crashes + ANRs (both automatic). The recordError wrapper stays available in
+    // @core/firebase if we later decide to report handled errors; we just don't call it.
   },
   /**
    * Dev-only API channel. `title` is the one-line headline (method + url + status);

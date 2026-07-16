@@ -62,6 +62,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   ansRef.current = answers;
   const markRef = useRef(marked);
   markRef.current = marked;
+  // Question indices whose answer is currently SAVED to the server (non-empty). Lets Clear
+  // decide whether to also clear it server-side (only if it had been submitted).
+  const savedRef = useRef<Set<number>>(new Set());
 
   // Contiguous sections (questions are server-ordered; a change in section_id starts one).
   const sections = useMemo<Section[]>(() => {
@@ -81,6 +84,10 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     if (seededRef.current || N === 0) return;
     seededRef.current = true;
     setAnswers(questions.map((q) => q.selectedIndex));
+    // Resume selections are already on the server → they count as "saved" for Clear.
+    questions.forEach((q, i) => {
+      if (q.selectedIndex != null) savedRef.current.add(i);
+    });
     setMarked(Array(N).fill(false));
     const v = Array(N).fill(false);
     v[0] = true;
@@ -122,6 +129,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
       const q = questions[i];
       if (!q) return;
       exam.saveAnswer(exam.buildAnswer(q, index, actionType, markRef.current[i] ?? false));
+      // Track server state: a non-empty save marks it saved; an empty save clears it.
+      if (index != null) savedRef.current.add(i);
+      else savedRef.current.delete(i);
     },
     [questions, exam],
   );
@@ -150,6 +160,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         navigation.replace('AssessmentsSubmitted', {
           kind: 'obj',
           answered: res?.submitted_questions_count ?? built.length,
+          origin: params.origin,
         });
       } catch (e) {
         doneRef.current = false;
@@ -158,7 +169,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         hideLoader();
       }
     },
-    [questions, exam, navigation],
+    [questions, exam, navigation, params.origin],
   );
   submitRef.current = doSubmit; // keep the timer/tab-switch handlers on the latest closure
 
@@ -177,10 +188,14 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   // Proctoring: app background/inactive → log the tab switch; over threshold → force-submit.
   const tabRef = useRef<() => void>(() => {});
   tabRef.current = () => {
-    if (doneRef.current) return;
-    void exam.logTab().then((res) => {
-      if (res && res.allow_test === 0) void doSubmit(4, 'Tab-switch limit exceeded');
-    });
+    // ⛔ TEMP (flagged): tab-switch logging is DISABLED for now — do NOT hit
+    // /test/logTabSwitch (per request). Re-enable by uncommenting the block below; it logs
+    // the switch and force-submits when the server returns allow_test === 0 (proctoring
+    // threshold). Tracked in TODO.md → Assessments.
+    // if (doneRef.current) return;
+    // void exam.logTab().then((res) => {
+    //   if (res && res.allow_test === 0) void doSubmit(4, 'Tab-switch limit exceeded');
+    // });
   };
   useEffect(() => {
     const sub = AppState.addEventListener('change', (s) => {
@@ -232,21 +247,24 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const markedCount = marked.filter(Boolean).length;
   const notAnswered = N - answeredCount;
 
-  // Selecting / clearing only updates LOCAL state — no API call (a Clear right after a
-  // select would double-hit). The answer is persisted when the student LEAVES the
-  // question (Save & Next / Prev / palette), and the final submit re-sends everything.
+  // Selecting only updates LOCAL state — it's persisted when the student LEAVES the question
+  // (Save & Next / Prev / palette), and the final submit re-sends everything.
   const pick = (oi: number): void =>
     setAnswers((a) => {
       const n = [...a];
       n[idx] = oi;
       return n;
     });
-  const clearResp = (): void =>
+  // Clearing updates local state AND, if this answer was already submitted to the server,
+  // clears it there too (question_option_id: []). A pick that was never saved → local only.
+  const clearResp = (): void => {
     setAnswers((a) => {
       const n = [...a];
       n[idx] = null;
       return n;
     });
+    if (savedRef.current.has(idx)) saveOne(idx, null, 3);
+  };
   const toggleMark = (): void =>
     setMarked((m) => {
       const n = [...m];
@@ -551,7 +569,10 @@ export const ObjectiveExamScreen = (): JSX.Element => {
                               {
                                 backgroundColor: p.bg,
                                 borderWidth: cur || st === 'unseen' ? (cur ? 2 : 1) : 0,
-                                borderColor: cur ? tone.solid : T.line,
+                                // Use the ring colour for borderColor too: on Android the
+                                // shorthand borderColor overrides a per-side borderBottomColor,
+                                // which made the green "answered & marked" ring render grey.
+                                borderColor: cur ? tone.solid : (p.ring ?? T.line),
                               },
                               p.ring ? { borderBottomWidth: 3, borderBottomColor: p.ring } : null,
                             ]}
@@ -573,7 +594,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
                         {
                           backgroundColor: PAL[k].bg,
                           borderWidth: k === 'unseen' || k === 'seen' ? 1 : 0,
-                          borderColor: k === 'seen' ? `${ST.danger}55` : T.line,
+                          // Ring colour on borderColor too, so the green "answered & marked"
+                          // ring isn't overridden to grey by the shorthand on Android.
+                          borderColor: k === 'seen' ? `${ST.danger}55` : (PAL[k].ring ?? T.line),
                         },
                         PAL[k].ring
                           ? { borderBottomWidth: 3, borderBottomColor: PAL[k].ring }

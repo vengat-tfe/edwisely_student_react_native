@@ -164,3 +164,31 @@ app name/icon/bundle id is used.
 | Switched to a different brand                                        | `npm run brand:switch <brand>` then rebuild  |
 
 > ⚠️ Never edit the `android/` or `ios/` folders by hand — they're regenerated. See `CONVENTIONS.md`.
+
+## 7. Generate a build with a flavor (brand + environment)
+
+Pick the **brand** (e.g. `alliance`, `edwisely`) and **environment** (`staging` | `production`)
+in **one command**, then build. `npm run flavor` sets both — it copies the brand into
+`current-brand/` **and** writes `APP_BRAND` / `APP_ENV` into `.env`, which Metro, prebuild,
+**and Xcode/Android Studio all read** — so no `set` / `export` / `$env:` prefixes needed.
+
+```bash
+# 1. select the flavor (re-run only when switching brand or environment)
+npm run flavor alliance production      # e.g. edwisely staging, alliance staging, …
+npm run flavor:show                     # confirm what's active → brand=alliance env=production
+
+# 2. regenerate the native projects for that flavor
+npx expo prebuild --clean
+
+# 3. build
+#    • quick dev run:       npm run ios     (or)  npm run android
+#    • iOS release:         open ios/<AppName>.xcworkspace   → Xcode → Product ▸ Archive
+#    • Android release:     open the android/ folder in Android Studio → Build ▸ Generate Signed Bundle/APK
+#                           (or: cd android && ./gradlew assembleRelease)
+```
+
+- **Fresh clone:** `.env` doesn't exist yet → run step 1 **before your first build**
+  (otherwise it defaults to `edwisely` / `staging`).
+- You do **not** pass `APP_BRAND` / `APP_ENV` at build time — the `.env` from step 1 carries
+  them, so Xcode Archive / Android Studio builds get the right brand + environment.
+- Switch anytime by re-running step 1, e.g. `npm run flavor edwisely staging`.
