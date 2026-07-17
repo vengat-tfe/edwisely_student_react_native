@@ -344,6 +344,15 @@ export const HomeScreen = (): JSX.Element => {
       parent?.navigate('casestudy', { screen: 'CaseStudy', params: { assignmentId: activityId } });
       return;
     }
+    if (activityId && featureId === 27) {
+      // Projects — the detail screen fetches by project_id; the activity_id is the
+      // project id. Back pops the projects route straight back to the dashboard.
+      parent?.navigate('projects', {
+        screen: 'ProjectsDetail',
+        params: { projectId: String(activityId) },
+      });
+      return;
+    }
     go('wall');
   };
 
