@@ -176,6 +176,14 @@ export default ({ config }: ConfigContext): ExpoConfig => {
             'Allow $(PRODUCT_NAME) to use the camera to photograph handwritten answers.',
         },
       ],
+      [
+        // Live QR join-code scanning (Live Interactive Teaching). iOS camera usage string;
+        // Android CAMERA permission is already declared above.
+        'expo-camera',
+        {
+          cameraPermission: 'Allow $(PRODUCT_NAME) to use the camera to scan a live session QR.',
+        },
+      ],
       // Pins Android ABIs to arm64-v8a on every prebuild (smaller/faster builds;
       // no need to pass -PreactNativeArchitectures by hand). See plugins/withAbiFilter.js.
       './plugins/withAbiFilter',

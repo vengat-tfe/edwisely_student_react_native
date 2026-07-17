@@ -38,11 +38,18 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 // 'subjective' is NOT here: its flow is white-topped (list / test / receipt /
 // results); only the instructions hero wants light icons, which SubjectiveFlow sets
 // itself based on its internal screen state.
-const PLUM_ROUTES = new Set(['auth', 'dashboard', 'assignment', 'profile', 'projects']);
-// Some modules MIX plum-hero screens (light icons) with white screens (dark icons), so a
-// single route-level value is wrong — we drill into the nested route and mark only the
-// plum sub-screens. assessments: dark heroes vs white exam runners. gocode: only the home
-// is a plum hero; every other gocode screen is a white PageHeader.
+const PLUM_ROUTES = new Set([
+  'auth',
+  'dashboard',
+  'assignment',
+  'profile',
+  'projects',
+  // Every Live Interactive Teaching screen (join / survey / lesson, all phases)
+  // draws a purple/teal PageHeader at the very top → white-icon plum bar.
+  'live-interactive-teaching',
+]);
+// The assessments module mixes dark-hero screens (plum bar) with white exam runners
+// (white bar), so we drill into its nested route — these sub-routes keep the plum bar.
 const ASSESSMENTS_PLUM = new Set(['AssessmentsHome', 'AssessmentsIntro', 'AssessmentsSubmitted']);
 const GOCODE_PLUM = new Set(['GoCodeHome']);
 const NESTED_PLUM: Record<string, Set<string>> = {

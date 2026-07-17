@@ -4,7 +4,7 @@
 // X-CSRF, in-body-error → ApiError conversion, and global error popup all apply
 // (modules never touch raw axios). The main host is the env apiBaseUrl
 // (studenthackathon.edwisely.com); the token endpoint lives on a SEPARATE Lambda,
-// so it's bound with apiFor(pickByEnv(...)) exactly like courseApi.
+// so it's bound with apiFor(...) exactly like courseApi (stage from env.environment.appEnvironment).
 //
 // Bodies are multipart/form-data (the documented contract). For plain fields we use
 // a real FormData; for uploads we append RN file objects ({ uri, name, type }). We
@@ -18,7 +18,7 @@ import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 
 import { ApiError, api, apiFor } from '@core/api';
-import { pickByEnv } from '@core/config/env';
+import { env } from '@core/config/env';
 
 import type { PickedFile } from '../pickers';
 import type {
@@ -36,16 +36,15 @@ import type {
 // instance via apiFor, so auth + error handling still apply. Not added to
 // environments.ts (per CONVENTIONS — a module's own host stays local).
 const LAMBDA = 'https://2al0myt6re.execute-api.ap-south-1.amazonaws.com';
-const lambda = apiFor(pickByEnv({ staging: `${LAMBDA}/test`, production: `${LAMBDA}/prod` }));
+const lambda = apiFor(`${LAMBDA}/${env.environment.appEnvironment}`);
 
 // Separate Lambda host for graded results (the /v2 path is part of the base).
 const RESULTS_LAMBDA = 'https://533031frr1.execute-api.ap-south-1.amazonaws.com';
-const resultsApi = apiFor(
-  pickByEnv({ staging: `${RESULTS_LAMBDA}/test/v2`, production: `${RESULTS_LAMBDA}/prod/v2` }),
-);
+const resultsApi = apiFor(`${RESULTS_LAMBDA}/${env.environment.appEnvironment}/v2`);
 
 // Activity-wall gateway (shared with other activity types, e.g. case study).
-const wall = apiFor('https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com/test');
+const WALL = 'https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com';
+const wall = apiFor(`${WALL}/${env.environment.appEnvironment}`);
 
 // This is the mobile app → send mobile device values (the collection's 'web'/'2'
 // are web-only). device_details stands in for navigator.userAgent.

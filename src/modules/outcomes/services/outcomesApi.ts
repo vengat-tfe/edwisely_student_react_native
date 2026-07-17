@@ -3,15 +3,13 @@
 // axios instance ⇒ the student JWT is attached and the {status,message,data} envelope
 // + global error handling still apply. (FRONTEND_HANDOFF — student side.)
 import { apiFor } from '@core/api';
-import { pickByEnv } from '@core/config/env';
+import { env } from '@core/config/env';
 
 import type { ApiEnvelope, ImproveLogData, LogTab } from '../types';
 
-// STUDENT remediation Lambda. Only the trailing stage differs (/test vs /prod).
-const STUDENT_BASE_URL = pickByEnv({
-  staging: 'https://qtvwob5970.execute-api.ap-south-1.amazonaws.com/test',
-  production: 'https://qtvwob5970.execute-api.ap-south-1.amazonaws.com/prod',
-});
+// STUDENT remediation Lambda. The trailing stage (test/prod) is the single source in
+// environments.ts (env.environment.appEnvironment).
+const STUDENT_BASE_URL = `https://qtvwob5970.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`;
 
 const sc = apiFor(STUDENT_BASE_URL);
 

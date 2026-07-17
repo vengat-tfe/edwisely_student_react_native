@@ -48,11 +48,15 @@ const Sheet = ({
   onClose,
   children,
   maxHeightPct = 86,
+  noKeyboardDismiss = false,
 }: {
   visible: boolean;
   onClose: () => void;
   children: ReactNode;
   maxHeightPct?: number;
+  /** Skip the tap-to-dismiss-keyboard wrapper. Set on sheets with no text inputs whose
+   *  body is a ScrollView — that wrapper otherwise swallows the list's scroll gesture. */
+  noKeyboardDismiss?: boolean;
 }): JSX.Element => {
   const insets = useSafeAreaInsets();
   const translateY = useRef(new Animated.Value(SCREEN_HEIGHT)).current;
@@ -117,6 +121,28 @@ const Sheet = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
 
+  // The animated sheet panel. Wrapped in a tap-to-dismiss-keyboard layer below, unless
+  // noKeyboardDismiss is set (so a ScrollView body can scroll instead of being swallowed).
+  const body = (
+    <Animated.View
+      style={[
+        styles.sheet,
+        {
+          // Android keyboard handling (kbHeight is 0 on iOS, where KAV padding lifts
+          // instead): raise the WHOLE sheet above the keyboard with marginBottom, and cap
+          // its height to the space left above the keyboard so nothing is clipped.
+          maxHeight: kbHeight > 0 ? SCREEN_HEIGHT - kbHeight - insets.top - 12 : `${maxHeightPct}%`,
+          marginBottom: kbHeight,
+          paddingBottom: kbHeight > 0 ? 10 : insets.bottom,
+          transform: [{ translateY }],
+        },
+      ]}
+    >
+      <View style={styles.handle} />
+      {children}
+    </Animated.View>
+  );
+
   return (
     // Custom-animated (animationType="none"): the Animated values below drive the slide +
     // backdrop fade in BOTH directions, so closing plays a real slide-down instead of the
@@ -134,32 +160,16 @@ const Sheet = ({
         <Touchable accessibilityLabel="Close" onPress={close} style={StyleSheet.absoluteFill}>
           <View />
         </Touchable>
-        {/* Tap any non-interactive area of the sheet to dismiss the keyboard. Inputs and
-            buttons claim their own taps so they're unaffected, and a drag still scrolls
-            (the ScrollView takes the responder on move). The inner ScrollView also sets
-            keyboardShouldPersistTaps="handled" for the same effect over its content. */}
-        <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
-          <Animated.View
-            style={[
-              styles.sheet,
-              {
-                // Android keyboard handling (kbHeight is 0 on iOS, where KAV padding
-                // lifts instead): raise the WHOLE sheet above the keyboard with
-                // marginBottom, and cap its height to the space that's left above the
-                // keyboard so nothing is clipped — works for both the short Decline sheet
-                // and the tall roster/form sheets (whose ScrollView flexShrinks to fit).
-                maxHeight:
-                  kbHeight > 0 ? SCREEN_HEIGHT - kbHeight - insets.top - 12 : `${maxHeightPct}%`,
-                marginBottom: kbHeight,
-                paddingBottom: kbHeight > 0 ? 10 : insets.bottom,
-                transform: [{ translateY }],
-              },
-            ]}
-          >
-            <View style={styles.handle} />
-            {children}
-          </Animated.View>
-        </TouchableWithoutFeedback>
+        {/* Tap a non-interactive area to dismiss the keyboard (sheets WITH inputs). A
+            ScrollView-only sheet passes noKeyboardDismiss to skip this wrapper — it
+            otherwise swallows the list's scroll gesture. */}
+        {noKeyboardDismiss ? (
+          body
+        ) : (
+          <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
+            {body}
+          </TouchableWithoutFeedback>
+        )}
       </KeyboardAvoidingView>
       {/* A LoaderHost inside the sheet's native Modal so the global blocking loader
           (showLoader/hideLoader) paints ABOVE an open sheet — the app-root host renders
@@ -289,6 +299,10 @@ export const GroupModal = ({
   const [picked, setPicked] = useState<Classmate[]>([]);
   const [q, setQ] = useState('');
   const [teamName, setTeamName] = useState('');
+  const nameRef = useRef<TextInput>(null);
+  // Flipped on when the user taps a still-disabled "Lock in group" — makes the group-name
+  // error show even while the field is empty, so it's clear WHY the button is disabled.
+  const [attempted, setAttempted] = useState(false);
   // The sheet stays mounted between opens; reset the selection/search/name each time it
   // reopens so it starts fresh (matching the old mount-per-open behaviour).
   useEffect(() => {
@@ -296,6 +310,7 @@ export const GroupModal = ({
       setPicked([]);
       setQ('');
       setTeamName('');
+      setAttempted(false);
     }
   }, [visible]);
   const gs = project.mode.kind === 'group' ? project.mode.groupSize : { min: 2, max: 3 };
@@ -320,7 +335,7 @@ export const GroupModal = ({
   const nameTrim = teamName.trim();
   const nameValid = nameTrim.length >= NAME_MIN && nameTrim.length <= NAME_MAX;
   const nameError =
-    !invite && nameTrim.length > 0 && !nameValid
+    !invite && (nameTrim.length > 0 || attempted) && !nameValid
       ? `Group name must be ${NAME_MIN}–${NAME_MAX} characters.`
       : '';
   // Create: a valid group name AND the total size in range.
@@ -359,6 +374,7 @@ export const GroupModal = ({
         {invite ? null : (
           <>
             <TextInput
+              ref={nameRef}
               value={teamName}
               // Allow only letters, numbers and spaces (strip anything else as typed),
               // capped at NAME_MAX characters.
@@ -420,17 +436,12 @@ export const GroupModal = ({
             // rest disable once the team is full.
             const disabled = m.inGroup || m.pending || (!on && size >= gs.max);
             const tag = m.pending ? 'Invite pending' : m.inGroup ? 'In a group' : '';
-            return (
-              <Touchable
-                key={keyOf(m)}
-                accessibilityLabel={m.name}
-                disabled={disabled}
-                onPress={() => toggle(m)}
-                style={[
-                  styles.pickRow,
-                  { backgroundColor: on ? PT.soft : 'transparent', opacity: disabled ? 0.45 : 1 },
-                ]}
-              >
+            const rowStyle = [
+              styles.pickRow,
+              { backgroundColor: on ? PT.soft : 'transparent', opacity: disabled ? 0.45 : 1 },
+            ];
+            const rowContent = (
+              <>
                 <Avatar initials={m.av} size={34} tone={colorForName(m.name)} />
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={styles.pickName} numberOfLines={1}>
@@ -451,6 +462,24 @@ export const GroupModal = ({
                 >
                   {on ? <Icon.check size={13} color={inkOn(PT.solid)} /> : null}
                 </View>
+              </>
+            );
+            // A disabled Pressable traps the touch and blocks the ScrollView's scroll
+            // gesture, so a drag starting on a pending/in-group row wouldn't scroll. Render
+            // disabled rows as a pointerEvents="none" View so the drag falls through to the
+            // ScrollView and the list scrolls from anywhere (enabled or disabled rows).
+            return disabled ? (
+              <View key={keyOf(m)} style={rowStyle} pointerEvents="none">
+                {rowContent}
+              </View>
+            ) : (
+              <Touchable
+                key={keyOf(m)}
+                accessibilityLabel={m.name}
+                onPress={() => toggle(m)}
+                style={rowStyle}
+              >
+                {rowContent}
               </Touchable>
             );
           })
@@ -462,8 +491,18 @@ export const GroupModal = ({
         </Touchable>
         <Touchable
           accessibilityLabel="Lock in group"
-          disabled={!ok}
-          onPress={() => ok && onForm(picked, invite ? '' : teamName.trim())}
+          onPress={() => {
+            if (ok) {
+              onForm(picked, invite ? '' : teamName.trim());
+              return;
+            }
+            // Make WHY it's still disabled obvious: if the group name is the blocker,
+            // surface the error and focus the field (member count shows via the counter).
+            if (!invite && !nameValid) {
+              setAttempted(true);
+              nameRef.current?.focus();
+            }
+          }}
           style={[styles.solidBtn, { opacity: ok ? 1 : 0.5 }]}
         >
           <Text style={styles.solidText}>{invite ? 'Send invites' : 'Lock in group'}</Text>
@@ -488,12 +527,23 @@ export const MentorLogSheet = ({
     removed: { l: 'Removed', c: ST.danger, s: `${ST.danger}14` },
   };
   return (
-    <Sheet visible={visible} onClose={onClose} maxHeightPct={80}>
+    <Sheet visible={visible} onClose={onClose} maxHeightPct={80} noKeyboardDismiss>
       <View style={{ paddingHorizontal: 18, paddingBottom: 12 }}>
         <Text style={styles.serifTitle}>Mentor change log</Text>
         <Text style={styles.sheetBodyTight}>Every add or change, and who made it</Text>
       </View>
-      <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ paddingHorizontal: 18 }}>
+      <ScrollView
+        // Static height = 5 rows (~64pt each) from the start; the list scrolls once there
+        // is a 6th entry.
+        style={{ height: 5 * 64 }}
+        contentContainerStyle={{ paddingHorizontal: 18 }}
+        // The Sheet wraps its whole body in a keyboard-dismiss TouchableWithoutFeedback.
+        // Without keyboardShouldPersistTaps the ScrollView yields the drag to that wrapper
+        // and won't scroll — the roster list scrolls precisely because it sets this.
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
+        showsVerticalScrollIndicator
+      >
         {log.length === 0 ? (
           <Text style={styles.empty}>No changes yet.</Text>
         ) : (

@@ -215,8 +215,16 @@ export const SubHead = ({
 }): JSX.Element => (
   <View style={styles.subHead}>
     {Ic ? <Ic size={14} color={color} /> : null}
-    <Text style={styles.subLabel}>{label}</Text>
-    {eyebrow ? <Text style={styles.subEyebrow}>· {eyebrow}</Text> : null}
+    <Text style={styles.subLabel} numberOfLines={1}>
+      {label}
+    </Text>
+    {/* SGC-15/17: a long eyebrow ellipsizes on one line instead of spilling past the
+        card's right edge. */}
+    {eyebrow ? (
+      <Text style={styles.subEyebrow} numberOfLines={1}>
+        · {eyebrow}
+      </Text>
+    ) : null}
     {right ? <View style={{ marginLeft: 'auto' }}>{right}</View> : null}
   </View>
 );
@@ -309,6 +317,7 @@ const styles = StyleSheet.create({
     color: T.mutedSoft,
     textTransform: 'uppercase',
     letterSpacing: 0.4,
+    flexShrink: 1,
   },
   solid: { borderRadius: 9, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
   solidLabel: { fontFamily: FONTS.sansSemibold },

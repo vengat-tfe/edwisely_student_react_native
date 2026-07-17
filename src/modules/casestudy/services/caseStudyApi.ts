@@ -3,13 +3,16 @@
 // apply. viewGroupDetails is the source of truth that drives the whole flow;
 // socraticDialogue handles every chat interaction; the evaluation/report calls
 // finalize each phase.
-// TODO: move this host into env/flavor config instead of hardcoding it here.
 import { ApiError, apiFor } from '@core/api';
+import { env } from '@core/config/env';
 
-const ROOT = 'https://dmj2bmy0id.execute-api.ap-south-1.amazonaws.com/test';
+// Env stage (test/prod) is the single source in environments.ts (env.environment.appEnvironment).
+const CASE = 'https://dmj2bmy0id.execute-api.ap-south-1.amazonaws.com';
+const ROOT = `${CASE}/${env.environment.appEnvironment}`;
 const v3 = apiFor(`${ROOT}/v3`);
 // Activity wall (case-study list) lives on a different gateway.
-const wall = apiFor('https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com/test');
+const WALL = 'https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com';
+const wall = apiFor(`${WALL}/${env.environment.appEnvironment}`);
 
 // AI-backed calls (Socratic dialogue replies, evaluations, report generation) can take
 // far longer than the global 15s axios timeout — Bedrock generation routinely runs 10–30s

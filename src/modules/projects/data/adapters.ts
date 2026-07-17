@@ -28,6 +28,7 @@ import type {
   ProjectMode,
   Project,
   ProjFile,
+  RejectedInvite,
   RubricItem,
   Step,
   StepSub,
@@ -264,13 +265,15 @@ const adaptGroup = (
   currentUserId: number,
   mentorMode: MentorMode | null,
 ): Project['myGroup'] => {
-  const seen = new Set<number>();
+  const seen = new Set<string>();
   const members: GroupMember[] = [];
   const add = (m: RawGroupMember, pending: boolean): void => {
-    if (m?.student_id != null) {
-      if (seen.has(m.student_id)) return;
-      seen.add(m.student_id);
-    }
+    // Dedup by student_id when the API sends one, else by normalized name — so a member
+    // the API returns twice (or the creator already present in members[]) renders once.
+    const key =
+      m?.student_id != null ? `id:${m.student_id}` : `name:${str(m.name).trim().toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
     members.push({
       name: str(m.name),
       av: mIni(m.name),
@@ -317,6 +320,10 @@ export const adaptDetails = (raw: RawProjectDetails, currentUserId: number): Pro
     },
     status: p.status === 'CLOSED' ? 'closed' : undefined,
     apiStatus: p.status,
+    // Authoritative running grade from the API — the detail tile shows these directly
+    // rather than summing per-checkpoint marks.
+    marksSoFar: p.marks_so_far ?? 0,
+    totalMarks: p.total_marks ?? 0,
     formationDeadlineISO: p.team_lock_time ? iso(p.team_lock_time) : undefined,
     steps: (raw.checkpoints ?? [])
       .slice()
@@ -375,6 +382,17 @@ export const adaptPendingInvite = (received: RawInvitationEntry[]): PendingInvit
       .map((m) => ({ name: str(m.name), av: mIni(m.name) })),
   };
 };
+
+// ── sent invitations that were declined → the "Rejected" tile under the group card.
+// Only `sent` entries with a Rejected status qualify; each carries the invited student's
+// name and the reason they gave (decline_note, which may be empty). ──
+export const adaptRejectedInvites = (sent: RawInvitationEntry[] | undefined): RejectedInvite[] =>
+  (sent ?? [])
+    .filter((s) => (s?.status || '').toLowerCase() === 'rejected')
+    .map((s) => ({
+      name: str(s?.invited_student?.name) || 'Invited student',
+      note: str(s?.decline_note).trim(),
+    }));
 
 // ── get_faculties → College-tab directory (id + name only; dept = group label) ──
 export const adaptFaculties = (raw: RawFaculties): FacultyDir[] => [

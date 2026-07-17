@@ -8,7 +8,7 @@
 //  · Dashboard Lambda — GET /getCourses only (subject list + names).
 //  · CatchUp Lambda — GET /getWeakTopics only (post-results recommendations).
 import { api, apiFor } from '@core/api';
-import { pickByEnv } from '@core/config/env';
+import { env } from '@core/config/env';
 
 import type {
   ApiEnvelope,
@@ -27,18 +27,13 @@ import type {
   WeakTopic,
 } from '../types';
 
-// Dashboard Lambda (same host the dashboard/catchup modules read /getCourses from).
-const DASH_BASE_URL = pickByEnv({
-  staging: 'https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/test',
-  production: 'https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/prod',
-});
+// Dashboard Lambda (same host the dashboard/catchup modules read /getCourses from). Env stage
+// (test/prod) is the single source in environments.ts (env.environment.appEnvironment).
+const DASH_BASE_URL = `https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`;
 const dash = apiFor(DASH_BASE_URL);
 
 // CatchUp STUDENT Lambda (same host catchupApi uses for /getWeakTopics).
-const CATCHUP_BASE_URL = pickByEnv({
-  staging: 'https://qtvwob5970.execute-api.ap-south-1.amazonaws.com/test',
-  production: 'https://qtvwob5970.execute-api.ap-south-1.amazonaws.com/prod',
-});
+const CATCHUP_BASE_URL = `https://qtvwob5970.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`;
 const catchup = apiFor(CATCHUP_BASE_URL);
 
 const unwrap = <T>(envelope: ApiEnvelope<T>): T => envelope.data;

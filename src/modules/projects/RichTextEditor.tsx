@@ -14,7 +14,7 @@
 //
 // ⚠️ WebView-based: this must be run and tuned on a device/simulator (editor height,
 //    keyboard interplay). It can't be exercised by tsc/lint alone.
-import { useEffect, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
   CoreBridge,
@@ -120,17 +120,21 @@ const EDITOR_CSS = `
   .ProseMirror pre code { background: none; padding: 0; color: inherit; }
 `;
 
-export const RichTextEditor = ({
-  initialHtml,
-  onChange,
-  minHeight = 180,
-}: {
-  /** Existing response (HTML or plain text) to prefill when viewing/editing. */
-  initialHtml?: string;
-  /** Called with the current HTML whenever the content changes. */
-  onChange: (html: string) => void;
-  minHeight?: number;
-}): JSX.Element => {
+export interface RichTextEditorHandle {
+  /** Blur the underlying WebView editor to dismiss the keyboard. */
+  blur: () => void;
+}
+
+export const RichTextEditor = forwardRef<
+  RichTextEditorHandle,
+  {
+    /** Existing response (HTML or plain text) to prefill when viewing/editing. */
+    initialHtml?: string;
+    /** Called with the current HTML whenever the content changes. */
+    onChange: (html: string) => void;
+    minHeight?: number;
+  }
+>(({ initialHtml, onChange, minHeight = 180 }, ref) => {
   const editor = useEditorBridge({
     autofocus: false,
     avoidIosKeyboard: true,
@@ -144,6 +148,36 @@ export const RichTextEditor = ({
   });
   const editorState = useBridgeState(editor);
   const html = useEditorContent(editor, { type: 'html' });
+
+  // A WebView editor can't paint instantly (it boots a JS runtime + the TipTap bundle,
+  // and remounts once on iOS), so the saved response — though already in memory — used to
+  // stay hidden behind an empty "Write something …" cover until that boot finished. We
+  // derive a fast, NATIVE plain-text preview of the existing HTML here (tags/entities
+  // stripped, line breaks + bullets kept) and show it in the cover instead, so the text is
+  // on screen the instant the screen mounts. The live editor (identical text) then takes
+  // over seamlessly when it's ready. Pure JS/RN — same on iOS + Android. Computed once per
+  // initialHtml so per-keystroke re-renders (editorState/html) don't re-run it.
+  const initialText = useMemo(() => {
+    if (!initialHtml) return '';
+    return initialHtml
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:p|div|h[1-6]|li|blockquote|pre)>/gi, '\n')
+      .replace(/<li[^>]*>/gi, '• ')
+      .replace(/<[^>]*>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&#39;/gi, "'")
+      .replace(/&quot;/gi, '"')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }, [initialHtml]);
+
+  // Let the parent dismiss the keyboard on an outside tap — the editor is a WebView, so
+  // a tap elsewhere can't blur it the way it blurs a native TextInput; the parent calls
+  // this to blur it explicitly.
+  useImperativeHandle(ref, () => ({ blur: () => editor.blur() }), [editor]);
 
   // iOS flicker fix: TenTap remounts its WebView once, right after the first load, as a
   // workaround for a react-native-webview blank-view bug (RichText.tsx → the `key` swap
@@ -202,13 +236,18 @@ export const RichTextEditor = ({
         <RichText editor={editor} onLoad={onWebviewLoad} />
         {!contentReady ? (
           <View style={styles.loadCover} pointerEvents="none">
-            <Text style={styles.loadPlaceholder}>Write something …</Text>
+            {initialText ? (
+              <Text style={styles.loadContent}>{initialText}</Text>
+            ) : (
+              <Text style={styles.loadPlaceholder}>Write something …</Text>
+            )}
           </View>
         ) : null}
       </View>
     </View>
   );
-};
+});
+RichTextEditor.displayName = 'RichTextEditor';
 
 const styles = StyleSheet.create({
   wrap: {
@@ -258,5 +297,18 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 22,
     color: T.mutedSoft,
+  },
+  // Native preview of the existing response shown in the cover while the WebView boots.
+  // Mirrors the editor content's metrics (Inter 14 / lineHeight 22 / 12·14 padding / ink)
+  // so the live editor paints over it with no visible jump. Right padding lets it wrap the
+  // same way; overflow past the field is clipped by `wrap`'s overflow:hidden (transient).
+  loadContent: {
+    paddingTop: 12,
+    paddingLeft: 14,
+    paddingRight: 14,
+    fontFamily: FONTS.sans,
+    fontSize: 14,
+    lineHeight: 22,
+    color: T.ink,
   },
 });

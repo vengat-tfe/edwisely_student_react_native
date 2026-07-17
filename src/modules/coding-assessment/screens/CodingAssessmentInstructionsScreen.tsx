@@ -11,7 +11,7 @@ import { useAppDispatch } from '@store/hooks';
 import { Icon } from '../components/icons';
 import { useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
 import { initSession } from '../store/slice';
-import { T, FONTS, diffColor } from '../theme';
+import { T, FONTS, diffColor, formatDurationMin } from '../theme';
 import type { CodingAssessmentStackParamList, Language, Problem } from '../types';
 import type { PreFlightFailure } from 'react-native-exam-guard';
 import { requestExamAdmin, runPreFlightCheck } from 'react-native-exam-guard';
@@ -124,7 +124,7 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     {
       icon: 'clock',
       label: t('codingAssessment.duration'),
-      value: `${test.durationMin} ${t('codingAssessment.min')}`,
+      value: formatDurationMin(test.durationMin),
     },
     {
       icon: 'terminal',
@@ -220,7 +220,7 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
             <Text style={{ fontFamily: FONTS.sansBold }}>timed</Text>
             {', '}
             <Text style={{ fontFamily: FONTS.sansBold }}>monitored</Text>
-            {` test. The ${test.durationMin}-minute clock starts when you begin and auto-submits at 0:00. Tab switches and outside copy/paste are flagged.`}
+            {` test. The ${formatDurationMin(test.durationMin)} clock starts when you begin and auto-submits at 0:00. Tab switches and outside copy/paste are flagged.`}
           </Text>
         </View>
 

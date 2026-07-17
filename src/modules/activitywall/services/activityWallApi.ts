@@ -3,11 +3,14 @@
 // (response envelope is { status, message, data }). All API→view-model mapping
 // lives in ONE place (`map`), so any backend shape drift is a one-function fix.
 import { apiFor } from '@core/api';
+import { env } from '@core/config/env';
 
 import type { ActivityStatus, ButtonPhase, FacultyItem } from '../types';
 
-// student_base from the "Edwisely — v2 Dashboard APIs" Postman collection.
-const wall = apiFor('https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/test');
+// student_base from the "Edwisely — v2 Dashboard APIs" Postman collection. The env stage
+// (test/prod) is the single source in environments.ts (env.environment.appEnvironment).
+const WALL = 'https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com';
+const wall = apiFor(`${WALL}/${env.environment.appEnvironment}`);
 
 interface Envelope<T> {
   status: number;
@@ -132,6 +135,8 @@ const map = (a: RawActivity): FacultyItem => {
     questions: a.questions_count ?? null,
     status,
     phaseLabel: activityLabel,
+    studentPhase: a.student_phase ?? null,
+    studentPhaseLabel: a.student_phase_label ?? '',
     attempted: !!a.attempted,
     submitted: !!a.submitted,
     graded: !!a.graded,

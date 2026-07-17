@@ -313,6 +313,6 @@ export const saveSkills = async (orig: SkillGroup[], next: SkillGroup[]): Promis
     calls.push(
       profileWriteApi.updateStudentSkills(updated.map((s) => ({ id: s.id!, level: s.level }))),
     );
-  removed.forEach((id) => calls.push(profileWriteApi.removeStudentSkills(id)));
+  if (removed.length) calls.push(profileWriteApi.removeStudentSkills(removed));
   return runAll(calls);
 };

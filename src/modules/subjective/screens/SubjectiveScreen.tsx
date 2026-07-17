@@ -209,16 +209,18 @@ const SubjectiveFlow = ({
   const fetchToken = useSubjectiveToken();
   const recordProctor = useRecordProctorAction();
   const saving = submitQuestion.isPending;
-  const submitting = uploadSheet.isPending || submitTestM.isPending;
-  // Global blocking POPUP loader (<LoaderHost/>) for EVERY mutating action the student
-  // waits on: save answer, submit test, upload sheet, and the time-spent that precedes a
-  // submit. One overlay while any is in flight (reference-counted). Reads keep their own
-  // <Loader>; fire-and-forget telemetry (seen/session/token/proctor) stays silent.
-  const busy = saving || submitting || timeSpent.isPending;
-  const busyLabel = submitting ? 'Submitting…' : 'Saving…';
+  // True for the WHOLE final-submit sequence (auto or manual: time-spent → save → submit,
+  // or bulk upload → submit). While set, an OPAQUE "Submitting…" screen (see the early
+  // return below) covers everything — so the test / "Resume assessment" instructions don't
+  // sit dimmed behind the loader during auto-submit.
+  const [finalizing, setFinalizing] = useState(false);
+  // Dim global blocking loader (<LoaderHost/>) — for the quick per-question Save & Next only
+  // (save answer + its time-spent). The final submit is NOT here; it's covered by the opaque
+  // "Submitting…" screen. Reads keep their own <Loader>; telemetry stays silent.
+  const busy = (saving || timeSpent.isPending) && !finalizing;
   useEffect(() => {
     if (!busy) return undefined;
-    showLoader(busyLabel);
+    showLoader('Saving…');
     return () => hideLoader();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy]);
@@ -260,6 +262,8 @@ const SubjectiveFlow = ({
   const [viewTarget, setViewTarget] = useState<{ uri: string; name?: string } | null>(null);
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
   const startEpoch = useRef(Date.now());
+  // Fires the one-time "5 minutes remaining" heads-up (before the final red-timer urgency).
+  const warned5 = useRef(false);
 
   // Report each distraction (tab switch / app left / call) to the backend, then
   // enforce the configured tab-switch threshold from the returned counts.
@@ -317,6 +321,13 @@ const SubjectiveFlow = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qi, screen, mode]);
 
+  // End-of-test thresholds SCALED to the total duration, so they work for a 2-hour test
+  // AND a 1-minute one (a fixed "5 min" would fire at the very start of a short test).
+  // Warn at 20% remaining (capped at 5 min); red timer at 10% remaining (capped at 2 min).
+  const totalSecs = Math.max(1, exam.durationMin * 60);
+  const warnAtSecs = Math.min(300, Math.max(1, Math.round(totalSecs * 0.2)));
+  const redAtSecs = Math.min(120, Math.round(totalSecs * 0.1));
+
   // Whole-test countdown; auto-submit (type 1 = timer expired) at 0.
   useEffect(() => {
     if (screen !== 'test') return;
@@ -324,6 +335,14 @@ const SubjectiveFlow = ({
       if (mode === 'perq') void finalizePerQ(SubmissionType.timerExpired);
       else finalizeTest(SubmissionType.timerExpired);
       return;
+    }
+    // One-time heads-up near the end so the student can wrap up before auto-submit. The
+    // threshold and message reflect how much time is ACTUALLY left (accurate for both a
+    // 5-min warning on a long test and a few-seconds warning on a very short one). The red
+    // timer (≤ redAtSecs) is the final urgency cue. Non-blocking toast — never steals time.
+    if (!warned5.current && secs <= warnAtSecs) {
+      warned5.current = true;
+      showToast(`Only ${fmt(secs)} left — review and submit before the timer ends.`);
     }
     const t = setTimeout(() => setSecs((s) => s - 1), 1000);
     return () => clearTimeout(t);
@@ -431,6 +450,9 @@ const SubjectiveFlow = ({
     startEpoch.current = Date.now();
     qShownAt.current = Date.now();
     enforcedRef.current = false;
+    // Arm the 5-min warning fresh for this attempt (fires when secs first hits ≤ 300, or
+    // immediately if a resume begins with under 5 minutes left).
+    warned5.current = false;
     setScreen('test');
     // The per-question token is fetched by the effect above once screen → 'test'.
   };
@@ -452,6 +474,7 @@ const SubjectiveFlow = ({
   const goReceipt = (): void => {
     // Attempt is over — drop the pinned timer deadline so a future (re)attempt starts clean.
     storage.remove(deadlineKey);
+    setFinalizing(false);
     setSubmitOpen(false);
     setPaletteOpen(false);
     setScreen('receipt');
@@ -480,19 +503,29 @@ const SubjectiveFlow = ({
             goReceipt();
             return;
           }
-          // Only now is the answer persisted — mark it done for the progress bar/palette.
-          setSaved((s) => (s[savedIdx] ? s : s.map((v, i) => (i === savedIdx ? true : v))));
+          // Mark "answered" from what was ACTUALLY saved: text / attachment / previously-
+          // uploaded file → answered; all cleared → un-mark. So erasing an answer and saving
+          // removes the palette/progress "answered" state instead of leaving it stuck.
+          const answered =
+            (answers[savedIdx] ?? '').trim().length > 0 ||
+            (attachments[savedIdx]?.length ?? 0) > 0 ||
+            (exam.questions[savedIdx]?.savedFileUrls?.length ?? 0) > 0;
+          setSaved((s) =>
+            s[savedIdx] === answered ? s : s.map((v, i) => (i === savedIdx ? answered : v)),
+          );
           after?.();
         },
       },
     );
   };
 
-  // "Save & next": report time spent (updateSubjectiveTimespent, fire-and-forget),
-  // then — ONLY if the student actually typed/attached something — persist the answer
-  // (which marks the question "answered") before advancing. An EMPTY Save & next just
-  // moves to the next question: it doesn't submit an empty answer and doesn't mark the
-  // untouched question as answered in the palette/progress.
+  // "Save & next": report time spent (fire-and-forget), then persist + advance.
+  //  • Has text/attachment → save (marks answered).
+  //  • Was answered but now CLEARED → save the empty answer so the server clears it and the
+  //    question is un-marked (fixes "erased the answer but it's still marked answered").
+  //  • Untouched empty question → just advance (don't submit / don't mark).
+  //  • Untouched question with only a server-side upload (resume) → just advance, so an empty
+  //    re-submit doesn't wipe the uploaded file.
   const saveAndNext = (): void => {
     const q = exam.questions[qi];
     const spent = Math.round((Date.now() - qShownAt.current) / 1000);
@@ -501,18 +534,23 @@ const SubjectiveFlow = ({
     }
     const advance = (): void => setQi((i) => Math.min(exam.qCount - 1, i + 1));
     const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
-    if (hasInput) saveCurrentQuestion(advance);
+    const wasSaved = saved[qi] ?? false;
+    const hasServerUpload = (exam.questions[qi]?.savedFileUrls?.length ?? 0) > 0;
+    if (hasInput || (wasSaved && !hasServerUpload)) saveCurrentQuestion(advance);
     else advance();
   };
 
   // Final submission (type: 1 timer / 2 system / 3 manual). Success and `expired`
   // (in-body 204, already submitted) both end at the receipt; other errors alert.
   const finalizeTest = (type: SubmissionTypeValue): void => {
+    setFinalizing(true);
     submitTestM.mutate(
       { questionnaireId, submissionType: type },
       {
         onSuccess: () => goReceipt(),
         onError: (err) => {
+          // Back to the test so the student can retry; drop the "Submitting…" screen.
+          setFinalizing(false);
           const msg =
             err instanceof ApiError && typeof err.details === 'string'
               ? err.details
@@ -529,6 +567,9 @@ const SubjectiveFlow = ({
   // only when the student typed/attached something — otherwise just finalize. This
   // also fixes the last question never being saved (it has no "Save & next").
   const finalizePerQ = async (type: SubmissionTypeValue): Promise<void> => {
+    // Cover the whole sequence (time-spent + per-Q save + final submit) with the opaque
+    // "Submitting…" screen, not just the final submit.
+    setFinalizing(true);
     const q = exam.questions[qi];
     const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
     if (q?.id) {
@@ -601,13 +642,16 @@ const SubjectiveFlow = ({
       showAlert('Please upload your answer file before submitting.');
       return;
     }
+    setFinalizing(true);
     try {
       for (const file of bulkAttachments) {
         await uploadSheet.mutateAsync({ questionnaireId, file });
       }
       finalizeTest(SubmissionType.manual);
     } catch {
-      // uploadAnswerSheet surfaces the error itself; leave the student on the test.
+      // Upload failed — surfaced by the mutation itself; drop the "Submitting…" screen so
+      // the student stays on the test and can retry.
+      setFinalizing(false);
     }
   };
 
@@ -668,7 +712,7 @@ const SubjectiveFlow = ({
   ) : null;
 
   const examTop = (sub: string, withPalette: boolean): JSX.Element => {
-    const low = secs <= 120;
+    const low = secs <= redAtSecs;
     // Per-question mode: bar tracks the CURRENT position (Q x of N) so it matches the
     // "Q x / N" label and moves as the student navigates (palette jump / next / prev) —
     // not the saved count. Bulk mode: bar = files added / max files.
@@ -711,6 +755,22 @@ const SubjectiveFlow = ({
       </View>
     );
   };
+
+  // ════════ SUBMITTING ════════
+  // The whole assessment is being finalized (auto-submit at timer end, proctor auto-submit,
+  // or manual submit). Show a clean OPAQUE screen so the test / "Resume assessment" screen
+  // isn't visible dimmed behind the loader. Wins over every other screen state.
+  if (finalizing) {
+    return (
+      <View style={styles.root}>
+        <Loader
+          label="Submitting your assessment…"
+          color={PRIMARY.solid}
+          labelStyle={{ fontFamily: FONTS.serif }}
+        />
+      </View>
+    );
+  }
 
   // ════════ INSTRUCTIONS ════════
   if (screen === 'instructions') {
@@ -1398,7 +1458,9 @@ const SubjectiveFlow = ({
           `${completedCount} of ${exam.qCount} submitted${
             fileCount > 0 ? ` · ${fileCount} file${fileCount !== 1 ? 's' : ''} attached` : ''
           }`;
-    const log: IntegrityEvent[] = proctor.events.slice(-4);
+    // Show EVERY recorded integrity event (the card scrolls with the receipt) so the list
+    // matches the "N events" count — was sliced to the last 4, so 10 events showed only 4.
+    const log: IntegrityEvent[] = proctor.events;
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <View style={styles.head}>
@@ -1410,7 +1472,8 @@ const SubjectiveFlow = ({
             <Text style={styles.headSub}>{exam.title}</Text>
           </View>
         </View>
-        <ScrollView contentContainerStyle={{ padding: 16, gap: 15 }}>
+        {/* Static top — the submission summary stays put while the log scrolls under it. */}
+        <View style={{ paddingHorizontal: 16, paddingTop: 16 }}>
           <View
             style={[styles.card, styles.row, { borderColor: '#1A946266', padding: 17, gap: 14 }]}
           >
@@ -1422,6 +1485,17 @@ const SubjectiveFlow = ({
               <Text style={styles.receiptSub}>{summary}</Text>
             </View>
           </View>
+        </View>
+        {/* Only the proctoring log scrolls. */}
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{
+            paddingHorizontal: 16,
+            paddingTop: 15,
+            paddingBottom: 12,
+            gap: 15,
+          }}
+        >
           <View style={[styles.card, { padding: 0, overflow: 'hidden' }]}>
             <View style={styles.logHead}>
               <Icon.shield size={15} color={T.muted} />
@@ -1440,12 +1514,24 @@ const SubjectiveFlow = ({
               ))
             )}
           </View>
+        </ScrollView>
+        {/* Sticky footer — the "results released by faculty" note + "Back to dashboard" stay
+            pinned to the bottom no matter how long the log is. Results aren't viewable here. */}
+        <View
+          style={{
+            paddingHorizontal: 16,
+            paddingTop: 12,
+            paddingBottom: insets.bottom + 13,
+            gap: 12,
+            borderTopWidth: 1,
+            borderTopColor: T.line,
+            backgroundColor: T.bg,
+          }}
+        >
           <Text style={styles.centerNote}>
             Results will be released by your faculty. You&apos;ll get a notification when grades are
             published.
           </Text>
-          {/* Results aren't viewable here — faculty must end the test + release grades
-              first (the student is notified). So the only action is back to the dashboard. */}
           <Touchable
             accessibilityLabel="Back to dashboard"
             onPress={backHome}
@@ -1453,7 +1539,7 @@ const SubjectiveFlow = ({
           >
             <Text style={styles.lgPrimaryText}>Back to dashboard</Text>
           </Touchable>
-        </ScrollView>
+        </View>
       </View>
     );
   }
