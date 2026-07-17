@@ -141,6 +141,7 @@ const mapSkills = (skills: ApiSkill[]): SkillGroup[] => {
 const mapCertification = (c: ApiCertification): Certification => ({
   id: c.id,
   name: c.title,
+  issuer: c.issuing_organization ?? '',
   when: c.issue_date ?? '',
   score: c.score ?? '',
   file: fileUrl(c.files),
@@ -177,22 +178,18 @@ const mapDocument = (d: ApiDocument): DocumentRow => {
     name: base,
     kind: ext === 'PDF' ? 'PDF' : 'Image',
     verified: d.status === 'verified',
+    file: d.file_url,
   };
 };
 
 const mapGuardians = (res: GetProfileResponse): Guardian[] => {
   const adm = res.student_profile?.admission_details ?? {};
   const s = (v?: string | null): string => (v ?? '').toString();
+  // Always return the three slots (Father / Mother / Guardian) even when empty, so they
+  // stay visible AND editable on mobile — matching web, which shows the empty slots (as
+  // "—") rather than hiding them. (Previously an empty-name filter dropped blank slots,
+  // so an account with no guardian data had nothing to edit.)
   return [
-    {
-      rel: 'Mother',
-      name: s(adm.mother_name),
-      email: s(adm.mother_email),
-      occupation: s(adm.mother_occupation),
-      designation: s(adm.mother_designation_office_name),
-      income: s(adm.mother_yearly_income),
-      phone: s(adm.mother_mobile),
-    },
     {
       rel: 'Father',
       name: s(adm.father_name),
@@ -203,6 +200,15 @@ const mapGuardians = (res: GetProfileResponse): Guardian[] => {
       phone: s(adm.father_mobile),
     },
     {
+      rel: 'Mother',
+      name: s(adm.mother_name),
+      email: s(adm.mother_email),
+      occupation: s(adm.mother_occupation),
+      designation: s(adm.mother_designation_office_name),
+      income: s(adm.mother_yearly_income),
+      phone: s(adm.mother_mobile),
+    },
+    {
       rel: 'Guardian',
       name: s(adm.guardian_name),
       email: s(adm.guardian_email),
@@ -211,9 +217,7 @@ const mapGuardians = (res: GetProfileResponse): Guardian[] => {
       income: s(adm.guardian_yearly_income),
       phone: s(adm.guardian_mobile),
     },
-  ]
-    .filter((g) => g.name.trim())
-    .map((g, i) => ({ ...g, primary: i === 0 }));
+  ].map((g, i) => ({ ...g, primary: i === 0 }));
 };
 
 const listData = <T>(r?: ApiListEnvelope<T[]>): T[] | undefined =>
@@ -481,9 +485,12 @@ export const profileApi = {
   },
   // Master skill list (id + name). A typed skill matching one of these is added
   // instantly by skill_id; anything else becomes a custom skill (admin moderation).
-  listAllSkills: async (): Promise<{ id: number; name: string }[]> => {
+  // Master skill list — each entry carries its `category` (e.g. "Tools & Technologies").
+  listAllSkills: async (): Promise<{ id: number; name: string; category?: string }[]> => {
     const r =
-      await api.post<ApiListEnvelope<{ id: number; name: string }[]>>('/user/v2/listAllSkills');
+      await api.post<ApiListEnvelope<{ id: number; name: string; category?: string }[]>>(
+        '/user/v2/listAllSkills',
+      );
     return Array.isArray(r?.data) ? r.data : [];
   },
 
