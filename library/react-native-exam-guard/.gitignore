@@ -1,0 +1,14 @@
+node_modules/
+lib/
+*.log
+.DS_Store
+android/build/
+android/.gradle/
+android/local.properties
+android/.classpath
+android/.project
+android/.settings/
+ios/build/
+ios/Pods/
+*.keystore
+.claude/settings.local.json

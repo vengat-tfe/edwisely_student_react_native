@@ -78,7 +78,7 @@
     "react-native": "0.76.9",
     "react-native-blob-util": "^0.24.9",
     "react-native-edge-to-edge": "^1.8.1",
-    "react-native-exam-guard": "file:src/modules/coding-assessment/Safe Exam App/react-native-exam-guard-v1.0.0-clean/react-native-exam-guard-v1.0.0-clean",
+    "react-native-exam-guard": "file:./library/react-native-exam-guard",
     "react-native-gesture-handler": "~2.20.2",
     "react-native-keyboard-controller": "^1.15.0",
     "react-native-mmkv": "^3.1.0",

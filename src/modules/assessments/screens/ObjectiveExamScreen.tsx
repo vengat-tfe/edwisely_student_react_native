@@ -3,7 +3,8 @@
 // question palette, mark-for-review, per-answer save, and submit/exit confirm sheets.
 // Tab-switch / app-background is logged; exceeding the threshold force-submits.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, BackHandler, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { BackHandler, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ExamSessionGuard, ViolationBanner, type Violation } from 'react-native-exam-guard';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -185,23 +186,20 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     exam.enterQuestion(questions[idx]!.id);
   }, [idx, questions, exam]);
 
-  // Proctoring: app background/inactive → log the tab switch; over threshold → force-submit.
+  // Proctoring: tab-switch is now sourced from the exam-guard SDK (not our own AppState) —
+  // its APP_BACKGROUNDED violation is the "left the exam" signal. On it we log the switch to
+  // the backend and force-submit when the server returns allow_test === 0 (threshold hit).
+  // `tabRef` holds the latest closure so the stable `onViolation` (passed to the guard on
+  // mount) always calls current state.
   const tabRef = useRef<() => void>(() => {});
   tabRef.current = () => {
-    // ⛔ TEMP (flagged): tab-switch logging is DISABLED for now — do NOT hit
-    // /test/logTabSwitch (per request). Re-enable by uncommenting the block below; it logs
-    // the switch and force-submits when the server returns allow_test === 0 (proctoring
-    // threshold). Tracked in TODO.md → Assessments.
-    // if (doneRef.current) return;
-    // void exam.logTab().then((res) => {
-    //   if (res && res.allow_test === 0) void doSubmit(4, 'Tab-switch limit exceeded');
-    // });
-  };
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'background' || s === 'inactive') tabRef.current();
+    if (doneRef.current) return;
+    void exam.logTab().then((res) => {
+      if (res && res.allow_test === 0) submitRef.current(4, 'Tab-switch limit exceeded');
     });
-    return () => sub.remove();
+  };
+  const onViolation = useCallback((v: Violation) => {
+    if (v.type === 'APP_BACKGROUNDED') tabRef.current();
   }, []);
 
   // ⚠️ PLATFORM: Android-only — hardware/gesture back. Mirror the in-app back button: if a
@@ -289,434 +287,445 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   };
 
   return (
-    <View style={styles.screen}>
-      {/* top bar */}
-      <View style={[styles.topBar, { paddingTop: insets.top + 12 }]}>
-        <View style={styles.topRow}>
-          <Touchable
-            accessibilityLabel="Exit"
-            onPress={() => setSheet('exit')}
-            style={styles.iconBtn}
-          >
-            <Icon.chevronLeft size={16} color={T.muted} />
-          </Touchable>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.topTitle} numberOfLines={1}>
-              {title}
-            </Text>
-            <Text style={styles.topSub}>
-              {sec ? sec.name : ''} · Q{idx + 1}/{N}
-            </Text>
-          </View>
-          <View style={[styles.timer, lowTime ? { backgroundColor: ST.dangerSoft } : null]}>
-            <Icon.clock size={12} color={lowTime ? ST.danger : T.muted} />
-            <Text style={[styles.timerText, { color: lowTime ? ST.danger : T.ink }]}>
-              {clockOf(secs)}
-            </Text>
-          </View>
-          <Touchable
-            accessibilityLabel="Palette"
-            onPress={() => setSheet('palette')}
-            style={styles.iconBtn}
-          >
-            <Icon.grid size={15} color={T.muted} />
-          </Touchable>
-        </View>
-        <View style={styles.progRow}>
-          <Text style={styles.progText}>
-            {answeredCount}/{N} ANSWERED
-          </Text>
-          <View style={{ flex: 1 }}>
-            <Bar
-              value={(answeredCount / N) * 100}
-              color={tone.solid}
-              height={5}
-              track={T.surfaceAlt}
-            />
-          </View>
-        </View>
-      </View>
-
-      {/* question */}
-      <ScrollView contentContainerStyle={styles.qBody} showsVerticalScrollIndicator={false}>
-        <View style={styles.qHead}>
-          <View style={[styles.qNum, { backgroundColor: tone.soft }]}>
-            <Text style={[styles.qNumText, { color: tone.ink }]}>{idx + 1}</Text>
-          </View>
-          <Text style={styles.qMeta}>
-            {q.sectionName} · +{q.marks}
-            {q.negativeMarks ? ` / −${Math.abs(q.negativeMarks)}` : ''}
-          </Text>
-          {marked[idx] ? (
-            <View style={styles.markedPill}>
-              <Icon.flag size={11} color={REVIEW} />
-              <Text style={styles.markedPillText}>Marked</Text>
-            </View>
-          ) : null}
-        </View>
-        {/* question text — HTML/LaTeX via RichText, plain <Text> otherwise */}
-        {isRichContent(q.text) ? (
-          <View style={styles.qTextRich}>
-            <RichText value={q.text} fontSize={16} />
-          </View>
-        ) : (
-          <Text style={styles.qText}>{q.text}</Text>
-        )}
-        {/* question image (below the question) — tap to view full-screen */}
-        {q.image ? (
-          <Touchable
-            accessibilityLabel="View question image"
-            onPress={() => setViewer(q.image)}
-            style={styles.qImageWrap}
-          >
-            <Image source={{ uri: q.image }} style={styles.qImage} resizeMode="contain" />
-          </Touchable>
-        ) : null}
-        <View style={{ gap: 10 }}>
-          {q.options.map((opt, k) => {
-            const on = answers[idx] === k;
-            return (
-              <Touchable
-                key={opt.id}
-                accessibilityLabel={opt.text}
-                onPress={() => pick(k)}
-                style={[
-                  styles.opt,
-                  {
-                    borderColor: on ? tone.solid : T.line,
-                    backgroundColor: on ? tone.soft : T.surface,
-                  },
-                ]}
-              >
-                <View
-                  style={[styles.optLetter, { backgroundColor: on ? tone.solid : T.surfaceAlt }]}
-                >
-                  <Text style={[styles.optLetterText, { color: on ? inkOn(tone.solid) : T.muted }]}>
-                    {String.fromCharCode(65 + k)}
-                  </Text>
-                </View>
-                <View style={styles.optBody}>
-                  {isRichContent(opt.text) ? (
-                    <RichText value={opt.text} />
-                  ) : (
-                    <Text style={styles.optText}>{opt.text}</Text>
-                  )}
-                </View>
-                {/* option image (to the right) — tap to view full-screen */}
-                {opt.image ? (
-                  <Touchable
-                    accessibilityLabel="View option image"
-                    onPress={() => setViewer(opt.image)}
-                    style={styles.optThumbWrap}
-                  >
-                    <Image source={{ uri: opt.image }} style={styles.optThumb} resizeMode="cover" />
-                  </Touchable>
-                ) : null}
-              </Touchable>
-            );
-          })}
-        </View>
-        <View style={styles.qActions}>
-          <Touchable
-            accessibilityLabel="Mark for review"
-            onPress={toggleMark}
-            style={[
-              styles.qActionBtn,
-              {
-                borderColor: marked[idx] ? REVIEW : T.line,
-                backgroundColor: marked[idx] ? `${REVIEW}14` : T.surface,
-              },
-            ]}
-          >
-            <Icon.flag size={13} color={marked[idx] ? REVIEW : T.muted} />
-            <Text style={[styles.qActionText, { color: marked[idx] ? REVIEW : T.muted }]}>
-              {marked[idx] ? 'Unmark' : 'Mark for review'}
-            </Text>
-          </Touchable>
-          <Touchable
-            accessibilityLabel="Clear response"
-            onPress={() => {
-              if (answers[idx] != null) clearResp();
-            }}
-            style={[
-              styles.qActionBtn,
-              {
-                borderColor: T.line,
-                backgroundColor: T.surface,
-                opacity: answers[idx] == null ? 0.5 : 1,
-              },
-            ]}
-          >
-            <Text style={[styles.qActionText, { color: T.muted }]}>Clear response</Text>
-          </Touchable>
-        </View>
-      </ScrollView>
-
-      {/* nav bar */}
-      <View style={[styles.navBar, { paddingBottom: insets.bottom + 12 }]}>
-        <Touchable
-          accessibilityLabel="Previous"
-          onPress={() => {
-            if (idx > 0) goq(idx - 1, 4);
-          }}
-          style={[styles.prevBtn, { opacity: idx === 0 ? 0.4 : 1 }]}
-        >
-          <Icon.chevronLeft size={15} color={T.ink} />
-          <Text style={styles.prevText}>Prev</Text>
-        </Touchable>
-        {idx < N - 1 ? (
-          <PrimaryButton
-            label="Save & Next"
-            bg={tone.solid}
-            height={46}
-            fontSize={14.5}
-            style={{ flex: 1 }}
-            trailing={<Icon.chevronRight size={15} color={inkOn(tone.solid)} />}
-            onPress={() => goq(idx + 1, 1)}
-          />
-        ) : (
-          <PrimaryButton
-            label="Submit test"
-            bg={tone.solid}
-            height={46}
-            fontSize={14.5}
-            style={{ flex: 1 }}
-            trailing={<Icon.check size={14} color={inkOn(tone.solid)} />}
-            onPress={() => setSheet('submit')}
-          />
-        )}
-      </View>
-
-      {/* ── palette sheet ── */}
-      {sheet === 'palette' ? (
-        <>
-          <Touchable
-            accessibilityLabel="Close"
-            onPress={() => setSheet(null)}
-            style={styles.backdrop}
-          >
-            <View />
-          </Touchable>
-          <View style={[styles.sheet, { maxHeight: '82%' }]}>
-            <View style={styles.grabber} />
-            <View style={styles.sheetHead}>
-              <Text style={styles.sheetTitle}>Question palette</Text>
-              <Touchable
-                accessibilityLabel="Close"
-                onPress={() => setSheet(null)}
-                style={styles.iconBtn}
-              >
-                <Icon.x size={15} color={T.muted} />
-              </Touchable>
-            </View>
-            <View style={styles.legendRow}>
-              <View style={styles.legendItem}>
-                <View style={[styles.legendDot, { backgroundColor: ST.success }]} />
-                <Text style={styles.legendText}>{answeredCount}</Text>
-              </View>
-              <View style={styles.legendItem}>
-                <View
-                  style={[
-                    styles.legendDot,
-                    {
-                      backgroundColor: ST.dangerSoft,
-                      borderWidth: 1,
-                      borderColor: `${ST.danger}55`,
-                    },
-                  ]}
-                />
-                <Text style={styles.legendText}>{notAnswered}</Text>
-              </View>
-              <View style={styles.legendItem}>
-                <View style={[styles.legendDot, { backgroundColor: REVIEW }]} />
-                <Text style={styles.legendText}>{markedCount}</Text>
-              </View>
-            </View>
-            <ScrollView
-              contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: insets.bottom + 18 }}
+    // Exam-guard: engages screenshot-block + kiosk on mount, stops on unmount, and streams
+    // violations. `onViolation` (APP_BACKGROUNDED) drives the tab-switch API above.
+    <ExamSessionGuard examId={String(testId)} candidateId={String(testId)} config={{ onViolation }}>
+      <View style={styles.screen}>
+        {/* top bar */}
+        <View style={[styles.topBar, { paddingTop: insets.top + 12 }]}>
+          <View style={styles.topRow}>
+            <Touchable
+              accessibilityLabel="Exit"
+              onPress={() => setSheet('exit')}
+              style={styles.iconBtn}
             >
-              {sections.map((s) => {
-                const total = s.to - s.from + 1;
-                const ans = questions
-                  .slice(s.from, s.to + 1)
-                  .filter((_, j) => answers[s.from + j] != null).length;
-                return (
-                  <View key={`${s.name}-${s.from}`} style={{ marginBottom: 16 }}>
-                    <View style={styles.palSecHead}>
-                      <Text style={styles.palSecName}>{s.name}</Text>
-                      <Text
-                        style={[
-                          styles.palSecCount,
-                          { color: ans === total ? ST.success : T.mutedSoft },
-                        ]}
-                      >
-                        {ans}/{total}
-                      </Text>
-                    </View>
-                    <View style={styles.palGrid}>
-                      {questions.slice(s.from, s.to + 1).map((_, j) => {
-                        const i = s.from + j;
-                        const st = palState(i);
-                        const p = PAL[st];
-                        const cur = i === idx;
-                        return (
-                          <Touchable
-                            key={i}
-                            accessibilityLabel={`Question ${i + 1}`}
-                            onPress={() => goq(i)}
-                            style={[
-                              styles.palCell,
-                              {
-                                backgroundColor: p.bg,
-                                borderWidth: cur || st === 'unseen' ? (cur ? 2 : 1) : 0,
-                                // Use the ring colour for borderColor too: on Android the
-                                // shorthand borderColor overrides a per-side borderBottomColor,
-                                // which made the green "answered & marked" ring render grey.
-                                borderColor: cur ? tone.solid : (p.ring ?? T.line),
-                              },
-                              p.ring ? { borderBottomWidth: 3, borderBottomColor: p.ring } : null,
-                            ]}
-                          >
-                            <Text style={[styles.palCellText, { color: p.fg }]}>{i + 1}</Text>
-                          </Touchable>
-                        );
-                      })}
-                    </View>
-                  </View>
-                );
-              })}
-              <View style={styles.legendList}>
-                {(['answered', 'seen', 'marked', 'markans', 'unseen'] as PalKey[]).map((k) => (
-                  <View key={k} style={styles.legendRowItem}>
-                    <View
-                      style={[
-                        styles.legendSwatch,
-                        {
-                          backgroundColor: PAL[k].bg,
-                          borderWidth: k === 'unseen' || k === 'seen' ? 1 : 0,
-                          // Ring colour on borderColor too, so the green "answered & marked"
-                          // ring isn't overridden to grey by the shorthand on Android.
-                          borderColor: k === 'seen' ? `${ST.danger}55` : (PAL[k].ring ?? T.line),
-                        },
-                        PAL[k].ring
-                          ? { borderBottomWidth: 3, borderBottomColor: PAL[k].ring }
-                          : null,
-                      ]}
-                    />
-                    <Text style={styles.legendItemText}>{PAL[k].l}</Text>
-                  </View>
-                ))}
-              </View>
-            </ScrollView>
-          </View>
-        </>
-      ) : null}
-
-      {/* ── submit confirm ── */}
-      {sheet === 'submit' ? (
-        <>
-          <Touchable
-            accessibilityLabel="Close"
-            onPress={() => setSheet(null)}
-            style={styles.backdrop}
-          >
-            <View />
-          </Touchable>
-          <View
-            style={[styles.sheet, { paddingHorizontal: 20, paddingBottom: insets.bottom + 22 }]}
-          >
-            <View style={[styles.grabber, { marginBottom: 14 }]} />
-            <Text style={styles.confirmTitle}>Submit your test?</Text>
-            <Text style={styles.confirmSub}>You can&apos;t change answers after submitting.</Text>
-            <View style={styles.statGrid}>
-              {[
-                { v: answeredCount, l: 'answered', c: ST.success },
-                { v: notAnswered, l: 'unanswered', c: ST.danger },
-                { v: markedCount, l: 'marked', c: REVIEW },
-              ].map((s) => (
-                <View key={s.l} style={styles.statCell}>
-                  <Text style={[styles.statVal, { color: s.c }]}>{s.v}</Text>
-                  <Text style={styles.statLabel}>{s.l}</Text>
-                </View>
-              ))}
+              <Icon.chevronLeft size={16} color={T.muted} />
+            </Touchable>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.topTitle} numberOfLines={1}>
+                {title}
+              </Text>
+              <Text style={styles.topSub}>
+                {sec ? sec.name : ''} · Q{idx + 1}/{N}
+              </Text>
             </View>
-            {notAnswered > 0 ? (
-              <View style={styles.warnRow}>
-                <Icon.bell size={14} color={ST.warning} />
-                <Text style={styles.warnText}>
-                  {notAnswered} unanswered {notAnswered === 1 ? 'question' : 'questions'}.
-                </Text>
-              </View>
-            ) : null}
-            <View style={styles.confirmActions}>
-              <Touchable
-                accessibilityLabel="Keep working"
-                onPress={() => setSheet(null)}
-                style={styles.ghostBtn}
-              >
-                <Text style={styles.ghostText}>Keep working</Text>
-              </Touchable>
-              <PrimaryButton
-                label="Submit now"
-                bg={tone.solid}
-                height={46}
-                fontSize={13.5}
-                style={{ flex: 1 }}
-                onPress={() => {
-                  setSheet(null);
-                  void doSubmit(3);
-                }}
+            <View style={[styles.timer, lowTime ? { backgroundColor: ST.dangerSoft } : null]}>
+              <Icon.clock size={12} color={lowTime ? ST.danger : T.muted} />
+              <Text style={[styles.timerText, { color: lowTime ? ST.danger : T.ink }]}>
+                {clockOf(secs)}
+              </Text>
+            </View>
+            <Touchable
+              accessibilityLabel="Palette"
+              onPress={() => setSheet('palette')}
+              style={styles.iconBtn}
+            >
+              <Icon.grid size={15} color={T.muted} />
+            </Touchable>
+          </View>
+          <View style={styles.progRow}>
+            <Text style={styles.progText}>
+              {answeredCount}/{N} ANSWERED
+            </Text>
+            <View style={{ flex: 1 }}>
+              <Bar
+                value={(answeredCount / N) * 100}
+                color={tone.solid}
+                height={5}
+                track={T.surfaceAlt}
               />
             </View>
           </View>
-        </>
-      ) : null}
+        </View>
 
-      {/* ── exit confirm ── */}
-      {sheet === 'exit' ? (
-        <>
-          <Touchable
-            accessibilityLabel="Close"
-            onPress={() => setSheet(null)}
-            style={styles.backdrop}
-          >
-            <View />
-          </Touchable>
-          <View
-            style={[styles.sheet, { paddingHorizontal: 20, paddingBottom: insets.bottom + 22 }]}
-          >
-            <View style={[styles.grabber, { marginBottom: 14 }]} />
-            <View style={[styles.exitIcon, { backgroundColor: ST.dangerSoft }]}>
-              <Icon.x size={20} color={ST.danger} />
+        {/* question */}
+        <ScrollView contentContainerStyle={styles.qBody} showsVerticalScrollIndicator={false}>
+          <View style={styles.qHead}>
+            <View style={[styles.qNum, { backgroundColor: tone.soft }]}>
+              <Text style={[styles.qNumText, { color: tone.ink }]}>{idx + 1}</Text>
             </View>
-            <Text style={styles.confirmTitle}>Leave the test?</Text>
-            <Text style={styles.confirmSub}>
-              The timer keeps running while you&apos;re away. You can come back and continue until
-              it ends.
+            <Text style={styles.qMeta}>
+              {q.sectionName} · +{q.marks}
+              {q.negativeMarks ? ` / −${Math.abs(q.negativeMarks)}` : ''}
             </Text>
-            <View style={{ gap: 9, marginTop: 18 }}>
-              <Touchable
-                accessibilityLabel="Leave test"
-                onPress={() => navigation.goBack()}
-                style={styles.leaveBtn}
-              >
-                <Text style={styles.leaveText}>Leave test</Text>
-              </Touchable>
-              <Touchable
-                accessibilityLabel="Keep working"
-                onPress={() => setSheet(null)}
-                style={styles.keepBtn}
-              >
-                <Text style={styles.keepText}>Keep working</Text>
-              </Touchable>
-            </View>
+            {marked[idx] ? (
+              <View style={styles.markedPill}>
+                <Icon.flag size={11} color={REVIEW} />
+                <Text style={styles.markedPillText}>Marked</Text>
+              </View>
+            ) : null}
           </View>
-        </>
-      ) : null}
+          {/* question text — HTML/LaTeX via RichText, plain <Text> otherwise */}
+          {isRichContent(q.text) ? (
+            <View style={styles.qTextRich}>
+              <RichText value={q.text} fontSize={16} />
+            </View>
+          ) : (
+            <Text style={styles.qText}>{q.text}</Text>
+          )}
+          {/* question image (below the question) — tap to view full-screen */}
+          {q.image ? (
+            <Touchable
+              accessibilityLabel="View question image"
+              onPress={() => setViewer(q.image)}
+              style={styles.qImageWrap}
+            >
+              <Image source={{ uri: q.image }} style={styles.qImage} resizeMode="contain" />
+            </Touchable>
+          ) : null}
+          <View style={{ gap: 10 }}>
+            {q.options.map((opt, k) => {
+              const on = answers[idx] === k;
+              return (
+                <Touchable
+                  key={opt.id}
+                  accessibilityLabel={opt.text}
+                  onPress={() => pick(k)}
+                  style={[
+                    styles.opt,
+                    {
+                      borderColor: on ? tone.solid : T.line,
+                      backgroundColor: on ? tone.soft : T.surface,
+                    },
+                  ]}
+                >
+                  <View
+                    style={[styles.optLetter, { backgroundColor: on ? tone.solid : T.surfaceAlt }]}
+                  >
+                    <Text
+                      style={[styles.optLetterText, { color: on ? inkOn(tone.solid) : T.muted }]}
+                    >
+                      {String.fromCharCode(65 + k)}
+                    </Text>
+                  </View>
+                  <View style={styles.optBody}>
+                    {isRichContent(opt.text) ? (
+                      <RichText value={opt.text} />
+                    ) : (
+                      <Text style={styles.optText}>{opt.text}</Text>
+                    )}
+                  </View>
+                  {/* option image (to the right) — tap to view full-screen */}
+                  {opt.image ? (
+                    <Touchable
+                      accessibilityLabel="View option image"
+                      onPress={() => setViewer(opt.image)}
+                      style={styles.optThumbWrap}
+                    >
+                      <Image
+                        source={{ uri: opt.image }}
+                        style={styles.optThumb}
+                        resizeMode="cover"
+                      />
+                    </Touchable>
+                  ) : null}
+                </Touchable>
+              );
+            })}
+          </View>
+          <View style={styles.qActions}>
+            <Touchable
+              accessibilityLabel="Mark for review"
+              onPress={toggleMark}
+              style={[
+                styles.qActionBtn,
+                {
+                  borderColor: marked[idx] ? REVIEW : T.line,
+                  backgroundColor: marked[idx] ? `${REVIEW}14` : T.surface,
+                },
+              ]}
+            >
+              <Icon.flag size={13} color={marked[idx] ? REVIEW : T.muted} />
+              <Text style={[styles.qActionText, { color: marked[idx] ? REVIEW : T.muted }]}>
+                {marked[idx] ? 'Unmark' : 'Mark for review'}
+              </Text>
+            </Touchable>
+            <Touchable
+              accessibilityLabel="Clear response"
+              onPress={() => {
+                if (answers[idx] != null) clearResp();
+              }}
+              style={[
+                styles.qActionBtn,
+                {
+                  borderColor: T.line,
+                  backgroundColor: T.surface,
+                  opacity: answers[idx] == null ? 0.5 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.qActionText, { color: T.muted }]}>Clear response</Text>
+            </Touchable>
+          </View>
+        </ScrollView>
 
-      {/* full-screen image viewer (above the sheets) */}
-      {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
-    </View>
+        {/* nav bar */}
+        <View style={[styles.navBar, { paddingBottom: insets.bottom + 12 }]}>
+          <Touchable
+            accessibilityLabel="Previous"
+            onPress={() => {
+              if (idx > 0) goq(idx - 1, 4);
+            }}
+            style={[styles.prevBtn, { opacity: idx === 0 ? 0.4 : 1 }]}
+          >
+            <Icon.chevronLeft size={15} color={T.ink} />
+            <Text style={styles.prevText}>Prev</Text>
+          </Touchable>
+          {idx < N - 1 ? (
+            <PrimaryButton
+              label="Save & Next"
+              bg={tone.solid}
+              height={46}
+              fontSize={14.5}
+              style={{ flex: 1 }}
+              trailing={<Icon.chevronRight size={15} color={inkOn(tone.solid)} />}
+              onPress={() => goq(idx + 1, 1)}
+            />
+          ) : (
+            <PrimaryButton
+              label="Submit test"
+              bg={tone.solid}
+              height={46}
+              fontSize={14.5}
+              style={{ flex: 1 }}
+              trailing={<Icon.check size={14} color={inkOn(tone.solid)} />}
+              onPress={() => setSheet('submit')}
+            />
+          )}
+        </View>
+
+        {/* ── palette sheet ── */}
+        {sheet === 'palette' ? (
+          <>
+            <Touchable
+              accessibilityLabel="Close"
+              onPress={() => setSheet(null)}
+              style={styles.backdrop}
+            >
+              <View />
+            </Touchable>
+            <View style={[styles.sheet, { maxHeight: '82%' }]}>
+              <View style={styles.grabber} />
+              <View style={styles.sheetHead}>
+                <Text style={styles.sheetTitle}>Question palette</Text>
+                <Touchable
+                  accessibilityLabel="Close"
+                  onPress={() => setSheet(null)}
+                  style={styles.iconBtn}
+                >
+                  <Icon.x size={15} color={T.muted} />
+                </Touchable>
+              </View>
+              <View style={styles.legendRow}>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendDot, { backgroundColor: ST.success }]} />
+                  <Text style={styles.legendText}>{answeredCount}</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View
+                    style={[
+                      styles.legendDot,
+                      {
+                        backgroundColor: ST.dangerSoft,
+                        borderWidth: 1,
+                        borderColor: `${ST.danger}55`,
+                      },
+                    ]}
+                  />
+                  <Text style={styles.legendText}>{notAnswered}</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendDot, { backgroundColor: REVIEW }]} />
+                  <Text style={styles.legendText}>{markedCount}</Text>
+                </View>
+              </View>
+              <ScrollView
+                contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: insets.bottom + 18 }}
+              >
+                {sections.map((s) => {
+                  const total = s.to - s.from + 1;
+                  const ans = questions
+                    .slice(s.from, s.to + 1)
+                    .filter((_, j) => answers[s.from + j] != null).length;
+                  return (
+                    <View key={`${s.name}-${s.from}`} style={{ marginBottom: 16 }}>
+                      <View style={styles.palSecHead}>
+                        <Text style={styles.palSecName}>{s.name}</Text>
+                        <Text
+                          style={[
+                            styles.palSecCount,
+                            { color: ans === total ? ST.success : T.mutedSoft },
+                          ]}
+                        >
+                          {ans}/{total}
+                        </Text>
+                      </View>
+                      <View style={styles.palGrid}>
+                        {questions.slice(s.from, s.to + 1).map((_, j) => {
+                          const i = s.from + j;
+                          const st = palState(i);
+                          const p = PAL[st];
+                          const cur = i === idx;
+                          return (
+                            <Touchable
+                              key={i}
+                              accessibilityLabel={`Question ${i + 1}`}
+                              onPress={() => goq(i)}
+                              style={[
+                                styles.palCell,
+                                {
+                                  backgroundColor: p.bg,
+                                  borderWidth: cur || st === 'unseen' ? (cur ? 2 : 1) : 0,
+                                  // Use the ring colour for borderColor too: on Android the
+                                  // shorthand borderColor overrides a per-side borderBottomColor,
+                                  // which made the green "answered & marked" ring render grey.
+                                  borderColor: cur ? tone.solid : (p.ring ?? T.line),
+                                },
+                                p.ring ? { borderBottomWidth: 3, borderBottomColor: p.ring } : null,
+                              ]}
+                            >
+                              <Text style={[styles.palCellText, { color: p.fg }]}>{i + 1}</Text>
+                            </Touchable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  );
+                })}
+                <View style={styles.legendList}>
+                  {(['answered', 'seen', 'marked', 'markans', 'unseen'] as PalKey[]).map((k) => (
+                    <View key={k} style={styles.legendRowItem}>
+                      <View
+                        style={[
+                          styles.legendSwatch,
+                          {
+                            backgroundColor: PAL[k].bg,
+                            borderWidth: k === 'unseen' || k === 'seen' ? 1 : 0,
+                            // Ring colour on borderColor too, so the green "answered & marked"
+                            // ring isn't overridden to grey by the shorthand on Android.
+                            borderColor: k === 'seen' ? `${ST.danger}55` : (PAL[k].ring ?? T.line),
+                          },
+                          PAL[k].ring
+                            ? { borderBottomWidth: 3, borderBottomColor: PAL[k].ring }
+                            : null,
+                        ]}
+                      />
+                      <Text style={styles.legendItemText}>{PAL[k].l}</Text>
+                    </View>
+                  ))}
+                </View>
+              </ScrollView>
+            </View>
+          </>
+        ) : null}
+
+        {/* ── submit confirm ── */}
+        {sheet === 'submit' ? (
+          <>
+            <Touchable
+              accessibilityLabel="Close"
+              onPress={() => setSheet(null)}
+              style={styles.backdrop}
+            >
+              <View />
+            </Touchable>
+            <View
+              style={[styles.sheet, { paddingHorizontal: 20, paddingBottom: insets.bottom + 22 }]}
+            >
+              <View style={[styles.grabber, { marginBottom: 14 }]} />
+              <Text style={styles.confirmTitle}>Submit your test?</Text>
+              <Text style={styles.confirmSub}>You can&apos;t change answers after submitting.</Text>
+              <View style={styles.statGrid}>
+                {[
+                  { v: answeredCount, l: 'answered', c: ST.success },
+                  { v: notAnswered, l: 'unanswered', c: ST.danger },
+                  { v: markedCount, l: 'marked', c: REVIEW },
+                ].map((s) => (
+                  <View key={s.l} style={styles.statCell}>
+                    <Text style={[styles.statVal, { color: s.c }]}>{s.v}</Text>
+                    <Text style={styles.statLabel}>{s.l}</Text>
+                  </View>
+                ))}
+              </View>
+              {notAnswered > 0 ? (
+                <View style={styles.warnRow}>
+                  <Icon.bell size={14} color={ST.warning} />
+                  <Text style={styles.warnText}>
+                    {notAnswered} unanswered {notAnswered === 1 ? 'question' : 'questions'}.
+                  </Text>
+                </View>
+              ) : null}
+              <View style={styles.confirmActions}>
+                <Touchable
+                  accessibilityLabel="Keep working"
+                  onPress={() => setSheet(null)}
+                  style={styles.ghostBtn}
+                >
+                  <Text style={styles.ghostText}>Keep working</Text>
+                </Touchable>
+                <PrimaryButton
+                  label="Submit now"
+                  bg={tone.solid}
+                  height={46}
+                  fontSize={13.5}
+                  style={{ flex: 1 }}
+                  onPress={() => {
+                    setSheet(null);
+                    void doSubmit(3);
+                  }}
+                />
+              </View>
+            </View>
+          </>
+        ) : null}
+
+        {/* ── exit confirm ── */}
+        {sheet === 'exit' ? (
+          <>
+            <Touchable
+              accessibilityLabel="Close"
+              onPress={() => setSheet(null)}
+              style={styles.backdrop}
+            >
+              <View />
+            </Touchable>
+            <View
+              style={[styles.sheet, { paddingHorizontal: 20, paddingBottom: insets.bottom + 22 }]}
+            >
+              <View style={[styles.grabber, { marginBottom: 14 }]} />
+              <View style={[styles.exitIcon, { backgroundColor: ST.dangerSoft }]}>
+                <Icon.x size={20} color={ST.danger} />
+              </View>
+              <Text style={styles.confirmTitle}>Leave the test?</Text>
+              <Text style={styles.confirmSub}>
+                The timer keeps running while you&apos;re away. You can come back and continue until
+                it ends.
+              </Text>
+              <View style={{ gap: 9, marginTop: 18 }}>
+                <Touchable
+                  accessibilityLabel="Leave test"
+                  onPress={() => navigation.goBack()}
+                  style={styles.leaveBtn}
+                >
+                  <Text style={styles.leaveText}>Leave test</Text>
+                </Touchable>
+                <Touchable
+                  accessibilityLabel="Keep working"
+                  onPress={() => setSheet(null)}
+                  style={styles.keepBtn}
+                >
+                  <Text style={styles.keepText}>Keep working</Text>
+                </Touchable>
+              </View>
+            </View>
+          </>
+        ) : null}
+
+        {/* full-screen image viewer (above the sheets) */}
+        {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
+      </View>
+      <ViolationBanner />
+    </ExamSessionGuard>
   );
 };
 

@@ -209,15 +209,18 @@ export const subjectiveApi = {
       { params: { test_id: testId } },
     ),
 
-  // 10. POST recordProctorAction → log one proctoring event (tab_switch /
-  //     full_screen). The body returns cumulative counts (vs tab_switch_threshold).
+  // 10. POST recordProctorAction → log one proctoring event (tab_switch / full_screen),
+  //     linked to its canonical proctoring_events row via proctor_event_id (now REQUIRED —
+  //     resolved from the getSubjectiveTest catalog by event_code, never hardcoded). The
+  //     body returns cumulative counts (vs tab_switch_threshold).
   recordProctorAction: (
     questionnaireId: number,
     action: ProctorAction,
+    proctorEventId: number,
   ): Promise<SubjectiveEnvelope<ProctorActionResult>> =>
     api.post<SubjectiveEnvelope<ProctorActionResult>>(
       '/questionnaireSubjective/recordProctorAction',
-      toForm({ questionnaire_id: questionnaireId, action }),
+      toForm({ questionnaire_id: questionnaireId, action, proctor_event_id: proctorEventId }),
       { headers: FORM_HEADERS },
     ),
 

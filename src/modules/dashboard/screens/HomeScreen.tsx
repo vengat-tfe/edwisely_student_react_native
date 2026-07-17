@@ -686,7 +686,9 @@ export const HomeScreen = (): JSX.Element => {
             >
               {courses.map((c, i) => (
                 <CourseCard
-                  key={c.code}
+                  // code can repeat across courses (backend returns dup codes) — combine with
+                  // the index so the React key stays unique. (fixes "duplicate key" warning)
+                  key={`${c.code}-${i}`}
                   c={c}
                   tone={i % 2 === 0 ? C.orange : C.teal}
                   onPress={() => go('course')}

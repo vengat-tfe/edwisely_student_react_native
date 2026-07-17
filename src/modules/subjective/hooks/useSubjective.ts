@@ -112,9 +112,10 @@ export const useRecordProctorAction = () =>
   useMutation<
     SubjectiveEnvelope<ProctorActionResult>,
     ApiError,
-    { questionnaireId: number; action: ProctorAction }
+    { questionnaireId: number; action: ProctorAction; proctorEventId: number }
   >({
-    mutationFn: (vars) => subjectiveApi.recordProctorAction(vars.questionnaireId, vars.action),
+    mutationFn: (vars) =>
+      subjectiveApi.recordProctorAction(vars.questionnaireId, vars.action, vars.proctorEventId),
     meta: { silent: true },
   });
 

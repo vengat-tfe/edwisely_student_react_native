@@ -1,0 +1,30 @@
+<!-- 
+  AndroidManifest.xml additions required for react-native-exam-guard
+  Add these to your app's AndroidManifest.xml
+-->
+
+<!-- Required permissions — each one maps to a specific guard, see README.md -->
+<uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+    tools:ignore="ProtectedPermissions" />
+<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+<uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
+
+<!--
+  NOTE: NetworkMonitorGuard only intercepts AI-domain calls made from inside
+  this app's JS layer (via fetch/XHR patching). There is no native/VPN-level
+  network interception in this version — a VpnService that inspects
+  system-wide traffic is NOT implemented, so no VPN-related manifest entries
+  or permissions are required.
+-->
+
+<!--
+  NOTE: PACKAGE_USAGE_STATS requires a special grant.
+  Direct the user to Settings > Security > Apps with Usage Access
+  and have them grant your app permission before starting the exam.
+
+  You can check with:
+    AppOpsManager appOps = (AppOpsManager) context.getSystemService(APP_OPS_SERVICE);
+    int mode = appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                                      Process.myUid(), context.getPackageName());
+    boolean granted = mode == AppOpsManager.MODE_ALLOWED;
+-->
