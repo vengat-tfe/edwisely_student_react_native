@@ -28,15 +28,8 @@ import type {
   ProctorActionResult,
   SubjectiveActivity,
   SubjectiveEnvelope,
-  SubjectiveTokenData,
   SubmissionTypeValue,
 } from '../types';
-
-// Lambda host for the WebSocket token (collection: lambda_base_url). Same axios
-// instance via apiFor, so auth + error handling still apply. Not added to
-// environments.ts (per CONVENTIONS — a module's own host stays local).
-const LAMBDA = 'https://2al0myt6re.execute-api.ap-south-1.amazonaws.com';
-const lambda = apiFor(`${LAMBDA}/${env.environment.appEnvironment}`);
 
 // Separate Lambda host for graded results (the /v2 path is part of the base).
 const RESULTS_LAMBDA = 'https://533031frr1.execute-api.ap-south-1.amazonaws.com';
@@ -150,16 +143,6 @@ export const subjectiveApi = {
       { headers: FORM_HEADERS, timeout: 5000 },
     ),
 
-  // 4. GET getSubjectiveTestToken (Lambda) → short-lived WebSocket token. 10s timeout.
-  getTestToken: (
-    questionId: number,
-    testId: number,
-  ): Promise<SubjectiveEnvelope<SubjectiveTokenData>> =>
-    lambda.get<SubjectiveEnvelope<SubjectiveTokenData>>('/getSubjectiveTestToken', {
-      params: { question_id: questionId, test_id: testId },
-      timeout: 10000,
-    }),
-
   // 5. POST updateSubjectiveTimespent → time on a question (seconds). Fire-and-forget.
   updateTimeSpent: (
     questionnaireId: number,
@@ -225,15 +208,18 @@ export const subjectiveApi = {
       { params: { test_id: testId } },
     ),
 
-  // 10. POST recordProctorAction → log one proctoring event (tab_switch /
-  //     full_screen). The body returns cumulative counts (vs tab_switch_threshold).
+  // 10. POST recordProctorAction → log one proctoring event (tab_switch / full_screen),
+  //     linked to its canonical proctoring_events row via proctor_event_id (now REQUIRED —
+  //     resolved from the getSubjectiveTest catalog by event_code, never hardcoded). The
+  //     body returns cumulative counts (vs tab_switch_threshold).
   recordProctorAction: (
     questionnaireId: number,
     action: ProctorAction,
+    proctorEventId: number,
   ): Promise<SubjectiveEnvelope<ProctorActionResult>> =>
     api.post<SubjectiveEnvelope<ProctorActionResult>>(
       '/questionnaireSubjective/recordProctorAction',
-      toForm({ questionnaire_id: questionnaireId, action }),
+      toForm({ questionnaire_id: questionnaireId, action, proctor_event_id: proctorEventId }),
       { headers: FORM_HEADERS },
     ),
 

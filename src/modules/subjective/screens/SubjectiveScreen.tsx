@@ -35,7 +35,6 @@ import { FileViewer } from '../FileViewer';
 import {
   useRecordProctorAction,
   useSubjectiveTest,
-  useSubjectiveToken,
   useSubmitQuestion,
   useSubmitTest,
   useTrackSession,
@@ -44,7 +43,7 @@ import {
   useUploadAnswerSheet,
 } from '../hooks/useSubjective';
 import { useProctoring } from '../hooks/useProctoring';
-import { PERQ_FORMATS, PERQ_MAX_FILES, PERQ_MAX_SIZE_MB } from '../data/exam';
+import { PERQ_FORMATS, PERQ_MAX_FILES, PERQ_MAX_SIZE_MB, PROCTOR_EVENT_CODE } from '../data/exam';
 import { pickAttachment, type AttachSource, type PickedFile } from '../pickers';
 import { SubjectiveResultsScreen } from './SubjectiveResultsScreen';
 import { Icon } from '../Icons';
@@ -206,7 +205,6 @@ const SubjectiveFlow = ({
   const uploadSheet = useUploadAnswerSheet();
   const submitTestM = useSubmitTest();
   const timeSpent = useUpdateTimeSpent();
-  const fetchToken = useSubjectiveToken();
   const recordProctor = useRecordProctorAction();
   const saving = submitQuestion.isPending;
   // True for the WHOLE final-submit sequence (auto or manual: time-spent → save → submit,
@@ -271,11 +269,21 @@ const SubjectiveFlow = ({
   const proctor = useProctoring(
     screen === 'test',
     startEpoch.current,
-    (action) =>
+    (action) => {
+      // recordProctorAction now REQUIRES proctor_event_id — resolve it from the
+      // getSubjectiveTest catalog (exam.proctorEventIds) by event_code. If the backend
+      // didn't send a matching event, skip the report (the call would 422) rather than
+      // send an invalid id.
+      const proctorEventId = exam.proctorEventIds[PROCTOR_EVENT_CODE[action]];
+      if (proctorEventId == null) {
+        logger.warn(`[subjective] no proctor_event_id for "${action}" — skipping report`);
+        return;
+      }
       recordProctor.mutate(
-        { questionnaireId, action },
+        { questionnaireId, action, proctorEventId },
         { onSuccess: (res) => enforceProctorLimit(action, res.data) },
-      ),
+      );
+    },
     exam.disableTabSwitch,
   );
 
@@ -310,16 +318,6 @@ const SubjectiveFlow = ({
   useEffect(() => {
     qShownAt.current = Date.now();
   }, [qi]);
-
-  // Warm the eval session for the SHOWN question (getSubjectiveTestToken) before
-  // the student submits it. Without this, the first submit can race ahead of the
-  // token and 500. Best-effort/silent; runs per question in per-Q mode.
-  useEffect(() => {
-    if (screen !== 'test' || mode !== 'perq') return;
-    const id = exam.questions[qi]?.id;
-    if (id) fetchToken.mutate({ questionId: id, testId: questionnaireId });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qi, screen, mode]);
 
   // End-of-test thresholds SCALED to the total duration, so they work for a 2-hour test
   // AND a 1-minute one (a fixed "5 min" would fire at the very start of a short test).

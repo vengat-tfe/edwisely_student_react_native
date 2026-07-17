@@ -85,14 +85,6 @@ export const useUpdateTimeSpent = () =>
     meta: { silent: true },
   });
 
-/** GET getSubjectiveTestToken (Lambda) — best-effort WebSocket token; silent. */
-export const useSubjectiveToken = () =>
-  useMutation({
-    mutationFn: (vars: { questionId: number; testId: number }) =>
-      subjectiveApi.getTestToken(vars.questionId, vars.testId),
-    meta: { silent: true },
-  });
-
 /** POST submitSubjectiveTestQuestion — per-Q submit (surfaces errors). */
 export const useSubmitQuestion = () =>
   useMutation({
@@ -120,9 +112,10 @@ export const useRecordProctorAction = () =>
   useMutation<
     SubjectiveEnvelope<ProctorActionResult>,
     ApiError,
-    { questionnaireId: number; action: ProctorAction }
+    { questionnaireId: number; action: ProctorAction; proctorEventId: number }
   >({
-    mutationFn: (vars) => subjectiveApi.recordProctorAction(vars.questionnaireId, vars.action),
+    mutationFn: (vars) =>
+      subjectiveApi.recordProctorAction(vars.questionnaireId, vars.action, vars.proctorEventId),
     meta: { silent: true },
   });
 
