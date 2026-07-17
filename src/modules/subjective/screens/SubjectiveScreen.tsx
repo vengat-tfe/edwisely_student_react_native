@@ -9,18 +9,20 @@ import { SystemBars } from 'react-native-edge-to-edge';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
+import { useQueryClient } from '@tanstack/react-query';
 
 import { ApiError } from '@core/api';
 import { ErrorState, Loader, Touchable } from '@core/components';
+import { useRealtimeSubscription } from '@core/realtime';
 import { storage } from '@core/storage';
 import { hideLoader, logger, showAlert, showLoader, showToast } from '@core/utils';
 
 import { QuestionBody } from '../components';
 import { FileViewer } from '../FileViewer';
 import {
+  subjectiveKeys,
   useRecordProctorAction,
   useSubjectiveTest,
-  useSubjectiveToken,
   useSubmitQuestion,
   useSubmitTest,
   useTrackSession,
@@ -119,19 +121,8 @@ export const SubjectiveScreen = (): JSX.Element => {
     error,
     refetch,
   } = useSubjectiveTest(questionnaireId, !viewResult);
-  const seen = useUpdateSeen();
-  const session = useTrackSession();
-
-  // Mark seen + open a tracking session once, when the test data is ready.
-  // Skipped when only viewing results (we're not opening the test).
-  const pinged = useRef(false);
-  useEffect(() => {
-    if (viewResult || !exam || pinged.current) return;
-    pinged.current = true;
-    seen.mutate(questionnaireId);
-    session.mutate(questionnaireId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exam, questionnaireId, viewResult]);
+  // NOTE: mark-seen + tracking-session are fired inside SubjectiveFlow when the student
+  // actually STARTS answering (screen → 'test'), not here on the instructions screen.
 
   // Completed test (wall said view_result) OR getSubjectiveTest 204 (attempt over,
   // results generating) → go straight to the results screen (fetches its own data).
@@ -191,8 +182,9 @@ const SubjectiveFlow = ({
   const uploadSheet = useUploadAnswerSheet();
   const submitTestM = useSubmitTest();
   const timeSpent = useUpdateTimeSpent();
-  const fetchToken = useSubjectiveToken();
   const recordProctor = useRecordProctorAction();
+  const seen = useUpdateSeen();
+  const session = useTrackSession();
   const saving = submitQuestion.isPending;
   // True for the WHOLE final-submit sequence (auto or manual: time-spent → save → submit,
   // or bulk upload → submit). While set, an OPAQUE "Submitting…" screen (see the early
@@ -249,6 +241,90 @@ const SubjectiveFlow = ({
   const startEpoch = useRef(Date.now());
   // Fires the one-time "5 minutes remaining" heads-up (before the final red-timer urgency).
   const warned5 = useRef(false);
+  // Set when faculty ends/removes over realtime — shown on the receipt; guards a single force-submit.
+  const [endedNote, setEndedNote] = useState<string | null>(null);
+  const facultyEndedRef = useRef(false);
+
+  // ── Faculty "extend exam duration" over realtime (Centrifugo) ──
+  // Subscribe ONLY while the student is answering (screen === 'test'), to the subjective activity channel
+  // (backend builds it from featureId 3 + activityId). On `exam.duration_extended`: add the
+  // seconds to the LIVE countdown AND bump the pinned deadline so a resume reflects it (this
+  // is the one sanctioned exception to the "server can only shorten" deadline rule). REST is
+  // truth — a missed critical (versioned) event → silent refetch of the test. Auto-unsubscribes
+  // on blur/unmount.
+  const qc = useQueryClient();
+  // On a version gap (a missed critical exam.* event), the doc says resync the countdown from
+  // REST truth. Invalidate the test query, then re-pull `remaining_test_duration` into the timer
+  // when the refetched `exam` prop arrives (the countdown is independent screen state).
+  const reconcileRef = useRef(false);
+  const reconcile = (): void => {
+    reconcileRef.current = true;
+    void qc.invalidateQueries({ queryKey: subjectiveKeys.test(questionnaireId) });
+  };
+  useEffect(() => {
+    if (reconcileRef.current && exam) {
+      reconcileRef.current = false;
+      setSecs(exam.remainingSec);
+      storage.setNumber(deadlineKey, Date.now() + exam.remainingSec * 1000);
+    }
+  }, [exam, deadlineKey]);
+
+  // TEST channel (scope 'activity'). For a STUDENT this carries only `exam.ended`; it also carries
+  // the faculty-grid signal `monitor.student_update`, which we IGNORE (filter strictly by type).
+  useRealtimeSubscription(
+    { featureId: 3, scope: 'activity', activityId: questionnaireId },
+    {
+      onEvent: (e) => {
+        if (e.type === 'exam.ended') {
+          forceFacultyEnd('Your faculty ended this assessment for everyone.');
+        }
+      },
+      onGap: reconcile,
+    },
+    screen === 'test',
+  );
+
+  // PER-STUDENT channel (scope 'student' — the backend PINS it to the authenticated student, so we
+  // send NO student_id and any event here is about US). `student.detail_update` is for the faculty
+  // monitor → ignore.
+  useRealtimeSubscription<{ remaining_seconds?: number; new_doe?: string | null }>(
+    { featureId: 3, scope: 'student', activityId: questionnaireId },
+    {
+      onEvent: (e) => {
+        switch (e.type) {
+          case 'exam.time_updated': {
+            // Faculty changed duration/end-time → the server sends OUR absolute remaining
+            // (min(duration−spent, doe−now), already accounting for lost time). SET the countdown
+            // (not a delta) and re-pin the deadline so a resume matches. Idempotent on redelivery.
+            const rem = Number(e.payload?.remaining_seconds);
+            if (!Number.isFinite(rem) || rem < 0) return;
+            setSecs(rem);
+            storage.setNumber(deadlineKey, Date.now() + rem * 1000);
+            break;
+          }
+          case 'exam.student_removed':
+            // This channel is ours → receiving it means WE were removed.
+            forceFacultyEnd('Your faculty removed you from this assessment.');
+            break;
+          default:
+            break; // student.detail_update etc. → ignore
+        }
+      },
+      onGap: reconcile,
+    },
+    screen === 'test',
+  );
+
+  // Mark the activity seen + open the tracking session ONCE, when the student first
+  // enters the answering screen (screen → 'test') — not while reading instructions.
+  const startedRef = useRef(false);
+  useEffect(() => {
+    if (screen !== 'test' || startedRef.current) return;
+    startedRef.current = true;
+    seen.mutate(questionnaireId);
+    session.mutate(questionnaireId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, questionnaireId]);
 
   // Report each distraction (tab switch / app left / call) to the backend, then
   // enforce the configured tab-switch threshold from the returned counts.
@@ -281,16 +357,6 @@ const SubjectiveFlow = ({
   useEffect(() => {
     qShownAt.current = Date.now();
   }, [qi]);
-
-  // Warm the eval session for the SHOWN question (getSubjectiveTestToken) before
-  // the student submits it. Without this, the first submit can race ahead of the
-  // token and 500. Best-effort/silent; runs per question in per-Q mode.
-  useEffect(() => {
-    if (screen !== 'test' || mode !== 'perq') return;
-    const id = exam.questions[qi]?.id;
-    if (id) fetchToken.mutate({ questionId: id, testId: questionnaireId });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qi, screen, mode]);
 
   // End-of-test thresholds SCALED to the total duration, so they work for a 2-hour test
   // AND a 1-minute one (a fixed "5 min" would fire at the very start of a short test).
@@ -425,7 +491,6 @@ const SubjectiveFlow = ({
     // immediately if a resume begins with under 5 minutes left).
     warned5.current = false;
     setScreen('test');
-    // The per-question token is fetched by the effect above once screen → 'test'.
   };
   const goReceipt = (): void => {
     // Attempt is over — drop the pinned timer deadline so a future (re)attempt starts clean.
@@ -561,6 +626,19 @@ const SubjectiveFlow = ({
     }
     // 3. Only now initiate the final submit (submitSubjectiveTest).
     finalizeTest(type);
+  };
+
+  // Faculty ENDED the assessment (or removed this student) over realtime. The faculty
+  // backend has ALREADY finalized it (submission type 5 = facultySubmitted, server-side),
+  // so we DON'T re-submit — no submitSubjectiveTest / updateSubjectiveTimespent from here
+  // (that would be redundant and would error on an already-ended test). Just surface the
+  // reason and move straight to the receipt. Fires ONCE.
+  const forceFacultyEnd = (note: string): void => {
+    if (facultyEndedRef.current || finalizing) return;
+    facultyEndedRef.current = true;
+    setEndedNote(note);
+    showToast(note);
+    goReceipt();
   };
 
   // Tab-switch threshold enforcement: warn as the student nears the limit, and
@@ -1383,6 +1461,22 @@ const SubjectiveFlow = ({
               <Text style={styles.receiptSub}>{summary}</Text>
             </View>
           </View>
+          {/* Faculty ended / removed via realtime — the reason the test was submitted for you. */}
+          {endedNote ? (
+            <View
+              style={[
+                styles.card,
+                {
+                  borderColor: '#C2810C55',
+                  backgroundColor: '#FBF0DC',
+                  padding: 14,
+                  marginTop: 12,
+                },
+              ]}
+            >
+              <Text style={[styles.receiptSub, { color: '#8A5A08' }]}>{endedNote}</Text>
+            </View>
+          ) : null}
         </View>
         {/* Only the proctoring log scrolls. */}
         <ScrollView

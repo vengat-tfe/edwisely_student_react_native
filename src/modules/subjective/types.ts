@@ -129,7 +129,7 @@ export interface SubjectiveActivity {
 // in data/exam.ts — so any future shape drift is a one-function fix.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Some endpoints (e.g. the Lambda token) wrap payloads as { status, message, data }. */
+/** Some endpoints (e.g. the graded-results Lambda) wrap payloads as { status, message, data }. */
 export interface SubjectiveEnvelope<T> {
   status: number;
   message: string;
@@ -208,11 +208,6 @@ export interface ApiSubjectiveTest {
   questions?: ApiQuestion[];
 }
 
-/** getSubjectiveTestToken (Lambda) payload — short-lived WebSocket token. */
-export interface SubjectiveTokenData {
-  token?: string;
-}
-
 /** submitSubjectiveTestQuestion 400 body — questions that already have an answer. */
 export interface SubjectiveConflict {
   conflict_indexes?: number[];
@@ -234,6 +229,7 @@ export const SubmissionType = {
   timerExpired: 1,
   systemAuto: 2,
   manual: 3,
+  facultySubmitted: 5, // faculty ended the assessment / removed the student over realtime
 } as const;
 export type SubmissionTypeValue = (typeof SubmissionType)[keyof typeof SubmissionType];
 

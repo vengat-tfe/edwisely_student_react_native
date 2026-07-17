@@ -231,6 +231,23 @@ one implementation of each Firebase concern; **no duplication, no second call pa
   Adding/removing a Firebase native dep or brand config is a native change → rebuild
   (`prebuild --clean` + run).
 
+## Realtime — one seam, `@core/realtime`, NEVER the `centrifuge` SDK
+
+All Centrifugo/WebSocket realtime is defined ONCE in `src/core/realtime` behind a typed
+seam. Screens call **`useRealtimeSubscription(intent, handlers)`** from `@core/realtime`
+(subscribe while focused, auto-unsubscribe on blur/unmount); they NEVER import `centrifuge`
+(ESLint bans it inside `src/modules`). The single client's connect/disconnect is wired ONCE
+in `RootNavigator` (`useRealtimeLifecycle`) off "authenticated + foreground" — don't re-wire it.
+
+- **Channels are built by the BACKEND from intent** (`{ featureId, scope, activityId? }`) — you
+  never format channel strings.
+- **Apply-then-reconcile:** in `onEvent`, apply the payload directly (nudge); only on a
+  `version`/`epoch` gap does the seam call `onGap` → do a **silent** `invalidateQueries` (REST is
+  truth; cache-first keeps the UI stable). The seam already dedupes on `event_id`.
+- **`casestudy` stays on `socket.io-client`** (different backend) — only `centrifuge` is banned.
+- Missing a client method? EXTEND the seam (`types.ts` interface → `client.ts`), don't reach around it.
+- Pure-JS dep (no native) → JS-only change, no rebuild. Full contract + usage: **`REALTIME.md`**.
+
 ## Loading states — `<Loader>` by default, `Skeleton` for known layouts
 
 Use the shared `@core/components` loaders — never a bare `ActivityIndicator` or a
