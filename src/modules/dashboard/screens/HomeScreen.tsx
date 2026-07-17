@@ -333,6 +333,21 @@ export const HomeScreen = (): JSX.Element => {
       });
       return;
     }
+    if (activityId && featureId === 32) {
+      // Adaptive (IRT) test. View Result → the adaptive results; else the Intro → runner.
+      if (wantsResult) {
+        parent?.navigate('assessments', {
+          screen: 'AdaptiveResults',
+          params: { testId: activityId },
+        });
+        return;
+      }
+      parent?.navigate('assessments', {
+        screen: 'AssessmentsIntro',
+        params: { kind: 'adp', testId: activityId, origin: 'dashboard' },
+      });
+      return;
+    }
     if (activityId && featureId === 4) {
       // Coding assessment. Result on View/Review, else the instructions/test flow.
       parent?.navigate('coding-assessment', {

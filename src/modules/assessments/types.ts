@@ -139,7 +139,7 @@ export interface AbilityPathEntry {
   state: 'correct' | 'wrong';
   timeSec: number;
   classSec: number; // class-average seconds for that difficulty
-  h: AdaResultEntry;
+  h?: AdaResultEntry; // full question — only present in the mock model, not the real API
 }
 export interface AbilityBoardEntry {
   id: string;
@@ -148,6 +148,7 @@ export interface AbilityBoardEntry {
   served: number;
   you: boolean;
   rank: number;
+  rollNumber?: string; // real leaderboard only
 }
 export interface AbilityTopic {
   topic: string;
@@ -190,10 +191,10 @@ export type AssessmentsStackParamList = {
   // re-fetch details. `doe` caps the timer: effective time = min(remaining_test_duration,
   // time-until-doe).
   ObjectiveExam: { testId: number; title?: string; doe?: string; origin?: string };
-  AdaptiveExam: { origin?: string } | undefined;
+  AdaptiveExam: { testId: number; origin?: string };
   AssessmentsSubmitted: { kind: AssessKind; answered: number; origin?: string };
   ObjectiveResults: { testId: number };
-  AdaptiveResults: undefined;
+  AdaptiveResults: { testId?: number } | undefined;
 };
 
 // ───────────────────────────────────────────────────────────────────────────

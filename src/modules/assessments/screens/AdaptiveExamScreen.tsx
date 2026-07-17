@@ -1,104 +1,129 @@
-// Adaptive exam runner — 1:1 with the prototype's AdaptiveExam. No fixed total;
-// difficulty adapts to performance, no going back. Separate screen from the
-// objective runner (by design).
-import { useEffect, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+// Adaptive (IRT) exam runner — wired to the real adaptive Lambda via useAdaptiveRunner.
+// The engine serves ONE question at a time (forward-only, no going back); the backend
+// grades, so the client never shows correctness. Timer, options (SCQ) and the end sheet
+// keep the prototype look; difficulty is not exposed per-question (the fallback badge and
+// topic replace the mock difficulty pill).
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Touchable } from '@core/components';
+import { ErrorState, Loader, Touchable } from '@core/components';
 
 import { Bar, PrimaryButton } from '../components';
-import { ADP, bloomFromDiff } from '../data/assessments';
 import { Icon } from '../Icons';
-import type {
-  AdaptiveHistoryEntry,
-  AdaptiveQuestion,
-  AssessmentsStackParamList,
-  Difficulty,
-} from '../types';
-import { clockOf, DIFF_C, FONTS, inkOn, ST, T, TEAL } from '../theme';
-
-const drawQ = (diff: Difficulty, seenList: AdaptiveHistoryEntry[]): AdaptiveQuestion => {
-  const seen = seenList.map((h) => h.q.q);
-  const pool = ADP.pool.filter((p) => p.d === diff && !seen.includes(p.q));
-  const any = ADP.pool.filter((p) => !seen.includes(p.q));
-  const src = pool.length ? pool : any.length ? any : ADP.pool;
-  return src[Math.floor(Math.random() * src.length)]!;
-};
+import { isRichContent, RichText } from '../RichContent';
+import { useAdaptiveRunner, type AdaptiveSubmitReasonKey } from '../hooks/useAdaptiveRunner';
+import type { AssessmentsStackParamList } from '../types';
+import { clockOf, FONTS, inkOn, ST, T, TEAL } from '../theme';
 
 export const AdaptiveExamScreen = (): JSX.Element => {
   const navigation = useNavigation<NativeStackNavigationProp<AssessmentsStackParamList>>();
   const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'AdaptiveExam'>>();
   const insets = useSafeAreaInsets();
-  const A = ADP;
   const tone = TEAL;
 
-  const [secs, setSecs] = useState(A.durationMin * 60);
-  const [history, setHistory] = useState<AdaptiveHistoryEntry[]>([]);
-  const [difficulty, setDifficulty] = useState<Difficulty>(A.startDifficulty);
-  const [current, setCurrent] = useState<AdaptiveQuestion>(() => drawQ(A.startDifficulty, []));
-  const [num, setNum] = useState(1);
-  const [sel, setSel] = useState<number | null>(null);
+  const testId = params?.testId ?? 0;
+  const runner = useAdaptiveRunner(testId);
+  const meta = runner.init.data;
+  const current = runner.current;
+
+  const [sel, setSel] = useState<number | null>(null); // selected option id (SCQ)
+  const [secs, setSecs] = useState<number | null>(null);
   const [sheet, setSheet] = useState<'end' | null>(null);
-  const doneRef = useRef(false);
-  const histRef = useRef(history);
-  histRef.current = history;
-  const qStart = useRef(Date.now());
+  const selRef = useRef<number | null>(null);
+  selRef.current = sel;
+  const finishingRef = useRef(false);
 
-  const finish = (): void => {
-    if (doneRef.current) return;
-    doneRef.current = true;
-    navigation.replace('AssessmentsSubmitted', {
-      kind: 'adp',
-      answered: histRef.current.length,
-      origin: params?.origin,
-    });
-  };
-
+  // New question → clear the selection.
   useEffect(() => {
+    setSel(null);
+  }, [current?.id]);
+
+  // Seed the countdown once the test meta loads (timelimit × 60).
+  useEffect(() => {
+    if (secs == null && meta) setSecs(meta.durationSec);
+  }, [meta, secs]);
+
+  // Final submit (stable — reads the latest selection via ref) → receipt.
+  const submitFinal = useCallback(
+    async (trigger: AdaptiveSubmitReasonKey): Promise<void> => {
+      if (finishingRef.current) return;
+      finishingRef.current = true;
+      const res = await runner.finalSubmit(selRef.current != null ? [selRef.current] : [], trigger);
+      navigation.replace('AssessmentsSubmitted', {
+        kind: 'adp',
+        answered: res.submittedCount || runner.count,
+        origin: params?.origin,
+      });
+    },
+    [runner, navigation, params?.origin],
+  );
+
+  // Whole-test countdown; auto-submit (timeout) at 0.
+  useEffect(() => {
+    if (secs == null) return undefined;
     if (secs <= 0) {
-      finish();
+      void submitFinal('timeout');
       return undefined;
     }
-    const t = setTimeout(() => setSecs((s) => s - 1), 1000);
+    const t = setTimeout(() => setSecs((s) => (s == null ? s : s - 1)), 1000);
     return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- mirror the prototype's per-tick effect
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- per-tick effect
   }, [secs]);
 
-  const lowTime = secs <= 30;
-  const correctSoFar = history.filter((h) => h.correct).length;
-  const dColor = DIFF_C[difficulty] ?? ST.warning;
+  // Proctoring: log every backgrounding (fire-and-forget, adaptive host).
+  useEffect(() => {
+    const s = AppState.addEventListener('change', (next) => {
+      if (next === 'background' || next === 'inactive') runner.logTabSwitch();
+    });
+    return () => s.remove();
+  }, [runner]);
 
-  const submitAnswer = (): void => {
-    if (sel == null) return;
-    const correct = sel === current.answer;
-    const timeMs = Date.now() - qStart.current;
-    const nextDiff: Difficulty = correct
-      ? difficulty === 'Easy'
-        ? 'Medium'
-        : 'Hard'
-      : difficulty === 'Hard'
-        ? 'Medium'
-        : 'Easy';
-    const entry: AdaptiveHistoryEntry = {
-      q: current,
-      picked: sel,
-      correct,
-      d: difficulty,
-      topic: current.topic || 'General',
-      bloom: bloomFromDiff(difficulty),
-      timeMs,
-    };
-    const newHist = [...history, entry];
-    setHistory(newHist);
-    setDifficulty(nextDiff);
-    setSel(null);
-    setCurrent(drawQ(nextDiff, newHist));
-    setNum((n) => n + 1);
-    qStart.current = Date.now();
+  const onPrimary = (): void => {
+    if (runner.advancing || runner.submitting) return;
+    if (runner.noMore) void submitFinal('manual');
+    else void runner.advance(sel != null ? [sel] : []);
   };
+
+  // ── loading / error / guards ──
+  if (!testId) {
+    return (
+      <View style={styles.center}>
+        <Text style={styles.errText}>This adaptive test couldn&apos;t be opened.</Text>
+      </View>
+    );
+  }
+  if (runner.init.isLoading || secs == null) {
+    return (
+      <View style={styles.screen}>
+        <Loader
+          label="Loading your test…"
+          color={tone.solid}
+          labelStyle={{ fontFamily: FONTS.serif }}
+        />
+      </View>
+    );
+  }
+  if (runner.init.isError || !meta) {
+    return (
+      <View style={[styles.screen, { paddingTop: insets.top + 40 }]}>
+        <ErrorState error={runner.init.error} onRetry={() => void runner.init.refetch()} />
+      </View>
+    );
+  }
+  if (!current) {
+    return (
+      <View style={styles.screen}>
+        <Loader label="Preparing your question…" color={tone.solid} />
+      </View>
+    );
+  }
+
+  const lowTime = secs <= 30;
+  const total = Math.max(1, meta.durationSec);
+  const busy = runner.advancing || runner.submitting;
 
   return (
     <View style={styles.screen}>
@@ -114,11 +139,9 @@ export const AdaptiveExamScreen = (): JSX.Element => {
           </Touchable>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.topTitle} numberOfLines={1}>
-              {A.title}
+              {meta.name}
             </Text>
-            <Text style={styles.topSub}>
-              Question {num} · {correctSoFar} correct
-            </Text>
+            <Text style={styles.topSub}>Question {runner.count}</Text>
           </View>
           <View style={[styles.timer, lowTime ? { backgroundColor: ST.dangerSoft } : null]}>
             <Icon.clock size={12} color={lowTime ? ST.danger : T.muted} />
@@ -131,7 +154,7 @@ export const AdaptiveExamScreen = (): JSX.Element => {
           <Text style={styles.progLabel}>TIME</Text>
           <View style={{ flex: 1 }}>
             <Bar
-              value={((A.durationMin * 60 - secs) / (A.durationMin * 60)) * 100}
+              value={((total - secs) / total) * 100}
               color={lowTime ? ST.danger : tone.solid}
               height={5}
               track={T.surfaceAlt}
@@ -145,26 +168,35 @@ export const AdaptiveExamScreen = (): JSX.Element => {
       <ScrollView contentContainerStyle={styles.qBody} showsVerticalScrollIndicator={false}>
         <View style={styles.qHead}>
           <View style={[styles.qNum, { backgroundColor: tone.soft }]}>
-            <Text style={[styles.qNumText, { color: tone.ink }]}>{num}</Text>
+            <Text style={[styles.qNumText, { color: tone.ink }]}>{runner.count}</Text>
           </View>
-          <View style={{ minWidth: 0 }}>
-            <Text style={styles.qHeadTitle}>Question {num}</Text>
-            <Text style={styles.qHeadTopic}>{current.topic}</Text>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.qHeadTitle}>Question {runner.count}</Text>
+            {current.topicCode ? <Text style={styles.qHeadTopic}>{current.topicCode}</Text> : null}
           </View>
-          <View style={[styles.diffPill, { backgroundColor: `${dColor}1A` }]}>
-            <View style={[styles.diffDot, { backgroundColor: dColor }]} />
-            <Text style={[styles.diffText, { color: dColor }]}>{difficulty}</Text>
-          </View>
+          {current.isAiPicker ? (
+            <View style={styles.fallbackBadge}>
+              <Text style={styles.fallbackText}>Fallback</Text>
+            </View>
+          ) : null}
         </View>
-        <Text style={styles.qText}>{current.q}</Text>
+
+        {isRichContent(current.name) ? (
+          <View style={{ marginBottom: 18 }}>
+            <RichText value={current.name} fontSize={16} />
+          </View>
+        ) : (
+          <Text style={styles.qText}>{current.name}</Text>
+        )}
+
         <View style={{ gap: 10 }}>
           {current.options.map((opt, k) => {
-            const on = sel === k;
+            const on = sel === opt.id;
             return (
               <Touchable
-                key={k}
-                accessibilityLabel={opt}
-                onPress={() => setSel(k)}
+                key={opt.id}
+                accessibilityLabel={opt.name}
+                onPress={() => setSel(opt.id)}
                 style={[
                   styles.opt,
                   {
@@ -180,11 +212,18 @@ export const AdaptiveExamScreen = (): JSX.Element => {
                     {String.fromCharCode(65 + k)}
                   </Text>
                 </View>
-                <Text style={styles.optText}>{opt}</Text>
+                {isRichContent(opt.name) ? (
+                  <View style={{ flex: 1 }}>
+                    <RichText value={opt.name} />
+                  </View>
+                ) : (
+                  <Text style={styles.optText}>{opt.name}</Text>
+                )}
               </Touchable>
             );
           })}
         </View>
+
         <View style={styles.hintRow}>
           <Icon.info size={13} color={T.mutedSoft} />
           <Text style={styles.hintText}>
@@ -196,14 +235,16 @@ export const AdaptiveExamScreen = (): JSX.Element => {
       {/* footer */}
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <PrimaryButton
-          label="Submit & next"
+          label={runner.noMore ? 'Submit test' : 'Submit & next'}
           bg={tone.solid}
           height={48}
           fontSize={14.5}
           full
-          disabled={sel == null}
-          trailing={<Icon.arrowRight size={15} color={inkOn(tone.solid)} />}
-          onPress={submitAnswer}
+          disabled={busy}
+          trailing={
+            runner.noMore ? undefined : <Icon.arrowRight size={15} color={inkOn(tone.solid)} />
+          }
+          onPress={onPrimary}
         />
       </View>
 
@@ -224,19 +265,19 @@ export const AdaptiveExamScreen = (): JSX.Element => {
             </View>
             <Text style={styles.confirmTitle}>Are you sure you want to end?</Text>
             <Text style={styles.confirmSub}>
-              {history.length === 0
-                ? 'You haven’t answered anything yet — nothing will be submitted.'
-                : `Your ${history.length} answered question${history.length !== 1 ? 's' : ''} will be submitted for evaluation. You can't go back to add more.`}
+              Your answered questions will be submitted for evaluation. You can&apos;t go back to
+              add more.
             </Text>
             <View style={{ gap: 9, marginTop: 18 }}>
               <Touchable
-                accessibilityLabel={history.length === 0 ? 'Leave test' : 'End test'}
-                onPress={history.length === 0 ? () => navigation.goBack() : finish}
+                accessibilityLabel="End test"
+                onPress={() => {
+                  setSheet(null);
+                  void submitFinal('manual');
+                }}
                 style={styles.leaveBtn}
               >
-                <Text style={styles.leaveText}>
-                  {history.length === 0 ? 'Leave test' : 'Yes, end the test'}
-                </Text>
+                <Text style={styles.leaveText}>Yes, end the test</Text>
               </Touchable>
               <Touchable
                 accessibilityLabel="Keep going"
@@ -255,6 +296,14 @@ export const AdaptiveExamScreen = (): JSX.Element => {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: T.bg, position: 'relative' },
+  center: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: T.bg,
+    padding: 24,
+  },
+  errText: { fontSize: 14, color: T.muted, textAlign: 'center', fontFamily: FONTS.sansMedium },
   topBar: {
     paddingHorizontal: 14,
     paddingBottom: 10,
@@ -307,17 +356,14 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
     marginTop: 2,
   },
-  diffPill: {
+  fallbackBadge: {
     marginLeft: 'auto',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
     paddingVertical: 4,
     paddingHorizontal: 9,
     borderRadius: 8,
+    backgroundColor: ST.warningSoft,
   },
-  diffDot: { width: 8, height: 8, borderRadius: 4 },
-  diffText: { fontSize: 11, fontFamily: FONTS.monoBold },
+  fallbackText: { fontSize: 11, fontFamily: FONTS.monoBold, color: ST.warning },
   qText: {
     fontSize: 16,
     color: T.ink,
