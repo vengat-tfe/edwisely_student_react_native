@@ -22,6 +22,7 @@ import {
 } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import Pdf from 'react-native-pdf';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
 import { Skeleton, Touchable } from '@core/components';
@@ -255,6 +256,92 @@ export const HeroBackground = (): JSX.Element => {
           <Polygon points={heroDecorationPoints(size.w)} fill="rgba(255,255,255,0.09)" />
         </Svg>
       ) : null}
+    </View>
+  );
+};
+
+/** First-paint placeholder for `ResultsScreen` while `getCuriosityResults` is
+ *  in flight — mirrors the real hero/tabs/stat-grid/skill-breakdown shape so
+ *  there's no layout jump once the data arrives. */
+export const ResultsSkeleton = (): JSX.Element => {
+  const insets = useSafeAreaInsets();
+  const onHero = 'rgba(255,255,255,0.22)';
+  return (
+    <View style={{ flex: 1, backgroundColor: T.bg }}>
+      <View
+        style={{
+          overflow: 'hidden',
+          paddingBottom: 20,
+          paddingHorizontal: 16,
+          paddingTop: insets.top + 14,
+        }}
+      >
+        <HeroBackground />
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 16 }}>
+          <Skeleton width={34} height={34} radius={10} color={onHero} />
+          <View style={{ flex: 1, gap: 6 }}>
+            <Skeleton width="30%" height={14} radius={4} color={onHero} />
+            <Skeleton width="55%" height={11} radius={4} color={onHero} />
+          </View>
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+          <Skeleton width={74} height={74} radius={37} color={onHero} />
+          <View style={{ flex: 1, gap: 8 }}>
+            <Skeleton width="45%" height={10} radius={4} color={onHero} />
+            <Skeleton width="80%" height={16} radius={4} color={onHero} />
+            <Skeleton width="50%" height={10} radius={4} color={onHero} />
+          </View>
+        </View>
+      </View>
+
+      <View
+        style={{
+          flexDirection: 'row',
+          gap: 3,
+          backgroundColor: T.surface,
+          paddingHorizontal: 16,
+          paddingTop: 8,
+          paddingBottom: 9,
+        }}
+      >
+        {[0, 1, 2].map((i) => (
+          <View key={i} style={{ flex: 1, alignItems: 'center' }}>
+            <Skeleton width="60%" height={12} radius={4} color={T.surfaceAlt} />
+          </View>
+        ))}
+      </View>
+      <View style={{ height: 1, backgroundColor: T.line }} />
+
+      <View style={{ padding: 16, gap: 14 }}>
+        <View style={cardStyle({ padding: 16 })}>
+          <Skeleton width="90%" height={14} radius={4} color={T.surfaceAlt} />
+          <Skeleton
+            width="60%"
+            height={14}
+            radius={4}
+            color={T.surfaceAlt}
+            style={{ marginTop: 8 }}
+          />
+        </View>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {[0, 1, 2, 3].map((i) => (
+            <View
+              key={i}
+              style={[cardStyle({ padding: 12 }), { width: '23%', alignItems: 'center', gap: 6 }]}
+            >
+              <Skeleton width="70%" height={13} radius={4} color={T.surfaceAlt} />
+              <Skeleton width="50%" height={8} radius={3} color={T.surfaceAlt} />
+            </View>
+          ))}
+        </View>
+        <View style={cardStyle({ padding: 16 })}>
+          <Skeleton width="40%" height={13} radius={4} color={T.surfaceAlt} />
+          <View style={{ gap: 10, marginTop: 12 }}>
+            <Skeleton width="100%" height={10} radius={5} color={T.surfaceAlt} />
+            <Skeleton width="100%" height={10} radius={5} color={T.surfaceAlt} />
+          </View>
+        </View>
+      </View>
     </View>
   );
 };

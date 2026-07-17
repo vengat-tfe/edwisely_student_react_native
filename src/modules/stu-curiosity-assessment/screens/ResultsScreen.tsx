@@ -8,7 +8,7 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Loader, Touchable } from '@core/components';
+import { Touchable } from '@core/components';
 import { showToast } from '@core/utils';
 
 import {
@@ -21,6 +21,7 @@ import {
   PdfReading,
   QCard,
   ReadingDrawer,
+  ResultsSkeleton,
   Ring,
   cardStyle,
 } from '../components';
@@ -217,15 +218,7 @@ export const ResultsScreen = (): JSX.Element => {
   }, [isError, error, navigation]);
 
   if (isError || !results) {
-    return (
-      <View style={styles.screen}>
-        <Loader
-          label="Loading results…"
-          color={PRIMARY.solid}
-          labelStyle={{ fontFamily: FONTS.serif }}
-        />
-      </View>
-    );
+    return <ResultsSkeleton />;
   }
 
   const ta = results.topic_analytics;
