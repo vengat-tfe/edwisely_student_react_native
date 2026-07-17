@@ -199,11 +199,15 @@ export interface RawStudent {
 export interface RawInvitationEntry {
   invitation_id?: number;
   team_id?: number;
-  status?: string;
+  status?: string; // received: Pending; sent: Pending | Rejected | Accepted
   created_at?: string;
   current_member_count?: number;
+  /** Reason the invited student gave when declining (present on rejected `sent` invites). */
+  decline_note?: string;
   /** The student who sent the invite (also appears in team_members). */
   invited_by?: RawGroupMember;
+  /** The student who was invited — present on `sent` invitations. */
+  invited_student?: RawGroupMember;
   /** Current team roster — INCLUDES the inviter. */
   team_members?: RawGroupMember[];
 }

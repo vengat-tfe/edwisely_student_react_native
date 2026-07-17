@@ -748,6 +748,19 @@ const GroupSection = ({
             </Text>
           </View>
         ) : null}
+        {p.rejectedInvites && p.rejectedInvites.length > 0 ? (
+          <View style={styles.rejectedBox}>
+            <Text style={styles.rejectedTitle}>Rejected</Text>
+            {p.rejectedInvites.map((r, i) => (
+              <View key={i} style={[styles.rejectedRow, i ? styles.rejectedDivider : null]}>
+                <Text style={styles.rejectedName}>
+                  {r.name}
+                  <Text style={styles.rejectedNote}>{`  —  ${r.note || 'No reason given'}`}</Text>
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
         {showMentor ? (
           <View style={styles.mentorDivider}>
             <MentorBlock
@@ -1036,6 +1049,27 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   waitingText: { flex: 1, fontSize: 11.5, color: T.ink, lineHeight: 18 },
+  // "Rejected" tile — same fill/border as the Leave button (danger-tinted surface + red
+  // border); title in the Leave red; names/notes in the Waiting tile's ink so only the
+  // heading reads as "danger".
+  rejectedBox: {
+    marginTop: 11,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: `${ST.danger}55`,
+    backgroundColor: `${ST.danger}0C`,
+  },
+  rejectedTitle: {
+    fontSize: 12.5,
+    fontFamily: FONTS.sansBold,
+    color: ST.danger,
+    marginBottom: 6,
+  },
+  rejectedRow: { paddingVertical: 7 },
+  rejectedDivider: { borderTopWidth: 1, borderTopColor: `${ST.danger}22` },
+  rejectedName: { fontSize: 12, lineHeight: 18, color: T.ink, fontFamily: FONTS.sansSemibold },
+  rejectedNote: { color: T.ink, fontFamily: FONTS.sans },
   inviteRow: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -220,6 +220,10 @@ export const CaseStudyScreen = (): JSX.Element => {
       }
     : (c?.roles.find((r) => r.id === c.myRole) ??
       (c || gd ? (isSolo ? { id: '', name: '', persona: '', tasks: [] } : null) : null));
+  // CSM-S10: the student's role belongs to the GROUP phase only — hide the "YOUR ROLE"
+  // section (and the "you are …" header) during the brief / individual phase, and reveal it
+  // once the group phase begins.
+  const showYourRole = phase === 'group';
   // Teammates: prefer live members, else the picked case's group members.
   const others: CaseMember[] = members.length
     ? members
@@ -380,10 +384,10 @@ export const CaseStudyScreen = (): JSX.Element => {
   // The AI individual_dialogue reply signalled is_conclusion → swap the composer for the
   // "wrap up" view (Submit Individual / Continue Chat) and hide the input/send/submit.
   const [iConcluded, setIConcluded] = useState(false);
-  // Group chat: show the same wrap-up view (Submit Group / Continue Chat) once group AI
-  // credits drop to 1. One-shot — dismissing it (Continue Chat) doesn't re-open it.
+  // Group chat: show the same wrap-up view (Submit Group / Continue Chat) when the AI reply
+  // signals is_conclusion (over the socket) — mirrors the individual phase. "Continue Chat"
+  // dismisses it and it can re-show if the AI concludes again.
   const [gConcluded, setGConcluded] = useState(false);
-  const gConcludeShownRef = useRef(false);
   // True while a sent message is awaiting the AI reply (individual: the dialogue response
   // body; group: the websocket `response` event).
   const [aiTyping, setAiTyping] = useState(false);
@@ -532,7 +536,6 @@ export const CaseStudyScreen = (): JSX.Element => {
       setConfirmSubmit(null);
       preselected.current = false;
       settledRef.current = false;
-      gConcludeShownRef.current = false;
       // Only refetch the enabled query (picker window → studentViewCaseStudies; after the
       // deadline / allotted → viewGroupDetails), so gating is honored on re-entry too.
       if (detailEnabledRef.current) void detailQ.refetch();
@@ -679,6 +682,13 @@ export const CaseStudyScreen = (): JSX.Element => {
       }
       setAiTyping(false);
       clearTypingTimeout();
+      // AI signalled the group dialogue is wrapping up → show the "Submit / Continue chat"
+      // view (same as the individual is_conclusion path). This is in ADDITION to the
+      // 1-credit trigger below; "Continue Chat" dismisses it and lets the student keep going.
+      if (data.is_conclusion === true) {
+        Keyboard.dismiss();
+        setGConcluded(true);
+      }
     },
     onGroupMessage: (raw: GroupMessagePayload) => {
       // A teammate's normal (non-AI) message: { student_id, text, group_id }. The room
@@ -738,18 +748,6 @@ export const CaseStudyScreen = (): JSX.Element => {
     setGroupNoCreditAck(true);
     storage.setBoolean(groupAckKey, true);
   };
-
-  // Group chat: surface the wrap-up view once the group AI credit drops to exactly 1. Fires
-  // once; "Continue Chat" dismisses it without re-opening (the ref stays set).
-  useEffect(() => {
-    if (gConcludeShownRef.current || phase !== 'group') return;
-    const gRemaining = liveCredits.group ?? gCredit?.remaining ?? null;
-    if (gRemaining !== 1) return;
-    gConcludeShownRef.current = true;
-    Keyboard.dismiss();
-    setGConcluded(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, liveCredits.group, gCredit]);
 
   // ── pre-select the case the server already marked as selected (is_selected === 1) ──
   useEffect(() => {
@@ -1744,7 +1742,7 @@ export const CaseStudyScreen = (): JSX.Element => {
                 </Text>
               </View>
             </View>
-            {myRole.name ? (
+            {myRole.name && showYourRole ? (
               <View style={styles.roleBox}>
                 <Text style={[styles.eyebrow, { color: TONE.ink }]}>YOUR ROLE</Text>
                 <Text style={styles.roleName}>{myRole.name}</Text>
@@ -2359,7 +2357,9 @@ export const CaseStudyScreen = (): JSX.Element => {
               style={styles.briefBtn}
             >
               <Icon.docs size={13} color={TONE.solid} />
-              <Text style={styles.briefBtnText}>View case brief & your role</Text>
+              <Text style={styles.briefBtnText}>
+                {showYourRole ? 'View case brief & your role' : 'View case brief'}
+              </Text>
             </Touchable>
           </View>
           <ScrollView
@@ -2421,7 +2421,8 @@ export const CaseStudyScreen = (): JSX.Element => {
             </View>
           ) : (isI && iConcluded) || (!isI && gConcluded) ? (
             // Wrap-up view — swap the composer (input/send/submit hidden) for two buttons.
-            // Individual: triggered by is_conclusion. Group chat: triggered at 1 AI credit.
+            // Individual: triggered by is_conclusion. Group chat: triggered by is_conclusion
+            // (socket) or at 1 AI credit.
             // Same background as the Facilitator bubble (TONE.soft).
             <View
               style={[

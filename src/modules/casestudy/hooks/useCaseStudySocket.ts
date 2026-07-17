@@ -44,6 +44,10 @@ export interface GroupResponsePayload {
   text?: string;
   credits?: GroupResponseCredits;
   ai_involved?: boolean;
+  // AI reply signalled the group dialogue is wrapping up → show the "Submit / Continue chat"
+  // view (mirrors the individual is_conclusion signal). Backend must emit this on the group
+  // `response` event for it to fire.
+  is_conclusion?: boolean;
   // For a TEAMMATE message (ai_involved === false): student_id identifies the sender
   // (used to skip our own echo) and name is their display name (shown as "who"). The
   // backend does not emit these yet — see the team-message contract.
