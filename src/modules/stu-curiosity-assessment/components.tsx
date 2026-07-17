@@ -741,6 +741,13 @@ export const PdfReading = ({ url }: { url: string }): JSX.Element => {
           enablePaging={false}
           enableAnnotationRendering={false}
           spacing={8}
+          fitPolicy={0}
+          // This is a read-only passage, not a zoomable document — locking the
+          // scale to 1 stops iOS's native pinch/pan handling from letting the
+          // page drift sideways while the student scrolls vertically.
+          minScale={1}
+          maxScale={1}
+          scale={1}
           style={{ width: pageSize.w, height: pageSize.h }}
         />
       ) : (

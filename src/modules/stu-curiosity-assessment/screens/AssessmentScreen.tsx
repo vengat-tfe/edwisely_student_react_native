@@ -86,13 +86,16 @@ export const AssessmentScreen = (): JSX.Element => {
   const redirectedRef = useRef(false);
 
   // mode=live can't be entered (403 not assigned; 409 already submitted / assessment
-  // closed / not open / reading still preparing) — block the screen and bounce back
-  // to the list instead of the global error popup (see useCuriosityAttemptLive).
+  // closed / not open / reading still preparing) — block the screen and leave the
+  // whole assessment flow instead of the global error popup (see
+  // useCuriosityAttemptLive). `getParent()?.goBack()` (not `popToTop()`) so this
+  // returns to wherever the student entered from — the module's own list screen,
+  // or Activity Wall when opened directly at Intro/Assessment.
   useEffect(() => {
     if (isError && !redirectedRef.current) {
       redirectedRef.current = true;
       showToast(typeof error.details === 'string' ? error.details : 'Something went wrong.');
-      navigation.popToTop();
+      navigation.getParent()?.goBack();
     }
   }, [isError, error, navigation]);
 

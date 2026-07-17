@@ -55,7 +55,12 @@ export const SubmittedScreen = (): JSX.Element => {
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <Touchable
           accessibilityLabel="Back to assessments"
-          onPress={() => navigation.popToTop()}
+          // `popToTop()` only pops within THIS module's own nested stack, which
+          // lands on whatever screen the module happened to be entered at (e.g.
+          // Intro, when opened directly from Activity Wall) — not "leave the
+          // assessment flow" as intended. Popping the parent (root) route instead
+          // exits the whole module, back to wherever the student came from.
+          onPress={() => navigation.getParent()?.goBack()}
           style={styles.homeBtn}
         >
           <Text style={styles.homeBtnText}>Back to assessments</Text>

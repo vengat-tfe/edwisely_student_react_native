@@ -70,13 +70,11 @@ export const IntroScreen = (): JSX.Element => {
     );
   }
 
-  // Attempt/Best score aren't returned by the preview endpoint yet — blank
-  // until a real endpoint provides them.
+  // Attempt/Best score aren't returned by the preview endpoint (no attempt
+  // exists yet before the student starts) — omitted rather than shown blank.
   const details: { icon: (p: IconProps) => JSX.Element; label: string; value: string }[] = [
     { icon: Icon.book, label: 'Questions', value: `${data.question_count} to ask` },
     { icon: Icon.clock, label: 'Est. time', value: `${Math.round(data.timelimit / 60)} min` },
-    { icon: Icon.refresh, label: 'Attempt', value: '' },
-    { icon: Icon.trophy, label: 'Best score', value: '' },
   ];
 
   return (
@@ -161,7 +159,8 @@ export const IntroScreen = (): JSX.Element => {
         <View style={styles.warnBanner}>
           <Icon.info size={15} color={ST.warning} style={{ marginTop: 2 }} />
           <Text style={styles.warnText}>
-            The countdown starts when you open the passage and runs until you submit.{' '}
+            This is a <Text style={styles.warnTextBold}>timed, monitored</Text> test. The countdown
+            starts when you open the passage and runs until you submit.{' '}
             <Text style={styles.warnTextBold}>There&rsquo;s no pause</Text> — end the assessment
             when you&rsquo;re ready.
           </Text>

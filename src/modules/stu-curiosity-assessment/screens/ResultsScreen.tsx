@@ -204,13 +204,15 @@ export const ResultsScreen = (): JSX.Element => {
   const [reading, setReading] = useState(false);
   const redirectedRef = useRef(false);
 
-  // 409 "Results are available after you submit." — block the screen and bounce
-  // back instead of the global error popup (same pattern as the live call).
+  // 409 "Results are available after you submit." — block the screen and leave
+  // the whole assessment flow instead of the global error popup (same pattern
+  // as the live call). `getParent()?.goBack()` (not `popToTop()`) returns to
+  // wherever the student entered from, not just this module's own first screen.
   useEffect(() => {
     if (isError && !redirectedRef.current) {
       redirectedRef.current = true;
       showToast(typeof error.details === 'string' ? error.details : 'Something went wrong.');
-      navigation.popToTop();
+      navigation.getParent()?.goBack();
     }
   }, [isError, error, navigation]);
 
@@ -264,7 +266,7 @@ export const ResultsScreen = (): JSX.Element => {
         <View style={styles.heroTopRow}>
           <Touchable
             accessibilityLabel="Close"
-            onPress={() => navigation.popToTop()}
+            onPress={() => navigation.getParent()?.goBack()}
             style={styles.iconBtn}
           >
             <Icon.x size={16} color="#fff" />
@@ -581,7 +583,7 @@ export const ResultsScreen = (): JSX.Element => {
         </Touchable>
         <Touchable
           accessibilityLabel="Done"
-          onPress={() => navigation.popToTop()}
+          onPress={() => navigation.getParent()?.goBack()}
           style={styles.doneBtn}
         >
           <Text style={styles.doneText}>Done</Text>
