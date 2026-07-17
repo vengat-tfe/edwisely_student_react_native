@@ -157,7 +157,7 @@ export const IntroScreen = (): JSX.Element => {
         </View>
 
         <View style={styles.warnBanner}>
-          <Icon.info size={15} color={ST.warning} style={{ marginTop: 2 }} />
+          <Icon.shield size={15} color={ST.warning} style={{ marginTop: 2 }} />
           <Text style={styles.warnText}>
             This is a <Text style={styles.warnTextBold}>timed, monitored</Text> test. The countdown
             starts when you open the passage and runs until you submit.{' '}
