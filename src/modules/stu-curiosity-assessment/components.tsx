@@ -625,56 +625,6 @@ export const TimeWarningToast = ({
   );
 };
 
-// ── inbox skeleton (first paint) ────────────────────────────────────────────
-// Mirrors StuCuriosityAssessmentListScreen's real section layout (assigned card +
-// results-ready/earlier/other-assessment rows) so there's no layout jump when the
-// inbox query resolves — same approach as casestudy's `CaseStudyListSkeleton`.
-const SkelAssignedCard = (): JSX.Element => (
-  <View style={styles.skelAssignedCard}>
-    <View style={styles.skelAssignedStripe} />
-    <View style={{ padding: 15, gap: 13 }}>
-      <View style={styles.skelHeadRow}>
-        <Skeleton width={46} height={46} radius={14} color={T.surfaceAlt} />
-        <View style={{ flex: 1, gap: 7 }}>
-          <Skeleton width={80} height={10} radius={4} color={T.surfaceAlt} />
-          <Skeleton width="85%" height={18} radius={5} color={T.surfaceAlt} />
-          <Skeleton width="55%" height={11} radius={4} color={T.surfaceAlt} />
-        </View>
-      </View>
-      <View style={styles.skelInfoRow}>
-        <Skeleton width={78} height={10} radius={4} color={T.surfaceAlt} />
-        <Skeleton width={62} height={10} radius={4} color={T.surfaceAlt} />
-        <Skeleton width={96} height={10} radius={4} color={T.surfaceAlt} />
-      </View>
-      <Skeleton width="100%" height={42} radius={9} color={T.surfaceAlt} />
-    </View>
-  </View>
-);
-
-const SkelRow = ({ chip }: { chip?: boolean }): JSX.Element => (
-  <View style={[cardStyle(), styles.skelRow]}>
-    <Skeleton width={40} height={40} radius={11} color={T.surfaceAlt} />
-    <View style={{ flex: 1, gap: 7 }}>
-      <Skeleton width="65%" height={14} radius={5} color={T.surfaceAlt} />
-      <Skeleton width="42%" height={10} radius={4} color={T.surfaceAlt} />
-    </View>
-    {chip ? <Skeleton width={64} height={20} radius={999} color={T.surfaceAlt} /> : null}
-  </View>
-);
-
-export const StuCuriosityInboxSkeleton = (): JSX.Element => (
-  <View style={styles.skelScreen}>
-    <Skeleton width={110} height={11} radius={4} color={T.surfaceAlt} />
-    <SkelAssignedCard />
-    <Skeleton width={100} height={11} radius={4} color={T.surfaceAlt} style={{ marginTop: 4 }} />
-    <SkelRow chip />
-    <Skeleton width={70} height={11} radius={4} color={T.surfaceAlt} style={{ marginTop: 4 }} />
-    <SkelRow chip />
-    <Skeleton width={132} height={11} radius={4} color={T.surfaceAlt} style={{ marginTop: 4 }} />
-    <SkelRow />
-  </View>
-);
-
 // ── inline PDF reading pane (Assessment screen's Reading tab) ──────────────
 // The live/results endpoints hand back a presigned S3 PDF, not passage text —
 // download it locally first, then render natively via react-native-pdf. Same
@@ -934,18 +884,6 @@ const styles = StyleSheet.create({
   },
   drawerBackdrop: { backgroundColor: 'rgba(18,16,14,0.5)' },
   drawerPanel: { width: '92%', maxWidth: 380, height: '100%', backgroundColor: T.bg },
-  skelScreen: { padding: 16, gap: 14 },
-  skelAssignedCard: {
-    backgroundColor: T.surface,
-    borderWidth: 1,
-    borderColor: T.line,
-    borderRadius: 16,
-    overflow: 'hidden',
-  },
-  skelAssignedStripe: { height: 5, backgroundColor: T.surfaceAlt },
-  skelHeadRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
-  skelInfoRow: { flexDirection: 'row', gap: 14 },
-  skelRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   warnToast: {
     position: 'absolute',
     left: 16,

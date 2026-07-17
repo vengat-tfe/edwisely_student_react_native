@@ -16,6 +16,7 @@ import { hideLoader, showConfirm, showLoader, showToast } from '@core/utils';
 
 import {
   Bar,
+  Chip,
   GradingCard,
   HexIcon,
   PdfReading,
@@ -350,8 +351,16 @@ export const AssessmentScreen = (): JSX.Element => {
                   Read it through, then <Text style={styles.emptyTitleItalic}>ask</Text>.
                 </Text>
                 <Text style={styles.emptyBody}>
-                  Ask up to five questions. Strong ones compare ideas or stress-test a defense.
+                  Ask up to {target} question{target !== 1 ? 's' : ''}. Strong ones compare ideas or
+                  stress-test a defense.
                 </Text>
+                <View style={styles.emptyChipsRow}>
+                  {['mechanism', 'comparison', 'defense'].map((word) => (
+                    <Chip key={word} bg={PRIMARY.soft} color={PRIMARY.ink}>
+                      + {word}
+                    </Chip>
+                  ))}
+                </View>
               </View>
             ) : null}
             {asked.map((q, i) => (
@@ -406,6 +415,7 @@ export const AssessmentScreen = (): JSX.Element => {
                   style={[
                     styles.composerSend,
                     gradeQuestion.isPending && { backgroundColor: T.line },
+                    !gradeQuestion.isPending && !draft.trim() && styles.composerSendDisabled,
                   ]}
                 >
                   {gradeQuestion.isPending ? (
@@ -517,6 +527,13 @@ const styles = StyleSheet.create({
   },
   emptyTitleItalic: { fontFamily: FONTS.serifItalic, letterSpacing: 0.3 },
   emptyBody: { fontSize: 13, color: T.muted, lineHeight: 20, marginTop: 7, textAlign: 'center' },
+  emptyChipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 14,
+  },
   composer: {
     borderTopWidth: 1,
     borderTopColor: T.line,
@@ -550,6 +567,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  composerSendDisabled: { opacity: 0.45 },
   composerHint: {
     fontSize: 11,
     fontFamily: FONTS.mono,

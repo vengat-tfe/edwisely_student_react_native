@@ -1,5 +1,7 @@
 // Submitted — acknowledgement shown right after the attempt is finalized
-// (prototype "Submitted").
+// (prototype "Submitted"). Purely a static display of the submit response's
+// own numbers — no polling for results here; the student goes to Results via
+// Activity Wall once grading is actually done.
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -35,8 +37,10 @@ export const SubmittedScreen = (): JSX.Element => {
         </View>
         <Text style={styles.title}>Submitted.</Text>
         <Text style={styles.body1}>
-          Your {asked} response{asked !== 1 ? 's have' : ' has'} been sent for evaluation. Results
-          will appear in your assessments once grading is complete.
+          {asked > 0
+            ? `Your ${asked} response${asked !== 1 ? 's have' : ' has'} been sent for evaluation. `
+            : ''}
+          Results will appear in your assessments once grading is complete.
         </Text>
 
         <View style={[cardStyle(), styles.progressCard]}>

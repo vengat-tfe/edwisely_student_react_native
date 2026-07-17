@@ -17,13 +17,13 @@ import type { StuCuriosityAssessmentStackParamList } from '../types';
 type Nav = NativeStackNavigationProp<StuCuriosityAssessmentStackParamList, 'Intro'>;
 type Route = RouteProp<StuCuriosityAssessmentStackParamList, 'Intro'>;
 
-const STEPS = [
+const buildSteps = (questionCount: number): { title: string; body: string }[] => [
   {
     title: 'Read the passage first',
     body: 'A short primer opens the assessment. Read it through before you ask.',
   },
   {
-    title: 'Ask up to 5 questions',
+    title: `Ask up to ${questionCount} question${questionCount !== 1 ? 's' : ''}`,
     body: 'Type questions that probe the idea. Strong ones compare concepts or stress-test a defense.',
   },
   {
@@ -142,7 +142,7 @@ export const IntroScreen = (): JSX.Element => {
             <Text style={styles.stepsEyebrow}>· instructions</Text>
           </View>
           <View style={{ gap: 9 }}>
-            {STEPS.map((step, i) => (
+            {buildSteps(data.question_count).map((step, i) => (
               <View key={step.title} style={[cardStyle(), styles.stepRow]}>
                 <View style={styles.stepIndex}>
                   <Text style={styles.stepIndexText}>{i + 1}</Text>
@@ -183,13 +183,15 @@ export const IntroScreen = (): JSX.Element => {
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <Touchable
-          accessibilityLabel="Start assessment"
+          accessibilityLabel={params.attempted ? 'Resume assessment' : 'Start assessment'}
           disabled={!agreed}
           onPress={() => navigation.navigate('Assessment', { assessmentId: String(data.id) })}
           style={[styles.startBtn, !agreed && styles.startBtnDisabled]}
         >
           <Icon.play size={15} color="#fff" />
-          <Text style={styles.startBtnText}>Start assessment</Text>
+          <Text style={styles.startBtnText}>
+            {params.attempted ? 'Resume assessment' : 'Start assessment'}
+          </Text>
         </Touchable>
       </View>
     </View>

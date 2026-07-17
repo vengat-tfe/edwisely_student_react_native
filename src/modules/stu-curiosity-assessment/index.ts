@@ -18,8 +18,6 @@ const stuCuriosityAssessmentModule = defineModule({
 export default stuCuriosityAssessmentModule;
 
 export type {
-  CuriosityAssessmentDetail,
-  CuriosityAssessmentSummary,
   CuriosityQuestionResult,
   CuriosityResults,
   StuCuriosityAssessmentStackParamList,

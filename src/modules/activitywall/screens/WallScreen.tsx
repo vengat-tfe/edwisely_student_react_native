@@ -288,10 +288,12 @@ export function WallScreen(): JSX.Element {
     }
     if (a.featureId === 44) {
       // Intro reads the real assessment id from route params (see
-      // stu-curiosity-assessment's IntroScreen + getAttemptPreview).
+      // stu-curiosity-assessment's IntroScreen + getAttemptPreview). `attempted`
+      // rides along too — Intro's own preview call has no notion of it, but
+      // it drives "Start" vs "Resume" on the button there.
       parent?.navigate('stu-curiosity-assessment', {
         screen: 'Intro',
-        params: { assessmentId: String(a.activityId) },
+        params: { assessmentId: String(a.activityId), attempted: a.attempted },
       });
       return;
     }
