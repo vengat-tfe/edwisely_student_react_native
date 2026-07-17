@@ -13,7 +13,7 @@ import {
 import * as DocumentPicker from 'expo-document-picker';
 
 import { Touchable } from '@core/components';
-import { showToast } from '@core/utils';
+import { showAlert, showToast } from '@core/utils';
 
 import { useAnchor } from '../anchor';
 import { Icon, type IconProps } from '../Icons';
@@ -21,8 +21,17 @@ import { FONTS, inkOn, ORANGE, ST, T, type Tone } from '../theme';
 import { MONTHS_M } from '../validation';
 import { Dropdown } from './atoms';
 
-export const ELabel = ({ children }: { children: ReactNode }): JSX.Element => (
-  <Text style={styles.eLabel}>{children}</Text>
+export const ELabel = ({
+  children,
+  required,
+}: {
+  children: ReactNode;
+  required?: boolean;
+}): JSX.Element => (
+  <Text style={styles.eLabel}>
+    {children}
+    {required ? <Text style={{ color: ST.danger }}> *</Text> : null}
+  </Text>
 );
 
 // A clean filename from a full S3 URL or path (decodes %20 etc., strips any query).
@@ -383,8 +392,16 @@ export const MFile = ({
       });
       const a = res.canceled ? undefined : res.assets[0];
       if (a) {
+        // `type: application/pdf` is only a HINT on Android — enforce PDF-only ourselves so a
+        // non-PDF can't slip through and get saved as a .pdf.
+        const isPdf =
+          /\.pdf$/i.test(a.name ?? '') && (a.mimeType == null || a.mimeType === 'application/pdf');
+        if (!isPdf) {
+          showAlert('Only PDF files can be uploaded. Please choose a PDF file.');
+          return;
+        }
         onChange(a.name);
-        onPick?.({ uri: a.uri, name: a.name, type: a.mimeType ?? 'application/pdf' });
+        onPick?.({ uri: a.uri, name: a.name, type: 'application/pdf' });
       }
     } catch {
       showToast('Could not open the file picker');
@@ -434,7 +451,7 @@ export const MFile = ({
           style={styles.attachBtn}
         >
           <Icon.plus size={12} color={T.muted} />
-          <Text style={styles.attachText}>Attach document</Text>
+          <Text style={styles.attachText}>Attach document (PDF only)</Text>
         </Touchable>
       )}
       {error ? <Text style={styles.errText}>{error}</Text> : null}

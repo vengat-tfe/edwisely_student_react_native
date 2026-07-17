@@ -118,11 +118,11 @@ export const STUDENT_PROFILE: StudentProfile = {
     ],
   },
   documents: [
-    { name: 'Admission letter', kind: 'PDF', verified: true },
-    { name: 'Class 12 marksheet', kind: 'PDF', verified: true },
-    { name: 'Transfer certificate', kind: 'PDF', verified: true },
-    { name: 'Aadhaar card', kind: 'PDF', verified: true },
-    { name: 'Income certificate', kind: 'PDF', verified: false },
+    { name: 'Admission letter', kind: 'PDF', verified: true, file: null },
+    { name: 'Class 12 marksheet', kind: 'PDF', verified: true, file: null },
+    { name: 'Transfer certificate', kind: 'PDF', verified: true, file: null },
+    { name: 'Aadhaar card', kind: 'PDF', verified: true, file: null },
+    { name: 'Income certificate', kind: 'PDF', verified: false, file: null },
   ],
   achievements: {
     level: 14,
@@ -133,12 +133,25 @@ export const STUDENT_PROFILE: StudentProfile = {
     certifications: [
       {
         name: 'NPTEL · Data Structures',
+        issuer: 'NPTEL',
         when: 'Aug 2025',
         score: 'Elite + Gold',
         file: 'NPTEL_DS.pdf',
       },
-      { name: 'AWS Cloud Practitioner', when: 'Mar 2025', score: 'Certified', file: 'AWS_CCP.pdf' },
-      { name: 'Smart India Hackathon — Finalist', when: 'Oct 2024', score: 'Top 12', file: null },
+      {
+        name: 'AWS Cloud Practitioner',
+        issuer: 'Amazon Web Services',
+        when: 'Mar 2025',
+        score: 'Certified',
+        file: 'AWS_CCP.pdf',
+      },
+      {
+        name: 'Smart India Hackathon — Finalist',
+        issuer: 'Government of India',
+        when: 'Oct 2024',
+        score: 'Top 12',
+        file: null,
+      },
     ],
     activities: [
       {
