@@ -20,4 +20,9 @@ config.resolver.extraNodeModules = {
   'react-native': path.resolve(__dirname, 'node_modules/react-native'),
 };
 
+// The Froala editor engine ships INSIDE the app bundle as `.txt` assets (offline,
+// no CDN) behind @core/components RichTextEditor. Register `.txt` as an asset
+// extension so `require('./assets/*.txt')` resolves to a bundled asset.
+config.resolver.assetExts.push('txt');
+
 module.exports = config;

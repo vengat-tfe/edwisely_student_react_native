@@ -14,16 +14,39 @@ import { Dimensions, Image, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
-import { Touchable } from '@core/components';
+import { RichHtml, Touchable, type RichHtmlColors, type RichHtmlFonts } from '@core/components';
 
 import { Icon } from './Icons';
-import { T } from './theme';
+import { FONTS, PRIMARY, T } from './theme';
 
 const KATEX = 'https://cdn.jsdelivr.net/npm/katex@0.16.9/dist';
 
-/** True when the string carries HTML tags or LaTeX — needs the WebView renderer. */
+/** True when the string carries HTML tags or LaTeX — needs a rich renderer. */
 export const isRichContent = (s: string | null | undefined): boolean =>
   !!s && (/<[a-z!/][\s\S]*?>/i.test(s) || /\$[^$]+\$/.test(s) || /\\\(|\\\[/.test(s));
+
+/** True when the string carries LaTeX math — must use the WebView+KaTeX path (RichHtml,
+ *  the native renderer, can't typeset math). HTML-without-math renders natively instead.
+ *  Errs toward the WebView (a false positive only keeps the safe math path). */
+const hasMath = (s: string): boolean =>
+  /data-latex|pr-eq|katex/i.test(s) || /\$[^$\n]+\$/.test(s) || /\\\(|\\\[/.test(s);
+
+// Tokens for the native @core RichHtml renderer (non-math content). `italic` uses the
+// bundled Instrument Serif italic (Inter ships no italic face).
+const RICH_FONTS: RichHtmlFonts = {
+  sans: FONTS.sans,
+  bold: FONTS.sansBold,
+  italic: FONTS.serifItalic,
+  mono: FONTS.mono,
+  monoBold: FONTS.monoBold,
+};
+const RICH_COLORS: RichHtmlColors = {
+  ink: T.ink,
+  muted: T.muted,
+  primary: PRIMARY,
+  line: T.line,
+  surfaceAlt: T.surfaceAlt,
+};
 
 /** Drop scripts/styles/links from faculty HTML before we inject it as innerHTML. */
 const sanitize = (html: string): string =>
@@ -73,7 +96,34 @@ export interface RichTextProps {
   pointerless?: boolean;
 }
 
+// Hybrid renderer. Math (LaTeX) content takes the WebView+KaTeX path (MathWebView, below);
+// HTML-without-math renders natively via @core RichHtml — no WebView, so it's faster,
+// offline-capable, and avoids mounting a WebView per option on exam screens. Plain content
+// renders fine through RichHtml too.
 export const RichText = ({
+  value,
+  color = T.ink,
+  fontSize = 14.5,
+  pointerless = true,
+}: RichTextProps): JSX.Element => {
+  if (!hasMath(value)) {
+    // pointerEvents mirrors the WebView path so a parent Touchable still wins the tap.
+    return (
+      <View pointerEvents={pointerless ? 'none' : 'auto'}>
+        <RichHtml
+          html={value}
+          fonts={RICH_FONTS}
+          colors={RICH_COLORS}
+          textStyle={{ color, fontSize }}
+          compact
+        />
+      </View>
+    );
+  }
+  return <MathWebView value={value} color={color} fontSize={fontSize} pointerless={pointerless} />;
+};
+
+const MathWebView = ({
   value,
   color = T.ink,
   fontSize = 14.5,
