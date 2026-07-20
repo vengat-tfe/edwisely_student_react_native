@@ -2799,10 +2799,8 @@ const AnalyticsTab = ({
           <View style={{ gap: 12 }}>
             {courseOutcomes.map((o) => (
               <View key={o.id}>
+                {/* Internal CO identifier (e.g. CO258) hidden — show only the outcome text. */}
                 <View style={styles.coRow}>
-                  <Text style={[styles.coCode, { color: tone.ink, backgroundColor: tone.soft }]}>
-                    CO{o.id}
-                  </Text>
                   <Text style={styles.coText}>{o.title}</Text>
                 </View>
               </View>
@@ -3414,13 +3412,5 @@ const styles = StyleSheet.create({
   swocDot: { width: 5, height: 5, borderRadius: 3, marginTop: 5 },
   swocText: { flex: 1, fontSize: 11.5, color: T.ink, lineHeight: 16 },
   coRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  coCode: {
-    fontSize: 9.5,
-    fontFamily: FONTS.monoBold,
-    paddingVertical: 2,
-    paddingHorizontal: 7,
-    borderRadius: 5,
-    overflow: 'hidden',
-  },
   coText: { flex: 1, fontSize: 11.5, color: T.ink, lineHeight: 16 },
 });
