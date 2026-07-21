@@ -76,6 +76,15 @@ How the wired student flow actually runs, end to end. Companion to
       screen. `auto_result 0` → no reveal (timed-out question shows the blocked "time's up" state;
       correctness only on results / never for a poll). The advance ALWAYS wins over a pending reveal,
       so the next question can never freeze the flow.
+    - **Between-questions pause** — the "Next question in Ns" countdown ticks off the SHARED metadata
+      **`reveal_ends_at`** timestamp (faculty writes it when a question locks; `tsToMillis` → `pauseLeft`
+      in `useLiveAssessment`, `Math.ceil((reveal_ends_at − now)/1000)`). NOTHING is computed locally —
+      faculty + every student read the one clock (same pattern as get-ready, per
+      `LIVE_ASSESSMENT_REVEAL_TIMING.md`). It's the SAME countdown for both the answer-reveal hold and
+      the next-question gate (one pause, never two): shown in the reveal / answered-waiting / timeout
+      footers while `pauseLeft > 0`. **Last question** → no `reveal_ends_at` → _"Wrapping up…"_ (no
+      countdown). When it hits 0 the faculty republishes with buffer 0 (`ques_published_time = now`),
+      so the next question is live immediately with no get-ready.
 11. **Render.** `name` (HTML via `RichText` / plain) + `question_image` (tap → `ImageViewer`);
     options from `questions_options` (letter, HTML/plain `name`, `option_image` tap → viewer).
 12. **Select + submit.** `select(optionId)` → **Submit**: - correctness decided **client-side** (`is_answer === 1`); - **FS answer write** `setDoc Questions/{qid}/students/{uid} { answered_at: serverTimestamp(),
