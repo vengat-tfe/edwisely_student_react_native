@@ -15,6 +15,7 @@ import {
   adaptNominationMentor,
   adaptPendingInvite,
   adaptPoolItem,
+  adaptRejectedInvites,
   adaptStudents,
 } from '../data/adapters';
 import { isGroupP, mentorMode, prDerive } from '../data/projects';
@@ -79,6 +80,7 @@ export const useProjectDetail = (id: string | null) => {
         throw new ApiError({ kind: 'notFound', status: 404, messageKey: 'errors.notFound' });
       const p = adaptDetails(raw, uid);
       p.pendingInvite = adaptPendingInvite(inv.received);
+      p.rejectedInvites = adaptRejectedInvites(inv.sent);
       // get_nominations is the mentor source ONLY for individual Student-Sourced projects.
       // Fetch it lazily (after details reveal mentoring_type) so it never fires for
       // Pool-and-Limits / faculty-mapped projects — where it 400s and the result is unused.

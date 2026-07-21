@@ -12,7 +12,7 @@ import { cardStyle } from '../components';
 import { Icon } from '../Icons';
 import type { Difficulty, Proctor } from '../types';
 import { FONTS, ORANGE, ST, T, type Tone } from '../theme';
-import { fmtT } from './compute';
+import { fmtMMSS, fmtT, fmtTheta } from './compute';
 
 // ── inline **bold** / `code` renderer ──
 const tokenize = (s: string): { t: 'b' | 'c' | 'p'; s: string }[] => {
@@ -307,17 +307,34 @@ export interface ReviewItem {
   picked: number | null;
   time: number;
   diff?: Difficulty;
+  // Adaptive-path extras (present only for the adaptive review):
+  aimedAt?: number; // theta the test aimed at for this question
+  timeSec?: number; // your time (s) — shown against the class average
+  classSec?: number; // class-average time (s) for this difficulty
 }
 const diffBg = (d: Difficulty): string =>
   d === 'Hard' ? ST.dangerSoft : d === 'Easy' ? ST.successSoft : ST.warningSoft;
 const diffFg = (d: Difficulty): string =>
   d === 'Hard' ? ST.danger : d === 'Easy' ? ST.success : '#8A5A08';
+// Time vs class average: slower (>1.25×) → warning ↑, faster (<0.75×) → tone ↓.
+const vsArrow = (t: number, c: number): string => (t > c * 1.25 ? ' ↑' : t < c * 0.75 ? ' ↓' : '');
+const vsColor = (t: number, c: number, tone: Tone): string =>
+  t > c * 1.25 ? ST.warning : t < c * 0.75 ? tone.solid : T.mutedSoft;
 
-export const ReviewTab = ({ items, tone }: { items: ReviewItem[]; tone: Tone }): JSX.Element => {
+export const ReviewTab = ({
+  items,
+  tone,
+  intro,
+}: {
+  items: ReviewItem[];
+  tone: Tone;
+  intro?: string;
+}): JSX.Element => {
   const [open, setOpen] = useState<number | null>(null);
   return (
     <View style={{ gap: 9 }}>
       <Text style={[styles.label, { marginBottom: 1 }]}>every question, your answer & the key</Text>
+      {intro ? <Text style={styles.revIntro}>{intro}</Text> : null}
       {items.map((q, i) => {
         const ua = q.picked;
         const ok = ua === q.answer;
@@ -355,6 +372,17 @@ export const ReviewTab = ({ items, tone }: { items: ReviewItem[]; tone: Tone }):
                     <View style={[styles.pill, { backgroundColor: diffBg(q.diff) }]}>
                       <Text style={[styles.pillText, { color: diffFg(q.diff) }]}>{q.diff}</Text>
                     </View>
+                  ) : null}
+                  {q.aimedAt != null ? (
+                    <Text style={styles.revAimed}>aimed at {fmtTheta(q.aimedAt)}</Text>
+                  ) : null}
+                  {q.timeSec != null && q.classSec != null ? (
+                    <Text
+                      style={[styles.revAimed, { color: vsColor(q.timeSec, q.classSec, tone) }]}
+                    >
+                      {fmtMMSS(q.timeSec)}
+                      {vsArrow(q.timeSec, q.classSec)} vs class {fmtMMSS(q.classSec)}
+                    </Text>
                   ) : null}
                   <Text style={styles.revTopic}>{q.topic}</Text>
                   {q.bloom ? (
@@ -567,6 +595,8 @@ const styles = StyleSheet.create({
   bloomPill: { paddingVertical: 1, paddingHorizontal: 6, borderRadius: 4 },
   bloomPillText: { fontSize: 9, fontFamily: FONTS.monoBold },
   revTime: { fontSize: 9.5, fontFamily: FONTS.mono, color: T.mutedSoft },
+  revAimed: { fontSize: 9.5, fontFamily: FONTS.mono, color: T.mutedSoft },
+  revIntro: { fontSize: 11.5, color: T.muted, lineHeight: 18, marginBottom: 2 },
   revBody: {
     borderTopWidth: 1,
     borderTopColor: T.lineSoft,

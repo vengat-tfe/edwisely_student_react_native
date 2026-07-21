@@ -58,10 +58,14 @@ export const FeedbackView = ({
           </View>
         </View>
 
-        {/* evaluator comments */}
+        {/* evaluator comments — fall back to "NA" when the grade carries no comment */}
         <View style={[styles.card, { backgroundColor: PT.soft, borderColor: `${PT.solid}33` }]}>
           <Eyebrow color={PT.ink}>Evaluator comments</Eyebrow>
-          <Text style={styles.comments}>{sub.feedback}</Text>
+          {sub.feedback?.trim() ? (
+            <Text style={styles.comments}>{sub.feedback}</Text>
+          ) : (
+            <Text style={[styles.comments, styles.commentsEmpty]}>NA</Text>
+          )}
         </View>
 
         {/* rubric breakdown */}
@@ -122,7 +126,9 @@ export const FeedbackView = ({
         {sub.text ? (
           <View>
             <Eyebrow style={{ marginBottom: 9 }}>Your written submission</Eyebrow>
-            <View style={[styles.card, { padding: 16 }]}>
+            {/* Snug vertical padding — the WebView content now hugs its box (see
+                RichTextView), so a smaller top/bottom inset reads clean, not empty. */}
+            <View style={[styles.card, { paddingVertical: 13, paddingHorizontal: 16 }]}>
               {/* Response is stored as HTML (rich text) — render it (plain text renders too). */}
               <RichTextView html={sub.text} />
             </View>
@@ -158,6 +164,9 @@ const styles = StyleSheet.create({
   marksMax: { fontSize: 15, color: T.mutedSoft },
   marksLabel: { fontSize: 12, color: T.muted },
   comments: { fontSize: 13.5, color: T.ink, lineHeight: 22, marginTop: 7 },
+  // "NA" placeholder when there's no evaluator comment — muted + italic so it reads as
+  // "nothing here", not an actual one-word remark.
+  commentsEmpty: { color: T.muted, fontStyle: 'italic' },
   rubricHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 9 },
   rubricCriterion: { flex: 1, fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   rubricWeight: { fontSize: 11, fontFamily: FONTS.monoBold, color: T.mutedSoft },

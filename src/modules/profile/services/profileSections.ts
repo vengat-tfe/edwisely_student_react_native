@@ -127,7 +127,7 @@ const projInput = (p: Project): ProjectInput => ({
   description: ne(p.bullets.filter(Boolean).join('\n')),
   tech_stack: (p.tech ?? '').trim(),
   link: (p.link ?? '').trim(),
-  // The project form has no date / company / location inputs; API requires the dates.
+  // The project form has no date inputs; company / location are unused legacy fields.
   from_date: ne(undefined),
   to: ne(undefined),
   company: '',
@@ -144,7 +144,7 @@ const awardInput = (a: Award): AchievementInput => ({
 });
 const certInput = (c: Certification): CertificationInput => ({
   title: ne(c.name),
-  issuing_organization: ne(c.name),
+  issuing_organization: ne(c.issuer),
   issue_date: ne(c.when),
   score: ne(c.score),
   description: ne(c.score, c.name),
@@ -281,8 +281,11 @@ export const saveLanguages = async (orig: Language[], next: Language[]): Promise
   return undefined;
 };
 
-// Skills are grouped by category in the UI; flatten to a single id-keyed list.
-const flatSkills = (groups: SkillGroup[]): SkillItem[] => groups.flatMap((g) => g.items);
+// Skills are grouped by category in the UI; flatten to a single id-keyed list, keeping each
+// item's group category (needed so a NEW custom skill is filed under its category, not "Other").
+type FlatSkill = SkillItem & { category: string };
+const flatSkills = (groups: SkillGroup[]): FlatSkill[] =>
+  groups.flatMap((g) => g.items.map((item) => ({ ...item, category: g.category })));
 export const saveSkills = async (orig: SkillGroup[], next: SkillGroup[]): Promise<unknown> => {
   const origItems = flatSkills(orig);
   const nextItems = flatSkills(next).filter((s) => (s.name || '').trim());
@@ -290,7 +293,7 @@ export const saveSkills = async (orig: SkillGroup[], next: SkillGroup[]): Promis
   const calls: Promise<unknown>[] = [];
   if (added.length) {
     // A new skill that matches the master list is added instantly by skill_id;
-    // anything else is a custom skill the backend queues for admin approval.
+    // anything else is a custom skill (added with its category) the backend queues for review.
     const masters = await profileApi.listAllSkills();
     const matchId = (name: string): number | undefined =>
       masters.find((m) => m.name.toLowerCase() === name.toLowerCase())?.id;
@@ -301,7 +304,9 @@ export const saveSkills = async (orig: SkillGroup[], next: SkillGroup[]): Promis
     if (master.length) calls.push(profileWriteApi.addStudentSkills(master));
     if (custom.length) {
       calls.push(
-        profileWriteApi.addCustomSkill(custom.map((s) => ({ name: s.name, level: s.level }))),
+        profileWriteApi.addCustomSkill(
+          custom.map((s) => ({ name: s.name, level: s.level, category: s.category || 'Other' })),
+        ),
       );
       // Custom skills don't appear until an admin approves them — tell the user.
       showToast(
@@ -313,6 +318,6 @@ export const saveSkills = async (orig: SkillGroup[], next: SkillGroup[]): Promis
     calls.push(
       profileWriteApi.updateStudentSkills(updated.map((s) => ({ id: s.id!, level: s.level }))),
     );
-  removed.forEach((id) => calls.push(profileWriteApi.removeStudentSkills(id)));
+  if (removed.length) calls.push(profileWriteApi.removeStudentSkills(removed));
   return runAll(calls);
 };

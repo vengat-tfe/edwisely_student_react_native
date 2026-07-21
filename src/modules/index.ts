@@ -21,6 +21,7 @@ import courseModule from '@modules/course';
 import dashboardModule from '@modules/dashboard';
 import discussionsModule from '@modules/discussions';
 import gocodeModule from '@modules/gocode';
+import liveInteractiveTeachingModule from '@modules/live-interactive-teaching';
 import helpModule from '@modules/help';
 import outcomesModule from '@modules/outcomes';
 import personalityModule from '@modules/personality';
@@ -29,6 +30,7 @@ import practiceTestsModule from '@modules/practice-tests';
 import profileModule from '@modules/profile';
 import projectsModule from '@modules/projects';
 import sampleModule from '@modules/sample';
+import stuCuriosityAssessmentModule from '@modules/stu-curiosity-assessment';
 import subjectiveModule from '@modules/subjective';
 import timetableModule from '@modules/timetable';
 
@@ -56,8 +58,10 @@ export const ALL_MODULES: ModuleDefinition[] = [
   assessmentsModule,
   codingAssessmentModule,
   activitywallModule,
+  liveInteractiveTeachingModule,
   helpModule,
   practiceTestsModule,
   discussionsModule,
+  stuCuriosityAssessmentModule,
   sampleModule,
 ];

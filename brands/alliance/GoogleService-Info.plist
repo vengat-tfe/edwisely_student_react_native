@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>ANDROID_CLIENT_ID</key>
+	<string>1042030850549-1pqo3n2sq97nvrs8m3rusl4pga299nrv.apps.googleusercontent.com</string>
+	<key>API_KEY</key>
+	<string>AIzaSyB5QHMAu4hNrNlkJsI_17e2pBQjMqXvUYU</string>
+	<key>GCM_SENDER_ID</key>
+	<string>1042030850549</string>
+	<key>PLIST_VERSION</key>
+	<string>1</string>
+	<key>BUNDLE_ID</key>
+	<string>com.edwisely.alliance.collegestudent</string>
+	<key>PROJECT_ID</key>
+	<string>edwisely-college-student</string>
+	<key>STORAGE_BUCKET</key>
+	<string>edwisely-college-student.firebasestorage.app</string>
+	<key>IS_ADS_ENABLED</key>
+	<false></false>
+	<key>IS_ANALYTICS_ENABLED</key>
+	<false></false>
+	<key>IS_APPINVITE_ENABLED</key>
+	<true></true>
+	<key>IS_GCM_ENABLED</key>
+	<true></true>
+	<key>IS_SIGNIN_ENABLED</key>
+	<true></true>
+	<key>GOOGLE_APP_ID</key>
+	<string>1:1042030850549:ios:e04b863f80523792bfb0bc</string>
+	<key>DATABASE_URL</key>
+	<string>https://edwisely-college-student.firebaseio.com</string>
+</dict>
+</plist>

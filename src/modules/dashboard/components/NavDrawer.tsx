@@ -67,15 +67,12 @@ const GROUPS: NavGroup[] = [
     label: 'Engage',
     icon: Icon.play,
     items: [
-      { label: 'Discussions', icon: Icon.chat, k: 'discussions' },
-      {
-        label: 'Live interactive learning',
-        icon: Icon.layers,
-        k: 'live-interactive',
-        m: soon('Live interactive learning'),
-      },
-      { label: 'Live survey', icon: Icon.barChart, k: 'live-survey', m: soon('Live survey') },
-      { label: 'Live class', icon: Icon.video, k: 'live-class', m: soon('Live class') },
+      { label: 'Discussions', icon: Icon.chat, k: 'discussions', m: soon('Discussions') },
+      // All three open Live Interactive Teaching at JoinSession (code/QR entry) — see the ROUTE
+      // note in HomeScreen; the entered code decides survey vs. class, not the menu item.
+      { label: 'Live interactive learning', icon: Icon.layers, k: 'live-interactive' },
+      { label: 'Live survey', icon: Icon.barChart, k: 'live-survey' },
+      { label: 'Live class', icon: Icon.video, k: 'live-class' },
       { label: 'Projects', icon: Icon.grid, k: 'projects' },
       { label: 'Play & Learn', icon: Icon.play, k: 'play', m: soon('Play & Learn') },
       { label: 'Mentorship', icon: Icon.users, k: 'mentorship', m: soon('Mentorship') },

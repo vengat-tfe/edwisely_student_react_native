@@ -34,6 +34,10 @@ export const courseKeys = {
   practice: (csmId: number) => [...courseKeys.all, 'practice', csmId] as const,
   tasks: (csmId: number, semesterId?: number) =>
     [...courseKeys.all, 'tasks', csmId, semesterId ?? 0] as const,
+  // Prefix (semester-agnostic) — for invalidation: the query is registered under the
+  // student's real semester, so `tasks(csmId)` (→ semester 0) would NOT match it.
+  // A partial prefix key matches the tasks query for ANY semester (SGC-20).
+  tasksFor: (csmId: number) => [...courseKeys.all, 'tasks', csmId] as const,
   analytics: (csmId: number, sectionId: number) =>
     [...courseKeys.all, 'analytics', csmId, sectionId] as const,
   planned: ['course', 'planned'] as const,

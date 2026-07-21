@@ -1,8 +1,9 @@
 // Résumé builder (1:1 with the prototype): list → template → sections → preview.
 // "Download PDF" generates a real PDF via expo-print and shares it (expo-sharing),
 // replacing the prototype's mocked download.
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  ActivityIndicator,
   BackHandler,
   KeyboardAvoidingView,
   Platform,
@@ -14,6 +15,7 @@ import {
 } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import * as Print from 'expo-print';
+import Pdf from 'react-native-pdf';
 
 import { Skeleton, Touchable } from '@core/components';
 import { showConfirm, showToast } from '@core/utils';
@@ -52,10 +54,11 @@ const TEMPLATES: Template[] = [
   },
 ];
 
-// Join only the parts that hold a real value — drops '', '—' and whitespace so the
-// résumé preview / PDF never show blank lines, stray "·" or "— – —". (BG_040 / BG_042)
+// Join only the parts that hold a real value — drops '', whitespace and any dash-only
+// placeholder ('—', '-', '---', '– –') so the résumé preview / PDF never show blank
+// lines, stray "·", "— – —", or a "---" timeline for a dateless entry.
 const joinR = (parts: (string | undefined)[], sep: string): string =>
-  parts.filter((v): v is string => !!v && v !== '—' && v.trim() !== '').join(sep);
+  parts.filter((v): v is string => !!v && v.trim() !== '' && !/^[-–—\s]+$/u.test(v)).join(sep);
 
 interface Section {
   k: string;
@@ -94,6 +97,7 @@ export const ResumeBuilder = ({
   // (the reported freeze-on-open). Fall back to empty so the builder always opens.
   const flatSkills = (P.skillGroups ?? []).flatMap((g) => g.items ?? []);
   const SECTIONS: Section[] = [
+    { k: 'contact', label: 'Contact (email, phone, links)', items: null },
     { k: 'summary', label: 'Summary', items: null },
     { k: 'skills', label: 'Skills', items: flatSkills.map((s) => s.name) },
     {
@@ -134,17 +138,50 @@ export const ResumeBuilder = ({
   // one — so each template keeps its own saved version. (BG_052)
   const [savedTpl, setSavedTpl] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [savedMsg, setSavedMsg] = useState('');
-
+  // New-résumé flow: on reaching preview we auto-generate the backend PDF (which also
+  // creates the row as a DRAFT) and show it. `autoFlow` gates this so opening an EXISTING
+  // résumé keeps the in-app preview and never re-flips its saved/draft status.
+  // Init TRUE when the builder opens straight on the template step (no saved résumés yet) —
+  // that's the new-résumé flow, but startNew() (which sets autoFlow) is skipped in that case.
+  const [autoFlow, setAutoFlow] = useState(!resumes.length);
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pvLoading, setPvLoading] = useState(false);
+  const [pvFailed, setPvFailed] = useState(false);
+  // Bumping this re-runs the preview generation (used by the manual Retry button).
+  const [retryTick, setRetryTick] = useState(0);
+  // The backend row created just to render the preview PDF. It is PROVISIONAL until the
+  // user explicitly taps Save draft / Save résumé — abandoning the preview deletes it, so
+  // nothing is auto-saved to Drafts. A ref (not state) so back/close handlers read the
+  // latest id without stale closures.
+  const provisionalRef = useRef<number | null>(null);
+  // Whether the current preview is EDITING an existing résumé (vs creating a new one), and
+  // that résumé's original status. Editing regenerates the PDF but PRESERVES the status
+  // (a saved résumé stays saved) and is never provisional (never deleted on abandon).
+  const editRef = useRef<{ editing: boolean; status: 'saved' | 'draft' }>({
+    editing: false,
+    status: 'draft',
+  });
+  // Delete the provisional preview row (if any) — used when abandoning without saving.
+  const discardProvisional = (): void => {
+    if (provisionalRef.current != null) {
+      void onDelete(provisionalRef.current);
+      provisionalRef.current = null;
+    }
+  };
+  const closeBuilder = (): void => {
+    discardProvisional();
+    onClose();
+  };
   // ⚠️ PLATFORM: Android hardware back closes the overlay (parity with the native
   // Modal's onRequestClose). iOS has no hardware back, so this is a no-op there.
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      onClose();
+      closeBuilder();
       return true;
     });
     return () => sub.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onClose]);
 
   const T2 = TEMPLATES.find((t) => t.k === tpl) ?? TEMPLATES[0]!;
@@ -204,16 +241,27 @@ export const ResumeBuilder = ({
   };
 
   const startNew = (): void => {
+    discardProvisional();
+    editRef.current = { editing: false, status: 'draft' };
     setResumeId(null);
     setSavedTpl(null);
-    setName('');
     setTpl('classic');
+    setName(''); // name is mandatory — the user types it at the preview step before saving
     setOn(new Set(SECTIONS.map((s) => s.k)));
+    setAutoFlow(true);
+    setPdfUrl(null);
+    setPvFailed(false);
     setStep('template');
   };
   const openExisting = (r: ResumeEntry): void => {
     setResumeId(r.resumeId ?? null);
     setName(r.name);
+    // editing an existing résumé: also load the backend template PDF at preview, but
+    // preserve its saved/draft status and never treat it as provisional (don't delete it).
+    editRef.current = { editing: true, status: r.status };
+    setAutoFlow(true);
+    setPdfUrl(null);
+    setPvFailed(false);
     const t = TEMPLATES.find((x) => x.label === r.template);
     if (t) setTpl(t.k);
     // Remember this résumé's template so re-saving with the same template updates it, but
@@ -223,6 +271,7 @@ export const ResumeBuilder = ({
     const sel = r.selection;
     if (sel) {
       const onKeys = new Set<string>();
+      if (sel.include_contact) onKeys.add('contact');
       if (sel.include_summary) onKeys.add('summary');
       if (sel.include_skills) onKeys.add('skills');
       if (sel.include_experience) onKeys.add('experience');
@@ -247,7 +296,9 @@ export const ResumeBuilder = ({
         achievements: picks(sel.achievement_ids, P.achievements.awards, false),
       });
     }
-    setStep('preview');
+    // Land on the toggle (sections) step with the last-saved selection restored, so the user
+    // can adjust what's included and then see those edits reflected in the preview.
+    setStep('sections');
   };
   const removeResume = (r: ResumeEntry): void => {
     if (r.resumeId == null) return;
@@ -280,6 +331,7 @@ export const ResumeBuilder = ({
       .filter((v): v is number => v != null);
   const buildSelection = (): string =>
     JSON.stringify({
+      include_contact: has('contact'),
       include_summary: has('summary'),
       include_education: has('education'),
       education_ids: selIds('education', P.education),
@@ -322,21 +374,104 @@ export const ResumeBuilder = ({
     return forkNew ? undefined : (resumeId ?? undefined);
   };
 
+  // New-résumé flow: reaching the preview auto-generates the backend PDF for the chosen
+  // template (Classic/Minimal). generateResume also creates the row as a DRAFT, so the
+  // résumé "goes to draft" automatically; Save then promotes it to Saved. Only regenerates
+  // when the template/selection changed. Existing résumés (autoFlow=false) keep the in-app
+  // preview and are never re-generated (so their saved/draft status is untouched).
+  useEffect(() => {
+    if (step !== 'preview' || !autoFlow) return;
+    // Regenerate on EVERY preview entry (and manual retry) — always call the backend so the
+    // template PDF is freshly built for the current data/selection.
+    let cancelled = false;
+    void (async () => {
+      setPvLoading(true);
+      setPvFailed(false);
+      let rid = persistId();
+      let url: string | undefined;
+      // The backend PDF step is flaky (sometimes returns 200 with no pdf_url, or a transient
+      // 500) — retry a few times, REUSING the row we just created (rid) so we never spawn
+      // duplicate drafts. First success with a pdf_url wins.
+      for (let attempt = 0; attempt < 3 && !url && !cancelled; attempt++) {
+        try {
+          const res = await onPersist({
+            resumeId: rid,
+            templateId: resolveTemplateId(),
+            title: name.trim() || `${T2.label} résumé`,
+            selection: buildSelection(),
+            // new → draft; editing → keep the résumé's original status (don't un-save it).
+            draft: editRef.current.editing ? editRef.current.status === 'draft' : true,
+          });
+          rid = res?.resumeId ?? rid;
+          url = res?.pdfUrl;
+        } catch {
+          // keep retrying; a transient failure often succeeds on the next attempt
+        }
+        if (!url && attempt < 2) await new Promise((r) => setTimeout(r, 1000));
+      }
+      if (cancelled) return;
+      if (rid != null) setResumeId(rid);
+      // Only a NEW résumé's preview row is provisional (deleted on abandon). An existing
+      // résumé being edited must never be deleted.
+      if (!editRef.current.editing) provisionalRef.current = rid ?? provisionalRef.current;
+      setSavedTpl(tpl);
+      // Download the generated PDF to a LOCAL file and render that — react-native-pdf renders
+      // a local file far more reliably than a remote S3 URL (some URLs fail to load remotely).
+      // Unique filename per generation so a template switch never shows a stale cached PDF.
+      let localUri: string | null = null;
+      if (url) {
+        for (let attempt = 0; attempt < 2 && !localUri && !cancelled; attempt++) {
+          try {
+            const dest = `${FileSystem.cacheDirectory}resume-preview-${tpl}-${Date.now()}.pdf`;
+            const dl = await FileSystem.downloadAsync(url, dest);
+            if (!cancelled && dl.status === 200) localUri = dl.uri;
+          } catch {
+            // retry once — a transient download hiccup shouldn't kill the preview
+          }
+          if (!localUri && attempt < 1) await new Promise((r) => setTimeout(r, 700));
+        }
+      }
+      if (cancelled) return;
+      setPdfUrl(localUri);
+      setPvFailed(!localUri);
+      setPvLoading(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, autoFlow, tpl, on, pick, retryTick]);
+
+  // Manual "Retry" — re-run the preview generation on demand.
+  const retryPreview = (): void => {
+    setPvFailed(false);
+    setRetryTick((t) => t + 1);
+  };
+
   const persist = async (status: 'saved' | 'draft'): Promise<void> => {
     if (saving) return;
+    // a résumé must be named before it can be saved.
+    if (!name.trim()) {
+      showToast('Please name your résumé first');
+      return;
+    }
     setSaving(true);
     try {
       const res = await onPersist({
         resumeId: persistId(),
         templateId: resolveTemplateId(),
-        title: name.trim() || 'My Resume',
+        title: name.trim(),
         selection: buildSelection(),
         draft: status === 'draft',
       });
       if (res?.resumeId != null) setResumeId(res.resumeId);
       setSavedTpl(tpl);
-      setSavedMsg(status === 'draft' ? 'Saved to drafts' : 'Résumé saved');
-      setTimeout(() => setSavedMsg(''), 2200);
+      // explicitly saved now (draft or final) — no longer provisional, so don't delete it.
+      provisionalRef.current = null;
+      // after a successful save, return to the résumé list (toast carries the
+      // confirmation since the inline preview message is left behind on navigation).
+      showToast(status === 'draft' ? 'Saved to drafts' : 'Résumé saved');
+      setStep('list');
     } catch {
       // failure already surfaced via the global error popup
     } finally {
@@ -380,8 +515,10 @@ export const ResumeBuilder = ({
       // Save to a real device location (Android: chosen folder / Downloads via SAF;
       // iOS: Save to Files). Shared with the document preview so downloads behave the
       // same everywhere — never a browser redirect. (BG_046)
-      const ok = await saveLocalFile(uri, fileName, 'application/pdf');
-      showToast(ok ? 'Saved to your device' : 'Download was cancelled');
+      const saveRes = await saveLocalFile(uri, fileName, 'application/pdf');
+      // Confirmed Android save only; iOS ('shared') hands off to the share sheet.
+      if (saveRes === 'saved') showToast('Saved to your device');
+      else if (saveRes === false) showToast('Download was cancelled');
     } catch {
       showToast('Could not download the PDF');
     } finally {
@@ -424,7 +561,10 @@ export const ResumeBuilder = ({
               {step === 'template' && resumes.length > 0 ? (
                 <Touchable
                   accessibilityLabel="Back"
-                  onPress={() => setStep('list')}
+                  onPress={() => {
+                    discardProvisional();
+                    setStep('list');
+                  }}
                   style={styles.hBtn}
                 >
                   <Icon.chevronLeft size={15} color={T.muted} />
@@ -436,7 +576,7 @@ export const ResumeBuilder = ({
                 </Text>
                 <Text style={styles.hSub}>{headSub}</Text>
               </View>
-              <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.hBtn}>
+              <Touchable accessibilityLabel="Close" onPress={closeBuilder} style={styles.hBtn}>
                 <Icon.x size={15} color={T.muted} />
               </Touchable>
             </View>
@@ -703,196 +843,233 @@ export const ResumeBuilder = ({
               ) : null}
 
               {step === 'preview' ? (
-                <View style={styles.preview}>
-                  <View style={[styles.pvHead, { borderBottomColor: AC.solid }]}>
-                    <Text
-                      style={[
-                        styles.pvName,
-                        T2.serif ? [{ fontFamily: FONTS.serif }, serifBold('#1A1622')] : null,
-                      ]}
-                    >
-                      {P.identity.name}
-                    </Text>
-                    <Text style={styles.pvContact}>
-                      {joinR([P.contact.collegeEmail, P.contact.phone], ' · ')}
-                    </Text>
-                    {joinR([P.links.github, P.links.linkedin], ' · ') ? (
-                      <Text style={[styles.pvLinks, { color: AC.ink }]}>
-                        {joinR([P.links.github, P.links.linkedin], ' · ')}
-                      </Text>
-                    ) : null}
-                  </View>
-                  {has('summary') && joinR([P.summary], '') ? (
-                    <PvBlock title="Summary" ink={AC.ink}>
-                      <Text style={styles.pvBody}>{P.summary}</Text>
-                    </PvBlock>
+                <>
+                  {/* New-résumé flow: show the backend-generated template PDF. */}
+                  {autoFlow && pvLoading ? (
+                    <View style={styles.pdfCenter}>
+                      <ActivityIndicator color={AC.solid} />
+                      <Text style={styles.pdfMsg}>Generating your {T2.label} résumé…</Text>
+                    </View>
                   ) : null}
-                  {has('skills') && selCount('skills') > 0 ? (
-                    <PvBlock title="Skills" ink={AC.ink}>
-                      <View style={styles.pvChips}>
-                        {keep('skills', flatSkills).map((s, i) => (
-                          <Text key={i} style={[styles.pvChip, { backgroundColor: AC.soft }]}>
-                            {s.name}
+                  {autoFlow && !pvLoading && pdfUrl && !pvFailed ? (
+                    <View style={styles.pdfWrap}>
+                      <Pdf
+                        source={{ uri: pdfUrl, cache: true }}
+                        style={styles.pdf}
+                        onError={() => setPvFailed(true)}
+                      />
+                    </View>
+                  ) : null}
+                  {/* Existing résumé, or a graceful fallback if the PDF couldn't load. */}
+                  {!autoFlow || (!pvLoading && (!pdfUrl || pvFailed)) ? (
+                    <>
+                      {autoFlow && pvFailed ? (
+                        <View style={styles.retryRow}>
+                          <Text
+                            style={[styles.pdfMsg, { flex: 1, marginBottom: 0, textAlign: 'left' }]}
+                          >
+                            Couldn’t generate the template PDF — showing a quick preview.
                           </Text>
-                        ))}
+                          <Touchable
+                            accessibilityLabel="Retry generating the PDF"
+                            onPress={retryPreview}
+                            style={[styles.retryBtn, { borderColor: AC.solid }]}
+                          >
+                            <Text style={[styles.retryText, { color: AC.ink }]}>Retry</Text>
+                          </Touchable>
+                        </View>
+                      ) : null}
+                      <View style={styles.preview}>
+                        <View style={[styles.pvHead, { borderBottomColor: AC.solid }]}>
+                          <Text
+                            style={[
+                              styles.pvName,
+                              T2.serif ? [{ fontFamily: FONTS.serif }, serifBold('#1A1622')] : null,
+                            ]}
+                          >
+                            {P.identity.name}
+                          </Text>
+                          {has('contact') ? (
+                            <Text style={styles.pvContact}>
+                              {joinR([P.contact.collegeEmail, P.contact.phone], ' · ')}
+                            </Text>
+                          ) : null}
+                          {has('contact') && joinR([P.links.github, P.links.linkedin], ' · ') ? (
+                            <Text style={[styles.pvLinks, { color: AC.ink }]}>
+                              {joinR([P.links.github, P.links.linkedin], ' · ')}
+                            </Text>
+                          ) : null}
+                        </View>
+                        {has('summary') && joinR([P.summary], '') ? (
+                          <PvBlock title="Summary" ink={AC.ink}>
+                            <Text style={styles.pvBody}>{P.summary}</Text>
+                          </PvBlock>
+                        ) : null}
+                        {has('skills') && selCount('skills') > 0 ? (
+                          <PvBlock title="Skills" ink={AC.ink}>
+                            <View style={styles.pvChips}>
+                              {keep('skills', flatSkills).map((s, i) => (
+                                <Text key={i} style={[styles.pvChip, { backgroundColor: AC.soft }]}>
+                                  {s.name}
+                                </Text>
+                              ))}
+                            </View>
+                          </PvBlock>
+                        ) : null}
+                        {has('experience') && selCount('experience') > 0 ? (
+                          <PvBlock title="Experience" ink={AC.ink}>
+                            {keep('experience', P.experience).map((e, i) => (
+                              <View key={i} style={{ marginBottom: 6 }}>
+                                <Text style={styles.pvItemTitle} numberOfLines={2}>
+                                  {joinR([e.role, e.org], ' · ')}
+                                </Text>
+                                {joinR([joinR([e.from, e.to], ' – '), e.location], ' · ') ? (
+                                  <Text style={styles.pvItemMeta}>
+                                    {joinR([joinR([e.from, e.to], ' – '), e.location], ' · ')}
+                                  </Text>
+                                ) : null}
+                                {(e.bullets ?? []).map((b, bi) => (
+                                  <Text key={bi} style={styles.pvBullet}>
+                                    • {b}
+                                  </Text>
+                                ))}
+                              </View>
+                            ))}
+                          </PvBlock>
+                        ) : null}
+                        {has('projects') && selCount('projects') > 0 ? (
+                          <PvBlock title="Projects" ink={AC.ink}>
+                            {keep('projects', P.projects).map((pr, i) => (
+                              <View key={i} style={{ marginBottom: 6 }}>
+                                <Text style={styles.pvItemTitle} numberOfLines={2}>
+                                  {pr.name}
+                                  {pr.tech && pr.tech !== '—' ? (
+                                    <Text style={styles.pvItemMeta}> · {pr.tech}</Text>
+                                  ) : null}
+                                </Text>
+                                {(pr.bullets ?? []).map((b, bi) => (
+                                  <Text key={bi} style={styles.pvBullet}>
+                                    • {b}
+                                  </Text>
+                                ))}
+                              </View>
+                            ))}
+                          </PvBlock>
+                        ) : null}
+                        {has('education') && selCount('education') > 0 ? (
+                          <PvBlock title="Education" ink={AC.ink}>
+                            {keep('education', P.education).map((e, i) => (
+                              <View key={i} style={{ marginBottom: 4 }}>
+                                <Text style={styles.pvItemTitle} numberOfLines={2}>
+                                  {e.institution}
+                                </Text>
+                                {joinR([e.detail, e.meta, e.period], ' · ') ? (
+                                  <Text style={styles.pvItemMeta}>
+                                    {joinR([e.detail, e.meta, e.period], ' · ')}
+                                  </Text>
+                                ) : null}
+                              </View>
+                            ))}
+                          </PvBlock>
+                        ) : null}
+                        {has('certs') && selCount('certs') > 0 ? (
+                          <PvBlock title="Certifications" ink={AC.ink}>
+                            {keep('certs', P.achievements.certifications).map((c, i) => (
+                              <Text key={i} style={styles.pvBullet}>
+                                • {joinR([c.name, c.score, c.when], ' — ')}
+                              </Text>
+                            ))}
+                          </PvBlock>
+                        ) : null}
+                        {has('achievements') && selCount('achievements') > 0 ? (
+                          <PvBlock title="Achievements" ink={AC.ink}>
+                            {keep('achievements', P.achievements.awards).map((a, i) => (
+                              <Text key={i} style={styles.pvBullet}>
+                                • {joinR([a.title, a.org, a.year], ' — ')}
+                              </Text>
+                            ))}
+                          </PvBlock>
+                        ) : null}
                       </View>
-                    </PvBlock>
+                    </>
                   ) : null}
-                  {has('experience') && selCount('experience') > 0 ? (
-                    <PvBlock title="Experience" ink={AC.ink}>
-                      {keep('experience', P.experience).map((e, i) => (
-                        <View key={i} style={{ marginBottom: 6 }}>
-                          <Text style={styles.pvItemTitle} numberOfLines={2}>
-                            {joinR([e.role, e.org], ' · ')}
-                          </Text>
-                          {joinR([joinR([e.from, e.to], ' – '), e.location], ' · ') ? (
-                            <Text style={styles.pvItemMeta}>
-                              {joinR([joinR([e.from, e.to], ' – '), e.location], ' · ')}
-                            </Text>
-                          ) : null}
-                          {(e.bullets ?? []).map((b, bi) => (
-                            <Text key={bi} style={styles.pvBullet}>
-                              • {b}
-                            </Text>
-                          ))}
-                        </View>
-                      ))}
-                    </PvBlock>
-                  ) : null}
-                  {has('projects') && selCount('projects') > 0 ? (
-                    <PvBlock title="Projects" ink={AC.ink}>
-                      {keep('projects', P.projects).map((pr, i) => (
-                        <View key={i} style={{ marginBottom: 6 }}>
-                          <Text style={styles.pvItemTitle} numberOfLines={2}>
-                            {pr.name}
-                            {pr.tech && pr.tech !== '—' ? (
-                              <Text style={styles.pvItemMeta}> · {pr.tech}</Text>
-                            ) : null}
-                          </Text>
-                          {(pr.bullets ?? []).map((b, bi) => (
-                            <Text key={bi} style={styles.pvBullet}>
-                              • {b}
-                            </Text>
-                          ))}
-                        </View>
-                      ))}
-                    </PvBlock>
-                  ) : null}
-                  {has('education') && selCount('education') > 0 ? (
-                    <PvBlock title="Education" ink={AC.ink}>
-                      {keep('education', P.education).map((e, i) => (
-                        <View key={i} style={{ marginBottom: 4 }}>
-                          <Text style={styles.pvItemTitle} numberOfLines={2}>
-                            {e.institution}
-                          </Text>
-                          {joinR([e.detail, e.meta, e.period], ' · ') ? (
-                            <Text style={styles.pvItemMeta}>
-                              {joinR([e.detail, e.meta, e.period], ' · ')}
-                            </Text>
-                          ) : null}
-                        </View>
-                      ))}
-                    </PvBlock>
-                  ) : null}
-                  {has('certs') && selCount('certs') > 0 ? (
-                    <PvBlock title="Certifications" ink={AC.ink}>
-                      {keep('certs', P.achievements.certifications).map((c, i) => (
-                        <Text key={i} style={styles.pvBullet}>
-                          • {joinR([c.name, c.score, c.when], ' — ')}
-                        </Text>
-                      ))}
-                    </PvBlock>
-                  ) : null}
-                  {has('achievements') && selCount('achievements') > 0 ? (
-                    <PvBlock title="Achievements" ink={AC.ink}>
-                      {keep('achievements', P.achievements.awards).map((a, i) => (
-                        <Text key={i} style={styles.pvBullet}>
-                          • {joinR([a.title, a.org, a.year], ' — ')}
-                        </Text>
-                      ))}
-                    </PvBlock>
-                  ) : null}
-                </View>
+                </>
               ) : null}
             </ScrollView>
 
-            {/* footer */}
-            <View style={styles.footer}>
-              {step === 'list' ? (
-                <SolidButton
-                  label="New résumé"
-                  onPress={startNew}
-                  leadingIcon={Icon.plus}
-                  height={46}
-                  fontSize={14.5}
-                />
-              ) : null}
-              {step === 'template' ? (
-                <SolidButton
-                  label="Choose what to include"
-                  tone={AC}
-                  onPress={() => setStep('sections')}
-                  trailingIcon={Icon.arrowRight}
-                  height={46}
-                  fontSize={14.5}
-                />
-              ) : null}
-              {step === 'sections' ? (
-                <SolidButton
-                  label="Preview résumé"
-                  tone={AC}
-                  disabled={on.size === 0}
-                  onPress={() => setStep('preview')}
-                  trailingIcon={Icon.arrowRight}
-                  height={46}
-                  fontSize={14.5}
-                />
-              ) : null}
-              {step === 'preview' ? (
-                <View style={{ gap: 9 }}>
-                  {savedMsg ? (
-                    <View style={styles.savedMsg}>
-                      <Icon.check size={13} color={ST.success} />
-                      <Text style={styles.savedText}>{savedMsg}</Text>
-                    </View>
-                  ) : null}
-                  <View style={styles.saveRowBox}>
-                    <TextInput
-                      value={name}
-                      onChangeText={setName}
-                      placeholder="Name this résumé (e.g. SDE Internship)"
-                      placeholderTextColor={T.mutedSoft}
-                      style={styles.nameInput}
-                    />
-                    <Touchable
-                      accessibilityLabel="Save draft"
-                      onPress={() => void persist('draft')}
-                      style={styles.draftBtnSm}
-                    >
-                      <Text style={styles.draftText}>Save draft</Text>
-                    </Touchable>
-                    <Touchable
-                      accessibilityLabel="Save"
-                      onPress={() => void persist('saved')}
-                      style={[styles.saveBtnSm, { backgroundColor: AC.solid }]}
-                    >
-                      <Icon.check size={13} color={inkOn(AC.solid)} />
-                      <Text style={[styles.saveBtnSmText, { color: inkOn(AC.solid) }]}>
-                        {saving ? 'Saving…' : 'Save'}
-                      </Text>
-                    </Touchable>
-                  </View>
+            {/* footer — hidden on the list step (the "Create a new résumé" card covers it) */}
+            {step !== 'list' ? (
+              <View style={styles.footer}>
+                {step === 'template' ? (
                   <SolidButton
-                    label={done ? 'Downloaded ✓' : 'Download PDF'}
+                    label="Choose what to include"
                     tone={AC}
-                    onPress={() => void download()}
-                    leadingIcon={Icon.arrowDown}
+                    onPress={() => setStep('sections')}
+                    trailingIcon={Icon.arrowRight}
                     height={46}
                     fontSize={14.5}
                   />
-                </View>
-              ) : null}
-            </View>
+                ) : null}
+                {step === 'sections' ? (
+                  <SolidButton
+                    label="Preview résumé"
+                    tone={AC}
+                    disabled={on.size === 0}
+                    onPress={() => setStep('preview')}
+                    trailingIcon={Icon.arrowRight}
+                    height={46}
+                    fontSize={14.5}
+                  />
+                ) : null}
+                {step === 'preview' ? (
+                  <View style={{ gap: 9 }}>
+                    {!name.trim() ? (
+                      <Text style={styles.nameReq}>Name your résumé to save (required)</Text>
+                    ) : null}
+                    <View style={styles.saveRowBox}>
+                      <TextInput
+                        value={name}
+                        onChangeText={setName}
+                        placeholder="Name this résumé (e.g. SDE Internship)"
+                        placeholderTextColor={T.mutedSoft}
+                        style={styles.nameInput}
+                      />
+                      <Touchable
+                        accessibilityLabel="Save draft"
+                        onPress={() => void persist('draft')}
+                        disabled={!name.trim()}
+                        style={[styles.draftBtnSm, !name.trim() ? { opacity: 0.5 } : null]}
+                      >
+                        <Text style={styles.draftText}>Save draft</Text>
+                      </Touchable>
+                      <Touchable
+                        accessibilityLabel="Save"
+                        onPress={() => void persist('saved')}
+                        disabled={!name.trim()}
+                        style={[
+                          styles.saveBtnSm,
+                          { backgroundColor: AC.solid },
+                          !name.trim() ? { opacity: 0.5 } : null,
+                        ]}
+                      >
+                        <Icon.check size={13} color={inkOn(AC.solid)} />
+                        <Text style={[styles.saveBtnSmText, { color: inkOn(AC.solid) }]}>
+                          {saving ? 'Saving…' : 'Save'}
+                        </Text>
+                      </Touchable>
+                    </View>
+                    <SolidButton
+                      label={done ? 'Downloaded ✓' : 'Download PDF'}
+                      tone={AC}
+                      onPress={() => void download()}
+                      leadingIcon={Icon.arrowDown}
+                      height={46}
+                      fontSize={14.5}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
           </View>
         </View>
       </KeyboardAvoidingView>
@@ -1012,8 +1189,9 @@ const buildHtml = (
 
   // ── per-template header ──
   const name = esc(P.identity.name);
-  const contact = esc(joinR([P.contact.collegeEmail, P.contact.phone], ' · '));
-  const links = joinR([P.links.github, P.links.linkedin], ' · ');
+  const showContact = has('contact');
+  const contact = showContact ? esc(joinR([P.contact.collegeEmail, P.contact.phone], ' · ')) : '';
+  const links = showContact ? joinR([P.links.github, P.links.linkedin], ' · ') : '';
   const linksHtml = links ? esc(links) : '';
   let header: string;
   if (k === 'modern') {
@@ -1250,6 +1428,27 @@ const styles = StyleSheet.create({
     padding: 18,
     gap: 13,
   },
+  pdfWrap: {
+    height: 480,
+    borderRadius: 12,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: '#fff',
+  },
+  pdf: { flex: 1, backgroundColor: '#fff' },
+  pdfCenter: { alignItems: 'center', justifyContent: 'center', gap: 10, paddingVertical: 80 },
+  pdfMsg: { fontSize: 12.5, color: T.muted, textAlign: 'center', marginBottom: 8 },
+  nameReq: { fontSize: 11.5, color: ST.danger, fontFamily: FONTS.sansMedium },
+  retryRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 },
+  retryBtn: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    backgroundColor: T.surface,
+  },
+  retryText: { fontSize: 12, fontFamily: FONTS.sansSemibold },
   pvHead: { borderBottomWidth: 2, paddingBottom: 10 },
   pvName: { fontSize: 20, fontFamily: FONTS.sansBold, color: '#1A1622' },
   pvContact: { fontSize: 11.5, color: '#6B6478', fontFamily: FONTS.mono, marginTop: 3 },

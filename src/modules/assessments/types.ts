@@ -124,6 +124,60 @@ export interface AdaResultData {
   proctor: Proctor;
 }
 
+// ── Adaptive ability model (IRT-style theta) — the centrepiece of the adaptive
+// result. An adaptive test measures ABILITY and how much it grew, not percent
+// correct. Rebuilt from what the engine served (difficulty = the target it aimed
+// at). Ported 1:1 from the prototype's abilityModel(). ──
+export interface AbilityMastery {
+  label: 'Unknown' | 'Beginning' | 'Developing' | 'Proficient' | 'Advanced';
+  tone: string; // resolved theme colour (not a CSS var)
+}
+export interface AbilityPathEntry {
+  order: number;
+  thetaValue: number; // difficulty the test aimed at (Easy −1 · Medium 0 · Hard +1)
+  isCorrect: boolean;
+  state: 'correct' | 'wrong';
+  timeSec: number;
+  classSec: number; // class-average seconds for that difficulty
+  h: AdaResultEntry;
+}
+export interface AbilityBoardEntry {
+  id: string;
+  name: string;
+  abilityScore: number;
+  served: number;
+  you: boolean;
+  rank: number;
+}
+export interface AbilityTopic {
+  topic: string;
+  served: number;
+  correct: number;
+  initialTheta: number;
+  finalTheta: number;
+  delta: number;
+  mastery: AbilityMastery;
+  acc: number;
+}
+export interface AbilityModel {
+  trend: number[]; // theta after each answer (starts with the initial estimate)
+  path: AbilityPathEntry[];
+  initialTheta: number;
+  finalTheta: number;
+  growth: number;
+  abilityScore: number; // theta mapped to 0–100
+  mastery: AbilityMastery;
+  correctCount: number;
+  wrongCount: number;
+  servedCount: number;
+  totalTimeSec: number;
+  rank: number;
+  percentile: number;
+  board: AbilityBoardEntry[];
+  classAvgAbility: number;
+  topics: AbilityTopic[];
+}
+
 export type AssessmentsStackParamList = {
   AssessmentsHome: undefined;
   // `testId` present for real objective tests (from an external list); the fake

@@ -5,7 +5,7 @@
 // + the activity wall scoped to this subject (Tasks). Cards without any backing API
 // keep the prototype's derived/mock values (approved) — marked ⚠️ MOCK below.
 import { useCallback, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -35,6 +35,7 @@ import {
   Icon,
   LeaderboardSheet,
   MaterialViewer,
+  PracticePlayer,
   PracticeTrendChart,
   Ring,
   SolidButton,
@@ -69,7 +70,9 @@ import {
   useUnitStudyContent,
 } from '../hooks/useCourseOverview';
 import type {
+  AdaptiveTopic,
   AnSwocItem,
+  AnUnit,
   CoMaterial,
   CoOutcome,
   CoPracticeTest,
@@ -98,14 +101,28 @@ const initialsOf = (name: string, strip = ''): string =>
 
 // "YYYY-MM-DD HH:MM:SS" → Date (Hermes needs the 'T' separator, not a space).
 const parseDT = (s: string): Date => new Date(s.replace(' ', 'T'));
+// Whole-day difference between two dates (ignores time-of-day).
+const dayDiff = (a: Date, b: Date): number => {
+  const d0 = new Date(a.getFullYear(), a.getMonth(), a.getDate());
+  const d1 = new Date(b.getFullYear(), b.getMonth(), b.getDate());
+  return Math.round((d0.getTime() - d1.getTime()) / 86400000);
+};
 const fmtWhen = (s: string | null): string => {
   if (!s) return '';
   const d = parseDT(s);
   if (isNaN(d.getTime())) return '';
-  return `${d.toLocaleDateString('en-US', { day: 'numeric', month: 'short' })} · ${d.toLocaleTimeString(
-    'en-US',
-    { hour: 'numeric', minute: '2-digit' },
-  )}`;
+  // SGC-39: a due/open date within a day of now reads clearer as "Today"/"Tomorrow"/
+  // "Yesterday" than "Jul 10"; keep the exact time. Farther out → the "MMM D" date.
+  const diff = dayDiff(d, new Date());
+  const day =
+    diff === 0
+      ? 'Today'
+      : diff === 1
+        ? 'Tomorrow'
+        : diff === -1
+          ? 'Yesterday'
+          : d.toLocaleDateString('en-US', { day: 'numeric', month: 'short' });
+  return `${day} · ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
 };
 
 /** All decks (topics) of a unit, flattened across its syllabuses in order. */
@@ -134,19 +151,42 @@ const materialMeta = (m: CoMaterial): string =>
 
 // The syllabus tree mapped for the drawer + overview syllabus card. "Topics" in the
 // UI = the syllabus_names entries (matches the web app's unit topic lists).
-const syllabusUnits = (overview: CourseOverview | undefined): SylUnitVM[] => {
+const syllabusUnits = (
+  overview: CourseOverview | undefined,
+  analyticsUnits?: AnUnit[],
+): SylUnitVM[] => {
   const wl = overview?.where_u_left;
-  return (overview?.syllabus?.syllabus ?? []).map((u) => ({
-    unitId: u.unit_id,
-    name: u.unit_name,
-    pct: Math.round(u.course_completion ?? 0),
-    current: wl?.unit_id != null && wl.unit_id === u.unit_id,
-    topics: (u.syllabus_names ?? []).map((sn) => ({
-      name: sn.syllabus_name,
-      done: (sn.completion ?? 0) >= 100,
-      current: wl?.syllabus_name != null && wl.syllabus_name === sn.syllabus_name,
-    })),
-  }));
+  // The "NOW"/current unit is the backend's authoritative `now` flag (the unit the
+  // class is currently on) — the same source the Analytics tab renders. where_u_left
+  // is only "where the student last opened a card" and disagreed with Analytics
+  // (SGC-32: Analytics said Unit 1, syllabus said Unit 2). Fall back to where_u_left
+  // only until analytics loads.
+  const analyticsNowId = analyticsUnits?.find((u) => u.now)?.unit_id ?? null;
+  return (overview?.syllabus?.syllabus ?? []).map((u) => {
+    // Reading completion comes from getCourseAnalytics' unit_analysis (decks_read /
+    // decks_total) — getCourseOverview's own `course_completion` stays 0 even after
+    // decks are read (backend gap), so the syllabus card & drawer showed 0% while
+    // Analytics correctly showed e.g. Unit II 100% (SGC-25 / SGC-27). Fall back to
+    // course_completion only until analytics loads.
+    const au = analyticsUnits?.find((a) => a.unit_id === u.unit_id);
+    const pct = Math.round(au?.completion ?? u.course_completion ?? 0);
+    return {
+      unitId: u.unit_id,
+      name: u.unit_name,
+      pct,
+      current:
+        analyticsNowId != null
+          ? analyticsNowId === u.unit_id
+          : wl?.unit_id != null && wl.unit_id === u.unit_id,
+      topics: (u.syllabus_names ?? []).map((sn) => ({
+        name: sn.syllabus_name,
+        // A fully-read unit means all its topics/decks are read — mark them done even
+        // though the backend's per-topic `completion` is still 0 (same gap).
+        done: pct >= 100 || (sn.completion ?? 0) >= 100,
+        current: wl?.syllabus_name != null && wl.syllabus_name === sn.syllabus_name,
+      })),
+    };
+  });
 };
 
 /** Deck-viewer launch payload — a unit's decks + which deck/card to open. */
@@ -190,14 +230,15 @@ export const CourseDetailScreen = (): JSX.Element => {
   const trackCard = useTrackCardProgress();
 
   const heroFaculty = params.faculty ?? overview?.faculty_details?.faculty_name ?? '';
-  const heroPct = Math.round(params.completionPct ?? 0);
-  const sylUnits = useMemo(() => syllabusUnits(overview), [overview]);
 
   const [tab, setTab] = useState<TabKey>('overview');
   const [deck, setDeck] = useState<DeckOpen | null>(null);
   const [material, setMaterial] = useState<CoMaterial | null>(null);
   const [lbOpen, setLbOpen] = useState(false);
   const [syllabusOpen, setSyllabusOpen] = useState(false);
+  const [practiceRun, setPracticeRun] = useState<{ topics: AdaptiveTopic[]; title: string } | null>(
+    null,
+  );
   // Study selection is the unit_id ('materials' for the materials panel). null until
   // data arrives → resolved to the where-you-left unit, else the first unit.
   const [studySel, setStudySel] = useState<number | 'materials' | null>(null);
@@ -209,15 +250,25 @@ export const CourseDetailScreen = (): JSX.Element => {
   // Set when navigating INTO an activity — on refocus the tasks silently refresh.
   const openedActivityRef = useRef(false);
 
-  // The whole Analytics tab in one payload; the leaderboard also feeds the Practice
-  // tab's entry card, so fetch it whenever either tab is active.
-  const analyticsQuery = useCourseAnalytics(ref, tab === 'practice' || tab === 'grades');
+  // The whole Analytics tab in one payload; also feeds the Practice tab's leaderboard
+  // card, the Overview Next-class attendance gate, and the syllabus/overview "NOW"
+  // unit (SGC-32). Fetched eagerly for the whole course page — it's one read and the
+  // syllabus drawer (reachable from every tab) needs the `now` flag. Non-blocking.
+  const analyticsQuery = useCourseAnalytics(ref, true);
   const analytics = analyticsQuery.data;
+
+  // Syllabus tree for the drawer + overview card. "NOW" aligns to the analytics `now`
+  // flag when loaded (SGC-32); until then it falls back to where_u_left.
+  const sylUnits = useMemo(
+    () => syllabusUnits(overview, analytics?.unit_analysis?.units),
+    [overview, analytics],
+  );
 
   const wl = overview?.where_u_left;
   const resumeUnitId = wl?.unit_id ?? null;
-  const selUnitId: number | 'materials' | null =
-    studySel ?? resumeUnitId ?? study?.units[0]?.unit_id ?? null;
+  // Study tab opens on Materials (chip is first); a unit shows once the student
+  // taps a unit chip or uses "Continue where you left off"/syllabus jump (which set studySel).
+  const selUnitId: number | 'materials' | null = studySel ?? 'materials';
   // Prefetch the where-you-left unit so "Continue where you left off" opens instantly.
   useUnitStudyContent(ref, resumeUnitId);
 
@@ -229,7 +280,10 @@ export const CourseDetailScreen = (): JSX.Element => {
     useCallback(() => {
       if (openedActivityRef.current) {
         openedActivityRef.current = false;
-        void qc.invalidateQueries({ queryKey: courseKeys.tasks(csmId) });
+        // SGC-20: the tasks query is keyed by the student's real semester, so
+        // `tasks(csmId)` (semester 0) never matched and the refetch silently no-op'd —
+        // a submitted/graded task stayed stale. The prefix key matches any semester.
+        void qc.invalidateQueries({ queryKey: courseKeys.tasksFor(csmId) });
       }
     }, [qc, csmId]),
   );
@@ -272,19 +326,36 @@ export const CourseDetailScreen = (): JSX.Element => {
 
   // POST /buildTrack → seed the runner cache → open the catch-up runner (same flow
   // as the catchup module's own picker). Used by "Start a catch-up" + spotlight.
+  const openTrackRunner = (trackId: number): void => {
+    (navigation.getParent() as RootNav)?.navigate('catchup', {
+      screen: 'TrackRunner',
+      params: { trackId },
+    });
+  };
   const buildAndStartTrack = (topics: CoTopicRef[]): void => {
     if (!topics.length || !ensureOnline()) return;
+    // SGC-30: resume an existing in-progress track over the SAME topics instead of
+    // minting a duplicate each time. Check my active tracks first; only build a new
+    // one when none matches. (The backend should also make buildTrack idempotent per
+    // (csm, topics) — this is the client guard for the reported duplicate catch-ups.)
+    const wanted = new Set(topics.map((t) => t.code).filter(Boolean));
     showLoader('Building your track…');
-    catchupApi
-      .buildTrack({ csm: csmId, topics })
-      .then((runner) => {
+    qc.fetchQuery({ queryKey: catchupKeys.tracks(), queryFn: catchupApi.getTracks })
+      .then(async (tracks) => {
+        const match = tracks.active.find((t) => {
+          const codes = t.topics.map((x) => x.code);
+          return codes.length === wanted.size && codes.every((c) => wanted.has(c));
+        });
+        if (match) {
+          showToast('Resuming your catch-up');
+          openTrackRunner(match.id);
+          return;
+        }
+        const runner = await catchupApi.buildTrack({ csm: csmId, topics });
         qc.setQueryData(catchupKeys.track(runner.id), runner);
         void qc.invalidateQueries({ queryKey: catchupKeys.tracks() });
         showToast('Catch-up track started');
-        (navigation.getParent() as RootNav)?.navigate('catchup', {
-          screen: 'TrackRunner',
-          params: { trackId: runner.id },
-        });
+        openTrackRunner(runner.id);
       })
       .catch((e: unknown) => {
         if (!isOfflineError(e)) showAlert('Could not build the track. Please try again.');
@@ -292,11 +363,31 @@ export const CourseDetailScreen = (): JSX.Element => {
       .finally(hideLoader);
   };
 
+  // Backend resume-awareness (getCourseOverview): an InsightEngine action may carry
+  // mode:'resume' + remediation_id when the topic already has an in-progress catch-up
+  // track. Then open that track by id (deep-link → getTrack?track_id=… via the runner)
+  // instead of building a duplicate; otherwise fall through to the normal build flow.
+  // (Supersedes the SGC-30 client guess with the authoritative server signal; the guard
+  // inside buildAndStartTrack stays as a fallback.)
+  const startTrackFromAction = (
+    action: { mode?: string; remediation_id?: number; label?: string } | null | undefined,
+    fallbackTopics: CoTopicRef[],
+  ): void => {
+    if (action?.mode === 'resume' && typeof action.remediation_id === 'number') {
+      if (!ensureOnline()) return;
+      showToast(action.label ?? 'Resuming your catch-up');
+      openTrackRunner(action.remediation_id);
+      return;
+    }
+    buildAndStartTrack(fallbackTopics);
+  };
+
   const onSpotlightAction = (s: CoSpotlight): void => {
     const p = s.action?.primary;
     const topics = p?.payload?.topics ?? [];
-    if (p?.dest === 'improve' && topics.length) {
-      buildAndStartTrack(topics);
+    // Resume (server-flagged) or a fresh improve → catch-up; startTrackFromAction picks.
+    if (p?.mode === 'resume' || (p?.dest === 'improve' && topics.length)) {
+      startTrackFromAction(p, topics);
       return;
     }
     if (p?.label) showToast(p.label);
@@ -306,13 +397,18 @@ export const CourseDetailScreen = (): JSX.Element => {
   // both surfaces route identically (origin 'course' returns here after submit).
   const onTaskAction = (a: FacultyItem): void => {
     const isCaseStudyOpen = a.featureId === 34 && a.action === 'Open';
-    const actionable = a.buttonPhase != null || isCaseStudyOpen;
+    // Graded tasks route to their results even when button_phase is absent (SGC-43).
+    const actionable = a.buttonPhase != null || isCaseStudyOpen || taskChip(a) === 'graded';
     if (!actionable) {
       showToast(a.phaseLabel || a.action);
       return;
     }
     openedActivityRef.current = true;
-    const viewResults = a.buttonPhase === 'view_results';
+    // Route to results when the task is graded — either the backend button_phase says
+    // so, or results are released for an attempt (guards a stale resume button_phase
+    // on a graded task, matching the "View Results" CTA — SGC-43).
+    const viewResults =
+      a.buttonPhase === 'view_results' || Boolean(a.resultsReleased && a.attempted);
     const parent = navigation.getParent() as RootNav;
     if (viewResults) void markSeenResults(a.activityId, a.featureId).catch(() => {});
     if (a.featureId === 1) {
@@ -356,6 +452,15 @@ export const CourseDetailScreen = (): JSX.Element => {
           startTime: a.start,
           endTime: a.end,
         },
+      });
+      return;
+    }
+    if (a.featureId === 27) {
+      // Projects — the projects detail screen fetches by project_id; the wall's
+      // activity_id is the project id for a project activity.
+      parent?.navigate('projects', {
+        screen: 'ProjectsDetail',
+        params: { projectId: String(a.activityId) },
       });
       return;
     }
@@ -433,12 +538,26 @@ export const CourseDetailScreen = (): JSX.Element => {
     });
   };
 
-  // Deck closed → progress + where-you-left moved server-side; refresh both.
+  // Deck closed → reading progress, where-you-left, time-spent & analytics all moved
+  // server-side; refresh the unit, the overview (syllabus card / continue card) and
+  // analytics (reading %, time-spent card, NOW) so every surface reflects the read.
   const onDeckClose = (): void => {
     const unitId = deck?.unitId;
     setDeck(null);
     if (unitId != null) void qc.invalidateQueries({ queryKey: courseKeys.unit(csmId, unitId) });
     void qc.invalidateQueries({ queryKey: courseKeys.overview(csmId, params.sectionId) });
+    void qc.invalidateQueries({ queryKey: courseKeys.analytics(csmId, params.sectionId) });
+  };
+
+  // Open the adaptive practice player for the given topics (from a recommendation /
+  // a completed test's "practice again").
+  const startPractice = (topics: AdaptiveTopic[], title: string): void => {
+    if (!topics.length) {
+      showToast('No topics available to practice yet.');
+      return;
+    }
+    if (!ensureOnline()) return;
+    setPracticeRun({ topics, title });
   };
 
   const toDoCount = tasksQuery.data?.counts.phase.to_do ?? 0;
@@ -488,6 +607,7 @@ export const CourseDetailScreen = (): JSX.Element => {
               {params.name}
             </Text>
           </View>
+          {/* SGC-24: completion % ring removed from the header (confirmed by Prahalya). */}
           <Touchable
             accessibilityLabel="Syllabus"
             onPress={() => setSyllabusOpen(true)}
@@ -495,9 +615,6 @@ export const CourseDetailScreen = (): JSX.Element => {
           >
             <Icon.book size={16} color="#fff" />
           </Touchable>
-          <Ring value={heroPct} size={48} stroke={5} color="#fff" track="rgba(255,255,255,0.3)">
-            <Text style={styles.heroRing}>{heroPct}%</Text>
-          </Ring>
         </View>
       </View>
 
@@ -556,10 +673,11 @@ export const CourseDetailScreen = (): JSX.Element => {
             ovLoading={ovLoading}
             sylUnits={sylUnits}
             tasks={tasksQuery.data}
+            attendance={analytics?.kpi?.attendance ?? null}
             goTab={goTab}
             openResume={openResume}
             openSyllabus={() => setSyllabusOpen(true)}
-            onStartCatchup={buildAndStartTrack}
+            onStartCatchup={startTrackFromAction}
             onSpotlightAction={onSpotlightAction}
           />
         ) : null}
@@ -597,12 +715,7 @@ export const CourseDetailScreen = (): JSX.Element => {
             overview={overview}
             loading={practiceLoading}
             rank={analytics?.leaderboard?.you_rank ?? 0}
-            onStartAdaptive={() => {
-              (navigation.getParent() as RootNav)?.navigate('assessments', {
-                screen: 'AssessmentsIntro',
-                params: { kind: 'adp', origin: 'course' },
-              });
-            }}
+            onStartPractice={startPractice}
             openLb={() => setLbOpen(true)}
           />
         ) : null}
@@ -636,6 +749,25 @@ export const CourseDetailScreen = (): JSX.Element => {
           tone={tone}
           insets={insets}
           onClose={() => setMaterial(null)}
+        />
+      ) : null}
+      {practiceRun ? (
+        <PracticePlayer
+          csmId={csmId}
+          topics={practiceRun.topics}
+          title={practiceRun.title}
+          tone={tone}
+          insets={insets}
+          onClose={(completed) => {
+            setPracticeRun(null);
+            // A test was run → practice list + analytics trend changed.
+            if (completed) {
+              void qc.invalidateQueries({ queryKey: courseKeys.practice(csmId) });
+              void qc.invalidateQueries({
+                queryKey: courseKeys.analytics(csmId, params.sectionId),
+              });
+            }
+          }}
         />
       ) : null}
       {lbOpen ? (
@@ -689,6 +821,7 @@ const OverviewTab = ({
   ovLoading,
   sylUnits,
   tasks,
+  attendance,
   goTab,
   openResume,
   openSyllabus,
@@ -700,10 +833,15 @@ const OverviewTab = ({
   ovLoading?: boolean;
   sylUnits: SylUnitVM[];
   tasks?: WallPageResult;
+  /** Real course attendance % (getCourseAnalytics) — gates the Next class card. */
+  attendance: number | null;
   goTab: (k: TabKey) => void;
   openResume: () => void;
   openSyllabus: () => void;
-  onStartCatchup: (topics: CoTopicRef[]) => void;
+  onStartCatchup: (
+    action: { mode?: string; remediation_id?: number; label?: string } | null | undefined,
+    topics: CoTopicRef[],
+  ) => void;
   onSpotlightAction: (s: CoSpotlight) => void;
 }): JSX.Element => {
   const st = overview?.stats;
@@ -728,8 +866,18 @@ const OverviewTab = ({
     }
     return out;
   }, [slipping]);
+  // If any slipping topic already has an in-progress track, the backend flips its action
+  // to mode:'resume' with the existing track id — drives the CTA label + resume-vs-build.
+  const slipResume = useMemo(
+    () =>
+      slipping.find((s) => s.action?.mode === 'resume' && s.action?.remediation_id != null)?.action,
+    [slipping],
+  );
 
-  const strong = (overview?.strongest_topics ?? []).slice(0, 2);
+  // SGC-28: a "strongest" topic at 0% mastery is never valid (untested topics leak
+  // into the backend's strongest list on low-activity accounts) — drop them. 0% is
+  // legitimate on the "needs work" side, so weak is left unfiltered.
+  const strong = (overview?.strongest_topics ?? []).filter((t) => (t.mastery ?? 0) > 0).slice(0, 2);
   const weak = (overview?.weakest_topics ?? []).slice(0, 2);
   const spotlight = overview?.spotlight ?? [];
 
@@ -770,10 +918,18 @@ const OverviewTab = ({
     { v: st?.time_spent || '0m', l: 'time on course', icon: Icon.clock, col: tone.solid },
   ];
 
-  // "Continue where you left off" — only when the student HAS opened a card.
+  // "Continue where you left off" — only when the student HAS opened a card AND that
+  // deck still has cards left. SGC-31: the pointer stays set after finishing a deck,
+  // so without the "not at/after the last card" guard it kept nagging "continue" even
+  // after every card was read.
   const wl = overview?.where_u_left;
+  const deckFullyRead =
+    wl != null &&
+    wl.total_cards != null &&
+    wl.total_cards > 0 &&
+    (wl.card_number ?? 0) >= wl.total_cards;
   const resume =
-    wl && wl.deck_id != null
+    wl && wl.deck_id != null && !deckFullyRead
       ? {
           topic: wl.unit_name ?? 'Continue studying',
           unit: wl.syllabus_name ?? '',
@@ -836,12 +992,9 @@ const OverviewTab = ({
           <Icon.bell size={14} color={ORANGE.solid} />
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <View style={styles.rowWrap}>
-            <Text style={styles.announceTitle}>{MOCK_ANNOUNCEMENT.title}</Text>
-            <Text style={[styles.announceWhen, { color: ORANGE.ink }]}>
-              {MOCK_ANNOUNCEMENT.when}
-            </Text>
-          </View>
+          {/* SGC-1: "This week" sits BELOW the title (per design), not inline with it. */}
+          <Text style={styles.announceTitle}>{MOCK_ANNOUNCEMENT.title}</Text>
+          <Text style={[styles.announceWhen, { color: ORANGE.ink }]}>{MOCK_ANNOUNCEMENT.when}</Text>
           <Text style={styles.announceBody}>{MOCK_ANNOUNCEMENT.body}</Text>
         </View>
       </View>
@@ -871,24 +1024,26 @@ const OverviewTab = ({
         </Touchable>
       ) : null}
 
-      {/* Next class */}
-      <View style={styles.card}>
-        <Eyebrow>Next class · {nextClass.when}</Eyebrow>
-        <Text style={styles.nextTopic}>{nextClass.topic}</Text>
-        <View style={styles.spread}>
-          <Text style={styles.smallMuted}>Your readiness</Text>
-          <Text style={[styles.smallMono, { color: gradeColor(ready) }]}>{ready}%</Text>
+      {/* Next class — shown only when the student has real attendance for this course. */}
+      {attendance != null && attendance > 0 ? (
+        <View style={styles.card}>
+          <Eyebrow>Next class · {nextClass.when}</Eyebrow>
+          <Text style={styles.nextTopic}>{nextClass.topic}</Text>
+          <View style={styles.spread}>
+            <Text style={styles.smallMuted}>Your readiness</Text>
+            <Text style={[styles.smallMono, { color: gradeColor(ready) }]}>{ready}%</Text>
+          </View>
+          <Bar value={ready} color={gradeColor(ready)} height={7} track={T.surfaceAlt} />
+          <SolidButton
+            label="Prep with practice"
+            tone={tone.solid}
+            onPress={() => goTab('practice')}
+            height={36}
+            fontSize={12.5}
+            style={{ marginTop: 12 }}
+          />
         </View>
-        <Bar value={ready} color={gradeColor(ready)} height={7} track={T.surfaceAlt} />
-        <SolidButton
-          label="Prep with practice"
-          tone={tone.solid}
-          onPress={() => goTab('practice')}
-          height={36}
-          fontSize={12.5}
-          style={{ marginTop: 12 }}
-        />
-      </View>
+      ) : null}
 
       {/* Due soon */}
       <View style={styles.card}>
@@ -977,10 +1132,10 @@ const OverviewTab = ({
             })}
           </View>
           <SolidButton
-            label="Start a catch-up"
+            label={slipResume?.label ?? 'Start a catch-up'}
             tone={tone.solid}
             leadingIcon={Icon.zap}
-            onPress={() => onStartCatchup(slipTopics)}
+            onPress={() => onStartCatchup(slipResume, slipTopics)}
             height={36}
             fontSize={12.5}
             style={{ marginTop: 12 }}
@@ -1052,6 +1207,11 @@ const OverviewTab = ({
                   <Text style={styles.smallMutedSoft}>
                     {ev?.label && ev?.value ? `${ev.label} · ${ev.value}` : 'From faculty'}
                   </Text>
+                  {s.action?.primary?.label ? (
+                    <Text style={[styles.spotCta, { color: tone.ink }]}>
+                      {s.action.primary.label} →
+                    </Text>
+                  ) : null}
                 </Touchable>
               );
             })}
@@ -1123,7 +1283,7 @@ const StudyTab = ({
 }): JSX.Element => {
   const isMat = selUnitId === 'materials';
   const unitId = typeof selUnitId === 'number' ? selUnitId : null;
-  const units = study?.units ?? [];
+  const units = useMemo(() => study?.units ?? [], [study]);
   const materials = useMemo(() => study?.materials ?? [], [study]);
   const unitName = units.find((u) => u.unit_id === unitId)?.unit_name ?? '';
   // Unit completion (chip check state) comes from the overview syllabus tree.
@@ -1137,7 +1297,10 @@ const StudyTab = ({
   const unitQuery = useUnitStudyContent(subjectRef, unitId);
   const content = unitQuery.data;
   const topics = useMemo(() => unitTopics(content), [content]);
-  const unitPct = Math.round(content?.unit_progress?.progress_percentage ?? 0);
+  // Unit completion comes from the SAME source as the Syllabus drawer (overview
+  // course_completion) so the two never disagree — not unit_progress, which is a
+  // separate card-level computation and drifts from the syllabus number.
+  const unitPct = unitId != null ? (unitPctById[unitId] ?? 0) : 0;
   const lastDeckId = content?.unit_progress?.last_opened_deck_id ?? null;
 
   const unitMats = useMemo(
@@ -1145,8 +1308,16 @@ const StudyTab = ({
     [materials, unitId],
   );
 
-  const materialRow = (m: CoMaterial, compact = false): JSX.Element => {
+  const unitNameById = useMemo(
+    () => Object.fromEntries(units.map((u) => [u.unit_id, u.unit_name])),
+    [units],
+  );
+
+  // `showUnit` renders the tagged-unit chip in the bottom-right (only in the all-materials
+  // list; on a unit page every material is already that unit, so it's redundant there).
+  const materialRow = (m: CoMaterial, compact = false, showUnit = false): JSX.Element => {
     const MIc = materialIcon(m);
+    const unitLabel = m.unit_id != null ? unitNameById[m.unit_id] : undefined;
     return (
       <Touchable
         key={m.id}
@@ -1170,6 +1341,13 @@ const StudyTab = ({
           </View>
           <Text style={styles.smallMonoSoft}>{materialMeta(m)}</Text>
         </View>
+        {showUnit && unitLabel ? (
+          <View style={[styles.matUnitChip, { backgroundColor: tone.soft }]}>
+            <Text style={[styles.matUnitChipText, { color: tone.ink }]} numberOfLines={1}>
+              {unitLabel}
+            </Text>
+          </View>
+        ) : null}
       </Touchable>
     );
   };
@@ -1191,6 +1369,20 @@ const StudyTab = ({
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.unitBar}
         >
+          {/* Materials first, then the units. */}
+          <Touchable
+            accessibilityLabel="Materials"
+            onPress={() => setStudySel('materials')}
+            style={[
+              styles.unitChip,
+              isMat ? { backgroundColor: tone.solid, borderColor: tone.solid } : null,
+            ]}
+          >
+            <Icon.docs size={13} color={isMat ? '#fff' : T.mutedSoft} />
+            <Text style={[styles.unitChipText, { color: isMat ? inkOn(tone.solid) : T.ink }]}>
+              Materials {materials.length}
+            </Text>
+          </Touchable>
           {units.map((un, i) => {
             const on = selUnitId === un.unit_id;
             const done = (unitPctById[un.unit_id] ?? 0) === 100;
@@ -1238,19 +1430,6 @@ const StudyTab = ({
               </Touchable>
             );
           })}
-          <Touchable
-            accessibilityLabel="Materials"
-            onPress={() => setStudySel('materials')}
-            style={[
-              styles.unitChip,
-              isMat ? { backgroundColor: tone.solid, borderColor: tone.solid } : null,
-            ]}
-          >
-            <Icon.docs size={13} color={isMat ? '#fff' : T.mutedSoft} />
-            <Text style={[styles.unitChipText, { color: isMat ? inkOn(tone.solid) : T.ink }]}>
-              Materials {materials.length}
-            </Text>
-          </Touchable>
         </ScrollView>
       </View>
 
@@ -1264,7 +1443,7 @@ const StudyTab = ({
             {materials.length === 0 ? (
               <EmptyState title="No materials yet" body="Course materials will appear here." />
             ) : (
-              <View style={{ gap: 8 }}>{materials.map((m) => materialRow(m))}</View>
+              <View style={{ gap: 8 }}>{materials.map((m) => materialRow(m, false, true))}</View>
             )}
           </>
         ) : unitQuery.isPending ? (
@@ -1463,28 +1642,37 @@ const TasksTab = ({
   onAction: (a: FacultyItem) => void;
   onPlan: (a: FacultyItem, label: string, picked?: Date) => void;
 }): JSX.Element => {
-  const items = tasks?.items ?? [];
+  const allItems = tasks?.items ?? [];
+  const [search, setSearch] = useState('');
+  const q = search.trim().toLowerCase();
+  const items = q
+    ? allItems.filter((a) => a.title.toLowerCase().includes(q) || a.type.toLowerCase().includes(q))
+    : allItems;
+  // A student who has SUBMITTED / attempted an ongoing activity is done with it — it
+  // leaves Pending and joins Completed (only genuinely actionable items stay in Pending).
+  const isPendingItem = (a: FacultyItem): boolean =>
+    a.status === 'ongoing' && !a.submitted && !a.attempted;
   const groups = [
     {
       key: 'pending' as const,
-      label: 'Due now',
+      label: 'Pending',
       hint: 'open & ticking',
       col: ORANGE,
-      items: items.filter((a) => a.status === 'ongoing'),
+      items: items.filter(isPendingItem),
     },
     {
       key: 'upcoming' as const,
-      label: 'Coming up',
+      label: 'Upcoming',
       hint: 'not open yet',
       col: tone,
       items: items.filter((a) => a.status === 'upcoming'),
     },
     {
       key: 'completed' as const,
-      label: 'Done',
+      label: 'Completed',
       hint: 'submitted or graded',
       col: { ink: ST.success, soft: ST.successSoft },
-      items: items.filter((a) => a.status !== 'ongoing' && a.status !== 'upcoming'),
+      items: items.filter((a) => a.status !== 'upcoming' && !isPendingItem(a)),
     },
   ];
 
@@ -1495,7 +1683,7 @@ const TasksTab = ({
       </View>
     );
   }
-  if (items.length === 0) {
+  if (allItems.length === 0) {
     return (
       <View style={styles.tabPad}>
         <EmptyState
@@ -1508,6 +1696,26 @@ const TasksTab = ({
 
   return (
     <View style={[styles.tabPad, { gap: 18 }]}>
+      {/* Search — local filter over this subject's activities (no refetch). */}
+      <View style={styles.taskSearch}>
+        <Icon.search size={15} color={T.mutedSoft} />
+        <TextInput
+          value={search}
+          onChangeText={setSearch}
+          placeholder="Search tasks…"
+          placeholderTextColor={T.mutedSoft}
+          style={styles.taskSearchInput}
+          returnKeyType="search"
+        />
+        {search ? (
+          <Touchable accessibilityLabel="Clear search" onPress={() => setSearch('')}>
+            <Icon.x size={15} color={T.mutedSoft} />
+          </Touchable>
+        ) : null}
+      </View>
+      {items.length === 0 ? (
+        <EmptyState title="No matching tasks" body="Try a different search." />
+      ) : null}
       {groups.map((g) => {
         if (!g.items.length) return null;
         return (
@@ -1523,14 +1731,26 @@ const TasksTab = ({
               {g.items.map((a) => {
                 const tm = featureMeta(a.featureId);
                 const TI = tm.icon;
-                const st = status[taskChip(a)];
+                const chip = taskChip(a);
+                const st = status[chip];
                 const key = a.id;
                 const isAdded = isPlanned(a);
-                const canPlan = g.key !== 'completed';
+                // SGC-21: "Plan it" only makes sense for a task the student can still
+                // act on — hide it once submitted/attempted or the window is over
+                // (submitted items no longer belong on a to-do plan).
+                const canPlan =
+                  !a.submitted &&
+                  !a.attempted &&
+                  (a.status === 'ongoing' || a.status === 'upcoming');
                 const isPending = g.key === 'pending';
                 const isUpcoming = g.key === 'upcoming';
+                // A graded task is always actionable (view its results) — otherwise a
+                // graded item with no button_phase fell through to the raw `a.action`
+                // text, which could read "Resume" on a graded card (SGC-43).
                 const actionable =
-                  a.buttonPhase != null || (a.featureId === 34 && a.action === 'Open');
+                  a.buttonPhase != null ||
+                  (a.featureId === 34 && a.action === 'Open') ||
+                  chip === 'graded';
                 const released = a.resultsReleased && a.score != null && a.marks != null;
                 return (
                   <View
@@ -1630,7 +1850,10 @@ const TasksTab = ({
                       {actionable ? (
                         <View style={{ marginLeft: 'auto' }}>
                           <SolidButton
-                            label={a.action}
+                            // SGC-43: a graded task must never show "Resume" — the CTA
+                            // reads "View Results" once results are out, even if the
+                            // stale button_phase still said resume_test.
+                            label={chip === 'graded' ? 'View Results' : a.action}
                             tone={tone.solid}
                             leadingIcon={a.featureId === 4 ? Icon.code : undefined}
                             height={34}
@@ -1676,12 +1899,54 @@ interface PracticeVM {
   correct?: number;
   total?: number;
   when: string;
+  /** Topics to re-run this test ("Practice again"). */
+  topics: AdaptiveTopic[];
 }
+// topic_id → full topic identity (INCLUDING topic_type) from the overview syllabus tree.
+// /adaptive/startTest needs topic_type to resolve questions (without it the backend
+// allocates 0 questions); the recommendation / practice-test payloads don't carry it,
+// so every topic is resolved against the syllabus by id before it's sent.
+const buildTopicMeta = (overview: CourseOverview | undefined): Map<number, AdaptiveTopic> => {
+  const m = new Map<number, AdaptiveTopic>();
+  for (const u of overview?.syllabus?.syllabus ?? [])
+    for (const sn of u.syllabus_names ?? [])
+      for (const t of sn.topics ?? [])
+        if (t.topic_id != null && t.topic_code && t.topic_name && t.topic_type)
+          m.set(t.topic_id, {
+            topic_id: t.topic_id,
+            topic_code: t.topic_code,
+            topic_name: t.topic_name,
+            topic_type: t.topic_type,
+          });
+  return m;
+};
+const toAdaptiveTopics = (
+  topics:
+    | { topic_id?: number; topic_code?: string; topic_name?: string; topic_type?: string }[]
+    | undefined,
+  meta?: Map<number, AdaptiveTopic>,
+): AdaptiveTopic[] =>
+  (topics ?? [])
+    .map((t): AdaptiveTopic | null => {
+      const full = t.topic_id != null ? meta?.get(t.topic_id) : undefined;
+      if (full) return full;
+      // No syllabus match — keep only if the raw topic already carries every field.
+      if (t.topic_id != null && t.topic_code && t.topic_name && t.topic_type)
+        return {
+          topic_id: t.topic_id,
+          topic_code: t.topic_code,
+          topic_name: t.topic_name,
+          topic_type: t.topic_type,
+        };
+      return null;
+    })
+    .filter((t): t is AdaptiveTopic => t != null);
 const practiceVMs = (
   info: PracticeTestsInfo | undefined,
   overview: CourseOverview | undefined,
 ): PracticeVM[] => {
   if (!info) return [];
+  const topicMeta = buildTopicMeta(overview);
   const unitByTopic: Record<string, string> = {};
   for (const u of overview?.syllabus?.syllabus ?? []) {
     for (const sn of u.syllabus_names ?? []) {
@@ -1717,6 +1982,7 @@ const practiceVMs = (
       correct: t.correct_questions ?? undefined,
       total: t.total_questions ?? undefined,
       when: (t.created_at ?? '').slice(0, 10),
+      topics: toAdaptiveTopics(t.topics, topicMeta),
     };
   };
   return [
@@ -1731,7 +1997,7 @@ const PracticeTab = ({
   overview,
   loading,
   rank,
-  onStartAdaptive,
+  onStartPractice,
   openLb,
 }: {
   tone: Tone;
@@ -1739,11 +2005,20 @@ const PracticeTab = ({
   overview?: CourseOverview;
   loading?: boolean;
   rank: number;
-  onStartAdaptive: () => void;
+  onStartPractice: (topics: AdaptiveTopic[], title: string) => void;
   openLb: () => void;
 }): JSX.Element => {
   const quizzes = useMemo(() => practiceVMs(practice, overview), [practice, overview]);
   const recs = practice?.recommendations ?? [];
+  // topic_id → full topic (incl. topic_type) from the syllabus — startTest needs it.
+  const topicMeta = useMemo(() => buildTopicMeta(overview), [overview]);
+  // Every topic in the course syllabus — the fallback seed for a "New practice test"
+  // on a fresh account that has no weak-topic recommendations yet (otherwise the first
+  // test could never start). A general test then identifies the weak topics.
+  const sylTopics = useMemo(() => [...topicMeta.values()], [topicMeta]);
+  // "New practice test" (no specific pick) → the top recommendation's weak topics, or
+  // the whole syllabus when there are no recommendations yet.
+  const newTestTopics = recs[0]?.topics ? toAdaptiveTopics(recs[0].topics, topicMeta) : sylTopics;
   return (
     <View style={[styles.tabPad, { gap: 16 }]}>
       <View
@@ -1764,7 +2039,7 @@ const PracticeTab = ({
         leadingIcon={Icon.plus}
         height={42}
         fontSize={13.5}
-        onPress={onStartAdaptive}
+        onPress={() => onStartPractice(newTestTopics, 'Practice test')}
       />
 
       <View>
@@ -1846,7 +2121,7 @@ const PracticeTab = ({
                         leadingIcon={Icon.refresh}
                         height={36}
                         fontSize={12.5}
-                        onPress={onStartAdaptive}
+                        onPress={() => onStartPractice(qz.topics, qz.title)}
                       />
                     </>
                   ) : (
@@ -1856,7 +2131,7 @@ const PracticeTab = ({
                       leadingIcon={Icon.play}
                       height={36}
                       fontSize={12.5}
-                      onPress={onStartAdaptive}
+                      onPress={() => onStartPractice(qz.topics, qz.title)}
                     />
                   )}
                 </View>
@@ -1884,7 +2159,7 @@ const PracticeTab = ({
               <Touchable
                 key={p.id}
                 accessibilityLabel={p.title}
-                onPress={onStartAdaptive}
+                onPress={() => onStartPractice(toAdaptiveTopics(p.topics, topicMeta), p.title)}
                 style={[
                   styles.card,
                   { gap: 10, borderColor: p.focus ? `${ORANGE.solid}55` : T.line },
@@ -1983,7 +2258,9 @@ const topicColor = (state: string, mastery: number): string =>
       ? ST.danger
       : state === 'borderline'
         ? ST.warning
-        : accColor(mastery);
+        : state === 'not_started'
+          ? T.mutedSoft // untouched topic (full syllabus now includes these)
+          : accColor(mastery);
 const medal = (r: number): string | null =>
   r === 1 ? '#E0A100' : r === 2 ? '#9AA0A6' : r === 3 ? '#B06A2C' : null;
 const lbInitials = (name: string): string =>
@@ -2096,11 +2373,16 @@ const AnalyticsTab = ({
   // Practice trend
   const trendValues = (practice_trend.tests ?? []).map((t) => t.performance);
 
-  // Time spent (3 categories, stacked columns)
-  const weeks = time_spent.weeks ?? [];
+  // Time spent (3 categories, stacked columns). SGC-33: the API key is `buckets`
+  // (not `weeks`) — reading/practice/assignments per period actually populate here.
+  // Granularity is 'daily' for the first 14 days of the semester, then 'weekly';
+  // label the x-axis accordingly (D1… vs W1…).
+  const weeks = time_spent.buckets ?? [];
+  const timeTick = time_spent.granularity === 'daily' ? 'D' : 'W';
   const weekTotal = (wk: { reading: number; practice: number; assignments: number }): number =>
     (wk.reading ?? 0) + (wk.practice ?? 0) + (wk.assignments ?? 0);
   const maxWeek = Math.max(1, ...weeks.map(weekTotal));
+  const totalHours = time_spent.total_hours ?? weeks.reduce((a, wk) => a + weekTotal(wk), 0);
   const timeCats = [
     { k: 'reading' as const, l: 'Reading', col: tone.solid },
     { k: 'practice' as const, l: 'Practice', col: TEAL.solid },
@@ -2138,9 +2420,11 @@ const AnalyticsTab = ({
                 <KI size={14} color={k.col} />
                 <Text style={styles.kpiLabel}>{k.l}</Text>
               </View>
-              <View style={[styles.row, { alignItems: 'baseline', gap: 8 }]}>
+              {/* SGC-16: wrap so a wide value (e.g. "336/336") pushes the subtitle
+                  ("N% mastery") onto the next line instead of out of the tile. */}
+              <View style={[styles.row, { alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }]}>
                 <Text style={[styles.kpiValue, { color: k.col }]}>{k.v}</Text>
-                <Text style={styles.smallMutedSoft}>{k.s}</Text>
+                <Text style={[styles.smallMutedSoft, { flexShrink: 1 }]}>{k.s}</Text>
               </View>
             </View>
           );
@@ -2184,6 +2468,7 @@ const AnalyticsTab = ({
                     <Text style={[styles.gradeName, { flex: 1 }]} numberOfLines={1}>
                       {g.name}
                     </Text>
+                    {g.type ? <Text style={styles.gradeType}>{g.type}</Text> : null}
                     <Text style={[styles.gradeScore, { color: gradeColor(pct) }]}>
                       {g.score}/{g.max}
                     </Text>
@@ -2196,59 +2481,63 @@ const AnalyticsTab = ({
         )}
       </View>
 
-      {/* Attendance */}
-      <View style={styles.card}>
-        <SubHead icon={Icon.users} label="Attendance" eyebrow="presence" color={tone.solid} />
-        <View style={[styles.row, { gap: 13, marginBottom: attTrend.length ? 14 : 0 }]}>
-          <Ring
-            value={attRing}
-            size={52}
-            stroke={6}
-            color={attRing >= 75 ? ST.success : ST.danger}
-            track={T.surfaceAlt}
-          >
-            <Text style={[styles.smallMonoBold, { color: attRing >= 75 ? ST.success : ST.danger }]}>
-              {attRing}%
-            </Text>
-          </Ring>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            {attHasClasses ? (
-              <Text style={styles.instrName}>
-                {attendance.attended} of {attendance.total} classes
+      {/* Attendance — hidden when the course has no attendance tracking (available:false). */}
+      {attendance.available !== false ? (
+        <View style={styles.card}>
+          <SubHead icon={Icon.users} label="Attendance" eyebrow="presence" color={tone.solid} />
+          <View style={[styles.row, { gap: 13, marginBottom: attTrend.length ? 14 : 0 }]}>
+            <Ring
+              value={attRing}
+              size={52}
+              stroke={6}
+              color={attRing >= 75 ? ST.success : ST.danger}
+              track={T.surfaceAlt}
+            >
+              <Text
+                style={[styles.smallMonoBold, { color: attRing >= 75 ? ST.success : ST.danger }]}
+              >
+                {attRing}%
               </Text>
-            ) : (
-              <Text style={styles.instrName}>{attRing}% this semester</Text>
-            )}
-            <Text style={[styles.smallMuted, attRing < 75 ? { color: ST.danger } : null]}>
-              {attRing >= 75 ? 'Above the 75% line' : 'Below the 75% requirement'}
-            </Text>
-          </View>
-        </View>
-        {attTrend.length ? (
-          <>
-            <Text style={styles.chartLabel}>WEEKLY TREND</Text>
-            <View style={styles.chart}>
-              {attTrend.map((wk, i) => {
-                const v = roundN(wk.pct ?? wk.percentage ?? 0);
-                return (
-                  <View key={i} style={styles.chartCol}>
-                    <View
-                      style={[
-                        styles.chartBar,
-                        {
-                          height: v * 0.42,
-                          backgroundColor: i === attTrend.length - 1 ? tone.solid : tone.soft,
-                        },
-                      ]}
-                    />
-                    <Text style={styles.chartTick}>W{i + 1}</Text>
-                  </View>
-                );
-              })}
+            </Ring>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              {attHasClasses ? (
+                <Text style={styles.instrName}>
+                  {attendance.attended} of {attendance.total} classes
+                </Text>
+              ) : (
+                <Text style={styles.instrName}>{attRing}% this semester</Text>
+              )}
+              <Text style={[styles.smallMuted, attRing < 75 ? { color: ST.danger } : null]}>
+                {attRing >= 75 ? 'Above the 75% line' : 'Below the 75% requirement'}
+              </Text>
             </View>
-          </>
-        ) : null}
-      </View>
+          </View>
+          {attTrend.length ? (
+            <>
+              <Text style={styles.chartLabel}>WEEKLY TREND</Text>
+              <View style={styles.chart}>
+                {attTrend.map((wk, i) => {
+                  const v = roundN(wk.pct ?? wk.percentage ?? 0);
+                  return (
+                    <View key={i} style={styles.chartCol}>
+                      <View
+                        style={[
+                          styles.chartBar,
+                          {
+                            height: v * 0.42,
+                            backgroundColor: i === attTrend.length - 1 ? tone.solid : tone.soft,
+                          },
+                        ]}
+                      />
+                      <Text style={styles.chartTick}>W{i + 1}</Text>
+                    </View>
+                  );
+                })}
+              </View>
+            </>
+          ) : null}
+        </View>
+      ) : null}
 
       {/* Topic analysis */}
       <View style={styles.card}>
@@ -2352,7 +2641,7 @@ const AnalyticsTab = ({
         <SubHead
           icon={Icon.clock}
           label="Time spent"
-          eyebrow={`${roundN(time_spent.total_hours)} hrs`}
+          eyebrow={`${+totalHours.toFixed(1)} hrs${time_spent.granularity ? ` · ${time_spent.granularity}` : ''}`}
           color={tone.solid}
         />
         {weeks.length === 0 ? (
@@ -2371,7 +2660,10 @@ const AnalyticsTab = ({
                       ) : null;
                     })}
                   </View>
-                  <Text style={styles.chartTick}>W{i + 1}</Text>
+                  <Text style={styles.chartTick}>
+                    {timeTick}
+                    {i + 1}
+                  </Text>
                 </View>
               ))}
             </View>
@@ -2470,7 +2762,11 @@ const AnalyticsTab = ({
                   <View style={styles.swocHeadIcon}>
                     <QI size={12} color={qd.col} />
                   </View>
-                  <Text style={styles.swocLabel}>{qd.label}</Text>
+                  {/* SGC-15: long labels ("Opportunities") shrink/ellipsize instead of
+                      spilling out of the quadrant's head box. */}
+                  <Text style={styles.swocLabel} numberOfLines={1}>
+                    {qd.label}
+                  </Text>
                   <Text style={[styles.swocCount, { color: qd.col }]}>{items.length || ''}</Text>
                 </View>
                 <View style={styles.swocBody}>
@@ -2503,10 +2799,8 @@ const AnalyticsTab = ({
           <View style={{ gap: 12 }}>
             {courseOutcomes.map((o) => (
               <View key={o.id}>
+                {/* Internal CO identifier (e.g. CO258) hidden — show only the outcome text. */}
                 <View style={styles.coRow}>
-                  <Text style={[styles.coCode, { color: tone.ink, backgroundColor: tone.soft }]}>
-                    CO{o.id}
-                  </Text>
                   <Text style={styles.coText}>{o.title}</Text>
                 </View>
               </View>
@@ -2556,7 +2850,6 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.9)',
   },
   heroName: { fontSize: 18, fontFamily: FONTS.sansBold, color: '#fff', lineHeight: 21 },
-  heroRing: { fontSize: 11.5, fontFamily: FONTS.monoBold, color: '#fff' },
   // tabs
   tabBarWrap: { backgroundColor: T.surface, borderBottomWidth: 1, borderBottomColor: T.line },
   tabBar: { paddingHorizontal: 8 },
@@ -2633,7 +2926,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   announceTitle: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink },
-  announceWhen: { fontSize: 10.5, fontFamily: FONTS.mono },
+  announceWhen: { fontSize: 10.5, fontFamily: FONTS.mono, marginTop: 2 },
   announceBody: { fontSize: 12, color: T.muted, lineHeight: 18, marginTop: 3 },
   // resume
   resume: {
@@ -2710,6 +3003,7 @@ const styles = StyleSheet.create({
   },
   spotTitle: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 17 },
   spotDesc: { fontSize: 11.5, color: T.muted, lineHeight: 17 },
+  spotCta: { fontSize: 11.5, fontFamily: FONTS.sansBold, marginTop: 2 },
   // instructor
   instrName: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   smallMonoSoftAlt: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft },
@@ -2800,6 +3094,19 @@ const styles = StyleSheet.create({
   },
   matIcon: { borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
   matTitle: { fontSize: 12.5, fontFamily: FONTS.sansMedium, color: T.ink, flexShrink: 1 },
+  matUnitChip: {
+    alignSelf: 'flex-end',
+    maxWidth: 96,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderRadius: 5,
+  },
+  matUnitChipText: {
+    fontSize: 9,
+    fontFamily: FONTS.monoBold,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+  },
   newPill: {
     fontSize: 8,
     fontFamily: FONTS.monoBold,
@@ -2834,6 +3141,24 @@ const styles = StyleSheet.create({
   deckName: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 17 },
   deckCta: { fontSize: 11.5, fontFamily: FONTS.sansBold },
   // tasks
+  taskSearch: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    height: 40,
+    paddingHorizontal: 12,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  taskSearchInput: {
+    flex: 1,
+    fontSize: 13,
+    fontFamily: FONTS.sans,
+    color: T.ink,
+    padding: 0,
+  },
   groupLabel: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   groupCount: {
     fontSize: 10.5,
@@ -2965,6 +3290,19 @@ const styles = StyleSheet.create({
   },
   kpiValue: { fontSize: 22, fontFamily: FONTS.monoBold, marginTop: 5, letterSpacing: -0.5 },
   gradeName: { fontSize: 12.5, color: T.ink },
+  gradeType: {
+    fontSize: 9,
+    fontFamily: FONTS.mono,
+    color: T.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+    backgroundColor: T.surfaceAlt,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    borderRadius: 4,
+    marginHorizontal: 6,
+    overflow: 'hidden',
+  },
   gradeScore: { fontSize: 11.5, fontFamily: FONTS.monoBold, minWidth: 48, textAlign: 'right' },
   chartLabel: {
     fontSize: 9,
@@ -3067,20 +3405,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  swocLabel: { fontSize: 12, fontFamily: FONTS.sansBold, color: T.ink },
+  swocLabel: { fontSize: 12, fontFamily: FONTS.sansBold, color: T.ink, flexShrink: 1 },
   swocCount: { marginLeft: 'auto', fontSize: 9.5, fontFamily: FONTS.monoBold },
   swocBody: { paddingVertical: 9, paddingHorizontal: 11 },
   swocItem: { flexDirection: 'row', gap: 7, marginBottom: 7 },
   swocDot: { width: 5, height: 5, borderRadius: 3, marginTop: 5 },
   swocText: { flex: 1, fontSize: 11.5, color: T.ink, lineHeight: 16 },
   coRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  coCode: {
-    fontSize: 9.5,
-    fontFamily: FONTS.monoBold,
-    paddingVertical: 2,
-    paddingHorizontal: 7,
-    borderRadius: 5,
-    overflow: 'hidden',
-  },
   coText: { flex: 1, fontSize: 11.5, color: T.ink, lineHeight: 16 },
 });

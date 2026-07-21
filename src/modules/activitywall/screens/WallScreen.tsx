@@ -209,13 +209,18 @@ export function WallScreen(): JSX.Element {
     setSearch('');
   };
 
-  // Open the activity in its own flow. Subjective (feature 3) and Case Studies
-  // (feature 34) are wired; other features toast until their flows exist.
+  // Open the activity in its own flow. Subjective (feature 3), Case Studies
+  // (feature 34), and Curiosity Assessment (feature 44) are wired; other
+  // features toast until their flows exist.
   const onAction = (a: FacultyItem): void => {
     // A submitted case study resolves to "Open" (csSel injects action:'Open') — open it so its own
     // flow resumes to the report (CaseStudyScreen runs studentViewCaseStudies + viewGroupDetails).
     const isCaseStudyOpen = a.featureId === 34 && a.action === 'Open';
-    const actionable = a.buttonPhase != null || isCaseStudyOpen;
+    // A Project is always openable regardless of phase — it may carry no backend button_phase
+    // when awaiting_results / completed, yet its card shows an "Open" CTA — so let any project
+    // through to the projects navigation below.
+    const isProjectOpen = a.featureId === 27;
+    const actionable = a.buttonPhase != null || isCaseStudyOpen || isProjectOpen;
     if (!actionable) {
       showToast(a.phaseLabel || a.action);
       return;
@@ -278,6 +283,25 @@ export function WallScreen(): JSX.Element {
           startTime: a.start,
           endTime: a.end,
         },
+      });
+      return;
+    }
+    if (a.featureId === 44) {
+      // Intro reads the real assessment id from route params (see
+      // stu-curiosity-assessment's IntroScreen + getAttemptPreview).
+      parent?.navigate('stu-curiosity-assessment', {
+        screen: 'Intro',
+        params: { assessmentId: String(a.activityId) },
+      });
+      return;
+    }
+    if (a.featureId === 27) {
+      // Projects — the projects detail screen fetches by project_id; the wall's
+      // activity_id is the project id for a project activity. Back pops the projects
+      // route straight back to the wall (mirrors casestudy/coding/subjective).
+      parent?.navigate('projects', {
+        screen: 'ProjectsDetail',
+        params: { projectId: String(a.activityId) },
       });
       return;
     }

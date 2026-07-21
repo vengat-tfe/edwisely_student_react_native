@@ -3,10 +3,15 @@
 // Objective tests with a `testId` load real metadata (getObjectiveTestDetails) and
 // gate Start on test/student status; the adaptive flow stays on fake data.
 import { useEffect, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  requestExamAdmin,
+  runPreFlightCheck,
+  type PreFlightFailure,
+} from 'react-native-exam-guard';
 
 import { Loader, Touchable } from '@core/components';
 import { showAlert } from '@core/utils';
@@ -139,6 +144,8 @@ export const IntroScreen = (): JSX.Element => {
   const detailsQ = useObjectiveDetails(isRealObjective ? testId : 0);
   const tone = toneOf(params.kind);
   const [agreed, setAgreed] = useState(false);
+  const [preflightChecking, setPreflightChecking] = useState(false);
+  const [preflightFailures, setPreflightFailures] = useState<PreFlightFailure[]>([]);
 
   const heroTitle = isRealObjective ? (detailsQ.data?.title ?? 'Assessment') : undefined;
 
@@ -190,18 +197,46 @@ export const IntroScreen = (): JSX.Element => {
   const v: IntroView =
     isRealObjective && detailsQ.data ? viewFromObjective(detailsQ.data) : viewFromFake(params.kind);
 
-  const start = (): void => {
-    if (!v.startEnabled || (v.gate == null && !agreed)) return;
-    if (params.kind === 'adp') navigation.navigate('AdaptiveExam', { origin: params.origin });
+  // Actual navigation into the exam (runs once entry is allowed).
+  const enterExam = (): void => {
+    if (params.kind === 'adp') {
+      navigation.navigate('AdaptiveExam', { origin: params.origin });
+      return;
+    }
     // REPLACE (not navigate) so the instructions screen is removed from the stack — coming
     // back from the test (submit / exit / a "closed" error) skips the Intro entirely.
-    else
-      navigation.replace('ObjectiveExam', {
-        testId,
-        title: detailsQ.data?.title,
-        doe: detailsQ.data?.doe,
-        origin: params.origin,
-      });
+    navigation.replace('ObjectiveExam', {
+      testId,
+      title: detailsQ.data?.title,
+      doe: detailsQ.data?.doe,
+      origin: params.origin,
+    });
+  };
+
+  const start = (): void => {
+    if (!v.startEnabled || (v.gate == null && !agreed) || preflightChecking) return;
+    // Adaptive is a fake/internal flow → no device lockdown gate. For a REAL objective test,
+    // run the exam-guard pre-flight so device requirements + Device Admin are satisfied BEFORE
+    // entering (same pattern as the coding assessment). The library relaxes only the
+    // USB/dev-options/ADB checks in __DEV__; every real check still runs.
+    if (params.kind === 'adp' || !isRealObjective) {
+      enterExam();
+      return;
+    }
+    setPreflightChecking(true);
+    void runPreFlightCheck()
+      .then((result) => {
+        if (result.passed) enterExam();
+        else setPreflightFailures(result.failures);
+      })
+      .catch(() => enterExam())
+      .finally(() => setPreflightChecking(false));
+  };
+
+  // Device Admin is the one failure the app can resolve directly (Android grant dialog; no-op
+  // on iOS, where Guided Access is manual). Everything else is a Settings/user instruction.
+  const handleGrantAdmin = (): void => {
+    requestExamAdmin();
   };
 
   return (
@@ -333,22 +368,117 @@ export const IntroScreen = (): JSX.Element => {
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <PrimaryButton
-          label={v.startLabel}
+          label={preflightChecking ? 'Checking device…' : v.startLabel}
           bg={tone.solid}
           height={50}
           fontSize={15}
           full
-          disabled={!v.startEnabled || (v.gate == null && !agreed)}
+          disabled={!v.startEnabled || (v.gate == null && !agreed) || preflightChecking}
           leading={<Icon.play size={15} color={inkOn(tone.solid)} />}
           onPress={start}
         />
       </View>
+
+      {/* Exam-guard pre-flight failures — resolve device requirements before entry. */}
+      <Modal
+        visible={preflightFailures.length > 0}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreflightFailures([])}
+      >
+        <View style={styles.pfOverlay}>
+          <View style={styles.pfSheet}>
+            <View style={styles.pfHeader}>
+              <Icon.shield size={18} color={ST.danger} />
+              <Text style={styles.pfTitle}>Device check failed</Text>
+            </View>
+            <Text style={styles.pfSub}>Resolve the issues below before starting the test.</Text>
+            <ScrollView style={styles.pfList} showsVerticalScrollIndicator={false}>
+              {preflightFailures.map((f) => (
+                <View key={f.code} style={styles.pfItem}>
+                  <View style={styles.pfDot} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.pfMsg}>{f.message}</Text>
+                    <Text style={styles.pfInstruction}>{f.instruction}</Text>
+                    {f.code === 'DEVICE_ADMIN_OFF' ? (
+                      <Touchable onPress={handleGrantAdmin} style={styles.pfGrantBtn}>
+                        <Icon.shield size={13} color="#fff" />
+                        <Text style={styles.pfGrantTx}>Grant Device Admin</Text>
+                      </Touchable>
+                    ) : null}
+                  </View>
+                </View>
+              ))}
+            </ScrollView>
+            <View style={styles.pfActions}>
+              <Touchable onPress={() => setPreflightFailures([])} style={styles.pfDismiss}>
+                <Text style={styles.pfDismissTx}>Dismiss</Text>
+              </Touchable>
+              <Touchable
+                onPress={() => {
+                  setPreflightFailures([]);
+                  start();
+                }}
+                style={styles.pfRetry}
+              >
+                <Text style={styles.pfRetryTx}>Retry check</Text>
+              </Touchable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: T.bg },
+  // Exam-guard pre-flight failure sheet.
+  pfOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  pfSheet: { backgroundColor: T.surface, borderRadius: 18, padding: 18, maxHeight: '80%' },
+  pfHeader: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 6 },
+  pfTitle: { fontFamily: FONTS.serif, fontSize: 18, color: T.ink },
+  pfSub: { fontSize: 13, color: T.muted, lineHeight: 19, marginBottom: 12 },
+  pfList: { flexGrow: 0 },
+  pfItem: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  pfDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: ST.danger, marginTop: 6 },
+  pfMsg: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
+  pfInstruction: { fontSize: 12.5, color: T.muted, lineHeight: 18, marginTop: 2 },
+  pfGrantBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    backgroundColor: ST.danger,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+  },
+  pfGrantTx: { color: '#fff', fontFamily: FONTS.sansSemibold, fontSize: 12.5 },
+  pfActions: { flexDirection: 'row', gap: 10, marginTop: 6 },
+  pfDismiss: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: T.line,
+  },
+  pfDismissTx: { fontFamily: FONTS.sansSemibold, fontSize: 13.5, color: T.muted },
+  pfRetry: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderRadius: 11,
+    backgroundColor: T.ink,
+  },
+  pfRetryTx: { fontFamily: FONTS.sansSemibold, fontSize: 13.5, color: T.surface },
   heroRow: { flexDirection: 'row', alignItems: 'center', gap: 11, marginBottom: 14 },
   heroBack: {
     width: 34,
