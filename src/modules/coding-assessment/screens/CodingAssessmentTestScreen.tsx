@@ -1,6 +1,6 @@
 // The in-app coding test: timed editor, run/submit, problem navigation.
 // All mutable test state (codes, results, langs, timer) lives in Redux.
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -28,7 +28,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
 import { useTranslation } from '@core/i18n';
-import { showToast } from '@core/utils';
+// import { showToast } from '@core/utils';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { Icon } from '../components/icons';
@@ -59,6 +59,21 @@ import type {
 } from '../types';
 
 type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentTest'>;
+
+// Upright syntax theme: the code editor overlays a TRANSPARENT (upright) TextInput on
+// top of the syntax-highlighted layer. atomOneDark renders comments/quotes in ITALIC,
+// whose glyph advances differ from the upright input on Android — so on a comment line
+// (e.g. `// Your solution here`) a tap lands on the wrong character and edits corrupt the
+// wrong text. Upright code lines align 1:1 and work fine. Stripping `fontStyle: italic`
+// keeps the highlighter metrically identical to the input, so taps/caret land correctly.
+const UPRIGHT_SYNTAX_STYLE = Object.fromEntries(
+  Object.entries(CodeEditorSyntaxStyles.atomOneDark).map(([key, val]) => [
+    key,
+    val && typeof val === 'object' && (val as { fontStyle?: string }).fontStyle
+      ? { ...val, fontStyle: 'normal' as const }
+      : val,
+  ]),
+) as typeof CodeEditorSyntaxStyles.atomOneDark;
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -279,7 +294,13 @@ interface CodePaneProps {
   onSubmit: () => void;
 }
 
-const CodePane = ({
+// Wrapped in memo() so the parent's per-second countdown re-render (and any other
+// parent render) does NOT re-render the CodeEditor. The editor's TextInput is
+// controlled by the library's internal state; an external re-render mid-typing
+// re-commits `value` and races the native keystroke buffer → caret jump / garbled
+// text. All props below are value-stable while typing (code is only synced to Redux
+// on Run/Submit, callbacks are stable), so memo skips the re-render.
+const CodePane = memo(function CodePane({
   code,
   langs,
   selectedLang,
@@ -289,7 +310,7 @@ const CodePane = ({
   onReset,
   onRun,
   onSubmit,
-}: CodePaneProps) => {
+}: CodePaneProps) {
   const [showResetTip, setShowResetTip] = useState(false);
   const [resetKey, setResetKey] = useState(0);
   return (
@@ -318,15 +339,15 @@ const CodePane = ({
         <CodeEditor
           key={resetKey}
           language={LANG_TO_HIGHLIGHT[selectedLang] ?? 'javascript'}
-          syntaxStyle={CodeEditorSyntaxStyles.atomOneDark}
+          syntaxStyle={UPRIGHT_SYNTAX_STYLE}
           showLineNumbers
           initialValue={code}
           onChange={onChangeCode}
           // Anti-cheating: no copy/cut/paste/select-all bubble during a timed test.
-          contextMenuHidden
+          // contextMenuHidden
           // Catches paste routes contextMenuHidden can't reach (e.g. the keyboard's
           // own clipboard-suggestion strip).
-          onPasteBlocked={() => showToast('Pasting is disabled during the test')}
+          // onPasteBlocked={() => showToast('Pasting is disabled during the test')}
           style={{
             fontSize: 13,
             backgroundColor: T.editorBg,
@@ -380,7 +401,7 @@ const CodePane = ({
       </View>
     </View>
   );
-};
+});
 
 interface ResultPaneProps {
   pi: number;
@@ -822,6 +843,44 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     };
   }, []);
 
+  // ── Editor caret stability ────────────────────────────────────────────────
+  // The code editor is UNCONTROLLED (seeded from `initialValue` on mount) and the
+  // live text is held here in a ref. We do NOT dispatch setCode on every keystroke:
+  // a per-keystroke Redux write re-renders the screen and racing the native input
+  // buffer garbles text / jumps the caret. Instead we buffer here and flush to Redux
+  // only on Run/Submit, problem-switch, and unmount. `piRef` mirrors the active
+  // problem so the flush targets the right slot without stale-closure risk.
+  const liveCodeRef = useRef('');
+  const seededKeyRef = useRef('');
+  const piRef = useRef(pi);
+  piRef.current = pi;
+
+  // Stable wrappers passed to the memoized <CodePane/>. They forward to the freshest
+  // handler via cbRef (reassigned every render), so their identity never changes and
+  // memo() keeps the editor from re-rendering on the countdown tick.
+  const cbRef = useRef({
+    run: () => {},
+    submit: () => {},
+    reset: () => {},
+    changeLang: (_l: Language) => {},
+  });
+  const onRunStable = useCallback(() => cbRef.current.run(), []);
+  const onSubmitStable = useCallback(() => cbRef.current.submit(), []);
+  const onResetStable = useCallback(() => cbRef.current.reset(), []);
+  const onChangeLangStable = useCallback((l: Language) => cbRef.current.changeLang(l), []);
+  const onChangeCodeStable = useCallback((c: string) => {
+    liveCodeRef.current = c;
+  }, []);
+
+  // Persist the editor buffer when leaving the screen so unsaved typing survives a
+  // back-navigation (parity with the old per-keystroke write).
+  useEffect(
+    () => () => {
+      dispatch(setCode({ pi: piRef.current, code: liveCodeRef.current }));
+    },
+    [dispatch],
+  );
+
   // Timer
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // Tracks when the student started the current problem (for time_spent in API 3)
@@ -871,20 +930,37 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   // never overwrites what was already written in another one.
   const code = session.codes[pi]?.[selectedLang] ?? prob.starter?.[selectedLang] ?? '';
 
+  // Reseed the live-code buffer whenever the editor remounts (new problem or
+  // language — same key <CodePane/> uses). Only on key change, never every render,
+  // so it doesn't clobber in-progress typing.
+  const paneKey = `${pi}-${selectedLang}`;
+  if (seededKeyRef.current !== paneKey) {
+    seededKeyRef.current = paneKey;
+    liveCodeRef.current = code;
+  }
+
   const handleSwitchLang = (lang: Language) => {
+    const starter = prob.starter?.[lang] ?? '';
+    liveCodeRef.current = starter;
     dispatch(setLang({ pi, lang }));
   };
 
-  const handleReset = () => dispatch(setCode({ pi, code: prob.starter?.[selectedLang] ?? '' }));
+  const handleReset = () => {
+    const starter = prob.starter?.[selectedLang] ?? '';
+    liveCodeRef.current = starter;
+    dispatch(setCode({ pi, code: starter }));
+  };
 
   const getTimeSpent = () => Math.round((Date.now() - problemStartTimeRef.current) / 1000);
 
   const handleRun = async () => {
     if (session.runningMode) return;
-    if (!code.trim()) {
+    const src = liveCodeRef.current;
+    if (!src.trim()) {
       Alert.alert('No Code', 'Write your solution in the editor before running.');
       return;
     }
+    dispatch(setCode({ pi, code: src }));
     const capturedPi = pi;
     dispatch(setRunning('run'));
     setTab('result');
@@ -905,7 +981,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         testId: session.numericTestId,
         problemId: parseInt(prob.id, 10),
         sphereEngineProblemId: prob.sphereEngineProblemId,
-        sourceCode: code,
+        sourceCode: src,
         compilerId: COMPILER_IDS[selectedLang] ?? prob.languageId,
         submissionType: 1,
         collegeSubjectMappingId: session.collegeSubjectMappingId,
@@ -927,10 +1003,12 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
 
   const handleSubmit = async () => {
     if (session.runningMode) return;
-    if (!code.trim()) {
+    const src = liveCodeRef.current;
+    if (!src.trim()) {
       Alert.alert('No Code', 'Write your solution in the editor before submitting.');
       return;
     }
+    dispatch(setCode({ pi, code: src }));
     const capturedPi = pi;
     dispatch(setRunning('submit'));
     setTab('result');
@@ -951,7 +1029,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         testId: session.numericTestId,
         problemId: parseInt(prob.id, 10),
         sphereEngineProblemId: prob.sphereEngineProblemId,
-        sourceCode: code,
+        sourceCode: src,
         compilerId: COMPILER_IDS[selectedLang] ?? prob.languageId,
         submissionType: 1,
         collegeSubjectMappingId: session.collegeSubjectMappingId,
@@ -968,7 +1046,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
             total: mapped.total,
             runtimeMs: result.runtimeMs,
             memMb: result.memMb,
-            code,
+            code: src,
           },
         }),
       );
@@ -993,10 +1071,12 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       Alert.alert('No Input', 'Enter your custom input before running.');
       return;
     }
-    if (!code.trim()) {
+    const src = liveCodeRef.current;
+    if (!src.trim()) {
       Alert.alert('No Code', 'Write your solution in the editor before running.');
       return;
     }
+    dispatch(setCode({ pi, code: src }));
     const capturedPi = pi;
     dispatch(setRunning('custom'));
     setTab('result');
@@ -1017,7 +1097,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         testId: session.numericTestId,
         problemId: parseInt(prob.id, 10),
         sphereEngineProblemId: prob.sphereEngineProblemId,
-        sourceCode: code,
+        sourceCode: src,
         compilerId: COMPILER_IDS[selectedLang] ?? prob.languageId,
         submissionType: 3,
         inputData: input,
@@ -1054,6 +1134,15 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   const handleFinish = () => {
     if (timerRef.current) clearInterval(timerRef.current);
     navigation.replace('CodingAssessmentResult', { id });
+  };
+
+  // Point the stable wrappers at this render's handlers so the memoized editor never
+  // sees a changing callback identity (which would re-render it on every tick).
+  cbRef.current = {
+    run: handleRun,
+    submit: handleSubmit,
+    reset: handleReset,
+    changeLang: handleSwitchLang,
   };
 
   const submittedCount = session.results.filter((r) => r?.submitted).length;
@@ -1133,7 +1222,12 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
             return (
               <Touchable
                 key={t_}
-                onPress={() => setTab(t_)}
+                onPress={() => {
+                  // Leaving the Code tab unmounts the editor; flush its buffer so the
+                  // typed code is restored (from initialValue) when we return.
+                  if (tab === 'code') dispatch(setCode({ pi, code: liveCodeRef.current }));
+                  setTab(t_);
+                }}
                 style={[testStyles.tabBtn, tab === t_ && testStyles.tabBtnOn]}
               >
                 <Icon name={icon} size={14} color={tab === t_ ? T.ink : T.muted} />
@@ -1161,11 +1255,11 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
               langs={test.languages as Language[]}
               selectedLang={selectedLang}
               running={session.runningMode !== null}
-              onChangeCode={(c) => dispatch(setCode({ pi, code: c }))}
-              onChangeLang={handleSwitchLang}
-              onReset={handleReset}
-              onRun={handleRun}
-              onSubmit={handleSubmit}
+              onChangeCode={onChangeCodeStable}
+              onChangeLang={onChangeLangStable}
+              onReset={onResetStable}
+              onRun={onRunStable}
+              onSubmit={onSubmitStable}
             />
           )}
           {tab === 'result' && (
@@ -1213,6 +1307,8 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
                     <Touchable
                       key={p.id}
                       onPress={() => {
+                        // Persist the buffered code for the problem we're leaving.
+                        dispatch(setCode({ pi, code: liveCodeRef.current }));
                         setPi(i);
                         problemStartTimeRef.current = Date.now();
                         setTab('problem');

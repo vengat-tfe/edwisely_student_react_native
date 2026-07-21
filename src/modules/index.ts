@@ -20,6 +20,7 @@ import challengesModule from '@modules/challenges';
 import courseModule from '@modules/course';
 import dashboardModule from '@modules/dashboard';
 import gocodeModule from '@modules/gocode';
+import liveInteractiveTeachingModule from '@modules/live-interactive-teaching';
 import helpModule from '@modules/help';
 import outcomesModule from '@modules/outcomes';
 import personalityModule from '@modules/personality';
@@ -56,6 +57,7 @@ export const ALL_MODULES: ModuleDefinition[] = [
   assessmentsModule,
   codingAssessmentModule,
   activitywallModule,
+  liveInteractiveTeachingModule,
   helpModule,
   practiceTestsModule,
   stuCuriosityAssessmentModule,

@@ -156,12 +156,10 @@ const syllabusUnits = (
   analyticsUnits?: AnUnit[],
 ): SylUnitVM[] => {
   const wl = overview?.where_u_left;
-  // The "NOW"/current unit is the backend's authoritative `now` flag (the unit the
-  // class is currently on) — the same source the Analytics tab renders. where_u_left
-  // is only "where the student last opened a card" and disagreed with Analytics
-  // (SGC-32: Analytics said Unit 1, syllabus said Unit 2). Fall back to where_u_left
-  // only until analytics loads.
-  const analyticsNowId = analyticsUnits?.find((u) => u.now)?.unit_id ?? null;
+  // The "NOW"/current unit is the unit the STUDENT is in — the one containing `where_u_left`.
+  // The backend `unit_analysis.now` flag is intentionally NOT used anywhere for the current
+  // unit, so Study, Syllabus and Analytics all agree on the same unit (MOB_015). `analyticsUnits`
+  // is still used below for per-unit completion %, just not for "current".
   return (overview?.syllabus?.syllabus ?? []).map((u) => {
     // Reading completion comes from getCourseAnalytics' unit_analysis (decks_read /
     // decks_total) — getCourseOverview's own `course_completion` stays 0 even after
@@ -174,10 +172,7 @@ const syllabusUnits = (
       unitId: u.unit_id,
       name: u.unit_name,
       pct,
-      current:
-        analyticsNowId != null
-          ? analyticsNowId === u.unit_id
-          : wl?.unit_id != null && wl.unit_id === u.unit_id,
+      current: wl?.unit_id != null && wl.unit_id === u.unit_id,
       topics: (u.syllabus_names ?? []).map((sn) => ({
         name: sn.syllabus_name,
         // A fully-read unit means all its topics/decks are read — mark them done even
@@ -257,8 +252,8 @@ export const CourseDetailScreen = (): JSX.Element => {
   const analyticsQuery = useCourseAnalytics(ref, true);
   const analytics = analyticsQuery.data;
 
-  // Syllabus tree for the drawer + overview card. "NOW" aligns to the analytics `now`
-  // flag when loaded (SGC-32); until then it falls back to where_u_left.
+  // Syllabus tree for the drawer + overview card. "NOW" tracks where_u_left (the student's
+  // own unit) to match the web's study surface; see syllabusUnits (MOB_015/023 — web parity).
   const sylUnits = useMemo(
     () => syllabusUnits(overview, analytics?.unit_analysis?.units),
     [overview, analytics],
@@ -266,6 +261,10 @@ export const CourseDetailScreen = (): JSX.Element => {
 
   const wl = overview?.where_u_left;
   const resumeUnitId = wl?.unit_id ?? null;
+  // The "NOW" unit for EVERY surface (Study, Syllabus, Analytics) = where the student left off
+  // (where_u_left). The backend `unit_analysis.now` flag is intentionally NOT used — every
+  // surface must agree on the same current unit (MOB_015). Null until the student opens a card.
+  const nowUnitId = resumeUnitId;
   // Study tab opens on Materials (chip is first); a unit shows once the student
   // taps a unit chip or uses "Continue where you left off"/syllabus jump (which set studySel).
   const selUnitId: number | 'materials' | null = studySel ?? 'materials';
@@ -464,6 +463,26 @@ export const CourseDetailScreen = (): JSX.Element => {
       });
       return;
     }
+    if (a.featureId === 44) {
+      // Curiosity assessment (MOB_012): the Intro screen reads the assessment id from
+      // route params; "View Results" deep-links straight to the (fully built) Results
+      // screen. Mirrors the activity-wall routing so both surfaces behave the same.
+      parent?.navigate('stu-curiosity-assessment', {
+        screen: viewResults ? 'Results' : 'Intro',
+        params: { assessmentId: String(a.activityId) },
+      });
+      return;
+    }
+    if (a.featureId === 32 && viewResults) {
+      // Adaptive assessment "View Results" (MOB_012) — mirror the web's /assessment/adaptive/
+      // {test_id} route: the screen fetches adaptiveGetTest and shows the result or "Test not
+      // found". (Taking an adaptive assessment isn't wired yet, so it still falls through.)
+      parent?.navigate('assessments', {
+        screen: 'AdaptiveResults',
+        params: { testId: a.activityId, origin: 'course' },
+      });
+      return;
+    }
     showToast(`${a.type} isn't available in the app yet`);
   };
 
@@ -527,15 +546,20 @@ export const CourseDetailScreen = (): JSX.Element => {
       });
   };
 
-  // Fire-and-forget card telemetry (feeds where_u_left + progress).
+  // Card telemetry (feeds where_u_left + reading progress). Best-effort, but we keep the
+  // LAST card's POST promise so onDeckClose can refetch AFTER it lands, instead of the
+  // refetch racing a fire-and-forget POST and missing the just-read card (MOB_014/022/025).
+  const lastCardPostRef = useRef<Promise<unknown> | null>(null);
   const onCardSeen = (card: { id: number; deck_id: number }, secs: number): void => {
-    trackCard.mutate({
-      college_subject_mapping_id: csmId,
-      deck_id: card.deck_id,
-      topic_concept_summary_id: card.id,
-      // Cap so a backgrounded viewer doesn't report hours on one card.
-      time_spent_in_sec: Math.min(Math.max(Math.round(secs), 0), 1800),
-    });
+    lastCardPostRef.current = trackCard
+      .mutateAsync({
+        college_subject_mapping_id: csmId,
+        deck_id: card.deck_id,
+        topic_concept_summary_id: card.id,
+        // Cap so a backgrounded viewer doesn't report hours on one card.
+        time_spent_in_sec: Math.min(Math.max(Math.round(secs), 0), 1800),
+      })
+      .catch(() => {});
   };
 
   // Deck closed → reading progress, where-you-left, time-spent & analytics all moved
@@ -544,9 +568,17 @@ export const CourseDetailScreen = (): JSX.Element => {
   const onDeckClose = (): void => {
     const unitId = deck?.unitId;
     setDeck(null);
-    if (unitId != null) void qc.invalidateQueries({ queryKey: courseKeys.unit(csmId, unitId) });
-    void qc.invalidateQueries({ queryKey: courseKeys.overview(csmId, params.sectionId) });
-    void qc.invalidateQueries({ queryKey: courseKeys.analytics(csmId, params.sectionId) });
+    const invalidate = (): void => {
+      if (unitId != null) void qc.invalidateQueries({ queryKey: courseKeys.unit(csmId, unitId) });
+      void qc.invalidateQueries({ queryKey: courseKeys.overview(csmId, params.sectionId) });
+      void qc.invalidateQueries({ queryKey: courseKeys.analytics(csmId, params.sectionId) });
+    };
+    // Refetch only AFTER the last card's progress POST lands, so the just-read card is
+    // reflected instead of racing the fire-and-forget POST (MOB_014/022/025).
+    const pending = lastCardPostRef.current;
+    lastCardPostRef.current = null;
+    if (pending) void pending.finally(invalidate);
+    else invalidate();
   };
 
   // Open the adaptive practice player for the given topics (from a recommendation /
@@ -688,7 +720,7 @@ export const CourseDetailScreen = (): JSX.Element => {
             study={study}
             studyLoading={studyLoading}
             sylUnits={sylUnits}
-            resumeUnitId={resumeUnitId}
+            nowUnitId={nowUnitId}
             selUnitId={selUnitId}
             setStudySel={setStudySel}
             setMaterial={setMaterial}
@@ -725,6 +757,7 @@ export const CourseDetailScreen = (): JSX.Element => {
             analytics={analytics}
             analyticsLoading={analyticsQuery.isPending}
             courseOutcomes={overview?.course_outcomes ?? []}
+            nowUnitId={nowUnitId}
             goTab={goTab}
             openLb={() => setLbOpen(true)}
           />
@@ -760,11 +793,16 @@ export const CourseDetailScreen = (): JSX.Element => {
           insets={insets}
           onClose={(completed) => {
             setPracticeRun(null);
-            // A test was run → practice list + analytics trend changed.
+            // A test was run → practice list, analytics trend AND the Overview
+            // mastery/readiness change; invalidate overview too so it doesn't stay
+            // stale after completion (MOB_017).
             if (completed) {
               void qc.invalidateQueries({ queryKey: courseKeys.practice(csmId) });
               void qc.invalidateQueries({
                 queryKey: courseKeys.analytics(csmId, params.sectionId),
+              });
+              void qc.invalidateQueries({
+                queryKey: courseKeys.overview(csmId, params.sectionId),
               });
             }
           }}
@@ -1264,7 +1302,7 @@ const StudyTab = ({
   study,
   studyLoading,
   sylUnits,
-  resumeUnitId,
+  nowUnitId,
   selUnitId,
   setStudySel,
   setMaterial,
@@ -1275,7 +1313,9 @@ const StudyTab = ({
   study?: { units: { unit_id: number; unit_name: string }[]; materials: CoMaterial[] };
   studyLoading?: boolean;
   sylUnits: SylUnitVM[];
-  resumeUnitId: number | null;
+  /** The current unit = where the student left off (where_u_left) — highlights the "current"
+   *  chip/pill consistently with the Syllabus, Overview & Analytics (MOB_015/023). */
+  nowUnitId: number | null;
   selUnitId: number | 'materials' | null;
   setStudySel: (s: number | 'materials') => void;
   setMaterial: (m: CoMaterial) => void;
@@ -1284,7 +1324,17 @@ const StudyTab = ({
   const isMat = selUnitId === 'materials';
   const unitId = typeof selUnitId === 'number' ? selUnitId : null;
   const units = useMemo(() => study?.units ?? [], [study]);
-  const materials = useMemo(() => study?.materials ?? [], [study]);
+  // Dedupe by id: the backend can return the same material once per unit it's tagged to,
+  // so the count badge (array length) showed 6 while React collapsed the duplicate-key
+  // rows to 5 — "5 displayed vs 6 total" (MOB_013). Distinct materials keep badge == rows.
+  const materials = useMemo(() => {
+    const seen = new Set<number>();
+    return (study?.materials ?? []).filter((m) => {
+      if (seen.has(m.id)) return false;
+      seen.add(m.id);
+      return true;
+    });
+  }, [study]);
   const unitName = units.find((u) => u.unit_id === unitId)?.unit_name ?? '';
   // Unit completion (chip check state) comes from the overview syllabus tree.
   const unitPctById = useMemo(
@@ -1386,7 +1436,7 @@ const StudyTab = ({
           {units.map((un, i) => {
             const on = selUnitId === un.unit_id;
             const done = (unitPctById[un.unit_id] ?? 0) === 100;
-            const isCurrent = resumeUnitId === un.unit_id;
+            const isCurrent = nowUnitId === un.unit_id;
             return (
               <Touchable
                 key={un.unit_id}
@@ -1454,7 +1504,7 @@ const StudyTab = ({
           <>
             <View style={[styles.row, { marginBottom: 4 }]}>
               <Text style={styles.studyH2}>{unitName}</Text>
-              {resumeUnitId === unitId ? (
+              {nowUnitId === unitId ? (
                 <Text style={[styles.currentPill, { color: tone.ink, backgroundColor: tone.soft }]}>
                   Current
                 </Text>
@@ -2009,6 +2059,12 @@ const PracticeTab = ({
   openLb: () => void;
 }): JSX.Element => {
   const quizzes = useMemo(() => practiceVMs(practice, overview), [practice, overview]);
+  // "taken" counts COMPLETED tests only — an in_progress row is created the moment a
+  // test starts, so counting the whole list bumps the number before completion (MOB_025b).
+  const takenCount = useMemo(
+    () => quizzes.filter((q) => q.status === 'completed').length,
+    [quizzes],
+  );
   const recs = practice?.recommendations ?? [];
   // topic_id → full topic (incl. topic_type) from the syllabus — startTest needs it.
   const topicMeta = useMemo(() => buildTopicMeta(overview), [overview]);
@@ -2042,11 +2098,82 @@ const PracticeTab = ({
         onPress={() => onStartPractice(newTestTopics, 'Practice test')}
       />
 
+      {/* Recommended for you — shown above the taken-tests list (MOB_005). */}
+      <View>
+        <SubHead
+          icon={Icon.sparkles}
+          label="Recommended for you"
+          eyebrow="targets weak topics"
+          color={tone.solid}
+        />
+        {recs.length === 0 && !loading ? (
+          <EmptyState
+            title="No recommendations yet"
+            body="Recommendations appear as your weak topics are identified."
+          />
+        ) : (
+          <View style={{ gap: 10 }}>
+            {recs.map((p) => (
+              <Touchable
+                key={p.id}
+                accessibilityLabel={p.title}
+                onPress={() => onStartPractice(toAdaptiveTopics(p.topics, topicMeta), p.title)}
+                style={[
+                  styles.card,
+                  { gap: 10, borderColor: p.focus ? `${ORANGE.solid}55` : T.line },
+                ]}
+              >
+                <View style={styles.row}>
+                  <View style={[styles.deckIcon, { backgroundColor: tone.soft }]}>
+                    <Icon.target size={16} color={tone.solid} />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.recTitle}>{p.title}</Text>
+                    <Text style={[styles.smallMonoSoft, { textTransform: 'uppercase' }]}>
+                      Quiz · {p.topic_count ?? p.topics?.length ?? 0} topics
+                    </Text>
+                  </View>
+                  {p.focus ? (
+                    <Text
+                      style={[
+                        styles.focusPill,
+                        { color: ORANGE.ink, backgroundColor: ORANGE.soft },
+                      ]}
+                    >
+                      Focus
+                    </Text>
+                  ) : null}
+                </View>
+                {p.reason ? <Text style={styles.smallMuted}>{p.reason}</Text> : null}
+                <View>
+                  <View style={[styles.spread, { marginBottom: 4 }]}>
+                    <Text style={styles.smallMuted}>Weakest topic mastery</Text>
+                    <Text style={[styles.smallMono, { color: gradeColor(p.weakest_mastery ?? 0) }]}>
+                      {p.weakest_mastery ?? 0}%
+                    </Text>
+                  </View>
+                  <Bar
+                    value={p.weakest_mastery ?? 0}
+                    color={gradeColor(p.weakest_mastery ?? 0)}
+                    height={6}
+                    track={T.surfaceAlt}
+                  />
+                </View>
+                <View style={[styles.row, { gap: 5 }]}>
+                  <Icon.play size={11} color={tone.solid} />
+                  <Text style={[styles.deckCta, { color: tone.ink }]}>Take test</Text>
+                </View>
+              </Touchable>
+            ))}
+          </View>
+        )}
+      </View>
+
       <View>
         <SubHead
           icon={Icon.layers}
           label="Your practice tests"
-          eyebrow={loading ? 'loading…' : `${quizzes.length} taken`}
+          eyebrow={loading ? 'loading…' : `${takenCount} taken`}
           color={tone.solid}
         />
         {loading ? (
@@ -2141,76 +2268,6 @@ const PracticeTab = ({
         )}
       </View>
 
-      <View>
-        <SubHead
-          icon={Icon.sparkles}
-          label="Recommended for you"
-          eyebrow="targets weak topics"
-          color={tone.solid}
-        />
-        {recs.length === 0 && !loading ? (
-          <EmptyState
-            title="No recommendations yet"
-            body="Recommendations appear as your weak topics are identified."
-          />
-        ) : (
-          <View style={{ gap: 10 }}>
-            {recs.map((p) => (
-              <Touchable
-                key={p.id}
-                accessibilityLabel={p.title}
-                onPress={() => onStartPractice(toAdaptiveTopics(p.topics, topicMeta), p.title)}
-                style={[
-                  styles.card,
-                  { gap: 10, borderColor: p.focus ? `${ORANGE.solid}55` : T.line },
-                ]}
-              >
-                <View style={styles.row}>
-                  <View style={[styles.deckIcon, { backgroundColor: tone.soft }]}>
-                    <Icon.target size={16} color={tone.solid} />
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.recTitle}>{p.title}</Text>
-                    <Text style={[styles.smallMonoSoft, { textTransform: 'uppercase' }]}>
-                      Quiz · {p.topic_count ?? p.topics?.length ?? 0} topics
-                    </Text>
-                  </View>
-                  {p.focus ? (
-                    <Text
-                      style={[
-                        styles.focusPill,
-                        { color: ORANGE.ink, backgroundColor: ORANGE.soft },
-                      ]}
-                    >
-                      Focus
-                    </Text>
-                  ) : null}
-                </View>
-                {p.reason ? <Text style={styles.smallMuted}>{p.reason}</Text> : null}
-                <View>
-                  <View style={[styles.spread, { marginBottom: 4 }]}>
-                    <Text style={styles.smallMuted}>Weakest topic mastery</Text>
-                    <Text style={[styles.smallMono, { color: gradeColor(p.weakest_mastery ?? 0) }]}>
-                      {p.weakest_mastery ?? 0}%
-                    </Text>
-                  </View>
-                  <Bar
-                    value={p.weakest_mastery ?? 0}
-                    color={gradeColor(p.weakest_mastery ?? 0)}
-                    height={6}
-                    track={T.surfaceAlt}
-                  />
-                </View>
-                <View style={[styles.row, { gap: 5 }]}>
-                  <Icon.play size={11} color={tone.solid} />
-                  <Text style={[styles.deckCta, { color: tone.ink }]}>Take test</Text>
-                </View>
-              </Touchable>
-            ))}
-          </View>
-        )}
-      </View>
-
       {/* Leaderboard entry */}
       <LbEntry rank={rank} tone={tone} onPress={openLb} />
     </View>
@@ -2290,6 +2347,7 @@ const AnalyticsTab = ({
   analytics,
   analyticsLoading,
   courseOutcomes,
+  nowUnitId,
   goTab,
   openLb,
 }: {
@@ -2297,6 +2355,9 @@ const AnalyticsTab = ({
   analytics?: CourseAnalytics;
   analyticsLoading?: boolean;
   courseOutcomes: CoOutcome[];
+  // The "NOW" unit for every surface = where the student left off (MOB_015); the Analytics
+  // unit list marks this rather than the backend `unit_analysis.now` flag so all tabs agree.
+  nowUnitId: number | null;
   goTab: (k: TabKey) => void;
   openLb: () => void;
 }): JSX.Element => {
@@ -2322,9 +2383,16 @@ const AnalyticsTab = ({
 
   const perfPct = roundN(kpi.performance);
   const attPct = roundN(kpi.attendance);
-  const pracPct = roundN(kpi.practice);
+  // Practice tile shows the SAME figure as the web — the average accuracy across practice
+  // attempts (`practice_trend.avg`, which the trend card below also reports). `kpi.practice`
+  // is a different readiness score and made mobile read 21% where the web read 9%.
+  const pracPct = roundN(practice_trend.avg);
   const cls = kpi.attendance_classes;
   const hasClasses = cls != null && cls.attended != null && cls.total != null;
+  // When the course has no attendance tracking (backend attendance.available:false), the big
+  // card is already hidden — hide the KPI tile too rather than show a misleading "0%"/"n/a"
+  // (MOB_010).
+  const attAvailable = attendance.available !== false;
   const reading = kpi.reading;
 
   const kpis = [
@@ -2335,13 +2403,18 @@ const AnalyticsTab = ({
       col: gradeColor(perfPct),
       ic: Icon.trend,
     },
-    {
-      v: `${attPct}%`,
-      l: 'Attendance',
-      s: hasClasses ? `${cls!.attended}/${cls!.total} classes` : 'this sem',
-      col: attPct >= 75 ? ST.success : ST.danger,
-      ic: Icon.users,
-    },
+    // Attendance tile only when the course actually tracks attendance (MOB_010).
+    ...(attAvailable
+      ? [
+          {
+            v: `${attPct}%`,
+            l: 'Attendance',
+            s: hasClasses ? `${cls!.attended}/${cls!.total} classes` : 'this sem',
+            col: attPct >= 75 ? ST.success : ST.danger,
+            ic: Icon.users,
+          },
+        ]
+      : []),
     {
       v: `${pracPct}%`,
       l: 'Practice',
@@ -2597,7 +2670,7 @@ const AnalyticsTab = ({
                     numberOfLines={1}
                   >
                     {u.unit_name}
-                    {u.now ? '  •  NOW' : ''}
+                    {u.unit_id === nowUnitId ? '  •  NOW' : ''}
                   </Text>
                   <Text style={[styles.smallMono, { color: cc }]}>{c}%</Text>
                 </View>
@@ -2799,10 +2872,8 @@ const AnalyticsTab = ({
           <View style={{ gap: 12 }}>
             {courseOutcomes.map((o) => (
               <View key={o.id}>
+                {/* Internal CO identifier (e.g. CO258) hidden — show only the outcome text. */}
                 <View style={styles.coRow}>
-                  <Text style={[styles.coCode, { color: tone.ink, backgroundColor: tone.soft }]}>
-                    CO{o.id}
-                  </Text>
                   <Text style={styles.coText}>{o.title}</Text>
                 </View>
               </View>
@@ -3414,13 +3485,5 @@ const styles = StyleSheet.create({
   swocDot: { width: 5, height: 5, borderRadius: 3, marginTop: 5 },
   swocText: { flex: 1, fontSize: 11.5, color: T.ink, lineHeight: 16 },
   coRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  coCode: {
-    fontSize: 9.5,
-    fontFamily: FONTS.monoBold,
-    paddingVertical: 2,
-    paddingHorizontal: 7,
-    borderRadius: 5,
-    overflow: 'hidden',
-  },
   coText: { flex: 1, fontSize: 11.5, color: T.ink, lineHeight: 16 },
 });

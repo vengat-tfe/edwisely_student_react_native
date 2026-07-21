@@ -23,5 +23,5 @@
     }
   },
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["node_modules", "current-brand", "scripts", "**/Safe Exam App/**"]
+  "exclude": ["node_modules", "current-brand", "scripts", "library"]
 }

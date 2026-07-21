@@ -75,6 +75,14 @@ const ROUTE: Record<string, string> = {
   quizzes: 'practice-tests',
   profile: 'profile',
   help: 'help',
+  // "Join code" quick action + the Engage "Live …" drawer items all open Live Interactive
+  // Teaching at its JoinSession (code/QR entry). There's no direct-to-lobby deep link: the
+  // lobby/live screens need a validated session (LiveJoinParams from validateCode), so the
+  // entered code — not the menu item — decides survey vs. class (via test_type).
+  join: 'live-interactive-teaching',
+  'live-interactive': 'live-interactive-teaching',
+  'live-survey': 'live-interactive-teaching',
+  'live-class': 'live-interactive-teaching',
 };
 
 // Which Home section(s) a visit to a given target can change → refetched (silently) ONLY
@@ -94,7 +102,7 @@ const ROUTE_SECTION: Record<string, string[]> = {
 
 const QUICK: { label: string; icon: IconCmp; k: string; m?: string }[] = [
   { label: 'Ask AI', icon: Icon.sparkles, k: 'ai', m: 'Ask AI tutor — coming soon' },
-  { label: 'Join code', icon: Icon.chat, k: 'join', m: 'Join a live session — coming soon' },
+  { label: 'Join code', icon: Icon.chat, k: 'join' },
   { label: 'Timetable', icon: Icon.calendar, k: 'timetable' },
   { label: 'Planner', icon: Icon.list, k: 'planner' },
   { label: 'Discussions', icon: Icon.chat, k: 'discussions', m: 'Discussions — coming soon' },
@@ -678,7 +686,9 @@ export const HomeScreen = (): JSX.Element => {
             >
               {courses.map((c, i) => (
                 <CourseCard
-                  key={c.code}
+                  // code can repeat across courses (backend returns dup codes) — combine with
+                  // the index so the React key stays unique. (fixes "duplicate key" warning)
+                  key={`${c.code}-${i}`}
                   c={c}
                   tone={i % 2 === 0 ? C.orange : C.teal}
                   onPress={() => go('course')}

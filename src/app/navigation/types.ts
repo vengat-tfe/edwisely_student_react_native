@@ -16,6 +16,7 @@ import type { CaseStudyStackParamList } from '@modules/casestudy';
 import type { ChallengesStackParamList } from '@modules/challenges';
 import type { CourseStackParamList } from '@modules/course';
 import type { DashboardStackParamList } from '@modules/dashboard';
+import type { LiveInteractiveTeachingStackParamList } from '@modules/live-interactive-teaching';
 import type { PersonalityStackParamList } from '@modules/personality';
 import type { PlannerStackParamList } from '@modules/planner';
 import type { PracticeTestsStackParamList } from '@modules/practice-tests';
@@ -43,6 +44,7 @@ export type RootStackParamList = {
   around: NavigatorScreenParams<AroundStackParamList>;
   activitywall: NavigatorScreenParams<ActivitywallStackParamList>;
   assessments: NavigatorScreenParams<AssessmentsStackParamList>;
+  'live-interactive-teaching': NavigatorScreenParams<LiveInteractiveTeachingStackParamList>;
   'coding-assessment': NavigatorScreenParams<CodingAssessmentStackParamList>;
   'practice-tests': NavigatorScreenParams<PracticeTestsStackParamList>;
   profile: NavigatorScreenParams<ProfileStackParamList>;

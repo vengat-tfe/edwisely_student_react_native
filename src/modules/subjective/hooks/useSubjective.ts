@@ -5,7 +5,7 @@
 // meta:{ silent:true }; the user-facing submits surface errors normally.
 import { useMutation, useQuery } from '@tanstack/react-query';
 
-import { ApiError } from '@core/api';
+import { ApiError, isOfflineError } from '@core/api';
 
 import { mapApiToExam } from '../data/exam';
 import { mapApiToResult } from '../data/results';
@@ -77,19 +77,20 @@ export const useTrackSession = () =>
     meta: { silent: true },
   });
 
-/** POST updateSubjectiveTimespent — fire-and-forget per question. */
+/** POST updateSubjectiveTimespent — per question. NOT just telemetry: the backend subtracts
+ *  this from the duration, so it's what `remaining_seconds` is computed from. A lost push
+ *  means the server thinks the student has more time left than they do — so retry ONCE, and
+ *  anything that still fails is banked locally by useTimeSpentLedger. Offline (already aborted
+ *  at the @core/api chokepoint) and 4xx validation would just fail again → don't retry those. */
 export const useUpdateTimeSpent = () =>
   useMutation({
     mutationFn: (vars: { questionnaireId: number; questionId: number; timetaken: number }) =>
       subjectiveApi.updateTimeSpent(vars.questionnaireId, vars.questionId, vars.timetaken),
-    meta: { silent: true },
-  });
-
-/** GET getSubjectiveTestToken (Lambda) — best-effort WebSocket token; silent. */
-export const useSubjectiveToken = () =>
-  useMutation({
-    mutationFn: (vars: { questionId: number; testId: number }) =>
-      subjectiveApi.getTestToken(vars.questionId, vars.testId),
+    retry: (failureCount, error) =>
+      failureCount < 1 &&
+      !isOfflineError(error) &&
+      !(error instanceof ApiError && error.kind === 'validation'),
+    retryDelay: 700,
     meta: { silent: true },
   });
 
@@ -98,8 +99,8 @@ export const useSubmitQuestion = () =>
   useMutation({
     mutationFn: (input: SubmitQuestionInput) => subjectiveApi.submitQuestion(input),
     // The first submit for a question can 500 while the backend warms the eval
-    // session (the WS token is best-effort) — retry once on a server error so the
-    // student doesn't have to tap twice. 204/400 (validation) are NOT retried.
+    // session — retry once on a server error so the student doesn't have to tap
+    // twice. 204/400 (validation) are NOT retried.
     retry: (failureCount, error) =>
       failureCount < 1 && error instanceof ApiError && error.kind === 'server',
     retryDelay: 700,
@@ -120,9 +121,10 @@ export const useRecordProctorAction = () =>
   useMutation<
     SubjectiveEnvelope<ProctorActionResult>,
     ApiError,
-    { questionnaireId: number; action: ProctorAction }
+    { questionnaireId: number; action: ProctorAction; proctorEventId: number }
   >({
-    mutationFn: (vars) => subjectiveApi.recordProctorAction(vars.questionnaireId, vars.action),
+    mutationFn: (vars) =>
+      subjectiveApi.recordProctorAction(vars.questionnaireId, vars.action, vars.proctorEventId),
     meta: { silent: true },
   });
 

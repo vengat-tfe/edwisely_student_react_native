@@ -89,6 +89,10 @@ module.exports = {
                 message: 'AsyncStorage is banned. Use @core/storage.',
               },
               { name: 'i18next', message: 'Use @core/i18n, never i18next directly.' },
+              {
+                name: 'centrifuge',
+                message: 'Call @core/realtime (useRealtimeSubscription), never the Centrifugo SDK.',
+              },
             ],
             patterns: [
               {

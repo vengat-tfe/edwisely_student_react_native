@@ -40,6 +40,7 @@ export const flavorConfig = defineFlavor({
     'assessments',
     'coding-assessment',
     'activitywall',
+    'live-interactive-teaching',
     'help',
     'practice-tests',
   ],

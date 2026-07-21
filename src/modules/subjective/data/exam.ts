@@ -5,9 +5,19 @@ import type {
   ApiSubjectiveTest,
   Exam,
   ExamSection,
+  ProctorAction,
   Question,
   SubjectiveConfig,
 } from '../types';
+
+/** Maps each recordProctorAction `action` value to the proctoring_events `event_code`
+ *  used to resolve its (now REQUIRED) proctor_event_id. Only these two events currently
+ *  map to the backend `action` column — the ~20-code catalog can't be reported via
+ *  recordProctorAction until the backend widens the `action` enum. */
+export const PROCTOR_EVENT_CODE: Record<ProctorAction, string> = {
+  tab_switch: 'tabHidden',
+  full_screen: 'fullscreenExited',
+};
 
 type BaseQuestion = Omit<Question, 'score'>;
 
@@ -158,6 +168,7 @@ export const buildExam = (count: 5 | 20): Exam => {
     monitored: true,
     resume: false,
     remainingSec: (count === 5 ? 90 : 150) * 60,
+    proctorEventIds: {},
     upload: { maxFiles: 3, maxSizeMB: 10, formats: ['PDF', 'DOCX', 'PNG', 'JPG'] },
     sections,
     instructions: [
@@ -306,6 +317,13 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
   const disableTabSwitch = Boolean(data.proctoring_config?.disable_tab_switch);
   // When set, copy/paste is blocked in the answer field (contextMenuHidden).
   const disableCopyPaste = Boolean(data.proctoring_config?.disable_copy_paste);
+  // Canonical proctoring event catalog → { event_code: id } map. Resolved at runtime so
+  // proctor_event_id (now REQUIRED by recordProctorAction) is never hardcoded. Empty when
+  // the backend didn't send the catalog — the caller then skips the report.
+  const proctorEventIds: Record<string, number> = {};
+  (data.proctoring_events ?? []).forEach((e) => {
+    if (e?.event_code && typeof e.id === 'number') proctorEventIds[e.event_code] = e.id;
+  });
   // The app's only proctoring is tab-switch/focus logging, gated on disableTabSwitch.
   // So "monitored" == that monitoring is active. Open-book assessments (disable_tab_switch)
   // are NOT monitored — don't tell the student their tab switches are logged.
@@ -376,5 +394,6 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
     resume,
     remainingSec,
     upload,
+    proctorEventIds,
   };
 };

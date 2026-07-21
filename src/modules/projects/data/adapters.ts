@@ -28,6 +28,7 @@ import type {
   ProjectMode,
   Project,
   ProjFile,
+  RejectedInvite,
   RubricItem,
   Step,
   StepSub,
@@ -381,6 +382,17 @@ export const adaptPendingInvite = (received: RawInvitationEntry[]): PendingInvit
       .map((m) => ({ name: str(m.name), av: mIni(m.name) })),
   };
 };
+
+// ── sent invitations that were declined → the "Rejected" tile under the group card.
+// Only `sent` entries with a Rejected status qualify; each carries the invited student's
+// name and the reason they gave (decline_note, which may be empty). ──
+export const adaptRejectedInvites = (sent: RawInvitationEntry[] | undefined): RejectedInvite[] =>
+  (sent ?? [])
+    .filter((s) => (s?.status || '').toLowerCase() === 'rejected')
+    .map((s) => ({
+      name: str(s?.invited_student?.name) || 'Invited student',
+      note: str(s?.decline_note).trim(),
+    }));
 
 // ── get_faculties → College-tab directory (id + name only; dept = group label) ──
 export const adaptFaculties = (raw: RawFaculties): FacultyDir[] => [

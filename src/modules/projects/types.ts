@@ -100,6 +100,13 @@ export interface PendingInvite {
   members: { name: string; av: string }[];
 }
 
+/** A group invitation the student sent that was declined — shown in the group card. */
+export interface RejectedInvite {
+  name: string;
+  /** Reason the invited student gave (may be empty). */
+  note: string;
+}
+
 export interface Project {
   id: string;
   subject: string;
@@ -121,6 +128,8 @@ export interface Project {
   apiStatus?: string;
   formationDeadlineISO?: string;
   pendingInvite?: PendingInvite | null;
+  /** Invitations the student sent that were declined (with the decliner's reason). */
+  rejectedInvites?: RejectedInvite[];
   myGroup?: Group | null;
   soloMentor?: Mentor | null;
   mentorLog?: MentorLogEntry[];

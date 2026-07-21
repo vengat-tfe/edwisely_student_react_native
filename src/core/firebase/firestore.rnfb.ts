@@ -88,4 +88,10 @@ export const firestoreRnfb: FirestoreWrapper = {
       () => {},
     );
   },
+  serverTimestamp: () => {
+    const f = getFirestore();
+    // No-Firebase binary: fall back to a client Date (the flow that needs this is inert then).
+    if (!f) return new Date();
+    return f.FieldValue.serverTimestamp();
+  },
 };

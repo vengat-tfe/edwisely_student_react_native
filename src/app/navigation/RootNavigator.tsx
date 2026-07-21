@@ -13,6 +13,7 @@ import { WebViewScreen } from '@core/components';
 import { env } from '@core/config/env';
 import { firebase } from '@core/firebase';
 import { resolveEnabledModules } from '@core/module';
+import { useRealtimeLifecycle } from '@core/realtime';
 import { useTheme } from '@core/theme';
 import { ALL_MODULES } from '@modules';
 import {
@@ -38,11 +39,18 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 // 'subjective' is NOT here: its flow is white-topped (list / test / receipt /
 // results); only the instructions hero wants light icons, which SubjectiveFlow sets
 // itself based on its internal screen state.
-const PLUM_ROUTES = new Set(['auth', 'dashboard', 'assignment', 'profile', 'projects']);
-// Some modules MIX plum-hero screens (light icons) with white screens (dark icons), so a
-// single route-level value is wrong — we drill into the nested route and mark only the
-// plum sub-screens. assessments: dark heroes vs white exam runners. gocode: only the home
-// is a plum hero; every other gocode screen is a white PageHeader.
+const PLUM_ROUTES = new Set([
+  'auth',
+  'dashboard',
+  'assignment',
+  'profile',
+  'projects',
+  // Every Live Interactive Teaching screen (join / survey / lesson, all phases)
+  // draws a purple/teal PageHeader at the very top → white-icon plum bar.
+  'live-interactive-teaching',
+]);
+// The assessments module mixes dark-hero screens (plum bar) with white exam runners
+// (white bar), so we drill into its nested route — these sub-routes keep the plum bar.
 const ASSESSMENTS_PLUM = new Set(['AssessmentsHome', 'AssessmentsIntro', 'AssessmentsSubmitted']);
 const GOCODE_PLUM = new Set(['GoCodeHome']);
 const NESTED_PLUM: Record<string, Set<string>> = {
@@ -84,6 +92,10 @@ export const RootNavigator = (): JSX.Element => {
   useEffect(() => {
     firebase.crashlytics.setUserId(isAuthed && userId ? String(userId) : null);
   }, [isAuthed, userId]);
+
+  // Realtime (Centrifugo) socket: driven by "authenticated session + app foreground",
+  // so it (re)connects on every launch with a valid session and disconnects on logout.
+  useRealtimeLifecycle(isAuthed);
 
   const modules = useMemo(() => resolveEnabledModules(ALL_MODULES, env.flavor.enabledModules), []);
   const visible = modules.filter((m) => (isAuthed ? m.navEntry.protected : !m.navEntry.protected));

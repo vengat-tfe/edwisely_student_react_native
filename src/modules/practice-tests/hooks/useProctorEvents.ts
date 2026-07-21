@@ -7,13 +7,14 @@
 // "No internet" alert in @core/api request(). emit() therefore pre-checks the network
 // snapshot and queues events (original timestamps kept) until connectivity returns.
 //
-// ⚠️ PLATFORM: identical on iOS + Android (AppState + NetInfo via @core/hooks). ONE leave of
-// the exam = ONE count, whatever the student does from the minimised / app-switcher state
-// (reopen us, switch to another app, or swipe-kill). iOS counts `inactive` (app switcher /
-// notification shade / Face ID / permission sheet) as that leave too — accepted (see the
-// AppState effect below for why and the false-positive trade-off).
+// ⚠️ PLATFORM: ONE leave of the exam = ONE count on both platforms (AppState + NetInfo via
+// @core/hooks). iOS reports the notification shade / Control Center / app-switcher / Face ID as
+// an `inactive` AppState `change`. Android's notification-shade / status-bar pull-down NEVER
+// changes AppState, so it's caught via the Android-only AppState `blur`/`focus` events
+// (= `onWindowFocusChanged`; no-op on iOS). Duplicate and rapid-fire signals are de-duped into a
+// single leave — see the AppState effect below.
 import { useEffect, useRef, useState } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 
 import { getNetworkSnapshot, useNetwork } from '@core/hooks';
 import { storage } from '@core/storage';
@@ -28,6 +29,11 @@ interface QueuedEvent {
 }
 
 const QUEUE_CAP = 20;
+
+// Debounce window for closing an "away" episode — collapses a rapid leave→return→leave (the iOS
+// notification-bar `inactive → active → inactive` double-blip, and Android's paired blur +
+// background for one app-switch) into a single counted leave.
+const RETURN_GRACE_MS = 700;
 
 // ── app-switch count persistence (survives a full app-kill) ─────────────────────
 // MMKV is SYNCHRONOUS, so the write inside the background handler lands before the OS can
@@ -98,43 +104,76 @@ export const useProctorEvents = (
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [practiceId, active]);
 
-  // App switches → tabHidden {count} / tabVisible (+ runner callback for warnings).
-  // ONE leave of the exam = ONE count. We increment on the FIRST non-active state so that:
-  //   • iOS `active → inactive → background` (minimise → switch to another app) counts ONCE,
-  //     on the `inactive`, NOT twice — the later `background` is absorbed by the open episode.
-  //   • iOS `active → inactive → active` (peek the app switcher / minimise and come straight
-  //     back — the screenshot state) is now counted too; previously it was MISSED because it
-  //     never reached `background`.
-  //   • a swipe-kill from the switcher is already counted (at `inactive`) and persisted, so
-  //     the boot-time reconciliation re-enforces it on reopen — see useTestRunner boot().
-  //   • Android (which may jump straight to `background`) still counts once, on whichever
-  //     state it reports first.
-  // ⚠️ PLATFORM: iOS trade-off — the app switcher and benign system `inactive` blips (Control
-  // Center, notification shade, Face ID / permission sheet, incoming-call banner) are the SAME
-  // AppState from JS, so those now count as a leave too. Accepted to satisfy "minimise must
-  // count"; if it proves too aggressive in testing, gate the count behind a short debounce
-  // (start a timer on `inactive`, cancel it if we return to `active` within ~400ms).
+  // Leaving the exam view → tabHidden {count} · returning → tabVisible (+ runner warn/auto-submit).
+  // TWO signal sources feed ONE episode so a leave counts EXACTLY once:
+  //   • AppState `change` → `inactive`/`background` — minimise, app-switch, swipe-kill (both
+  //     platforms); on iOS also the Control Center / notification shade / Face ID / permission
+  //     sheet (iOS surfaces those as `inactive`).
+  //   • AppState `blur`/`focus` — ⚠️ ANDROID ONLY (registered under a Platform guard: the native
+  //     `appStateFocusChange` event they use is undeclared on iOS's RCTAppState and throws if
+  //     registered). They map to `onWindowFocusChanged`, the only signal for the Android
+  //     notification-shade / status-bar pull-down (which never changes AppState). iOS catches the
+  //     shade via `change → inactive` instead.
+  // The episode OPENS on the first leave signal (count once + persist). To absorb duplicate /
+  // rapid-fire signals it CLOSES on a DEBOUNCED return — a leave cancels a pending close — so
+  //   • one app-switch that fires both `blur` and `change`→`background` counts once, and
+  //   • the iOS notification-bar `inactive → active → inactive` double-blip stays ONE leave
+  //     (previously it was sometimes counted as two).
   useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => {
+    let closeTimer: ReturnType<typeof setTimeout> | null = null;
+    const cancelClose = (): void => {
+      if (closeTimer) {
+        clearTimeout(closeTimer);
+        closeTimer = null;
+      }
+    };
+    const onLeave = (): void => {
       if (!activeRef.current) return;
-      if ((s === 'inactive' || s === 'background') && !awayRef.current) {
-        // Student left the exam view — open the episode and count this leave exactly once.
-        awayRef.current = true;
-        countRef.current += 1;
-        // Write-through BEFORE the emit — a synchronous MMKV write is the one thing that
-        // reliably persists even as the OS is tearing the app down (swipe-kill from here).
-        // Persisting at the earliest point (`inactive`) is what makes a kill still count.
-        storage.setNumber(switchesKey(practiceIdRef.current), countRef.current);
-        setTabSwitchCount(countRef.current);
-        emitRef.current('tabHidden', { count: countRef.current });
-      } else if (s === 'active' && awayRef.current) {
-        // Back in the exam — close the episode and run the warn / auto-submit check.
+      cancelClose(); // a leave inside the grace window → same episode, keep it open
+      if (awayRef.current) return; // already away — don't re-count this episode
+      awayRef.current = true;
+      countRef.current += 1;
+      // Write-through BEFORE the emit — a synchronous MMKV write is the one thing that reliably
+      // persists even as the OS tears the app down (swipe-kill from here); it's what makes a kill
+      // still count on the boot-time reconciliation (see useTestRunner boot()).
+      storage.setNumber(switchesKey(practiceIdRef.current), countRef.current);
+      setTabSwitchCount(countRef.current);
+      emitRef.current('tabHidden', { count: countRef.current });
+    };
+    const onReturn = (): void => {
+      if (!activeRef.current || !awayRef.current) return;
+      cancelClose();
+      // Debounce the close: finalise (tabVisible + warn/auto-submit) only after a quiet gap, so a
+      // rapid leave→return→leave collapses into the single episode opened above.
+      closeTimer = setTimeout(() => {
+        closeTimer = null;
+        if (!awayRef.current) return;
         awayRef.current = false;
         emitRef.current('tabVisible');
         onTabReturnRef.current(countRef.current);
-      }
+      }, RETURN_GRACE_MS);
+    };
+    const changeSub = AppState.addEventListener('change', (s) => {
+      if (s === 'inactive' || s === 'background') onLeave();
+      else if (s === 'active') onReturn();
     });
-    return () => sub.remove();
+    // ⚠️ PLATFORM: Android ONLY. `blur`/`focus` map to the native `appStateFocusChange` event,
+    // which iOS's RCTAppState does NOT declare — registering it there throws ("not a supported
+    // event type"). iOS already catches the notification shade via `change → inactive`, so it
+    // needs neither. The soft keyboard doesn't fire these, and the runner uses absolute-fill
+    // overlays (not RN `Modal`, which WOULD) — so neither false-counts on Android.
+    const focusSubs =
+      Platform.OS === 'android'
+        ? [
+            AppState.addEventListener('blur', onLeave), // notification shade / status-bar pull-down
+            AppState.addEventListener('focus', onReturn),
+          ]
+        : [];
+    return () => {
+      cancelClose();
+      changeSub.remove();
+      focusSubs.forEach((s) => s.remove());
+    };
   }, []);
 
   // Connectivity transitions → network events; on reconnect flush the offline queue.
