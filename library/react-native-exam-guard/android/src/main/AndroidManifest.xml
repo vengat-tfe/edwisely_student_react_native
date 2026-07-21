@@ -1,0 +1,33 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+        Permissions required by react-native-exam-guard.
+        These are declared here (in the library module) so Android's manifest
+        merger pulls them into any consuming app automatically — no per-app copy
+        or config plugin needed on Android.
+    -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
+
+    <application>
+        <!--
+            Device-Admin receiver backing kiosk lockdown. Merges into the app's
+            <application>. The @xml/device_admin resource ships in this module's
+            res/xml/ and merges automatically alongside it.
+        -->
+        <receiver
+            android:name="com.examguard.ExamGuardAdminReceiver"
+            android:permission="android.permission.BIND_DEVICE_ADMIN"
+            android:exported="true">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

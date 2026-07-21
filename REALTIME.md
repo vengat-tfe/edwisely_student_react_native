@@ -1,0 +1,97 @@
+# Realtime (Centrifugo) — the `@core/realtime` seam
+
+Live server events (exam control, notifications, …) over **one** WebSocket to Centrifugo.
+All of it lives ONCE in `src/core/realtime` behind a typed seam. Modules call
+`useRealtimeSubscription(...)` from `@core/realtime` — they **never** import the
+`centrifuge` SDK (ESLint bans it inside `src/modules`). Backend platform contract:
+`SOCKET_CENTRIFUGO_HANDOFF_REALTIME_MOBILE_Updated.md`.
+
+## Two rules that never change
+
+1. **REST is the source of truth.** An event is a fast **nudge** to update the UI, never
+   the record. Miss one? Re-fetch from the normal REST API.
+2. **Realtime is best-effort.** Never block a user flow on the socket — if it's down, the
+   app works off REST.
+
+## The seam
+
+| Piece                                                 | What it does                                                                                                         |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `realtime` (client)                                   | the ONE Centrifugo client for the app session (connect/disconnect/subscribe). You rarely touch this directly.        |
+| `useRealtimeSubscription(intent, handlers, enabled?)` | subscribe a channel **while a screen is focused**; auto-unsubscribes on blur/unmount. **This is what features use.** |
+| `useRealtimeLifecycle(isAuthed)`                      | app-wide connect/disconnect — mounted ONCE in `RootNavigator`. Don't call elsewhere.                                 |
+| `realtime.onNotify(handler)`                          | subscribe to the personal `notify:` stream (server-auto-subscribed). App-wide use.                                   |
+
+## Channels — you send INTENT, the backend builds them
+
+You **never** format channel strings. You pass an intent; the backend resolves the
+namespace (from `feature_id`), builds + authorizes the channel, and returns it:
+
+```ts
+{ featureId: 3, scope: 'activity', activityId: testId }   // → subjective:{env}.{col}.activity.{testId}
+{ featureId: 3, scope: 'student',  activityId: testId, studentId }
+{ featureId: 3, scope: 'feature' }
+```
+
+`featureId` = the activity-type id (e.g. `3` = subjective, `32` = adaptive). `scope` ∈
+`activity | student | feature`.
+
+## Using it in a screen (the pattern)
+
+```ts
+import { useRealtimeSubscription } from '@core/realtime';
+import { useQueryClient } from '@tanstack/react-query';
+
+const qc = useQueryClient();
+
+useRealtimeSubscription(
+  testId ? { featureId: 3, scope: 'activity', activityId: testId } : null, // null until id ready
+  {
+    // 1) APPLY the payload directly — the fast nudge.
+    onEvent: (e) => {
+      if (e.type === 'exam.duration_extended') addSecondsToTimer(e.payload.extra_seconds);
+    },
+    // 2) Only on a version/epoch GAP → SILENT REST refetch (cache-first keeps the UI stable).
+    onGap: () => void qc.invalidateQueries({ queryKey }),
+  },
+);
+```
+
+**Apply-then-reconcile:** apply the event to the UI/cache; do **not** blanket-refetch.
+The seam calls `onGap` only when a `version`/`epoch` gap (or an unrecoverable reconnect)
+means messages were missed. Because reads are cache-first (`staleTime:0`), that refetch
+runs in the background with the old data still on screen — no loader, no flicker — and
+`<StaleBanner>` covers a refetch failure. The seam already **dedupes on `event_id`**.
+
+## Lifecycle (already wired — don't re-wire)
+
+Connect is driven by **"authenticated session present + app foreground,"** NOT the login
+action — so the socket comes up fresh on **every** launch with a valid session (cold-start
+restore or login), independent of when the user last logged in.
+
+- App launch with a valid session / login → **connect** (+ personal `notify:`).
+- App → background (30s grace) → **disconnect**; → foreground → **reconnect**.
+- App killed → socket dies with the process.
+- Logout → **disconnect** + unsubscribe-all (drops the old user's token immediately).
+
+One client for the whole session; each screen subscribes/unsubscribes its own channel.
+
+## Extending the seam
+
+- **New channel/event:** just call `useRealtimeSubscription` with the right intent and
+  branch `onEvent` on `e.type`. No seam change needed.
+- **Need a method the client lacks:** add it to `RealtimeClient` in `types.ts` → implement
+  in `client.ts`. Never reach around the seam.
+
+## Gotchas (baked in)
+
+- `wss://` is hard-coded (the token's `ws_url` is empty today).
+- `getToken` callbacks re-hit the backend — that IS the refresh mechanism.
+- `403` on subscribe = not authorized (no retry loop); `422` = bad intent params.
+- Native RN sends no `Origin` → nothing to configure; the connection token is the gate.
+
+## Not on Centrifugo
+
+`casestudy` uses `socket.io-client` against a different backend — **leave it**. Only
+`centrifuge` is banned in modules; `socket.io-client` stays allowed for casestudy.
+`subjective` / `live-interactive-teaching` are fair game to build on this seam.

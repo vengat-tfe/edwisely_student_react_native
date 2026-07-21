@@ -14,7 +14,7 @@ import { initSession } from '../store/slice';
 import { T, FONTS, diffColor, formatDurationMin } from '../theme';
 import type { CodingAssessmentStackParamList, Language, Problem } from '../types';
 import type { PreFlightFailure } from 'react-native-exam-guard';
-import { runPreFlightCheck } from 'react-native-exam-guard';
+import { requestExamAdmin, runPreFlightCheck } from 'react-native-exam-guard';
 
 type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentInstructions'>;
 
@@ -90,11 +90,11 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
 
   const handleStart = async () => {
     if (!agreed) return;
-    // Skip preflight in dev builds — USB Debugging is always on during development.
-    if (__DEV__) {
-      doStart();
-      return;
-    }
+    // Always run pre-flight so device requirements + permissions are satisfied BEFORE entering the
+    // exam screen (entering first and discovering a missing permission is bad UX). The library
+    // itself relaxes ONLY the USB-debugging / developer-options / ADB checks in dev builds
+    // (isDevBuild) — every real check (secure lock, Device Admin, AI apps, VPN…) still runs in dev
+    // and release alike.
     setPreflightChecking(true);
     try {
       const result = await runPreFlightCheck();
@@ -108,6 +108,14 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     } finally {
       setPreflightChecking(false);
     }
+  };
+
+  // Device Admin is the one pre-flight failure the app can resolve directly. The library's
+  // cross-platform seam fires the Android Device Admin activation dialog (no-op on iOS, where
+  // Guided Access is manual). After granting, the user taps "Retry check". Everything else is a
+  // Settings/user action → instruction-only.
+  const handleGrantAdmin = () => {
+    requestExamAdmin();
   };
 
   const STATS = [
@@ -269,6 +277,12 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
                   <View style={{ flex: 1 }}>
                     <Text style={styles.preflightMsg}>{f.message}</Text>
                     <Text style={styles.preflightInstruction}>{f.instruction}</Text>
+                    {f.code === 'DEVICE_ADMIN_OFF' ? (
+                      <Touchable onPress={handleGrantAdmin} style={styles.preflightGrantBtn}>
+                        <Icon name="shield" size={13} color="#fff" />
+                        <Text style={styles.preflightGrantTx}>Grant Device Admin</Text>
+                      </Touchable>
+                    ) : null}
                   </View>
                 </View>
               ))}
@@ -602,6 +616,18 @@ const styles = StyleSheet.create({
     color: T.muted,
     lineHeight: 17,
   },
+  preflightGrantBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 7,
+    marginTop: 9,
+    backgroundColor: T.primary,
+    borderRadius: 9,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  preflightGrantTx: { fontSize: 12.5, fontFamily: FONTS.sansSemiBold, color: '#fff' },
   preflightActions: {
     flexDirection: 'row',
     gap: 10,

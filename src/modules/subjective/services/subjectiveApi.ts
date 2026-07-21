@@ -3,15 +3,16 @@
 // All calls go through @core/api — the ONE axios instance — so the Bearer token,
 // X-CSRF, in-body-error → ApiError conversion, and global error popup all apply
 // (modules never touch raw axios). The main host is the env apiBaseUrl
-// (studenthackathon.edwisely.com); the token endpoint lives on a SEPARATE Lambda,
-// so it's bound with apiFor(...) exactly like courseApi (stage from env.environment.appEnvironment).
+// (studenthackathon.edwisely.com); some endpoints (graded results, the activity-wall
+// gateway) live on SEPARATE Lambda hosts, bound with apiFor(...) exactly like courseApi
+// (stage from env.environment.appEnvironment).
 //
 // Bodies are multipart/form-data (the documented contract). For plain fields we use
 // a real FormData; for uploads we append RN file objects ({ uri, name, type }). We
 // set Content-Type: multipart/form-data and let the native layer add the boundary
 // (do NOT hardcode a boundary here — that's only for the auth RSA string-builder).
 //
-// Per-endpoint timeouts: telemetry stays short (session 5s, token 10s); file
+// Per-endpoint timeouts: telemetry stays short (session 5s); file
 // uploads get a generous window since photos/PDFs over mobile data are slow
 // (per-Q submit 60s, bulk upload 120s). Everything else uses the client default (15s).
 import { Platform } from 'react-native';
@@ -28,15 +29,8 @@ import type {
   ProctorActionResult,
   SubjectiveActivity,
   SubjectiveEnvelope,
-  SubjectiveTokenData,
   SubmissionTypeValue,
 } from '../types';
-
-// Lambda host for the WebSocket token (collection: lambda_base_url). Same axios
-// instance via apiFor, so auth + error handling still apply. Not added to
-// environments.ts (per CONVENTIONS — a module's own host stays local).
-const LAMBDA = 'https://2al0myt6re.execute-api.ap-south-1.amazonaws.com';
-const lambda = apiFor(`${LAMBDA}/${env.environment.appEnvironment}`);
 
 // Separate Lambda host for graded results (the /v2 path is part of the base).
 const RESULTS_LAMBDA = 'https://533031frr1.execute-api.ap-south-1.amazonaws.com';
@@ -150,17 +144,7 @@ export const subjectiveApi = {
       { headers: FORM_HEADERS, timeout: 5000 },
     ),
 
-  // 4. GET getSubjectiveTestToken (Lambda) → short-lived WebSocket token. 10s timeout.
-  getTestToken: (
-    questionId: number,
-    testId: number,
-  ): Promise<SubjectiveEnvelope<SubjectiveTokenData>> =>
-    lambda.get<SubjectiveEnvelope<SubjectiveTokenData>>('/getSubjectiveTestToken', {
-      params: { question_id: questionId, test_id: testId },
-      timeout: 10000,
-    }),
-
-  // 5. POST updateSubjectiveTimespent → time on a question (seconds). Fire-and-forget.
+  // 4. POST updateSubjectiveTimespent → time on a question (seconds). Fire-and-forget.
   updateTimeSpent: (
     questionnaireId: number,
     questionId: number,
@@ -225,15 +209,18 @@ export const subjectiveApi = {
       { params: { test_id: testId } },
     ),
 
-  // 10. POST recordProctorAction → log one proctoring event (tab_switch /
-  //     full_screen). The body returns cumulative counts (vs tab_switch_threshold).
+  // 10. POST recordProctorAction → log one proctoring event (tab_switch / full_screen),
+  //     linked to its canonical proctoring_events row via proctor_event_id (now REQUIRED —
+  //     resolved from the getSubjectiveTest catalog by event_code, never hardcoded). The
+  //     body returns cumulative counts (vs tab_switch_threshold).
   recordProctorAction: (
     questionnaireId: number,
     action: ProctorAction,
+    proctorEventId: number,
   ): Promise<SubjectiveEnvelope<ProctorActionResult>> =>
     api.post<SubjectiveEnvelope<ProctorActionResult>>(
       '/questionnaireSubjective/recordProctorAction',
-      toForm({ questionnaire_id: questionnaireId, action }),
+      toForm({ questionnaire_id: questionnaireId, action, proctor_event_id: proctorEventId }),
       { headers: FORM_HEADERS },
     ),
 

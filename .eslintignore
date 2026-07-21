@@ -6,4 +6,6 @@ current-brand/
 coverage/
 plop-templates/
 *.json
-src/modules/coding-assessment/Safe Exam App/
+# Vendored third-party libraries (consumed via their built dist/, not linted by the app's rules —
+# same reason tsconfig excludes it). e.g. library/react-native-exam-guard.
+library/

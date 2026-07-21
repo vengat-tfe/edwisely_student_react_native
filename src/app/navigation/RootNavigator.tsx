@@ -13,6 +13,7 @@ import { WebViewScreen } from '@core/components';
 import { env } from '@core/config/env';
 import { firebase } from '@core/firebase';
 import { resolveEnabledModules } from '@core/module';
+import { useRealtimeLifecycle } from '@core/realtime';
 import { useTheme } from '@core/theme';
 import { ALL_MODULES } from '@modules';
 import {
@@ -91,6 +92,10 @@ export const RootNavigator = (): JSX.Element => {
   useEffect(() => {
     firebase.crashlytics.setUserId(isAuthed && userId ? String(userId) : null);
   }, [isAuthed, userId]);
+
+  // Realtime (Centrifugo) socket: driven by "authenticated session + app foreground",
+  // so it (re)connects on every launch with a valid session and disconnects on logout.
+  useRealtimeLifecycle(isAuthed);
 
   const modules = useMemo(() => resolveEnabledModules(ALL_MODULES, env.flavor.enabledModules), []);
   const visible = modules.filter((m) => (isAuthed ? m.navEntry.protected : !m.navEntry.protected));

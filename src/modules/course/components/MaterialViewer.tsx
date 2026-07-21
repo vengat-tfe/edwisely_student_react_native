@@ -23,7 +23,7 @@ import type { EdgeInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
 import { storage } from '@core/storage';
-import { ensureOnline, showToast } from '@core/utils';
+import { downloadToDevice, ensureOnline, showToast } from '@core/utils';
 
 import { Icon } from '../Icons';
 import { FONTS, T, type Tone } from '../theme';
@@ -81,6 +81,7 @@ export const MaterialViewer = ({
   const [pdfLocal, setPdfLocal] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState(false);
   const [imgError, setImgError] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [pageSize, setPageSize] = useState({ w: 0, h: 0 });
   // No material-progress API yet — "Mark done" persists LOCALLY (MMKV) per material so
   // it survives reopening/app restart (SGC-13: was resetting to "Mark as done" each open).
@@ -153,9 +154,25 @@ export const MaterialViewer = ({
     };
   }, [url, isPdf]);
 
+  // Links (websites / YouTube) genuinely open in the browser — there's nothing to save.
   const openExternally = (): void => {
     if (!ensureOnline()) return;
     void Linking.openURL(openUrl).catch(() => showToast('Could not open the file'));
+  };
+
+  // A real file's "Download" saves it to the device via the shared @core downloader —
+  // Android drops it into the public Downloads folder (+ notification), iOS presents a
+  // single "Save to Files"/share sheet — instead of opening it in a browser tab.
+  const downloadFile = (): void => {
+    if (!url || downloading || !ensureOnline()) return;
+    const base = m.name?.trim() || 'material';
+    const filename = ext && !base.toLowerCase().endsWith(`.${ext}`) ? `${base}.${ext}` : base;
+    setDownloading(true);
+    showToast('Downloading…');
+    void downloadToDevice({ url, filename })
+      .then(() => showToast('Download completed'))
+      .catch(() => showToast('Download failed'))
+      .finally(() => setDownloading(false));
   };
 
   const fallback = (label: string, btnLabel = 'Open externally'): JSX.Element => (
@@ -272,10 +289,12 @@ export const MaterialViewer = ({
           </Text>
           <Text style={styles.hMeta}>{meta}</Text>
         </View>
-        {/* SGC-14: a link shows a redirect (→) affordance, a file shows download. */}
+        {/* A link shows a redirect (→) affordance and opens in the browser; a real file
+            shows a download icon and saves to the device (never opens a browser tab). */}
         <Touchable
           accessibilityLabel={isLink ? 'Open link' : 'Download'}
-          onPress={openExternally}
+          onPress={isLink ? openExternally : downloadFile}
+          disabled={downloading}
           style={styles.iconBtn}
         >
           {isLink ? (
