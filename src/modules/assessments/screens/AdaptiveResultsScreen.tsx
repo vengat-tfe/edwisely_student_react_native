@@ -4,12 +4,17 @@
 // Integrity tab is retained (per the brief) though the prototype dropped it.
 import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import { useQuery } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Polyline } from 'react-native-svg';
 
+import { Loader, Touchable } from '@core/components';
+
 import { cardStyle } from '../components';
 import { ADA_RESULT } from '../data/results';
+import { adaptiveApi } from '../services/adaptiveApi';
+import type { AssessmentsStackParamList } from '../types';
 import { Icon } from '../Icons';
 import {
   AbilityHero,
@@ -52,10 +57,76 @@ export const AdaptiveResultsScreen = (): JSX.Element => {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const tone = TEAL;
+  const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'AdaptiveResults'>>();
+  const realTestId = params?.testId ?? 0;
+  const [tab, setTab] = useState('overview');
+  // MOB_012: a REAL adaptive assessment (from a course task) fetches the web's adaptiveGetTest
+  // endpoint; the internal prototype/demo (no testId) falls through to the static mock below.
+  const resultQ = useQuery({
+    queryKey: ['adaptive', 'result', realTestId],
+    queryFn: () => adaptiveApi.getTest(realTestId),
+    enabled: realTestId > 0,
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnReconnect: false,
+    meta: { silent: true },
+  });
+
+  if (realTestId > 0) {
+    // Fetched flow. Loading → loader; no data (or error) → "Test not found" (mirrors the web,
+    // which shows exactly that for these empty tests); data present → the rich breakdown isn't
+    // wired to this shape yet, so surface the title + a pointer instead of fake data.
+    const notFound = resultQ.isError || (resultQ.data != null && !resultQ.data.found);
+    if (resultQ.isPending) {
+      return (
+        <View style={styles.screen}>
+          <ResultHeader
+            title="Adaptive results"
+            sub=""
+            rightTop=""
+            rightBottom=""
+            onBack={() => navigation.goBack()}
+            insetsTop={insets.top}
+          />
+          <Loader />
+        </View>
+      );
+    }
+    return (
+      <View style={styles.screen}>
+        <ResultHeader
+          title="Adaptive results"
+          sub={resultQ.data?.title ?? ''}
+          rightTop=""
+          rightBottom=""
+          onBack={() => navigation.goBack()}
+          insetsTop={insets.top}
+        />
+        <View style={styles.stateWrap}>
+          <Text style={[styles.stateTitle, notFound ? { color: ST.danger } : null]}>
+            {notFound ? 'Test not found.' : 'Results are ready'}
+          </Text>
+          <Text style={styles.stateMsg}>
+            {notFound
+              ? 'We couldn’t find results for this adaptive test.'
+              : 'The detailed adaptive breakdown isn’t available in the app yet — view it on the web.'}
+          </Text>
+          <Touchable
+            accessibilityLabel="Back"
+            onPress={() => navigation.goBack()}
+            style={styles.stateBack}
+          >
+            <Text style={styles.stateBackText}>Back</Text>
+          </Touchable>
+        </View>
+      </View>
+    );
+  }
+
   const A = ADA_RESULT;
   const d = adaComputed();
   const AB = abilityModel(A.history, A.startDifficulty, A.title || 'ada');
-  const [tab, setTab] = useState('overview');
 
   const reviewItems: ReviewItem[] = A.history.map((h, i) => ({
     q: h.q,
@@ -295,4 +366,18 @@ const styles = StyleSheet.create({
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   legendSquare: { width: 9, height: 9, borderRadius: 2 },
   legendText: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.muted },
+  // MOB_012 fetched-flow states (loading handled by <Loader/>; these cover not-found / ready).
+  stateWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28, gap: 12 },
+  stateTitle: { fontSize: 18, fontFamily: FONTS.sansBold, color: T.ink },
+  stateMsg: { fontSize: 13.5, color: T.muted, textAlign: 'center', maxWidth: 320, lineHeight: 20 },
+  stateBack: {
+    marginTop: 6,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 12,
+    paddingVertical: 11,
+    paddingHorizontal: 26,
+    backgroundColor: T.surface,
+  },
+  stateBackText: { fontSize: 15, fontFamily: FONTS.sansSemibold, color: T.ink },
 });
