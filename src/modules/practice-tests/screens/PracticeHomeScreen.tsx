@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Keyboard,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -78,6 +79,9 @@ export const PracticeHomeScreen = (): JSX.Element => {
       setTab('active');
       void refetchQuizzes();
       void refetchCourses();
+      // Leaving the hub (to a test/result, or back) → drop the search keyboard so it isn't
+      // still open when the user returns.
+      return () => Keyboard.dismiss();
     }, [refetchQuizzes, refetchCourses]),
   );
 
@@ -415,6 +419,7 @@ export const PracticeHomeScreen = (): JSX.Element => {
               keyExtractor={(row) => String(row.practice_id)}
               renderItem={renderCard}
               contentContainerStyle={styles.listContent}
+              keyboardShouldPersistTaps="handled"
               ListEmptyComponent={empty}
               // Reached the last loaded row → pull the next page from the API.
               onEndReachedThreshold={0.3}
