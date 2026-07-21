@@ -13,8 +13,10 @@ import { showAlert } from '@core/utils';
 
 import { cardStyle, Eyebrow, GradientHeader, PrimaryButton, SecHead } from '../components';
 import { ADP, OBJ } from '../data/assessments';
+import { useAdaptiveInit } from '../hooks/useAdaptiveRunner';
 import { objErrorMessage, useObjectiveDetails } from '../hooks/useObjectiveTest';
 import { Icon, type IconName } from '../Icons';
+import type { AdaptiveInit, AdaptiveQ } from '../services/adaptiveApi';
 import type { AssessmentsStackParamList, ObjTestVM } from '../types';
 import { FONTS, inkOn, ST, T, toneOf } from '../theme';
 
@@ -26,6 +28,17 @@ const OBJ_INSTRUCTIONS = [
   'Read each question carefully before selecting your answer.',
   'Use the palette and Prev / Next to move between questions.',
   'Mark questions for review and revisit them before you submit.',
+  'The timer runs continuously and the test auto-submits when it ends.',
+  'Do not switch apps or tabs — it is logged and may auto-submit your test.',
+];
+
+// Adaptive has no instructions from the API either — keep these duration-agnostic (the real
+// duration + marking are shown in the detail grid, so don't hard-code "20 minutes" / "no
+// negative marking" like the mock does).
+const ADP_INSTRUCTIONS = [
+  'This is an adaptive test: the difficulty of each question adjusts to your performance.',
+  'The total time is fixed, but the number of questions is not predetermined — they keep coming until time runs out.',
+  'You cannot go back to a previous question. Submit each question to receive the next one.',
   'The timer runs continuously and the test auto-submits when it ends.',
   'Do not switch apps or tabs — it is logged and may auto-submit your test.',
 ];
@@ -99,6 +112,32 @@ const viewFromObjective = (vm: ObjTestVM): IntroView => {
   };
 };
 
+// Per-question marking from the first served question (adaptive marks are per question).
+const adpMarking = (q: AdaptiveQ | null): string => {
+  if (!q) return '—';
+  return `+${q.marks}${q.negativeMarks ? ` / −${Math.abs(q.negativeMarks)}` : ''}`;
+};
+
+// Real adaptive (init/getTest). Question count is "Adaptive" (not predetermined); duration +
+// marking come from the API. The API carries no `code`/instructions, so those stay generic.
+const viewFromAdaptive = (init: AdaptiveInit): IntroView => ({
+  kindLabel: 'Adaptive Test',
+  course: init.subjectName,
+  code: '',
+  title: init.name || 'Adaptive assessment',
+  details: [
+    { i: 'docs', v: 'Adaptive', l: 'question count' },
+    { i: 'clock', v: `${Math.round(init.durationSec / 60)} min`, l: 'duration' },
+    { i: 'zap', v: adpMarking(init.first), l: 'marking' },
+  ],
+  sections: null,
+  adaptiveNote: true,
+  instructions: ADP_INSTRUCTIONS,
+  startEnabled: true,
+  startLabel: 'Start assessment',
+  gate: null,
+});
+
 // Fake adaptive (or objective-without-testId) — mirrors the original prototype data.
 const viewFromFake = (kind: 'obj' | 'adp'): IntroView => {
   const A = kind === 'obj' ? OBJ : ADP;
@@ -135,12 +174,21 @@ export const IntroScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'AssessmentsIntro'>>();
   const isRealObjective = params.kind === 'obj' && params.testId != null;
+  const isRealAdaptive = params.kind === 'adp' && params.testId != null;
   const testId = params.testId ?? 0;
   const detailsQ = useObjectiveDetails(isRealObjective ? testId : 0);
+  const initQ = useAdaptiveInit(isRealAdaptive ? testId : 0);
   const tone = toneOf(params.kind);
   const [agreed, setAgreed] = useState(false);
 
-  const heroTitle = isRealObjective ? (detailsQ.data?.title ?? 'Assessment') : undefined;
+  // The real fetch in play for this screen (objective details or adaptive init), or null.
+  const realQ = isRealObjective ? detailsQ : isRealAdaptive ? initQ : null;
+
+  const heroTitle = isRealObjective
+    ? (detailsQ.data?.title ?? 'Assessment')
+    : isRealAdaptive
+      ? (initQ.data?.name ?? 'Assessment')
+      : undefined;
 
   // ANY error opening the test (403/404/409/422 — attempts exceeded, closed, not found,
   // …, or offline) is terminal: the student can't proceed. Show the backend/offline
@@ -148,10 +196,10 @@ export const IntroScreen = (): JSX.Element => {
   // Guarded so it fires once.
   const alertedRef = useRef(false);
   useEffect(() => {
-    if (!isRealObjective || !detailsQ.isError || alertedRef.current) return;
+    if (!realQ?.isError || alertedRef.current) return;
     alertedRef.current = true;
-    showAlert(objErrorMessage(detailsQ.error), () => navigation.goBack());
-  }, [isRealObjective, detailsQ.isError, detailsQ.error, navigation]);
+    showAlert(objErrorMessage(realQ.error), () => navigation.goBack());
+  }, [realQ, navigation]);
 
   const hero = (
     <GradientHeader
@@ -168,7 +216,9 @@ export const IntroScreen = (): JSX.Element => {
           <Icon.chevronLeft size={17} color="#fff" />
         </Touchable>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={styles.heroKind}>{isRealObjective ? 'Objective Test' : ''}</Text>
+          <Text style={styles.heroKind}>
+            {isRealObjective ? 'Objective Test' : isRealAdaptive ? 'Adaptive Test' : ''}
+          </Text>
         </View>
       </View>
       <Text style={styles.heroEyebrow}>ASSESSMENT</Text>
@@ -176,9 +226,9 @@ export const IntroScreen = (): JSX.Element => {
     </GradientHeader>
   );
 
-  // Loading / error only apply to the real-objective fetch. Both just show the loader —
-  // on error the alert above closes the page, so there's no inline error state.
-  if (isRealObjective && (detailsQ.isPending || detailsQ.isError)) {
+  // Loading / error only apply to a real fetch (objective details or adaptive init). Both just
+  // show the loader — on error the alert above closes the page, so there's no inline error state.
+  if (realQ && (realQ.isPending || realQ.isError)) {
     return (
       <View style={styles.screen}>
         {hero}
@@ -188,7 +238,11 @@ export const IntroScreen = (): JSX.Element => {
   }
 
   const v: IntroView =
-    isRealObjective && detailsQ.data ? viewFromObjective(detailsQ.data) : viewFromFake(params.kind);
+    isRealObjective && detailsQ.data
+      ? viewFromObjective(detailsQ.data)
+      : isRealAdaptive && initQ.data
+        ? viewFromAdaptive(initQ.data)
+        : viewFromFake(params.kind);
 
   const start = (): void => {
     if (!v.startEnabled || (v.gate == null && !agreed)) return;

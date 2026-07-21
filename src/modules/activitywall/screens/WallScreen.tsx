@@ -250,6 +250,23 @@ export function WallScreen(): JSX.Element {
       });
       return;
     }
+    if (a.featureId === 32) {
+      // Adaptive (IRT) test. view_results → the ability-model results page; otherwise the
+      // adaptive Intro → exam flow. Mirrors the objective (feature 1) + dashboard feature-32 routing.
+      if (viewResults) {
+        parent?.navigate('assessments', {
+          screen: 'AdaptiveResults',
+          params: { testId: a.activityId },
+        });
+        return;
+      }
+      parent?.navigate('assessments', {
+        screen: 'AssessmentsIntro',
+        // origin → Submitted's "Back to assessments" returns here (the activity wall).
+        params: { kind: 'adp', testId: a.activityId, origin: 'activitywall' },
+      });
+      return;
+    }
     if (a.featureId === 4) {
       // Coding assessment. start/resume → instructions/test flow; view_results → results screen.
       parent?.navigate('coding-assessment', {

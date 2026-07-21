@@ -18,6 +18,15 @@ export const adaptiveKeys = {
   init: (testId: number) => [...adaptiveKeys.all, 'init', testId] as const,
 };
 
+/** Lightweight init query (getTest) — shared cache key so the Intro fetches the meta and the
+ *  Exam reuses it (cache-first, no double fetch). The runner consumes this same query below. */
+export const useAdaptiveInit = (testId: number): ReturnType<typeof useQuery<AdaptiveInit, Error>> =>
+  useQuery<AdaptiveInit, Error>({
+    queryKey: adaptiveKeys.init(testId),
+    queryFn: () => adaptiveApi.getTest(testId),
+    enabled: testId > 0,
+  });
+
 /** Final-submission triggers (map to the API's test_submission_type + reason). */
 export const AdaptiveSubmitReason = {
   timeout: { type: 1, reason: 'timeout' },
@@ -71,11 +80,7 @@ export interface AdaptiveRunner {
 }
 
 export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
-  const init = useQuery<AdaptiveInit, Error>({
-    queryKey: adaptiveKeys.init(testId),
-    queryFn: () => adaptiveApi.getTest(testId),
-    enabled: testId > 0,
-  });
+  const init = useAdaptiveInit(testId);
 
   const [current, setCurrent] = useState<AdaptiveQ | null>(null);
   const [count, setCount] = useState(0);
