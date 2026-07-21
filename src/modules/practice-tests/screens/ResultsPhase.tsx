@@ -362,8 +362,11 @@ const TimeTab = ({ a, tone }: { a: QuizAnalysis; tone: Tone }): JSX.Element => {
   return (
     <View style={{ gap: 14 }}>
       <StatCells
-        vSize={14.5}
+        // 4-up now, so a notch smaller than the 3-up rows — keeps "15m 30s" from truncating
+        // on narrow devices.
+        vSize={13.5}
         cells={[
+          { v: fmtT(a.time.total), l: 'Total time' },
           { v: fmtT(a.time.avg_per_question), l: 'Avg / Q' },
           { v: fmtT(a.time.fastest), l: 'Fastest' },
           { v: fmtT(a.time.slowest), l: 'Slowest' },
