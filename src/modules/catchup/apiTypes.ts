@@ -123,14 +123,21 @@ export interface StepResource {
 export interface StepQuestionOption {
   id: number;
   text: string;
-  /** 1 on the correct option — powers the per-question "Check answer" reveal (as on web). */
+  /**
+   * The answer key is GATED: `is_answer` is present ONLY on questions that have
+   * already been answered (a done step reopened in review, or a question locked via
+   * submitAnswer). For an UNANSWERED question the options omit it — you can't peek the
+   * key. So reveal state comes from the submitAnswer response, never assumed here.
+   */
   is_answer?: 0 | 1;
 }
 export interface StepQuestion {
   ref_id: number;
+  /** Echo this back to submitAnswer verbatim (the question's source table). */
+  ref_table: string;
   text: string;
   options: StepQuestionOption[];
-  /** The saved pick after a submit — lets a done step reopen in review mode. */
+  /** Set once the question is answered — lets a done step reopen in review mode. */
   chosen_option_id?: number | null;
 }
 export interface RunnerStep {
@@ -167,6 +174,37 @@ export interface QuestionResponse {
   ref_id: number;
   option_id: number;
 }
+
+// ── POST /submitAnswer — commit + lock ONE answer as it's given ──────
+export interface SubmitAnswerBody {
+  track_id: number;
+  step_id: number;
+  ref_id: number;
+  /** Echoed from the question (StepQuestion.ref_table). */
+  ref_table: string;
+  option_id: number;
+}
+export interface SubmitAnswerResult {
+  ref_table: string;
+  ref_id: number;
+  /** Always true on a 200 — the answer is now immutable (re-submit → 409). */
+  locked: boolean;
+  correct: boolean;
+  /** The key, revealed only now that the student has committed. May be null. */
+  correct_option_id: number | null;
+}
+
+/** Recheck (checkpoint) finalize summary — drives the end-of-track result card. */
+export interface CheckpointSummary {
+  attempted: number;
+  correct: number;
+  total: number;
+  score_pct: number;
+  before_pct: number | null;
+  after_pct: number | null;
+  lift_pct: number | null;
+}
+
 export interface StepProgress {
   step_id: number;
   score_pct?: number | null;
@@ -174,6 +212,8 @@ export interface StepProgress {
   total: number;
   /** Only on a `recheck` submit. */
   per_topic?: Record<string, number>;
+  /** Only on a `recheck` finalize — show the result card before routing home. */
+  summary?: CheckpointSummary;
 }
 
 // ── S6 completeTrack ────────────────────────────────────────────────

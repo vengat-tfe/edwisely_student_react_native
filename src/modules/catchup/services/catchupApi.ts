@@ -3,7 +3,7 @@
 // {status,message,data} envelope + global error handling still apply.
 // (FRONTEND_HANDOFF — student side §S1–S7.)
 import { apiFor } from '@core/api';
-import { pickByEnv } from '@core/config/env';
+import { env } from '@core/config/env';
 
 import type {
   ApiEnvelope,
@@ -14,21 +14,20 @@ import type {
   QuestionResponse,
   StepProgress,
   Subject,
+  SubmitAnswerBody,
+  SubmitAnswerResult,
   TrackRunner,
   WeakTopicsData,
 } from '../apiTypes';
 
 // STUDENT remediation Lambda. Only the trailing stage differs (/test vs /prod).
-const STUDENT_BASE_URL = pickByEnv({
-  staging: 'https://qtvwob5970.execute-api.ap-south-1.amazonaws.com/test',
-  production: 'https://qtvwob5970.execute-api.ap-south-1.amazonaws.com/prod',
-});
+const STUDENT_BASE_URL = `https://qtvwob5970.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`;
 
 const sc = apiFor(STUDENT_BASE_URL);
 
 // v2 dashboard host — the remediation API has no subject list of its own; the web
 // app sources the picker + course-insight chips from GET /getCourses here.
-const DASH_BASE_URL = 'https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/test';
+const DASH_BASE_URL = `https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`;
 const dash = apiFor(DASH_BASE_URL);
 
 interface CoursesEnvelope {
@@ -73,19 +72,33 @@ export const catchupApi = {
     watch_pct?: number | null;
   }): Promise<StepProgress> => sc.post<ApiEnvelope<StepProgress>>('/markStep', body).then(unwrap),
 
-  /** S5 · POST /submitPractice — server scores the MCQ set. */
+  /**
+   * POST /submitAnswer — commit + lock ONE answer as it's given (per-question).
+   * The response reveals the key for that question only; re-submitting → 409.
+   */
+  submitAnswer: (body: SubmitAnswerBody): Promise<SubmitAnswerResult> =>
+    sc.post<ApiEnvelope<SubmitAnswerResult>>('/submitAnswer', body).then(unwrap),
+
+  /**
+   * S5 · POST /submitPractice — finalize the practice set. `responses` is OPTIONAL
+   * now (answers are already saved per-question via submitAnswer; the server scores
+   * from the locked picks). Still sent as a legacy fallback.
+   */
   submitPractice: (body: {
     track_id: number;
     step_id: number;
-    responses: QuestionResponse[];
+    responses?: QuestionResponse[];
   }): Promise<StepProgress> =>
     sc.post<ApiEnvelope<StepProgress>>('/submitPractice', body).then(unwrap),
 
-  /** S5 · POST /submitCheckpoint — server scores the graded quiz (baseline or recheck). */
+  /**
+   * S5 · POST /submitCheckpoint — finalize the graded quiz (baseline or recheck).
+   * `responses` is OPTIONAL (see submitPractice). A recheck finalize returns `summary`.
+   */
   submitCheckpoint: (body: {
     track_id: number;
     step_id: number;
-    responses: QuestionResponse[];
+    responses?: QuestionResponse[];
   }): Promise<StepProgress> =>
     sc.post<ApiEnvelope<StepProgress>>('/submitCheckpoint', body).then(unwrap),
 

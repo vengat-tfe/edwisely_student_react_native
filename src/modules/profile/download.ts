@@ -35,12 +35,22 @@ export const mimeForName = (name: string): string => {
   return MIME_BY_EXT[ext] ?? 'application/octet-stream';
 };
 
-// Save an already-local file (file:// uri) to a device location. Returns true if handled.
+/**
+ * Result of a save attempt:
+ *   'saved'   — written to a real device location (Android SAF) — outcome confirmed.
+ *   'shared'  — handed to the iOS share sheet; the OS handles it and does NOT report
+ *               whether the user actually saved/shared or cancelled, so callers must
+ *               NOT claim "Saved to your device".
+ *   false     — could not start (Android permission denied / error / no sharing).
+ */
+export type SaveResult = 'saved' | 'shared' | false;
+
+// Save an already-local file (file:// uri) to a device location.
 export const saveLocalFile = async (
   localUri: string,
   fileName: string,
   mimeType?: string,
-): Promise<boolean> => {
+): Promise<SaveResult> => {
   const mime = mimeType ?? mimeForName(fileName);
   if (Platform.OS === 'android') {
     try {
@@ -57,19 +67,19 @@ export const saveLocalFile = async (
       const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
       const dest = await SAF.createFileAsync(androidSaveDir, stem, mime);
       await FileSystem.writeAsStringAsync(dest, b64, { encoding: FileSystem.EncodingType.Base64 });
-      return true;
+      return 'saved';
     } catch {
       androidSaveDir = null; // a stale/revoked grant → re-ask next time
       return false;
     }
   }
-  // iOS: share sheet → "Save to Files"
+  // iOS: share sheet → "Save to Files". The OS gives no success/cancel signal.
   if (await Sharing.isAvailableAsync()) {
     await Sharing.shareAsync(localUri, {
       mimeType: mime,
       UTI: mime === 'application/pdf' ? 'com.adobe.pdf' : undefined,
     });
-    return true;
+    return 'shared';
   }
   return false;
 };
@@ -79,7 +89,7 @@ export const downloadAndSaveFile = async (
   url: string,
   fileName: string,
   mimeType?: string,
-): Promise<boolean> => {
+): Promise<SaveResult> => {
   const safe = fileName.replace(/[^\w.-]+/g, '_') || 'download';
   const dl = await FileSystem.downloadAsync(url, FileSystem.cacheDirectory + safe);
   return saveLocalFile(dl.uri, fileName, mimeType);

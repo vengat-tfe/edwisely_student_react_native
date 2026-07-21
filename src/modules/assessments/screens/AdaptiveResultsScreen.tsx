@@ -1,16 +1,24 @@
-// Adaptive results — 1:1 with the prototype + the Integrity tab copied from the
-// objective design (per the brief). Tabs: Overview · Topics · Bloom's · Time ·
-// Integrity · Review.
+// Adaptive results — 1:1 with the UPDATED prototype (ability-model redesign).
+// Tabs: Overview · Topics · Bloom's · Time · Class · Integrity · Adaptive path.
+// The centrepiece is the ability trajectory (theta), not percent correct. The
+// Integrity tab is retained (per the brief) though the prototype dropped it.
 import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Polyline } from 'react-native-svg';
 
-import { cardStyle, GradientFill } from '../components';
+import { cardStyle } from '../components';
 import { ADA_RESULT } from '../data/results';
 import { Icon } from '../Icons';
-import { accColor, adaComputed, fmtT } from '../results/compute';
+import {
+  AbilityHero,
+  AbilitySplit,
+  AbilityTopics,
+  ClassLeaderboard,
+  CorrectnessPattern,
+} from '../results/adaptiveParts';
+import { abilityModel, accColor, adaComputed, fmtT } from '../results/compute';
 import {
   BarRow,
   IntegrityTab,
@@ -18,7 +26,6 @@ import {
   ResultHeader,
   ResultTabs,
   ReviewTab,
-  Ring,
   SecLabel,
   StatCard,
 } from '../results/parts';
@@ -30,11 +37,16 @@ const TABS: [string, string][] = [
   ['topics', 'Topics'],
   ['bloom', "Bloom's"],
   ['time', 'Time'],
+  ['class', 'Class'],
   ['integrity', 'Integrity'],
-  ['review', 'Review'],
+  ['review', 'Adaptive path'],
 ];
 const W = 300;
 const CH = 70;
+const REVIEW_INTRO =
+  'Every question the test picked for you, in the order it served them — the difficulty it aimed ' +
+  'at, your time against the class average, and the full question. This is what "the test adapted ' +
+  'to me" looked like.';
 
 export const AdaptiveResultsScreen = (): JSX.Element => {
   const navigation = useNavigation();
@@ -42,9 +54,10 @@ export const AdaptiveResultsScreen = (): JSX.Element => {
   const tone = TEAL;
   const A = ADA_RESULT;
   const d = adaComputed();
+  const AB = abilityModel(A.history, A.startDifficulty, A.title || 'ada');
   const [tab, setTab] = useState('overview');
 
-  const reviewItems: ReviewItem[] = A.history.map((h) => ({
+  const reviewItems: ReviewItem[] = A.history.map((h, i) => ({
     q: h.q,
     options: h.options,
     answer: h.answer,
@@ -54,7 +67,14 @@ export const AdaptiveResultsScreen = (): JSX.Element => {
     picked: h.picked,
     time: (h.timeMs || 0) / 1000,
     diff: h.d,
+    aimedAt: AB.path[i]?.thetaValue,
+    timeSec: AB.path[i]?.timeSec,
+    classSec: AB.path[i]?.classSec,
   }));
+  // Weakest topic (accuracy-sorted) drives the Topics-tab hint.
+  const weakest = d.byTopic.length
+    ? { topic: d.byTopic[d.byTopic.length - 1]!.topic, acc: d.byTopic[d.byTopic.length - 1]!.acc }
+    : null;
 
   const slowest = Math.max(d.slowest, 0.01);
   const trendX = (i: number): number => (d.trend.length < 2 ? 0 : (i / (d.trend.length - 1)) * W);
@@ -80,27 +100,9 @@ export const AdaptiveResultsScreen = (): JSX.Element => {
       >
         {tab === 'overview' ? (
           <>
-            <View style={styles.heroCard}>
-              <GradientFill from={tone.solid} to={GRAD} />
-              <Ring
-                pct={d.pct}
-                size={76}
-                stroke={9}
-                color="#fff"
-                track="rgba(255,255,255,0.25)"
-                inner="#fff"
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.heroEyebrow}>Test complete · peak {d.peakLabel}</Text>
-                <Text style={styles.heroBig}>
-                  {d.correct} <Text style={styles.heroBigSub}>/ {d.total} correct</Text>
-                </Text>
-                <Text style={styles.heroSub}>
-                  {fmtT(d.totalT)} taken · {d.byTopic.length} topic
-                  {d.byTopic.length !== 1 ? 's' : ''}
-                </Text>
-              </View>
-            </View>
+            <AbilityHero ab={AB} tone={tone} grad={GRAD} />
+            <AbilitySplit ab={AB} />
+            <CorrectnessPattern path={AB.path} />
 
             <View style={styles.statgrid}>
               <StatCard v={`${d.correct}/${d.total}`} l="Correct" />
@@ -182,29 +184,7 @@ export const AdaptiveResultsScreen = (): JSX.Element => {
           </>
         ) : null}
 
-        {tab === 'topics' ? (
-          <View style={cardStyle}>
-            <SecLabel label={`${d.byTopic.length} topics`} title="Accuracy by topic" />
-            {d.byTopic.map((r) => (
-              <BarRow
-                key={r.topic}
-                label={r.topic}
-                sub={`${r.c}/${r.n}`}
-                pct={r.acc}
-                color={accColor(r.acc)}
-              />
-            ))}
-            {d.byTopic.length && d.byTopic[d.byTopic.length - 1]!.acc < 60 ? (
-              <View style={styles.noteBox}>
-                <Text style={styles.noteText}>
-                  Weakest topic:{' '}
-                  <Text style={styles.bold}>{d.byTopic[d.byTopic.length - 1]!.topic}</Text>.
-                  Consider a focused practice quiz here.
-                </Text>
-              </View>
-            ) : null}
-          </View>
-        ) : null}
+        {tab === 'topics' ? <AbilityTopics ab={AB} weakest={weakest} /> : null}
 
         {tab === 'bloom' ? (
           <View style={cardStyle}>
@@ -264,9 +244,13 @@ export const AdaptiveResultsScreen = (): JSX.Element => {
           </>
         ) : null}
 
+        {tab === 'class' ? <ClassLeaderboard ab={AB} tone={tone} /> : null}
+
         {tab === 'integrity' ? <IntegrityTab proctor={A.proctor} /> : null}
 
-        {tab === 'review' ? <ReviewTab items={reviewItems} tone={tone} /> : null}
+        {tab === 'review' ? (
+          <ReviewTab items={reviewItems} tone={tone} intro={REVIEW_INTRO} />
+        ) : null}
       </ScrollView>
     </View>
   );
@@ -275,25 +259,6 @@ export const AdaptiveResultsScreen = (): JSX.Element => {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: T.bg },
   body: { padding: 16, gap: 14 },
-  heroCard: {
-    borderRadius: 16,
-    paddingVertical: 17,
-    paddingHorizontal: 18,
-    overflow: 'hidden',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 16,
-  },
-  heroEyebrow: {
-    fontSize: 11,
-    fontFamily: FONTS.mono,
-    color: 'rgba(255,255,255,0.9)',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-  },
-  heroBig: { fontSize: 28, fontFamily: FONTS.serif, color: '#fff', lineHeight: 29, marginTop: 1 },
-  heroBigSub: { fontSize: 16, color: 'rgba(255,255,255,0.8)' },
-  heroSub: { fontSize: 12, color: 'rgba(255,255,255,0.95)', marginTop: 2 },
   statgrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
   trendAxis: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
   trendAxisText: { fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft },
@@ -321,14 +286,6 @@ const styles = StyleSheet.create({
   },
   intSummaryTitle: { fontSize: 13, fontFamily: FONTS.sansBold },
   intSummarySub: { fontSize: 11.5, color: T.muted, marginTop: 1 },
-  noteBox: {
-    marginTop: 6,
-    backgroundColor: T.surfaceAlt,
-    borderRadius: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-  },
-  noteText: { fontSize: 12, color: T.muted, lineHeight: 18 },
   bloomIntro: { fontSize: 12, color: T.muted, lineHeight: 18, marginTop: 4, marginBottom: 14 },
   timeBars: { flexDirection: 'row', alignItems: 'flex-end', gap: 5, height: 110 },
   timeCol: { flex: 1, alignItems: 'center', gap: 3, minWidth: 0 },

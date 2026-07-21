@@ -1,8 +1,16 @@
 // Pure compute for the results screens (transcribed 1:1 from the prototype's
 // objComputed / adaComputed).
 import { ADA_RESULT, OBJ_RESULT } from '../data/results';
-import { ST } from '../theme';
-import type { AdaResultEntry } from '../types';
+import { ST, T } from '../theme';
+import type {
+  AbilityBoardEntry,
+  AbilityModel,
+  AbilityMastery,
+  AbilityPathEntry,
+  AbilityTopic,
+  AdaResultEntry,
+  Difficulty,
+} from '../types';
 
 export interface ObjComputed {
   N: number;
@@ -227,3 +235,186 @@ export const accColor = (p: number): string =>
   p >= 75 ? ST.success : p >= 50 ? ST.warning : ST.danger;
 export const fmtT = (s: number): string =>
   s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.round(s)}s`;
+
+// ── Adaptive ability model (transcribed 1:1 from the prototype's abilityModel) ──
+// An adaptive test measures ability and how much it grew — not percent correct.
+// Ability is difficulty-adjusted (theta), so it never belongs in a % ring.
+export const TH_MIN = -3;
+export const TH_MAX = 3;
+export const clampT = (t: number): number => Math.max(TH_MIN, Math.min(TH_MAX, t));
+const toAbility = (t: number): number =>
+  Math.round(((clampT(t) - TH_MIN) / (TH_MAX - TH_MIN)) * 100 * 100) / 100;
+export const fmtTheta = (t: number): string => (t >= 0 ? '+' : '') + Number(t).toFixed(2);
+export const fmtMMSS = (sec: number): string => {
+  const m = Math.floor((sec || 0) / 60);
+  const x = Math.round((sec || 0) % 60);
+  return `${m}:${String(x).padStart(2, '0')}`;
+};
+const qTheta = (d: Difficulty): number => (d === 'Easy' ? -1 : d === 'Hard' ? 1 : 0);
+const masteryOf = (th: number, served: number): AbilityMastery =>
+  !served
+    ? { label: 'Unknown', tone: T.mutedSoft }
+    : th >= 1
+      ? { label: 'Advanced', tone: ST.success }
+      : th >= 0.2
+        ? { label: 'Proficient', tone: ST.success }
+        : th >= -0.8
+          ? { label: 'Developing', tone: ST.warning }
+          : { label: 'Beginning', tone: ST.danger };
+
+const hashS = (s: string): number => {
+  let h = 0;
+  for (let i = 0; i < s.length; i += 1) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return h;
+};
+// Small deterministic PRNG so the synthetic cohort is STABLE per test (same seed →
+// same peers). ⚠️ UI-only placeholder: a real class leaderboard/percentile must come
+// from the backend — swap `abilityModel`'s cohort block when the adaptive API lands.
+const rngS = (seed: string): (() => number) => {
+  let h = hashS(seed) || 1;
+  return () => {
+    h = (h * 1664525 + 1013904223) >>> 0;
+    return h / 4294967296;
+  };
+};
+
+const COHORT_FIRST = [
+  'Aarav',
+  'Diya',
+  'Kabir',
+  'Ananya',
+  'Rohan',
+  'Esha',
+  'Arjun',
+  'Lakshmi',
+  'Meera',
+  'Nikhil',
+  'Priya',
+  'Tanvi',
+  'Vihaan',
+  'Ishaan',
+  'Sara',
+  'Karan',
+  'Neel',
+  'Aditi',
+  'Yash',
+  'Pari',
+  'Ojas',
+  'Kiran',
+  'Tara',
+  'Rishi',
+];
+const COHORT_LAST = [
+  'Sharma',
+  'Nair',
+  'Singh',
+  'Reddy',
+  'Patil',
+  'Bhatia',
+  'Khan',
+  'Iyer',
+  'Menon',
+  'Verma',
+  'Rao',
+  'Joshi',
+];
+const CLASS_SEC: Record<string, number> = { Easy: 25, Medium: 50, Hard: 90 };
+
+/** Rebuilds the ability trajectory from what the engine served: each item's
+ *  difficulty IS the target it aimed at, and the estimate steps up/down per answer. */
+export const abilityModel = (
+  history: AdaResultEntry[],
+  startDiff: Difficulty,
+  seed: string,
+): AbilityModel => {
+  let th = qTheta(startDiff || 'Medium');
+  const trend: number[] = [+th.toFixed(3)];
+  const path: AbilityPathEntry[] = history.map((h, k) => {
+    const thetaValue = qTheta(h.d);
+    const step = 0.3 * (1.6 / Math.sqrt(k + 1.6));
+    th = clampT(h.correct ? th + step : th - step);
+    trend.push(+th.toFixed(3));
+    return {
+      order: k + 1,
+      thetaValue,
+      isCorrect: !!h.correct,
+      state: h.correct ? 'correct' : 'wrong',
+      timeSec: (h.timeMs || 0) / 1000,
+      classSec: CLASS_SEC[h.d] ?? 50,
+      h,
+    };
+  });
+  const initialTheta = trend[0]!;
+  const finalTheta = trend[trend.length - 1]!;
+  const correctCount = history.filter((h) => h.correct).length;
+  // A synthetic cohort to place the student in (UI-only — see rngS note above).
+  const rng = rngS(`${seed || 'ada'}|cohort`);
+  const peers: Omit<AbilityBoardEntry, 'rank'>[] = COHORT_FIRST.map((fn, i) => {
+    let b = 0;
+    for (let k = 0; k < 6; k += 1) b += rng();
+    return {
+      id: `p${i}`,
+      name: `${fn} ${COHORT_LAST[Math.floor(rng() * COHORT_LAST.length)]}`,
+      abilityScore: toAbility(clampT((b - 3) * 0.8)),
+      served: Math.max(5, Math.round(history.length * (0.55 + rng() * 0.75))),
+      you: false,
+    };
+  });
+  const me: Omit<AbilityBoardEntry, 'rank'> = {
+    id: 'you',
+    name: 'You',
+    abilityScore: toAbility(finalTheta),
+    served: history.length,
+    you: true,
+  };
+  const board: AbilityBoardEntry[] = [...peers, me]
+    .sort((a, b) => b.abilityScore - a.abilityScore)
+    .map((p, i) => ({ ...p, rank: i + 1 }));
+  const rank = board.find((p) => p.you)!.rank;
+  const percentile = Math.round(((board.length - rank) / Math.max(1, board.length - 1)) * 100);
+  const classAvgAbility =
+    Math.round((board.reduce((a, p) => a + p.abilityScore, 0) / board.length) * 100) / 100;
+  // Per topic: theta movement plus the count behind it.
+  const tm: Record<string, { th: number[]; c: number; n: number }> = {};
+  path.forEach((p) => {
+    const k = p.h.topic || 'General';
+    tm[k] = tm[k] || { th: [], c: 0, n: 0 };
+    tm[k]!.th.push(p.thetaValue);
+    tm[k]!.n += 1;
+    if (p.isCorrect) tm[k]!.c += 1;
+  });
+  const topics: AbilityTopic[] = Object.entries(tm)
+    .map(([topic, v]) => {
+      const i0 = v.th[0]!;
+      const i1 = v.th[v.th.length - 1]!;
+      return {
+        topic,
+        served: v.n,
+        correct: v.c,
+        initialTheta: i0,
+        finalTheta: i1,
+        delta: +(i1 - i0).toFixed(2),
+        mastery: masteryOf(i1, v.n),
+        acc: Math.round((v.c / v.n) * 100),
+      };
+    })
+    .sort((a, b) => b.served - a.served);
+  return {
+    trend,
+    path,
+    initialTheta,
+    finalTheta,
+    growth: +(finalTheta - initialTheta).toFixed(2),
+    abilityScore: toAbility(finalTheta),
+    mastery: masteryOf(finalTheta, history.length),
+    correctCount,
+    wrongCount: history.length - correctCount,
+    servedCount: history.length,
+    totalTimeSec: path.reduce((a, p) => a + p.timeSec, 0),
+    rank,
+    percentile,
+    board,
+    classAvgAbility,
+    topics,
+  };
+};

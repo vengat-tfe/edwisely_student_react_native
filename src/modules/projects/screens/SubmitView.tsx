@@ -1,6 +1,6 @@
 // Submit a step — written response + real file attachments + rubric preview.
-import { useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { useRef, useState } from 'react';
+import { Keyboard, StyleSheet, Text, TouchableWithoutFeedback, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -11,7 +11,7 @@ import { Eyebrow, FileRow, SubHeader } from '../components';
 import { prFmtDate, prRelDue } from '../data/projects';
 import { Icon } from '../Icons';
 import { promptAttach } from '../pickers';
-import { RichTextEditor } from '../RichTextEditor';
+import { RichTextEditor, type RichTextEditorHandle } from '../RichTextEditor';
 import { RichTextView } from '../RichTextView';
 import { FONTS, inkOn, PT, ST, T } from '../theme';
 import type { ProjFile, Project, Step } from '../types';
@@ -41,6 +41,14 @@ export const SubmitView = ({
   const [files, setFiles] = useState<ProjFile[]>(step.sub?.files ?? []);
   // Written response is now rich text (HTML). `text` holds that HTML.
   const [text, setText] = useState(step.sub?.text ?? '');
+  // The rich-text editor is a WebView (TenTap). A tap outside a WebView doesn't blur it
+  // the way it blurs a native TextInput, so we hold a ref and blur it explicitly to
+  // dismiss the keyboard on an outside tap (iOS + Android).
+  const editorRef = useRef<RichTextEditorHandle>(null);
+  const dismissKeyboard = (): void => {
+    Keyboard.dismiss();
+    editorRef.current?.blur();
+  };
 
   const late = prRelDue(step.dueISO).includes('ago');
   const lateDays = late
@@ -100,136 +108,153 @@ export const SubmitView = ({
       </View>
 
       <KeyboardAwareScrollView
-        contentContainerStyle={{ padding: 16, paddingBottom: 22, gap: 15 }}
+        contentContainerStyle={{ padding: 16, paddingBottom: 22 }}
         bottomOffset={24}
         keyboardShouldPersistTaps="handled"
+        onScrollBeginDrag={dismissKeyboard}
       >
-        <View style={styles.card}>
-          {step.description?.trim() ? (
-            <Text style={styles.cardBody}>{step.description}</Text>
-          ) : (
-            <Text style={styles.cardHint}>
-              No description was added for this step. Write a short response and attach your file
-              {step.maxFiles > 1 ? 's' : ''} below
-              {step.formats.length > 0 ? ` (${step.formats.map((f) => '.' + f).join(', ')})` : ''},
-              then submit.
-            </Text>
-          )}
-        </View>
-
-        {readOnly ? (
-          <View style={styles.viewOnlyBox}>
-            <Icon.shield size={16} color={T.muted} style={{ marginTop: 1 }} />
-            <Text style={styles.viewOnlyText}>
-              <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>View only. </Text>
-              The submission window for this checkpoint has closed — you can review what you
-              submitted, but it can no longer be edited or re-submitted.
-            </Text>
-          </View>
-        ) : late ? (
-          <View style={styles.lateBox}>
-            <Icon.clock size={16} color={ST.danger} style={{ marginTop: 1 }} />
-            <Text style={styles.lateText}>
-              <Text style={{ fontFamily: FONTS.sansBold, color: ST.danger }}>
-                Past its due date.{' '}
-              </Text>
-              {p.timeline.bufferDays > 0
-                ? `You're in the ${p.timeline.bufferDays}-day buffer — submitting now applies a −${penalty}% late penalty.`
-                : 'The submission window has closed.'}
-            </Text>
-          </View>
-        ) : null}
-
-        {/* written response — editable rich text (HTML → `text`), or read-only view */}
-        <View>
-          <View style={styles.labelRow}>
-            <Eyebrow>Written response</Eyebrow>
-            {readOnly ? null : <Text style={styles.optional}>optional</Text>}
-          </View>
-          {readOnly ? (
-            step.sub?.text ? (
-              <View style={styles.responseCard}>
-                <RichTextView html={step.sub.text} />
+        {/* The editor is a WebView, so it must sit OUTSIDE the dismiss layers — wrapping it
+            would swallow the tap that focuses it (focus → immediate blur = the keyboard
+            never opens). Every OTHER area (and a scroll drag) dismisses via editorRef.blur(). */}
+        <View style={{ gap: 15 }}>
+          <TouchableWithoutFeedback onPress={dismissKeyboard} accessible={false}>
+            <View style={{ gap: 15 }}>
+              <View style={styles.card}>
+                {step.description?.trim() ? (
+                  <Text style={styles.cardBody}>{step.description}</Text>
+                ) : (
+                  <Text style={styles.cardHint}>
+                    No description was added for this step. Write a short response and attach your
+                    file
+                    {step.maxFiles > 1 ? 's' : ''} below
+                    {step.formats.length > 0
+                      ? ` (${step.formats.map((f) => '.' + f).join(', ')})`
+                      : ''}
+                    , then submit.
+                  </Text>
+                )}
               </View>
-            ) : (
-              <Text style={styles.emptyHint}>No written response was submitted.</Text>
-            )
-          ) : (
-            <RichTextEditor initialHtml={step.sub?.text} onChange={setText} />
-          )}
-        </View>
 
-        {/* attachments — editable picker, or a read-only list of the submitted files */}
-        <View>
-          {readOnly ? (
-            <>
-              <Eyebrow style={{ marginBottom: 8 }}>Attached files</Eyebrow>
-              {files.length > 0 ? (
-                files.map((f, i) => <FileRow key={i} f={f} onView={(x) => onViewFile?.(x)} />)
-              ) : (
-                <Text style={styles.emptyHint}>No files were attached.</Text>
-              )}
-            </>
-          ) : (
-            <>
-              <Eyebrow style={{ marginBottom: 8 }}>
-                Attachments · up to {step.maxFiles} file{step.maxFiles > 1 ? 's' : ''} ·{' '}
-                {step.maxMB} MB each
-              </Eyebrow>
-              <View style={styles.formatRow}>
-                {step.formats.map((f) => (
-                  <View key={f} style={styles.formatChip}>
-                    <Text style={styles.formatChipText}>.{f}</Text>
-                  </View>
-                ))}
-              </View>
-              {files.map((f, i) => (
-                <View key={i} style={styles.fileItem}>
-                  <View style={styles.fileIcon}>
-                    <Icon.docs size={14} color={PT.solid} />
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.fileName} numberOfLines={1}>
-                      {f.name}
+              {readOnly ? (
+                <View style={styles.viewOnlyBox}>
+                  <Icon.shield size={16} color={T.muted} style={{ marginTop: 1 }} />
+                  <Text style={styles.viewOnlyText}>
+                    <Text style={{ fontFamily: FONTS.sansBold, color: T.ink }}>View only. </Text>
+                    The submission window for this checkpoint has closed — you can review what you
+                    submitted, but it can no longer be edited or re-submitted.
+                  </Text>
+                </View>
+              ) : late ? (
+                <View style={styles.lateBox}>
+                  <Icon.clock size={16} color={ST.danger} style={{ marginTop: 1 }} />
+                  <Text style={styles.lateText}>
+                    <Text style={{ fontFamily: FONTS.sansBold, color: ST.danger }}>
+                      Past its due date.{' '}
                     </Text>
-                    {f.size ? <Text style={styles.fileSize}>{f.size}</Text> : null}
-                  </View>
-                  <Touchable
-                    accessibilityLabel={`Remove ${f.name}`}
-                    onPress={() => setFiles((arr) => arr.filter((_, k) => k !== i))}
-                  >
-                    <Icon.x size={14} color={T.mutedSoft} />
-                  </Touchable>
+                    {p.timeline.bufferDays > 0
+                      ? `You're in the ${p.timeline.bufferDays}-day buffer — submitting now applies a −${penalty}% late penalty.`
+                      : 'The submission window has closed.'}
+                  </Text>
                 </View>
-              ))}
-              {files.length < step.maxFiles ? (
-                <Touchable
-                  accessibilityLabel="Attach a file"
-                  onPress={addFile}
-                  style={styles.attachBtn}
-                >
-                  <Icon.plus size={16} color={PT.solid} />
-                  <Text style={styles.attachText}>Attach a file</Text>
-                </Touchable>
               ) : null}
-            </>
-          )}
-        </View>
-
-        {/* rubric preview */}
-        {step.rubric.length > 0 ? (
-          <View>
-            <Eyebrow style={{ marginBottom: 9 }}>How this is graded</Eyebrow>
-            <View style={styles.rubricCard}>
-              {step.rubric.map((r, i) => (
-                <View key={r.id} style={[styles.rubricRow, i ? styles.rubricDivider : null]}>
-                  <Text style={styles.rubricCriterion}>{r.criterion}</Text>
-                  <Text style={styles.rubricWeight}>{r.weight}%</Text>
-                </View>
-              ))}
             </View>
+          </TouchableWithoutFeedback>
+
+          {/* written response — editor OUTSIDE the dismiss layers so a tap focuses it */}
+          <View>
+            <View style={styles.labelRow}>
+              <Eyebrow>Written response</Eyebrow>
+              {readOnly ? null : <Text style={styles.optional}>optional</Text>}
+            </View>
+            {readOnly ? (
+              step.sub?.text ? (
+                <View style={styles.responseCard}>
+                  <RichTextView html={step.sub.text} />
+                </View>
+              ) : (
+                <Text style={styles.emptyHint}>No written response was submitted.</Text>
+              )
+            ) : (
+              <RichTextEditor ref={editorRef} initialHtml={step.sub?.text} onChange={setText} />
+            )}
           </View>
-        ) : null}
+
+          <TouchableWithoutFeedback onPress={dismissKeyboard} accessible={false}>
+            <View style={{ gap: 15 }}>
+              {/* attachments — editable picker, or a read-only list of the submitted files */}
+              <View>
+                {readOnly ? (
+                  <>
+                    <Eyebrow style={{ marginBottom: 8 }}>Attached files</Eyebrow>
+                    {files.length > 0 ? (
+                      files.map((f, i) => <FileRow key={i} f={f} onView={(x) => onViewFile?.(x)} />)
+                    ) : (
+                      <Text style={styles.emptyHint}>No files were attached.</Text>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <Eyebrow style={{ marginBottom: 8 }}>
+                      Attachments · up to {step.maxFiles} file{step.maxFiles > 1 ? 's' : ''} ·{' '}
+                      {step.maxMB} MB each
+                    </Eyebrow>
+                    <View style={styles.formatRow}>
+                      {step.formats.map((f) => (
+                        <View key={f} style={styles.formatChip}>
+                          <Text style={styles.formatChipText}>.{f}</Text>
+                        </View>
+                      ))}
+                    </View>
+                    {files.map((f, i) => (
+                      <View key={i} style={styles.fileItem}>
+                        <View style={styles.fileIcon}>
+                          <Icon.docs size={14} color={PT.solid} />
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={styles.fileName} numberOfLines={1}>
+                            {f.name}
+                          </Text>
+                          {f.size ? <Text style={styles.fileSize}>{f.size}</Text> : null}
+                        </View>
+                        <Touchable
+                          accessibilityLabel={`Remove ${f.name}`}
+                          onPress={() => setFiles((arr) => arr.filter((_, k) => k !== i))}
+                        >
+                          <Icon.x size={14} color={T.mutedSoft} />
+                        </Touchable>
+                      </View>
+                    ))}
+                    {files.length < step.maxFiles ? (
+                      <Touchable
+                        accessibilityLabel="Attach a file"
+                        onPress={addFile}
+                        style={styles.attachBtn}
+                      >
+                        <Icon.plus size={16} color={PT.solid} />
+                        <Text style={styles.attachText}>Attach a file</Text>
+                      </Touchable>
+                    ) : null}
+                  </>
+                )}
+              </View>
+
+              {/* rubric preview */}
+              {step.rubric.length > 0 ? (
+                <View>
+                  <Eyebrow style={{ marginBottom: 9 }}>How this is graded</Eyebrow>
+                  <View style={styles.rubricCard}>
+                    {step.rubric.map((r, i) => (
+                      <View key={r.id} style={[styles.rubricRow, i ? styles.rubricDivider : null]}>
+                        <Text style={styles.rubricCriterion}>{r.criterion}</Text>
+                        <Text style={styles.rubricWeight}>{r.weight}%</Text>
+                      </View>
+                    ))}
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          </TouchableWithoutFeedback>
+        </View>
       </KeyboardAwareScrollView>
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>

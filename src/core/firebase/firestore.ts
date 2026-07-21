@@ -13,4 +13,5 @@ export const firestoreStub: FirestoreWrapper = {
   // Listeners never fire; return a no-op unsubscribe so cleanup is still safe to call.
   onDoc: () => () => {},
   onCollection: () => () => {},
+  serverTimestamp: () => new Date(),
 };

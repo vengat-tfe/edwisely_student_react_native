@@ -228,9 +228,7 @@ export const DetailView = ({
     (s) => s.sub?.state === 'submitted' || s.sub?.state === 'graded',
   ).length;
   const gradedSteps = p.steps.filter((s) => s.sub?.state === 'graded');
-  const earned = gradedSteps.reduce((a, s) => a + (s.sub?.marks ?? 0), 0);
   const gradedMax = gradedSteps.reduce((a, s) => a + s.maxMarks, 0);
-  const totalMax = p.steps.reduce((a, s) => a + s.maxMarks, 0);
   const firstSub = p.steps.some((s) => s.sub?.state === 'submitted' || s.sub?.state === 'graded');
   const deadline = p.formationDeadlineISO ? new Date(p.formationDeadlineISO).getTime() : null;
   const editable = (!deadline || Date.now() < deadline) && !firstSub;
@@ -297,10 +295,9 @@ export const DetailView = ({
             <View style={{ alignItems: 'flex-end' }}>
               <Eyebrow style={{ fontSize: 9 }}>{st === 'closed' ? 'Final' : 'So far'}</Eyebrow>
               <Text style={styles.gradeBig}>
-                {earned}
-                <Text style={styles.gradeMax}>/{gradedMax}</Text>
+                {p.marksSoFar ?? 0}
+                <Text style={styles.gradeMax}>/{p.totalMarks ?? 0}</Text>
               </Text>
-              <Text style={styles.gradeTotal}>of {totalMax}</Text>
             </View>
           ) : null}
         </View>
@@ -751,6 +748,19 @@ const GroupSection = ({
             </Text>
           </View>
         ) : null}
+        {p.rejectedInvites && p.rejectedInvites.length > 0 ? (
+          <View style={styles.rejectedBox}>
+            <Text style={styles.rejectedTitle}>Rejected</Text>
+            {p.rejectedInvites.map((r, i) => (
+              <View key={i} style={[styles.rejectedRow, i ? styles.rejectedDivider : null]}>
+                <Text style={styles.rejectedName}>
+                  {r.name}
+                  <Text style={styles.rejectedNote}>{`  —  ${r.note || 'No reason given'}`}</Text>
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
         {showMentor ? (
           <View style={styles.mentorDivider}>
             <MentorBlock
@@ -851,7 +861,6 @@ const styles = StyleSheet.create({
   progDates: { fontSize: 11, color: T.muted, marginTop: 3, fontFamily: FONTS.mono },
   gradeBig: { fontSize: 20, fontFamily: FONTS.monoBold, color: T.ink },
   gradeMax: { fontSize: 12, color: T.mutedSoft },
-  gradeTotal: { fontSize: 9.5, color: T.mutedSoft, fontFamily: FONTS.mono },
   aboutText: { fontSize: 13.5, color: T.ink, lineHeight: 22, marginTop: 8 },
   instructionsBox: {
     flexDirection: 'row',
@@ -1040,6 +1049,27 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   waitingText: { flex: 1, fontSize: 11.5, color: T.ink, lineHeight: 18 },
+  // "Rejected" tile — same fill/border as the Leave button (danger-tinted surface + red
+  // border); title in the Leave red; names/notes in the Waiting tile's ink so only the
+  // heading reads as "danger".
+  rejectedBox: {
+    marginTop: 11,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: `${ST.danger}55`,
+    backgroundColor: `${ST.danger}0C`,
+  },
+  rejectedTitle: {
+    fontSize: 12.5,
+    fontFamily: FONTS.sansBold,
+    color: ST.danger,
+    marginBottom: 6,
+  },
+  rejectedRow: { paddingVertical: 7 },
+  rejectedDivider: { borderTopWidth: 1, borderTopColor: `${ST.danger}22` },
+  rejectedName: { fontSize: 12, lineHeight: 18, color: T.ink, fontFamily: FONTS.sansSemibold },
+  rejectedNote: { color: T.ink, fontFamily: FONTS.sans },
   inviteRow: {
     flexDirection: 'row',
     alignItems: 'center',

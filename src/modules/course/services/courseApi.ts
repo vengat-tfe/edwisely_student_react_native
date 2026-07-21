@@ -1,12 +1,12 @@
 // Student Course Page endpoints. These live on a SEPARATE Lambda host (not the
-// default @core/api base), so we bind a scoped, env-aware client with apiFor +
-// pickByEnv (per CONVENTIONS) — same axios instance, so the Bearer token + global
-// error handling still apply. Do NOT add this URL to environments.ts.
+// default @core/api base), so we bind a scoped, env-aware client with apiFor — the stage
+// (test/prod) comes from environments.ts (env.environment.appEnvironment). Same axios instance,
+// so the Bearer token + global error handling still apply. Do NOT add this host to environments.ts.
 //
 // Base: https://gz2jn716ig.execute-api.ap-south-1.amazonaws.com/{env}  (test | prod)
 // Spec: FRONTEND_HANDOFF.md.
 import { apiFor } from '@core/api';
-import { pickByEnv } from '@core/config/env';
+import { env } from '@core/config/env';
 
 import type {
   ApiCourseListItem,
@@ -22,17 +22,17 @@ import type {
 } from '../types';
 
 const LAMBDA = 'https://gz2jn716ig.execute-api.ap-south-1.amazonaws.com';
-const coursePage = apiFor(pickByEnv({ staging: `${LAMBDA}/test`, production: `${LAMBDA}/prod` }));
+const coursePage = apiFor(`${LAMBDA}/${env.environment.appEnvironment}`);
 
 // Dashboard-v2 lambda — hosts GET /getCourses (the "my subjects" list the whole page
 // hangs off). Same host is bound in dashboard/activitywall; each module keeps its own
 // scoped client per CONVENTIONS (no cross-module service imports for a one-liner).
 const DASH = 'https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com';
-const dashApi = apiFor(pickByEnv({ staging: `${DASH}/test`, production: `${DASH}/prod` }));
+const dashApi = apiFor(`${DASH}/${env.environment.appEnvironment}`);
 
 // Concept-summary audio lambda (deck "Listen"). Separate gateway from the course page.
 const AUDIO = 'https://7d22tqyvtf.execute-api.ap-south-1.amazonaws.com';
-const audioApi = apiFor(pickByEnv({ staging: `${AUDIO}/test`, production: `${AUDIO}/prod` }));
+const audioApi = apiFor(`${AUDIO}/${env.environment.appEnvironment}`);
 
 // getCourses `data` arrives as either a bare array or { courses: [...] } — normalize.
 const asCourseArray = (

@@ -100,6 +100,13 @@ export interface PendingInvite {
   members: { name: string; av: string }[];
 }
 
+/** A group invitation the student sent that was declined — shown in the group card. */
+export interface RejectedInvite {
+  name: string;
+  /** Reason the invited student gave (may be empty). */
+  note: string;
+}
+
 export interface Project {
   id: string;
   subject: string;
@@ -112,11 +119,17 @@ export interface Project {
   instructions: string;
   timeline: Timeline;
   steps: Step[];
+  /** Running grade straight from get_project_details: marks earned so far and the project
+   *  total. The detail grade tile uses these instead of summing per-checkpoint marks. */
+  marksSoFar?: number;
+  totalMarks?: number;
   status?: 'closed';
   /** Raw status string from the API (ACTIVE | CLOSED | UPCOMING | …) — drives the status pill. */
   apiStatus?: string;
   formationDeadlineISO?: string;
   pendingInvite?: PendingInvite | null;
+  /** Invitations the student sent that were declined (with the decliner's reason). */
+  rejectedInvites?: RejectedInvite[];
   myGroup?: Group | null;
   soloMentor?: Mentor | null;
   mentorLog?: MentorLogEntry[];

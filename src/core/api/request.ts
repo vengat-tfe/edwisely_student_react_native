@@ -8,7 +8,7 @@ import type { AxiosRequestConfig } from 'axios';
 import { getNetworkSnapshot } from '../hooks/useNetwork';
 import { showOfflineAlert } from '../utils/offline';
 import { apiClient } from './client';
-import { normalizeError, offlineError } from './errors';
+import { isOfflineError, normalizeError, offlineError } from './errors';
 
 // Methods that represent a user ACTION (save / submit / send / delete). Offline, these
 // get the "no internet" alert; reads (GET) abort silently — the offline banner + each
@@ -32,7 +32,15 @@ export const request = async <TResponse>(config: AxiosRequestConfig): Promise<TR
     const response = await apiClient.request<TResponse>(config);
     return response.data;
   } catch (error) {
-    throw normalizeError(error);
+    const normalized = normalizeError(error);
+    // connected-but-no-WAN — the pre-check above passed (isConnected true) but the
+    // request still failed offline. Alert on an ACTION here so the user gets the "no internet"
+    // message, exactly like the pre-request block, instead of a generic "something went wrong"
+    // (the global handler intentionally stays quiet on offline to avoid double-popups).
+    if (isOfflineError(normalized) && ACTION_METHODS.has((config.method ?? 'GET').toUpperCase())) {
+      showOfflineAlert();
+    }
+    throw normalized;
   }
 };
 

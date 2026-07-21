@@ -20,12 +20,13 @@ import { hideLoader, showAlert, showLoader, showToast } from '@core/utils';
 
 import { Celebration } from '../Celebration';
 import { MiniQuiz, type QuizItem } from '../components/MiniQuiz';
+import { NotesPanel } from '../components/NotesPanel';
 import { PrimaryButton, Ring } from '../components';
 import { Icon } from '../Icons';
 import { catchupApi } from '../services/catchupApi';
 import { catchupKeys, useTrack } from '../hooks/useCatchup';
 import { C, FONTS, ST, T, TRACK_STEP_KINDS, inkOn } from '../theme';
-import type { CompleteResult, RunnerStep, StepProgress } from '../apiTypes';
+import type { CheckpointSummary, CompleteResult, RunnerStep, StepProgress } from '../apiTypes';
 import type { CatchupStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<CatchupStackParamList>;
@@ -84,11 +85,16 @@ export const TrackRunnerScreen = (): JSX.Element => {
 
   const [active, setActive] = useState<number | null>(null);
   const [celebrate, setCelebrate] = useState<CompleteResult | null>(null);
+  const [notesOpen, setNotesOpen] = useState(false);
+  // The recheck-checkpoint finalize summary (score + before/after/lift) — shown on
+  // the end-of-track result card before routing home.
+  const [recheckSummary, setRecheckSummary] = useState<CheckpointSummary | null>(null);
 
   // A step finished (markStep / submit succeeded): mark done, resync in the
   // background, auto-open the next step (matching the web's auto-advance).
-  const finishStep = (stepId: number): void => {
+  const finishStep = (stepId: number, progress?: StepProgress): void => {
     setDoneLocal((d) => (d.includes(stepId) ? d : [...d, stepId]));
+    if (progress?.summary) setRecheckSummary(progress.summary);
     void qc.invalidateQueries({ queryKey: catchupKeys.track(trackId) });
     void qc.invalidateQueries({ queryKey: catchupKeys.tracks() });
     const idx = steps.findIndex((st) => st.id === stepId);
@@ -117,6 +123,10 @@ export const TrackRunnerScreen = (): JSX.Element => {
   // back button; disable the swipe-to-pop gesture while a step is open (below).
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (notesOpen) {
+        setNotesOpen(false);
+        return true;
+      }
       if (active != null) {
         setActive(null);
         return true;
@@ -124,7 +134,7 @@ export const TrackRunnerScreen = (): JSX.Element => {
       return false;
     });
     return () => sub.remove();
-  }, [active]);
+  }, [active, notesOpen]);
   useEffect(() => {
     navigation.setOptions({ gestureEnabled: active == null });
   }, [active, navigation]);
@@ -155,6 +165,17 @@ export const TrackRunnerScreen = (): JSX.Element => {
             {runner ? runner.title : `Track #${trackId}`}
           </Text>
         </View>
+        {/* QA: per-track notes, like the web runner's "Notes" panel. */}
+        {runner ? (
+          <Touchable
+            accessibilityLabel="Notes"
+            onPress={() => setNotesOpen(true)}
+            style={styles.notesBtn}
+          >
+            <Icon.edit size={13} color={tone.ink} />
+            <Text style={[styles.notesBtnText, { color: tone.ink }]}>Notes</Text>
+          </Touchable>
+        ) : null}
       </View>
 
       {q.isPending ? (
@@ -296,8 +317,11 @@ export const TrackRunnerScreen = (): JSX.Element => {
           total={steps.length}
           trackId={trackId}
           readOnly={isDone(steps[active]!)}
+          isLast={active === steps.length - 1}
           tone={tone}
           onBack={() => setActive(null)}
+          // QA: reopening a completed step should move forward, not "back to track".
+          onNext={() => setActive(active + 1 < steps.length ? active + 1 : null)}
           onFinish={finishStep}
         />
       ) : null}
@@ -309,10 +333,47 @@ export const TrackRunnerScreen = (): JSX.Element => {
           navigation.goBack();
         }}
         xp={celebrate?.lift ?? null}
-        unit="% lift"
+        // QA: a declining outcome is a "drop", not a "lift".
+        unit={
+          celebrate && (celebrate.outcome === 'declined' || (celebrate.lift ?? 0) < 0)
+            ? '% drop'
+            : '% lift'
+        }
         accent={tone}
         title="Catch-up complete!"
         subtitle={celebrateSubtitle}
+        // CR: end-of-track result card — recheck score + before→after, from the summary.
+        summary={
+          recheckSummary
+            ? {
+                scorePct: recheckSummary.score_pct,
+                beforePct: recheckSummary.before_pct,
+                afterPct: recheckSummary.after_pct,
+              }
+            : undefined
+        }
+        // QA: two actions — jump to outcomes, or back to the tracks list.
+        primaryLabel="View outcomes"
+        onPrimary={() => {
+          setCelebrate(null);
+          navigation.goBack();
+          (navigation.getParent() as { navigate: (n: string) => void } | undefined)?.navigate(
+            'outcomes',
+          );
+        }}
+        secondaryLabel="Back to tracks"
+        onSecondary={() => {
+          setCelebrate(null);
+          navigation.goBack();
+        }}
+      />
+
+      <NotesPanel
+        trackId={trackId}
+        trackTitle={runner?.title ?? `Track #${trackId}`}
+        visible={notesOpen}
+        onClose={() => setNotesOpen(false)}
+        tone={tone}
       />
     </View>
   );
@@ -325,8 +386,10 @@ const StepDetail = ({
   total,
   trackId,
   readOnly,
+  isLast,
   tone,
   onBack,
+  onNext,
   onFinish,
 }: {
   step: RunnerStep;
@@ -334,9 +397,11 @@ const StepDetail = ({
   total: number;
   trackId: number;
   readOnly: boolean;
+  isLast: boolean;
   tone: (typeof C)['orange'];
   onBack: () => void;
-  onFinish: (stepId: number) => void;
+  onNext: () => void;
+  onFinish: (stepId: number, progress?: StepProgress) => void;
 }): JSX.Element => {
   const insets = useSafeAreaInsets();
   const k = TRACK_STEP_KINDS[step.kind] ?? READ_META;
@@ -347,7 +412,7 @@ const StepDetail = ({
     fn()
       .then((r) => {
         showToast(r.score_pct != null ? `Scored ${Math.round(r.score_pct)}% — saved` : doneToast);
-        onFinish(step.id);
+        onFinish(step.id, r);
       })
       .catch((e) => {
         if (!isOfflineError(e)) showAlert(errText(e));
@@ -362,18 +427,40 @@ const StepDetail = ({
       'Marked as read',
     );
 
-  const submitQuiz = (responses: { ref_id: number; option_id: number }[]): void => {
+  // CR: commit + lock ONE answer as it's given (POST /submitAnswer). Reveal comes
+  // from the response's correct_option_id — the payload doesn't carry the key.
+  const commitAnswer = (
+    item: QuizItem,
+    optionId: number,
+  ): Promise<{ correctOptionId: number | null; correct: boolean }> =>
+    catchupApi
+      .submitAnswer({
+        track_id: trackId,
+        step_id: step.id,
+        ref_id: item.refId,
+        ref_table: item.refTable,
+        option_id: optionId,
+      })
+      .then((r) => ({ correctOptionId: r.correct_option_id, correct: r.correct }))
+      .catch((e) => {
+        if (!isOfflineError(e)) showAlert(errText(e));
+        throw e; // keep the option unlocked so the student can retry
+      });
+
+  // CR: answers are already saved per-question, so finalize needs no responses.
+  const finalizeQuiz = (): void => {
     if (readOnly) {
-      onBack();
+      // Already scored — reviewing. Move forward to the next step (QA), or close on the last.
+      onNext();
       return;
     }
     const isCheckpoint = step.kind === 'checkpoint';
     run(
-      'Scoring…',
+      'Finishing…',
       () =>
         isCheckpoint
-          ? catchupApi.submitCheckpoint({ track_id: trackId, step_id: step.id, responses })
-          : catchupApi.submitPractice({ track_id: trackId, step_id: step.id, responses }),
+          ? catchupApi.submitCheckpoint({ track_id: trackId, step_id: step.id })
+          : catchupApi.submitPractice({ track_id: trackId, step_id: step.id }),
       'Saved',
     );
   };
@@ -382,11 +469,13 @@ const StepDetail = ({
     () =>
       (step.questions ?? []).map((qq) => ({
         refId: qq.ref_id,
+        refTable: qq.ref_table,
         text: htmlToText(qq.text),
         options: qq.options.map((o) => ({
           id: o.id,
           text: htmlToText(o.text),
-          correct: o.is_answer === 1,
+          // Gated key: is_answer is only present on already-answered questions.
+          correct: o.is_answer == null ? undefined : o.is_answer === 1,
         })),
         chosenOptionId: qq.chosen_option_id,
       })),
@@ -394,7 +483,9 @@ const StepDetail = ({
   );
 
   const quizCta = readOnly
-    ? 'Back to track'
+    ? isLast
+      ? 'Back to track'
+      : 'Next step'
     : step.kind === 'checkpoint'
       ? step.role === 'recheck'
         ? 'Finish checkpoint'
@@ -423,7 +514,15 @@ const StepDetail = ({
       </View>
 
       {step.kind === 'read' ? (
-        <ReadStep step={step} tone={tone} readOnly={readOnly} onDone={markRead} onBack={onBack} />
+        <ReadStep
+          step={step}
+          tone={tone}
+          readOnly={readOnly}
+          isLast={isLast}
+          onDone={markRead}
+          onBack={onBack}
+          onNext={onNext}
+        />
       ) : (
         <ScrollView
           style={{ flex: 1 }}
@@ -450,7 +549,9 @@ const StepDetail = ({
               questions={quizItems}
               tone={tone}
               ctaLabel={quizCta}
-              onComplete={submitQuiz}
+              readOnly={readOnly}
+              onCommit={commitAnswer}
+              onComplete={finalizeQuiz}
             />
           ) : (
             <Text style={styles.leadText}>No questions attached to this step yet.</Text>
@@ -466,19 +567,25 @@ const ReadStep = ({
   step,
   tone,
   readOnly,
+  isLast,
   onDone,
   onBack,
+  onNext,
 }: {
   step: RunnerStep;
   tone: (typeof C)['orange'];
   readOnly: boolean;
+  isLast: boolean;
   onDone: () => void;
   onBack: () => void;
+  onNext: () => void;
 }): JSX.Element => {
   const insets = useSafeAreaInsets();
   const resources = step.resources ?? [];
   const [ri, setRi] = useState(0);
-  const [seen, setSeen] = useState<number[]>([0]);
+  // A completed read step reopens in review — show every resource as already
+  // seen (QA: the read ticks must not disappear after finishing the phase).
+  const [seen, setSeen] = useState<number[]>(() => (readOnly ? resources.map((_, i) => i) : [0]));
   const res = resources[ri];
 
   const goTo = (i: number): void => {
@@ -589,10 +696,12 @@ const ReadStep = ({
           </View>
         ) : null}
         <PrimaryButton
-          label={readOnly ? 'Back to track' : 'Mark as read'}
+          // QA: a completed read step reopens in review — advance to the next step
+          // rather than jumping "back to track" (unless it's the last step).
+          label={readOnly ? (isLast ? 'Back to track' : 'Next step') : 'Mark as read'}
           leftIcon="check"
           tone={tone}
-          onPress={readOnly ? onBack : onDone}
+          onPress={readOnly ? (isLast ? onBack : onNext) : onDone}
           style={{ width: '100%' }}
         />
       </View>
@@ -624,6 +733,18 @@ const styles = StyleSheet.create({
   },
   hTitle: { fontFamily: FONTS.serif, fontSize: 19, color: T.ink, lineHeight: 22 },
   hSub: { fontSize: 11.5, color: T.muted, marginTop: 2 },
+  notesBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 36,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  notesBtnText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold },
   tabLoading: { alignItems: 'center', justifyContent: 'center', paddingVertical: 60 },
   summaryRow: { flexDirection: 'row', alignItems: 'center', gap: 11, marginBottom: 16 },
   ringLabel: { fontSize: 11, fontFamily: FONTS.monoBold, color: T.ink },

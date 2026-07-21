@@ -325,10 +325,13 @@ interface PhaseStyle {
 const PHASE: Record<string, PhaseStyle> = {
   ongoing: { fg: ST.warning, bg: ST.warningSoft, pulse: true },
   upcoming: { fg: TEAL.ink, bg: TEAL.soft },
-  awaiting_results: { fg: ORANGE.ink, bg: ORANGE.soft },
+  awaiting_results: { fg: T.muted, bg: T.surfaceAlt },
   completed: { fg: T.muted, bg: T.surfaceAlt },
-  // Student has submitted (window still open, results not yet released).
-  submitted: { fg: ST.success, bg: ST.successSoft },
+  // Window passed and the student never attempted — an amber "UNATTEMPTED" pill (matching
+  // web), shown instead of the misleading "Completed" activity-lifecycle label.
+  not_attempted: { fg: ST.warning, bg: ST.warningSoft },
+  // Results are out and graded (backend `graded: true`) — a green "GRADED" pill, matching web.
+  graded: { fg: ST.success, bg: ST.successSoft },
 };
 
 function StatusPill({ phase, label }: { phase: string; label: string }): JSX.Element {
@@ -448,18 +451,25 @@ export function FacultyActivity({
   const fm = featureMeta(a.featureId);
   const tone = toneOf(fm.tone);
   const Ic = Icon[fm.icon];
-  // The student has already SUBMITTED this attempt and there's no CTA yet (results not
-  // released). Even while the activity window is still open, treat it as done: show a
-  // "Submitted" pill instead of the open/plannable "OPEN NOW · closes …" + "+" treatment
-  // (which wrongly made a submitted test look untaken).
-  const submitted = a.submitted && a.buttonPhase == null;
+  // The pill follows the ACTIVITY phase, EXCEPT two student-derived states on a completed
+  // assessment: "Unattempted" (missed it) and "Graded" (results out). The student's own
+  // "Submitted" is NOT shown — a submitted-but-still-open test reads as its activity phase
+  // ("Open · closes …"), matching web.
+  // Projects are exempt: a completed project always reads "Completed" (never "Unattempted")
+  // and stays openable for its final state/feedback (see the actionable override below).
+  const notAttempted =
+    !a.attempted && a.buttonPhase == null && a.status === 'completed' && a.featureId !== 27;
+  // Projects: the backend's "Awaiting Results" phase reads as "Completed" on the wall — the
+  // student's work is done (grading happens later), so the pill shows a settled "Completed"
+  // instead of "Awaiting Results". Display-only; the real activity_phase is unchanged.
+  const projectDone = a.featureId === 27 && a.status === 'awaiting_results';
   // No "add to planner" (+) once the student has submitted — planning a done activity is
   // pointless. Uses the raw `submitted` flag so the + drops even if a CTA (e.g. View
   // Results) is present.
   const canPlan = !a.submitted && (a.status === 'ongoing' || a.status === 'upcoming');
-  const time = submitted ? null : timeInfo(a, tone);
-  const ring = !submitted && a.status === 'ongoing' ? ST.warning : null;
-  const showStatus = submitted || a.status !== 'ongoing';
+  const time = timeInfo(a, tone);
+  const ring = a.status === 'ongoing' ? ST.warning : null;
+  const showStatus = a.status !== 'ongoing';
 
   // ── Case Study selection-window override ──
   // For a case study with a non-null selection window, the card text / button / status
@@ -531,11 +541,17 @@ export function FacultyActivity({
     metaBits.push({ icon: 'docs', text: `${a.questions} Qs` });
 
   // In the open selection window the button is "Open" (actionable → navigate to the picker);
-  // otherwise the normal navigating actions style as primary.
-  const displayAction = csSel?.open ? 'Open' : a.action;
+  // otherwise the normal navigating actions style as primary. Projects (27) always read
+  // "Open" — the detail screen owns start/resume/view, so the wall CTA is a single "Open"
+  // regardless of the backend button_phase_label (Start Test / Resume Test).
+  const displayAction = csSel?.open || a.featureId === 27 ? 'Open' : a.action;
   // Tappable only when the backend gave a button_phase (Start/Resume/View Results), or the
-  // case-study selection window is open.
-  const actionable = csSel ? csSel.open : a.buttonPhase != null;
+  // case-study selection window is open. A Project is ALWAYS openable regardless of phase
+  // (open / awaiting_results / completed) — a project card may carry no backend button_phase,
+  // but its detail screen always shows the current state (group/mentor, submissions,
+  // feedback/grade). The CTA reads "Open" (displayAction) and loads get_project_details.
+  const projectOpenable = a.featureId === 27;
+  const actionable = csSel ? csSel.open : a.buttonPhase != null || projectOpenable;
   const actionTone = actionable ? PRIMARY : T.surfaceAlt;
   const actionColor = actionable ? inkOn(PRIMARY) : T.muted;
 
@@ -619,8 +635,28 @@ export function FacultyActivity({
           // pill. For a case study in its selection window, the selection-derived status wins over
           // the backend phase (which can wrongly say "completed" before it starts).
           <StatusPill
-            phase={csSel ? csSel.statusPhase : submitted ? 'submitted' : a.status}
-            label={csSel ? csSel.statusLabel : submitted ? 'Submitted' : a.phaseLabel}
+            phase={
+              csSel
+                ? csSel.statusPhase
+                : a.graded
+                  ? 'graded'
+                  : notAttempted
+                    ? 'not_attempted'
+                    : projectDone
+                      ? 'completed'
+                      : a.status
+            }
+            label={
+              csSel
+                ? csSel.statusLabel
+                : a.graded
+                  ? 'Graded'
+                  : notAttempted
+                    ? 'Unattempted'
+                    : projectDone
+                      ? 'Completed'
+                      : a.phaseLabel
+            }
           />
         ) : null}
       </View>

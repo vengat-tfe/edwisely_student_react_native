@@ -18,3 +18,4 @@ export { DeadlineChooser } from './DeadlineChooser';
 export { CourseDetailSkeleton } from './CourseDetailSkeleton';
 export { CoursesListSkeleton } from './CoursesListSkeleton';
 export { PracticeTrendChart } from './PracticeTrendChart';
+export { PracticePlayer } from './PracticePlayer';

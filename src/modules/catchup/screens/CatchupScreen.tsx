@@ -92,13 +92,26 @@ const TrackCard = ({
           </Text>
         ) : null}
         {done && track.lift != null ? (
-          <View style={styles.liftChip}>
-            <Icon.trend size={10} color={ST.success} />
-            <Text style={styles.liftText}>
-              {track.lift > 0 ? '+' : ''}
-              {Math.round(track.lift)}% lift
-            </Text>
-          </View>
+          // QA: a declining outcome is a "drop", not a "lift".
+          (() => {
+            const declining = track.lift < 0;
+            const chipColor = declining ? ST.danger : ST.success;
+            return (
+              <View
+                style={[styles.liftChip, declining ? { backgroundColor: `${ST.danger}14` } : null]}
+              >
+                {declining ? (
+                  <Icon.arrowDown size={10} color={chipColor} />
+                ) : (
+                  <Icon.trend size={10} color={chipColor} />
+                )}
+                <Text style={[styles.liftText, { color: chipColor }]}>
+                  {track.lift > 0 ? '+' : ''}
+                  {Math.round(track.lift)}% {declining ? 'drop' : 'lift'}
+                </Text>
+              </View>
+            );
+          })()
         ) : (
           <Text style={styles.trackPct}>{track.pct}%</Text>
         )}
@@ -195,7 +208,13 @@ export const CatchupScreen = (): JSX.Element => {
         openTrack(runner.id);
       })
       .catch((e) => {
-        if (!isOfflineError(e)) showAlert(errText(e));
+        // A JS alert overlay renders BELOW a native <Modal>, so an alert fired while
+        // the picker sheet is open sits behind it — the first tap only closes the
+        // sheet and a second is needed to dismiss the alert (QA issue 9). Close the
+        // sheet first, then surface the error once the modal has finished animating.
+        setPicker(false);
+        if (isOfflineError(e)) return; // the global offline alert already fired
+        setTimeout(() => showAlert(errText(e)), 320);
       })
       .finally(hideLoader);
   };
@@ -244,12 +263,16 @@ export const CatchupScreen = (): JSX.Element => {
         />
       </View>
 
-      <ScrollView
-        style={{ flex: 1 }}
-        contentContainerStyle={styles.body}
-        showsVerticalScrollIndicator={false}
-      >
-        {sub === 'insights' ? (
+      {/* Both tabs stay mounted, each in its own ScrollView; switching only toggles
+          visibility. This keeps each tab's scroll position independent (QA: scrolling
+          one tab must not move the other) AND makes switching instant — remounting on
+          every switch re-rendered every card and felt like a hang. */}
+      <View style={{ flex: 1 }}>
+        <ScrollView
+          style={[styles.tabScroll, sub !== 'insights' && styles.hiddenTab]}
+          contentContainerStyle={styles.body}
+          showsVerticalScrollIndicator={false}
+        >
           <>
             <Text style={styles.intro}>
               {
@@ -432,10 +455,16 @@ export const CatchupScreen = (): JSX.Element => {
               </>
             )}
           </>
-        ) : (
+        </ScrollView>
+
+        <ScrollView
+          style={[styles.tabScroll, sub !== 'tracks' && styles.hiddenTab]}
+          contentContainerStyle={styles.body}
+          showsVerticalScrollIndicator={false}
+        >
           <>
             <PrimaryButton
-              label="Start a new track"
+              label="Start a catch-up"
               leftIcon="plus"
               tone={C.orange}
               onPress={openPicker}
@@ -450,7 +479,7 @@ export const CatchupScreen = (): JSX.Element => {
             ) : activeTracks.length === 0 && completedTracks.length === 0 ? (
               <View style={styles.emptyWrap}>
                 <Text style={styles.emptyText}>
-                  No catch-up tracks yet. Tap “Start a new track” to build one.
+                  No catch-up tracks yet. Tap “Start a catch-up” to build one.
                 </Text>
               </View>
             ) : (
@@ -478,8 +507,8 @@ export const CatchupScreen = (): JSX.Element => {
               </>
             )}
           </>
-        )}
-      </ScrollView>
+        </ScrollView>
+      </View>
 
       {/* ── Start-a-new-track picker sheet ── */}
       <Modal
@@ -510,7 +539,7 @@ export const CatchupScreen = (): JSX.Element => {
               ) : null}
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.sheetTitle}>
-                  {pStep === 'subject' ? 'Start a new track' : 'Choose topics'}
+                  {pStep === 'subject' ? 'Start a catch-up' : 'Choose topics'}
                 </Text>
                 <Text style={styles.sheetSub}>
                   {pStep === 'subject'
@@ -620,17 +649,24 @@ export const CatchupScreen = (): JSX.Element => {
                       );
                     })}
                   </View>
-                  <PrimaryButton
-                    label="Build & start track"
-                    leftIcon="zap"
-                    tone={C.orange}
-                    onPress={startFromPicker}
-                    disabled={pSel.length === 0}
-                    style={{ width: '100%', marginTop: 16 }}
-                  />
                 </>
               )}
             </ScrollView>
+
+            {/* CTA pinned to the sheet bottom (QA: keep it fixed, not scrolling
+                away when there are many weak topics). */}
+            {pStep === 'topics' && !weakQ.isPending && !weakQ.error && weakTopics.length > 0 ? (
+              <View style={[styles.sheetFooter, { paddingBottom: 14 + insets.bottom }]}>
+                <PrimaryButton
+                  label="Build & start track"
+                  leftIcon="zap"
+                  tone={C.orange}
+                  onPress={startFromPicker}
+                  disabled={pSel.length === 0}
+                  style={{ width: '100%' }}
+                />
+              </View>
+            ) : null}
           </View>
         </View>
       </Modal>
@@ -642,6 +678,10 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: T.bg },
   segWrap: { paddingHorizontal: 16, paddingTop: 11, paddingBottom: 6 },
   body: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 30, gap: 18 },
+  tabScroll: { flex: 1 },
+  // Hidden (inactive) tab — kept mounted so its scroll position and rendered cards
+  // survive; toggling display is instant, unlike a remount.
+  hiddenTab: { display: 'none' },
   intro: { fontSize: 12.5, color: T.muted, lineHeight: 19 },
 
   // Course insights — selector chips + pick-a-subject empty state (web-app UI)
@@ -861,6 +901,13 @@ const styles = StyleSheet.create({
   },
   sheetTitle: { fontSize: 16, fontFamily: FONTS.serif, color: T.ink },
   sheetSub: { fontSize: 12, color: T.muted, marginTop: 2 },
+  sheetFooter: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: T.line,
+    backgroundColor: T.surface,
+  },
   subjectRow: {
     flexDirection: 'row',
     alignItems: 'center',

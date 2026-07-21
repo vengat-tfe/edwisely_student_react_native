@@ -85,21 +85,13 @@ export const useUpdateTimeSpent = () =>
     meta: { silent: true },
   });
 
-/** GET getSubjectiveTestToken (Lambda) — best-effort WebSocket token; silent. */
-export const useSubjectiveToken = () =>
-  useMutation({
-    mutationFn: (vars: { questionId: number; testId: number }) =>
-      subjectiveApi.getTestToken(vars.questionId, vars.testId),
-    meta: { silent: true },
-  });
-
 /** POST submitSubjectiveTestQuestion — per-Q submit (surfaces errors). */
 export const useSubmitQuestion = () =>
   useMutation({
     mutationFn: (input: SubmitQuestionInput) => subjectiveApi.submitQuestion(input),
     // The first submit for a question can 500 while the backend warms the eval
-    // session (the WS token is best-effort) — retry once on a server error so the
-    // student doesn't have to tap twice. 204/400 (validation) are NOT retried.
+    // session — retry once on a server error so the student doesn't have to tap
+    // twice. 204/400 (validation) are NOT retried.
     retry: (failureCount, error) =>
       failureCount < 1 && error instanceof ApiError && error.kind === 'server',
     retryDelay: 700,
@@ -120,9 +112,10 @@ export const useRecordProctorAction = () =>
   useMutation<
     SubjectiveEnvelope<ProctorActionResult>,
     ApiError,
-    { questionnaireId: number; action: ProctorAction }
+    { questionnaireId: number; action: ProctorAction; proctorEventId: number }
   >({
-    mutationFn: (vars) => subjectiveApi.recordProctorAction(vars.questionnaireId, vars.action),
+    mutationFn: (vars) =>
+      subjectiveApi.recordProctorAction(vars.questionnaireId, vars.action, vars.proctorEventId),
     meta: { silent: true },
   });
 

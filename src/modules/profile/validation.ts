@@ -89,6 +89,13 @@ export const dateRangeError = (from?: string, to?: string): string | null => {
   const t = monthYearRank(to);
   return f != null && t != null && t < f ? 'End date can’t be before the start date' : null;
 };
+// A completion date (e.g. a certification) must not be in the future.
+export const futureDateError = (v?: string): string | null => {
+  const r = monthYearRank(v);
+  if (r == null) return null;
+  const now = new Date();
+  return r > now.getFullYear() * 12 + now.getMonth() ? 'Date can’t be in the future' : null;
+};
 
 export const mDigits10 = (v: unknown): string => {
   const d = String(v ?? '').replace(/\D/g, '');

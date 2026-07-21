@@ -4,12 +4,15 @@
 // Field → view-model mapping is added per-section as sample responses land; for now
 // these return the raw `data` so we can confirm shapes against the live app.
 import { apiFor } from '@core/api';
+import { env } from '@core/config/env';
 
-// From the "Student Dashboard V2" Postman collection.
-const dash = apiFor('https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/test');
-const todo = apiFor('https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com/test');
+// From the "Student Dashboard V2" Postman collection. The env stage (test/prod) is the single
+// source in environments.ts (env.environment.appEnvironment).
+const E = env.environment.appEnvironment;
+const dash = apiFor(`https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/${E}`);
+const todo = apiFor(`https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com/${E}`);
 // Insights & Actions WRITE gateway (act / plan / dismiss a card).
-const insights = apiFor('https://ak9s4kzi0c.execute-api.ap-south-1.amazonaws.com/test');
+const insights = apiFor(`https://ak9s4kzi0c.execute-api.ap-south-1.amazonaws.com/${E}`);
 
 interface Envelope<T> {
   status: number;
