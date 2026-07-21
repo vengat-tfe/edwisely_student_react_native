@@ -128,6 +128,12 @@ export const DateTimeModal = ({
             is24Hour={false}
             minimumDate={minimumDate}
             maximumDate={maximumDate}
+            // The iOS spinner defaulted to the DEVICE appearance, so a light-themed app on a
+            // dark-mode phone rendered light wheel text on the light sheet — a "grey scrollbar
+            // with no values" (MOB_016). Pin it to the app theme + an explicit contrasting
+            // text colour so the values are always visible.
+            themeVariant={theme.mode}
+            textColor={theme.colors.text}
             onChange={(_e, d?: Date) => {
               if (d) setTemp(d);
             }}

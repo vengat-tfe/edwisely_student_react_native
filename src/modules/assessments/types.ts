@@ -193,7 +193,9 @@ export type AssessmentsStackParamList = {
   AdaptiveExam: { origin?: string } | undefined;
   AssessmentsSubmitted: { kind: AssessKind; answered: number; origin?: string };
   ObjectiveResults: { testId: number };
-  AdaptiveResults: undefined;
+  // `testId` present for a REAL adaptive assessment (from a course task, MOB_012) → the screen
+  // fetches adaptiveGetTest; absent for the internal prototype/demo → static mock data.
+  AdaptiveResults: { testId?: number; origin?: string } | undefined;
 };
 
 // ───────────────────────────────────────────────────────────────────────────
