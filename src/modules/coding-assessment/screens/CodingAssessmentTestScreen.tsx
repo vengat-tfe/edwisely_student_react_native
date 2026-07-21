@@ -28,7 +28,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
 import { useTranslation } from '@core/i18n';
-// import { showToast } from '@core/utils';
+import { showToast } from '@core/utils';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { Icon } from '../components/icons';
@@ -344,10 +344,10 @@ const CodePane = memo(function CodePane({
           initialValue={code}
           onChange={onChangeCode}
           // Anti-cheating: no copy/cut/paste/select-all bubble during a timed test.
-          // contextMenuHidden
+          contextMenuHidden
           // Catches paste routes contextMenuHidden can't reach (e.g. the keyboard's
           // own clipboard-suggestion strip).
-          // onPasteBlocked={() => showToast('Pasting is disabled during the test')}
+          onPasteBlocked={() => showToast('Pasting is disabled during the test')}
           style={{
             fontSize: 13,
             backgroundColor: T.editorBg,
