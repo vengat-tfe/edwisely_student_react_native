@@ -112,6 +112,10 @@ export interface LiveJoinParams {
   /** `reveal_correct` from validateCode ('each-question' | 'on-end' | …). Enables the per-question
    *  reveal when 'each-question' (OR when metadata `auto_result === 1`). */
   revealCorrect: string;
+  /** `pacing_mode` from validateCode ('faculty-paced' | 'auto-paced'). 'auto-paced' = questions
+   *  advance automatically (no human faculty), so the between-questions copy must not say "waiting
+   *  for your faculty". Advancement is still Firestore-driven — the student stays a listener. */
+  pacingMode: string;
   student: LiveStudentDoc;
 }
 

@@ -2,26 +2,35 @@
 // to the live runner when the faculty starts (current_question > 0). Back exits the whole
 // module to the Dashboard.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BackHandler, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
+import { showConfirm } from '@core/utils';
+
 import { LobbyBadge, PageHeader, Pill, PulseDot, ScreenWash } from '../components';
 import { decideEntry, docId, liveApi } from '../services/liveAssessmentApi';
 import type { LiveMetaInfo, LiveQuestionDoc } from '../services/liveTypes';
-import { Icon } from '../Icons';
-import { FONTS, ORANGE, T } from '../theme';
+import { FONTS, ORANGE, ST, T } from '../theme';
 import type { LiveInteractiveTeachingStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<LiveInteractiveTeachingStackParamList>;
 type Rt = RouteProp<LiveInteractiveTeachingStackParamList, 'SurveyLobby'>;
 
 type WaitReason = 'start' | 'answered' | 'timeout';
+// Faculty-paced: a human advances → "waiting for your faculty". Auto-paced (pacing_mode
+// 'auto-paced'): questions advance automatically, so the between-questions copy drops "faculty".
+// ('start' is unchanged — the faculty still opens the session in both modes.)
 const WAIT_COPY: Record<WaitReason, string> = {
   start: 'Waiting for your faculty to start…',
   answered: 'Response recorded — waiting for your faculty…',
   timeout: 'Waiting for your faculty to load the next question…',
+};
+const WAIT_COPY_AUTO: Record<WaitReason, string> = {
+  start: 'Waiting for your faculty to start…',
+  answered: 'Response recorded — loading the next question…',
+  timeout: 'Loading the next question…',
 };
 
 export const SurveyLobbyScreen = (): JSX.Element => {
@@ -30,6 +39,8 @@ export const SurveyLobbyScreen = (): JSX.Element => {
   const tone = ORANGE;
   const id = docId(params.testId, params.code);
   const started = useRef(false);
+  const navigatingRef = useRef(false); // set when WE navigate (begin → runner / goHome → Dashboard)
+  const confirmingRef = useRef(false); // a leave confirm is already open
 
   const [bank, setBank] = useState<LiveQuestionDoc[]>([]);
   const [waitReason, setWaitReason] = useState<WaitReason>('start');
@@ -38,14 +49,42 @@ export const SurveyLobbyScreen = (): JSX.Element => {
   const lastInfoRef = useRef<LiveMetaInfo | null>(null);
 
   const goHome = useCallback((): void => {
+    navigatingRef.current = true;
     (navigation.getParent() as { goBack: () => void } | undefined)?.goBack();
   }, [navigation]);
 
   const begin = useCallback((): void => {
     if (started.current) return;
     started.current = true;
+    navigatingRef.current = true;
     navigation.replace('SurveyLive', params);
   }, [navigation, params]);
+
+  // Raw back while the poll is LIVE (student held in a wait state) → confirm before leaving; leaving
+  // keeps it joinable (no endStudentTest). Pre-start ('start') → just leave, nothing lost.
+  const requestExit = useCallback((): void => {
+    if (waitReason === 'start') {
+      goHome();
+      return;
+    }
+    if (confirmingRef.current) return;
+    confirmingRef.current = true;
+    showConfirm({
+      title: 'Leave the live poll?',
+      message:
+        "The poll is still live. You can rejoin while it's running, but you'll miss any questions asked in the meantime.",
+      confirmText: 'Leave',
+      cancelText: 'Stay',
+      destructive: true,
+      onConfirm: () => {
+        confirmingRef.current = false;
+        goHome();
+      },
+      onCancel: () => {
+        confirmingRef.current = false;
+      },
+    });
+  }, [waitReason, goHome]);
 
   // Same gate as the assessment lobby: hold here unless the current question is unanswered &
   // still timed (or its result has been published) — see decideEntry.
@@ -82,13 +121,16 @@ export const SurveyLobbyScreen = (): JSX.Element => {
     };
   }, [id]);
 
+  // Reliably intercept back on native-stack (the JS BackHandler doesn't win). Our own begin/goHome
+  // set navigatingRef so the auto-advance to the runner and the exit itself aren't re-intercepted.
   useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      goHome();
-      return true;
+    const unsub = navigation.addListener('beforeRemove', (e) => {
+      if (navigatingRef.current) return;
+      e.preventDefault();
+      requestExit();
     });
-    return () => sub.remove();
-  }, [goHome]);
+    return unsub;
+  }, [navigation, requestExit]);
 
   // Master listener → re-run the gate on every faculty update.
   useEffect(() => {
@@ -104,24 +146,43 @@ export const SurveyLobbyScreen = (): JSX.Element => {
     if (bank.length) void evaluate(lastInfoRef.current);
   }, [bank, evaluate]);
 
+  // 'start' = pre-start intro; once it's live (answered / timeout wait) drop the "it'll begin when
+  // your faculty starts" copy + poll pill for a neutral in-progress state + a Live pill.
+  const isLive = waitReason !== 'start';
+  const autoPaced = params.pacingMode.trim().toLowerCase() === 'auto-paced';
+
   return (
     <View style={styles.flex}>
       <ScreenWash soft={tone.soft} />
-      <PageHeader title="Live survey" subtitle="Live poll" onBack={goHome} tone={tone} />
+      <PageHeader title="Live survey" subtitle="Live poll" onBack={requestExit} tone={tone} />
       <View style={styles.centerBody}>
         <LobbyBadge tone={tone} icon="check" />
         <Text style={styles.lobbyTitle}>You&apos;re in!</Text>
         <Text style={styles.lobbyDesc}>
-          {params.title}. It&apos;ll begin the moment your faculty starts.
+          {isLive
+            ? `${params.title} is live.`
+            : `${params.title}. It'll begin the moment your faculty starts.`}
         </Text>
         <View style={styles.pillRow}>
-          <Pill bg={tone.soft} color={tone.ink} icon={<Icon.list size={12} color={tone.solid} />}>
-            Live poll
-          </Pill>
+          {isLive ? (
+            <Pill
+              bg={ST.dangerSoft}
+              color={ST.danger}
+              icon={<PulseDot size={7} color={ST.danger} />}
+            >
+              Live
+            </Pill>
+          ) : (
+            <Pill bg={T.surfaceAlt} color={T.muted} icon={<View style={styles.idleDot} />}>
+              Not started
+            </Pill>
+          )}
         </View>
         <View style={styles.waitRow}>
           <PulseDot size={7} color={tone.solid} />
-          <Text style={styles.waitText}>{WAIT_COPY[waitReason]}</Text>
+          <Text style={styles.waitText}>
+            {(autoPaced ? WAIT_COPY_AUTO : WAIT_COPY)[waitReason]}
+          </Text>
         </View>
       </View>
     </View>
@@ -160,6 +221,7 @@ const styles = StyleSheet.create({
     marginTop: 16,
     justifyContent: 'center',
   },
+  idleDot: { width: 7, height: 7, borderRadius: 7, backgroundColor: T.mutedSoft },
   waitRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 26 },
   waitText: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted },
 });

@@ -181,6 +181,7 @@ export const liveApi = {
               status: info.status,
               auto_result: info.auto_result,
               publish_answer: info.publish_answer,
+              reveal_ends_at: readableTs(info.reveal_ends_at),
               title: info.title,
             },
       );
