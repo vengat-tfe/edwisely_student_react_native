@@ -217,6 +217,15 @@ export interface ObjProctoringDTO {
   similarity_detection: number;
   tab_switch_threshold: number;
 }
+/** One row of the canonical proctoring event catalog (getObjectiveTestDetails
+ *  `proctoring_events`). `proctor_event_id` is resolved from this by `event_code` at
+ *  RUNTIME — never hardcode the id (seed values differ per environment). */
+export interface ObjProctoringEventDTO {
+  id: number;
+  event_code: string;
+  severity?: string;
+  description?: string;
+}
 export interface ObjSectionDTO {
   id: number;
   name: string;
@@ -250,6 +259,26 @@ export interface ObjDetailsDTO {
   total_sections: number;
   total_questions: number;
   proctoring: ObjProctoringDTO;
+  /** Canonical proctoring event catalog — resolve proctor_event_id by event_code. */
+  proctoring_events?: ObjProctoringEventDTO[];
+}
+
+// ── recordProctorAction (POST /objective/recordProctorAction) ──
+/** `action` values the backend currently accepts.
+ *  ⚠️ BACKEND TODO: the ~21-code `proctoring_events` catalog can NOT be reported through
+ *  recordProctorAction until the backend widens this enum. Until then the exam-guard SDK's
+ *  other ~30 violation types (screenshot, VPN, split-screen, external display, AI apps…)
+ *  are detected but NOT reportable — see ObjectiveExamScreen.onViolation. */
+export type ObjProctorAction = 'tab_switch' | 'full_screen';
+
+/** recordProctorAction 200 `data`.
+ *  ⚠️ BACKEND TODO: unlike the SUBJECTIVE version, this does NOT return cumulative counts
+ *  (`tab_switch_count`) — so it can't drive the auto-submit threshold on its own. That's why
+ *  the legacy /logTabSwitch call is still made; see LEGACY_TAB_SWITCH_API in objectiveApi. */
+export interface ObjProctorActionResult {
+  action?: string;
+  proctor_event_id?: number;
+  timestamp_ist?: string;
 }
 
 export interface ObjOptionDTO {
@@ -332,6 +361,10 @@ export interface ObjTestVM {
     questionCount: number;
   }[];
   proctoring: { lockTab: boolean; forceFullscreen: boolean; tabSwitchThreshold: number };
+  /** proctoring_events catalog mapped event_code → id. Used to resolve the REQUIRED
+   *  proctor_event_id at runtime. Empty when the backend didn't send the catalog — the
+   *  caller then SKIPS the report rather than sending an invalid id (it would 400). */
+  proctorEventIds: Record<string, number>;
 }
 export interface ObjOptionVM {
   id: number;

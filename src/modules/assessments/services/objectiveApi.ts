@@ -15,6 +15,8 @@ import type {
   ObjAnswerPayload,
   ObjDetailsDTO,
   ObjEnvelope,
+  ObjProctorAction,
+  ObjProctorActionResult,
   ObjQuestionDTO,
   ObjQuestionsDTO,
   ObjQuestionsVM,
@@ -43,6 +45,14 @@ const host = (id: string) =>
 
 const core = host('3zvffaau81'); // details · questions · per-answer save · final submission
 const tabswitchHost = host('w6roc55k78'); // tab-switch log
+
+/** Maps each recordProctorAction `action` to the `proctoring_events` event_code used to
+ *  resolve its REQUIRED proctor_event_id. Mirrors the subjective module's PROCTOR_EVENT_CODE.
+ *  ⚠️ These are the ONLY two actions the backend accepts today — see ObjProctorAction. */
+export const OBJ_PROCTOR_EVENT_CODE: Record<ObjProctorAction, string> = {
+  tab_switch: 'tabHidden',
+  full_screen: 'fullscreenExited',
+};
 
 // Mobile device values sent to the session/submission endpoints (web uses '2'/browser).
 const DEVICE = Constants.deviceName ?? Platform.OS;
@@ -90,6 +100,13 @@ const mapDetails = (d: ObjDetailsDTO): ObjTestVM => ({
     forceFullscreen: d?.proctoring?.force_fullscreen === 1,
     tabSwitchThreshold: d?.proctoring?.tab_switch_threshold ?? 0,
   },
+  // Canonical proctoring event catalog → { event_code: id }. Resolved at RUNTIME so
+  // proctor_event_id (REQUIRED by recordProctorAction) is never hardcoded — the seed ids
+  // differ per environment. Empty when the backend didn't send it.
+  proctorEventIds: (d?.proctoring_events ?? []).reduce<Record<string, number>>((acc, e) => {
+    if (e?.event_code && typeof e.id === 'number') acc[e.event_code] = e.id;
+    return acc;
+  }, {}),
 });
 
 const mapQuestion = (q: ObjQuestionDTO): ObjQuestionsVM['questions'][number] => {
@@ -279,12 +296,37 @@ export const objectiveApi = {
       reason: input.reason ?? '',
     }),
 
-  /** API 5 — increment tab-switch counter; `allow_test === 0` ⇒ frontend force-submits. */
+  /** API 5 — increment tab-switch counter; `allow_test === 0` ⇒ frontend force-submits.
+   *
+   *  🚩 LEGACY — SUPERSEDED BY recordProctorAction (below). Kept ONLY because it is the sole
+   *  source of the cumulative count + `allow_test` that drives the auto-submit threshold;
+   *  recordProctorAction currently returns no counts. DELETE this endpoint, its call site in
+   *  ObjectiveExamScreen (see LEGACY_TAB_SWITCH_API), ObjTabSwitchDTO and `useLogTabSwitch`
+   *  once the backend returns `tab_switch_count` on recordProctorAction (as the SUBJECTIVE
+   *  version already does). Until then BOTH fire on a tab switch. */
   logTabSwitch: (questionnaireId: number): Promise<ObjTabSwitchDTO> =>
     tabswitchHost
       .post<ObjEnvelope<ObjTabSwitchDTO>>('/logTabSwitch', {
         questionnaire_id: questionnaireId,
         is_adaptive: 0,
+      })
+      .then((res) => res.data),
+
+  /** API 6 — POST /objective/recordProctorAction: append ONE proctoring event for this
+   *  student+test. `proctorEventId` MUST come from the details `proctorEventIds` catalog
+   *  (never hardcoded). Same Lambda/host as getObjectiveTestDetails. */
+  recordProctorAction: (
+    questionnaireId: number,
+    action: ObjProctorAction,
+    proctorEventId: number,
+  ): Promise<ObjProctorActionResult> =>
+    core
+      .post<ObjEnvelope<ObjProctorActionResult>>('/objective/recordProctorAction', {
+        questionnaire_id: questionnaireId,
+        action,
+        proctor_event_id: proctorEventId,
+        random_test: 0,
+        adaptive_test: 0,
       })
       .then((res) => res.data),
 };

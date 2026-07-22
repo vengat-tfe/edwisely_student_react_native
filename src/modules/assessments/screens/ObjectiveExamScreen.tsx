@@ -3,8 +3,13 @@
 // question palette, mark-for-review, per-answer save, and submit/exit confirm sheets.
 // Tab-switch / app-background is logged; exceeding the threshold force-submits.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { ExamSessionGuard, ViolationBanner, type Violation } from 'react-native-exam-guard';
+import { AppState, BackHandler, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  ExamSessionGuard,
+  ViolationBanner,
+  type Violation,
+  type ViolationType,
+} from 'react-native-exam-guard';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -14,7 +19,8 @@ import { Loader, Touchable } from '@core/components';
 import { ensureOnline, hideLoader, showAlert, showLoader } from '@core/utils';
 
 import { Bar, PrimaryButton } from '../components';
-import { objErrorMessage, useObjectiveExam } from '../hooks/useObjectiveTest';
+import { objErrorMessage, useObjectiveDetails, useObjectiveExam } from '../hooks/useObjectiveTest';
+import { OBJ_PROCTOR_EVENT_CODE } from '../services/objectiveApi';
 import { ImageViewer, isRichContent, RichText } from '../RichContent';
 import { Icon } from '../Icons';
 import type { AssessmentsStackParamList, ObjAnswerPayload, ObjQuestionVM } from '../types';
@@ -31,12 +37,33 @@ const PAL: Record<PalKey, { bg: string; fg: string; ring?: string; l: string }> 
 
 type Section = { name: string; sectionId: number; from: number; to: number };
 
+// exam-guard violations that all mean "the student left the exam". Deduped into ONE report
+// per away-period (see awayRef) so a single Home press doesn't burn several tab switches.
+const AWAY_VIOLATIONS: ReadonlySet<ViolationType> = new Set<ViolationType>([
+  'APP_BACKGROUNDED',
+  'HOME_BUTTON_PRESSED',
+  'RECENT_APPS_PRESSED',
+  'SPLIT_SCREEN_DETECTED',
+]);
+
+/** 🚩 LEGACY KILL-SWITCH — the separate /logTabSwitch call. It is superseded by
+ *  recordProctorAction and kept ON only because it is the sole source of the cumulative
+ *  count + `allow_test` that force-submits at the tab-switch threshold; recordProctorAction
+ *  returns no counts today.
+ *  TO REMOVE (once the backend returns `tab_switch_count` on recordProctorAction, as the
+ *  SUBJECTIVE version already does): flip this to false to verify, then delete this flag,
+ *  `exam.logTab`, `objectiveApi.logTabSwitch`, `ObjTabSwitchDTO` and the tabswitchHost. */
+const LEGACY_TAB_SWITCH_API = true;
+
 export const ObjectiveExamScreen = (): JSX.Element => {
   const navigation = useNavigation<NativeStackNavigationProp<AssessmentsStackParamList>>();
   const insets = useSafeAreaInsets();
   const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'ObjectiveExam'>>();
   const testId = params.testId;
   const exam = useObjectiveExam(testId);
+  // Details are already cached by the Intro (same query key) → this is a cache hit, not a
+  // second fetch. Needed here ONLY for the proctoring_events catalog (proctor_event_id).
+  const detailsQ = useObjectiveDetails(testId);
   const tone = ORANGE;
 
   const questions: ObjQuestionVM[] = useMemo(
@@ -186,20 +213,48 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     exam.enterQuestion(questions[idx]!.id);
   }, [idx, questions, exam]);
 
-  // Proctoring: tab-switch is now sourced from the exam-guard SDK (not our own AppState) —
-  // its APP_BACKGROUNDED violation is the "left the exam" signal. On it we log the switch to
-  // the backend and force-submit when the server returns allow_test === 0 (threshold hit).
+  // Proctoring: violations come from the exam-guard SDK (not our own AppState). The
+  // "left the exam" family below all mean the same thing, so they're DEDUPED into one report
+  // per away-period (cleared when the app returns to foreground) — otherwise a single Home
+  // press that also raises APP_BACKGROUNDED would burn two tab switches off the threshold.
+  //
+  // On each away-period we fire BOTH:
+  //   1. recordProctorAction  — the new proctoring log (this is the one that stays).
+  //   2. logTabSwitch         — 🚩 LEGACY, kept ONLY for its `allow_test` threshold decision;
+  //      recordProctorAction returns no counts yet. See LEGACY_TAB_SWITCH_API below.
+  //
   // `tabRef` holds the latest closure so the stable `onViolation` (passed to the guard on
   // mount) always calls current state.
+  const awayRef = useRef(false);
   const tabRef = useRef<() => void>(() => {});
   tabRef.current = () => {
-    if (doneRef.current) return;
-    void exam.logTab().then((res) => {
-      if (res && res.allow_test === 0) submitRef.current(4, 'Tab-switch limit exceeded');
-    });
+    if (doneRef.current || awayRef.current) return;
+    awayRef.current = true;
+    // 1. Proctoring log. proctor_event_id is resolved from the details catalog by event_code
+    //    — never hardcoded (seed ids differ per environment). No catalog entry ⇒ skip the
+    //    report rather than send an invalid id (the call would 400).
+    const eventId = detailsQ.data?.proctorEventIds[OBJ_PROCTOR_EVENT_CODE.tab_switch];
+    if (eventId != null) exam.recordProctor('tab_switch', eventId);
+    // 2. 🚩 LEGACY threshold source.
+    if (LEGACY_TAB_SWITCH_API) {
+      void exam.logTab().then((res) => {
+        if (res && res.allow_test === 0) submitRef.current(4, 'Tab-switch limit exceeded');
+      });
+    }
   };
   const onViolation = useCallback((v: Violation) => {
-    if (v.type === 'APP_BACKGROUNDED') tabRef.current();
+    if (AWAY_VIOLATIONS.has(v.type)) tabRef.current();
+    // Everything else the SDK detects (screenshot, screen-record, VPN, external display,
+    // AI apps, USB debug…) is NOT reportable yet — recordProctorAction's `action` enum only
+    // accepts tab_switch / full_screen. See the BACKEND TODO on ObjProctorAction.
+  }, []);
+
+  // Clear the away-period dedup once the student is back, so the NEXT switch reports again.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') awayRef.current = false;
+    });
+    return () => sub.remove();
   }, []);
 
   // ⚠️ PLATFORM: Android-only — hardware/gesture back. Mirror the in-app back button: if a
