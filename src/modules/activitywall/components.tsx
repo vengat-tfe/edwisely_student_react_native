@@ -332,6 +332,9 @@ const PHASE: Record<string, PhaseStyle> = {
   not_attempted: { fg: ST.warning, bg: ST.warningSoft },
   // Results are out and graded (backend `graded: true`) — a green "GRADED" pill, matching web.
   graded: { fg: ST.success, bg: ST.successSoft },
+  // Student has submitted but results aren't out yet — a neutral grey "SUBMITTED" pill, shown
+  // even while the activity is still open (matches web).
+  submitted: { fg: T.muted, bg: T.surfaceAlt },
 };
 
 function StatusPill({ phase, label }: { phase: string; label: string }): JSX.Element {
@@ -451,14 +454,24 @@ export function FacultyActivity({
   const fm = featureMeta(a.featureId);
   const tone = toneOf(fm.tone);
   const Ic = Icon[fm.icon];
-  // The pill follows the ACTIVITY phase, EXCEPT two student-derived states on a completed
-  // assessment: "Unattempted" (missed it) and "Graded" (results out). The student's own
-  // "Submitted" is NOT shown — a submitted-but-still-open test reads as its activity phase
-  // ("Open · closes …"), matching web.
+  // The pill follows the ACTIVITY phase, EXCEPT student-derived states: "Submitted" (turned in,
+  // results not out), "Unattempted" (missed it) and "Graded" (results out). "Submitted" shows
+  // even while the activity is still open ("Open · closes …") — matches web.
   // Projects are exempt: a completed project always reads "Completed" (never "Unattempted")
   // and stays openable for its final state/feedback (see the actionable override below).
+  const submittedState = a.submitted && !a.graded && !a.resultsReleased;
+  // Window closed (completed OR awaiting_results) and the student never attempted → "Unattempted",
+  // and NO action button. This wins over the activity's own "Completed"/"Graded" state and over a
+  // stray backend `view_results` button (an unattempted student has no result to view). A student
+  // who DID attempt/submit, or one the activity was reopened for, is excluded (they keep their
+  // real state + button). Projects (27) are exempt — always "Completed" and stay openable.
   const notAttempted =
-    !a.attempted && a.buttonPhase == null && a.status === 'completed' && a.featureId !== 27;
+    !a.attempted &&
+    !a.submitted &&
+    !a.reopened &&
+    (a.buttonPhase == null || a.buttonPhase === 'view_results') &&
+    (a.status === 'completed' || a.status === 'awaiting_results') &&
+    a.featureId !== 27;
   // Projects: the backend's "Awaiting Results" phase reads as "Completed" on the wall — the
   // student's work is done (grading happens later), so the pill shows a settled "Completed"
   // instead of "Awaiting Results". Display-only; the real activity_phase is unchanged.
@@ -469,7 +482,9 @@ export function FacultyActivity({
   const canPlan = !a.submitted && (a.status === 'ongoing' || a.status === 'upcoming');
   const time = timeInfo(a, tone);
   const ring = a.status === 'ongoing' ? ST.warning : null;
-  const showStatus = a.status !== 'ongoing';
+  // Ongoing activities normally show no status pill (their state lives in the time pill), but a
+  // submitted one shows the "SUBMITTED" pill even while still open — matches web.
+  const showStatus = a.status !== 'ongoing' || submittedState;
 
   // ── Case Study selection-window override ──
   // For a case study with a non-null selection window, the card text / button / status
@@ -551,7 +566,11 @@ export function FacultyActivity({
   // but its detail screen always shows the current state (group/mentor, submissions,
   // feedback/grade). The CTA reads "Open" (displayAction) and loads get_project_details.
   const projectOpenable = a.featureId === 27;
-  const actionable = csSel ? csSel.open : a.buttonPhase != null || projectOpenable;
+  // An unattempted student gets no CTA (no "View Results" to view) — the card is just the
+  // "Unattempted" pill.
+  const actionable = csSel
+    ? csSel.open
+    : (a.buttonPhase != null || projectOpenable) && !notAttempted;
   const actionTone = actionable ? PRIMARY : T.surfaceAlt;
   const actionColor = actionable ? inkOn(PRIMARY) : T.muted;
 
@@ -638,24 +657,28 @@ export function FacultyActivity({
             phase={
               csSel
                 ? csSel.statusPhase
-                : a.graded
-                  ? 'graded'
-                  : notAttempted
-                    ? 'not_attempted'
-                    : projectDone
-                      ? 'completed'
-                      : a.status
+                : notAttempted
+                  ? 'not_attempted'
+                  : a.graded
+                    ? 'graded'
+                    : submittedState
+                      ? 'submitted'
+                      : projectDone
+                        ? 'completed'
+                        : a.status
             }
             label={
               csSel
                 ? csSel.statusLabel
-                : a.graded
-                  ? 'Graded'
-                  : notAttempted
-                    ? 'Unattempted'
-                    : projectDone
-                      ? 'Completed'
-                      : a.phaseLabel
+                : notAttempted
+                  ? 'Unattempted'
+                  : a.graded
+                    ? 'Graded'
+                    : submittedState
+                      ? a.studentPhaseLabel || 'Submitted'
+                      : projectDone
+                        ? 'Completed'
+                        : a.phaseLabel
             }
           />
         ) : null}
@@ -730,8 +753,8 @@ export function FacultyActivity({
             )
           ) : actionable ? (
             // Show a button ONLY when there's a real action (Start/Resume/View Results/Open).
-            // Non-actionable cards (Upcoming/Awaiting Results/Completed) show only the top pill —
-            // never the student phase ("Not Attempted" / "Submitted").
+            // Non-actionable cards (Upcoming/Awaiting Results/Completed/Submitted) show only the
+            // top pill — the button itself never carries the student phase.
             <Touchable
               onPress={() => onAction(csSel?.open ? { ...a, action: 'Open' } : a)}
               style={[styles.actionBtn, { backgroundColor: actionTone }]}
