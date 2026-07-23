@@ -35,6 +35,7 @@ export const Icon = {
   arrowUp: make(p('M12 19V5M6 11l6-6 6 6')),
   arrowDown: make(p('M12 5v14M6 13l6 6 6-6')),
   flag: make(p('M5 22V3l8 2 6-1v11l-6 1-6-1v7')),
+  alert: make(p('M12 3.5L2.5 20h19L12 3.5zM12 10v4.5M12 17.2v.1')),
   edit: make(
     p(
       'M11 4H5a2 2 0 00-2 2v13a2 2 0 002 2h13a2 2 0 002-2v-6M18.5 2.5a2.1 2.1 0 013 3L12 15l-4 1 1-4z',
