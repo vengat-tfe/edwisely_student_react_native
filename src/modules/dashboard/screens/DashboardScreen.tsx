@@ -213,10 +213,12 @@ export const DashboardScreen = (): JSX.Element => {
 
         {/* Assessments — primary entry card (same layout as Projects, kept at top). */}
         {/* Assessments — primary entry card (same layout as Projects, kept at top).
-            Opens the curiosity-assessment inbox, which also links out to Coding Tests. */}
+            Opens Objective & Adaptive tests (the `assessments` module) — matches this
+            card's own label/description. Curiosity Assessment has no dashboard entry
+            of its own; it's only reached via Activity Wall (feature_id 44 → Intro). */}
         <Touchable
           accessibilityLabel="Assessments"
-          onPress={() => openModule('stu-curiosity-assessment')}
+          onPress={() => openModule('assessments')}
           style={styles.projectsCard}
           pressedStyle={{ opacity: 0.92 }}
         >

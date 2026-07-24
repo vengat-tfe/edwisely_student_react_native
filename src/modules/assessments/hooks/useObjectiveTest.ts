@@ -14,6 +14,7 @@ import { isOnline } from '@core/utils';
 import { objectiveApi } from '../services/objectiveApi';
 import type {
   ObjAnswerPayload,
+  ObjProctorAction,
   ObjQuestionVM,
   ObjSubmitResponseDTO,
   ObjTabSwitchDTO,
@@ -192,15 +193,35 @@ export const useObjectiveExam = (testId: number) => {
 
   // Tab-switch log: returns the allow_test decision, or null when offline / on error
   // (can't determine → don't force-submit; answers stay safe locally).
+  // 🚩 LEGACY — see objectiveApi.logTabSwitch. Delete once recordProctorAction returns counts.
   const logTab = useCallback((): Promise<ObjTabSwitchDTO | null> => {
     if (!isOnline()) return Promise.resolve(null);
     return objectiveApi.logTabSwitch(testId).catch(() => null);
   }, [testId]);
 
+  // Proctoring log (recordProctorAction). Best-effort telemetry: never surfaces an error and
+  // never blocks the exam. `proctorEventId` MUST be resolved from the details catalog by the
+  // caller — a missing/invalid id would 400, so the caller skips instead.
+  const recordProctor = useCallback(
+    (action: ObjProctorAction, proctorEventId: number): void => {
+      if (!isOnline()) return;
+      void objectiveApi.recordProctorAction(testId, action, proctorEventId).catch(() => {});
+    },
+    [testId],
+  );
+
   // Stable identity so screen effects (the 1-second timer especially) don't tear down
   // on every render — the members are already stable (useCallback / query / mutation).
   return useMemo(
-    () => ({ questionsQ, enterQuestion, buildAnswer, saveAnswer, submitMut, logTab }),
-    [questionsQ, enterQuestion, buildAnswer, saveAnswer, submitMut, logTab],
+    () => ({
+      questionsQ,
+      enterQuestion,
+      buildAnswer,
+      saveAnswer,
+      submitMut,
+      logTab,
+      recordProctor,
+    }),
+    [questionsQ, enterQuestion, buildAnswer, saveAnswer, submitMut, logTab, recordProctor],
   );
 };

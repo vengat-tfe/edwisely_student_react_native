@@ -47,6 +47,7 @@ interface RawActivity {
   attempted?: boolean;
   submitted?: boolean;
   graded?: boolean;
+  reopened?: boolean;
   results_released?: boolean;
   faculty_name?: string | null;
   // Announcement (feature 26) fields.
@@ -140,6 +141,7 @@ const map = (a: RawActivity): FacultyItem => {
     attempted: !!a.attempted,
     submitted: !!a.submitted,
     graded: !!a.graded,
+    reopened: !!a.reopened,
     resultsReleased: !!a.results_released,
     score: a.score ?? null,
     scorePercentage: a.score_percentage ?? null,

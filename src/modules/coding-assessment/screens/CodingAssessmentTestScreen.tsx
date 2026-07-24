@@ -5,7 +5,10 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  Keyboard,
+  LayoutAnimation,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,6 +16,11 @@ import {
   TextInput,
   View,
 } from 'react-native';
+// Used only for its imperative dismiss() (resolves after keyboardDidHide) before
+// opening a bottom-sheet Modal — NOT its KeyboardAvoidingView, which toggles the
+// Activity's windowSoftInputMode globally and corrupted every <Modal> sheet's size
+// on this screen once the editor's keyboard had shown at least once.
+import { KeyboardController } from 'react-native-keyboard-controller';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import CodeEditor, { CodeEditorSyntaxStyles } from '@rivascva/react-native-code-editor';
 import { ExamSessionGuard, useExamSession } from 'react-native-exam-guard';
@@ -20,6 +28,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
 import { useTranslation } from '@core/i18n';
+import { showToast } from '@core/utils';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { Icon } from '../components/icons';
@@ -303,7 +312,6 @@ const CodePane = memo(function CodePane({
   onSubmit,
 }: CodePaneProps) {
   const [showResetTip, setShowResetTip] = useState(false);
-  const [editorHeight, setEditorHeight] = useState(300);
   const [resetKey, setResetKey] = useState(0);
   return (
     <View style={codeStyles.pane}>
@@ -327,7 +335,7 @@ const CodePane = memo(function CodePane({
           ))}
         </ScrollView>
       </View>
-      <View style={{ flex: 1 }} onLayout={(e) => setEditorHeight(e.nativeEvent.layout.height)}>
+      <View style={{ flex: 1 }}>
         <CodeEditor
           key={resetKey}
           language={LANG_TO_HIGHLIGHT[selectedLang] ?? 'javascript'}
@@ -335,12 +343,21 @@ const CodePane = memo(function CodePane({
           showLineNumbers
           initialValue={code}
           onChange={onChangeCode}
+          // Anti-cheating: no copy/cut/paste/select-all bubble during a timed test.
+          contextMenuHidden
+          // Catches paste routes contextMenuHidden can't reach (e.g. the keyboard's
+          // own clipboard-suggestion strip).
+          onPasteBlocked={() => showToast('Pasting is disabled during the test')}
           style={{
             fontSize: 13,
             backgroundColor: T.editorBg,
             padding: 4,
             fontFamily: FONTS.mono,
-            height: editorHeight,
+            // '100%' (not a JS-measured onLayout height) so Yoga resizes it in the
+            // same native layout pass as the parent's keyboard-driven paddingBottom
+            // animation — a React-state round trip lagged a frame behind, flashing a
+            // gap between the editor and the action bar while the keyboard opened/closed.
+            height: '100%',
             inputLineHeight: 20,
             highlighterLineHeight: 20,
           }}
@@ -801,6 +818,31 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   const [submitSheetOpen, setSubmitSheetOpen] = useState(false);
   const [openSubId, setOpenSubId] = useState<string | null>(null);
 
+  // Keyboard-avoidance for the Code tab's action bar, tracked manually via core RN
+  // Keyboard events + LayoutAnimation instead of react-native-keyboard-controller's
+  // KeyboardAvoidingView. That component's useResizeMode() toggles the Activity's
+  // windowSoftInputMode globally for as long as it's mounted, which — once the
+  // editor's keyboard had shown at least once — corrupted the size of every <Modal>
+  // sheet on this screen (problem picker / end test / submit) to a near-zero sliver.
+  // Plain Keyboard events don't touch that native mode at all, so sheets are unaffected.
+  const [kbHeight, setKbHeight] = useState(0);
+  useEffect(() => {
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const show = Keyboard.addListener(showEvt, (e) => {
+      LayoutAnimation.easeInEaseOut();
+      setKbHeight(e.endCoordinates.height);
+    });
+    const hide = Keyboard.addListener(hideEvt, () => {
+      LayoutAnimation.easeInEaseOut();
+      setKbHeight(0);
+    });
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+
   // ── Editor caret stability ────────────────────────────────────────────────
   // The code editor is UNCONTROLLED (seeded from `initialValue` on mount) and the
   // live text is held here in a ref. We do NOT dispatch setCode on every keystroke:
@@ -883,8 +925,10 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
 
   const secs = session.secs;
   const low = secs <= 60;
-  const code = session.codes[pi] ?? '';
   const selectedLang = (session.langs[pi] ?? test.languages[0]) as Language;
+  // Each language keeps its own code for this problem — switching languages
+  // never overwrites what was already written in another one.
+  const code = session.codes[pi]?.[selectedLang] ?? prob.starter?.[selectedLang] ?? '';
 
   // Reseed the live-code buffer whenever the editor remounts (new problem or
   // language — same key <CodePane/> uses). Only on key change, never every render,
@@ -899,7 +943,6 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     const starter = prob.starter?.[lang] ?? '';
     liveCodeRef.current = starter;
     dispatch(setLang({ pi, lang }));
-    dispatch(setCode({ pi, code: starter }));
   };
 
   const handleReset = () => {
@@ -1123,10 +1166,27 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         <ExamBanner />
         {/* Exam top bar */}
         <View style={testStyles.examTop}>
-          <Touchable onPress={() => setEndSheetOpen(true)} style={testStyles.exitBtn}>
+          <Touchable
+            onPress={async () => {
+              // Wait for the code editor's keyboard to fully close first — opening the
+              // sheet while it's still hiding raced that animation against the editor's
+              // height:'100%' reflow (KeyboardAvoidingView), corrupting the sheet's first
+              // paint. dismiss() resolves only after keyboardDidHide (a no-op if already
+              // closed), so this never adds a delay when there's nothing to dismiss.
+              await KeyboardController.dismiss();
+              setEndSheetOpen(true);
+            }}
+            style={testStyles.exitBtn}
+          >
             <Icon name="x" size={16} color={T.danger} />
           </Touchable>
-          <Touchable onPress={() => setProbSheetOpen(true)} style={testStyles.navBtn}>
+          <Touchable
+            onPress={async () => {
+              await KeyboardController.dismiss();
+              setProbSheetOpen(true);
+            }}
+            style={testStyles.navBtn}
+          >
             <View style={testStyles.navPill}>
               <Text style={testStyles.navPillTx}>
                 {pi + 1}/{test.problems.length}
@@ -1179,7 +1239,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         </View>
 
         {/* Tab content */}
-        <View style={{ flex: 1, overflow: 'hidden' }}>
+        <View style={{ flex: 1, overflow: 'hidden', paddingBottom: kbHeight }}>
           {tab === 'problem' && (
             <ProblemPane
               pi={pi}
@@ -1337,7 +1397,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
                 <Text style={{ fontFamily: FONTS.sansBold }}>
                   {submittedCount} of {test.problems.length}
                 </Text>{' '}
-                problems.
+                {test.problems.length === 1 ? 'problem.' : 'problems.'}
                 {submittedCount < test.problems.length && (
                   <Text style={{ color: T.warning }}>
                     {' '}
@@ -1388,7 +1448,9 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
               <View style={sheetStyles.grab} />
               <Text style={sheetStyles.sheetTitle}>Submit the whole test?</Text>
               <Text style={sheetStyles.sheetBody}>
-                {submittedCount} of {test.problems.length} problems submitted.
+                {`${submittedCount} of ${test.problems.length} problem${
+                  test.problems.length === 1 ? '' : 's'
+                } submitted.`}
               </Text>
               <View style={{ gap: 7, marginVertical: 14 }}>
                 {test.problems.map((p: Problem, i: number) => {

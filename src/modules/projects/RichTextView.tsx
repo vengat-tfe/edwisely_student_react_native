@@ -18,8 +18,10 @@
 // ⚠️ WebView-based: verify rendering on device (and note equations need network for the
 //    KaTeX CDN; they fall back to the raw `$…$` text offline).
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Platform } from 'react-native';
+import { Animated, Platform, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
+
+import { RichTextPreview } from './RichTextPreview';
 
 // Does the response actually contain math? The web wraps equations as
 // `<span class="pr-eq pr-eq-katex" data-latex="…">$…$</span>`; plain `$…$` also counts.
@@ -73,6 +75,12 @@ ${katexHead}
 
 export const RichTextView = ({ html }: { html: string }): JSX.Element => {
   const [height, setHeight] = useState(0);
+  // Painted immediately, in the same pass as the rest of the screen, so the written
+  // response never lags the other submission details (#017). The WebView mounts alongside
+  // it — positioned absolutely so it contributes no layout — and takes over once it has
+  // rendered. RichTextPreview mirrors the WebView document's metrics AND its formatting,
+  // so the swap is not a visible restyle.
+  const [webviewShown, setWebviewShown] = useState(false);
   const doc = useMemo(() => buildDoc(html), [html]);
   // Memoize the source object so per-render state changes (height) don't hand the WebView a
   // new `source` identity — on iOS a fresh source object triggers a reload (a blink); a
@@ -87,6 +95,7 @@ export const RichTextView = ({ html }: { html: string }): JSX.Element => {
   const reveal = (): void => {
     if (shownRef.current) return;
     shownRef.current = true;
+    setWebviewShown(true);
     Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true }).start();
   };
 
@@ -94,6 +103,7 @@ export const RichTextView = ({ html }: { html: string }): JSX.Element => {
     // Reset if the rendered response changes (defensive — the same instance is normally
     // mounted per screen with a stable `html`).
     shownRef.current = false;
+    setWebviewShown(false);
     opacity.setValue(0);
     setHeight(0);
     // Safety: reveal even if the height message never arrives, so content can't get stuck
@@ -119,17 +129,31 @@ export const RichTextView = ({ html }: { html: string }): JSX.Element => {
   };
 
   return (
-    <Animated.View style={{ height: height || 1, opacity }}>
-      <WebView
-        originWhitelist={['*']}
-        source={source}
-        style={{ height: height || 1, backgroundColor: 'transparent' }}
-        // Transparent background so WKWebView's opaque white first paint never flashes.
-        opaque={false}
-        scrollEnabled={false}
-        showsVerticalScrollIndicator={false}
-        onMessage={(e) => onMessage(Number(e.nativeEvent.data))}
-      />
-    </Animated.View>
+    <View>
+      {/* Native first paint — instant, no WebView involved, and FORMATTED so the WebView
+          swapping in doesn't visibly restyle the text. Unmounted once the real render is
+          visible, so content isn't shown twice. */}
+      {webviewShown ? null : <RichTextPreview html={html} padded={false} />}
+      <Animated.View
+        style={[
+          // Out of flow until it has painted: the native text above owns the layout, so the
+          // card is never 1px tall waiting on the WebView to report its height.
+          webviewShown ? { height: height || 1 } : StyleSheet.absoluteFill,
+          { opacity },
+        ]}
+        pointerEvents={webviewShown ? 'auto' : 'none'}
+      >
+        <WebView
+          originWhitelist={['*']}
+          source={source}
+          style={{ height: height || 1, backgroundColor: 'transparent' }}
+          // Transparent background so WKWebView's opaque white first paint never flashes.
+          opaque={false}
+          scrollEnabled={false}
+          showsVerticalScrollIndicator={false}
+          onMessage={(e) => onMessage(Number(e.nativeEvent.data))}
+        />
+      </Animated.View>
+    </View>
   );
 };

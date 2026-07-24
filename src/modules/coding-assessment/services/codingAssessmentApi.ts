@@ -29,13 +29,20 @@ interface TestDetailsData {
   id: number;
   name: string;
   subject_name: string;
-  timeLimit: string; // minutes as string, e.g. "90"
+  timeLimit: string; // seconds as string, e.g. "5400"
   no_of_questions: number;
   total_marks: number;
   college_subject_mapping_id: number;
   start_time: string;
   doe: string;
   server_time: string;
+  already_started?: boolean;
+  remaining_time_seconds?: number;
+}
+
+// timeLimit is seconds-as-string from the API; convert to whole minutes for CodingTest.durationMin.
+function durationMinFromTimeLimit(timeLimit: string | undefined): number {
+  return timeLimit ? Math.max(1, Math.round(parseInt(timeLimit, 10) / 60)) : 90;
 }
 
 interface ApiProblem {
@@ -185,7 +192,7 @@ export const codingAssessmentApi = {
         title: d?.name ?? 'Coding Assessment',
         course: d?.subject_name ?? 'Assessment',
         code: `TEST-${testId}`,
-        durationMin: d?.timeLimit ? Math.max(1, parseInt(d.timeLimit, 10)) : 90,
+        durationMin: durationMinFromTimeLimit(d?.timeLimit),
         totalMarks: d?.total_marks ?? 0,
         totalProblems: d?.no_of_questions ?? 0,
         languages: ['JavaScript', 'Python', 'Java', 'C++', 'C'],
@@ -200,12 +207,13 @@ export const codingAssessmentApi = {
       api.get<ApiEnvelope<ProblemsData>>(`/codingAssessment/getTestProblems?test_id=${id}`),
     ]);
 
-    // When the student has already started, getTestDetails returns
-    // data: { message: "Student has already started this test!", status: "200" }
-    // instead of the normal TestDetailsData fields.
+    // When the student has already started, getTestDetails returns the full
+    // TestDetailsData with already_started: true (data is never emptied).
     const rawData = detailsEnv.data as (TestDetailsData & { message?: string }) | undefined;
-    const alreadyStarted = rawData?.message === 'Student has already started this test!';
-    const details = alreadyStarted ? undefined : (rawData as TestDetailsData | undefined);
+    const alreadyStarted =
+      rawData?.already_started === true ||
+      rawData?.message === 'Student has already started this test!';
+    const details = rawData;
 
     const problemsData = problemsEnv.data;
     if (problemsData?.status && problemsData.status !== '200') {
@@ -216,7 +224,7 @@ export const codingAssessmentApi = {
     const languages: Language[] = ['JavaScript', 'Python', 'Java', 'C++', 'C'];
 
     const testId = details?.id != null ? String(details.id) : id;
-    const durationMin = details?.timeLimit ? Math.max(1, parseInt(details.timeLimit, 10)) : 90;
+    const durationMin = durationMinFromTimeLimit(details?.timeLimit);
     const totalMarks = details?.total_marks ?? problems.reduce((s, p) => s + p.marks, 0);
 
     return {
@@ -230,6 +238,7 @@ export const codingAssessmentApi = {
       languages,
       collegeSubjectMappingId: details?.college_subject_mapping_id,
       alreadyStarted,
+      remainingTimeSecs: details?.remaining_time_seconds,
       instructions: DEFAULT_INSTRUCTIONS,
       problems: [...problems]
         .sort((a, b) => a.id - b.id)

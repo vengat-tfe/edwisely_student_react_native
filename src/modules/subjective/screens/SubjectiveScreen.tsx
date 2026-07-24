@@ -42,10 +42,10 @@ import {
   useSubmitTest,
   useTrackSession,
   useUpdateSeen,
-  useUpdateTimeSpent,
   useUploadAnswerSheet,
 } from '../hooks/useSubjective';
 import { useProctoring } from '../hooks/useProctoring';
+import { useTimeSpentLedger } from '../hooks/useTimeSpentLedger';
 import { PERQ_FORMATS, PERQ_MAX_FILES, PERQ_MAX_SIZE_MB, PROCTOR_EVENT_CODE } from '../data/exam';
 import { pickAttachment, type AttachSource, type PickedFile } from '../pickers';
 import { SubjectiveResultsScreen } from './SubjectiveResultsScreen';
@@ -179,24 +179,37 @@ const SubjectiveFlow = ({
   // that's actually left instead of restarting the timer. The backend's
   // remaining_test_duration isn't reliably reduced on resume, so we pin a deadline
   // when the test first starts and restore from it on resume (same device).
+  // ── time-spent ledger — what the server has actually ACCEPTED (see useTimeSpentLedger) ──
+  const ledger = useTimeSpentLedger(questionnaireId);
+  // When the CURRENT question was first shown. Time since then has NOT been reported yet, so
+  // it's invisible to the server. Reset on question change AND at the moment we report.
+  const qShownAt = useRef(Date.now());
+  const currentQuestionSecs = (): number =>
+    Math.max(0, Math.round((Date.now() - qShownAt.current) / 1000));
+  // Adopt a server-provided remaining. The server computed it from the time-spent it has
+  // accepted, so subtract everything we're still holding (queued failed pushes + the live
+  // current-question time) — otherwise the student is handed back time they already used.
+  const adoptRemaining = (serverSecs: number): number =>
+    Math.max(0, serverSecs - ledger.unsyncedSecs(currentQuestionSecs()));
+
   const deadlineKey = `subjective:deadline:${questionnaireId}`;
   const resolveRemainingSecs = (): number => {
+    const serverRem = adoptRemaining(exam.remainingSec);
     const deadline = storage.getNumber(deadlineKey);
     if (deadline != null) {
       // Resuming: seconds left on the pinned deadline, but never MORE than the server
       // reports — so the server can only ever shorten the remaining time, never extend it.
-      return Math.max(0, Math.min(exam.remainingSec, Math.round((deadline - Date.now()) / 1000)));
+      return Math.max(0, Math.min(serverRem, Math.round((deadline - Date.now()) / 1000)));
     }
     // First start on this device → trust the server's remaining and pin the deadline.
-    storage.setNumber(deadlineKey, Date.now() + exam.remainingSec * 1000);
-    return exam.remainingSec;
+    storage.setNumber(deadlineKey, Date.now() + serverRem * 1000);
+    return serverRem;
   };
 
   // ── API mutations (per-Q submit / bulk upload / final submit / telemetry) ──
   const submitQuestion = useSubmitQuestion();
   const uploadSheet = useUploadAnswerSheet();
   const submitTestM = useSubmitTest();
-  const timeSpent = useUpdateTimeSpent();
   const recordProctor = useRecordProctorAction();
   const seen = useUpdateSeen();
   const session = useTrackSession();
@@ -206,10 +219,12 @@ const SubjectiveFlow = ({
   // return below) covers everything — so the test / "Resume assessment" instructions don't
   // sit dimmed behind the loader during auto-submit.
   const [finalizing, setFinalizing] = useState(false);
-  // Dim global blocking loader (<LoaderHost/>) — for the quick per-question Save & Next only
-  // (save answer + its time-spent). The final submit is NOT here; it's covered by the opaque
-  // "Submitting…" screen. Reads keep their own <Loader>; telemetry stays silent.
-  const busy = (saving || timeSpent.isPending) && !finalizing;
+  // Dim global blocking loader (<LoaderHost/>) — for the quick per-question answer save only.
+  // The final submit is NOT here; it's covered by the opaque "Submitting…" screen. Reads keep
+  // their own <Loader>. The time-spent push is deliberately NOT included: it's a background
+  // report (now with a retry), and blocking the screen on it would dim the UI for a call that
+  // saves nothing — e.g. leaving an untouched question fires only that.
+  const busy = saving && !finalizing;
   useEffect(() => {
     if (!busy) return undefined;
     showLoader('Saving…');
@@ -279,9 +294,12 @@ const SubjectiveFlow = ({
   useEffect(() => {
     if (reconcileRef.current && exam) {
       reconcileRef.current = false;
-      setSecs(exam.remainingSec);
-      storage.setNumber(deadlineKey, Date.now() + exam.remainingSec * 1000);
+      // REST's remaining is server-computed too → subtract our unsynced time before adopting it.
+      const rem = adoptRemaining(exam.remainingSec);
+      setSecs(rem);
+      storage.setNumber(deadlineKey, Date.now() + rem * 1000);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exam, deadlineKey]);
 
   // TEST channel (scope 'activity'). For a STUDENT this carries only `exam.ended`; it also carries
@@ -309,12 +327,16 @@ const SubjectiveFlow = ({
         switch (e.type) {
           case 'exam.time_updated': {
             // Faculty changed duration/end-time → the server sends OUR absolute remaining
-            // (min(duration−spent, doe−now), already accounting for lost time). SET the countdown
-            // (not a delta) and re-pin the deadline so a resume matches. Idempotent on redelivery.
+            // (min(duration−spent, doe−now)). It's computed from the time-spent the server has
+            // ACCEPTED, so subtract what we're still holding (unreported current-question time +
+            // any queued failed push) before adopting it — otherwise the student gets back time
+            // they already used. SET the countdown (not a delta) and re-pin the deadline so a
+            // resume matches. Idempotent on redelivery.
             const rem = Number(e.payload?.remaining_seconds);
             if (!Number.isFinite(rem) || rem < 0) return;
-            setSecs(rem);
-            storage.setNumber(deadlineKey, Date.now() + rem * 1000);
+            const eff = adoptRemaining(rem);
+            setSecs(eff);
+            storage.setNumber(deadlineKey, Date.now() + eff * 1000);
             break;
           }
           case 'exam.student_removed':
@@ -338,6 +360,9 @@ const SubjectiveFlow = ({
     startedRef.current = true;
     seen.mutate(questionnaireId);
     session.mutate(questionnaireId);
+    // Re-push any time-spent left queued by a previous session (failed pushes survive a kill),
+    // so the server's record — and therefore its remaining — heals as early as possible.
+    void ledger.flush();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen, questionnaireId]);
 
@@ -388,11 +413,10 @@ const SubjectiveFlow = ({
     SystemBars.setStyle({ statusBar: plum ? 'light' : 'dark' });
   }, [screen]);
 
-  // Per-question stopwatch (per-Q mode). The elapsed time is only SENT (via
-  // updateSubjectiveTimespent) when the student taps "Save & next" — see
-  // saveAndNext. This effect just resets the clock when the shown question
-  // changes (Previous / palette jump don't report time).
-  const qShownAt = useRef(Date.now());
+  // Per-question stopwatch (per-Q mode). `qShownAt` is declared above (the timer math needs
+  // it). Time is SENT whenever the student leaves a question — Save & next, Previous, or a
+  // palette jump — via leaveCurrentQuestion, which also resets the clock at report time. This
+  // effect is the backstop for any other path that changes the shown question.
   useEffect(() => {
     qShownAt.current = Date.now();
   }, [qi]);
@@ -522,9 +546,11 @@ const SubjectiveFlow = ({
     const startQi = exam.resume && firstUnsaved !== -1 ? firstUnsaved : 0;
     setMode(m);
     setQi(startQi);
+    // Reset the per-question clock BEFORE resolving the remaining — resolveRemainingSecs
+    // subtracts "time on the current question", which must be 0 as this attempt begins.
+    qShownAt.current = Date.now();
     setSecs(resolveRemainingSecs());
     startEpoch.current = Date.now();
-    qShownAt.current = Date.now();
     enforcedRef.current = false;
     // Arm the 5-min warning fresh for this attempt (fires when secs first hits ≤ 300, or
     // immediately if a resume begins with under 5 minutes left).
@@ -547,8 +573,10 @@ const SubjectiveFlow = ({
       .finally(() => setPreflightChecking(false));
   };
   const goReceipt = (): void => {
-    // Attempt is over — drop the pinned timer deadline so a future (re)attempt starts clean.
+    // Attempt is over — drop the pinned timer deadline AND any queued time-spent so a future
+    // (re)attempt starts clean and can't inherit a stale subtraction.
     storage.remove(deadlineKey);
+    ledger.clear();
     setFinalizing(false);
     setSubmitOpen(false);
     setPaletteOpen(false);
@@ -594,26 +622,33 @@ const SubjectiveFlow = ({
     );
   };
 
-  // "Save & next": report time spent (fire-and-forget), then persist + advance.
+  // Leaving the current question — Save & next, Previous, AND palette jump all go through
+  // here, so every exit reports its time (the server's remaining is only as good as what it
+  // has been told) and persists the answer under the same rules:
   //  • Has text/attachment → save (marks answered).
   //  • Was answered but now CLEARED → save the empty answer so the server clears it and the
   //    question is un-marked (fixes "erased the answer but it's still marked answered").
-  //  • Untouched empty question → just advance (don't submit / don't mark).
-  //  • Untouched question with only a server-side upload (resume) → just advance, so an empty
+  //  • Untouched empty question → just move (saving empty would change nothing).
+  //  • Untouched question with only a server-side upload (resume) → just move, so an empty
   //    re-submit doesn't wipe the uploaded file.
-  const saveAndNext = (): void => {
+  const leaveCurrentQuestion = (go: () => void): void => {
     const q = exam.questions[qi];
-    const spent = Math.round((Date.now() - qShownAt.current) / 1000);
-    if (q?.id && spent > 0) {
-      timeSpent.mutate({ questionnaireId, questionId: q.id, timetaken: spent });
-    }
-    const advance = (): void => setQi((i) => Math.min(exam.qCount - 1, i + 1));
+    const spent = currentQuestionSecs();
+    // Reset the clock NOW: these seconds belong to the ledger from here on. Without this, a
+    // failed answer-save (which leaves `qi` unchanged) would report the same window twice.
+    qShownAt.current = Date.now();
+    if (q?.id && spent > 0) void ledger.report(q.id, spent);
     const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
     const wasSaved = saved[qi] ?? false;
     const hasServerUpload = (exam.questions[qi]?.savedFileUrls?.length ?? 0) > 0;
-    if (hasInput || (wasSaved && !hasServerUpload)) saveCurrentQuestion(advance);
-    else advance();
+    if (hasInput || (wasSaved && !hasServerUpload)) saveCurrentQuestion(go);
+    else go();
   };
+
+  const saveAndNext = (): void =>
+    leaveCurrentQuestion(() => setQi((i) => Math.min(exam.qCount - 1, i + 1)));
+  const goPrevQuestion = (): void => leaveCurrentQuestion(() => setQi((i) => Math.max(0, i - 1)));
+  const goToQuestion = (i: number): void => leaveCurrentQuestion(() => setQi(i));
 
   // Final submission (type: 1 timer / 2 system / 3 manual). Success and `expired`
   // (in-body 204, already submitted) both end at the receipt; other errors alert.
@@ -649,12 +684,13 @@ const SubjectiveFlow = ({
     const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
     if (q?.id) {
       // 1. Time spent FIRST — the backend's submit logic keys off updateSubjectiveTimespent.
-      const spent = Math.max(1, Math.round((Date.now() - qShownAt.current) / 1000));
-      try {
-        await timeSpent.mutateAsync({ questionnaireId, questionId: q.id, timetaken: spent });
-      } catch {
-        // Telemetry is best-effort — never block the submit on it.
-      }
+      //    Through the ledger, so a failure is retried then queued; `report` never throws.
+      const spent = Math.max(1, currentQuestionSecs());
+      qShownAt.current = Date.now();
+      await ledger.report(q.id, spent);
+      // Drain anything still queued from earlier failures so faculty sees the real per-question
+      // totals — the final submit is the last chance to heal them.
+      await ledger.flush();
       // 2. If the student typed/attached anything on this (current) question, run the
       //    same Save & Next persist and AWAIT it, so the answer reaches faculty BEFORE
       //    the final submit fires. A failed save still falls through to finalize so the
@@ -1190,7 +1226,7 @@ const SubjectiveFlow = ({
                 <Touchable
                   accessibilityLabel="Previous"
                   disabled={qi === 0}
-                  onPress={() => setQi((i) => Math.max(0, i - 1))}
+                  onPress={goPrevQuestion}
                   style={[styles.footArrow, { opacity: qi === 0 ? 0.4 : 1 }]}
                 >
                   <Icon.chevL size={16} color={T.ink} />
@@ -1338,7 +1374,7 @@ const SubjectiveFlow = ({
                         key={i}
                         accessibilityLabel={`Question ${i + 1}`}
                         onPress={() => {
-                          setQi(i);
+                          goToQuestion(i);
                           setPaletteOpen(false);
                         }}
                         onLongPress={() => setFlagged((f) => f.map((v, k) => (k === i ? !v : v)))}

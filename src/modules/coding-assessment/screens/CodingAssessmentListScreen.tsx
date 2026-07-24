@@ -52,7 +52,9 @@ export const CodingAssessmentListScreen = ({ navigation }: Props): JSX.Element =
               {item.course}
             </Text>
             <View style={styles.cardMeta}>
-              <Text style={styles.metaItem}>{item.totalProblems} problems</Text>
+              <Text style={styles.metaItem}>
+                {item.totalProblems} problem{item.totalProblems === 1 ? '' : 's'}
+              </Text>
               <Text style={styles.metaDot}>·</Text>
               <Text style={styles.metaItem}>{item.totalMarks} pts</Text>
               <Text style={styles.metaDot}>·</Text>

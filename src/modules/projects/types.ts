@@ -25,6 +25,10 @@ export interface StepSub {
   marks?: number;
   rubricScores?: Record<string, number>;
   feedback?: string;
+  /** Who actually graded THIS checkpoint (`grade.graded_by`). Distinct from the project's
+   *  `evaluators` list, which is everyone assigned — with multiple evaluators the two
+   *  differ, and only this one answers "who marked my work". */
+  gradedBy?: string;
   group?: boolean;
 }
 
@@ -97,7 +101,12 @@ export interface PendingInvite {
   invitationId?: number | string;
   from: string;
   fromAv: string;
-  members: { name: string; av: string }[];
+  /** Team roster excluding the inviter — accepted members first, then anyone else who
+   *  was invited and hasn't answered (`pending`). */
+  members: { name: string; av: string; pending?: boolean }[];
+  /** Accepted members INCLUDING the inviter, straight from `current_member_count`. Used
+   *  for the "currently N of up to M" line — never inferred from the roster length. */
+  confirmedCount?: number;
 }
 
 /** A group invitation the student sent that was declined — shown in the group card. */
@@ -105,6 +114,14 @@ export interface RejectedInvite {
   name: string;
   /** Reason the invited student gave (may be empty). */
   note: string;
+}
+
+/** Next checkpoint still awaiting submission (list payload). Absent/null = none left. */
+export interface NextCheckpoint {
+  id: string;
+  title: string;
+  order: number;
+  dueISO: string;
 }
 
 export interface Project {
@@ -126,6 +143,12 @@ export interface Project {
   status?: 'closed';
   /** Raw status string from the API (ACTIVE | CLOSED | UPCOMING | …) — drives the status pill. */
   apiStatus?: string;
+  /** Authoritative counts from the list payload (the list has no steps[] to count). */
+  stepsCompleted?: number;
+  stepsGraded?: number;
+  /** Next checkpoint awaiting submission — drives the list card's footer line.
+   *  `null` = nothing pending, so the footer falls back to the project's close date. */
+  nextCheckpoint?: NextCheckpoint | null;
   formationDeadlineISO?: string;
   pendingInvite?: PendingInvite | null;
   /** Invitations the student sent that were declined (with the decliner's reason). */

@@ -9,7 +9,6 @@ import {
   Easing,
   Image,
   Keyboard,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   ScrollView,
@@ -73,17 +72,19 @@ const Sheet = ({
     onClose();
   };
 
-  // Android: a native Modal's window doesn't resize for the keyboard, so
-  // KeyboardAvoidingView can't reliably lift the sheet — the footer buttons end up
-  // behind the keyboard. Track the keyboard height and pad the sheet up manually. iOS
-  // uses KAV `padding` (which works there), so this stays 0 on iOS.
+  // Keyboard handling is MANUAL on both platforms so the sheet behaves identically:
+  // track the keyboard height and absorb it as the sheet's own paddingBottom (see `body`).
+  // KeyboardAvoidingView is deliberately not used — on Android a native Modal's window
+  // doesn't resize for the keyboard so KAV can't lift the sheet at all, and on iOS its
+  // `padding` behaviour shrinks the OVERLAY, which detaches the sheet from the bottom
+  // edge. Only the event names differ: iOS emits Will* (in step with its animation),
+  // Android only fires Did* reliably.
   const [kbHeight, setKbHeight] = useState(0);
   useEffect(() => {
-    if (Platform.OS !== 'android') return undefined;
-    const show = Keyboard.addListener('keyboardDidShow', (e) =>
-      setKbHeight(e.endCoordinates?.height ?? 0),
-    );
-    const hide = Keyboard.addListener('keyboardDidHide', () => setKbHeight(0));
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const show = Keyboard.addListener(showEvt, (e) => setKbHeight(e.endCoordinates?.height ?? 0));
+    const hide = Keyboard.addListener(hideEvt, () => setKbHeight(0));
     return () => {
       show.remove();
       hide.remove();
@@ -128,12 +129,19 @@ const Sheet = ({
       style={[
         styles.sheet,
         {
-          // Android keyboard handling (kbHeight is 0 on iOS, where KAV padding lifts
-          // instead): raise the WHOLE sheet above the keyboard with marginBottom, and cap
-          // its height to the space left above the keyboard so nothing is clipped.
-          maxHeight: kbHeight > 0 ? SCREEN_HEIGHT - kbHeight - insets.top - 12 : `${maxHeightPct}%`,
-          marginBottom: kbHeight,
-          paddingBottom: kbHeight > 0 ? 10 : insets.bottom,
+          // The keyboard is absorbed as paddingBottom, NOT marginBottom — identical on iOS
+          // and Android. The sheet stays welded to the bottom edge so its own surface fills
+          // the strip the keyboard sits over; a marginBottom detached it and left that strip
+          // covered only by the 50% dim, through which the page behind stayed readable
+          // (#012 / #018). maxHeight caps the panel so the footer buttons are never clipped.
+          maxHeight: kbHeight > 0 ? SCREEN_HEIGHT - insets.top - 12 : `${maxHeightPct}%`,
+          // Now that the Modal window is full-screen, the sheet itself must clear the
+          // gesture bar. react-native-safe-area-context can report 0 insets inside a Modal
+          // on Android, so floor it there rather than letting content sit under the pill.
+          paddingBottom:
+            kbHeight > 0
+              ? kbHeight + 10
+              : Math.max(insets.bottom, Platform.OS === 'android' ? 16 : 0),
           transform: [{ translateY }],
         },
       ]}
@@ -147,16 +155,27 @@ const Sheet = ({
     // Custom-animated (animationType="none"): the Animated values below drive the slide +
     // backdrop fade in BOTH directions, so closing plays a real slide-down instead of the
     // snap a conditionally-rendered native Modal would give. Tap-to-close only — no drag.
-    <Modal transparent visible={mounted} animationType="none" onRequestClose={close}>
-      {/* Dim backdrop is its OWN full-screen layer, independent of the KeyboardAvoidingView.
-          Previously the KAV itself was the dim layer, so when the keyboard closed the KAV
-          re-grew and, for a frame, the just-vacated keyboard strip showed the page behind
-          (the Android close flicker). Keeping the backdrop full-screen removes that. */}
+    // statusBarTranslucent zeroes the Modal window's TOP inset (RN 0.76 implements it as
+    // exactly that — see WindowUtil.setStatusBarTranslucency), so the dim reaches under the
+    // status bar. There is no equivalent for the BOTTOM inset on this RN version
+    // (`navigationBarTranslucent` landed in 0.77), which is why a strip at the navigation
+    // bar can still show the edge-to-edge activity behind — see #012 / #018.
+    // No-op on iOS, where the modal is already full-screen.
+    <Modal
+      transparent
+      statusBarTranslucent
+      visible={mounted}
+      animationType="none"
+      onRequestClose={close}
+    >
+      {/* Dim backdrop is its OWN full-screen layer, independent of the overlay. Previously
+          a KeyboardAvoidingView was the dim layer, so when the keyboard closed it re-grew
+          and, for a frame, the just-vacated keyboard strip showed the page behind (the
+          Android close flicker). Keeping the backdrop full-screen removes that. */}
       <Animated.View style={[styles.dim, { opacity: backdrop }]} pointerEvents="none" />
-      <KeyboardAvoidingView
-        style={styles.overlay}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      {/* Plain View: the keyboard is handled by the sheet's own paddingBottom on BOTH
+          platforms, so nothing here may resize with the keyboard. */}
+      <View style={styles.overlay}>
         <Touchable accessibilityLabel="Close" onPress={close} style={StyleSheet.absoluteFill}>
           <View />
         </Touchable>
@@ -170,7 +189,7 @@ const Sheet = ({
             {body}
           </TouchableWithoutFeedback>
         )}
-      </KeyboardAvoidingView>
+      </View>
       {/* A LoaderHost inside the sheet's native Modal so the global blocking loader
           (showLoader/hideLoader) paints ABOVE an open sheet — the app-root host renders
           below native Modals, so without this the loader would hide behind the sheet. */}
@@ -350,69 +369,77 @@ export const GroupModal = ({
   const pendingCount = students.filter((m) => m.pending).length;
 
   return (
-    <Sheet visible={visible} onClose={onClose}>
-      <View style={{ paddingHorizontal: 18, paddingBottom: 12 }}>
-        <Text style={styles.serifTitle}>{invite ? 'Invite to your group' : 'Form your group'}</Text>
-        {invite ? (
-          <Text style={styles.sheetBodyTight}>
-            Invite up to {gs.max - existingCount} more classmate
-            {gs.max - existingCount === 1 ? '' : 's'}. Size:{' '}
-            <Text style={{ fontFamily: FONTS.sansBold, color: ok ? ST.success : T.ink }}>
-              {size}
-            </Text>{' '}
-            / {gs.max}.
+    // noKeyboardDismiss: Sheet's blanket tap-to-dismiss wrapper would sit UNDER the roster,
+    // and a drag starting on a disabled row (pointerEvents="none", so the touch passes
+    // through) reached that wrapper instead of the ScrollView — the list then refused to
+    // scroll at all. Tap-to-dismiss is re-attached below around the header only, and the
+    // roster keeps keyboardDismissMode="interactive" so dragging it still closes the
+    // keyboard.
+    <Sheet visible={visible} onClose={onClose} noKeyboardDismiss>
+      <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
+        <View style={{ paddingHorizontal: 18, paddingBottom: 12 }}>
+          <Text style={styles.serifTitle}>
+            {invite ? 'Invite to your group' : 'Form your group'}
           </Text>
-        ) : (
-          <Text style={styles.sheetBodyTight}>
-            Pick {gs.min - 1}–{gs.max - 1} classmates (you&apos;re included). Size:{' '}
-            <Text style={{ fontFamily: FONTS.sansBold, color: ok ? ST.success : T.ink }}>
-              {size}
-            </Text>{' '}
-            / {gs.max}.
-          </Text>
-        )}
-        {invite ? null : (
-          <>
+          {/* The running "Size: n / max" counter was dropped: it counted the TOTAL team
+              (you included) while the "pick n–n classmates" number counts only the people
+              still to add, and having both on one line made the max team size ambiguous
+              (#013). The footer button already gates on the same limits. */}
+          {invite ? (
+            <Text style={styles.sheetBodyTight}>
+              Invite up to {gs.max - existingCount} more classmate
+              {gs.max - existingCount === 1 ? '' : 's'}.
+            </Text>
+          ) : (
+            <Text style={styles.sheetBodyTight}>
+              Pick {gs.min - 1}–{gs.max - 1} classmates (you&apos;re included).
+            </Text>
+          )}
+          {invite ? null : (
+            <>
+              <TextInput
+                ref={nameRef}
+                value={teamName}
+                // Allow only letters, numbers and spaces (strip anything else as typed),
+                // capped at NAME_MAX characters.
+                onChangeText={(v) =>
+                  setTeamName(v.replace(/[^a-zA-Z0-9 ]/g, '').slice(0, NAME_MAX))
+                }
+                placeholder={`Group name (${NAME_MIN}–${NAME_MAX} characters)`}
+                placeholderTextColor={T.mutedSoft}
+                maxLength={NAME_MAX}
+                style={styles.nameInput}
+              />
+              {nameError ? <Text style={styles.nameError}>{nameError}</Text> : null}
+            </>
+          )}
+          <View style={styles.searchBox}>
+            <Icon.search size={15} color={T.muted} />
             <TextInput
-              ref={nameRef}
-              value={teamName}
-              // Allow only letters, numbers and spaces (strip anything else as typed),
-              // capped at NAME_MAX characters.
-              onChangeText={(v) => setTeamName(v.replace(/[^a-zA-Z0-9 ]/g, '').slice(0, NAME_MAX))}
-              placeholder={`Group name (${NAME_MIN}–${NAME_MAX} characters)`}
+              value={q}
+              onChangeText={setQ}
+              placeholder="Search by name or roll number…"
               placeholderTextColor={T.mutedSoft}
-              maxLength={NAME_MAX}
-              style={styles.nameInput}
+              style={styles.searchInput}
             />
-            {nameError ? <Text style={styles.nameError}>{nameError}</Text> : null}
-          </>
-        )}
-        <View style={styles.searchBox}>
-          <Icon.search size={15} color={T.muted} />
-          <TextInput
-            value={q}
-            onChangeText={setQ}
-            placeholder="Search by name or roll number…"
-            placeholderTextColor={T.mutedSoft}
-            style={styles.searchInput}
-          />
-          {q ? (
-            <Touchable accessibilityLabel="Clear" onPress={() => setQ('')}>
-              <Icon.x size={14} color={T.muted} />
-            </Touchable>
+            {q ? (
+              <Touchable accessibilityLabel="Clear" onPress={() => setQ('')}>
+                <Icon.x size={14} color={T.muted} />
+              </Touchable>
+            ) : null}
+          </View>
+          {pendingCount > 0 ? (
+            <View style={styles.pendingBanner}>
+              <Icon.clock size={15} color={ST.warning} style={{ marginTop: 1 }} />
+              <Text style={styles.pendingBannerText}>
+                <Text style={{ fontFamily: FONTS.sansBold }}>{pendingCount}</Text> classmate
+                {pendingCount === 1 ? '' : 's'} already {pendingCount === 1 ? 'has' : 'have'} a
+                pending invite — they can be invited again once it&apos;s accepted or declined.
+              </Text>
+            </View>
           ) : null}
         </View>
-        {pendingCount > 0 ? (
-          <View style={styles.pendingBanner}>
-            <Icon.clock size={15} color={ST.warning} style={{ marginTop: 1 }} />
-            <Text style={styles.pendingBannerText}>
-              <Text style={{ fontFamily: FONTS.sansBold }}>{pendingCount}</Text> classmate
-              {pendingCount === 1 ? '' : 's'} already {pendingCount === 1 ? 'has' : 'have'} a
-              pending invite — they can be invited again once it&apos;s accepted or declined.
-            </Text>
-          </View>
-        ) : null}
-      </View>
+      </TouchableWithoutFeedback>
       <ScrollView
         // flexShrink lets the roster shrink when the keyboard reduces the sheet's height,
         // so the footer buttons stay pinned above the keyboard instead of being clipped.
@@ -742,8 +769,10 @@ export const MentorSheet = ({
                     <Avatar initials={mIni(m.name)} size={36} tone={colorForName(m.name)} />
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.poolName}>{m.name}</Text>
+                      {/* Join on the separator so a mentor with no affiliation renders
+                          "Faculty mentor", not "Faculty mentor ·". */}
                       <Text style={styles.poolRole}>
-                        {m.role} · {m.dept}
+                        {[m.role, m.dept].filter((v) => v?.trim()).join(' · ')}
                       </Text>
                     </View>
                     {cur ? (

@@ -5,7 +5,7 @@
 // meta:{ silent:true }; the user-facing submits surface errors normally.
 import { useMutation, useQuery } from '@tanstack/react-query';
 
-import { ApiError } from '@core/api';
+import { ApiError, isOfflineError } from '@core/api';
 
 import { mapApiToExam } from '../data/exam';
 import { mapApiToResult } from '../data/results';
@@ -77,11 +77,20 @@ export const useTrackSession = () =>
     meta: { silent: true },
   });
 
-/** POST updateSubjectiveTimespent — fire-and-forget per question. */
+/** POST updateSubjectiveTimespent — per question. NOT just telemetry: the backend subtracts
+ *  this from the duration, so it's what `remaining_seconds` is computed from. A lost push
+ *  means the server thinks the student has more time left than they do — so retry ONCE, and
+ *  anything that still fails is banked locally by useTimeSpentLedger. Offline (already aborted
+ *  at the @core/api chokepoint) and 4xx validation would just fail again → don't retry those. */
 export const useUpdateTimeSpent = () =>
   useMutation({
     mutationFn: (vars: { questionnaireId: number; questionId: number; timetaken: number }) =>
       subjectiveApi.updateTimeSpent(vars.questionnaireId, vars.questionId, vars.timetaken),
+    retry: (failureCount, error) =>
+      failureCount < 1 &&
+      !isOfflineError(error) &&
+      !(error instanceof ApiError && error.kind === 'validation'),
+    retryDelay: 700,
     meta: { silent: true },
   });
 

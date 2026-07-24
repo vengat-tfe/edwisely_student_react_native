@@ -3,21 +3,41 @@
 // question palette, mark-for-review, per-answer save, and submit/exit confirm sheets.
 // Tab-switch / app-background is logged; exceeding the threshold force-submits.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { ExamSessionGuard, ViolationBanner, type Violation } from 'react-native-exam-guard';
+import { AppState, BackHandler, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  ExamSessionGuard,
+  ViolationBanner,
+  type Violation,
+  type ViolationType,
+} from 'react-native-exam-guard';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { isOfflineError } from '@core/api';
 import { Loader, Touchable } from '@core/components';
-import { ensureOnline, hideLoader, showAlert, showLoader } from '@core/utils';
+import { useRealtimeSubscription } from '@core/realtime';
+import { ensureOnline, hideLoader, logger, showAlert, showLoader, showToast } from '@core/utils';
+import { selectAuthProfile } from '@modules/auth';
+import { useAppSelector } from '@store/hooks';
 
 import { Bar, PrimaryButton } from '../components';
-import { objErrorMessage, useObjectiveExam } from '../hooks/useObjectiveTest';
+import { objErrorMessage, useObjectiveDetails, useObjectiveExam } from '../hooks/useObjectiveTest';
+import {
+  PROCTOR_AUTO_SUBMIT,
+  PROCTOR_MONITORING_STARTED,
+  VIOLATION_PROCTOR,
+  type ObjProctorReport,
+} from '../services/objectiveApi';
 import { ImageViewer, isRichContent, RichText } from '../RichContent';
 import { Icon } from '../Icons';
-import type { AssessmentsStackParamList, ObjAnswerPayload, ObjQuestionVM } from '../types';
+import {
+  ObjSubmissionType,
+  type AssessmentsStackParamList,
+  type ObjAnswerPayload,
+  type ObjQuestionVM,
+  type ObjSubmissionTypeValue,
+} from '../types';
 import { clockOf, FONTS, inkOn, ORANGE, REVIEW, ST, T } from '../theme';
 
 type PalKey = 'answered' | 'marked' | 'markans' | 'seen' | 'unseen';
@@ -31,12 +51,47 @@ const PAL: Record<PalKey, { bg: string; fg: string; ring?: string; l: string }> 
 
 type Section = { name: string; sectionId: number; from: number; to: number };
 
+// exam-guard violations that all mean "the student left the exam". Deduped into ONE report
+// per away-period (see awayRef) so a single Home press doesn't burn several tab switches.
+const AWAY_VIOLATIONS: ReadonlySet<ViolationType> = new Set<ViolationType>([
+  'APP_BACKGROUNDED',
+  'HOME_BUTTON_PRESSED',
+  'RECENT_APPS_PRESSED',
+  'SPLIT_SCREEN_DETECTED',
+]);
+
+/** 🚩 LEGACY KILL-SWITCH — the separate /logTabSwitch call. It is superseded by
+ *  recordProctorAction and kept ON only because it is the sole source of the cumulative
+ *  count + `allow_test` that force-submits at the tab-switch threshold; recordProctorAction
+ *  returns no counts today.
+ *  TO REMOVE (once the backend returns `tab_switch_count` on recordProctorAction, as the
+ *  SUBJECTIVE version already does): flip this to false to verify, then delete this flag,
+ *  `exam.logTab`, `objectiveApi.logTabSwitch`, `ObjTabSwitchDTO` and the tabswitchHost. */
+const LEGACY_TAB_SWITCH_API = true;
+
+/** Activity-type id for objective/MCQ — the backend maps it to the Centrifugo namespace and
+ *  builds the channel (we never format channel strings). See REALTIME.md. */
+const OBJECTIVE_FEATURE_ID = 1;
+/** One proctor report per event_code per this window, so a chatty detector (screen-record,
+ *  VPN, overlay…) can't flood the API. The away-family has its own per-away-period dedupe. */
+const PROCTOR_THROTTLE_MS = 10_000;
+
+/** Seconds from now until a "YYYY-MM-DD HH:mm:ss" (local) deadline; Infinity when absent
+ *  or unparseable (no cap). */
+const secondsUntil = (doe?: string | null): number => {
+  const ms = doe ? new Date(doe.replace(' ', 'T')).getTime() : NaN;
+  return Number.isFinite(ms) ? Math.max(0, Math.floor((ms - Date.now()) / 1000)) : Infinity;
+};
+
 export const ObjectiveExamScreen = (): JSX.Element => {
   const navigation = useNavigation<NativeStackNavigationProp<AssessmentsStackParamList>>();
   const insets = useSafeAreaInsets();
   const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'ObjectiveExam'>>();
   const testId = params.testId;
   const exam = useObjectiveExam(testId);
+  // Details are already cached by the Intro (same query key) → this is a cache hit, not a
+  // second fetch. Needed here ONLY for the proctoring_events catalog (proctor_event_id).
+  const detailsQ = useObjectiveDetails(testId);
   const tone = ORANGE;
 
   const questions: ObjQuestionVM[] = useMemo(
@@ -53,12 +108,22 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const [secs, setSecs] = useState<number | null>(null);
   const [sheet, setSheet] = useState<'palette' | 'submit' | 'exit' | null>(null);
   const [viewer, setViewer] = useState<string | null>(null); // full-screen image uri
+  // Faculty PAUSED the test over realtime — the countdown freezes and an overlay blocks the UI.
+  const [paused, setPaused] = useState(false);
+  const pausedRef = useRef(false);
+  pausedRef.current = paused;
+  // Live while the exam is running — gates the realtime subscriptions (they're released the
+  // moment we start submitting, so a late exam.* event can't act on a finished test).
+  const [live, setLive] = useState(true);
 
   const doneRef = useRef(false);
   const seededRef = useRef(false);
   const qAlertedRef = useRef(false); // guard: show the questions-error alert once
   const timerIdRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const submitRef = useRef<(type: number, reason?: string) => void>(() => {});
+  const submitRef = useRef<(type: ObjSubmissionTypeValue, reason?: string) => void>(() => {});
+  // Proctoring report sink — assigned in the proctoring block below (declared here so the
+  // countdown/auto-submit paths above can call it).
+  const reportRef = useRef<(rep: ObjProctorReport) => void>(() => {});
   const ansRef = useRef(answers);
   ansRef.current = answers;
   const markRef = useRef(marked);
@@ -66,6 +131,16 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   // Question indices whose answer is currently SAVED to the server (non-empty). Lets Clear
   // decide whether to also clear it server-side (only if it had been submitted).
   const savedRef = useRef<Set<number>>(new Set());
+  // The test's end-time deadline (`doe`). Faculty can move it (exam.resumed → new_doe), so it
+  // lives in a ref and every countdown value is capped against it.
+  const doeRef = useRef<string | null>(params.doe ?? null);
+  // Effective time = min(test time left, time until `doe`). Even with test time left the test
+  // closes at `doe`, so every value we adopt — seed, extend, faculty time_updated, reconcile —
+  // goes through here.
+  const capToDoe = useCallback(
+    (s: number): number => Math.max(0, Math.min(s, secondsUntil(doeRef.current))),
+    [],
+  );
 
   // Contiguous sections (questions are server-ordered; a change in section_id starts one).
   const sections = useMemo<Section[]>(() => {
@@ -93,28 +168,24 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     const v = Array(N).fill(false);
     v[0] = true;
     setVisited(v);
-    // Effective time = min(remaining test duration, time until the deadline `doe`). Even
-    // with test time left, the test closes at `doe`, so cap the countdown to whichever is
-    // sooner. `doe` is "YYYY-MM-DD HH:mm:ss" (local); Infinity when absent (no cap).
-    const remaining = Math.max(0, exam.questionsQ.data?.remainingSec ?? 0);
-    const doeMs = params.doe ? new Date(params.doe.replace(' ', 'T')).getTime() : NaN;
-    const untilDoe = Number.isFinite(doeMs)
-      ? Math.max(0, Math.floor((doeMs - Date.now()) / 1000))
-      : Infinity;
-    setSecs(Math.min(remaining, untilDoe));
+    setSecs(capToDoe(Math.max(0, exam.questionsQ.data?.remainingSec ?? 0)));
     exam.enterQuestion(questions[0]!.id);
     timerIdRef.current = setInterval(() => {
+      // Faculty paused the test → hold the countdown where it is (the tick still runs so the
+      // clock resumes instantly, without re-creating the interval).
+      if (pausedRef.current) return;
       setSecs((s) => {
         if (s == null) return s;
         if (s <= 1) {
           if (timerIdRef.current) clearInterval(timerIdRef.current);
-          submitRef.current(1, 'Timer expired'); // auto-submit
+          reportRef.current(PROCTOR_AUTO_SUBMIT);
+          submitRef.current(ObjSubmissionType.timerExpired, 'Timer expired'); // auto-submit
           return 0;
         }
         return s - 1;
       });
     }, 1000);
-  }, [N, questions, exam, params.doe]);
+  }, [N, questions, exam, capToDoe]);
 
   // Clear the countdown on unmount.
   useEffect(
@@ -137,12 +208,23 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     [questions, exam],
   );
 
-  // Final submission (type: 1 timer · 2 interruption · 3 manual · 4 tab-switch).
+  // Final submission — see ObjSubmissionType (5 = faculty ended / force-submitted us).
+  // `facultyEnded` marks the realtime-driven paths (exam.ended / force_submit / student_removed):
+  // there the faculty backend has ALREADY finalized the attempt, so our submit is best-effort
+  // (it only catches answers this device hadn't saved yet) and a rejection is NOT a user-facing
+  // failure — verified on device, it comes back 409 "Test is already submitted!". Leaving the
+  // student stuck in a dead exam behind a "please try again" alert would be wrong, so these
+  // paths always land on the Submitted screen.
   const doSubmit = useCallback(
-    async (type: number, reason?: string): Promise<void> => {
+    async (
+      type: ObjSubmissionTypeValue,
+      reason?: string,
+      opts?: { facultyEnded?: boolean },
+    ): Promise<void> => {
       if (doneRef.current) return;
       if (!ensureOnline()) return; // offline → alert; answers stay safe locally
       doneRef.current = true;
+      setLive(false); // release the realtime channels — the test is finishing
       const built: ObjAnswerPayload[] = [];
       questions.forEach((q, i) => {
         if (ansRef.current[i] != null)
@@ -164,7 +246,17 @@ export const ObjectiveExamScreen = (): JSX.Element => {
           origin: params.origin,
         });
       } catch (e) {
+        // Faculty already closed this attempt server-side → the exam is over either way.
+        if (opts?.facultyEnded) {
+          navigation.replace('AssessmentsSubmitted', {
+            kind: 'obj',
+            answered: built.length,
+            origin: params.origin,
+          });
+          return;
+        }
         doneRef.current = false;
+        setLive(true); // still in the test → keep listening for faculty events
         if (!isOfflineError(e)) showAlert('Could not submit the test. Please try again.');
       } finally {
         hideLoader();
@@ -186,21 +278,218 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     exam.enterQuestion(questions[idx]!.id);
   }, [idx, questions, exam]);
 
-  // Proctoring: tab-switch is now sourced from the exam-guard SDK (not our own AppState) —
-  // its APP_BACKGROUNDED violation is the "left the exam" signal. On it we log the switch to
-  // the backend and force-submit when the server returns allow_test === 0 (threshold hit).
-  // `tabRef` holds the latest closure so the stable `onViolation` (passed to the guard on
-  // mount) always calls current state.
-  const tabRef = useRef<() => void>(() => {});
-  tabRef.current = () => {
+  // ── Proctoring ───────────────────────────────────────────────────────────────
+  // Violations come from the exam-guard SDK (not our own AppState) and are reported through
+  // recordProctorAction, mapped onto the backend's `proctoring_events` catalog by
+  // VIOLATION_PROCTOR. proctor_event_id is resolved from the details catalog BY event_code —
+  // never hardcoded (seed ids differ per environment). No catalog entry ⇒ skip the report
+  // rather than send an invalid id (the call would 400).
+  //
+  // `reportRef` holds the latest closure so the stable `onViolation` (passed to the guard on
+  // mount) always sees current state.
+  const lastReportRef = useRef<Map<string, number>>(new Map());
+  reportRef.current = (rep) => {
     if (doneRef.current) return;
-    void exam.logTab().then((res) => {
-      if (res && res.allow_test === 0) submitRef.current(4, 'Tab-switch limit exceeded');
-    });
+    const eventId = detailsQ.data?.proctorEventIds[rep.eventCode];
+    if (eventId == null) return; // not in this test's catalog → not reportable
+    // Throttle per event_code so a chatty detector can't flood the API.
+    const now = Date.now();
+    const last = lastReportRef.current.get(rep.eventCode) ?? 0;
+    if (now - last < PROCTOR_THROTTLE_MS) return;
+    lastReportRef.current.set(rep.eventCode, now);
+    exam.recordProctor(rep.action, eventId);
+  };
+
+  // "Student left the exam" — the AWAY_VIOLATIONS family all mean the same thing, so they're
+  // DEDUPED into one report per away-period (cleared when the app returns to foreground);
+  // otherwise a single Home press that also raises APP_BACKGROUNDED would burn two tab
+  // switches off the threshold. Fires BOTH:
+  //   1. recordProctorAction  — the proctoring log (this is the one that stays).
+  //   2. logTabSwitch         — 🚩 LEGACY, kept ONLY for its `allow_test` threshold decision;
+  //      recordProctorAction returns no counts yet. See LEGACY_TAB_SWITCH_API above.
+  const awayRef = useRef(false);
+  const tabRef = useRef<(v: ViolationType) => void>(() => {});
+  tabRef.current = (type) => {
+    if (doneRef.current || awayRef.current) return;
+    awayRef.current = true;
+    reportRef.current(VIOLATION_PROCTOR[type]);
+    if (LEGACY_TAB_SWITCH_API) {
+      void exam.logTab().then((res) => {
+        if (res && res.allow_test === 0) {
+          reportRef.current(PROCTOR_AUTO_SUBMIT);
+          submitRef.current(ObjSubmissionType.tabSwitch, 'Tab-switch limit exceeded');
+        }
+      });
+    }
   };
   const onViolation = useCallback((v: Violation) => {
-    if (v.type === 'APP_BACKGROUNDED') tabRef.current();
+    // The away family goes through the per-away-period dedupe + the legacy threshold call;
+    // every OTHER violation the SDK raises (screenshot, screen-record, VPN, external display,
+    // AI apps, USB debug…) is reported straight to the proctoring log via its catalog code.
+    if (AWAY_VIOLATIONS.has(v.type)) tabRef.current(v.type);
+    else reportRef.current(VIOLATION_PROCTOR[v.type]);
   }, []);
+
+  // Clear the away-period dedup once the student is back, so the NEXT switch reports again.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') awayRef.current = false;
+    });
+    return () => sub.remove();
+  }, []);
+
+  // Monitoring started — one report per session, once the catalog is available (the guard is
+  // engaged by <ExamSessionGuard> as soon as the exam UI mounts).
+  const monitorRef = useRef(false);
+  useEffect(() => {
+    if (monitorRef.current || !detailsQ.data || secs == null) return;
+    monitorRef.current = true;
+    reportRef.current(PROCTOR_MONITORING_STARTED);
+  }, [detailsQ.data, secs]);
+
+  // ── Realtime: live faculty control of this test (REALTIME.md) ────────────────
+  // Both channels are subscribed only while the exam is live (`live`) and the screen is
+  // focused (the seam handles focus).
+  const studentId = useAppSelector(selectAuthProfile)?.user_id;
+
+  // ⚠️ NO REST RECONCILE MID-EXAM — verified against the live backend: BOTH read endpoints are
+  // attempt-counting session opens, not safe reads. Re-fetching either one during an active
+  // session returns 409 "Multiple attempts to open test! You are disabled access to the test."
+  // and can lock the student out of their own exam. So `onGap` deliberately does NOT refetch
+  // (the usual REALTIME.md advice does not apply to this API).
+  // What covers us instead: Centrifugo recovery replays the events missed while the socket was
+  // down (observed: SUBSCRIBED with `recovered: true` after every background), each event
+  // carries everything needed to apply it (`extra_seconds`, `new_doe`, `remaining_seconds`),
+  // and the SERVER enforces the real deadline at submit — so a missed nudge can only make our
+  // countdown cosmetically stale, never wrong at submission.
+  const onGap = useCallback((): void => {
+    logger.info('SOCKET: gap on the objective exam channel — no REST reconcile (see comment)');
+  }, []);
+
+  // Faculty ended the test / removed us. We still submit (type 5 / 2, mirroring the web student
+  // app) so any answer this device hadn't saved yet is captured — but the faculty backend has
+  // ALREADY finalized the attempt, so the call usually comes back 409 "Test is already
+  // submitted!". `facultyEnded` makes that land on the Submitted screen instead of a retry
+  // alert. Fires ONCE.
+  const facultyEndRef = useRef(false);
+  const forceFacultyEnd = useCallback(
+    (note: string, type: ObjSubmissionTypeValue): void => {
+      if (facultyEndRef.current || doneRef.current) return;
+      facultyEndRef.current = true;
+      setPaused(false); // never leave the pause overlay up over a submitting test
+      showToast(note);
+      reportRef.current(PROCTOR_AUTO_SUBMIT);
+      void doSubmit(type, note, { facultyEnded: true }).then(() => {
+        // Only an OFFLINE abort leaves us in the test (doSubmit returns before starting) →
+        // re-arm so a redelivery of the same event can try again.
+        if (!doneRef.current) facultyEndRef.current = false;
+      });
+    },
+    [doSubmit],
+  );
+
+  // ACTIVITY channel — everyone in this test. Carries the faculty controls plus the
+  // faculty-grid signal `monitor.student_update`, which we IGNORE (filter strictly by type).
+  useRealtimeSubscription<{
+    extra_seconds?: number;
+    pause_seconds?: number;
+    new_doe?: string | null;
+    student_ids?: number[];
+  }>(
+    { featureId: OBJECTIVE_FEATURE_ID, scope: 'activity', activityId: testId },
+    {
+      onEvent: (e) => {
+        switch (e.type) {
+          case 'exam.duration_extended': {
+            // Faculty gave everyone +N seconds. Without an amount there's nothing safe to do —
+            // we can't re-read REST mid-exam (see the onGap note) — so ignore it; the server
+            // still honours the extra time at submit.
+            const extra = Number(e.payload?.extra_seconds);
+            if (!Number.isFinite(extra) || extra <= 0) return;
+            setSecs((s) => capToDoe((s ?? 0) + extra));
+            showToast(`Your faculty extended the test by ${Math.round(extra / 60)} min.`);
+            break;
+          }
+          case 'exam.paused':
+            setPaused(true);
+            break;
+          // Faculty moved the WINDOW's close time. Verified on device: the backend sends this as
+          // its OWN event (the web handoff wrongly described it as exam.resumed + new_doe) and
+          // the new deadline is in the payload — so re-cap locally, no REST read needed. Faculty
+          // UI states it plainly: "students already mid-test keep their own clock", so only the
+          // `doe` cap moves. A pushed-out doe relaxes the cap; a pulled-in one shortens us.
+          case 'exam.end_time_extended': {
+            if (!e.payload?.new_doe) return;
+            doeRef.current = e.payload.new_doe;
+            setSecs((s) => (s == null ? s : capToDoe(s)));
+            break;
+          }
+          case 'exam.resumed': {
+            // Verified on device: resume carries {new_doe: null, pause_seconds: N}. The frozen
+            // countdown simply continues — it never ticked while paused, so `pause_seconds`
+            // needs no compensation. A `new_doe` here (defensive) just moves the cap.
+            if (e.payload?.new_doe) doeRef.current = e.payload.new_doe;
+            setSecs((s) => (s == null ? s : capToDoe(s)));
+            setPaused(false);
+            break;
+          }
+          case 'exam.ended':
+          case 'exam.force_submit':
+            forceFacultyEnd(
+              'Your faculty ended this test. Submitting your answers…',
+              ObjSubmissionType.facultySubmitted,
+            );
+            break;
+          case 'exam.student_removed': {
+            // Broadcast form: empty list = everyone, otherwise only the listed students.
+            const ids = e.payload?.student_ids;
+            const mine = !ids || ids.length === 0 || (studentId != null && ids.includes(studentId));
+            if (mine)
+              forceFacultyEnd(
+                'Your faculty removed you from this test.',
+                ObjSubmissionType.interruption,
+              );
+            break;
+          }
+          default:
+            break; // monitor.student_update etc. → faculty monitor only
+        }
+      },
+      onGap,
+    },
+    live,
+  );
+
+  // PER-STUDENT channel — the backend PINS it to the authenticated student, so we send NO
+  // studentId and anything arriving here is about US.
+  useRealtimeSubscription<{ remaining_seconds?: number }>(
+    { featureId: OBJECTIVE_FEATURE_ID, scope: 'student', activityId: testId },
+    {
+      onEvent: (e) => {
+        switch (e.type) {
+          case 'exam.time_updated': {
+            // Faculty allowed US extra time → the server sends our ABSOLUTE remaining. Set it
+            // (not a delta) so redelivery is idempotent.
+            const rem = Number(e.payload?.remaining_seconds);
+            if (!Number.isFinite(rem) || rem < 0) return;
+            setSecs(capToDoe(rem));
+            showToast('Your faculty updated your remaining time.');
+            break;
+          }
+          case 'exam.student_removed':
+            forceFacultyEnd(
+              'Your faculty removed you from this test.',
+              ObjSubmissionType.interruption,
+            );
+            break;
+          default:
+            break; // student.detail_update etc. → ignore
+        }
+      },
+      onGap,
+    },
+    live,
+  );
 
   // ⚠️ PLATFORM: Android-only — hardware/gesture back. Mirror the in-app back button: if a
   // bottom sheet is open, close it; otherwise open the exit-warning sheet (never leave the
@@ -671,7 +960,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
                   style={{ flex: 1 }}
                   onPress={() => {
                     setSheet(null);
-                    void doSubmit(3);
+                    void doSubmit(ObjSubmissionType.manual);
                   }}
                 />
               </View>
@@ -719,6 +1008,26 @@ export const ObjectiveExamScreen = (): JSX.Element => {
               </View>
             </View>
           </>
+        ) : null}
+
+        {/* ── paused by faculty (realtime `exam.paused`) ──
+            A plain absolute-fill overlay (never a native Modal — see CLAUDE.md): it covers the
+            whole exam so no answer can change, and the countdown is frozen behind it. It has no
+            dismiss — only the faculty's `exam.resumed` clears it. */}
+        {paused ? (
+          <View style={styles.pauseOverlay}>
+            <View style={styles.pauseCard}>
+              <View style={styles.pauseIcon}>
+                <Icon.clock size={22} color={ST.warning} />
+              </View>
+              <Text style={styles.pauseTitle}>Test paused</Text>
+              <Text style={styles.pauseSub}>
+                Your faculty paused this test. Your timer is on hold and will continue when they
+                resume it.
+              </Text>
+              <Text style={styles.pauseClock}>{clockOf(secs)}</Text>
+            </View>
+          </View>
         ) : null}
 
         {/* full-screen image viewer (above the sheets) */}
@@ -996,4 +1305,42 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   keepText: { fontFamily: FONTS.sansSemibold, fontSize: 14, color: T.ink },
+  pauseOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 80, // above the sheets — nothing is interactive while paused
+    backgroundColor: 'rgba(18,16,14,0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 28,
+  },
+  pauseCard: {
+    width: '100%',
+    backgroundColor: T.surface,
+    borderRadius: 18,
+    paddingVertical: 24,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+  },
+  pauseIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 14,
+    backgroundColor: `${ST.warning}1A`,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  pauseTitle: { fontFamily: FONTS.serif, fontSize: 21, color: T.ink },
+  pauseSub: {
+    fontSize: 13,
+    color: T.muted,
+    lineHeight: 19,
+    textAlign: 'center',
+    marginTop: 8,
+  },
+  pauseClock: { fontFamily: FONTS.monoBold, fontSize: 22, color: T.ink, marginTop: 16 },
 });

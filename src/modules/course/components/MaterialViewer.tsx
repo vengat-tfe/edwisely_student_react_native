@@ -194,9 +194,22 @@ export const MaterialViewer = ({
   );
 
   const body = ((): JSX.Element => {
-    // SGC-14: links redirect (no preview / download attempt).
+    // MOB_001: external links open INSIDE the app in a WebView (not the system browser).
+    // The "Open externally" fallback stays as a last resort if the page refuses to embed.
     if (isLink)
-      return fallback('This is an external link — it opens in your browser.', 'Open link');
+      return (
+        <WebView
+          source={{ uri: openUrl }}
+          style={styles.fill}
+          startInLoadingState
+          renderLoading={() => (
+            <View style={[styles.center, StyleSheet.absoluteFillObject]}>
+              <ActivityIndicator color={tone.solid} />
+            </View>
+          )}
+          renderError={() => fallback('We couldn’t open this link in the app.')}
+        />
+      );
     if (isImage) {
       // Faculty uploads are presigned S3 links that can EXPIRE (403) — fall back.
       if (imgError) return fallback('We couldn’t load this image — the link may have expired.');

@@ -50,6 +50,8 @@ export interface FacultyItem {
   attempted: boolean;
   submitted: boolean;
   graded: boolean;
+  /** Faculty reopened the assessment for the student — they can attempt again (so not "Unattempted"). */
+  reopened: boolean;
   resultsReleased: boolean;
   /** Marks scored (only meaningful once results_released). */
   score: number | null;

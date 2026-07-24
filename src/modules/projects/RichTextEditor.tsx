@@ -28,6 +28,7 @@ import type { BridgeState, EditorBridge } from '@10play/tentap-editor';
 
 import { Touchable } from '@core/components';
 
+import { RichTextPreview } from './RichTextPreview';
 import { FONTS, PT, T } from './theme';
 
 interface ToolbarButton {
@@ -78,8 +79,12 @@ const BUTTONS: ToolbarButton[] = [
 // same on iOS + Android). Fixes the two visible problems: no padding (so the caret was
 // glued to the leading edge) and no element styling (so code/blockquote/lists/headings
 // didn't read as formatted). This is the standard TenTap way to theme the editor.
+// ⚠️ NO webfont @import here. It previously pulled Inter + JetBrains Mono from the Google
+// Fonts CDN, and a CSS @import is RENDER-BLOCKING: the editor could not paint until that
+// round-trip finished (and offline it waited for the timeout), which is what made the
+// written response appear noticeably later than the rest of the screen (#017). The system
+// stacks below are metrically close enough for body copy and cost nothing.
 const EDITOR_CSS = `
-  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
   .ProseMirror {
     /* TenTap sizes .ProseMirror to min-height:100% of the scroll area. Count our padding
        INSIDE that 100% (border-box) — otherwise 100% + 24px of padding overflows the
@@ -88,10 +93,8 @@ const EDITOR_CSS = `
     box-sizing: border-box;
     padding: 12px 14px;
     color: ${T.ink};
-    /* Match the app's Inter font (same on iOS + Android) instead of each platform's
-       system default. Falls back to the platform sans-serif if the web font can't load
-       (e.g. offline). Code uses the app's JetBrains Mono. */
-    font-family: 'Inter', -apple-system, 'Roboto', sans-serif;
+    /* System sans — see the note above the CSS block on why Inter is not fetched here. */
+    font-family: -apple-system, 'Roboto', 'Segoe UI', sans-serif;
     font-size: 14px;
     line-height: 1.55;
     caret-color: ${PT.solid};
@@ -233,11 +236,16 @@ export const RichTextEditor = forwardRef<
         </ScrollView>
       </View>
       <View style={[styles.editor, { minHeight }]}>
-        <RichText editor={editor} onLoad={onWebviewLoad} />
+        {/* nestedScrollEnabled (Android): without it the WebView swallows every vertical
+            drag that starts over the editor, so the page behind it could not be scrolled at
+            all — the field looked stuck. With it, the WebView scrolls its own content first
+            and hands the gesture to the parent ScrollView at its bounds. RichText extends
+            WebViewProps and spreads them onto the WebView. No-op on iOS. */}
+        <RichText editor={editor} onLoad={onWebviewLoad} nestedScrollEnabled />
         {!contentReady ? (
           <View style={styles.loadCover} pointerEvents="none">
             {initialText ? (
-              <Text style={styles.loadContent}>{initialText}</Text>
+              <RichTextPreview html={initialHtml ?? ''} />
             ) : (
               <Text style={styles.loadPlaceholder}>Write something …</Text>
             )}

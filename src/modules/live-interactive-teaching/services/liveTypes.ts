@@ -33,6 +33,9 @@ export interface LiveMetaInfo {
   title?: string;
   auto_result?: number; // 1 = reveal correct/wrong live; 0 = attempted/unattempted only
   publish_answer?: number; // 1-based index of the question whose answer faculty just published; -1/0 = none
+  reveal_ends_at?: unknown; // Firestore Timestamp — the SHARED instant the current between-questions
+  // pause ends. Every device ticks the "next question in Ns" countdown down from this (convert via
+  // tsToMillis). Set by the faculty when a question locks; absent on the last question.
 }
 
 /* ── Firestore: Questions/{qid} ── */
