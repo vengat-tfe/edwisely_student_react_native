@@ -176,21 +176,35 @@ export const TopicPickerScreen = (): JSX.Element => {
               />
             </Touchable>
             {trayOpen ? (
-              <View style={styles.trayChips}>
+              // Bounded + internally scrollable: the tray sits in the NON-scrolling sticky bar, so
+              // an unbounded chip list (100+ topics) grows past the screen and pushes the units
+              // list out of reach with no way to scroll to it.
+              <ScrollView
+                style={styles.trayScroll}
+                contentContainerStyle={styles.trayChips}
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+              >
                 {[...sel.values()].map((t) => (
-                  <Touchable
+                  <View
                     key={t.topic_id}
-                    accessibilityLabel={`Remove ${t.topic_name}`}
-                    onPress={() => toggleTopic(t)}
                     style={[styles.trayChip, { borderColor: `${tone.solid}55` }]}
                   >
                     <Text style={styles.trayChipText} numberOfLines={1}>
                       {t.topic_name}
                     </Text>
-                    <Icon.x size={12} color={tone.solid} />
-                  </Touchable>
+                    {/* Only the X deselects — the chip body is inert, so brushing the label
+                        can't drop a topic. hitSlop keeps the 12px icon comfortably tappable. */}
+                    <Touchable
+                      accessibilityLabel={`Remove ${t.topic_name}`}
+                      onPress={() => toggleTopic(t)}
+                      hitSlop={10}
+                    >
+                      <Icon.x size={12} color={tone.solid} />
+                    </Touchable>
+                  </View>
                 ))}
-              </View>
+              </ScrollView>
             ) : null}
           </View>
         ) : null}
@@ -229,6 +243,7 @@ export const TopicPickerScreen = (): JSX.Element => {
             const allShownOn = shown.length > 0 && shown.every((t) => sel.has(t.topic_id));
             const someOn = selInUnit > 0;
             const big = all.length >= 12;
+            const emptyUnit = all.length === 0; // nothing to pick → the whole tile is inert
             return (
               <View
                 key={u.unit_id}
@@ -237,6 +252,7 @@ export const TopicPickerScreen = (): JSX.Element => {
                 <View style={styles.unitHead}>
                   <Touchable
                     accessibilityLabel="Select all in unit"
+                    disabled={emptyUnit}
                     onPress={() => setMany(shown, !allShownOn)}
                     style={[
                       styles.unitCheck,
@@ -245,6 +261,8 @@ export const TopicPickerScreen = (): JSX.Element => {
                         : someOn
                           ? { backgroundColor: tone.soft }
                           : { borderWidth: 1.5, borderColor: T.line },
+                      // Last in the array so it overrides the empty-state borderColor above.
+                      emptyUnit && styles.unitCheckDisabled,
                     ]}
                   >
                     {allShownOn ? (
@@ -301,7 +319,7 @@ export const TopicPickerScreen = (): JSX.Element => {
                 </View>
                 {exp ? (
                   <View style={styles.unitBody}>
-                    {all.length === 0 ? (
+                    {emptyUnit ? (
                       <Text style={styles.emptyUnitText}>No topics available in this unit.</Text>
                     ) : (
                       <>
@@ -362,7 +380,7 @@ export const TopicPickerScreen = (): JSX.Element => {
                             label: u.unit_name.split(' · ')[0] ?? u.unit_name,
                           })
                         }
-                        disabled={all.length === 0}
+                        disabled={emptyUnit}
                         tone={tone}
                         lead={Icon.play}
                         height={44}
@@ -458,7 +476,10 @@ const styles = StyleSheet.create({
   trayCountText: { fontSize: 11, fontFamily: FONTS.monoExtraBold },
   trayLabel: { flex: 1, textAlign: 'left', fontSize: 12.5, fontFamily: FONTS.sansBold },
   trayClear: { fontSize: 11.5, fontFamily: FONTS.sansSemibold },
-  trayChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 9 },
+  // Caps how tall the sticky bar can get when the tray is open, so the units list below always
+  // stays on screen; the chips scroll inside this box instead.
+  trayScroll: { maxHeight: 190, marginTop: 9 },
+  trayChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   trayChip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -512,6 +533,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // Empty unit → the SAME outlined box, just faded. The enabled style sets no background, so
+  // opacity dims only the border and the interior stays transparent (no colour fill).
+  unitCheckDisabled: { opacity: 0.4 },
   unitTitleWrap: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   unitTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 18 },
   unitMetaRow: {

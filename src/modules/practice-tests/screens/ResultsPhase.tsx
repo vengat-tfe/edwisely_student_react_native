@@ -24,8 +24,8 @@ import { useQuizAnalysis, useWeakTopics } from '../hooks/usePracticeTests';
 import {
   BLOOM_META,
   DIFF_META,
-  fmtClock,
-  fmtT,
+  fmtDuration,
+  fmtDurationShort,
   FONTS,
   inkOn,
   ST,
@@ -79,9 +79,12 @@ const humanizeEvent = (code: string): string =>
  *  so no device-timezone/Intl surprises). */
 const eventTime = (stamp: string): string => /(\d{2}:\d{2}:\d{2})/.exec(stamp)?.[1] ?? '';
 
-/** monitoringStarted/-Stopped is a session-lifecycle marker, NOT a violation — hidden from
- *  the proctoring log so a clean attempt doesn't read as "1 event". */
-const isMonitoringEvent = (code: string): boolean => /monitoring/i.test(code);
+/** Codes that aren't student violations — hidden from the proctoring log (and its count) so a
+ *  clean attempt doesn't read as "1 event":
+ *  · monitoringStarted/-Stopped — session-lifecycle markers.
+ *  · warningIssued — OUR reaction to a tabHidden that's already listed, so showing it logs the
+ *    same incident twice (note the matching timestamps in the log). */
+const isNonViolationEvent = (code: string): boolean => /monitoring|warningIssued/i.test(code);
 
 /** Severity → badge colors (LOW green · MEDIUM amber · HIGH/CRITICAL red). */
 const SEVERITY: Record<string, { fg: string; bg: string }> = {
@@ -155,7 +158,7 @@ const OverviewTab = ({ a, tone }: { a: QuizAnalysis; tone: Tone }): JSX.Element 
   // Newest first, like the reference (timestamps are fixed-width IST strings, so a plain
   // string compare orders them correctly).
   const events = [...(o.proctoring.events ?? [])]
-    .filter((e) => !isMonitoringEvent(e.event_code))
+    .filter((e) => !isNonViolationEvent(e.event_code))
     .sort((x, y) => y.timestamp.localeCompare(x.timestamp));
   const clean = events.length === 0;
   return (
@@ -165,7 +168,7 @@ const OverviewTab = ({ a, tone }: { a: QuizAnalysis; tone: Tone }): JSX.Element 
         cells={[
           { v: `${o.correct}/${o.total}`, l: 'Correct' },
           { v: `${Math.round(o.accuracy)}%`, l: 'Accuracy' },
-          { v: fmtT(o.avg_time_per_question), l: 'Avg / Q' },
+          { v: fmtDurationShort(o.avg_time_per_question), l: 'Avg / Q' },
         ]}
       />
       <View style={styles.card}>
@@ -362,18 +365,18 @@ const TimeTab = ({ a, tone }: { a: QuizAnalysis; tone: Tone }): JSX.Element => {
   return (
     <View style={{ gap: 14 }}>
       <StatCells
-        // 4-up now, so a notch smaller than the 3-up rows — keeps "15m 30s" from truncating
-        // on narrow devices.
+        // 4-up in the width the other rows give 3 cells, so a notch smaller — fits the widest
+        // short duration ("1hr 40m") without truncating on a narrow device.
         vSize={13.5}
         cells={[
-          { v: fmtT(a.time.total), l: 'Total time' },
-          { v: fmtT(a.time.avg_per_question), l: 'Avg / Q' },
-          { v: fmtT(a.time.fastest), l: 'Fastest' },
-          { v: fmtT(a.time.slowest), l: 'Slowest' },
+          { v: fmtDurationShort(a.time.total), l: 'Total time' },
+          { v: fmtDurationShort(a.time.avg_per_question), l: 'Avg / Q' },
+          { v: fmtDurationShort(a.time.fastest), l: 'Fastest' },
+          { v: fmtDurationShort(a.time.slowest), l: 'Slowest' },
         ]}
       />
       <View style={styles.card}>
-        <SecHead label="Time per question" eyebrow={`${fmtClock(a.time.total)} total`} />
+        <SecHead label="Time per question" eyebrow={`${fmtDurationShort(a.time.total)} total`} />
         {times.length === 0 ? (
           <Text style={styles.emptyNote}>No per-question time data available.</Text>
         ) : (
@@ -448,7 +451,7 @@ const ReviewCard = ({ r, tone }: { r: ReviewQuestion; tone: Tone }): JSX.Element
             Q{r.question_number}. {stripHtml(r.question_text)}
           </Text>
           <Text style={styles.reviewMeta} numberOfLines={1}>
-            {r.topic_name} · {r.difficulty_label} · {fmtT(r.time_spent)}
+            {r.topic_name} · {r.difficulty_label} · {fmtDurationShort(r.time_spent)}
           </Text>
         </View>
         <Icon.chevronDown
@@ -622,7 +625,7 @@ export const ResultsPhase = ({
                   {a.header.correct_questions} / {a.header.total_questions} correct
                 </Text>
                 <Text style={styles.heroReason}>
-                  {reasonText(submissionType, a)} · {fmtClock(a.header.time_spent)} taken
+                  {reasonText(submissionType, a)} · {fmtDuration(a.header.time_spent)} taken
                 </Text>
               </View>
             </View>
