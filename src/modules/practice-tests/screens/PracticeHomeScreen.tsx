@@ -62,7 +62,7 @@ export const PracticeHomeScreen = (): JSX.Element => {
   const [sem, setSem] = useState<number | null>(null);
   const [subjFilter, setSubjFilter] = useState<number | 'all'>('all');
   const [q, setQ] = useState('');
-  const [tab, setTab] = useState<Tab>('active');
+  const [tab, setTab] = useState<Tab>('all');
   const listRef = useRef<FlatList<QuizRow>>(null);
 
   // Every time the hub gains focus (initial open + returning from a test/picker): reset ALL
@@ -76,7 +76,7 @@ export const PracticeHomeScreen = (): JSX.Element => {
       setSem(null);
       setSubjFilter('all');
       setQ('');
-      setTab('active');
+      setTab('all');
       void refetchQuizzes();
       void refetchCourses();
       // Leaving the hub (to a test/result, or back) → drop the search keyboard so it isn't
@@ -386,9 +386,9 @@ export const PracticeHomeScreen = (): JSX.Element => {
             <View style={styles.segmented}>
               {(
                 [
+                  { k: 'all', label: 'All' },
                   { k: 'active', label: 'Active' },
                   { k: 'completed', label: 'Completed' },
-                  { k: 'all', label: 'All' },
                 ] as { k: Tab; label: string }[]
               ).map((b) => {
                 const on = tab === b.k;
