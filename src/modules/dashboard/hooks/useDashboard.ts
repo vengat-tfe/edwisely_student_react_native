@@ -11,7 +11,7 @@ import { plannerApi } from '@modules/planner';
 import { dashboardApi, type DashboardOrder } from '../services/dashboardApi';
 import { dashboardRemote } from '../services/dashboardRemote';
 import type {
-  ChallengeItem,
+  ChallengesDeck,
   ClassSlot,
   Course,
   FacultyItem,
@@ -59,7 +59,7 @@ export const useFaculty = (enabled: boolean): UseQueryResult<FacultyItem[]> =>
     queryFn: dashboardApi.getFaculty,
     enabled,
   });
-export const useChallenge = (enabled: boolean): UseQueryResult<ChallengeItem | null> =>
+export const useChallenge = (enabled: boolean): UseQueryResult<ChallengesDeck | null> =>
   useQuery({
     queryKey: dashboardKeys.section('challenges'),
     queryFn: dashboardApi.getChallenge,

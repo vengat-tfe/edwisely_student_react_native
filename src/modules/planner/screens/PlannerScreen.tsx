@@ -14,7 +14,7 @@ import {
   UIManager,
   View,
 } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import {
   KeyboardAwareScrollView,
   KeyboardEvents,
@@ -45,6 +45,7 @@ import type {
   GoalLogAction,
   GoalLogEntry,
   PlanItem,
+  PlannerStackParamList,
   PlannerTab,
   WeeklyGoalsVM,
 } from '../types';
@@ -323,7 +324,9 @@ export const PlannerScreen = (): JSX.Element => {
     run('Removing task…', () => m.deleteTask.mutateAsync(Number(id)), 'Task deleted');
 
   // ── ui state ──
-  const [tab, setTab] = useState<PlannerTab>('tasks');
+  // Initial tab can be set by the caller (e.g. the dashboard weekly-goal edit → 'goals').
+  const route = useRoute<RouteProp<PlannerStackParamList, 'PlannerHome'>>();
+  const [tab, setTab] = useState<PlannerTab>(route.params?.tab ?? 'tasks');
   // The tab highlight reads `tab` (flips instantly on tap); the heavy tab CONTENT reads
   // the deferred value so React can paint the highlight + a <Loader> first, then swap in
   // the content once it renders. `switching` is true during that catch-up window. Both

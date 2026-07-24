@@ -38,13 +38,27 @@ const INSIGHT_DOT: Record<InsightKind, string> = {
   opportunity: C.orange.solid,
   good: ST.success,
 };
+// Type eyebrow shown on each card (SP_021). The `good` type reads "GOOD" (not "WIN"), using the
+// same kind colours as the accent bar.
+const INSIGHT_LABEL: Record<InsightKind, string> = {
+  urgent: 'URGENT',
+  attention: 'ATTENTION',
+  opportunity: 'OPPORTUNITY',
+  good: 'GOOD',
+};
+const INSIGHT_SOFT: Record<InsightKind, string> = {
+  urgent: ST.dangerSoft,
+  attention: ST.warningSoft,
+  opportunity: C.orange.soft,
+  good: ST.successSoft,
+};
 
 // ── Wellbeing (How are you doing) ──
 const MOODS = [
-  { key: 'great', label: 'On top of it', emoji: '😄', tone: C.teal, score: 4 },
+  { key: 'great', label: 'On Top of It', emoji: '😊', tone: C.teal, score: 4 },
   { key: 'ok', label: 'Managing', emoji: '🙂', tone: C.teal, score: 3 },
-  { key: 'meh', label: 'A bit much', emoji: '😕', tone: C.orange, score: 2 },
-  { key: 'stressed', label: 'Overwhelmed', emoji: '😣', tone: C.orange, score: 1 },
+  { key: 'meh', label: 'A Bit Much', emoji: '😐', tone: C.orange, score: 2 },
+  { key: 'stressed', label: 'Overwhelmed', emoji: '😰', tone: C.orange, score: 1 },
 ] as const;
 const MOOD_HISTORY = [
   { day: 'Mon', key: 'ok' },
@@ -55,6 +69,24 @@ const MOOD_HISTORY = [
 ];
 const scoreOf = (k: string): number => MOODS.find((x) => x.key === k)?.score ?? 0;
 const toneOf = (k: string): Tone => MOODS.find((x) => x.key === k)?.tone ?? C.teal;
+
+// Per-mood pulse status + response — matched 1:1 with the web app so each mood reads distinctly
+// (mobile previously collapsed to 2 labels / 2 messages). Status: Lifting ↑ (green), Steady ↓
+// (grey), Dipping ↓ (amber). The response is the single line shown inside the pulse card.
+const PULSE_STATUS: Record<string, { label: string; up: boolean; color: string }> = {
+  great: { label: 'Lifting', up: true, color: ST.success },
+  ok: { label: 'Steady', up: false, color: T.muted },
+  meh: { label: 'Dipping', up: false, color: ST.warning },
+  stressed: { label: 'Dipping', up: false, color: ST.warning },
+};
+const PULSE_MSG: Record<string, string> = {
+  great:
+    "Love that energy — you're on a roll. Maybe take on today's coding challenge while you're in the zone?",
+  ok: "Solid day. You've got pending activities — knocking one out now could feel great.",
+  meh: "That's okay. Take it one step at a time. A short review session might help clear your head.",
+  stressed:
+    "Rough days happen. It's okay to slow down. Consider reaching out to a classmate or your faculty.",
+};
 
 export const WellbeingSection = ({ first, go }: { first: string; go: Go }): JSX.Element => {
   const [open, setOpen] = useState(false);
@@ -123,12 +155,7 @@ export const WellbeingSection = ({ first, go }: { first: string; go: Go }): JSX.
         ) : (
           (() => {
             const series = [...MOOD_HISTORY, { day: 'Today', key: mood }];
-            const avg = (a: number[]): number => a.reduce((s, x) => s + x, 0) / a.length;
-            const trendUp =
-              avg(series.slice(-3).map((d) => scoreOf(d.key))) >
-              avg(series.slice(0, -3).map((d) => scoreOf(d.key)));
-            const stressDays = series.filter((d) => scoreOf(d.key) <= 2).length;
-            const stressed = mood === 'meh' || mood === 'stressed';
+            const status = PULSE_STATUS[mood] ?? { label: 'Steady', up: false, color: T.muted };
             return (
               <View style={{ gap: 12 }}>
                 <View style={styles.wbThanksRow}>
@@ -140,18 +167,13 @@ export const WellbeingSection = ({ first, go }: { first: string; go: Go }): JSX.
                   <View style={styles.pulseHead}>
                     <Text style={styles.pulseLabel}>Your week&apos;s pulse</Text>
                     <View style={styles.pulseTrend}>
-                      {trendUp ? (
-                        <Icon.arrowUp size={11} color={ST.success} />
+                      {status.up ? (
+                        <Icon.arrowUp size={11} color={status.color} />
                       ) : (
-                        <Icon.arrowDown size={11} color={ST.warning} />
+                        <Icon.arrowDown size={11} color={status.color} />
                       )}
-                      <Text
-                        style={[
-                          styles.pulseTrendText,
-                          { color: trendUp ? ST.success : ST.warning },
-                        ]}
-                      >
-                        {trendUp ? 'Lifting' : 'Dipping'}
+                      <Text style={[styles.pulseTrendText, { color: status.color }]}>
+                        {status.label}
                       </Text>
                     </View>
                   </View>
@@ -188,28 +210,7 @@ export const WellbeingSection = ({ first, go }: { first: string; go: Go }): JSX.
                       );
                     })}
                   </View>
-                  <Text style={styles.pulseMsg}>
-                    {stressDays >= 3
-                      ? `This has been a heavier week — ${stressDays} tougher days. ${trendUp ? 'Today’s a step up, though.' : 'Be gentle with your workload.'}`
-                      : `Overall a steady week. ${trendUp ? 'You’re trending up — nice momentum.' : 'A small dip today; rest counts too.'}`}
-                  </Text>
-                </View>
-                <View
-                  style={[
-                    styles.wbAdvice,
-                    stressed
-                      ? {
-                          backgroundColor: `${C.orange.solid}0A`,
-                          borderColor: `${C.orange.solid}33`,
-                        }
-                      : null,
-                  ]}
-                >
-                  <Text style={styles.wbAdviceText}>
-                    {stressed
-                      ? 'Consider trimming your plan to the 2 most important tasks today. Your mentor and the student wellness desk are a tap away in Help.'
-                      : 'Love that energy — your daily-challenge streak is at 12 days. Maybe take on this week’s coding challenge while you’re in the zone?'}
-                  </Text>
+                  <Text style={styles.pulseMsg}>{PULSE_MSG[mood] ?? ''}</Text>
                 </View>
                 <Touchable
                   accessibilityLabel="Change answer"
@@ -314,6 +315,14 @@ export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): J
                   overlaid View works identically on both platforms. */}
               <View style={[styles.insAccent, { backgroundColor: INSIGHT_DOT[ins.kind] }]} />
               <View style={{ flex: 1 }}>
+                <Text
+                  style={[
+                    styles.insEyebrow,
+                    { color: INSIGHT_DOT[ins.kind], backgroundColor: INSIGHT_SOFT[ins.kind] },
+                  ]}
+                >
+                  {INSIGHT_LABEL[ins.kind]}
+                </Text>
                 <View style={styles.insItemHead}>
                   {ins.isFresh && !ins.acted ? <View style={styles.insFresh} /> : null}
                   <Text
@@ -513,9 +522,9 @@ export const KnowledgeSection = ({
             <View style={styles.kbBody}>
               <Text style={[styles.kbTag, { color: tn.ink }]}>{b.tag.toUpperCase()}</Text>
               <Text style={styles.kbTitle}>{b.title}</Text>
-              <Text style={styles.kbExcerpt}>{b.excerpt}</Text>
+              {/* Excerpt + source URL hidden to match web (only tag · title · Read); also removes
+                  the long-URL-overlapping-Read overlap. Data kept in the mapping. */}
               <View style={styles.kbFooter}>
-                <Text style={styles.kbSource}>{b.source}</Text>
                 <View style={styles.kbRead}>
                   <Text style={[styles.kbReadText, { color: tn.ink }]}>Read</Text>
                   <Icon.arrowRight size={11} color={tn.solid} />
@@ -774,6 +783,17 @@ const styles = StyleSheet.create({
   // Left urgency accent (replaces borderLeftColor for Android). paddingLeft on insItem (12)
   // already leaves room so the 3px bar doesn't overlap the content.
   insAccent: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 3 },
+  insEyebrow: {
+    alignSelf: 'flex-start',
+    fontSize: 9.5,
+    fontFamily: FONTS.monoBold,
+    letterSpacing: 0.5,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderRadius: 5,
+    marginBottom: 6,
+    overflow: 'hidden',
+  },
   insCheck: {
     width: 18,
     height: 18,
@@ -925,7 +945,7 @@ const styles = StyleSheet.create({
   kbFooter: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'flex-end',
     marginTop: 9,
   },
   kbSource: { fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft },

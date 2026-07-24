@@ -25,12 +25,16 @@ const KATEX = 'https://cdn.jsdelivr.net/npm/katex@0.16.9/dist';
 export const isRichContent = (s: string | null | undefined): boolean =>
   !!s && (/<[a-z!/][\s\S]*?>/i.test(s) || /\$[^$]+\$/.test(s) || /\\\(|\\\[/.test(s));
 
-/** Drop scripts/styles/links from faculty HTML before we inject it as innerHTML. */
+/** Drop scripts/styles/links from faculty HTML before we inject it as innerHTML, then trim any
+ *  trailing blank markup. Faculty HTML often ends with an empty `<p></p>` / `<p>&nbsp;</p>` / `<br>`;
+ *  those still generate a line box, so the auto-height WebView measures a phantom extra line and
+ *  the block (e.g. an option row) renders taller than its visible text. */
 const sanitize = (html: string): string =>
   html
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<link[^>]*>/gi, '');
+    .replace(/<link[^>]*>/gi, '')
+    .replace(/(?:\s|&nbsp;|<br\s*\/?>|<p[^>]*>(?:\s|&nbsp;|<br\s*\/?>)*<\/p>)+$/gi, '');
 
 const buildHtml = (
   value: string,
@@ -48,6 +52,14 @@ const buildHtml = (
   #c{color:${color};font-size:${fontSize}px;line-height:1.5;
      font-family:'Inter',-apple-system,Roboto,'Segoe UI',sans-serif;word-wrap:break-word;overflow-wrap:anywhere;}
   #c img{max-width:100%;height:auto;} #c p{margin:0 0 6px;} #c :last-child{margin-bottom:0;}
+  /* Code blocks default to white-space:pre, which NEVER wraps — long lines then overflow the
+     fixed-width WebView (scrollEnabled={false}) and get clipped off the right edge. pre-wrap
+     keeps the indentation but lets lines wrap; overflow-wrap/word-break catch unbroken tokens. */
+  #c pre,#c code{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;}
+  #c pre{margin:0 0 6px;max-width:100%;}
+  /* Belt-and-braces for the same phantom-line problem sanitize() trims: an empty block or a
+     trailing <br> still reserves a line box, inflating the measured height. */
+  #c p:empty,#c div:empty,#c br:last-child{display:none;}
   .katex{font-size:1.02em;}
 </style></head>
 <body>
