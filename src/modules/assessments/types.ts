@@ -264,12 +264,37 @@ export interface ObjDetailsDTO {
 }
 
 // ── recordProctorAction (POST /objective/recordProctorAction) ──
-/** `action` values the backend currently accepts.
- *  ⚠️ BACKEND TODO: the ~21-code `proctoring_events` catalog can NOT be reported through
- *  recordProctorAction until the backend widens this enum. Until then the exam-guard SDK's
- *  other ~30 violation types (screenshot, VPN, split-screen, external display, AI apps…)
- *  are detected but NOT reportable — see ObjectiveExamScreen.onViolation. */
-export type ObjProctorAction = 'tab_switch' | 'full_screen';
+/** The canonical `proctoring_events` catalog codes (recordProctorAction handoff). The backend
+ *  takes `action` as a free string, and `proctor_event_id` is resolved from the details
+ *  catalog BY THIS CODE at runtime — so the union is the catalog, not a hand-picked subset.
+ *  Which device violations map onto which code lives in VIOLATION_PROCTOR (objectiveApi). */
+export type ObjProctorEventCode =
+  | 'fullscreenEntered'
+  | 'fullscreenExited'
+  | 'tabHidden'
+  | 'tabVisible'
+  | 'windowFocused'
+  | 'windowBlurred'
+  | 'navigationAttempted'
+  | 'copyAttempted'
+  | 'pasteAttempted'
+  | 'cutAttempted'
+  | 'rightClickAttempted'
+  | 'networkDisconnected'
+  | 'networkReconnected'
+  | 'sessionExpired'
+  | 'keyboardShortcutBlocked'
+  | 'screenCaptureAttempted'
+  | 'multiMonitorDetected'
+  | 'autoSubmitTriggered'
+  | 'warningIssued'
+  | 'monitoringStarted'
+  | 'windowResized';
+
+/** `action` sent to recordProctorAction. `tab_switch` / `full_screen` are the legacy
+ *  semantic actions (kept so the backend's tab-switch bookkeeping is unchanged); every other
+ *  event is reported under its catalog code. */
+export type ObjProctorAction = 'tab_switch' | 'full_screen' | ObjProctorEventCode;
 
 /** recordProctorAction 200 `data`.
  *  ⚠️ BACKEND TODO: unlike the SUBJECTIVE version, this does NOT return cumulative counts
@@ -325,6 +350,17 @@ export interface ObjTabSwitchDTO {
   threshold: number;
   allow_test: number; // 1 continue · 0 force-submit
 }
+
+/** `test_submission_type` sent to submitObjectiveTest. Mirrors the web student app's
+ *  handleAutoSubmit codes (and the subjective module's SubmissionType). */
+export const ObjSubmissionType = {
+  timerExpired: 1,
+  interruption: 2, // student removed by faculty / session interrupted
+  manual: 3,
+  tabSwitch: 4,
+  facultySubmitted: 5, // faculty ended the test / force-submitted over realtime
+} as const;
+export type ObjSubmissionTypeValue = (typeof ObjSubmissionType)[keyof typeof ObjSubmissionType];
 
 /** POST /testsubmission → top-level */
 export interface ObjSubmitResponseDTO {

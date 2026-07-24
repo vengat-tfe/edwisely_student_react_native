@@ -6,6 +6,7 @@
 // query promise chain — a raw throw would surface as a confusing "unknown" error).
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
+import type { ViolationType } from 'react-native-exam-guard';
 
 import { apiFor } from '@core/api';
 import { env } from '@core/config/env';
@@ -17,6 +18,7 @@ import type {
   ObjEnvelope,
   ObjProctorAction,
   ObjProctorActionResult,
+  ObjProctorEventCode,
   ObjQuestionDTO,
   ObjQuestionsDTO,
   ObjQuestionsVM,
@@ -46,13 +48,80 @@ const host = (id: string) =>
 const core = host('3zvffaau81'); // details · questions · per-answer save · final submission
 const tabswitchHost = host('w6roc55k78'); // tab-switch log
 
-/** Maps each recordProctorAction `action` to the `proctoring_events` event_code used to
- *  resolve its REQUIRED proctor_event_id. Mirrors the subjective module's PROCTOR_EVENT_CODE.
- *  ⚠️ These are the ONLY two actions the backend accepts today — see ObjProctorAction. */
-export const OBJ_PROCTOR_EVENT_CODE: Record<ObjProctorAction, string> = {
-  tab_switch: 'tabHidden',
-  full_screen: 'fullscreenExited',
+/** One reportable proctoring event: the `action` string sent to recordProctorAction plus the
+ *  `proctoring_events` event_code its REQUIRED proctor_event_id is resolved from (at runtime,
+ *  via the details catalog — ids differ per environment, never hardcode them). */
+export interface ObjProctorReport {
+  action: ObjProctorAction;
+  eventCode: ObjProctorEventCode;
+}
+
+const report = (action: ObjProctorAction, eventCode: ObjProctorEventCode): ObjProctorReport => ({
+  action,
+  eventCode,
+});
+
+/** "Student left the exam" — reported as the legacy `tab_switch` action (unchanged wire shape,
+ *  so the backend's tab-switch bookkeeping / threshold keeps working). Deduped into ONE report
+ *  per away-period by the screen. */
+const AWAY: ObjProctorReport = report('tab_switch', 'tabHidden');
+/** The catalog has no code for most device-integrity detections (VPN, USB debug, app cloner,
+ *  AI apps, overlays…) — they're reported as the generic `warningIssued` with the specific
+ *  action string, so the exact violation is still visible in the log's `action`. */
+const warn = (action: ObjProctorAction): ObjProctorReport => report(action, 'warningIssued');
+
+/**
+ * exam-guard violation → recordProctorAction report. Every ViolationType the SDK can raise is
+ * mapped, so nothing detected on device is silently dropped. A violation whose resolved
+ * event_code isn't in the test's `proctoring_events` catalog is skipped by the caller (an
+ * unknown proctor_event_id would 400).
+ */
+export const VIOLATION_PROCTOR: Record<ViolationType, ObjProctorReport> = {
+  // ── left the exam ──
+  APP_BACKGROUNDED: AWAY,
+  HOME_BUTTON_PRESSED: AWAY,
+  RECENT_APPS_PRESSED: AWAY,
+  SPLIT_SCREEN_DETECTED: AWAY,
+  // ── navigation / capture / display ──
+  BACK_BUTTON_PRESSED: report('navigationAttempted', 'navigationAttempted'),
+  SCREENSHOT_TAKEN: report('screenCaptureAttempted', 'screenCaptureAttempted'),
+  SCREEN_RECORD_STARTED: report('screenCaptureAttempted', 'screenCaptureAttempted'),
+  SCREEN_MIRROR_DETECTED: report('screenCaptureAttempted', 'screenCaptureAttempted'),
+  SCREEN_SHARING_DETECTED: report('screenCaptureAttempted', 'screenCaptureAttempted'),
+  EXTERNAL_DISPLAY_DETECTED: report('multiMonitorDetected', 'multiMonitorDetected'),
+  WIFI_DISABLED_DURING_EXAM: report('networkDisconnected', 'networkDisconnected'),
+  // ── device integrity / environment (no dedicated catalog code → warningIssued) ──
+  SUSPICIOUS_APP_FOREGROUND: warn('warningIssued'),
+  AI_APP_DETECTED: warn('warningIssued'),
+  AI_API_CALL_DETECTED: warn('warningIssued'),
+  AI_CLIPBOARD_CONTENT: warn('warningIssued'),
+  AI_ACCESSIBILITY_SERVICE: warn('warningIssued'),
+  USB_DEBUG_ENABLED: warn('warningIssued'),
+  ADB_CONNECTION_DETECTED: warn('warningIssued'),
+  DEVELOPER_OPTIONS_ENABLED: warn('warningIssued'),
+  MULTI_TOUCH_SUSPICIOUS: warn('warningIssued'),
+  DEVICE_NOT_SECURE: warn('warningIssued'),
+  VOICE_ASSISTANT_TRIGGERED: warn('warningIssued'),
+  PHONE_CALL_DETECTED: warn('warningIssued'),
+  OVERLAY_APP_DETECTED: warn('warningIssued'),
+  VPN_DETECTED: warn('warningIssued'),
+  BLUETOOTH_DEVICE_CONNECTED: warn('warningIssued'),
+  PHYSICAL_KEYBOARD_DETECTED: warn('warningIssued'),
+  MOCK_LOCATION_DETECTED: warn('warningIssued'),
+  APP_CLONER_DETECTED: warn('warningIssued'),
+  HOTSPOT_SHARING_DETECTED: warn('warningIssued'),
 };
+
+/** Lifecycle reports the screen fires itself (not violations): the guard engaging, and any
+ *  automatic submission (timer / tab-switch limit / faculty end). */
+export const PROCTOR_MONITORING_STARTED: ObjProctorReport = report(
+  'monitoringStarted',
+  'monitoringStarted',
+);
+export const PROCTOR_AUTO_SUBMIT: ObjProctorReport = report(
+  'autoSubmitTriggered',
+  'autoSubmitTriggered',
+);
 
 // Mobile device values sent to the session/submission endpoints (web uses '2'/browser).
 const DEVICE = Constants.deviceName ?? Platform.OS;
@@ -306,10 +375,13 @@ export const objectiveApi = {
    *  version already does). Until then BOTH fire on a tab switch. */
   logTabSwitch: (questionnaireId: number): Promise<ObjTabSwitchDTO> =>
     tabswitchHost
-      .post<ObjEnvelope<ObjTabSwitchDTO>>('/logTabSwitch', {
-        questionnaire_id: questionnaireId,
-        is_adaptive: 0,
-      })
+      .post<ObjEnvelope<ObjTabSwitchDTO>>(
+        '/logTabSwitch',
+        { questionnaire_id: questionnaireId, is_adaptive: 0 },
+        // This host 401s even with a freshly refreshed token; without the opt-out its
+        // second 401 ran the global logout seam and killed the running exam.
+        { skipAuthLogout: true },
+      )
       .then((res) => res.data),
 
   /** API 6 — POST /objective/recordProctorAction: append ONE proctoring event for this
@@ -321,12 +393,18 @@ export const objectiveApi = {
     proctorEventId: number,
   ): Promise<ObjProctorActionResult> =>
     core
-      .post<ObjEnvelope<ObjProctorActionResult>>('/objective/recordProctorAction', {
-        questionnaire_id: questionnaireId,
-        action,
-        proctor_event_id: proctorEventId,
-        random_test: 0,
-        adaptive_test: 0,
-      })
+      .post<ObjEnvelope<ObjProctorActionResult>>(
+        '/objective/recordProctorAction',
+        {
+          questionnaire_id: questionnaireId,
+          action,
+          proctor_event_id: proctorEventId,
+          random_test: 0,
+          adaptive_test: 0,
+        },
+        // Background telemetry — a persistent 401 must fail this call only, never end the
+        // student's session mid-exam.
+        { skipAuthLogout: true },
+      )
       .then((res) => res.data),
 };
