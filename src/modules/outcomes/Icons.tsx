@@ -28,6 +28,8 @@ const s = (d: string, c: string, sw: number): JSX.Element => (
 export const Icon = {
   x: make(p('M6 6l12 12M18 6L6 18')),
   chevronLeft: make(p('M15 6l-6 6 6 6')),
+  chevronRight: make(p('M9 6l6 6-6 6')),
+  check: make(p('M5 13l4 4L19 7')),
   arrowUp: make(p('M12 19V5M6 11l6-6 6 6')),
   arrowDown: make(p('M12 5v14M6 13l6 6 6-6')),
   minus: make(p('M5 12h14')),

@@ -56,12 +56,40 @@ const fmtWhen = (w?: string): string => {
   return `${Number(m[3])} ${MONTHS[Number(m[2]) - 1] ?? ''}`;
 };
 
-const pct = (n: number): string => `${Math.round(n)}%`;
+/**
+ * Insight-row category → urgency badge, mapping the server's raw category
+ * (e.g. "application_gap", "deep_weak") onto the web's tone labels URGENT / ATTENTION
+ * / GOOD so the card shows the same tag the web does (QA BUG_013).
+ */
+const categoryMeta = (cat?: string): { label: string; color: string; soft: string } | null => {
+  if (!cat) return null;
+  const c = cat.toLowerCase();
+  if (/urgent|critical|deep_?weak|severe/.test(c))
+    return { label: 'URGENT', color: ST.danger, soft: ST.dangerSoft };
+  if (/good|strong|steady|great|solid|top|mastered|on_?track/.test(c))
+    return { label: 'GOOD', color: ST.success, soft: ST.successSoft };
+  if (/gap|weak|declin|atten|watch|warn|risk|behind|stale|slip/.test(c))
+    return { label: 'ATTENTION', color: ST.warning, soft: ST.warningSoft };
+  // Unknown category — show it verbatim rather than hiding it.
+  return { label: cat.toUpperCase(), color: C.teal.ink, soft: C.teal.soft };
+};
 
 export const OutcomesScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const [logSrc, setLogSrc] = useState<Filter>('all');
+  // The tapped log row → its detail sheet (BUG_012). Web opens a drawer with the
+  // full status / topics / what-you-did / outcome + a jump to course insights.
+  const [selected, setSelected] = useState<ImproveLogRow | null>(null);
+  // Jump to Catch-up → Course insights for this row's subject ("See related course
+  // insights" on the web drawer). The parent navigator owns the 'catchup' route.
+  const openInsights = (csm?: number): void => {
+    setSelected(null);
+    (navigation.getParent() as { navigate: (n: string, p?: object) => void } | undefined)?.navigate(
+      'catchup',
+      { screen: 'CatchupHome', params: { insightsCsm: csm } },
+    );
+  };
   // Fetch the full log once; filter by row kind client-side so switching filters is
   // instant (no per-tab refetch). faculty = raised insights, self = catch-up tracks.
   const q = useImproveLog('all');
@@ -156,10 +184,23 @@ export const OutcomesScreen = (): JSX.Element => {
               const SI = Icon[st.icon];
               const isFaculty = l.kind === 'insight';
               const d = l.outcome_detail;
-              const hasResult = d?.before != null && d?.after != null;
-              const delta = d?.lift == null ? 0 : d.lift > 0 ? 1 : d.lift < 0 ? -1 : 0;
+              // Derive the lift from the SAME rounded before/after we display, so the
+              // sign and magnitude always agree with the numbers on screen. The server
+              // `lift` was rounded independently (20→14 showed "5%" not 6%) and could
+              // even carry the wrong sign (16→12 shown as a lift) — QA BUG_014.
+              const beforeR = d?.before != null ? Math.round(d.before) : null;
+              const afterR = d?.after != null ? Math.round(d.after) : null;
+              const hasResult = beforeR != null && afterR != null;
+              const liftPts = hasResult ? afterR - beforeR : 0;
+              const delta = liftPts > 0 ? 1 : liftPts < 0 ? -1 : 0;
+              const cat = categoryMeta(l.category);
               return (
-                <View key={`${l.kind}-${l.id}`} style={styles.card}>
+                <Touchable
+                  key={`${l.kind}-${l.id}`}
+                  accessibilityLabel={l.title}
+                  onPress={() => setSelected(l)}
+                  style={styles.card}
+                >
                   <View style={styles.cardTop}>
                     <Text style={styles.dateText}>{fmtWhen(l.when)}</Text>
                     <Text
@@ -172,6 +213,13 @@ export const OutcomesScreen = (): JSX.Element => {
                     >
                       {isFaculty ? 'Faculty' : 'Self'}
                     </Text>
+                    {cat ? (
+                      <Text
+                        style={[styles.catBadge, { color: cat.color, backgroundColor: cat.soft }]}
+                      >
+                        {cat.label}
+                      </Text>
+                    ) : null}
                     <View style={[styles.statusPill, { backgroundColor: st.soft }]}>
                       <SI size={10} color={st.color} />
                       <Text style={[styles.statusText, { color: st.color }]}>{st.label}</Text>
@@ -211,19 +259,130 @@ export const OutcomesScreen = (): JSX.Element => {
                           { color: delta > 0 ? ST.success : delta < 0 ? ST.danger : T.muted },
                         ]}
                       >
-                        {d?.lift != null
-                          ? `${delta < 0 ? 'Drop' : 'Lift'} ${d.lift > 0 ? '+' : ''}${Math.round(d.lift)}% `
-                          : ''}
-                        ({pct(d?.before as number)} → {pct(d?.after as number)})
+                        {`${delta < 0 ? 'Drop' : delta > 0 ? 'Lift' : 'No change'} ${liftPts > 0 ? '+' : ''}${liftPts}% `}
+                        ({beforeR}% → {afterR}%)
                       </Text>
                     </View>
                   ) : null}
-                </View>
+                  <View style={styles.detailHint}>
+                    <Text style={styles.detailHintText}>View details</Text>
+                    <Icon.chevronRight size={13} color={C.orange.solid} />
+                  </View>
+                </Touchable>
               );
             })}
           </View>
         )}
       </ScrollView>
+
+      <LogDetailSheet
+        row={selected}
+        onClose={() => setSelected(null)}
+        onOpenInsights={openInsights}
+      />
+    </View>
+  );
+};
+
+// Log-row detail sheet (BUG_012) — matches the web drawer: status, topics, what you
+// did, outcome, and a jump to the related course insights. Built as an absolute-fill
+// overlay (not a native Modal) so it composes with the app's root overlays.
+const LogDetailSheet = ({
+  row,
+  onClose,
+  onOpenInsights,
+}: {
+  row: ImproveLogRow | null;
+  onClose: () => void;
+  onOpenInsights: (csm?: number) => void;
+}): JSX.Element | null => {
+  const insets = useSafeAreaInsets();
+  if (!row) return null;
+  const st = LOG_STATUS[statusKeyFor(row)] ?? LOG_STATUS.pending!;
+  const SI = Icon[st.icon];
+  const isFaculty = row.kind === 'insight';
+  const d = row.outcome_detail;
+  const beforeR = d?.before != null ? Math.round(d.before) : null;
+  const afterR = d?.after != null ? Math.round(d.after) : null;
+  const hasResult = beforeR != null && afterR != null;
+  const liftPts = hasResult ? (afterR as number) - (beforeR as number) : 0;
+
+  return (
+    <View style={styles.overlay}>
+      <Touchable accessibilityLabel="Close" onPress={onClose} style={StyleSheet.absoluteFill}>
+        <View />
+      </Touchable>
+      <View style={[styles.sheet, { paddingBottom: 16 + insets.bottom }]}>
+        <View style={styles.sheetHead}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.sheetTitle}>{row.title}</Text>
+            <Text style={styles.sheetMeta}>
+              {fmtWhen(row.when)} · {isFaculty ? 'From faculty' : 'Self-practice'}
+            </Text>
+          </View>
+          <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.sheetClose}>
+            <Icon.x size={15} color={T.muted} />
+          </Touchable>
+        </View>
+
+        <ScrollView
+          style={{ flexShrink: 1 }}
+          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 12 }}
+          showsVerticalScrollIndicator={false}
+        >
+          {row.sub ? <Text style={styles.sheetSub}>{row.sub}</Text> : null}
+
+          <Text style={styles.sectionLabel}>Status</Text>
+          <View style={[styles.statusPill, styles.sheetStatus, { backgroundColor: st.soft }]}>
+            <SI size={11} color={st.color} />
+            <Text style={[styles.statusText, { color: st.color }]}>{st.label}</Text>
+          </View>
+
+          {row.topics.length > 0 ? (
+            <>
+              <Text style={styles.sectionLabel}>Topics</Text>
+              <View style={styles.chipWrap}>
+                {row.topics.map((t) => (
+                  <Text key={t.code} style={styles.topicChip}>
+                    {t.name}
+                  </Text>
+                ))}
+              </View>
+            </>
+          ) : null}
+
+          <Text style={styles.sectionLabel}>What you did</Text>
+          <Text style={styles.sheetValue}>{actionFor(row)}</Text>
+
+          {hasResult ? (
+            <>
+              <Text style={styles.sectionLabel}>Outcome</Text>
+              <Text
+                style={[
+                  styles.sheetValue,
+                  { color: liftPts < 0 ? ST.danger : liftPts > 0 ? ST.success : T.muted },
+                ]}
+              >
+                {`${liftPts < 0 ? 'Drop' : liftPts > 0 ? 'Lift' : 'No change'} ${liftPts > 0 ? '+' : ''}${liftPts}% `}
+                ({beforeR}% → {afterR}%)
+              </Text>
+            </>
+          ) : null}
+        </ScrollView>
+
+        {row.csm != null ? (
+          <View style={styles.sheetFooter}>
+            <Touchable
+              accessibilityLabel="See related course insights"
+              onPress={() => onOpenInsights(row.csm)}
+              style={styles.primaryBtn}
+            >
+              <Icon.trend size={14} color={inkOn(C.orange.solid)} />
+              <Text style={styles.primaryBtnText}>See related course insights</Text>
+            </Touchable>
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 };
@@ -303,4 +462,98 @@ const styles = StyleSheet.create({
     borderRadius: 9,
   },
   outcomeText: { flex: 1, fontSize: 12, fontFamily: FONTS.sansSemibold },
+  // Category / urgency badge on a log card (BUG_013)
+  catBadge: {
+    fontSize: 9,
+    fontFamily: FONTS.monoBold,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderRadius: 5,
+    overflow: 'hidden',
+  },
+  detailHint: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    marginTop: 9,
+    alignSelf: 'flex-end',
+  },
+  detailHintText: { fontSize: 11, fontFamily: FONTS.sansSemibold, color: C.orange.solid },
+  // Detail sheet (BUG_012)
+  overlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(18,16,14,0.4)',
+    justifyContent: 'flex-end',
+    zIndex: 40,
+  },
+  sheet: {
+    maxHeight: '80%',
+    backgroundColor: T.surface,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    overflow: 'hidden',
+  },
+  sheetHead: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 15,
+    borderBottomWidth: 1,
+    borderBottomColor: T.line,
+  },
+  sheetTitle: { fontSize: 15, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 20 },
+  sheetMeta: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 3 },
+  sheetClose: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetSub: { fontSize: 12.5, color: T.muted, lineHeight: 19, marginTop: 12 },
+  sectionLabel: {
+    fontSize: 10,
+    fontFamily: FONTS.monoBold,
+    color: T.mutedSoft,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    marginTop: 14,
+    marginBottom: 7,
+  },
+  sheetStatus: { alignSelf: 'flex-start', marginLeft: 0 },
+  sheetValue: { fontSize: 13, color: T.ink, lineHeight: 19 },
+  chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  topicChip: {
+    fontSize: 11.5,
+    fontFamily: FONTS.mono,
+    color: T.muted,
+    backgroundColor: T.surfaceAlt,
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    borderRadius: 7,
+    overflow: 'hidden',
+  },
+  sheetFooter: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: T.line,
+    backgroundColor: T.surface,
+  },
+  primaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: C.orange.solid,
+  },
+  primaryBtnText: { fontSize: 14, fontFamily: FONTS.sansSemibold, color: inkOn(C.orange.solid) },
 });

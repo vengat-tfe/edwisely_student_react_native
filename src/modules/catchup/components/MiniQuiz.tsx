@@ -35,11 +35,19 @@ interface Committed {
   correct: boolean;
 }
 
+/** A previously-committed answer restored from local storage (keyed by ref_id). */
+export interface SavedAnswer {
+  optionId: number;
+  correctOptionId: number | null;
+  correct: boolean;
+}
+
 export const MiniQuiz = ({
   questions,
   tone,
   ctaLabel,
   readOnly,
+  savedAnswers,
   onCommit,
   onComplete,
 }: {
@@ -48,6 +56,14 @@ export const MiniQuiz = ({
   ctaLabel: string;
   /** A reopened, already-scored step — everything is pre-revealed, no commits. */
   readOnly?: boolean;
+  /**
+   * Answers committed in an earlier (unfinalized) visit, restored from local storage
+   * keyed by ref_id. The server locks each answer on submit but getTrack doesn't echo
+   * it back until the whole step is finalized, so without this a re-entry would restart
+   * at Q1 and re-submitting a locked ref returns a 409 (QA BUG_010/011). Seeding from
+   * here resumes at the first unanswered question and never re-submits a locked answer.
+   */
+  savedAnswers?: Record<number, SavedAnswer>;
   /**
    * Commit one answer (POST /submitAnswer). Resolves with the revealed key for THAT
    * question. Rejects on network/other errors (the option stays unlocked to retry).
@@ -62,11 +78,22 @@ export const MiniQuiz = ({
     optionId == null ? -1 : q.options.findIndex((o) => o.id === optionId);
   const answeredCorrectIdx = (q: QuizItem): number => q.options.findIndex((o) => o.correct);
 
-  // Committed results, prefilled for questions the payload already marks answered.
-  const [committed, setCommitted] = useState<Record<number, Committed>>(() => {
+  // Committed results, prefilled for questions already answered — either the payload
+  // marks them answered (a done step reopened in review) or we saved the pick locally
+  // in an earlier unfinalized visit (BUG_010/011).
+  const [committed] = useState<Record<number, Committed>>(() => {
     const init: Record<number, Committed> = {};
     questions.forEach((q, i) => {
-      if (q.chosenOptionId != null) {
+      const sa = savedAnswers?.[q.refId];
+      if (sa != null) {
+        const chosenIdx = idxOfOption(q, sa.optionId);
+        const correctIdx = idxOfOption(q, sa.correctOptionId);
+        init[i] = {
+          chosenIdx,
+          correctIdx: correctIdx > -1 ? correctIdx : null,
+          correct: sa.correct,
+        };
+      } else if (q.chosenOptionId != null) {
         const chosenIdx = idxOfOption(q, q.chosenOptionId);
         const correctIdx = answeredCorrectIdx(q);
         init[i] = {
@@ -78,18 +105,24 @@ export const MiniQuiz = ({
     });
     return init;
   });
+  const [live, setLive] = useState<Record<number, Committed>>({});
+  const committedAll = { ...committed, ...live };
   // The (uncommitted) selection for the current question.
   const [sel, setSel] = useState<Record<number, number>>({});
   const [committing, setCommitting] = useState(false);
-  const [qi, setQi] = useState(0);
+  // Resume at the first question that isn't already answered (BUG_010).
+  const [qi, setQi] = useState(() => {
+    const firstOpen = questions.findIndex((_, i) => committed[i] == null);
+    return firstOpen === -1 ? Math.max(0, questions.length - 1) : firstOpen;
+  });
   const [finished, setFinished] = useState(
-    () => questions.length > 0 && questions.every((q) => q.chosenOptionId != null),
+    () => questions.length > 0 && questions.every((_, i) => committed[i] != null),
   );
 
   const total = questions.length;
-  const score = Object.values(committed).filter((c) => c.correct).length;
+  const score = Object.values(committedAll).filter((c) => c.correct).length;
   const qq = questions[qi]!;
-  const done = committed[qi]; // committed → revealed + locked
+  const done = committedAll[qi]; // committed → revealed + locked
   const chosen = done ? done.chosenIdx : sel[qi];
   const isRevealed = done != null;
 
@@ -100,7 +133,7 @@ export const MiniQuiz = ({
     setCommitting(true);
     onCommit(qq, optionId)
       .then((r) => {
-        setCommitted((c) => ({
+        setLive((c) => ({
           ...c,
           [qi]: {
             chosenIdx: chosen,
@@ -158,7 +191,7 @@ export const MiniQuiz = ({
         </View>
         <View style={{ gap: 7 }}>
           {questions.map((q, i) => {
-            const c = committed[i];
+            const c = committedAll[i];
             const ok = !!c?.correct;
             const chosenText =
               c != null && c.chosenIdx > -1 ? q.options[c.chosenIdx]?.text : undefined;

@@ -14,12 +14,13 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 
-import { isOfflineError } from '@core/api';
+import { ApiError, isOfflineError } from '@core/api';
 import { ErrorState, Loader, Touchable } from '@core/components';
+import { storage } from '@core/storage';
 import { hideLoader, showAlert, showLoader, showToast } from '@core/utils';
 
 import { Celebration } from '../Celebration';
-import { MiniQuiz, type QuizItem } from '../components/MiniQuiz';
+import { MiniQuiz, type QuizItem, type SavedAnswer } from '../components/MiniQuiz';
 import { NotesPanel } from '../components/NotesPanel';
 import { PrimaryButton, Ring } from '../components';
 import { Icon } from '../Icons';
@@ -32,10 +33,31 @@ import type { CatchupStackParamList } from '../types';
 type Nav = NativeStackNavigationProp<CatchupStackParamList>;
 type Rt = RouteProp<CatchupStackParamList, 'TrackRunner'>;
 
+// A dropped/flapping connection surfaces as one of these kinds (no HTTP response).
+const CONN_KINDS = new Set<string>(['offline', 'network', 'timeout']);
+const isConnErr = (e: unknown): boolean => e instanceof ApiError && CONN_KINDS.has(e.kind);
+
 /** Server error message (carried in ApiError.details for in-body errors). */
 const errText = (e: unknown): string => {
+  // A network flap has no server `details`, so the old path fell through to the
+  // generic "Something went wrong" — and did so on every retry, which read as the
+  // app spamming errors during a reconnect (QA BUG_009). Give it one clear message.
+  if (isConnErr(e)) return 'Connection lost — check your internet and try again.';
   const d = (e as { details?: unknown })?.details;
   return typeof d === 'string' && d ? d : 'Something went wrong — please try again';
+};
+
+// Throttle connectivity alerts so a burst of failures during a reconnect doesn't
+// re-pop the same popup over and over (QA BUG_009). Non-connectivity errors always show.
+let lastConnAlertAt = 0;
+const alertError = (e: unknown): void => {
+  if (isOfflineError(e)) return; // the global offline alert already fired
+  if (isConnErr(e)) {
+    const now = Date.now();
+    if (now - lastConnAlertAt < 4000) return;
+    lastConnAlertAt = now;
+  }
+  showAlert(errText(e));
 };
 
 /**
@@ -59,6 +81,35 @@ const htmlToText = (s: string): string =>
     .trim();
 
 const READ_META = TRACK_STEP_KINDS.read!;
+
+// ── Local per-question answer cache (BUG_010/011) ────────────────────
+// submitAnswer locks each answer server-side the moment it's given, but getTrack
+// doesn't echo the pick back until the whole step is finalized. So on a mid-step
+// re-entry the questions would render blank (restart at Q1) and re-submitting a
+// locked ref returns a 409 ("already answered"). We mirror each committed answer
+// to MMKV keyed by track+step+ref so a re-entry resumes exactly where it left off.
+const answersKey = (trackId: number, stepId: number): string =>
+  `catchup.answers.${trackId}.${stepId}`;
+const loadSavedAnswers = (trackId: number, stepId: number): Record<number, SavedAnswer> =>
+  storage.getObject<Record<number, SavedAnswer>>(answersKey(trackId, stepId)) ?? {};
+const persistAnswer = (
+  trackId: number,
+  stepId: number,
+  refId: number,
+  answer: SavedAnswer,
+): void => {
+  const cur = loadSavedAnswers(trackId, stepId);
+  cur[refId] = answer;
+  storage.setObject(answersKey(trackId, stepId), cur);
+};
+const clearSavedAnswers = (trackId: number, stepId: number): void =>
+  storage.remove(answersKey(trackId, stepId));
+
+/** True when a server error is the "already answered" 409 (a locked ref re-submitted). */
+const isAlreadyAnswered = (e: unknown): boolean => {
+  const d = (e as { details?: unknown })?.details;
+  return typeof d === 'string' && /already\s+answered/i.test(d);
+};
 
 export const TrackRunnerScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
@@ -94,6 +145,8 @@ export const TrackRunnerScreen = (): JSX.Element => {
   // background, auto-open the next step (matching the web's auto-advance).
   const finishStep = (stepId: number, progress?: StepProgress): void => {
     setDoneLocal((d) => (d.includes(stepId) ? d : [...d, stepId]));
+    // Step is finalized — the server now owns its answers; drop the local resume cache.
+    clearSavedAnswers(trackId, stepId);
     if (progress?.summary) setRecheckSummary(progress.summary);
     void qc.invalidateQueries({ queryKey: catchupKeys.track(trackId) });
     void qc.invalidateQueries({ queryKey: catchupKeys.tracks() });
@@ -112,9 +165,7 @@ export const TrackRunnerScreen = (): JSX.Element => {
         void qc.invalidateQueries({ queryKey: ['outcomes'] });
         setCelebrate(r);
       })
-      .catch((e) => {
-        if (!isOfflineError(e)) showAlert(errText(e));
-      })
+      .catch(alertError)
       .finally(hideLoader);
   };
 
@@ -165,6 +216,23 @@ export const TrackRunnerScreen = (): JSX.Element => {
             {runner ? runner.title : `Track #${trackId}`}
           </Text>
         </View>
+        {/* Track progress bar — like the web runner's top bar beside "Notes" (QA BUG_005). */}
+        {runner && steps.length > 0 ? (
+          <View
+            accessibilityLabel={`${completed} of ${steps.length} steps done`}
+            style={styles.hProgress}
+          >
+            <View
+              style={[
+                styles.hProgressFill,
+                {
+                  width: `${Math.round((completed / steps.length) * 100)}%`,
+                  backgroundColor: tone.solid,
+                },
+              ]}
+            />
+          </View>
+        ) : null}
         {/* QA: per-track notes, like the web runner's "Notes" panel. */}
         {runner ? (
           <Touchable
@@ -414,9 +482,7 @@ const StepDetail = ({
         showToast(r.score_pct != null ? `Scored ${Math.round(r.score_pct)}% — saved` : doneToast);
         onFinish(step.id, r);
       })
-      .catch((e) => {
-        if (!isOfflineError(e)) showAlert(errText(e));
-      })
+      .catch(alertError)
       .finally(hideLoader);
   };
 
@@ -441,10 +507,23 @@ const StepDetail = ({
         ref_table: item.refTable,
         option_id: optionId,
       })
-      .then((r) => ({ correctOptionId: r.correct_option_id, correct: r.correct }))
+      .then((r) => {
+        // Mirror the locked answer locally so a mid-step re-entry resumes here
+        // instead of restarting at Q1 / re-submitting (BUG_010/011).
+        persistAnswer(trackId, step.id, item.refId, {
+          optionId,
+          correctOptionId: r.correct_option_id,
+          correct: r.correct,
+        });
+        return { correctOptionId: r.correct_option_id, correct: r.correct };
+      })
       .catch((e) => {
-        if (!isOfflineError(e)) showAlert(errText(e));
-        throw e; // keep the option unlocked so the student can retry
+        // The ref is already locked server-side (answered in a prior session whose
+        // local cache was cleared). Don't leave the student stuck on a 409 — accept
+        // it as committed and move on rather than blocking navigation (BUG_011).
+        if (isAlreadyAnswered(e)) return { correctOptionId: null, correct: false };
+        alertError(e);
+        throw e; // network/other: keep the option unlocked so the student can retry
       });
 
   // CR: answers are already saved per-question, so finalize needs no responses.
@@ -464,6 +543,10 @@ const StepDetail = ({
       'Saved',
     );
   };
+
+  // Answers committed in an earlier unfinalized visit (BUG_010/011). Read once per
+  // step so re-entry resumes at the first unanswered question.
+  const savedAnswers = useMemo(() => loadSavedAnswers(trackId, step.id), [trackId, step.id]);
 
   const quizItems: QuizItem[] = useMemo(
     () =>
@@ -510,6 +593,13 @@ const StepDetail = ({
           <Text style={styles.detailTitle} numberOfLines={1}>
             {step.title}
           </Text>
+          {/* The topic's gap/standing line, below the title — like the web runner
+              (QA BUG_005). The backend fills `blurb` with the per-topic context. */}
+          {step.blurb ? (
+            <Text style={styles.detailSub} numberOfLines={2}>
+              {step.blurb}
+            </Text>
+          ) : null}
         </View>
       </View>
 
@@ -541,7 +631,8 @@ const StepDetail = ({
             </View>
           ) : (
             <Text style={styles.leadText}>
-              Answer all {quizItems.length} questions, then submit — the server scores the set.
+              Answer all {quizItems.length} questions to finish this set. Each answer is saved as
+              you go, and your score appears once you submit.
             </Text>
           )}
           {quizItems.length > 0 ? (
@@ -550,6 +641,7 @@ const StepDetail = ({
               tone={tone}
               ctaLabel={quizCta}
               readOnly={readOnly}
+              savedAnswers={savedAnswers}
               onCommit={commitAnswer}
               onComplete={finalizeQuiz}
             />
@@ -733,6 +825,15 @@ const styles = StyleSheet.create({
   },
   hTitle: { fontFamily: FONTS.serif, fontSize: 19, color: T.ink, lineHeight: 22 },
   hSub: { fontSize: 11.5, color: T.muted, marginTop: 2 },
+  hProgress: {
+    width: 72,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: T.line,
+    overflow: 'hidden',
+    marginRight: 4,
+  },
+  hProgressFill: { height: '100%', borderRadius: 3 },
   notesBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -813,6 +914,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
   },
   detailTitle: { fontSize: 15, fontFamily: FONTS.sansBold, color: T.ink, marginTop: 1 },
+  detailSub: { fontSize: 11.5, color: T.muted, lineHeight: 16, marginTop: 3 },
   readPara: { fontSize: 14.5, color: T.ink, lineHeight: 25 },
   resourceLabel: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: T.mutedSoft },
   // read-step pager (functionality from the web runner — no prototype UI existed)
