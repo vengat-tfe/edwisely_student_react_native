@@ -100,7 +100,9 @@ export const PracticeHomeScreen = (): JSX.Element => {
     courses.forEach((c) => m.set(c.csm, c));
     return m;
   }, [courses]);
-  const subjectName = (csm: number): string => subjectByCsm.get(csm)?.name ?? `Subject ${csm}`;
+  // getQuizzes can reference a csm that getCourses doesn't return (unenrolled / dropped / remapped
+  // subject), so there's no name to join. Show "Others" rather than leaking the raw id.
+  const subjectName = (csm: number): string => subjectByCsm.get(csm)?.name ?? 'Others';
   const toneFor = (csm: number): Tone => {
     const i = courses.findIndex((c) => c.csm === csm);
     return COURSE_TONES[(i < 0 ? 0 : i) % COURSE_TONES.length]!;
