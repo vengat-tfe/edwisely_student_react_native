@@ -252,9 +252,14 @@ export function WallScreen(): JSX.Element {
     }
     if (a.featureId === 4) {
       // Coding assessment. start/resume → instructions/test flow; view_results → results screen.
+      // `attempted` rides along for Instructions — its own getTestDetails call has an
+      // `already_started` field, but it's shown up out of sync with this wall's own
+      // attempted/button_phase, so Instructions ORs both rather than trusting one alone.
       parent?.navigate('coding-assessment', {
         screen: viewResults ? 'CodingAssessmentResult' : 'CodingAssessmentInstructions',
-        params: { id: String(a.activityId) },
+        params: viewResults
+          ? { id: String(a.activityId) }
+          : { id: String(a.activityId), attempted: a.attempted },
       });
       return;
     }
