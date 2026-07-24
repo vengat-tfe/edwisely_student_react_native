@@ -7,6 +7,7 @@ import { CodingAssessmentInstructionsScreen } from './screens/CodingAssessmentIn
 import { CodingAssessmentListScreen } from './screens/CodingAssessmentListScreen';
 import { CodingAssessmentResultProblemScreen } from './screens/CodingAssessmentResultProblemScreen';
 import { CodingAssessmentResultScreen } from './screens/CodingAssessmentResultScreen';
+import { CodingAssessmentSubmittedScreen } from './screens/CodingAssessmentSubmittedScreen';
 import { CodingAssessmentTestScreen } from './screens/CodingAssessmentTestScreen';
 import type { CodingAssessmentStackParamList } from './types';
 
@@ -29,6 +30,11 @@ export const CodingAssessmentNavigator = (): JSX.Element => {
       <Stack.Screen
         name="CodingAssessmentTest"
         component={CodingAssessmentTestScreen}
+        options={{ headerShown: false, gestureEnabled: false }}
+      />
+      <Stack.Screen
+        name="CodingAssessmentSubmitted"
+        component={CodingAssessmentSubmittedScreen}
         options={{ headerShown: false, gestureEnabled: false }}
       />
       <Stack.Screen

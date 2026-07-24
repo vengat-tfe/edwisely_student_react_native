@@ -892,13 +892,23 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     };
   }, [dispatch]);
 
-  // Auto-navigate when timer hits 0
+  // Auto-navigate when timer hits 0 — Submitted, not Results, same as a manual
+  // finish (mirrors stu-curiosity-assessment's flow). Reads counts off `session.
+  // results` (sized to the problem count from initSession) rather than `test`,
+  // which isn't guaranteed loaded yet this early in the render.
   useEffect(() => {
     if (session?.autoSubmitted) {
       if (timerRef.current) clearInterval(timerRef.current);
-      navigation.replace('CodingAssessmentResult', { id });
+      codingAssessmentApi
+        .updateTestSubmissionType(session.numericTestId, 'timeout_submission')
+        .catch(() => {});
+      navigation.replace('CodingAssessmentSubmitted', {
+        id,
+        submittedCount: session.results.filter((r) => r?.submitted).length,
+        totalCount: session.results.length,
+      });
     }
-  }, [session?.autoSubmitted, navigation, id]);
+  }, [session?.autoSubmitted, session?.numericTestId, session?.results, navigation, id]);
 
   if (isLoading || !session) {
     return (
@@ -940,8 +950,15 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   }
 
   const handleSwitchLang = (lang: Language) => {
-    const starter = prob.starter?.[lang] ?? '';
-    liveCodeRef.current = starter;
+    // Flush the buffer for the language we're leaving so it's saved into
+    // session.codes[pi][selectedLang] (setCode writes to whatever `langs[pi]`
+    // still is, so this must dispatch BEFORE setLang below) — otherwise
+    // switching away lost whatever was typed and hadn't hit Run/Submit yet.
+    dispatch(setCode({ pi, code: liveCodeRef.current }));
+    // Restore this problem's own saved code for the target language, if any,
+    // instead of always resetting to the starter template.
+    const nextCode = session.codes[pi]?.[lang] ?? prob.starter?.[lang] ?? '';
+    liveCodeRef.current = nextCode;
     dispatch(setLang({ pi, lang }));
   };
 
@@ -1133,7 +1150,16 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
 
   const handleFinish = () => {
     if (timerRef.current) clearInterval(timerRef.current);
-    navigation.replace('CodingAssessmentResult', { id });
+    codingAssessmentApi
+      .updateTestSubmissionType(session.numericTestId, 'user_submission')
+      .catch(() => {});
+    // Submitted, not Results — the student goes to Results via Activity Wall once
+    // grading is actually done (mirrors stu-curiosity-assessment's flow).
+    navigation.replace('CodingAssessmentSubmitted', {
+      id,
+      submittedCount,
+      totalCount: test.problems.length,
+    });
   };
 
   // Point the stable wrappers at this render's handlers so the memoized editor never
@@ -1419,8 +1445,14 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
                 <Touchable
                   onPress={() => {
                     setEndSheetOpen(false);
+                    codingAssessmentApi
+                      .updateTestSubmissionType(session.numericTestId, 'interrupted_submission')
+                      .catch(() => {});
                     dispatch(clearSession());
-                    navigation.goBack();
+                    // getParent()?.goBack() (not goBack()), which only pops within this
+                    // module's own stack and lands back on Instructions instead of
+                    // leaving the module — same fix as CodingAssessmentResultScreen (SGC-19).
+                    navigation.getParent()?.goBack();
                   }}
                   style={[sheetStyles.ghostBtn, { borderColor: 'rgba(216,58,42,0.35)' }]}
                 >
