@@ -5,7 +5,7 @@
 // non-endpoint bits left are the header gamification (xp/level/streak/rank), which are zeroed
 // out and the points pill removed. Momentum + resume were removed from the design.
 import type {
-  ChallengeItem,
+  ChallengesDeck,
   ClassSlot,
   Course,
   FacultyItem,
@@ -90,7 +90,7 @@ interface RawPlanner {
     created_at?: string;
   }[];
 }
-interface RawChallengeQ {
+interface RawCodingQ {
   title: string;
   difficulty: string;
   xp: number;
@@ -101,9 +101,21 @@ interface RawChallengeQ {
   subcategory?: string;
   description?: string;
 }
+// Aptitude "question of the day" has a different (MCQ) shape.
+interface RawAptitudeQ {
+  name: string;
+  question_type?: string;
+  level?: number;
+  is_answered?: number; // 0/1
+}
+interface RawChallengeTab<Q> {
+  tab_label?: string;
+  frequency?: string; // 'daily' | 'weekly'
+  question: Q | null;
+}
 interface RawChallenges {
-  aptitude: { question: RawChallengeQ | null };
-  coding: { question: RawChallengeQ | null };
+  aptitude: RawChallengeTab<RawAptitudeQ>;
+  coding: RawChallengeTab<RawCodingQ>;
 }
 
 // ── Mappers: raw API → existing view-model types ──
@@ -204,6 +216,49 @@ const mapPeers = (raw: RawPeer[]): Peer[] =>
     claps: r.reactions,
   }));
 
+// Due label for a task row (e.g. "Today · 12:00 AM" / "Today · Morning" / "24 Jul"). Mirrors the
+// Planner module's taskLabel: time_of_day enum wins, else the precise time from due_datetime.
+const MONTHS3 = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+const relDayLabel = (datePart: string): string => {
+  const [y, m, d] = datePart.split('-').map(Number);
+  if (y == null || m == null || d == null) return '';
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const diff = Math.round((new Date(y, m - 1, d).getTime() - startOfToday.getTime()) / 86400000);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Tomorrow';
+  if (diff === -1) return 'Yesterday';
+  return `${d} ${MONTHS3[m - 1]}`;
+};
+const to12h = (hhmm: string): string => {
+  const [h, m] = hhmm.split(':').map(Number);
+  const hr = h ?? 0;
+  return `${((hr + 11) % 12) + 1}:${String(m ?? 0).padStart(2, '0')} ${hr < 12 ? 'AM' : 'PM'}`;
+};
+const dueLabelOf = (due: string | null | undefined, tod: string | null | undefined): string => {
+  const rawDate = due ? due.substring(0, 10) : null;
+  const hasDate = !!rawDate && rawDate !== '0000-00-00';
+  const timePart = due && due.length >= 16 ? due.substring(11, 16) : null;
+  const cap = (s: string): string => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
+  if (tod) return hasDate ? `${relDayLabel(rawDate!)} · ${cap(tod)}` : cap(tod);
+  if (hasDate)
+    return timePart ? `${relDayLabel(rawDate!)} · ${to12h(timePart)}` : relDayLabel(rawDate!);
+  return timePart ? to12h(timePart) : '';
+};
+
 const mapPlanner = (raw: RawPlanner): PlanData => {
   const g = raw.goals?.[0];
   return {
@@ -215,21 +270,41 @@ const mapPlanner = (raw: RawPlanner): PlanData => {
       title: t.title,
       self: false, // API doesn't flag self vs faculty tasks yet
       done: t.is_completed === 1,
+      due: dueLabelOf(t.due_datetime, t.time_of_day),
     })),
   };
 };
 
-const mapChallenge = (raw: RawChallenges): ChallengeItem => {
-  const isCoding = !!raw.coding?.question;
-  const q = raw.coding?.question ?? raw.aptitude?.question;
+const codingMeta = (q: RawCodingQ): string => {
+  const bits = ['Coding', `+${q.xp} XP`, `${q.solved_count ?? 0} solved`];
+  if ((q.days_left ?? 0) > 0) bits.push(`${q.days_left}d left`);
+  return bits.join(' · ');
+};
+// Both tabs (Aptitude/daily · Coding/weekly), each with its question or none — matches web.
+const mapChallenge = (raw: RawChallenges): ChallengesDeck => {
+  const apt = raw.aptitude ?? { question: null };
+  const cod = raw.coding ?? { question: null };
+  const aq = apt.question;
+  const cq = cod.question;
   return {
-    title: q?.title ?? '',
-    kind: isCoding ? 'Coding' : 'Aptitude',
-    xp: q?.xp ?? 0,
-    difficulty: q?.difficulty ?? '',
-    daysLeft: q?.days_left ?? 0,
-    solved: q?.solved_count ?? 0,
-    answered: q?.is_answered ?? false,
+    aptitude: {
+      label: apt.tab_label || 'Aptitude',
+      frequency: apt.frequency || 'daily',
+      hasQuestion: !!aq,
+      title: aq?.name ?? '',
+      badge: aq?.question_type ?? '',
+      meta: '',
+      answered: !!aq?.is_answered,
+    },
+    coding: {
+      label: cod.tab_label || 'Coding',
+      frequency: cod.frequency || 'weekly',
+      hasQuestion: !!cq,
+      title: cq?.title ?? '',
+      badge: cq?.difficulty ?? '',
+      meta: cq ? codingMeta(cq) : '',
+      answered: !!cq?.is_answered,
+    },
   };
 };
 
@@ -385,6 +460,7 @@ interface RawCourse {
   subject_code: string | null;
   units_count: number;
   topics_count: number;
+  college_account_details?: { college_account_id: number | null; faculty_name: string | null }[];
   stats: { participation: number; performance: number; course_completion_percentage: number };
 }
 const gradeFromPerf = (p: number): string =>
@@ -410,7 +486,10 @@ const mapCourses = (rows: RawCourse[]): Course[] =>
     name: stripSubjectCode(r.subject_name ?? ''),
     // course_completion_percentage drives the ring; performance → an indicative grade.
     progress: Math.round(r.stats?.course_completion_percentage ?? 0),
-    next: `${r.units_count} units · ${r.topics_count} topics`,
+    // Faculty name (first assigned, non-empty) — replaces the units/topics line to match web.
+    faculty:
+      (r.college_account_details ?? []).map((a) => (a?.faculty_name ?? '').trim()).find((n) => n) ??
+      '',
     grade: gradeFromPerf(r.stats?.performance ?? 0),
     rank: i + 1,
   }));
@@ -423,14 +502,39 @@ interface RawTimetable {
   start_time: string;
   end_time: string;
   location: string | null;
+  // Optional day/date so we can confirm a row is actually TODAY. The backend currently omits
+  // both — see isTodayClass below.
+  day?: string | number | null;
+  date?: string | null;
 }
 const CLASS_MODE: Record<string, ClassSlot['mode']> = {
   lecture: 'Lecture',
   lab: 'Lab',
   tutorial: 'Tutorial',
 };
+// Show a class only when it's confirmed to be TODAY. A row with a `date` must match today's date;
+// a row with a `day` must match today's weekday. A row with NEITHER can't be confirmed as today, so
+// it's hidden (the home section then shows the "No classes scheduled for today" empty card) —
+// matches web, which hides day-less timetable rows.
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const isTodayClass = (r: RawTimetable): boolean => {
+  const now = new Date();
+  if (r.date && String(r.date).trim()) {
+    const d = String(r.date).slice(0, 10);
+    const t = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate(),
+    ).padStart(2, '0')}`;
+    return d === t;
+  }
+  if (r.day != null && String(r.day).trim()) {
+    const s = String(r.day).trim().toLowerCase();
+    const wd = WEEKDAYS[now.getDay()]!;
+    return s === wd || s === wd.slice(0, 3) || Number(r.day) === now.getDay();
+  }
+  return false;
+};
 const mapTimetable = (rows: RawTimetable[]): ClassSlot[] =>
-  rows.map((r) => {
+  rows.filter(isTodayClass).map((r) => {
     const [h, m] = (r.start_time ?? '0:0').split(':').map((n) => Number(n));
     return {
       course: (r.subject_name ?? '').trim(),
@@ -490,8 +594,14 @@ const STAT_META: { key: string; iconKey: Kpi['iconKey']; accent?: 'orange' | 'te
   { key: 'class_rank', iconKey: 'trophy' },
   { key: 'day_streak', iconKey: 'flame', accent: 'orange' },
 ];
+// A stat is shown only when it has a real value. Attendance sends
+// `overall_attendance_percentage: null` when there's no data — hide the whole tile then (it was
+// rendering as "0%"); it reappears automatically once a number arrives. A real 0 (tasks_due /
+// day_streak) is NOT null, so those still show.
+const hasValue = (s: RawStat): boolean =>
+  s.value != null || s.overall_attendance_percentage != null || s.rank != null;
 const mapStats = (raw: RawStats): Kpi[] =>
-  STAT_META.filter((m) => raw[m.key]).map((m) => {
+  STAT_META.filter((m) => raw[m.key] && hasValue(raw[m.key]!)).map((m) => {
     const s = raw[m.key]!;
     // '%' glues to the value (e.g. "0%"); word units (tasks/days) become the sublabel.
     const symbolUnit = s.unit === '%' ? s.unit : '';
@@ -665,7 +775,7 @@ export const dashboardApi = {
     const raw = await safe(dashboardRemote.getSection<RawPlanner | null>('my_planner'), null);
     return raw ? mapPlanner(raw) : null;
   },
-  getChallenge: async (): Promise<ChallengeItem | null> => {
+  getChallenge: async (): Promise<ChallengesDeck | null> => {
     const raw = await safe(dashboardRemote.getSection<RawChallenges | null>('challenges'), null);
     return raw ? mapChallenge(raw) : null;
   },

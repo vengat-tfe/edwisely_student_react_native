@@ -100,6 +100,16 @@ const ROUTE_SECTION: Record<string, string[]> = {
   around: ['around_you'],
 };
 
+// Feature flags for not-yet-built modules — HIDDEN (not deleted) until the endpoint/module lands.
+// Flip to true to bring them back.
+const SHOW_POINTS: boolean = false; // header points/XP pill (gamification module — future)
+const SHOW_COMING_SOON_ACTIONS: boolean = false; // quick actions marked `m` (Ask AI, Discussions)
+// Home sections HIDDEN (not deleted) — mobile-only, not on web. Their render code stays in
+// renderSection; remove a key here to bring the section back.
+const HIDDEN_SECTIONS = new Set(['play_learn', 'around_you']);
+
+// Quick actions. Items marked `m` are placeholders for future modules — hidden while
+// SHOW_COMING_SOON_ACTIONS is false; when the real module exists, drop `m` and it links via go(k).
 const QUICK: { label: string; icon: IconCmp; k: string; m?: string }[] = [
   { label: 'Ask AI', icon: Icon.sparkles, k: 'ai', m: 'Ask AI tutor — coming soon' },
   { label: 'Join code', icon: Icon.chat, k: 'join' },
@@ -249,6 +259,15 @@ export const HomeScreen = (): JSX.Element => {
       (ROUTE_SECTION[target] ?? []).forEach((k) => pendingRef.current.add(k));
       (navigation.getParent() as { navigate: (n: string) => void } | undefined)?.navigate(route);
     } else showToast(msg ?? 'Coming soon');
+  };
+
+  // Weekly-goal edit (pencil) → open the Planner on its Weekly-goals tab. Editing a goal changes
+  // the planner section + stats, so mark them for the silent refetch on return.
+  const openPlannerGoals = (): void => {
+    (ROUTE_SECTION.planner ?? []).forEach((k) => pendingRef.current.add(k));
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('planner', { screen: 'PlannerHome', params: { tab: 'goals' } });
   };
 
   // Add a faculty-feed activity to My Planner (same flow as the wall's + button): create a real
@@ -436,7 +455,9 @@ export const HomeScreen = (): JSX.Element => {
 
   // ── Customize: order is server-driven; edits persist via updateDashboardLayout ──
   const effectiveOrder = localOrder ?? order;
-  const hiddenSections = ADDABLE.filter((k) => !effectiveOrder.includes(k));
+  const hiddenSections = ADDABLE.filter(
+    (k) => !effectiveOrder.includes(k) && !HIDDEN_SECTIONS.has(k),
+  );
   // Only the API-backed (ADDABLE) sections go to the backend — app-only keys (personality /
   // resume) aren't registered server-side, so sending them would 404.
   const persistReorder = (arr: string[]): void => {
@@ -570,7 +591,17 @@ export const HomeScreen = (): JSX.Element => {
           (c) => nowMin >= c.start && nowMin <= c.start + (c.mode === 'Lab' ? 100 : 50),
         );
         const focus = ongoing ?? today.find((c) => c.start > nowMin) ?? today[0];
-        if (!focus) return null;
+        // No confirmed class for today → show the empty card (matches web), not a blank gap.
+        if (!focus)
+          return (
+            <View>
+              <SubHead label="Up next" action="Timetable" onAction={() => go('timetable')} />
+              <View style={styles.emptyCard}>
+                <Icon.calendar size={22} color={T.mutedSoft} />
+                <Text style={styles.emptyText}>No classes scheduled for today</Text>
+              </View>
+            </View>
+          );
         const minsTo = focus.start - nowMin;
         const countdown = ongoing
           ? 'Happening now'
@@ -671,7 +702,7 @@ export const HomeScreen = (): JSX.Element => {
       case 'my_planner':
         if (plannerQ.isPending) return <SectionSkeleton sectionKey="my_planner" />;
         if (!plannerQ.data) return null;
-        return <PlanSection plan={plannerQ.data} go={go} />;
+        return <PlanSection plan={plannerQ.data} go={go} onEditGoal={openPlannerGoals} />;
       case 'my_courses': {
         if (coursesQ.isPending) return <SectionSkeleton sectionKey="my_courses" />;
         if (!coursesQ.data?.length) return null;
@@ -737,21 +768,24 @@ export const HomeScreen = (): JSX.Element => {
             {greeting}
             {student.first ? `, ${student.first}` : ''}.
           </Text>
-          {/* Points/XP pill — DUMMY data (no gamification endpoint yet). */}
-          <View style={styles.pointsRow}>
-            <Touchable
-              accessibilityLabel="Your points"
-              onPress={() => showToast('Points & progress — coming soon')}
-              style={styles.pointsPill}
-            >
-              <View style={styles.pointsZap}>
-                <Icon.zap size={14} color="#FFD27A" />
-              </View>
-              <Text style={styles.pointsValue}>{student.xp.toLocaleString()}</Text>
-              <Text style={styles.pointsLabel}>points</Text>
-              <Icon.chevronRight size={14} color="rgba(255,255,255,0.85)" />
-            </Touchable>
-          </View>
+          {/* Points/XP pill — DUMMY data, no gamification endpoint yet and web shows no points.
+              HIDDEN (kept in place) behind SHOW_POINTS; flip the flag to re-enable. */}
+          {SHOW_POINTS ? (
+            <View style={styles.pointsRow}>
+              <Touchable
+                accessibilityLabel="Your points"
+                onPress={() => showToast('Points & progress — coming soon')}
+                style={styles.pointsPill}
+              >
+                <View style={styles.pointsZap}>
+                  <Icon.zap size={14} color="#FFD27A" />
+                </View>
+                <Text style={styles.pointsValue}>{student.xp.toLocaleString()}</Text>
+                <Text style={styles.pointsLabel}>points</Text>
+                <Icon.chevronRight size={14} color="rgba(255,255,255,0.85)" />
+              </Touchable>
+            </View>
+          ) : null}
         </View>
 
         {/* ── Quick actions ── */}
@@ -760,7 +794,9 @@ export const HomeScreen = (): JSX.Element => {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.quickRow}
         >
-          {QUICK.map((q) => {
+          {/* Hide coming-soon placeholders (Ask AI, Discussions) — kept in QUICK, just not rendered
+              while SHOW_COMING_SOON_ACTIONS is false. Drop the `m` marker (or flip the flag) to show. */}
+          {QUICK.filter((q) => SHOW_COMING_SOON_ACTIONS || !q.m).map((q) => {
             const QI = q.icon;
             return (
               <Touchable
@@ -818,7 +854,7 @@ export const HomeScreen = (): JSX.Element => {
             </View>
           ) : null}
           {effectiveOrder
-            .filter((k) => k !== 'stats')
+            .filter((k) => k !== 'stats' && !HIDDEN_SECTIONS.has(k))
             .map((k, i, arr) => (
               <SectionSlot
                 key={k}
@@ -1119,10 +1155,14 @@ const CourseCard = ({
         <Text style={styles.courseName} numberOfLines={2}>
           {c.name}
         </Text>
-        <View style={styles.courseNext}>
-          <Icon.arrowRight size={11} color={tone.solid} />
-          <Text style={styles.courseNextText}>{c.next}</Text>
-        </View>
+        {c.faculty ? (
+          <View style={styles.courseNext}>
+            <Icon.user size={11} color={tone.solid} />
+            <Text style={styles.courseNextText} numberOfLines={1}>
+              {c.faculty}
+            </Text>
+          </View>
+        ) : null}
       </View>
     </Touchable>
   );
@@ -1339,6 +1379,15 @@ const styles = StyleSheet.create({
   },
   addChipText: { fontFamily: FONTS.sansSemibold, fontSize: 12, color: C.orange.ink },
   card: { ...card, paddingVertical: 15, paddingHorizontal: 16 },
+  // Empty state for "Up next" when there are no confirmed classes today (matches web).
+  emptyCard: {
+    ...card,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 30,
+    gap: 8,
+  },
+  emptyText: { fontSize: 12.5, color: T.mutedSoft },
   // kpi
   kpiRow: { flexDirection: 'row', gap: 9, paddingHorizontal: 0, paddingBottom: 4 },
   // flexShrink:0 (matches the prototype) — the card grows to fit value+sub+trend on one line

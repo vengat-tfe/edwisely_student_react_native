@@ -76,7 +76,8 @@ export interface Course {
   code: string;
   name: string;
   progress: number;
-  next: string;
+  /** Faculty name (first assigned faculty); '' when none — the card hides the line then. */
+  faculty: string;
   grade: string;
   rank: number;
 }
@@ -99,11 +100,34 @@ export interface ChallengeItem {
   answered: boolean;
 }
 
+// Challenges are a two-tab section (Aptitude/daily · Coding/weekly), matching web. Each tab
+// carries its own question-of-the-day/week or none (→ empty state).
+export interface ChallengeTab {
+  /** 'Aptitude' | 'Coding'. */
+  label: string;
+  /** 'daily' | 'weekly' — drives the DAILY/WEEKLY sublabel + the empty-state copy. */
+  frequency: string;
+  /** true when a question is available for this tab. */
+  hasQuestion: boolean;
+  title: string;
+  /** difficulty (coding) or question type (aptitude); '' when none. */
+  badge: string;
+  /** coding meta line ("Coding · +80 XP · 312 solved · 4d left"); '' for aptitude. */
+  meta: string;
+  answered: boolean;
+}
+export interface ChallengesDeck {
+  aptitude: ChallengeTab;
+  coding: ChallengeTab;
+}
+
 export interface PlanTask {
   id: string;
   title: string;
   self?: boolean;
   done: boolean;
+  /** Human due label, e.g. "Today · 12:00 AM" ('' when the task has no date/time). */
+  due?: string;
 }
 export interface PlanData {
   weekGoal: number;
