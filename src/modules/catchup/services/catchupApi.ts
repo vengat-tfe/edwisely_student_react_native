@@ -2,7 +2,7 @@
 // the auth/app host). Same axios instance ⇒ the student JWT is attached and the
 // {status,message,data} envelope + global error handling still apply.
 // (FRONTEND_HANDOFF — student side §S1–S7.)
-import { apiFor } from '@core/api';
+import { api, apiFor } from '@core/api';
 import { env } from '@core/config/env';
 
 import type {
@@ -10,6 +10,7 @@ import type {
   BuildTrackBody,
   CompleteResult,
   CourseInsightsData,
+  CsmUnits,
   MyTracks,
   QuestionResponse,
   StepProgress,
@@ -31,7 +32,15 @@ const DASH_BASE_URL = `https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/$
 const dash = apiFor(DASH_BASE_URL);
 
 interface CoursesEnvelope {
-  data: { courses?: { college_subject_mapping_id: number; subject_name: string }[] };
+  data: {
+    courses?: {
+      college_subject_mapping_id: number;
+      subject_name: string;
+      semester_id?: number;
+      section_id?: number;
+      college_account_details?: { college_account_id?: number }[];
+    }[];
+  };
 }
 
 const unwrap = <T>(envelope: ApiEnvelope<T>): T => envelope.data;
@@ -40,10 +49,16 @@ export const catchupApi = {
   /** The student's subjects (with csm) — GET /getCourses (v2 host), as on web. */
   getSubjects: (): Promise<Subject[]> =>
     dash.get<CoursesEnvelope>('/getCourses').then((r) =>
-      (r.data.courses ?? []).map((c) => ({
-        csm: c.college_subject_mapping_id,
-        name: c.subject_name,
-      })),
+      (r.data.courses ?? []).map((c) => {
+        const accountId = c.college_account_details?.[0]?.college_account_id;
+        return {
+          csm: c.college_subject_mapping_id,
+          name: c.subject_name,
+          semesterId: typeof c.semester_id === 'number' ? c.semester_id : null,
+          sectionId: typeof c.section_id === 'number' ? c.section_id : null,
+          accountId: typeof accountId === 'number' ? accountId : null,
+        };
+      }),
     ),
 
   /** GET /getCourseInsights?csm= — the Course insights tab for one subject. */
@@ -56,6 +71,19 @@ export const catchupApi = {
   /** S1 · GET /getWeakTopics?csm= — the weak-topic picker for one subject. */
   getWeakTopics: (csm: number): Promise<WeakTopicsData> =>
     sc.get<ApiEnvelope<WeakTopicsData>>('/getWeakTopics', { params: { csm } }).then(unwrap),
+
+  /**
+   * GET /common/vr1/getUnitsBasedOnCsmIds?csm_ids= — the "All topics" picker source
+   * (units → syllabus_groups → topics), same as the web app's All-topics tab. Lives
+   * on the DEFAULT app host (env.apiBaseUrl), not the remediation Lambda.
+   * ⚠️ Response is a BARE ARRAY (no envelope) per the practice-test handoff — normalize.
+   */
+  getAllTopics: (csm: number): Promise<CsmUnits[]> =>
+    api
+      .get<CsmUnits[] | ApiEnvelope<CsmUnits[]>>('/common/vr1/getUnitsBasedOnCsmIds', {
+        params: { csm_ids: String(csm) },
+      })
+      .then((r) => (Array.isArray(r) ? r : (r.data ?? []))),
 
   /** S2 · POST /buildTrack — build + return the runner. */
   buildTrack: (body: BuildTrackBody): Promise<TrackRunner> =>
