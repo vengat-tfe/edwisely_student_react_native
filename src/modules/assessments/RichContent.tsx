@@ -36,10 +36,24 @@ const sanitize = (html: string): string =>
     .replace(/<link[^>]*>/gi, '')
     .replace(/(?:\s|&nbsp;|<br\s*\/?>|<p[^>]*>(?:\s|&nbsp;|<br\s*\/?>)*<\/p>)+$/gi, '');
 
+/** Hard-blocks text selection/copy inside the WebView (proctoring `disable_copy_paste`).
+ *  Belt-and-braces: the wrapper is usually pointerEvents:'none' already, but that's a RN-side
+ *  guard — this stops selection even if touches DO reach the page (pointerless={false}, or a
+ *  platform quirk). CSS kills the long-press callout + selection; the listeners kill the
+ *  context menu and any copy/cut/drag that still gets through. */
+const NO_SELECT_CSS = `
+  #c,#c *{-webkit-user-select:none!important;user-select:none!important;
+          -webkit-touch-callout:none!important;}`;
+const NO_SELECT_JS = `
+    ['contextmenu','selectstart','copy','cut','dragstart','longpress'].forEach(function(t){
+      document.addEventListener(t,function(e){e.preventDefault();return false;},true);
+    });`;
+
 const buildHtml = (
   value: string,
   color: string,
   fontSize: number,
+  selectable: boolean,
 ): string => `<!DOCTYPE html><html><head>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -60,7 +74,7 @@ const buildHtml = (
   /* Belt-and-braces for the same phantom-line problem sanitize() trims: an empty block or a
      trailing <br> still reserves a line box, inflating the measured height. */
   #c p:empty,#c div:empty,#c br:last-child{display:none;}
-  .katex{font-size:1.02em;}
+  .katex{font-size:1.02em;}${selectable ? '' : NO_SELECT_CSS}
 </style></head>
 <body>
   <div id="c">${sanitize(value)}</div>
@@ -73,7 +87,7 @@ const buildHtml = (
       try{Array.prototype.forEach.call(c.getElementsByTagName('img'),function(im){im.onload=post;im.onerror=post;});}catch(e){}
       post();setTimeout(post,250);setTimeout(post,700);
     }
-    window.addEventListener('load',go);
+    window.addEventListener('load',go);${selectable ? '' : NO_SELECT_JS}
   </script>
 </body></html>`;
 
@@ -83,6 +97,8 @@ export interface RichTextProps {
   fontSize?: number;
   /** When true (default) the WebView ignores touches so a parent Touchable wins. */
   pointerless?: boolean;
+  /** false ⇒ text can't be selected/copied inside the WebView (proctoring disable_copy_paste). */
+  selectable?: boolean;
 }
 
 export const RichText = ({
@@ -90,10 +106,14 @@ export const RichText = ({
   color = T.ink,
   fontSize = 14.5,
   pointerless = true,
+  selectable = true,
 }: RichTextProps): JSX.Element => {
   const minH = Math.round(fontSize * 1.6);
   const [height, setHeight] = useState(minH);
-  const html = useMemo(() => buildHtml(value, color, fontSize), [value, color, fontSize]);
+  const html = useMemo(
+    () => buildHtml(value, color, fontSize, selectable),
+    [value, color, fontSize, selectable],
+  );
 
   const onMessage = (e: WebViewMessageEvent): void => {
     const h = Number(e.nativeEvent.data);

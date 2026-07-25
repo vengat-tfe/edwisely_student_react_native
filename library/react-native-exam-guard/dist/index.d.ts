@@ -39,7 +39,13 @@ export type ViolationType =
   | 'MOCK_LOCATION_DETECTED'
   | 'APP_CLONER_DETECTED'
   | 'HOTSPOT_SHARING_DETECTED'
-  | 'WIFI_DISABLED_DURING_EXAM';
+  | 'WIFI_DISABLED_DURING_EXAM'
+  | 'EMULATOR_DETECTED'
+  | 'APP_INTEGRITY_COMPROMISED'
+  | 'VOIP_CALL_DETECTED'
+  /** Kiosk lockdown no longer in force (unpinned / admin revoked / Guided Access ended).
+   *  metadata.reason carries the LockdownLostReason. */
+  | 'KIOSK_DISABLED';
 
 export interface Violation {
   id: string;
@@ -67,13 +73,44 @@ export interface ViolationReport {
   summary: string;
 }
 
+/** Why the exam lockdown stopped being in force.
+ *  • `UNPINNED`          — Android: student left screen-pinning; admin still granted, so the
+ *                          guard re-pins automatically (informational).
+ *  • `DEVICE_ADMIN_OFF`  — Android: admin revoked; cannot re-pin until re-granted
+ *                          (`requestExamAdmin()`).
+ *  • `GUIDED_ACCESS_OFF` — iOS: Guided Access ended. No API can restart it — instruct only. */
+export type LockdownLostReason = 'UNPINNED' | 'DEVICE_ADMIN_OFF' | 'GUIDED_ACCESS_OFF';
+
 export interface ExamGuardConfig {
   blockedApps?: string[];
   blockedDomains?: string[];
   allowBriefBackground?: boolean;
   backgroundGracePeriodMs?: number;
   autoSubmitOnViolations?: number;
+  /** SHA-256 signing-cert hashes (lowercase hex), Android only. When set, IntegrityGuard flags
+   *  APP_INTEGRITY_COMPROMISED if the installed app's signature matches none of them. */
+  expectedSignatureHashes?: string[];
+  /** Auto-reject incoming cellular calls during the exam (Android, needs the call-screening
+   *  role). Defaults to true; false = detect-and-flag only. */
+  autoRejectIncomingCalls?: boolean;
   onViolation?: (violation: Violation) => void;
+  /** Lockdown lost. Fires ONCE per episode, and again only after it has been restored.
+   *  `UNPINNED` self-heals; the other two need the student to act — block the exam UI. */
+  onLockdownLost?: (reason: LockdownLostReason) => void;
+  /** The lockdown is back in force (re-pinned / Guided Access re-enabled) — drop any
+   *  blocking UI shown for `onLockdownLost`. */
+  onLockdownRestored?: () => void;
+  /** Return true while the exam is submitting / navigating away. The kiosk guard then skips
+   *  re-pinning: on a non-Device-Owner device startLockTask() raises the system
+   *  "Screen pinning → Got it" prompt, and a prompt confirmed AFTER the exam ends would pin
+   *  the student on whatever screen came next. */
+  isExamEnding?: () => boolean;
+  /** true ⇒ engage everything EXCEPT the kiosk lock (no screen-pinning, no re-pin, no
+   *  lockdown-lost prompts). For open-book / relaxed tests. Screenshot-blocking still applies. */
+  disableKiosk?: boolean;
+  /** Every telephony state (Android, needs READ_PHONE_STATE). RINGING/OFFHOOK = call present;
+   *  IDLE = ended. Blur the exam while active, clear on IDLE. Alongside PHONE_CALL_DETECTED. */
+  onCallStateChange?: (state: 'RINGING' | 'OFFHOOK' | 'IDLE') => void;
   onForceSubmit?: (report: ViolationReport) => void;
 }
 
@@ -141,7 +178,25 @@ export interface PreFlightResult {
   failures: PreFlightFailure[];
 }
 
-export function runPreFlightCheck(): Promise<PreFlightResult>;
+export interface PreFlightOptions {
+  /** SHA-256 signing-cert hashes (lowercase hex), Android only — see
+   *  ExamGuardConfig.expectedSignatureHashes. */
+  expectedSignatureHashes?: string[];
+}
+
+export function runPreFlightCheck(options?: PreFlightOptions): Promise<PreFlightResult>;
+
+/** Open the OS Do Not Disturb / notification-policy access screen (Android only; no-op iOS).
+ *  Resolves the DND_ACCESS_MISSING pre-flight failure once granted. */
+export function requestDndAccess(): void;
+
+/** Fire the OS call-screening role request (Android only; no-op iOS). Resolves the
+ *  CALL_SCREENING_ROLE_MISSING pre-flight failure once granted. */
+export function requestCallScreeningRole(): void;
+
+/** Is Do Not Disturb / notification-policy access currently granted? (Android; iOS → true.)
+ *  Use to re-check mid-exam whether the student revoked it. */
+export function isDndAccessGranted(): Promise<boolean>;
 
 // ── Exam admin grant ──────────────────────────────────────────────────────
 

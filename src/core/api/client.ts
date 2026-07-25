@@ -22,9 +22,11 @@ import { ApiError, apiErrorFromStatus, bodyErrorStatus } from './errors';
 
 // Opt-out flag for BEST-EFFORT calls (background telemetry: proctoring logs, time-spent
 // pushes…). A 401 there still refreshes + retries, but if it STILL fails the call just
-// errors — it must never run the global logout seam. Rationale: one flaky/legacy endpoint
-// rejecting a valid token was destroying a live exam session mid-test (observed on
-// /logTabSwitch, which 401s even with a freshly refreshed token).
+// errors — it must never run the global logout seam. Rationale: one flaky endpoint rejecting
+// a valid token was destroying a live exam session mid-test (first observed on the objective
+// /logTabSwitch, which 401'd even with a freshly refreshed token; that endpoint has since been
+// removed, but the same risk applies to every background call made DURING an exam — the
+// proctoring logs and the subjective time-spent push, which all set this flag).
 declare module 'axios' {
   // eslint-disable-next-line @typescript-eslint/consistent-type-definitions
   export interface AxiosRequestConfig {
