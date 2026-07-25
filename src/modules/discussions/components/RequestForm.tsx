@@ -1,7 +1,7 @@
-// The inline "Request a new channel" form (prototype request composer): name, a
-// kind picker (Course / Club / Event), a reason, and an add-members picker with
-// live suggestions + removable chips. Owns its own draft state; hands a completed
-// payload up via onSubmit.
+// The inline "Request a new channel" form (prototype request composer): name, a kind
+// picker (Club / Event), a reason, and an add-members picker backed by the real directory
+// (live suggestions + removable chips). Owns its own draft state; hands a completed
+// payload up via onSubmit ({ members: { id, role }[] }).
 import { useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 
@@ -9,9 +9,12 @@ import { useTranslation } from '@core/i18n';
 import { Touchable } from '@core/components';
 
 import { Icon } from '../Icons';
-import { GROUP_ORDER, KIND_META } from '../constants';
+import { KIND_META, REQUEST_KINDS } from '../constants';
 import { FONTS, inkOn, PRIMARY, T } from '../theme';
-import type { ChannelKind, ChannelRequestInput } from '../types';
+import type { ChannelRequestInput, DirectoryPerson, RequestKind } from '../types';
+
+// A request's kind maps to a display kind for the icon/label (club→club, event→event).
+const kindMetaKey = (k: RequestKind): 'club' | 'event' => k;
 
 export const RequestForm = ({
   people,
@@ -19,37 +22,43 @@ export const RequestForm = ({
   onSubmit,
   onCancel,
 }: {
-  people: string[];
+  people: DirectoryPerson[];
   submitting: boolean;
   onSubmit: (input: ChannelRequestInput) => void;
   onCancel: () => void;
 }): JSX.Element => {
   const { t } = useTranslation();
   const [name, setName] = useState('');
-  const [kind, setKind] = useState<ChannelKind>('club');
+  const [kind, setKind] = useState<RequestKind>('club');
   const [reason, setReason] = useState('');
-  const [members, setMembers] = useState<string[]>([]);
+  const [members, setMembers] = useState<DirectoryPerson[]>([]);
   const [memInput, setMemInput] = useState('');
 
-  const addMember = (n: string): void => {
-    const v = n.trim();
-    if (!v || members.includes(v)) return;
-    setMembers((m) => [...m, v]);
+  const addMember = (p: DirectoryPerson): void => {
+    if (members.some((m) => m.id === p.id && m.role === p.role)) return;
+    setMembers((m) => [...m, p]);
     setMemInput('');
   };
-  const removeMember = (n: string): void => setMembers((m) => m.filter((x) => x !== n));
+  const removeMember = (p: DirectoryPerson): void =>
+    setMembers((m) => m.filter((x) => !(x.id === p.id && x.role === p.role)));
+
   const suggestions = people
     .filter(
-      (n) =>
-        !members.includes(n) &&
-        (!memInput.trim() || n.toLowerCase().includes(memInput.toLowerCase())),
+      (p) =>
+        !members.some((m) => m.id === p.id && m.role === p.role) &&
+        (!memInput.trim() || p.name.toLowerCase().includes(memInput.toLowerCase())),
     )
-    .slice(0, 4);
+    .slice(0, 5);
 
   const valid = name.trim().length > 0 && reason.trim().length > 0;
   const submit = (): void => {
     if (!valid || submitting) return;
-    onSubmit({ name: name.trim(), kind, reason: reason.trim(), members });
+    onSubmit({
+      name: name.trim(),
+      kind,
+      reason: reason.trim(),
+      members: members.map((m) => ({ id: m.id, role: m.role })),
+    });
   };
 
   return (
@@ -64,13 +73,14 @@ export const RequestForm = ({
       />
 
       <View style={styles.kindRow}>
-        {GROUP_ORDER.map((k) => {
+        {REQUEST_KINDS.map((k) => {
           const on = kind === k;
-          const KindIcon = KIND_META[k].icon;
+          const meta = KIND_META[kindMetaKey(k)];
+          const KindIcon = meta.icon;
           return (
             <Touchable
               key={k}
-              accessibilityLabel={t(KIND_META[k].labelKey)}
+              accessibilityLabel={t(meta.labelKey)}
               onPress={() => setKind(k)}
               style={[
                 styles.kindBtn,
@@ -82,7 +92,7 @@ export const RequestForm = ({
             >
               <KindIcon size={13} color={on ? PRIMARY : T.muted} />
               <Text style={[styles.kindText, { color: on ? PRIMARY : T.muted }]}>
-                {t(KIND_META[k].labelKey)}
+                {t(meta.labelKey)}
               </Text>
             </Touchable>
           );
@@ -112,10 +122,10 @@ export const RequestForm = ({
         {members.length > 0 ? (
           <View style={styles.chipWrap}>
             {members.map((m) => (
-              <View key={m} style={styles.memChip}>
-                <Text style={styles.memChipText}>{m}</Text>
+              <View key={`${m.role}-${m.id}`} style={styles.memChip}>
+                <Text style={styles.memChipText}>{m.name}</Text>
                 <Touchable
-                  accessibilityLabel={`Remove ${m}`}
+                  accessibilityLabel={`Remove ${m.name}`}
                   onPress={() => removeMember(m)}
                   style={styles.memChipX}
                 >
@@ -126,35 +136,25 @@ export const RequestForm = ({
           </View>
         ) : null}
 
-        <View style={styles.memInputRow}>
-          <TextInput
-            value={memInput}
-            onChangeText={setMemInput}
-            onSubmitEditing={() => addMember(memInput)}
-            placeholder={t('discussions.addMemberPlaceholder')}
-            placeholderTextColor={T.mutedSoft}
-            style={[styles.input, { flex: 1 }]}
-          />
-          <Touchable
-            accessibilityLabel={t('discussions.add')}
-            onPress={() => addMember(memInput)}
-            style={[styles.addBtn, { opacity: memInput.trim() ? 1 : 0.5 }]}
-          >
-            <Text style={styles.addBtnText}>{t('discussions.add')}</Text>
-          </Touchable>
-        </View>
+        <TextInput
+          value={memInput}
+          onChangeText={setMemInput}
+          placeholder={t('discussions.addMemberPlaceholder')}
+          placeholderTextColor={T.mutedSoft}
+          style={styles.input}
+        />
 
         {suggestions.length > 0 ? (
           <View style={[styles.chipWrap, { marginTop: 8 }]}>
-            {suggestions.map((n) => (
+            {suggestions.map((p) => (
               <Touchable
-                key={n}
-                accessibilityLabel={n}
-                onPress={() => addMember(n)}
+                key={`${p.role}-${p.id}`}
+                accessibilityLabel={p.name}
+                onPress={() => addMember(p)}
                 style={styles.suggestChip}
               >
                 <Icon.plus size={11} color={T.mutedSoft} />
-                <Text style={styles.suggestText}>{n}</Text>
+                <Text style={styles.suggestText}>{p.name}</Text>
               </Touchable>
             ))}
           </View>
@@ -244,17 +244,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  memInputRow: { flexDirection: 'row', gap: 7, alignItems: 'center' },
-  addBtn: {
-    borderWidth: 1,
-    borderColor: T.line,
-    backgroundColor: T.surface,
-    borderRadius: 9,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    justifyContent: 'center',
-  },
-  addBtnText: { fontFamily: FONTS.sansSemibold, fontSize: 13, color: PRIMARY },
   suggestChip: {
     flexDirection: 'row',
     alignItems: 'center',

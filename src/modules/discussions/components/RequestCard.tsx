@@ -1,11 +1,11 @@
-// A row in the "My requests" list: kind tile, name + meta, a Pending/Approved status
-// pill, and the reason blurb (prototype request card).
+// A row in the "My requests" list: kind tile, name + meta, a Pending/Approved/Rejected
+// status pill, and the reason blurb (prototype request card).
 import { StyleSheet, Text, View } from 'react-native';
 
 import { useTranslation } from '@core/i18n';
 
 import { Icon } from '../Icons';
-import { KIND_META } from '../constants';
+import { KIND_META, relativeTime } from '../constants';
 import { FONTS, ORANGE, ST, T } from '../theme';
 import type { ChannelRequest } from '../types';
 
@@ -13,8 +13,31 @@ export const RequestCard = ({ request }: { request: ChannelRequest }): JSX.Eleme
   const { t } = useTranslation();
   const kind = KIND_META[request.kind];
   const KindIcon = kind.icon;
-  const approved = request.status === 'approved';
-  const invited = request.members.length;
+  const when = relativeTime(request.createdAt);
+  const invited = request.memberCount;
+
+  const status =
+    request.status === 'approved'
+      ? {
+          soft: ST.successSoft,
+          ink: ST.success,
+          icon: <Icon.check size={10} color={ST.success} />,
+          label: t('discussions.statusApproved'),
+        }
+      : request.status === 'rejected'
+        ? {
+            soft: ST.dangerSoft,
+            ink: ST.danger,
+            icon: <Icon.x size={10} color={ST.danger} />,
+            label: t('discussions.statusRejected'),
+          }
+        : {
+            soft: ORANGE.soft,
+            ink: ORANGE.ink,
+            icon: <Icon.clock size={10} color={ORANGE.ink} />,
+            label: t('discussions.statusPending'),
+          };
+
   return (
     <View style={styles.card}>
       <View style={styles.top}>
@@ -29,26 +52,18 @@ export const RequestCard = ({ request }: { request: ChannelRequest }): JSX.Eleme
             {invited > 0
               ? t('discussions.requestMetaInvited', {
                   label: t(kind.labelKey),
-                  when: request.when,
+                  when,
                   count: invited,
                 })
-              : t('discussions.requestMeta', { label: t(kind.labelKey), when: request.when })}
+              : t('discussions.requestMeta', { label: t(kind.labelKey), when })}
           </Text>
         </View>
-        <View
-          style={[styles.statusPill, { backgroundColor: approved ? ST.successSoft : ORANGE.soft }]}
-        >
-          {approved ? (
-            <Icon.check size={10} color={ST.success} />
-          ) : (
-            <Icon.clock size={10} color={ORANGE.ink} />
-          )}
-          <Text style={[styles.statusText, { color: approved ? ST.success : ORANGE.ink }]}>
-            {approved ? t('discussions.statusApproved') : t('discussions.statusPending')}
-          </Text>
+        <View style={[styles.statusPill, { backgroundColor: status.soft }]}>
+          {status.icon}
+          <Text style={[styles.statusText, { color: status.ink }]}>{status.label}</Text>
         </View>
       </View>
-      <Text style={styles.reason}>{request.reason}</Text>
+      {request.reason ? <Text style={styles.reason}>{request.reason}</Text> : null}
     </View>
   );
 };

@@ -1,82 +1,148 @@
-// One thread post: avatar, header (name / role pill / time / pinned), the message
-// bubble (self = plum fill on the right, others = card on the left), reaction chips,
-// the inline React / Reply / Replies actions (Replies only when there are replies),
-// nested replies and the inline reply composer. React opens the parent's action sheet
-// (emoji + reply / pin / copy). Reaction counts + replies live in the parent's `posts`;
-// the reply composer's OPEN state is parent-controlled (so the sheet's Reply can open
-// it too); only the replies-expanded toggle and the reply draft are local.
-import { useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+// One message in the channel (flat chat): avatar, header (name / role pill / time /
+// edited / pinned), an optional quoted-reply block, the bubble (self = plum fill on the
+// right, others = card on the left), attachments, reaction chips and the inline
+// React / Reply actions. Deleted messages render a tombstone; system messages render a
+// centered line. Reactions/edits are applied by the parent screen (optimistic + realtime).
+import type { ReactNode } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 
 import { useTranslation } from '@core/i18n';
 import { Touchable } from '@core/components';
 
 import { Icon } from '../Icons';
-import { roleLabelKey, roleTone } from '../constants';
-import { FONTS, inkOn, ORANGE, T, TEAL, toneOf, type Tone } from '../theme';
-import type { ThreadPost, ThreadReply } from '../types';
+import { clockTime, displayRole, roleLabelKey, roleTone } from '../constants';
+import { FONTS, inkOn, ORANGE, ST, T, TEAL, toneOf, type Tone } from '../theme';
+import type { Attachment, Message } from '../types';
+import { AttachmentView } from './AttachmentView';
 import { GradientAvatar } from './common';
 
-const replyTone = (role: ThreadReply['role']): Tone => (role === 'faculty' ? TEAL : ORANGE);
+const avatarTone = (faculty: boolean): Tone => (faculty ? TEAL : ORANGE);
+
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export const MessageBubble = ({
-  post,
-  myReact,
-  onReact,
-  onSendReply,
+  message,
+  replyCount = 0,
+  repliesExpanded = false,
+  mentionNames = [],
+  compact = false,
+  compactAlignRight = false,
   onOpenActions,
-  replyOpen,
-  onRequestReply,
-  onCloseReply,
+  onToggleReaction,
+  onReply,
+  onToggleReplies,
+  onPressReplyRef,
+  onLongPress,
+  onOpenAttachment,
+  onOpenReceipts,
+  onRetry,
 }: {
-  post: ThreadPost;
-  myReact: string | undefined;
-  onReact: (emoji: string) => void;
-  onSendReply: (text: string) => void;
-  /** Open the message action sheet (emoji + reply / pin / copy) — the React button. */
+  message: Message;
+  /** How many messages reply to this one (drives the "N replies" / "Hide" toggle). */
+  replyCount?: number;
+  /** Whether this message's replies are currently expanded inline. */
+  repliesExpanded?: boolean;
+  /** Channel roster names — used to highlight "@Name" mentions (getMessages sends none). */
+  mentionNames?: string[];
+  /** Compact rendering for an inline reply — just avatar + header + bubble, no reactions /
+   *  action row / read-receipts (prototype reply style). Long-press still works. */
+  compact?: boolean;
+  /** A compact reply under an OWN parent mirrors to the right (parent-side alignment). */
+  compactAlignRight?: boolean;
+  /** Open the message action sheet (emoji + reply / copy / edit / delete). */
   onOpenActions: () => void;
-  /** Whether this post's inline reply composer is open (parent-controlled). */
-  replyOpen: boolean;
-  /** Open this post's inline reply composer — the Reply button. */
-  onRequestReply: () => void;
-  onCloseReply: () => void;
-}): JSX.Element => {
+  onToggleReaction: (emoji: string) => void;
+  onReply: () => void;
+  /** Expand / collapse the inline reply thread. */
+  onToggleReplies?: () => void;
+  /** Jump to the quoted parent (if it's loaded). */
+  onPressReplyRef?: () => void;
+  /** Long-press the bubble → contextual Edit / Copy menu. */
+  onLongPress?: () => void;
+  /** Tap an attachment → open the preview popup. */
+  onOpenAttachment?: (a: Attachment) => void;
+  /** Tap the "N/M read" line → open the read-receipts sheet (own messages with read data). */
+  onOpenReceipts?: () => void;
+  /** Retry a failed optimistic send. */
+  onRetry?: () => void;
+}): JSX.Element | null => {
   const { t } = useTranslation();
-  const [repliesOpen, setRepliesOpen] = useState(false);
-  const [replyDraft, setReplyDraft] = useState('');
 
-  const isSelf = post.role === 'self';
-  const tone = toneOf(post.tone);
-  const pill = roleTone(post.role);
-  const reactEntries = Object.entries(post.reacts).filter(([, n]) => n > 0);
-  const replies = post.replyList;
-  const rowDir = isSelf ? 'row-reverse' : 'row';
-  const alignSelf = isSelf ? 'flex-end' : 'flex-start';
+  // System line — centered pill built from system_kind + system_payload (the backend
+  // sends `content: null` for these). Nothing to say → render nothing (no empty pill).
+  if (message.isSystem) {
+    const actor = message.systemActor ?? '';
+    const subjects = message.systemSubjects.join(', ');
+    const line =
+      message.content ||
+      (message.systemKind === 'member_added'
+        ? t('discussions.sysAdded', { actor, subjects })
+        : message.systemKind === 'member_removed'
+          ? t('discussions.sysRemoved', { actor, subjects })
+          : message.systemKind === 'channel_created'
+            ? t('discussions.sysCreated', { actor })
+            : '');
+    if (!line.trim()) return null;
+    return (
+      <View style={styles.systemRow}>
+        <Text style={styles.systemText}>{line}</Text>
+      </View>
+    );
+  }
 
-  const sendReply = (): void => {
-    if (!replyDraft.trim()) return;
-    onSendReply(replyDraft.trim());
-    setReplyDraft('');
-    onCloseReply();
-    setRepliesOpen(true);
+  const role = displayRole(message.senderRole, message.isOwn);
+  const isSelf = role === 'self';
+  const tone = toneOf(isSelf ? 'orange' : 'teal');
+
+  // Highlight "@Name" / "@channel" against the roster (getMessages returns no mentions array).
+  const renderContent = (): ReactNode => {
+    const text = message.content;
+    if (!text) return null;
+    const tokens = [...new Set([...mentionNames, 'channel'].map((l) => `@${l}`))].sort(
+      (a, b) => b.length - a.length,
+    );
+    if (tokens.length === 0) return text;
+    const set = new Set(tokens);
+    const re = new RegExp(`(${tokens.map(escapeRe).join('|')})`, 'g');
+    return text.split(re).map((part, i) =>
+      set.has(part) ? (
+        <Text key={`mn-${i}`} style={isSelf ? styles.mentionSelf : styles.mention}>
+          {part}
+        </Text>
+      ) : (
+        part
+      ),
+    );
   };
+  const pill = roleTone(role);
+  // Alignment: normal messages by author (own → right); a compact reply follows its PARENT's
+  // side (replies to an own message mirror to the right), so the whole thread stays together.
+  const alignRight = compact ? compactAlignRight : isSelf;
+  const rowDir = alignRight ? 'row-reverse' : 'row';
+  const alignSelf = alignRight ? 'flex-end' : 'flex-start';
 
   return (
     <View style={[styles.root, { flexDirection: rowDir }]}>
-      <GradientAvatar initials={post.av} size={36} tone={tone} />
+      <GradientAvatar
+        initials={message.authorName.slice(0, 2).toUpperCase()}
+        size={compact ? 28 : 36}
+        tone={avatarTone(role === 'faculty')}
+      />
       <View style={[styles.content, { alignItems: alignSelf }]}>
         {/* header */}
         <View style={[styles.head, { flexDirection: rowDir }]}>
-          <Text style={styles.who}>{post.who}</Text>
+          <Text style={styles.who}>{isSelf ? t('discussions.roleYou') : message.authorName}</Text>
           {pill ? (
             <View style={[styles.headPill, { backgroundColor: pill.soft }]}>
               <Text style={[styles.headPillText, { color: pill.ink }]}>
-                {t(roleLabelKey(post.role))}
+                {t(roleLabelKey(role))}
               </Text>
             </View>
           ) : null}
-          <Text style={styles.when}>{post.when}</Text>
-          {post.pinned ? (
+          {/* Own messages show the time in the bottom status line instead (see below). */}
+          {!isSelf ? <Text style={styles.when}>{clockTime(message.createdAt)}</Text> : null}
+          {message.isEdited ? <Text style={styles.edited}>{t('discussions.edited')}</Text> : null}
+          {message.isPinned ? (
             <View style={[styles.pinnedPill, { backgroundColor: TEAL.soft }]}>
               <Icon.flag size={8} color={TEAL.solid} />
               <Text style={[styles.pinnedText, { color: TEAL.ink }]}>
@@ -86,26 +152,94 @@ export const MessageBubble = ({
           ) : null}
         </View>
 
-        {/* bubble + reaction chips */}
         <View style={styles.bubbleWrap}>
-          <View
-            style={[
-              styles.bubble,
-              isSelf
-                ? { backgroundColor: ORANGE.solid, borderTopRightRadius: 4 }
-                : {
-                    backgroundColor: T.surface,
-                    borderWidth: 1,
-                    borderColor: T.line,
-                    borderTopLeftRadius: 4,
-                  },
-            ]}
-          >
-            <Text style={[styles.bubbleText, { color: isSelf ? inkOn(ORANGE.solid) : T.ink }]}>
-              {post.body}
-            </Text>
-          </View>
-          {reactEntries.length > 0 ? (
+          {message.isDeleted ? (
+            <View style={[styles.bubble, styles.deletedBubble]}>
+              <Text style={styles.deletedText}>{t('discussions.deletedMessage')}</Text>
+            </View>
+          ) : (
+            <>
+              {/* attachments — ALWAYS above the text, even when there are several. The
+                  bottom gap applies only when text follows, so an attachment-only bubble
+                  lets the reaction chips overlap its edge (below). */}
+              {message.attachments.length > 0 ? (
+                <View
+                  style={[
+                    styles.attachments,
+                    { alignItems: alignSelf },
+                    message.content ? styles.attachmentsGap : null,
+                  ]}
+                >
+                  {message.attachments.map((a) => (
+                    <AttachmentView
+                      key={a.id}
+                      attachment={a}
+                      tone={tone}
+                      onPress={onOpenAttachment}
+                    />
+                  ))}
+                </View>
+              ) : null}
+
+              {/* text bubble (quoted reply inside + content) — below any attachments.
+                  Long-press opens the contextual Edit / Copy menu. */}
+              {message.content || (message.replyTo && !compact) ? (
+                <Touchable
+                  accessibilityLabel={message.content || t('discussions.messagePlaceholder')}
+                  onPress={() => undefined}
+                  onLongPress={onLongPress ?? (() => undefined)}
+                  style={[
+                    styles.bubble,
+                    isSelf
+                      ? { backgroundColor: ORANGE.solid, borderTopRightRadius: 4 }
+                      : {
+                          backgroundColor: T.surface,
+                          borderWidth: 1,
+                          borderColor: T.line,
+                          borderTopLeftRadius: 4,
+                        },
+                  ]}
+                >
+                  {message.replyTo && !compact ? (
+                    <Touchable
+                      accessibilityLabel={message.replyTo.authorName}
+                      onPress={onPressReplyRef ?? (() => undefined)}
+                      style={[styles.quote, isSelf ? styles.quoteSelf : styles.quoteOther]}
+                    >
+                      <Text
+                        style={[
+                          styles.quoteWho,
+                          isSelf ? styles.quoteWhoSelf : styles.quoteWhoOther,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {message.replyTo.authorName}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.quoteBody,
+                          isSelf ? styles.quoteBodySelf : styles.quoteBodyOther,
+                        ]}
+                        numberOfLines={2}
+                      >
+                        {message.replyTo.preview}
+                      </Text>
+                    </Touchable>
+                  ) : null}
+                  {message.content ? (
+                    <Text
+                      style={[styles.bubbleText, { color: isSelf ? inkOn(ORANGE.solid) : T.ink }]}
+                    >
+                      {renderContent()}
+                    </Text>
+                  ) : null}
+                </Touchable>
+              ) : null}
+            </>
+          )}
+
+          {/* reaction chips — hidden on compact reply rows */}
+          {!compact && message.reactions.length > 0 ? (
             <View
               style={[
                 styles.reactRow,
@@ -116,162 +250,103 @@ export const MessageBubble = ({
                 },
               ]}
             >
-              {reactEntries.map(([em, n]) => {
-                const mine = myReact === em;
-                return (
-                  <Touchable
-                    key={em}
-                    accessibilityLabel={`${em} ${n}`}
-                    onPress={() => onReact(em)}
-                    style={[
-                      styles.reactChip,
-                      {
-                        borderColor: mine ? ORANGE.solid : T.line,
-                        backgroundColor: mine ? ORANGE.soft : T.surface,
-                      },
-                    ]}
-                  >
-                    <Text style={[styles.reactChipText, { color: mine ? ORANGE.ink : T.muted }]}>
-                      {em} {n}
-                    </Text>
-                  </Touchable>
-                );
-              })}
+              {message.reactions.map((r) => (
+                <Touchable
+                  key={r.emoji}
+                  accessibilityLabel={`${r.emoji} ${r.count}`}
+                  onPress={() => onToggleReaction(r.emoji)}
+                  style={[
+                    styles.reactChip,
+                    {
+                      borderColor: r.mine ? ORANGE.solid : T.line,
+                      backgroundColor: r.mine ? ORANGE.soft : T.surface,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.reactChipText, { color: r.mine ? ORANGE.ink : T.muted }]}>
+                    {r.emoji} {r.count}
+                  </Text>
+                </Touchable>
+              ))}
             </View>
           ) : null}
         </View>
 
-        {/* actions — React opens the action sheet; Reply toggles the inline composer;
-            Replies expands the thread (only when there are replies) */}
-        <View style={[styles.actions, { flexDirection: rowDir }]}>
-          <Touchable
-            accessibilityLabel={t('discussions.react')}
-            onPress={onOpenActions}
-            style={styles.actionBtn}
-          >
-            <Icon.smile size={13} color={myReact ? ORANGE.solid : T.mutedSoft} />
-            <Text style={[styles.actionText, { color: myReact ? ORANGE.solid : T.mutedSoft }]}>
-              {t('discussions.react')}
-            </Text>
-          </Touchable>
-          <Touchable
-            accessibilityLabel={t('discussions.reply')}
-            onPress={() => (replyOpen ? onCloseReply() : onRequestReply())}
-            style={styles.actionBtn}
-          >
-            <Icon.reply size={13} color={replyOpen ? ORANGE.solid : T.mutedSoft} />
-            <Text style={[styles.actionText, { color: replyOpen ? ORANGE.solid : T.mutedSoft }]}>
-              {t('discussions.reply')}
-            </Text>
-          </Touchable>
-          {replies.length > 0 ? (
+        {/* actions — React opens the action sheet; Reply sets the reply target. ABOVE the
+            time/read line. Hidden on compact reply rows (long-press still works). */}
+        {!compact && !message.isDeleted && !message.pending ? (
+          <View style={[styles.actions, { flexDirection: rowDir }]}>
             <Touchable
-              accessibilityLabel={t('discussions.hide')}
-              onPress={() => setRepliesOpen((v) => !v)}
+              accessibilityLabel={t('discussions.react')}
+              onPress={onOpenActions}
               style={styles.actionBtn}
             >
-              <Icon.chat size={12} color={T.mutedSoft} />
-              <Text style={[styles.actionText, { color: T.mutedSoft }]}>
-                {repliesOpen
-                  ? t('discussions.hide')
-                  : replies.length === 1
-                    ? t('discussions.replyOne', { count: replies.length })
-                    : t('discussions.replyMany', { count: replies.length })}
-              </Text>
+              <Icon.smile size={13} color={T.mutedSoft} />
+              <Text style={styles.actionText}>{t('discussions.react')}</Text>
             </Touchable>
-          ) : null}
-        </View>
-
-        {/* replies */}
-        {repliesOpen && replies.length > 0 ? (
-          <View
-            style={[
-              styles.replies,
-              isSelf
-                ? { borderRightWidth: 2, borderRightColor: T.lineSoft, paddingRight: 6 }
-                : { borderLeftWidth: 2, borderLeftColor: T.lineSoft, paddingLeft: 6 },
-            ]}
-          >
-            {replies.map((r) => {
-              const rPill = roleTone(r.role);
-              const rSelf = r.role === 'self';
-              return (
-                <View
-                  key={r.id}
-                  style={[
-                    styles.reply,
-                    {
-                      flexDirection: isSelf ? 'row-reverse' : 'row',
-                      paddingLeft: isSelf ? 0 : 10,
-                      paddingRight: isSelf ? 10 : 0,
-                    },
-                  ]}
-                >
-                  <GradientAvatar initials={r.av} size={26} tone={replyTone(r.role)} />
-                  <View style={{ minWidth: 0, flexShrink: 1 }}>
-                    <View
-                      style={[styles.replyHead, { flexDirection: isSelf ? 'row-reverse' : 'row' }]}
-                    >
-                      <Text style={styles.replyWho}>{r.who}</Text>
-                      {rPill ? (
-                        <View style={[styles.replyPill, { backgroundColor: rPill.soft }]}>
-                          <Text style={[styles.replyPillText, { color: rPill.ink }]}>
-                            {t(roleLabelKey(r.role))}
-                          </Text>
-                        </View>
-                      ) : null}
-                      <Text style={styles.replyWhen}>{r.when}</Text>
-                    </View>
-                    <View
-                      style={[
-                        styles.replyBubble,
-                        rSelf
-                          ? { backgroundColor: ORANGE.solid }
-                          : { backgroundColor: T.surface, borderWidth: 1, borderColor: T.line },
-                      ]}
-                    >
-                      <Text
-                        style={[styles.replyText, { color: rSelf ? inkOn(ORANGE.solid) : T.ink }]}
-                      >
-                        {r.body}
-                      </Text>
-                    </View>
-                  </View>
-                </View>
-              );
-            })}
+            <Touchable
+              accessibilityLabel={t('discussions.reply')}
+              onPress={onReply}
+              style={styles.actionBtn}
+            >
+              <Icon.reply size={13} color={T.mutedSoft} />
+              <Text style={styles.actionText}>{t('discussions.reply')}</Text>
+            </Touchable>
+            {replyCount > 0 ? (
+              <Touchable
+                accessibilityLabel={t('discussions.reply')}
+                onPress={onToggleReplies ?? (() => undefined)}
+                style={styles.actionBtn}
+              >
+                <Icon.chat size={12} color={repliesExpanded ? ORANGE.solid : T.mutedSoft} />
+                <Text style={[styles.actionText, repliesExpanded ? { color: ORANGE.solid } : null]}>
+                  {repliesExpanded
+                    ? t('discussions.hide')
+                    : replyCount === 1
+                      ? t('discussions.replyOne', { count: replyCount })
+                      : t('discussions.replyMany', { count: replyCount })}
+                </Text>
+              </Touchable>
+            ) : null}
           </View>
         ) : null}
 
-        {/* inline reply composer (opened from the action sheet's Reply) */}
-        {replyOpen ? (
-          <View style={styles.composer}>
-            <Touchable
-              accessibilityLabel={t('discussions.cancel')}
-              onPress={() => {
-                setReplyDraft('');
-                onCloseReply();
-              }}
-              style={styles.composerCancel}
-            >
-              <Icon.x size={14} color={T.muted} />
-            </Touchable>
-            <TextInput
-              autoFocus
-              value={replyDraft}
-              onChangeText={setReplyDraft}
-              onSubmitEditing={sendReply}
-              placeholder={t('discussions.replyToName', { name: post.who.split(' ')[0] })}
-              placeholderTextColor={T.mutedSoft}
-              style={styles.composerInput}
-            />
-            <Touchable
-              accessibilityLabel={t('discussions.reply')}
-              onPress={sendReply}
-              style={[styles.composerSend, { opacity: replyDraft.trim() ? 1 : 0.5 }]}
-            >
-              <Icon.arrowRight size={14} color={inkOn(ORANGE.solid)} />
-            </Touchable>
+        {/* status line: time · read (own) / pending / failed — BELOW the actions.
+            Hidden on compact reply rows. */}
+        {compact ? null : message.failed ? (
+          <Touchable
+            accessibilityLabel={t('discussions.retry')}
+            onPress={onRetry ?? (() => undefined)}
+            style={styles.statusRow}
+          >
+            <Icon.x size={11} color={ST.danger} />
+            <Text style={[styles.statusText, { color: ST.danger }]}>
+              {t('discussions.sendFailed')}
+            </Text>
+          </Touchable>
+        ) : message.pending ? (
+          <View style={styles.statusRow}>
+            <Icon.clock size={11} color={T.mutedSoft} />
+            <Text style={styles.statusText}>{t('discussions.sending')}</Text>
+          </View>
+        ) : isSelf && message.readBy != null && message.totalRecipients != null ? (
+          // "time · N/M read" IS the read-receipts control (tap to open the sheet).
+          <Touchable
+            accessibilityLabel={t('discussions.readReceipts')}
+            onPress={onOpenReceipts ?? (() => undefined)}
+            style={styles.statusRow}
+          >
+            <Icon.checkCheck size={13} color={message.readBy > 0 ? TEAL.solid : T.mutedSoft} />
+            <Text style={styles.statusText}>
+              {`${clockTime(message.createdAt)} · ${t('discussions.readCount', {
+                read: message.readBy,
+                total: message.totalRecipients,
+              })}`}
+            </Text>
+          </Touchable>
+        ) : isSelf ? (
+          <View style={styles.statusRow}>
+            <Text style={styles.statusText}>{clockTime(message.createdAt)}</Text>
           </View>
         ) : null}
       </View>
@@ -282,6 +357,18 @@ export const MessageBubble = ({
 const styles = StyleSheet.create({
   root: { flexDirection: 'row', gap: 10 },
   content: { flex: 1, minWidth: 0 },
+  systemRow: { alignItems: 'center', paddingVertical: 2 },
+  systemText: {
+    fontFamily: FONTS.mono,
+    fontSize: 10.5,
+    color: T.mutedSoft,
+    textAlign: 'center',
+    backgroundColor: T.surfaceAlt,
+    paddingVertical: 4,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
   head: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 4, flexWrap: 'wrap' },
   who: { fontFamily: FONTS.sansBold, fontSize: 12.5, color: T.ink },
   headPill: { borderRadius: 4, paddingHorizontal: 6, paddingVertical: 1 },
@@ -292,6 +379,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.3,
   },
   when: { fontFamily: FONTS.mono, fontSize: 10, color: T.mutedSoft },
+  edited: { fontFamily: FONTS.mono, fontSize: 9.5, color: T.mutedSoft, fontStyle: 'italic' },
   pinnedPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -309,61 +397,51 @@ const styles = StyleSheet.create({
   bubbleWrap: { maxWidth: '90%' },
   bubble: { borderRadius: 14, paddingVertical: 11, paddingHorizontal: 13 },
   bubbleText: { fontFamily: FONTS.sans, fontSize: 13.5, lineHeight: Math.round(13.5 * 1.5) },
-  reactRow: { flexDirection: 'row', gap: 5, marginTop: -7 },
+  mention: {
+    fontFamily: FONTS.sansBold,
+    color: ORANGE.solid,
+    backgroundColor: `${ORANGE.solid}1F`,
+  },
+  mentionSelf: {
+    fontFamily: FONTS.sansBold,
+    color: '#FFFFFF',
+    backgroundColor: 'rgba(255,255,255,0.22)',
+  },
+  deletedBubble: { backgroundColor: T.surfaceAlt, borderWidth: 1, borderColor: T.line },
+  deletedText: { fontFamily: FONTS.sans, fontSize: 13, color: T.mutedSoft, fontStyle: 'italic' },
+  // Sits INSIDE the bubble and bleeds into its padding (negative margins), matching
+  // the Faculty app — so an own-message quote reads white-on-plum, not white-on-page.
+  quote: {
+    marginTop: -4,
+    marginBottom: 7,
+    marginHorizontal: -7,
+    borderLeftWidth: 3,
+    borderTopRightRadius: 7,
+    borderBottomRightRadius: 7,
+    paddingVertical: 5,
+    paddingHorizontal: 9,
+  },
+  quoteSelf: {
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    borderLeftColor: 'rgba(255,255,255,0.7)',
+  },
+  quoteOther: { backgroundColor: `${ORANGE.solid}12`, borderLeftColor: ORANGE.solid },
+  quoteWho: { fontFamily: FONTS.sansBold, fontSize: 11 },
+  quoteWhoSelf: { color: 'rgba(255,255,255,0.95)' },
+  quoteWhoOther: { color: ORANGE.ink },
+  quoteBody: { fontFamily: FONTS.sans, fontSize: 11.5, marginTop: 1, lineHeight: 15 },
+  quoteBodySelf: { color: 'rgba(255,255,255,0.8)' },
+  quoteBodyOther: { color: T.muted },
+  attachments: { gap: 6 },
+  attachmentsGap: { marginBottom: 6 },
+  // Negative top margin lifts the chips so they straddle the bubble's bottom edge — about
+  // half the chip sits on the message, half below (prototype parity).
+  reactRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginTop: -12, zIndex: 1 },
   reactChip: { borderWidth: 1, borderRadius: 999, paddingVertical: 2, paddingHorizontal: 8 },
   reactChipText: { fontFamily: FONTS.monoBold, fontSize: 11.5 },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 5 },
+  statusText: { fontFamily: FONTS.mono, fontSize: 10, color: T.mutedSoft },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 7 },
   actionBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  actionText: { fontFamily: FONTS.monoMedium, fontSize: 11.5 },
-  replies: { width: '90%', marginTop: 9, gap: 8 },
-  reply: { flexDirection: 'row', gap: 8 },
-  replyHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginBottom: 2,
-    flexWrap: 'wrap',
-  },
-  replyWho: { fontFamily: FONTS.sansBold, fontSize: 11.5, color: T.ink },
-  replyPill: { borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1 },
-  replyPillText: {
-    fontFamily: FONTS.monoBold,
-    fontSize: 8,
-    textTransform: 'uppercase',
-    letterSpacing: 0.3,
-  },
-  replyWhen: { fontFamily: FONTS.mono, fontSize: 9.5, color: T.mutedSoft },
-  replyBubble: { borderRadius: 12, paddingVertical: 8, paddingHorizontal: 11 },
-  replyText: { fontFamily: FONTS.sans, fontSize: 12.5, lineHeight: Math.round(12.5 * 1.45) },
-  composer: { width: '90%', marginTop: 9, flexDirection: 'row', gap: 8, alignItems: 'center' },
-  composerCancel: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    borderWidth: 1,
-    borderColor: T.line,
-    backgroundColor: T.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  composerInput: {
-    flex: 1,
-    borderWidth: 1,
-    borderColor: T.line,
-    borderRadius: 999,
-    paddingVertical: 8,
-    paddingHorizontal: 13,
-    fontFamily: FONTS.sans,
-    fontSize: 12.5,
-    color: T.ink,
-    backgroundColor: T.surface,
-  },
-  composerSend: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: ORANGE.solid,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  actionText: { fontFamily: FONTS.monoMedium, fontSize: 11.5, color: T.mutedSoft },
 });

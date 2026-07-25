@@ -1,190 +1,838 @@
-// A channel thread: header (channel tile + members + info), the message list with
-// reactions/replies, a bottom composer, and the channel-details overlay. Reaction and
-// reply edits are optimistic/local (seeded from the fetched thread) — the prototype's
-// interactions, ready to swap onto real mutations when the backend lands.
-import { useEffect, useRef, useState } from 'react';
-import { Dimensions, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { KeyboardAvoidingView, KeyboardEvents } from 'react-native-keyboard-controller';
+// A channel thread (flat chat): header (channel tile + info), the message list with
+// pagination-up, the bottom composer (reply / attachments / edit), and the channel-details
+// overlay. The live message array lives in local state — seeded from getMessages, then
+// mutated by optimistic sends, mutations and the realtime ROOM subscription
+// (apply-then-reconcile; a version/epoch gap re-fetches the latest page).
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Dimensions,
+  Keyboard,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
+import * as DocumentPicker from 'expo-document-picker';
 
 import { Loader, Touchable } from '@core/components';
 import { useTranslation } from '@core/i18n';
-import { showToast } from '@core/utils';
+import { useRealtimeSubscription } from '@core/realtime';
+import { showConfirm, showToast, withLoader } from '@core/utils';
+import { selectAuthProfile } from '@modules/auth';
+import { useAppSelector } from '@store/hooks';
+import { useQueryClient } from '@tanstack/react-query';
 
+import { AttachmentPreview } from '../components/AttachmentPreview';
 import { DetailsDrawer } from '../components/DetailsDrawer';
 import { MessageActionSheet } from '../components/MessageActionSheet';
 import { MessageBubble } from '../components/MessageBubble';
+import { MessageContextMenu, type ContextAnchor } from '../components/MessageContextMenu';
+import { ReadReceiptsSheet } from '../components/ReadReceiptsSheet';
 import { Icon } from '../Icons';
-import { KIND_META } from '../constants';
-import { useThread } from '../hooks/useDiscussions';
-import { SELF_INITIALS } from '../services/discussionsApi';
-import { FONTS, inkOn, PRIMARY, T, toneOf } from '../theme';
-import type { DiscussionsStackParamList, ThreadPost } from '../types';
+import { dayKey, dayLabel, KIND_META, withinEditWindow } from '../constants';
+import {
+  bumpChannelInList,
+  discussionsKeys,
+  markChannelReadInList,
+  useChannelDetail,
+  useChannelFiles,
+  useDeleteMessage,
+  useEditMessage,
+  useInitialMessages,
+  useSendMessage,
+  useToggleReaction,
+  useUploadAttachment,
+} from '../hooks/useDiscussions';
+import { DISCUSSIONS_FEATURE_ID, discussionsApi, mapAttachment } from '../services/discussionsApi';
+import { FONTS, inkOn, ORANGE, PRIMARY, T, toneOf } from '../theme';
+import type {
+  Attachment,
+  DiscussionsStackParamList,
+  EvMessageDeleted,
+  EvMessageEdited,
+  EvMessageNew,
+  EvReactionChanged,
+  EvTyping,
+  Message,
+  PickedFile,
+  Reaction,
+} from '../types';
+
+const MAX_FILES = 6;
+const MAX_SIZE = 20 * 1024 * 1024;
+const TYPING_IDLE_MS = 3000;
+
+/** "YYYY-MM-DD HH:mm:ss" for an optimistic message's created_at (server-style local time). */
+const nowServer = (): string => {
+  const d = new Date();
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+};
+
+// ── reaction patch helpers ──────────────────────────────────────────────────
+/** Toggle the CALLER's reaction (optimistic). */
+const toggleMine = (reactions: Reaction[], emoji: string): Reaction[] => {
+  const existing = reactions.find((r) => r.emoji === emoji);
+  if (existing?.mine) {
+    const count = existing.count - 1;
+    return count <= 0
+      ? reactions.filter((r) => r.emoji !== emoji)
+      : reactions.map((r) => (r.emoji === emoji ? { ...r, count, mine: false } : r));
+  }
+  if (existing)
+    return reactions.map((r) => (r.emoji === emoji ? { ...r, count: r.count + 1, mine: true } : r));
+  return [...reactions, { emoji, count: 1, mine: true }];
+};
+/** Apply ANOTHER user's reaction change (realtime echo, never touches `mine`). */
+const applyRemote = (
+  reactions: Reaction[],
+  emoji: string,
+  action: 'added' | 'removed',
+): Reaction[] => {
+  const existing = reactions.find((r) => r.emoji === emoji);
+  if (action === 'added') {
+    return existing
+      ? reactions.map((r) => (r.emoji === emoji ? { ...r, count: r.count + 1 } : r))
+      : [...reactions, { emoji, count: 1, mine: false }];
+  }
+  if (!existing) return reactions;
+  const count = existing.count - 1;
+  return count <= 0
+    ? reactions.filter((r) => r.emoji !== emoji)
+    : reactions.map((r) => (r.emoji === emoji ? { ...r, count } : r));
+};
 
 export const DiscussionThreadScreen = (): JSX.Element => {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const { params } = useRoute<RouteProp<DiscussionsStackParamList, 'DiscussionThread'>>();
-  const { channelId } = params;
+  const { channelId, channelName } = params;
+  const qc = useQueryClient();
 
-  const threadQ = useThread(channelId);
-  const [posts, setPosts] = useState<ThreadPost[]>([]);
-  const [draft, setDraft] = useState('');
-  const [myReacts, setMyReacts] = useState<Record<string, string | undefined>>({});
+  const profile = useAppSelector(selectAuthProfile);
+  const selfId = profile?.user_id ?? 0;
+  const selfName = profile?.name ?? t('discussions.roleYou');
+
+  const detailQ = useChannelDetail(channelId);
+  const initialQ = useInitialMessages(channelId);
   const [detailsVisible, setDetailsVisible] = useState(false);
-  // Action sheet + inline-reply composer are keyed by post id so the sheet's Reply
-  // can open the right bubble's composer.
-  const [sheetPostId, setSheetPostId] = useState<string | null>(null);
-  const [replyOpenId, setReplyOpenId] = useState<string | null>(null);
+  const filesQ = useChannelFiles(channelId, detailsVisible);
+
+  const sendMut = useSendMessage();
+  const editMut = useEditMessage();
+  const deleteMut = useDeleteMessage();
+  const reactMut = useToggleReaction();
+  const uploadMut = useUploadAttachment();
+
+  // Live message array (ascending) + pagination + read mark.
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [hasMoreBefore, setHasMoreBefore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [lastReadId, setLastReadId] = useState<number | null>(null);
+  // Gates the loader: the empty state must not flash after the query resolves but before
+  // the local `messages` array is seeded. False until we've seeded THIS channel.
+  const [ready, setReady] = useState(false);
+  const seededRef = useRef<number | null>(null);
+  const seededAtRef = useRef(0);
+
+  // Composer state.
+  const [draft, setDraft] = useState('');
+  const [replyTarget, setReplyTarget] = useState<Message | null>(null);
+  const [editing, setEditing] = useState<Message | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<PickedFile[]>([]);
+  // Controlled ONLY for the frame that prefills an edit — a permanently controlled
+  // selection would fight the user's own caret moves (mirrors Faculty's Composer).
+  const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(undefined);
+  const inputRef = useRef<TextInput>(null);
+
+  // Sheets.
+  const [sheetId, setSheetId] = useState<number | null>(null);
+  const [receiptsId, setReceiptsId] = useState<number | null>(null);
+  const [previewAtt, setPreviewAtt] = useState<Attachment | null>(null);
+  // Which messages have their inline reply thread expanded.
+  const [expandedReplies, setExpandedReplies] = useState<Set<number>>(new Set());
+  // Long-press context menu (Edit / Copy) anchored to the pressed bubble.
+  const [ctxId, setCtxId] = useState<number | null>(null);
+  const [ctxAnchor, setCtxAnchor] = useState<ContextAnchor | null>(null);
+  // Briefly highlights the message a reply-quote tap jumped to.
+  const [flashId, setFlashId] = useState<number | null>(null);
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Typing indicator (others).
+  const [typingNames, setTypingNames] = useState<Record<number, string>>({});
+  const typingTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
+
+  // Local archived flag (detail + realtime lifecycle events).
+  const [archived, setArchived] = useState(false);
+
+  // Scroll bookkeeping.
   const scrollRef = useRef<ScrollView>(null);
-  const idRef = useRef(0);
-  const seededRef = useRef<string | null>(null);
-  // Mirrors replyOpenId for the keyboard listener (registered once).
-  const replyOpenRef = useRef<string | null>(null);
-  replyOpenRef.current = replyOpenId;
-  // Robust reply-into-view: scroll using ACTUAL on-screen positions + the real
-  // keyboard height (from the keyboard event), so it works regardless of how the
-  // KeyboardAvoidingView resizes the layout.
-  const scrollYRef = useRef(0); // current scroll offset
-  const composerHRef = useRef(0); // main composer bar height
-  const kbHeightRef = useRef(0); // live keyboard height (0 = closed)
-  const rowRefs = useRef<Record<string, View | null>>({}); // each message block view
-  // Set only when we DO want a jump to the newest message (initial load / main send),
-  // so adding a reply mid-thread never yanks the view to the bottom.
+  const atBottomRef = useRef(true);
   const wantEndRef = useRef(false);
+  const rowY = useRef<Record<number, number>>({});
+  const rowRefs = useRef<Record<number, View | null>>({});
 
-  // Seed local posts from the fetched thread once per channel (no refetch clobber).
-  useEffect(() => {
-    if (threadQ.data && seededRef.current !== channelId) {
-      setPosts(threadQ.data.posts);
-      seededRef.current = channelId;
-      wantEndRef.current = true; // land on the latest message on first paint
-    }
-  }, [threadQ.data, channelId]);
+  const tempSeq = useRef(0);
+  const nextTempId = useCallback((): number => {
+    tempSeq.current -= 1;
+    return tempSeq.current;
+  }, []);
+  const nextClientId = useCallback(
+    (): string => `c-${selfId}-${Date.now()}-${Math.abs(nextTempId())}`,
+    [selfId, nextTempId],
+  );
 
-  // Scroll a message's reply area so the reply composer (bottom of the block) sits just
-  // above the composer bar, keeping that message's replies visible above it. Only pulls
-  // UP (delta > 0) — i.e. when the composer is hidden below the fold.
-  const focusReply = (postId: string): void => {
-    const row = rowRefs.current[postId];
-    const kb = kbHeightRef.current;
-    if (!row || kb === 0) return; // no keyboard yet → wait for keyboardDidShow
-    row.measureInWindow((_x, y, _w, h) => {
-      const screenH = Dimensions.get('window').height;
-      // The composer bar floats just above the keyboard; keep the row's bottom 12px above it.
-      const targetBottom = screenH - kb - composerHRef.current - 12;
-      const delta = y + h - targetBottom;
-      if (delta > 1) {
-        scrollRef.current?.scrollTo({ y: scrollYRef.current + delta, animated: true });
-      }
-    });
-  };
-
-  // Track keyboard state. On show: focus the open reply composer, else keep the latest
-  // messages visible above the keyboard (main composer).
-  useEffect(() => {
-    const show = KeyboardEvents.addListener('keyboardDidShow', (e) => {
-      kbHeightRef.current = e.height;
-      if (replyOpenRef.current != null) focusReply(replyOpenRef.current);
-      else scrollRef.current?.scrollToEnd({ animated: true });
-    });
-    const hide = KeyboardEvents.addListener('keyboardDidHide', () => {
-      kbHeightRef.current = 0;
-    });
-    return () => {
-      show.remove();
-      hide.remove();
-    };
+  const patch = useCallback((id: number, f: (m: Message) => Message): void => {
+    setMessages((ms) => ms.map((m) => (m.id === id ? f(m) : m)));
   }, []);
 
-  const nextId = (): string => {
-    idRef.current += 1;
-    return `local-${idRef.current}`;
-  };
+  const markRead = useCallback(
+    (upTo?: number): void => {
+      // Clear the list badge locally — the thread must NOT trigger a getChannels fetch.
+      markChannelReadInList(qc, channelId);
+      void discussionsApi.markChannelRead(channelId, upTo).catch(() => undefined);
+    },
+    [channelId, qc],
+  );
 
-  const react = (postId: string, emoji: string): void => {
-    setPosts((ps) =>
-      ps.map((p) => {
-        if (p.id !== postId) return p;
-        const prev = myReacts[postId];
-        const reacts = { ...p.reacts };
-        if (prev) {
-          reacts[prev] = Math.max(0, (reacts[prev] ?? 1) - 1);
-          if (reacts[prev] === 0) delete reacts[prev];
-        }
-        if (prev !== emoji) reacts[emoji] = (reacts[emoji] ?? 0) + 1;
-        return { ...p, reacts };
-      }),
-    );
-    setMyReacts((m) => ({ ...m, [postId]: m[postId] === emoji ? undefined : emoji }));
-  };
+  // Seed the live array from the fetched latest page. Reseed on a channel change OR when a
+  // FRESHER page arrives (reopen refetch / realtime-gap refetch) — but never mid-session
+  // (staleTime is Infinity, so `dataUpdatedAt` only advances on an intended refetch), so an
+  // optimistic/append-heavy live array is left untouched between fetches.
+  useEffect(() => {
+    const newChannel = seededRef.current !== channelId;
+    // A new channel shows the loader (not the old list / empty state) until its page seeds.
+    if (newChannel) setReady(false);
+    if (!initialQ.data) return;
+    if (!newChannel && initialQ.dataUpdatedAt <= seededAtRef.current) return;
+    setMessages(initialQ.data.messages);
+    setHasMoreBefore(initialQ.data.hasMoreBefore);
+    setLastReadId(initialQ.data.lastReadMessageId);
+    seededRef.current = channelId;
+    seededAtRef.current = initialQ.dataUpdatedAt;
+    wantEndRef.current = true;
+    setReady(true);
+    if (newChannel) markRead();
+  }, [initialQ.data, initialQ.dataUpdatedAt, channelId, markRead]);
 
-  const sendReply = (postId: string, body: string): void => {
-    setPosts((ps) =>
-      ps.map((p) =>
-        p.id === postId
-          ? {
-              ...p,
-              replyList: [
-                ...p.replyList,
-                {
-                  id: nextId(),
-                  who: t('discussions.roleYou'),
-                  av: SELF_INITIALS,
-                  role: 'self',
-                  when: t('discussions.now'),
-                  body,
-                },
-              ],
+  useEffect(() => {
+    if (detailQ.data) setArchived(detailQ.data.isArchived);
+  }, [detailQ.data]);
+
+  // ── realtime ROOM subscription ─────────────────────────────────────────────
+  const onEvent = useCallback(
+    (e: { type: string; payload: unknown }): void => {
+      switch (e.type) {
+        case 'chat.message.new': {
+          const p = e.payload as EvMessageNew;
+          setMessages((ms) => {
+            // Replace an optimistic copy (same client_msg_id) or dedupe an already-present id.
+            if (p.client_msg_id && ms.some((m) => m.clientMsgId === p.client_msg_id)) {
+              return ms.map((m) =>
+                m.clientMsgId === p.client_msg_id
+                  ? { ...m, id: p.message_id, pending: false, failed: false }
+                  : m,
+              );
             }
-          : p,
-      ),
-    );
+            if (ms.some((m) => m.id === p.message_id)) return ms;
+            const parent = p.reply_to_id != null ? ms.find((m) => m.id === p.reply_to_id) : null;
+            const incoming: Message = {
+              id: p.message_id,
+              clientMsgId: p.client_msg_id ?? null,
+              channelId: p.channel_id,
+              senderId: p.sender_id,
+              senderRole: (p.sender_role as Message['senderRole']) ?? 'student',
+              authorName: p.sender_name ?? p.from_name ?? '',
+              roll: null,
+              content: p.content ?? '',
+              replyTo: parent
+                ? {
+                    id: parent.id,
+                    authorName: parent.authorName,
+                    preview: parent.content.slice(0, 80),
+                  }
+                : p.reply_to_id != null
+                  ? { id: p.reply_to_id, authorName: '', preview: '' }
+                  : null,
+              isPinned: false,
+              isDeleted: false,
+              isEdited: false,
+              isSystem: false,
+              systemKind: null,
+              systemActor: null,
+              systemSubjects: [],
+              editedAt: null,
+              createdAt: p.created_at ?? nowServer(),
+              attachments: (p.attachments ?? []).map(mapAttachment),
+              reactions: [],
+              isOwn: p.sender_id === selfId,
+              readBy: null,
+              totalRecipients: null,
+            };
+            if (wantEndRef.current || atBottomRef.current) wantEndRef.current = true;
+            return [...ms, incoming];
+          });
+          if (p.sender_id !== selfId) markRead(p.message_id);
+          // Keep the list preview fresh locally — no getChannels fetch from the thread.
+          bumpChannelInList(
+            qc,
+            channelId,
+            p.content || (p.attachments?.length ? '📎 Attachment' : ''),
+            p.created_at ?? nowServer(),
+          );
+          break;
+        }
+        case 'chat.message.edited': {
+          const p = e.payload as EvMessageEdited;
+          patch(p.message_id, (m) => ({
+            ...m,
+            content: p.content,
+            isEdited: true,
+            editedAt: p.edited_at,
+          }));
+          break;
+        }
+        case 'chat.message.deleted': {
+          const p = e.payload as EvMessageDeleted;
+          patch(p.message_id, (m) => ({
+            ...m,
+            isDeleted: true,
+            content: '',
+            attachments: [],
+            reactions: [],
+          }));
+          break;
+        }
+        case 'reaction.changed': {
+          const p = e.payload as EvReactionChanged;
+          if (p.user_id === selfId) break; // our own echo — already applied optimistically
+          patch(p.message_id, (m) => ({
+            ...m,
+            reactions: applyRemote(m.reactions, p.emoji, p.action),
+          }));
+          break;
+        }
+        case 'message.pinned': {
+          const p = e.payload as { message_id: number; is_pinned: number | boolean };
+          patch(p.message_id, (m) => ({
+            ...m,
+            isPinned: p.is_pinned === 1 || p.is_pinned === true,
+          }));
+          break;
+        }
+        case 'chat.typing': {
+          const p = e.payload as EvTyping;
+          if (p.user_id === selfId) break;
+          if (typingTimers.current[p.user_id]) clearTimeout(typingTimers.current[p.user_id]);
+          if (p.is_typing) {
+            setTypingNames((n) => ({ ...n, [p.user_id]: p.name }));
+            typingTimers.current[p.user_id] = setTimeout(() => {
+              setTypingNames((n) => {
+                const next = { ...n };
+                delete next[p.user_id];
+                return next;
+              });
+            }, 6000);
+          } else {
+            setTypingNames((n) => {
+              const next = { ...n };
+              delete next[p.user_id];
+              return next;
+            });
+          }
+          break;
+        }
+        case 'channel.archived':
+          setArchived(true);
+          void qc.invalidateQueries({ queryKey: discussionsKeys.detail(channelId) });
+          break;
+        case 'channel.unarchived':
+          setArchived(false);
+          void qc.invalidateQueries({ queryKey: discussionsKeys.detail(channelId) });
+          break;
+        case 'membership.changed':
+          // The backend inserts a system message ("X added/removed Y") — re-seed the
+          // stream so it appears live, and refresh the roster.
+          void qc.invalidateQueries({ queryKey: discussionsKeys.detail(channelId) });
+          seededRef.current = null;
+          void qc.invalidateQueries({ queryKey: discussionsKeys.messages(channelId) });
+          break;
+        case 'channel.updated':
+          void qc.invalidateQueries({ queryKey: discussionsKeys.detail(channelId) });
+          break;
+        default:
+          break;
+      }
+    },
+    [selfId, patch, markRead, qc, channelId],
+  );
+
+  const onGap = useCallback((): void => {
+    // Missed messages → re-seed from the latest REST page (source of truth).
+    seededRef.current = null;
+    void qc.invalidateQueries({ queryKey: discussionsKeys.messages(channelId) });
+  }, [qc, channelId]);
+
+  useRealtimeSubscription(
+    channelId > 0
+      ? { featureId: DISCUSSIONS_FEATURE_ID, scope: 'activity', activityId: channelId }
+      : null,
+    { onEvent, onGap },
+  );
+
+  // Clear typing timers on unmount.
+  useEffect(
+    () => () => {
+      Object.values(typingTimers.current).forEach(clearTimeout);
+    },
+    [],
+  );
+
+  // ── typing (outgoing, best-effort) ──────────────────────────────────────────
+  const iAmTyping = useRef(false);
+  const typingStop = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const notifyTyping = useCallback((): void => {
+    if (archived) return;
+    if (!iAmTyping.current) {
+      iAmTyping.current = true;
+      void discussionsApi.typing(channelId, true).catch(() => undefined);
+    }
+    if (typingStop.current) clearTimeout(typingStop.current);
+    typingStop.current = setTimeout(() => {
+      iAmTyping.current = false;
+      void discussionsApi.typing(channelId, false).catch(() => undefined);
+    }, TYPING_IDLE_MS);
+  }, [channelId, archived]);
+  const stopTyping = useCallback((): void => {
+    if (typingStop.current) clearTimeout(typingStop.current);
+    if (iAmTyping.current) {
+      iAmTyping.current = false;
+      void discussionsApi.typing(channelId, false).catch(() => undefined);
+    }
+  }, [channelId]);
+  useEffect(() => () => stopTyping(), [stopTyping]);
+
+  // ── pagination (older) ──────────────────────────────────────────────────────
+  const loadOlder = useCallback((): void => {
+    if (loadingOlder || !hasMoreBefore || messages.length === 0) return;
+    const oldest = messages[0]?.id;
+    if (oldest == null || oldest < 0) return;
+    setLoadingOlder(true);
+    void discussionsApi
+      .getMessages({ channelId, beforeId: oldest })
+      .then((page) => {
+        setMessages((ms) => {
+          const known = new Set(ms.map((m) => m.id));
+          const older = page.messages.filter((m) => !known.has(m.id));
+          return [...older, ...ms];
+        });
+        setHasMoreBefore(page.hasMoreBefore);
+      })
+      .catch(() => undefined)
+      .finally(() => setLoadingOlder(false));
+  }, [loadingOlder, hasMoreBefore, messages, channelId]);
+
+  // ── attachments ─────────────────────────────────────────────────────────────
+  const pickFiles = useCallback(async (): Promise<void> => {
+    const res = await DocumentPicker.getDocumentAsync({
+      multiple: true,
+      copyToCacheDirectory: true,
+    });
+    if (res.canceled) return;
+    const picked: PickedFile[] = res.assets.map((a) => ({
+      uri: a.uri,
+      name: a.name,
+      mimeType: a.mimeType ?? null,
+      sizeBytes: a.size ?? null,
+    }));
+    const tooBig = picked.filter((f) => (f.sizeBytes ?? 0) > MAX_SIZE);
+    if (tooBig.length) {
+      showToast(t('discussions.fileTooLarge'));
+    }
+    const ok = picked.filter((f) => (f.sizeBytes ?? 0) <= MAX_SIZE);
+    setPendingFiles((cur) => {
+      const room = MAX_FILES - cur.length;
+      if (room <= 0) {
+        showToast(t('discussions.tooManyFiles', { count: MAX_FILES }));
+        return cur;
+      }
+      return [...cur, ...ok.slice(0, room)];
+    });
+  }, [t]);
+
+  // ── send / edit ─────────────────────────────────────────────────────────────
+  const scrollToEndSoon = (): void => {
+    wantEndRef.current = true;
+    requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
   };
 
-  const send = (): void => {
-    const body = draft.trim();
-    if (!body || threadQ.isPending) return;
-    wantEndRef.current = true; // a new top-level message → land on it
-    setPosts((p) => [
-      ...p,
-      {
-        id: nextId(),
-        who: t('discussions.roleYou'),
-        av: SELF_INITIALS,
-        role: 'self',
-        when: t('discussions.now'),
-        body,
-        reacts: {},
-        tone: 'orange',
-        replyList: [],
-      },
-    ]);
+  const submitEdit = useCallback(
+    (target: Message, content: string): void => {
+      const trimmed = content.trim();
+      if (!trimmed) return;
+      const prev = target.content;
+      patch(target.id, (m) => ({ ...m, content: trimmed, isEdited: true }));
+      setEditing(null);
+      setDraft('');
+      editMut.mutate(
+        { messageId: target.id, content: trimmed },
+        { onError: () => patch(target.id, (m) => ({ ...m, content: prev })) },
+      );
+    },
+    [editMut, patch],
+  );
+
+  const doSend = useCallback(async (): Promise<void> => {
+    const content = draft.trim();
+    const files = pendingFiles;
+    if ((!content && files.length === 0) || initialQ.isPending || archived) return;
+
+    if (editing) {
+      submitEdit(editing, content);
+      return;
+    }
+
+    // Upload attachments first (blocking loader), then send with the returned ids.
+    let attachments: Message['attachments'] = [];
+    let attachmentIds: number[] = [];
+    if (files.length > 0) {
+      try {
+        const uploaded = await withLoader(t('discussions.uploading'), () =>
+          uploadMut.mutateAsync({ channelId, files }),
+        );
+        attachments = uploaded;
+        attachmentIds = uploaded.map((a) => a.id);
+      } catch {
+        return; // upload failed → global popup already shown; keep the draft/files
+      }
+    }
+
+    const clientMsgId = nextClientId();
+    const tempId = nextTempId();
+    const optimistic: Message = {
+      id: tempId,
+      clientMsgId,
+      channelId,
+      senderId: selfId,
+      senderRole: 'student',
+      authorName: selfName,
+      roll: null,
+      content,
+      replyTo: replyTarget
+        ? {
+            id: replyTarget.id,
+            authorName: replyTarget.isOwn ? selfName : replyTarget.authorName,
+            preview:
+              replyTarget.content ||
+              (replyTarget.attachments[0] ? `📎 ${replyTarget.attachments[0].filename}` : ''),
+          }
+        : null,
+      isPinned: false,
+      isDeleted: false,
+      isEdited: false,
+      isSystem: false,
+      systemKind: null,
+      systemActor: null,
+      systemSubjects: [],
+      editedAt: null,
+      createdAt: nowServer(),
+      attachments,
+      reactions: [],
+      isOwn: true,
+      readBy: null,
+      totalRecipients: null,
+      pending: true,
+    };
+    setMessages((ms) => [...ms, optimistic]);
+    const replyToId = replyTarget?.id ?? null;
     setDraft('');
-  };
+    setReplyTarget(null);
+    setPendingFiles([]);
+    stopTyping();
+    scrollToEndSoon();
 
-  const togglePin = (postId: string): void => {
-    let nowPinned = false;
-    setPosts((ps) =>
-      ps.map((p) => {
-        if (p.id !== postId) return p;
-        nowPinned = !p.pinned;
-        return { ...p, pinned: nowPinned };
-      }),
+    // Reflect the send in the list preview locally (no getChannels fetch from the thread).
+    bumpChannelInList(
+      qc,
+      channelId,
+      content || (attachments.length ? '📎 Attachment' : ''),
+      optimistic.createdAt,
     );
-    showToast(nowPinned ? t('discussions.pinnedToast') : t('discussions.unpinnedToast'));
-  };
+    sendMut.mutate(
+      { channelId, content, clientMsgId, attachmentIds, replyToId },
+      {
+        onSuccess: (res) =>
+          patch(tempId, (m) => ({ ...m, id: res.messageId, pending: false, failed: false })),
+        onError: () => patch(tempId, (m) => ({ ...m, pending: false, failed: true })),
+      },
+    );
+  }, [
+    draft,
+    pendingFiles,
+    initialQ.isPending,
+    archived,
+    editing,
+    submitEdit,
+    channelId,
+    selfId,
+    selfName,
+    replyTarget,
+    uploadMut,
+    sendMut,
+    patch,
+    qc,
+    stopTyping,
+    nextClientId,
+    nextTempId,
+    t,
+  ]);
+
+  const retrySend = useCallback(
+    (failed: Message): void => {
+      setMessages((ms) => ms.filter((m) => m.id !== failed.id));
+      const clientMsgId = failed.clientMsgId ?? nextClientId();
+      const tempId = nextTempId();
+      setMessages((ms) => [...ms, { ...failed, id: tempId, pending: true, failed: false }]);
+      sendMut.mutate(
+        {
+          channelId,
+          content: failed.content,
+          clientMsgId,
+          attachmentIds: failed.attachments.map((a) => a.id),
+          replyToId: failed.replyTo?.id ?? null,
+        },
+        {
+          onSuccess: (res) => patch(tempId, (m) => ({ ...m, id: res.messageId, pending: false })),
+          onError: () => patch(tempId, (m) => ({ ...m, pending: false, failed: true })),
+        },
+      );
+    },
+    [channelId, sendMut, patch, nextClientId, nextTempId],
+  );
+
+  // ── reactions ────────────────────────────────────────────────────────────────
+  const toggleReaction = useCallback(
+    (target: Message, emoji: string): void => {
+      if (target.id < 0) return; // optimistic message not yet persisted
+      const before = target.reactions;
+      patch(target.id, (m) => ({ ...m, reactions: toggleMine(m.reactions, emoji) }));
+      reactMut.mutate(
+        { messageId: target.id, emoji },
+        { onError: () => patch(target.id, (m) => ({ ...m, reactions: before })) },
+      );
+    },
+    [reactMut, patch],
+  );
+
+  // ── delete ───────────────────────────────────────────────────────────────────
+  const confirmDelete = useCallback(
+    (target: Message): void => {
+      showConfirm({
+        title: t('discussions.deleteTitle'),
+        message: t('discussions.deleteConfirm'),
+        confirmText: t('discussions.delete'),
+        cancelText: t('discussions.cancel'),
+        destructive: true,
+        onConfirm: () => {
+          patch(target.id, (m) => ({
+            ...m,
+            isDeleted: true,
+            content: '',
+            attachments: [],
+            reactions: [],
+          }));
+          // Revert the tombstone if the delete fails (e.g. the window expired mid-action);
+          // the global popup already surfaces the server message.
+          deleteMut.mutate(target.id, { onError: () => patch(target.id, () => target) });
+        },
+      });
+    },
+    [deleteMut, patch, t],
+  );
 
   const copyText = (body: string): void => {
     void Clipboard.setStringAsync(body);
     showToast(t('discussions.copied'));
   };
 
-  const channel = threadQ.data?.channel;
-  const sheetPost = posts.find((p) => p.id === sheetPostId) ?? null;
+  // Banner/quote preview text — falls back to the first attachment name (Faculty parity).
+  const previewOf = (m: Message): string =>
+    m.content || (m.attachments[0] ? `📎 ${m.attachments[0].filename}` : '');
+
+  // Reply → set the target, cancelling any in-flight edit (they're mutually exclusive), and
+  // scroll the message being replied to into view above the composer + keyboard.
+  const beginReply = (m: Message): void => {
+    setEditing(null);
+    setDraft('');
+    setReplyTarget(m);
+    requestAnimationFrame(() => inputRef.current?.focus());
+    // Delay so the reply banner + keyboard have laid out before we compute the scroll.
+    setTimeout(() => scrollToMessage(m.id, false), 350);
+  };
+
+  // Edit → prefill the draft, drop the caret AFTER the last char, focus (Faculty parity).
+  const beginEdit = (m: Message): void => {
+    setReplyTarget(null);
+    setEditing(m);
+    setDraft(m.content);
+    setSelection({ start: m.content.length, end: m.content.length });
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  // Scroll a message into view near the top (above the composer/keyboard). `flash` briefly
+  // highlights it — on for a reply-quote jump, off when it's just being focused for a reply.
+  const scrollToMessage = (id: number, flash = true): void => {
+    const y = rowY.current[id];
+    if (y == null) return;
+    scrollRef.current?.scrollTo({ y: Math.max(0, y - 24), animated: true });
+    if (!flash) return;
+    setFlashId(id);
+    if (flashTimer.current) clearTimeout(flashTimer.current);
+    flashTimer.current = setTimeout(() => setFlashId(null), 1300);
+  };
+  useEffect(() => () => (flashTimer.current ? clearTimeout(flashTimer.current) : undefined), []);
+
+  // Threaded view (prototype): a reply nests under its parent when that parent is a LOADED
+  // TOP-LEVEL message (1 level deep); nested replies are pulled OUT of the main flow and
+  // shown indented under the parent (expand/collapse). Anything else stays in the flow.
+  const byId = useMemo(() => {
+    const m = new Map<number, Message>();
+    for (const x of messages) m.set(x.id, x);
+    return m;
+  }, [messages]);
+  const isNested = useCallback(
+    (m: Message): boolean => {
+      const pid = m.replyTo?.id;
+      if (pid == null) return false;
+      const parent = byId.get(pid);
+      return !!parent && parent.replyTo == null; // parent must itself be top-level
+    },
+    [byId],
+  );
+  const repliesByParent = useMemo(() => {
+    const map: Record<number, Message[]> = {};
+    for (const m of messages) if (isNested(m)) (map[m.replyTo!.id] ??= []).push(m);
+    return map;
+  }, [messages, isNested]);
+  const flowMessages = useMemo(() => messages.filter((m) => !isNested(m)), [messages, isNested]);
+
+  // Long-press → anchor the Edit/Copy menu above the bubble when it sits low on screen,
+  // below it otherwise (so the menu never opens off-screen).
+  const openContextMenu = useCallback((m: Message): void => {
+    Keyboard.dismiss();
+    // Edit + Delete are author-only within the 15-minute window (the backend enforces both).
+    const own = m.isOwn && !m.isDeleted && !m.isSystem && !m.pending && !m.failed;
+    const inWindow = withinEditWindow(m.createdAt);
+    const canEdit = own && inWindow;
+    const canDelete = own && inWindow;
+    const el = rowRefs.current[m.id];
+    if (!el) {
+      setCtxId(m.id);
+      setCtxAnchor({ y: Dimensions.get('window').height * 0.5, above: true, canEdit, canDelete });
+      return;
+    }
+    el.measureInWindow((_x, y, _w, h) => {
+      const screenH = Dimensions.get('window').height;
+      const above = y + h > screenH * 0.6;
+      setCtxId(m.id);
+      setCtxAnchor({ y: above ? y : y + h, above, canEdit, canDelete });
+    });
+  }, []);
+
+  const ctxMessage = messages.find((m) => m.id === ctxId) ?? null;
+  const closeContextMenu = (): void => {
+    setCtxId(null);
+    setCtxAnchor(null);
+  };
+
+  const toggleReplies = (id: number): void =>
+    setExpandedReplies((s) => {
+      const next = new Set(s);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  // ── derived header/display ────────────────────────────────────────────────────
+  const detail = detailQ.data;
+  // Roster names drive "@Name" highlighting in bubbles (getMessages returns no mentions).
+  const mentionNames = useMemo(() => (detail?.members ?? []).map((mem) => mem.name), [detail]);
+  const kind = detail?.kind ?? 'course';
+  const tone = toneOf(detail?.tone ?? 'orange');
+  const KindIcon = KIND_META[kind].icon;
+  const displayName = detail?.name ?? channelName ?? '';
+  const memberText = detail ? t('discussions.membersCount', { count: detail.memberCount }) : '';
+
+  const sheetMessage = messages.find((m) => m.id === sheetId) ?? null;
+  const receiptMessage = messages.find((m) => m.id === receiptsId) ?? null;
+
+  // First-unread divider index (first incoming message past the read mark).
+  const dividerId = useMemo(() => {
+    if (lastReadId == null) return null;
+    const first = messages.find((m) => m.id > lastReadId && !m.isOwn && !m.isSystem && m.id > 0);
+    return first?.id ?? null;
+  }, [messages, lastReadId]);
+
+  const typingText = (() => {
+    const names = Object.values(typingNames);
+    if (names.length === 0) return '';
+    if (names.length === 1) return t('discussions.typingOne', { name: names[0] });
+    return t('discussions.typingMany', { count: names.length });
+  })();
+
+  // One message row — reused for top-level messages and (indented) for nested replies.
+  // `alignRight` mirrors a reply thread to the right when its parent is an own message.
+  const renderRow = (m: Message, nested: boolean, alignRight = false): JSX.Element => {
+    const replies = nested ? [] : (repliesByParent[m.id] ?? []);
+    return (
+      <View
+        key={m.clientMsgId ?? m.id}
+        ref={(el) => {
+          rowRefs.current[m.id] = el;
+        }}
+        onLayout={(e) => {
+          rowY.current[m.id] = e.nativeEvent.layout.y;
+        }}
+        style={flashId === m.id ? styles.flashRow : undefined}
+      >
+        {!nested && dividerId === m.id ? (
+          <View style={styles.divider}>
+            <View style={styles.dividerLine} />
+            <Text style={styles.dividerText}>{t('discussions.newMessages')}</Text>
+            <View style={styles.dividerLine} />
+          </View>
+        ) : null}
+        <View>
+          <MessageBubble
+            message={m}
+            replyCount={replies.length}
+            repliesExpanded={expandedReplies.has(m.id)}
+            mentionNames={mentionNames}
+            compact={nested}
+            compactAlignRight={alignRight}
+            onOpenActions={() => setSheetId(m.id)}
+            onToggleReaction={(emoji) => toggleReaction(m, emoji)}
+            onReply={() => beginReply(m)}
+            onToggleReplies={() => toggleReplies(m.id)}
+            onLongPress={() => openContextMenu(m)}
+            onOpenAttachment={setPreviewAtt}
+            onOpenReceipts={() => setReceiptsId(m.id)}
+            onPressReplyRef={
+              m.replyTo && byId.has(m.replyTo.id) ? () => scrollToMessage(m.replyTo!.id) : undefined
+            }
+            onRetry={m.failed ? () => retrySend(m) : undefined}
+          />
+        </View>
+      </View>
+    );
+  };
 
   return (
     <View style={styles.screen}>
@@ -198,39 +846,27 @@ export const DiscussionThreadScreen = (): JSX.Element => {
           >
             <Icon.chevronLeft size={17} color={T.muted} />
           </Touchable>
-          {channel ? (
-            <>
-              {/* Channel identity is NOT tappable — only the 3-dot opens the details. */}
-              <View style={styles.hChannel}>
-                <View style={[styles.hTile, { backgroundColor: toneOf(channel.tone).soft }]}>
-                  {(() => {
-                    const KindIcon = KIND_META[channel.kind].icon;
-                    return <KindIcon size={18} color={toneOf(channel.tone).solid} />;
-                  })()}
-                </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.hName} numberOfLines={1}>
-                    {channel.name}
-                  </Text>
-                  <Text style={styles.hSub}>
-                    {t('discussions.membersCount', { count: channel.members })}
-                  </Text>
-                </View>
-              </View>
-              <Touchable
-                accessibilityLabel={t('discussions.channelDetails')}
-                onPress={() => setDetailsVisible(true)}
-                style={styles.hBtn}
-              >
-                <Icon.info size={18} color={T.muted} />
-              </Touchable>
-            </>
-          ) : (
-            <View style={{ flex: 1 }} />
-          )}
+          <View style={styles.hChannel}>
+            <View style={[styles.hTile, { backgroundColor: tone.soft }]}>
+              <KindIcon size={18} color={tone.solid} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.hName} numberOfLines={1}>
+                {displayName}
+              </Text>
+              {memberText ? <Text style={styles.hSub}>{memberText}</Text> : null}
+            </View>
+          </View>
+          <Touchable
+            accessibilityLabel={t('discussions.channelDetails')}
+            onPress={() => setDetailsVisible(true)}
+            style={styles.hBtn}
+          >
+            <Icon.info size={18} color={T.muted} />
+          </Touchable>
         </View>
 
-        {threadQ.isPending ? (
+        {!ready && !initialQ.isError ? (
           <View style={styles.center}>
             <Loader label={t('discussions.loadingThread')} color={PRIMARY} />
           </View>
@@ -241,101 +877,244 @@ export const DiscussionThreadScreen = (): JSX.Element => {
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
             scrollEventThrottle={16}
+            maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
             onScroll={(e) => {
-              scrollYRef.current = e.nativeEvent.contentOffset.y;
+              const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+              atBottomRef.current =
+                contentOffset.y + layoutMeasurement.height >= contentSize.height - 40;
+              if (contentOffset.y < 80) loadOlder();
+            }}
+            onScrollBeginDrag={() => {
+              // The user took control — stop auto-pinning to the bottom.
+              wantEndRef.current = false;
             }}
             onContentSizeChange={() => {
-              // Only jump to the end for an initial load / a new top-level message —
-              // never when a reply was just added inline.
-              if (wantEndRef.current) {
-                wantEndRef.current = false;
-                scrollRef.current?.scrollToEnd({ animated: true });
-              }
+              // Stay pinned to the bottom while `wantEndRef` holds (on open + after a send),
+              // so late-laid-out rows (attachments/images/day dividers) don't leave us short.
+              // Released the moment the user drags (above) — pagination scrolls up freely.
+              if (wantEndRef.current) scrollRef.current?.scrollToEnd({ animated: false });
             }}
           >
-            {posts.map((p) => (
-              <View
-                key={p.id}
-                ref={(r) => {
-                  rowRefs.current[p.id] = r;
-                }}
-                onLayout={() => {
-                  // The reply composer just grew this row → if the keyboard is already
-                  // open (reply from an active main composer), pull it into view now.
-                  if (replyOpenRef.current === p.id) focusReply(p.id);
-                }}
-              >
-                <MessageBubble
-                  post={p}
-                  myReact={myReacts[p.id]}
-                  onReact={(emoji) => react(p.id, emoji)}
-                  onSendReply={(text) => sendReply(p.id, text)}
-                  onOpenActions={() => setSheetPostId(p.id)}
-                  replyOpen={replyOpenId === p.id}
-                  onRequestReply={() => setReplyOpenId(p.id)}
-                  onCloseReply={() => setReplyOpenId(null)}
-                />
+            {hasMoreBefore ? (
+              <View style={styles.olderRow}>
+                {loadingOlder ? (
+                  <ActivityIndicator color={PRIMARY} />
+                ) : (
+                  <Touchable
+                    accessibilityLabel={t('discussions.loadOlder')}
+                    onPress={loadOlder}
+                    style={styles.olderBtn}
+                  >
+                    <Text style={styles.olderText}>{t('discussions.loadOlder')}</Text>
+                  </Touchable>
+                )}
               </View>
-            ))}
+            ) : null}
+
+            {messages.length === 0 ? (
+              <View style={styles.emptyBlock}>
+                <Text style={styles.emptyTitle}>{t('discussions.emptyThreadTitle')}</Text>
+                <Text style={styles.emptyBody}>{t('discussions.emptyThreadBody')}</Text>
+              </View>
+            ) : null}
+
+            {flowMessages.map((m, i) => {
+              // Day divider whenever the calendar day changes (client-computed from created_at).
+              const prev = i > 0 ? flowMessages[i - 1] : null;
+              const showDay = !prev || dayKey(m.createdAt) !== dayKey(prev.createdAt);
+              const replies = repliesByParent[m.id] ?? [];
+              const expanded = expandedReplies.has(m.id);
+              return (
+                <Fragment key={m.clientMsgId ?? m.id}>
+                  {showDay ? (
+                    <View style={styles.dayDivider}>
+                      <View style={styles.dayLine} />
+                      <Text style={styles.dayText}>{dayLabel(m.createdAt)}</Text>
+                      <View style={styles.dayLine} />
+                    </View>
+                  ) : null}
+                  {renderRow(m, false)}
+                  {expanded && replies.length > 0 ? (
+                    <View style={m.isOwn ? styles.replyThreadRight : styles.replyThread}>
+                      {replies.map((r) => renderRow(r, true, m.isOwn))}
+                    </View>
+                  ) : null}
+                </Fragment>
+              );
+            })}
           </ScrollView>
         )}
 
-        {/* composer — disabled until the thread has loaded so a message sent during the
-            initial fetch can't be clobbered by the seed effect. */}
-        <View
-          style={[styles.composer, { paddingBottom: insets.bottom + 10 }]}
-          onLayout={(e) => {
-            composerHRef.current = e.nativeEvent.layout.height;
-          }}
-        >
-          <TextInput
-            value={draft}
-            onChangeText={setDraft}
-            onSubmitEditing={send}
-            editable={!threadQ.isPending}
-            placeholder={t('discussions.messagePlaceholder')}
-            placeholderTextColor={T.mutedSoft}
-            style={styles.composerInput}
-          />
-          <Touchable
-            accessibilityLabel={t('discussions.messagePlaceholder')}
-            onPress={send}
-            style={[styles.composerSend, { opacity: draft.trim() && !threadQ.isPending ? 1 : 0.5 }]}
-          >
-            <Icon.arrowRight size={17} color={inkOn(PRIMARY)} />
-          </Touchable>
-        </View>
+        {/* typing indicator */}
+        {typingText ? (
+          <View style={styles.typingRow}>
+            <Text style={styles.typingText}>{typingText}</Text>
+          </View>
+        ) : null}
+
+        {/* composer / read-only banner */}
+        {archived ? (
+          <View style={[styles.readOnly, { paddingBottom: insets.bottom + 12 }]}>
+            <Icon.info size={15} color={T.muted} />
+            <Text style={styles.readOnlyText}>{t('discussions.archivedBanner')}</Text>
+          </View>
+        ) : (
+          <View style={[styles.composerWrap, { paddingBottom: insets.bottom + 10 }]}>
+            {/* reply / edit banner */}
+            {replyTarget || editing ? (
+              <View style={styles.contextBar}>
+                <View style={[styles.contextAccent, { backgroundColor: ORANGE.solid }]} />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.contextLabel}>
+                    {editing
+                      ? t('discussions.editing')
+                      : t('discussions.replyingTo', {
+                          name: replyTarget?.isOwn
+                            ? t('discussions.roleYou')
+                            : (replyTarget?.authorName ?? ''),
+                        })}
+                  </Text>
+                  <Text style={styles.contextBody} numberOfLines={1}>
+                    {(editing ?? replyTarget) ? previewOf((editing ?? replyTarget)!) : ''}
+                  </Text>
+                </View>
+                <Touchable
+                  accessibilityLabel={t('discussions.cancel')}
+                  onPress={() => {
+                    setReplyTarget(null);
+                    if (editing) {
+                      setEditing(null);
+                      setDraft('');
+                    }
+                  }}
+                  style={styles.contextClose}
+                >
+                  <Icon.x size={14} color={T.muted} />
+                </Touchable>
+              </View>
+            ) : null}
+
+            {/* pending attachments */}
+            {pendingFiles.length > 0 ? (
+              <View style={styles.pendingRow}>
+                {pendingFiles.map((f, i) => (
+                  <View key={`${f.name}-${i}`} style={styles.pendingChip}>
+                    <Icon.docs size={12} color={PRIMARY} />
+                    <Text style={styles.pendingName} numberOfLines={1}>
+                      {f.name}
+                    </Text>
+                    <Touchable
+                      accessibilityLabel={t('discussions.cancel')}
+                      onPress={() => setPendingFiles((cur) => cur.filter((_, idx) => idx !== i))}
+                      style={styles.pendingX}
+                    >
+                      <Icon.x size={11} color={PRIMARY} />
+                    </Touchable>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+
+            <View style={styles.composer}>
+              {!editing ? (
+                <Touchable
+                  accessibilityLabel={t('discussions.attach')}
+                  onPress={() => void pickFiles()}
+                  style={styles.attachBtn}
+                >
+                  <Icon.paperclip size={18} color={T.muted} />
+                </Touchable>
+              ) : null}
+              <TextInput
+                ref={inputRef}
+                value={draft}
+                onChangeText={(v) => {
+                  setDraft(v);
+                  notifyTyping();
+                }}
+                selection={selection}
+                // Hand the caret back to the user once the edit-prefill has landed.
+                onSelectionChange={() => setSelection(undefined)}
+                editable={!initialQ.isPending}
+                placeholder={t('discussions.messagePlaceholder')}
+                placeholderTextColor={T.mutedSoft}
+                style={styles.composerInput}
+                multiline
+              />
+              <Touchable
+                accessibilityLabel={t('discussions.send')}
+                onPress={() => void doSend()}
+                style={[
+                  styles.composerSend,
+                  {
+                    opacity:
+                      (draft.trim() || pendingFiles.length > 0) && !initialQ.isPending ? 1 : 0.5,
+                  },
+                ]}
+              >
+                <Icon.send size={17} color={inkOn(PRIMARY)} />
+              </Touchable>
+            </View>
+          </View>
+        )}
       </KeyboardAvoidingView>
 
-      {channel ? (
+      {detail ? (
         <DetailsDrawer
-          channel={channel}
-          info={threadQ.data!.info}
+          detail={detail}
+          files={filesQ.data ?? []}
+          filesLoading={filesQ.isPending && detailsVisible}
+          selfId={selfId}
           visible={detailsVisible}
           onClose={() => setDetailsVisible(false)}
         />
       ) : null}
 
       <MessageActionSheet
-        post={sheetPost}
-        myReact={sheetPost ? myReacts[sheetPost.id] : undefined}
+        message={sheetMessage}
         onReact={(emoji) => {
-          if (sheetPost) react(sheetPost.id, emoji);
-          setSheetPostId(null);
+          if (sheetMessage) toggleReaction(sheetMessage, emoji);
+          setSheetId(null);
         }}
         onReply={() => {
-          setReplyOpenId(sheetPostId);
-          setSheetPostId(null);
-        }}
-        onPin={() => {
-          if (sheetPost) togglePin(sheetPost.id);
-          setSheetPostId(null);
+          if (sheetMessage) beginReply(sheetMessage);
+          setSheetId(null);
         }}
         onCopy={() => {
-          if (sheetPost) copyText(sheetPost.body);
-          setSheetPostId(null);
+          if (sheetMessage) copyText(sheetMessage.content);
+          setSheetId(null);
         }}
-        onClose={() => setSheetPostId(null)}
+        onEdit={() => {
+          if (sheetMessage) beginEdit(sheetMessage);
+          setSheetId(null);
+        }}
+        onDelete={() => {
+          if (sheetMessage) confirmDelete(sheetMessage);
+          setSheetId(null);
+        }}
+        onClose={() => setSheetId(null)}
+      />
+
+      <ReadReceiptsSheet message={receiptMessage} onClose={() => setReceiptsId(null)} />
+
+      <AttachmentPreview attachment={previewAtt} onClose={() => setPreviewAtt(null)} />
+
+      <MessageContextMenu
+        anchor={ctxMessage ? ctxAnchor : null}
+        onEdit={() => {
+          if (ctxMessage) beginEdit(ctxMessage);
+          closeContextMenu();
+        }}
+        onCopy={() => {
+          if (ctxMessage) copyText(ctxMessage.content);
+          closeContextMenu();
+        }}
+        onDelete={() => {
+          const target = ctxMessage;
+          closeContextMenu();
+          if (target) confirmDelete(target);
+        }}
+        onClose={closeContextMenu}
       />
     </View>
   );
@@ -376,21 +1155,140 @@ const styles = StyleSheet.create({
   hSub: { fontFamily: FONTS.mono, fontSize: 11, color: T.muted, marginTop: 1 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   list: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 20, gap: 14 },
-  composer: {
+  flashRow: {
+    backgroundColor: `${ORANGE.solid}14`,
+    borderRadius: 12,
+    marginHorizontal: -6,
+    paddingHorizontal: 6,
+  },
+  // The whole reply thread shares ONE continuous rail + indent (prototype reply style):
+  // left rail under an incoming parent, right rail (mirrored) under an own parent.
+  replyThread: {
+    marginLeft: 20,
+    paddingLeft: 12,
+    borderLeftWidth: 2,
+    borderLeftColor: T.lineSoft,
+    gap: 12,
+    marginTop: 2,
+  },
+  replyThreadRight: {
+    marginRight: 20,
+    paddingRight: 12,
+    borderRightWidth: 2,
+    borderRightColor: T.lineSoft,
+    gap: 12,
+    marginTop: 2,
+  },
+  olderRow: { alignItems: 'center', paddingVertical: 6 },
+  olderBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  olderText: { fontFamily: FONTS.monoMedium, fontSize: 11.5, color: T.muted },
+  dayDivider: { flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 4 },
+  dayLine: { flex: 1, height: 1, backgroundColor: T.line },
+  dayText: {
+    fontFamily: FONTS.monoBold,
+    fontSize: 9.5,
+    color: T.mutedSoft,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  divider: { flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 2 },
+  dividerLine: { flex: 1, height: 1, backgroundColor: `${ORANGE.solid}44` },
+  dividerText: {
+    fontFamily: FONTS.monoBold,
+    fontSize: 9.5,
+    color: ORANGE.ink,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  emptyBlock: { alignItems: 'center', justifyContent: 'center', paddingVertical: 50, gap: 6 },
+  emptyTitle: { fontFamily: FONTS.serif, fontSize: 18, color: T.ink, textAlign: 'center' },
+  emptyBody: { fontFamily: FONTS.sans, fontSize: 13, color: T.muted, textAlign: 'center' },
+  typingRow: { paddingHorizontal: 20, paddingBottom: 4 },
+  typingText: { fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft, fontStyle: 'italic' },
+  readOnly: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 9,
-    paddingHorizontal: 14,
-    paddingTop: 10,
+    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: T.line,
+    backgroundColor: T.surfaceAlt,
+  },
+  readOnlyText: { fontFamily: FONTS.sansMedium, fontSize: 12.5, color: T.muted },
+  composerWrap: {
+    paddingHorizontal: 12,
+    paddingTop: 8,
     borderTopWidth: 1,
     borderTopColor: T.line,
     backgroundColor: T.surface,
+    gap: 8,
+  },
+  contextBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    backgroundColor: T.surfaceAlt,
+    borderRadius: 10,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+  },
+  contextAccent: { width: 3, alignSelf: 'stretch', borderRadius: 2 },
+  contextLabel: { fontFamily: FONTS.sansBold, fontSize: 11.5, color: ORANGE.ink },
+  contextBody: { fontFamily: FONTS.sans, fontSize: 12, color: T.muted, marginTop: 1 },
+  contextClose: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pendingRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  pendingChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    maxWidth: 180,
+    backgroundColor: `${PRIMARY}12`,
+    paddingLeft: 10,
+    paddingRight: 4,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  pendingName: { flexShrink: 1, fontFamily: FONTS.sansMedium, fontSize: 11.5, color: PRIMARY },
+  pendingX: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: `${PRIMARY}22`,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 9 },
+  attachBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   composerInput: {
     flex: 1,
+    maxHeight: 120,
     borderWidth: 1,
     borderColor: T.line,
-    borderRadius: 999,
+    borderRadius: 20,
     paddingVertical: 10,
     paddingHorizontal: 15,
     fontFamily: FONTS.sans,

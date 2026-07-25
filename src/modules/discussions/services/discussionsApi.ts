@@ -1,308 +1,434 @@
-// 🔧 FAKE API — the Discussions backend is not built yet, so every function returns
-// static prototype data (from Student_Mobile_Discussions.html) after a small delay so
-// the Loading state still shows. Do NOT change the function NAMES or RETURN TYPES —
-// when the backend lands, replace ONLY the bodies with real `api.get/post(...)` calls
-// (import { api } from '@core/api') and this is the ONE file that changes. Keep all
-// fake data HERE (never in screens/hooks) so that swap stays a one-file change.
+// Discussions — the REAL student backend (studenthackathon.edwisely.com/discussions/*).
+// Every call goes through the shared `@core/api` client (bearer token + envelope handling
+// + offline guard come for free). This file is the ONE place wire (snake_case) shapes are
+// parsed into the module's camelCase UI types — screens/components never see raw fields.
+//
+// POST bodies are form fields (multipart FormData, which this backend reads like
+// x-www-form-urlencoded); JSON-array params are stringified. `uploadAttachment` sends the
+// files under the `files` key. See DISCUSSIONS_MOBILE_HANDOFF.md for the full contract.
+import { api } from '@core/api';
+
 import type {
-  ChannelInfo,
+  Attachment,
+  Channel,
+  ChannelDetail,
+  ChannelKind,
   ChannelRequest,
   ChannelRequestInput,
-  DiscussionChannel,
-  ThreadData,
-  ThreadPost,
+  ChannelType,
+  Directory,
+  DirectoryPerson,
+  LastMessage,
+  Member,
+  Message,
+  MessagesPage,
+  PickedFile,
+  Reaction,
+  ReadReceipts,
+  ReceiptPerson,
+  RequestKind,
+  RequestStatus,
+  SendMessageInput,
+  WireAttachment,
 } from '../types';
+import type { ToneKey } from '../theme';
 
-/** The demo student's identity (would come from the auth profile with a real backend). */
-export const SELF_INITIALS = 'AM';
+/** Discussions realtime feature id (handoff §7) — used by the screens' subscriptions. */
+export const DISCUSSIONS_FEATURE_ID = 47;
 
-const CHANNELS: DiscussionChannel[] = [
-  {
-    id: 'ch-os',
-    name: 'Operating Systems',
-    kind: 'course',
-    members: 58,
-    faculty: 'Dr. Rao',
-    unread: 3,
-    last: 'Sneha asked about TLB misses',
-    when: '8m',
-    tone: 'orange',
-    pinned: true,
-  },
-  {
-    id: 'ch-dbms',
-    name: 'Database Systems',
-    kind: 'course',
-    members: 64,
-    faculty: 'Dr. Iyer',
-    unread: 0,
-    last: 'When to denormalize? thread',
-    when: '1h',
-    tone: 'teal',
-  },
-  {
-    id: 'ch-dsa',
-    name: 'Data Structures',
-    kind: 'course',
-    members: 60,
-    faculty: 'Dr. Rao',
-    unread: 0,
-    last: 'Recursion in real systems',
-    when: '3h',
-    tone: 'teal',
-  },
-  {
-    id: 'ch-place',
-    name: 'Placement Prep 2026',
-    kind: 'club',
-    members: 142,
-    faculty: null,
-    unread: 12,
-    last: 'Mock interview slots open',
-    when: '20m',
-    tone: 'orange',
-  },
-  {
-    id: 'ch-coding',
-    name: 'Competitive Coding Club',
-    kind: 'club',
-    members: 88,
-    faculty: 'Dr. Nair',
-    unread: 0,
-    last: 'Weekly contest leaderboard',
-    when: 'Yesterday',
-    tone: 'teal',
-  },
-  {
-    id: 'ch-robo',
-    name: 'Robotics Workshop',
-    kind: 'event',
-    members: 36,
-    faculty: null,
-    unread: 0,
-    last: 'Bring your kits on Saturday',
-    when: '2d',
-    tone: 'orange',
-  },
-];
+interface ApiEnvelope<T> {
+  status: number;
+  message: string;
+  data: T;
+}
 
-// The fully-populated sample thread (the pinned Operating Systems channel).
-const OS_THREAD: ThreadPost[] = [
-  {
-    id: 't2',
-    who: 'Dr. Rao',
-    av: 'DR',
-    role: 'faculty',
-    when: '32m ago',
-    body: 'Reminder: tomorrow’s quiz covers Paging and Page Replacement. Revise FIFO, LRU and Optimal — and the anomaly cases.',
-    reacts: { '👍': 14, '🔥': 6, '❤️': 2 },
-    tone: 'teal',
-    pinned: true,
-    replyList: [
-      {
-        id: 't2r1',
-        who: 'Priya S.',
-        av: 'PS',
-        role: 'student',
-        when: '28m ago',
-        body: 'Thanks! Will the numericals be on optimal too?',
-      },
-      {
-        id: 't2r2',
-        who: 'Dr. Rao',
-        av: 'DR',
-        role: 'faculty',
-        when: '25m ago',
-        body: 'Yes — expect one numerical on each algorithm.',
-      },
-    ],
-  },
-  {
-    id: 't1',
-    who: 'Sneha P.',
-    av: 'SP',
-    role: 'student',
-    when: '8m ago',
-    body: 'In page replacement, why does LRU need a timestamp per page? Can’t we just use a counter?',
-    reacts: { '👍': 4, '👀': 2 },
-    tone: 'orange',
-    replyList: [
-      {
-        id: 't1r1',
-        who: 'Karan M.',
-        av: 'KM',
-        role: 'student',
-        when: '5m ago',
-        body: 'A counter works too — the timestamp is just one way to track recency.',
-      },
-    ],
-  },
-  {
-    id: 't3',
-    who: 'Karan M.',
-    av: 'KM',
-    role: 'student',
-    when: '1h ago',
-    body: 'Sharing my notes comparing the three algorithms with worked examples — hope it helps before the quiz.',
-    reacts: { '❤️': 12, '🎉': 6 },
-    tone: 'teal',
-    replyList: [],
-  },
-  {
-    id: 't4',
-    who: 'You',
-    av: SELF_INITIALS,
-    role: 'self',
-    when: '2h ago',
-    body: 'Does thrashing only happen when the degree of multiprogramming is too high, or can a single process thrash too?',
-    reacts: { '👍': 2 },
-    tone: 'orange',
-    replyList: [],
-  },
-];
+const FORM_HEADERS = { 'Content-Type': 'multipart/form-data' };
 
-// A light starter thread for the other channels (a faculty/organiser welcome + one reply).
-const starterThread = (c: DiscussionChannel): ThreadPost[] => [
-  {
-    id: `${c.id}-t1`,
-    who: c.faculty ?? 'Organisers',
-    av: c.faculty
-      ? c.faculty
-          .replace(/^Dr\.\s*/, '')
-          .split(/\s+/)
-          .map((w) => w[0] ?? '')
-          .join('')
-          .slice(0, 2)
-          .toUpperCase()
-      : 'OR',
-    role: 'faculty',
-    when: '1h ago',
-    body: `Welcome to ${c.name} — introduce yourself and drop your questions here.`,
-    reacts: { '👍': 5 },
-    tone: 'teal',
-    pinned: true,
-    replyList: [],
-  },
-  {
-    id: `${c.id}-t2`,
-    who: 'Diya R.',
-    av: 'DR',
-    role: 'student',
-    when: '40m ago',
-    body: 'Thanks! Looking forward to this.',
-    reacts: {},
-    tone: 'orange',
-    replyList: [],
-  },
-];
-
-// The people directory used by the "add members" suggestions in a request.
-const PEOPLE_POOL: string[] = [
-  'Sneha P.',
-  'Karan M.',
-  'Diya R.',
-  'Rohan K.',
-  'Priya S.',
-  'Ananya I.',
-  'Vikram N.',
-  'Meera J.',
-  'Aditya R.',
-  'Nisha T.',
-  'Farhan A.',
-  'Pooja M.',
-];
-
-const FILES_BY_KIND: Record<DiscussionChannel['kind'], ChannelInfo['files']> = {
-  course: [
-    { name: 'Unit notes (annotated).pdf', kind: 'Notes', by: 'Dr. Rao', when: '2d' },
-    { name: 'Worked examples.pdf', kind: 'Notes', by: 'Karan M.', when: '1h' },
-    { name: 'Last year question paper.pdf', kind: 'Paper', by: 'Dr. Rao', when: '1w' },
-  ],
-  club: [
-    { name: 'Mock interview slots.xlsx', kind: 'Sheet', by: 'Placement Cell', when: '20m' },
-    { name: 'Contest schedule.pdf', kind: 'PDF', by: 'Dr. Nair', when: '3d' },
-  ],
-  event: [
-    { name: 'Kit checklist.pdf', kind: 'PDF', by: 'Organisers', when: '2d' },
-    { name: 'Venue map.png', kind: 'Image', by: 'Organisers', when: '2d' },
-  ],
+/** Build a multipart FormData from plain fields (+ optional files under `files`). */
+const toForm = (
+  fields: Record<string, string | number | undefined>,
+  files: PickedFile[] = [],
+): FormData => {
+  const fd = new FormData();
+  Object.entries(fields).forEach(([k, v]) => {
+    if (v !== undefined && v !== null) fd.append(k, String(v));
+  });
+  files.forEach((f) => {
+    // RN FormData file shape — cast since the DOM lib types expect a Blob.
+    fd.append('files', {
+      uri: f.uri,
+      name: f.name,
+      type: f.mimeType ?? 'application/octet-stream',
+    } as unknown as Blob);
+  });
+  return fd;
 };
 
-const REQUESTS: ChannelRequest[] = [
-  {
-    id: 'r1',
-    name: 'AI/ML Study Circle',
-    kind: 'club',
-    reason: 'Weekly paper-reading and hands-on sessions for ML beyond the syllabus.',
-    members: ['Diya R.', 'Karan M.', 'Sneha P.'],
-    status: 'pending',
-    when: '2 days ago',
-  },
-  {
-    id: 'r2',
-    name: 'Hackathon Hunters',
-    kind: 'event',
-    reason: 'Coordinate teams and travel for inter-college hackathons.',
-    members: ['Rohan K.', 'Priya S.'],
-    status: 'approved',
-    when: 'Last week',
-  },
-];
+// ── coercion helpers ──────────────────────────────────────────────────────────
+const toBool = (v: unknown): boolean => v === 1 || v === true || v === '1';
+const toNum = (v: unknown, fallback = 0): number => {
+  const n = typeof v === 'string' ? Number(v) : (v as number);
+  return Number.isFinite(n) ? n : fallback;
+};
+const toStr = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 ? v : null);
 
-// Derive the details-drawer info for a channel (prototype `channelInfo`).
-const channelInfo = (c: DiscussionChannel): ChannelInfo => {
-  const faculty: ChannelInfo['members'] = c.faculty
-    ? [{ name: c.faculty, role: 'faculty' as const }]
-    : [];
-  const me: ChannelInfo['members'][number] = { name: 'You', role: 'self' };
-  const nStu = Math.min(PEOPLE_POOL.length, Math.max(0, c.members - faculty.length - 1));
-  const students = PEOPLE_POOL.slice(0, nStu).map((name) => ({ name, role: 'student' as const }));
-  const members = [...faculty, me, ...students];
-  const pinned = c.pinned ? [{ who: c.faculty ?? 'Admin', when: '32m ago', body: c.last }] : [];
+// ── display-kind / tone derivation (channel_type → prototype kind) ─────────────
+/** class → course · custom/faculty → club. (event kind is only used by the request form.) */
+export const channelKind = (type: ChannelType): ChannelKind =>
+  type === 'class' ? 'course' : 'club';
+/** Course channels use the orange tone; clubs/groups use teal (prototype accents). */
+export const toneForKind = (kind: ChannelKind): ToneKey => (kind === 'club' ? 'teal' : 'orange');
+
+// ── mappers ────────────────────────────────────────────────────────────────────
+const mapLastMessage = (m: Record<string, unknown> | null | undefined): LastMessage | null => {
+  if (!m || typeof m !== 'object') return null;
   return {
-    members,
-    more: Math.max(0, c.members - members.length),
-    files: FILES_BY_KIND[c.kind] ?? [],
-    pinned,
+    id: toNum(m.id),
+    preview: (m.preview as string) ?? '',
+    senderId: toNum(m.sender_id),
+    senderRole: (m.sender_role as string) ?? '',
+    senderName: (m.sender_name as string) ?? '',
+    isSystem: toBool(m.is_system),
+    createdAt: (m.created_at as string) ?? '',
   };
 };
 
-// Small artificial latency so the Loading state is visible (matches other fake modules).
-const delay = <T>(value: T): Promise<T> =>
-  new Promise((resolve) => setTimeout(() => resolve(value), 400));
+const mapChannel = (c: Record<string, unknown>): Channel => {
+  const channelType = ((c.channel_type as string) ?? 'custom') as ChannelType;
+  const kind = channelKind(channelType);
+  return {
+    id: toNum(c.id),
+    channelType,
+    kind,
+    tone: toneForKind(kind),
+    name: (c.name as string) ?? '',
+    description: toStr(c.description),
+    subjectName: toStr(c.subject_name),
+    subjectCode: toStr(c.subject_code),
+    sectionName: toStr(c.section_name),
+    dept: toStr(c.dept),
+    createdByUserId: c.created_by_user_id != null ? toNum(c.created_by_user_id) : null,
+    isPinned: toBool(c.is_pinned),
+    isMuted: toBool(c.is_muted),
+    isArchived: toBool(c.is_archived),
+    canManage: toBool(c.can_edit) || toBool(c.can_manage),
+    unreadCount: toNum(c.unread_count),
+    hasMention: toBool(c.has_mention),
+    lastMessage: mapLastMessage(c.last_message as Record<string, unknown>),
+    lastActivityAt: toStr(c.last_activity_at),
+  };
+};
 
-// Monotonic id source for locally-created requests (Math.random / Date.now are avoided
-// elsewhere in the repo tooling; a counter is deterministic and enough here).
-let requestSeq = 0;
+const mapMember = (m: Record<string, unknown>): Member => ({
+  userId: toNum(m.user_id),
+  userRole: ((m.user_role as string) ?? 'student') as 'faculty' | 'student',
+  isAdmin: toBool(m.is_admin),
+  isCoOwner: toBool(m.is_co_owner),
+  name: (m.name as string) ?? '',
+  roll: toStr(m.roll),
+  title: toStr(m.title),
+});
 
+const mapChannelDetail = (c: Record<string, unknown>): ChannelDetail => {
+  const base = mapChannel(c);
+  const settings = (c.my_settings as Record<string, unknown> | undefined) ?? {};
+  const members = Array.isArray(c.members)
+    ? (c.members as Record<string, unknown>[]).map(mapMember)
+    : [];
+  return {
+    ...base,
+    isPinned: toBool(settings.is_pinned) || base.isPinned,
+    isMuted: toBool(settings.is_muted) || base.isMuted,
+    canManage: toBool(settings.can_manage) || toBool(settings.can_edit) || base.canManage,
+    members,
+    memberCount: toNum(c.member_count, members.length),
+  };
+};
+
+export const mapAttachment = (a: WireAttachment | Record<string, unknown>): Attachment => {
+  const w = a as Record<string, unknown>;
+  const ext = ((w.ext as string) ?? '').toLowerCase();
+  return {
+    id: toNum(w.id),
+    filename: (w.filename as string) ?? '',
+    ext,
+    mimeType: toStr(w.mime_type),
+    sizeBytes: toNum(w.size_bytes),
+    url: (w.url as string) ?? '',
+    isImage:
+      toBool(w.is_image) || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'heic'].includes(ext),
+    createdAt: toStr(w.created_at),
+  };
+};
+
+const mapReaction = (r: Record<string, unknown>): Reaction => ({
+  emoji: (r.emoji as string) ?? '',
+  count: toNum(r.count),
+  mine: toBool(r.mine),
+});
+
+export const mapMessage = (m: Record<string, unknown>): Message => {
+  const replyRaw = m.reply_to as Record<string, unknown> | null | undefined;
+  return {
+    id: toNum(m.id),
+    clientMsgId: toStr(m.client_msg_id),
+    channelId: toNum(m.channel_id),
+    senderId: toNum(m.sender_id),
+    senderRole: ((m.sender_role as string) ?? 'student') as Message['senderRole'],
+    authorName: (m.author_name as string) ?? '',
+    roll: toStr(m.roll),
+    content: (m.content as string) ?? '',
+    replyTo:
+      replyRaw && typeof replyRaw === 'object'
+        ? {
+            id: toNum(replyRaw.id),
+            authorName: (replyRaw.author_name as string) ?? '',
+            preview: (replyRaw.preview as string) ?? '',
+          }
+        : null,
+    isPinned: toBool(m.is_pinned),
+    isDeleted: toBool(m.is_deleted),
+    isEdited: toBool(m.is_edited),
+    isSystem: toBool(m.is_system),
+    systemKind: toStr(m.system_kind),
+    systemActor: toStr((m.system_payload as Record<string, unknown> | null)?.actor),
+    systemSubjects: Array.isArray((m.system_payload as Record<string, unknown> | null)?.subjects)
+      ? ((m.system_payload as { subjects: unknown[] }).subjects.filter(
+          (s) => typeof s === 'string',
+        ) as string[])
+      : [],
+    editedAt: toStr(m.edited_at),
+    createdAt: (m.created_at as string) ?? '',
+    attachments: Array.isArray(m.attachments)
+      ? (m.attachments as WireAttachment[]).map(mapAttachment)
+      : [],
+    reactions: Array.isArray(m.reactions)
+      ? (m.reactions as Record<string, unknown>[]).map(mapReaction)
+      : [],
+    isOwn: toBool(m.is_own),
+    readBy: m.read_by != null ? toNum(m.read_by) : null,
+    totalRecipients: m.total_recipients != null ? toNum(m.total_recipients) : null,
+  };
+};
+
+const mapReceiptPerson = (p: Record<string, unknown>): ReceiptPerson => ({
+  userId: toNum(p.user_id),
+  userRole: ((p.user_role as string) ?? 'student') as 'faculty' | 'student',
+  name: (p.name as string) ?? '',
+  readAt: toStr(p.read_at),
+});
+
+const mapDirectoryPerson = (p: Record<string, unknown>): DirectoryPerson => ({
+  id: toNum(p.id),
+  name: (p.name as string) ?? '',
+  role: ((p.role as string) ?? 'student') as 'faculty' | 'student',
+  roll: toStr(p.roll),
+  roleName: toStr(p.role_name),
+  roleId: p.role_id != null ? toNum(p.role_id) : null,
+});
+
+const mapRequest = (r: Record<string, unknown>): ChannelRequest => ({
+  id: toNum(r.id),
+  name: (r.name as string) ?? '',
+  kind: ((r.kind as string) ?? 'club') as RequestKind,
+  reason: toStr(r.reason),
+  status: ((r.status as string) ?? 'pending') as RequestStatus,
+  memberCount: toNum(r.member_count),
+  createdAt: (r.created_at as string) ?? '',
+});
+
+// ── query param types ────────────────────────────────────────────────────────
+export type ChannelsFilter = 'all' | 'unread' | 'pinned';
+
+export interface GetMessagesParams {
+  channelId: number;
+  limit?: number;
+  beforeId?: number;
+  afterId?: number;
+  aroundId?: number;
+}
+
+// ── the service ──────────────────────────────────────────────────────────────
 export const discussionsApi = {
-  /** All channels the student can see (grouped by kind in the UI). */
-  listChannels: (): Promise<DiscussionChannel[]> => delay(CHANNELS),
+  listChannels: (filter: ChannelsFilter = 'all', search = ''): Promise<Channel[]> =>
+    api
+      .get<ApiEnvelope<{ channels: Record<string, unknown>[] }>>('/discussions/getChannels', {
+        params: { filter, ...(search.trim() ? { search: search.trim() } : {}) },
+      })
+      .then((res) => (res.data.channels ?? []).map(mapChannel)),
 
-  /** A single channel with its posts and drawer details. */
-  getThread: (channelId: string): Promise<ThreadData> => {
-    const channel = CHANNELS.find((c) => c.id === channelId) ?? CHANNELS[0]!;
-    const posts = channel.id === 'ch-os' ? OS_THREAD : starterThread(channel);
-    return delay({ channel, posts, info: channelInfo(channel) });
-  },
+  getChannelDetail: (channelId: number): Promise<ChannelDetail> =>
+    api
+      .get<ApiEnvelope<Record<string, unknown>>>('/discussions/getChannelDetail', {
+        params: { channel_id: channelId },
+      })
+      .then((res) => mapChannelDetail(res.data)),
 
-  /** Classmate directory for the "add members" picker. */
-  listPeople: (): Promise<string[]> => delay(PEOPLE_POOL),
+  getMessages: (p: GetMessagesParams): Promise<MessagesPage> =>
+    api
+      .get<ApiEnvelope<Record<string, unknown>>>('/discussions/getMessages', {
+        params: {
+          channel_id: p.channelId,
+          limit: p.limit ?? 30,
+          ...(p.beforeId != null ? { before_id: p.beforeId } : {}),
+          ...(p.afterId != null ? { after_id: p.afterId } : {}),
+          ...(p.aroundId != null ? { around_id: p.aroundId } : {}),
+        },
+      })
+      .then((res) => ({
+        channelId: toNum(res.data.channel_id, p.channelId),
+        messages: Array.isArray(res.data.messages)
+          ? (res.data.messages as Record<string, unknown>[]).map(mapMessage)
+          : [],
+        hasMoreBefore: toBool(res.data.has_more_before),
+        lastReadMessageId:
+          res.data.last_read_message_id != null ? toNum(res.data.last_read_message_id) : null,
+      })),
 
-  /** The student's own channel requests. */
-  listRequests: (): Promise<ChannelRequest[]> => delay(REQUESTS),
+  sendMessage: (input: SendMessageInput): Promise<{ messageId: number; duplicate: boolean }> =>
+    api
+      .post<ApiEnvelope<{ message_id: number; duplicate?: boolean }>>(
+        '/discussions/sendMessage',
+        toForm({
+          channel_id: input.channelId,
+          content: input.content,
+          client_msg_id: input.clientMsgId,
+          ...(input.attachmentIds && input.attachmentIds.length
+            ? { attachment_ids: JSON.stringify(input.attachmentIds) }
+            : {}),
+          ...(input.replyToId != null ? { reply_to_id: input.replyToId } : {}),
+        }),
+        { headers: FORM_HEADERS },
+      )
+      .then((res) => ({
+        messageId: toNum(res.data.message_id),
+        duplicate: toBool(res.data.duplicate),
+      })),
 
-  /** Submit a new-channel request for approval → the created (pending) request. */
-  submitRequest: (input: ChannelRequestInput): Promise<ChannelRequest> => {
-    requestSeq += 1;
-    return delay({
-      id: `r-new-${requestSeq}`,
-      name: input.name,
-      kind: input.kind,
-      reason: input.reason,
-      members: input.members,
-      status: 'pending' as const,
-      when: 'Just now',
-    });
-  },
+  editMessage: (
+    messageId: number,
+    content: string,
+    removeAttachmentIds: number[] = [],
+  ): Promise<number> =>
+    api
+      .post<ApiEnvelope<{ message_id: number }>>(
+        '/discussions/editMessage',
+        toForm({
+          message_id: messageId,
+          content,
+          ...(removeAttachmentIds.length
+            ? { remove_attachment_ids: JSON.stringify(removeAttachmentIds) }
+            : {}),
+        }),
+        { headers: FORM_HEADERS },
+      )
+      .then((res) => toNum(res.data.message_id)),
+
+  deleteMessage: (messageId: number): Promise<number> =>
+    api
+      .post<
+        ApiEnvelope<{ message_id: number }>
+      >('/discussions/deleteMessage', toForm({ message_id: messageId }), { headers: FORM_HEADERS })
+      .then((res) => toNum(res.data.message_id)),
+
+  toggleReaction: (
+    messageId: number,
+    emoji: string,
+  ): Promise<{ emoji: string; action: 'added' | 'removed' }> =>
+    api
+      .post<
+        ApiEnvelope<{ emoji: string; action: 'added' | 'removed' }>
+      >('/discussions/toggleReaction', toForm({ message_id: messageId, emoji }), { headers: FORM_HEADERS })
+      .then((res) => ({ emoji: res.data.emoji, action: res.data.action })),
+
+  // Ephemeral + high-frequency → best-effort (a persistent 401 must never log the user out).
+  typing: (channelId: number, isTyping: boolean): Promise<void> =>
+    api
+      .post<
+        ApiEnvelope<unknown>
+      >('/discussions/typing', toForm({ channel_id: channelId, is_typing: isTyping ? 1 : 0 }), { headers: FORM_HEADERS, skipAuthLogout: true, timeout: 5000 })
+      .then(() => undefined),
+
+  markChannelRead: (channelId: number, upToMessageId?: number): Promise<number> =>
+    api
+      .post<
+        ApiEnvelope<{ last_read_message_id: number }>
+      >('/discussions/markChannelRead', toForm({ channel_id: channelId, ...(upToMessageId != null ? { up_to_message_id: upToMessageId } : {}) }), { headers: FORM_HEADERS, skipAuthLogout: true })
+      .then((res) => toNum(res.data.last_read_message_id)),
+
+  updateChannelState: (
+    channelId: number,
+    state: { isPinned?: boolean; isMuted?: boolean },
+  ): Promise<void> =>
+    api
+      .post<ApiEnvelope<unknown>>(
+        '/discussions/updateChannelState',
+        toForm({
+          channel_id: channelId,
+          ...(state.isPinned != null ? { is_pinned: state.isPinned ? 1 : 0 } : {}),
+          ...(state.isMuted != null ? { is_muted: state.isMuted ? 1 : 0 } : {}),
+        }),
+        { headers: FORM_HEADERS },
+      )
+      .then(() => undefined),
+
+  uploadAttachment: (channelId: number, files: PickedFile[]): Promise<Attachment[]> =>
+    api
+      .post<
+        ApiEnvelope<{ attachments: WireAttachment[] }>
+      >('/discussions/uploadAttachment', toForm({ channel_id: channelId }, files), { headers: FORM_HEADERS, timeout: 120000 })
+      .then((res) => (res.data.attachments ?? []).map(mapAttachment)),
+
+  getMessageReadReceipts: (messageId: number): Promise<ReadReceipts> =>
+    api
+      .get<ApiEnvelope<Record<string, unknown>>>('/discussions/getMessageReadReceipts', {
+        params: { message_id: messageId },
+      })
+      .then((res) => ({
+        messageId: toNum(res.data.message_id, messageId),
+        read: Array.isArray(res.data.read)
+          ? (res.data.read as Record<string, unknown>[]).map(mapReceiptPerson)
+          : [],
+        notYet: Array.isArray(res.data.not_yet)
+          ? (res.data.not_yet as Record<string, unknown>[]).map(mapReceiptPerson)
+          : [],
+        readCount: toNum(res.data.read_count),
+        totalRecipients: toNum(res.data.total_recipients),
+      })),
+
+  getChannelFiles: (channelId: number): Promise<Attachment[]> =>
+    api
+      .get<ApiEnvelope<{ files: WireAttachment[] }>>('/discussions/getChannelFiles', {
+        params: { channel_id: channelId },
+      })
+      .then((res) => (res.data.files ?? []).map(mapAttachment)),
+
+  getDirectory: (kind: 'all' | 'faculty' | 'students' = 'all', search = ''): Promise<Directory> =>
+    api
+      .get<
+        ApiEnvelope<{ faculty?: Record<string, unknown>[]; students?: Record<string, unknown>[] }>
+      >('/discussions/getDirectory', { params: { kind, ...(search.trim() ? { search: search.trim() } : {}) } })
+      .then((res) => ({
+        faculty: (res.data.faculty ?? []).map(mapDirectoryPerson),
+        students: (res.data.students ?? []).map(mapDirectoryPerson),
+      })),
+
+  listRequests: (): Promise<ChannelRequest[]> =>
+    api
+      .get<ApiEnvelope<{ requests: Record<string, unknown>[] }>>('/discussions/myChannelRequests')
+      .then((res) => (res.data.requests ?? []).map(mapRequest)),
+
+  submitRequest: (input: ChannelRequestInput): Promise<number> =>
+    api
+      .post<ApiEnvelope<{ request_id: number }>>(
+        '/discussions/requestChannel',
+        toForm({
+          name: input.name,
+          kind: input.kind,
+          reason: input.reason,
+          member_ids: JSON.stringify(input.members.map((m) => ({ id: m.id, role: m.role }))),
+        }),
+        { headers: FORM_HEADERS },
+      )
+      .then((res) => toNum(res.data.request_id)),
 };

@@ -1,55 +1,84 @@
-// One channel row in the Channels tab (prototype channel button). The border tints
-// to the channel tone when there are unread messages; a pinned channel shows a flag
-// badge on its icon tile; the trailing slot is an unread count or a chevron.
+// One channel row in the Channels tab (prototype channel button). The border tints to
+// the channel tone when there are unread messages; a pinned channel shows a flag badge on
+// its icon tile; the trailing slot is an unread count or a chevron. The secondary line is
+// the last-message preview; the meta line is subject·section (class) / kind + relative time.
 import { StyleSheet, Text, View } from 'react-native';
 
 import { useTranslation } from '@core/i18n';
 import { Touchable } from '@core/components';
 
 import { Icon } from '../Icons';
-import { KIND_META } from '../constants';
+import { KIND_META, relativeTime } from '../constants';
 import { FONTS, inkOn, T, TEAL, toneOf } from '../theme';
-import type { DiscussionChannel } from '../types';
+import type { Channel } from '../types';
 
 export const ChannelRow = ({
   channel,
   onPress,
 }: {
-  channel: DiscussionChannel;
+  channel: Channel;
   onPress: () => void;
 }): JSX.Element => {
   const { t } = useTranslation();
   const tone = toneOf(channel.tone);
   const KindIcon = KIND_META[channel.kind].icon;
-  const unread = channel.unread > 0;
+  const unread = channel.unreadCount > 0;
+
+  // Secondary "meta" line: subject · section for class channels; kind label otherwise.
+  const subjectLine =
+    channel.kind === 'course'
+      ? [channel.subjectName ?? channel.subjectCode, channel.sectionName]
+          .filter(Boolean)
+          .join(' · ')
+      : t(KIND_META[channel.kind].labelKey);
+  const when = relativeTime(channel.lastActivityAt);
+  const meta = [subjectLine, when].filter(Boolean).join(' · ');
+  const preview = channel.lastMessage?.preview ?? channel.description ?? '';
+
   return (
     <Touchable
       accessibilityLabel={channel.name}
       onPress={onPress}
-      style={[styles.row, { borderColor: unread ? `${tone.solid}55` : T.line }]}
+      style={[
+        styles.row,
+        { borderColor: unread ? `${tone.solid}55` : T.line, opacity: channel.isArchived ? 0.6 : 1 },
+      ]}
     >
       <View style={[styles.tile, { backgroundColor: tone.soft }]}>
         <KindIcon size={20} color={tone.solid} />
-        {channel.pinned ? (
+        {channel.isPinned ? (
           <View style={styles.pinBadge}>
             <Icon.flag size={8} color="#FFFFFF" />
           </View>
         ) : null}
       </View>
       <View style={styles.body}>
-        <Text style={styles.name} numberOfLines={1}>
-          {channel.name}
-        </Text>
-        <Text style={styles.last} numberOfLines={1}>
-          {channel.last}
-        </Text>
-        <Text style={styles.meta} numberOfLines={1}>
-          {t('discussions.membersMeta', { count: channel.members, when: channel.when })}
-        </Text>
+        <View style={styles.nameRow}>
+          <Text style={styles.name} numberOfLines={1}>
+            {channel.name}
+          </Text>
+          {channel.hasMention ? (
+            <View style={styles.mention}>
+              <Text style={styles.mentionText}>@</Text>
+            </View>
+          ) : null}
+        </View>
+        {preview ? (
+          <Text style={styles.last} numberOfLines={1}>
+            {preview}
+          </Text>
+        ) : null}
+        {meta ? (
+          <Text style={styles.meta} numberOfLines={1}>
+            {meta}
+          </Text>
+        ) : null}
       </View>
       {unread ? (
         <View style={[styles.unread, { backgroundColor: tone.solid }]}>
-          <Text style={[styles.unreadText, { color: inkOn(tone.solid) }]}>{channel.unread}</Text>
+          <Text style={[styles.unreadText, { color: inkOn(tone.solid) }]}>
+            {channel.unreadCount}
+          </Text>
         </View>
       ) : (
         <Icon.chevronRight size={16} color={T.muted} />
@@ -90,7 +119,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   body: { flex: 1, minWidth: 0 },
-  name: { fontFamily: FONTS.sansBold, fontSize: 14, color: T.ink },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  name: { flexShrink: 1, fontFamily: FONTS.sansBold, fontSize: 14, color: T.ink },
+  mention: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: TEAL.solid,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  mentionText: { fontFamily: FONTS.sansBold, fontSize: 10, color: '#FFFFFF' },
   last: { fontFamily: FONTS.sans, fontSize: 12, color: T.muted, marginTop: 2 },
   meta: { fontFamily: FONTS.mono, fontSize: 10, color: T.mutedSoft, marginTop: 2 },
   unread: {
