@@ -6,6 +6,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
+  PermissionsAndroid,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -15,8 +17,10 @@ import {
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import {
   ExamSessionGuard,
+  requestDndAccess,
   requestExamAdmin,
   runPreFlightCheck,
+  type LockdownLostReason,
   type PreFlightFailure,
   type Violation,
 } from 'react-native-exam-guard';
@@ -28,6 +32,7 @@ import { useQueryClient } from '@tanstack/react-query';
 
 import { ApiError } from '@core/api';
 import { ErrorState, Loader, Touchable } from '@core/components';
+import { useExamPermissionWatch } from '@core/hooks';
 import { useRealtimeSubscription } from '@core/realtime';
 import { storage } from '@core/storage';
 import { hideLoader, logger, showAlert, showLoader, showToast } from '@core/utils';
@@ -66,6 +71,18 @@ import {
 // Hardcoded until the dashboard passes a questionnaire_id through (mirrors the
 // course module's TEST_SUBJECT). Current live test id.
 const TEST_QUESTIONNAIRE_ID = 1851;
+// READ_PHONE_STATE — a standard Android runtime permission powering incoming-call detection
+// during the exam (blur + log). Not one the exam-guard library grants, so it's checked/requested
+// app-side and folded into the same pre-flight gate (mirrors IntroScreen). Android-only.
+const READ_PHONE_STATE = PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE;
+const hasReadPhoneState = async (): Promise<boolean> => {
+  if (Platform.OS !== 'android' || !READ_PHONE_STATE) return true;
+  return PermissionsAndroid.check(READ_PHONE_STATE);
+};
+const requestReadPhoneState = (): void => {
+  if (Platform.OS !== 'android' || !READ_PHONE_STATE) return;
+  void PermissionsAndroid.request(READ_PHONE_STATE);
+};
 // Per-question upload rules (PERQ_FORMATS / PERQ_MAX_FILES / PERQ_MAX_SIZE_MB) now live in
 // data/exam.ts so the instructions line and the attach UI advertise the SAME rules.
 // Two picks are the "same file" if they share a uri, or the same name + byte size
@@ -399,10 +416,79 @@ const SubjectiveFlow = ({
   const pendingModeRef = useRef<AnswerMode | null>(null);
   const reportTabRef = useRef(proctor.reportTabSwitch);
   reportTabRef.current = proctor.reportTabSwitch;
+  // ── Lockdown lost mid-exam (unpinned / Device Admin revoked / Guided Access ended) ──
+  // `UNPINNED` self-heals (the guard re-pins immediately) → logged, never blocks. The other
+  // two need the STUDENT to act, so the exam is blocked until it's restored.
+  // ⚠️ PLATFORM: Android can re-grant in-app (Device Admin dialog); iOS Guided Access is
+  // user-only, so there we can only instruct.
+  const [lockdownLost, setLockdownLost] = useState<LockdownLostReason | null>(null);
+  const handleLockdownLost = useCallback((reason: LockdownLostReason) => {
+    logger.info(
+      `[SEB][subjective] lockdown lost: ${reason}${reason === 'UNPINNED' ? ' (self-heals)' : ' → blocking'}`,
+    );
+    if (reason !== 'UNPINNED') setLockdownLost(reason);
+  }, []);
+  const handleLockdownRestored = useCallback(() => {
+    logger.info('[SEB][subjective] lockdown restored');
+    setLockdownLost(null);
+  }, []);
+
+  // Phone call during the test → blocking blur until the call ends (IDLE). The OS shows its own
+  // call UI over the app; we blur the answer sheet so nothing can be read/edited while a call is
+  // active. Cleared automatically when the call is declined or hung up.
+  const [callActive, setCallActive] = useState(false);
+  const handleCallStateChange = useCallback((s: 'RINGING' | 'OFFHOOK' | 'IDLE') => {
+    logger.info(
+      `[SEB][subjective] call state: ${s}${s === 'IDLE' ? ' → blur cleared' : ' → blur'}`,
+    );
+    setCallActive(s !== 'IDLE');
+  }, []);
+
+  // Mid-test permission watchdog — block the exam if the student revokes call detection /
+  // ringer-silencing permission after the pre-flight passed. (Subjective's recordProctorAction
+  // has no catalog code for this, so it's logged locally; the blocking overlay is the enforcement.)
+  const permWatch = useExamPermissionWatch(screen === 'test', (perm) =>
+    logger.info(`[SEB][subjective] permission revoked mid-exam: ${perm} → blocking`),
+  );
+  // Same rule as the objective exam: no pin prompt while the test is finishing, or the student
+  // could confirm it after we've moved to the receipt and get pinned there. `finalizing` covers
+  // every submit path (manual / timer / faculty-ended); mirroring it into a ref keeps this
+  // callback stable (the guard captures config once, on mount).
+  const finalizingRef = useRef(false);
+  finalizingRef.current = finalizing;
+  // `facultyEndedRef` is checked too: forceFacultyEnd (faculty ended the test / removed the
+  // student over realtime) goes STRAIGHT to the receipt without ever setting `finalizing`, so
+  // that path would otherwise still look "not ending" to the guard.
+  const isExamEnding = useCallback(() => finalizingRef.current || facultyEndedRef.current, []);
+
   const handleViolation = useCallback((v: Violation) => {
+    logger.info(`[SEB][subjective] violation: ${v.type}`);
     if (v.type === 'APP_BACKGROUNDED') reportTabRef.current();
   }, []);
-  const handleGrantAdmin = useCallback(() => requestExamAdmin(), []);
+
+  // [SEB] One-time trace of the resolved proctoring config for this test (prints to the Metro
+  // terminal). Grep the device log for "[SEB]" to follow the whole exam-guard lifecycle.
+  useEffect(() => {
+    logger.info(
+      `[SEB][subjective] guard config → monitored=${exam.monitored} disableKiosk=${!exam.monitored} ` +
+        `tabThreshold=${exam.tabSwitchThreshold} disableCopyPaste=${exam.disableCopyPaste} mode=${exam.mode}`,
+    );
+  }, [exam.monitored, exam.tabSwitchThreshold, exam.disableCopyPaste, exam.mode]);
+  // Pre-flight failures the app can resolve in-place by opening the right OS prompt/settings
+  // (all Android; the library no-ops them on iOS, and iOS never raises these codes). The student
+  // grants, returns, and taps "Retry check". Everything else stays instruction-only. Mirrors the
+  // objective IntroScreen. NOTE: CALL_SCREENING_ROLE_MISSING is intentionally NOT handled — the
+  // call-screening role is disabled for Play/regular-use reasons, so pre-flight never raises it.
+  const grantActions: Partial<Record<string, () => void>> = {
+    DEVICE_ADMIN_OFF: requestExamAdmin, // Device Admin activation dialog
+    DND_ACCESS_MISSING: requestDndAccess, // DND / notification-policy access settings
+    PHONE_STATE_MISSING: requestReadPhoneState, // runtime phone-state permission dialog
+  };
+  const grantLabel: Record<string, string> = {
+    DEVICE_ADMIN_OFF: 'Grant Device Admin',
+    DND_ACCESS_MISSING: 'Allow Do Not Disturb access',
+    PHONE_STATE_MISSING: 'Allow phone access',
+  };
 
   // Status bar ICON style: light icons for the plum instructions hero; dark icons for
   // every other screen (test / receipt / results all have white headers). The bar is
@@ -563,11 +649,30 @@ const SubjectiveFlow = ({
   const startTest = (m: AnswerMode): void => {
     if (preflightChecking) return;
     pendingModeRef.current = m;
+    // Open-book (unmonitored): no kiosk / Device Admin, so skip the whole device-check gate —
+    // matches the objective flow and the "disable_tab_switch ⇒ no preflight" rule. Screenshot-
+    // blocking still applies (it needs no permission).
+    if (!exam.monitored) {
+      enterTest(m);
+      return;
+    }
     setPreflightChecking(true);
     void runPreFlightCheck()
-      .then((result) => {
-        if (result.passed) enterTest(m);
-        else setPreflightFailures(result.failures);
+      .then(async (result) => {
+        // READ_PHONE_STATE is a standard runtime permission (not one the library grants), so
+        // check it app-side and fold it into the same gate — it powers incoming-call detection
+        // during the exam (blur + log). Android-only.
+        const failures = [...result.failures];
+        if (Platform.OS === 'android' && !(await hasReadPhoneState())) {
+          failures.push({
+            code: 'PHONE_STATE_MISSING',
+            message: 'Phone permission is not granted',
+            instruction:
+              'Needed to detect incoming calls during the exam so they can be flagged. Tap Allow.',
+          });
+        }
+        if (failures.length === 0) enterTest(m);
+        else setPreflightFailures(failures);
       })
       .catch(() => enterTest(m))
       .finally(() => setPreflightChecking(false));
@@ -738,7 +843,9 @@ const SubjectiveFlow = ({
     const threshold = exam.tabSwitchThreshold;
     if (action !== 'tab_switch' || threshold <= 0 || enforcedRef.current) return;
     const count = data?.tab_switch_count ?? 0;
+    logger.info(`[SEB][subjective] tab-away ${count} / ${threshold}`);
     if (count >= threshold) {
+      logger.info('[SEB][subjective] tab-switch limit reached → auto-submit');
       enforcedRef.current = true;
       showAlert(
         `You've left the test ${count} times, exceeding the allowed limit of ${threshold}. Your test has been submitted automatically.`,
@@ -816,6 +923,72 @@ const SubjectiveFlow = ({
         </Text>
       </View>
     ) : null;
+
+  // LOCKDOWN LOST — blocking, no dismiss. Clears itself via onLockdownRestored once the guard
+  // sees the lockdown back in force. Rendered ABOVE the tab-switch blur (it outranks it).
+  const lockdownOverlay = lockdownLost ? (
+    <View style={styles.blur}>
+      <View style={styles.blurCard}>
+        <View style={styles.blurIcon}>
+          <Icon.shield size={26} color={ST.danger} />
+        </View>
+        <Text style={styles.blurTitle}>Exam lock removed</Text>
+        <Text style={styles.blurBody}>
+          {lockdownLost === 'GUIDED_ACCESS_OFF'
+            ? 'Guided Access was turned off. Triple-click the side button to turn it back on — your test stays paused until then.'
+            : 'Screen pinning permission was removed, so this test can no longer be locked. Enable it to continue — your test stays paused until then.'}
+        </Text>
+        {Platform.OS === 'android' && lockdownLost === 'DEVICE_ADMIN_OFF' ? (
+          <Touchable
+            accessibilityLabel="Enable screen pinning"
+            onPress={() => requestExamAdmin()}
+            style={styles.blurBtn}
+          >
+            <Text style={styles.blurBtnText}>Enable</Text>
+          </Touchable>
+        ) : null}
+      </View>
+    </View>
+  ) : null;
+
+  // PHONE CALL active — blocking, no dismiss. Clears itself when the call ends (IDLE).
+  const callOverlay = callActive ? (
+    <View style={styles.blur}>
+      <View style={styles.blurCard}>
+        <View style={styles.blurIcon}>
+          <Icon.shield size={26} color={ST.danger} />
+        </View>
+        <Text style={styles.blurTitle}>Phone call detected</Text>
+        <Text style={styles.blurBody}>
+          Decline or end the call to continue your test. Your test stays paused until the call ends.
+        </Text>
+      </View>
+    </View>
+  ) : null;
+
+  // REQUIRED PERMISSION revoked mid-test — blocking + re-grant, clears once restored.
+  const permOverlay = permWatch.lost ? (
+    <View style={styles.blur}>
+      <View style={styles.blurCard}>
+        <View style={styles.blurIcon}>
+          <Icon.shield size={26} color={ST.danger} />
+        </View>
+        <Text style={styles.blurTitle}>Permission turned off</Text>
+        <Text style={styles.blurBody}>
+          {permWatch.lost === 'PHONE_STATE'
+            ? 'Phone permission was turned off — it detects calls during the exam. Turn it back on to continue.'
+            : 'Do Not Disturb access was turned off — it keeps calls silent during the exam. Turn it back on to continue.'}
+        </Text>
+        <Touchable
+          accessibilityLabel="Enable permission"
+          onPress={permWatch.regrant}
+          style={styles.blurBtn}
+        >
+          <Text style={styles.blurBtnText}>Enable</Text>
+        </Touchable>
+      </View>
+    </View>
+  ) : null;
 
   const blurOverlay = proctor.blurred ? (
     <View style={styles.blur}>
@@ -1063,11 +1236,16 @@ const SubjectiveFlow = ({
                     <View style={{ flex: 1 }}>
                       <Text style={styles.pfMsg}>{f.message}</Text>
                       <Text style={styles.pfInstruction}>{f.instruction}</Text>
-                      {f.code === 'DEVICE_ADMIN_OFF' ? (
-                        <Touchable onPress={handleGrantAdmin} style={styles.pfGrantBtn}>
-                          <Text style={styles.pfGrantTx}>Grant Device Admin</Text>
-                        </Touchable>
-                      ) : null}
+                      {(() => {
+                        const grant = grantActions[f.code];
+                        return grant ? (
+                          <Touchable onPress={grant} style={styles.pfGrantBtn}>
+                            <Text style={styles.pfGrantTx}>
+                              {grantLabel[f.code] ?? 'Open settings'}
+                            </Text>
+                          </Touchable>
+                        ) : null;
+                      })()}
                     </View>
                   </View>
                 ))}
@@ -1103,7 +1281,15 @@ const SubjectiveFlow = ({
       <ExamSessionGuard
         examId={String(questionnaireId)}
         candidateId={String(questionnaireId)}
-        config={{ onViolation: handleViolation }}
+        config={{
+          onViolation: handleViolation,
+          onLockdownLost: handleLockdownLost,
+          onLockdownRestored: handleLockdownRestored,
+          onCallStateChange: handleCallStateChange,
+          isExamEnding,
+          // Open-book subjective (disable_tab_switch) → no kiosk; screenshot-block stays.
+          disableKiosk: !exam.monitored,
+        }}
       >
         <View style={styles.root}>
           {mode === 'perq' && q ? (
@@ -1561,6 +1747,9 @@ const SubjectiveFlow = ({
           ) : null}
 
           {blurOverlay}
+          {lockdownOverlay}
+          {callOverlay}
+          {permOverlay}
           <FileViewer
             uri={viewTarget?.uri ?? null}
             name={viewTarget?.name}

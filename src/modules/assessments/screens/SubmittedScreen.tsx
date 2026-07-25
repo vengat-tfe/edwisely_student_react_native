@@ -18,6 +18,8 @@ export const SubmittedScreen = (): JSX.Element => {
   const A = params.kind === 'obj' ? OBJ : ADP;
   const tone = toneOf(A.kind);
   const n = params.answered;
+  // Real assessment name from the exam; the fake/demo flow (no title) falls back to the mock.
+  const heroTitle = params.title ?? A.title;
 
   return (
     <View style={styles.screen}>
@@ -27,7 +29,7 @@ export const SubmittedScreen = (): JSX.Element => {
         style={{ paddingTop: insets.top + 22, paddingHorizontal: 20, paddingBottom: 26 }}
       >
         <Text style={styles.heroEyebrow}>{A.kindLabel.toUpperCase()}</Text>
-        <Text style={styles.heroTitle}>{A.title}</Text>
+        <Text style={styles.heroTitle}>{heroTitle}</Text>
       </GradientHeader>
 
       <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>

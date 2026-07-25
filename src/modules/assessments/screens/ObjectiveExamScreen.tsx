@@ -3,10 +3,21 @@
 // question palette, mark-for-review, per-answer save, and submit/exit confirm sheets.
 // Tab-switch / app-background is logged; exceeding the threshold force-submits.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, BackHandler, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  AppState,
+  BackHandler,
+  Image,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import {
   ExamSessionGuard,
+  requestExamAdmin,
   ViolationBanner,
+  type LockdownLostReason,
   type Violation,
   type ViolationType,
 } from 'react-native-exam-guard';
@@ -15,7 +26,8 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { isOfflineError } from '@core/api';
-import { Loader, Touchable } from '@core/components';
+import { Loader, Skeleton, Touchable } from '@core/components';
+import { useExamPermissionWatch, useKeepScreenAwake, type ExamPermission } from '@core/hooks';
 import { useRealtimeSubscription } from '@core/realtime';
 import { ensureOnline, hideLoader, logger, showAlert, showLoader, showToast } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
@@ -60,15 +72,6 @@ const AWAY_VIOLATIONS: ReadonlySet<ViolationType> = new Set<ViolationType>([
   'SPLIT_SCREEN_DETECTED',
 ]);
 
-/** 🚩 LEGACY KILL-SWITCH — the separate /logTabSwitch call. It is superseded by
- *  recordProctorAction and kept ON only because it is the sole source of the cumulative
- *  count + `allow_test` that force-submits at the tab-switch threshold; recordProctorAction
- *  returns no counts today.
- *  TO REMOVE (once the backend returns `tab_switch_count` on recordProctorAction, as the
- *  SUBJECTIVE version already does): flip this to false to verify, then delete this flag,
- *  `exam.logTab`, `objectiveApi.logTabSwitch`, `ObjTabSwitchDTO` and the tabswitchHost. */
-const LEGACY_TAB_SWITCH_API = true;
-
 /** Activity-type id for objective/MCQ — the backend maps it to the Centrifugo namespace and
  *  builds the channel (we never format channel strings). See REALTIME.md. */
 const OBJECTIVE_FEATURE_ID = 1;
@@ -94,12 +97,19 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const detailsQ = useObjectiveDetails(testId);
   const tone = ORANGE;
 
+  // Screen stays ON for the whole exam — a student reading a long question must never have
+  // the display dim/lock mid-answer. Released on unmount (submit / exit) → normal auto-lock.
+  useKeepScreenAwake(true, 'objective-exam');
+
   const questions: ObjQuestionVM[] = useMemo(
     () => exam.questionsQ.data?.questions ?? [],
     [exam.questionsQ.data],
   );
   const N = questions.length;
-  const title = params.title ?? 'Assessment'; // passed from the Intro (no re-fetch)
+  // Normally passed from the Intro (already fetched, so it paints instantly). If it wasn't,
+  // fall back to the details query rather than sitting on a placeholder word forever — and
+  // shimmer until one of them has a real title.
+  const title = params.title ?? detailsQ.data?.title ?? '';
 
   const [idx, setIdx] = useState(0);
   const [answers, setAnswers] = useState<(number | null)[]>([]);
@@ -244,6 +254,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
           kind: 'obj',
           answered: res?.submitted_questions_count ?? built.length,
           origin: params.origin,
+          title,
         });
       } catch (e) {
         // Faculty already closed this attempt server-side → the exam is over either way.
@@ -252,6 +263,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
             kind: 'obj',
             answered: built.length,
             origin: params.origin,
+            title,
           });
           return;
         }
@@ -262,7 +274,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         hideLoader();
       }
     },
-    [questions, exam, navigation, params.origin],
+    [questions, exam, navigation, params.origin, title],
   );
   submitRef.current = doSubmit; // keep the timer/tab-switch handlers on the latest closure
 
@@ -303,32 +315,113 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   // "Student left the exam" — the AWAY_VIOLATIONS family all mean the same thing, so they're
   // DEDUPED into one report per away-period (cleared when the app returns to foreground);
   // otherwise a single Home press that also raises APP_BACKGROUNDED would burn two tab
-  // switches off the threshold. Fires BOTH:
-  //   1. recordProctorAction  — the proctoring log (this is the one that stays).
-  //   2. logTabSwitch         — 🚩 LEGACY, kept ONLY for its `allow_test` threshold decision;
-  //      recordProctorAction returns no counts yet. See LEGACY_TAB_SWITCH_API above.
+  // switches off the threshold.
+  //
+  // The threshold is enforced LOCALLY against proctoring.tab_switch_threshold from the details
+  // API: recordProctorAction returns no counts, and the old /logTabSwitch (which supplied the
+  // server's `allow_test`) was removed — it 401'd on every call and logged nothing useful.
+  // threshold <= 0 ⇒ unlimited. NOTE: this count is per screen-mount, so it resets if the app
+  // is killed and the exam resumed — the server count did not. Prefer a server count again if
+  // recordProctorAction ever returns `tab_switch_count` (as the SUBJECTIVE version does).
   const awayRef = useRef(false);
+  const tabCountRef = useRef(0);
+  // Latest tabMonitored for the stable `onViolation` (passed to the guard on mount).
+  const monitoredRef = useRef(true);
+  monitoredRef.current = detailsQ.data?.proctoring.tabMonitored ?? true;
+  /** Can the student leave and come back? `attempts` is the total opens allowed and
+   *  `opened_count` how many are used. The CURRENT session is one open — but details are
+   *  usually fetched on the Intro, BEFORE the open is recorded, so `opened_count` can still
+   *  read 0 here. Counting it as at least 1 makes the maths right either way:
+   *    attempts 1, opened 0 or 1 → 0 left → leaving ends the attempt
+   *    attempts 2, opened 1      → 1 left → they can return
+   *  Defaults to NOT re-enterable while details load, so we never over-promise. */
+  const canReenter =
+    detailsQ.data != null && detailsQ.data.attempts - Math.max(detailsQ.data.openedCount, 1) > 0;
   const tabRef = useRef<(v: ViolationType) => void>(() => {});
   tabRef.current = (type) => {
     if (doneRef.current || awayRef.current) return;
     awayRef.current = true;
     reportRef.current(VIOLATION_PROCTOR[type]);
-    if (LEGACY_TAB_SWITCH_API) {
-      void exam.logTab().then((res) => {
-        if (res && res.allow_test === 0) {
-          reportRef.current(PROCTOR_AUTO_SUBMIT);
-          submitRef.current(ObjSubmissionType.tabSwitch, 'Tab-switch limit exceeded');
-        }
-      });
+    const threshold = detailsQ.data?.proctoring.tabSwitchThreshold ?? 0;
+    tabCountRef.current += 1;
+    logger.info(
+      `[SEB][objective] tab-away #${tabCountRef.current}` +
+        (threshold > 0 ? ` / ${threshold}` : ' (unlimited)') +
+        ` [${type}]`,
+    );
+    if (threshold > 0 && tabCountRef.current >= threshold) {
+      logger.info('[SEB][objective] tab-switch limit reached → auto-submit');
+      reportRef.current(PROCTOR_AUTO_SUBMIT);
+      submitRef.current(ObjSubmissionType.tabSwitch, 'Tab-switch limit exceeded');
     }
   };
   const onViolation = useCallback((v: Violation) => {
-    // The away family goes through the per-away-period dedupe + the legacy threshold call;
-    // every OTHER violation the SDK raises (screenshot, screen-record, VPN, external display,
-    // AI apps, USB debug…) is reported straight to the proctoring log via its catalog code.
+    logger.info(
+      `[SEB][objective] violation: ${v.type}${monitoredRef.current ? '' : ' (open-book → ignored)'}`,
+    );
+    // OPEN BOOK (proctoring.tabMonitored false) → detect nothing: no proctoring log, no
+    // threshold, no auto-submit. The guard itself stays mounted so SCREENSHOT-BLOCKING still
+    // applies (it needs no permission and isn't one of the mode controls).
+    if (!monitoredRef.current) return;
+    // The away family goes through the per-away-period dedupe + local threshold; every OTHER
+    // violation the SDK raises (screenshot, screen-record, VPN, external display, AI apps,
+    // USB debug…) is reported straight to the proctoring log via its catalog code.
     if (AWAY_VIOLATIONS.has(v.type)) tabRef.current(v.type);
     else reportRef.current(VIOLATION_PROCTOR[v.type]);
   }, []);
+
+  // ── Lockdown lost mid-exam (unpinned / Device Admin revoked / Guided Access ended) ──
+  // `UNPINNED` self-heals (the guard re-pins immediately) so it's logged but never blocks.
+  // The other two need the STUDENT to act, so the exam is blocked until lockdown is back:
+  // Android → the system Device-Admin grant dialog; iOS → Guided Access instructions (the OS
+  // gives apps no way to restart it). `onLockdownRestored` clears the block.
+  const [lockdownLost, setLockdownLost] = useState<LockdownLostReason | null>(null);
+  const onLockdownLost = useCallback((reason: LockdownLostReason) => {
+    logger.info(
+      `[SEB][objective] lockdown lost: ${reason}${reason === 'UNPINNED' ? ' (self-heals)' : ' → blocking'}`,
+    );
+    if (reason !== 'UNPINNED') setLockdownLost(reason);
+  }, []);
+  const onLockdownRestored = useCallback(() => {
+    logger.info('[SEB][objective] lockdown restored');
+    setLockdownLost(null);
+  }, []);
+
+  // Phone call during the test → blocking blur until the call ends (IDLE). The OS shows its own
+  // incoming-call UI over the app (we can't suppress that), but we blur the questions so nothing
+  // can be read/answered while a call is active. Cleared automatically when the call is declined
+  // or hung up. The call itself is logged via PHONE_CALL_DETECTED (→ recordProctorAction).
+  const [callActive, setCallActive] = useState(false);
+  const onCallStateChange = useCallback((s: 'RINGING' | 'OFFHOOK' | 'IDLE') => {
+    logger.info(`[SEB][objective] call state: ${s}${s === 'IDLE' ? ' → blur cleared' : ' → blur'}`);
+    setCallActive(s !== 'IDLE');
+  }, []);
+
+  // Mid-test permission watchdog — a student mustn't be able to disable call detection / ringer
+  // silencing after the pre-flight passed. On revocation → BLOCK the exam (overlay + re-grant)
+  // AND log it, like the kiosk lockdown-lost flow. Clears automatically once re-granted.
+  const onPermLost = useCallback((perm: ExamPermission) => {
+    // No dedicated catalog code → warningIssued (faculty still sees it; metadata carries which).
+    reportRef.current({ action: 'warningIssued', eventCode: 'warningIssued' });
+    logger.info(`[SEB][objective] permission revoked mid-exam: ${perm} → blocking + warningIssued`);
+  }, []);
+  const permWatch = useExamPermissionWatch(true, onPermLost);
+
+  // [SEB] One-time trace of the resolved proctoring config for this exam (prints to the Metro
+  // terminal). Grep the device log for "[SEB]" to follow the whole exam-guard lifecycle.
+  useEffect(() => {
+    const p = detailsQ.data?.proctoring;
+    if (!p) return;
+    logger.info(
+      `[SEB][objective] guard config → monitored=${p.tabMonitored} disableKiosk=${!p.tabMonitored} ` +
+        `tabThreshold=${p.tabSwitchThreshold} disableCopyPaste=${p.disableCopyPaste} mode=${p.mode}`,
+    );
+  }, [detailsQ.data?.proctoring]);
+  // Don't raise a pin prompt once the test is submitting/navigating away: on a non-Device-Owner
+  // device startLockTask() shows the system "Screen pinning → Got it" prompt, and a prompt
+  // confirmed AFTER we navigate would pin the student on the Submitted screen. `doneRef` is set
+  // the moment doSubmit starts, and reading it through a ref keeps this callback stable.
+  const isExamEnding = useCallback(() => doneRef.current, []);
 
   // Clear the away-period dedup once the student is back, so the NEXT switch reports again.
   useEffect(() => {
@@ -578,7 +671,19 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   return (
     // Exam-guard: engages screenshot-block + kiosk on mount, stops on unmount, and streams
     // violations. `onViolation` (APP_BACKGROUNDED) drives the tab-switch API above.
-    <ExamSessionGuard examId={String(testId)} candidateId={String(testId)} config={{ onViolation }}>
+    <ExamSessionGuard
+      examId={String(testId)}
+      candidateId={String(testId)}
+      config={{
+        onViolation,
+        onLockdownLost,
+        onLockdownRestored,
+        onCallStateChange,
+        isExamEnding,
+        // OPEN BOOK → no kiosk/screen-pinning at all (screenshot-block still applies).
+        disableKiosk: !(detailsQ.data?.proctoring.tabMonitored ?? true),
+      }}
+    >
       <View style={styles.screen}>
         {/* top bar */}
         <View style={[styles.topBar, { paddingTop: insets.top + 12 }]}>
@@ -591,9 +696,15 @@ export const ObjectiveExamScreen = (): JSX.Element => {
               <Icon.chevronLeft size={16} color={T.muted} />
             </Touchable>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.topTitle} numberOfLines={1}>
-                {title}
-              </Text>
+              {title ? (
+                <Text style={styles.topTitle} numberOfLines={1}>
+                  {title}
+                </Text>
+              ) : (
+                <View style={styles.topTitleSkeleton}>
+                  <Skeleton width="60%" height={11} radius={4} />
+                </View>
+              )}
               <Text style={styles.topSub}>
                 {sec ? sec.name : ''} · Q{idx + 1}/{N}
               </Text>
@@ -647,10 +758,15 @@ export const ObjectiveExamScreen = (): JSX.Element => {
           {/* question text — HTML/LaTeX via RichText, plain <Text> otherwise */}
           {isRichContent(q.text) ? (
             <View style={styles.qTextRich}>
-              <RichText value={q.text} fontSize={16} />
+              <RichText value={q.text} fontSize={16} selectable={false} />
             </View>
           ) : (
-            <Text style={styles.qText}>{q.text}</Text>
+            // Question/option copy is ALWAYS blocked (not just under disable_copy_paste) — no
+            // long-press selection here, and the rich (WebView) path is covered by RichText
+            // selectable={false} above.
+            <Text style={styles.qText} selectable={false}>
+              {q.text}
+            </Text>
           )}
           {/* question image (below the question) — tap to view full-screen */}
           {q.image ? (
@@ -689,9 +805,11 @@ export const ObjectiveExamScreen = (): JSX.Element => {
                   </View>
                   <View style={styles.optBody}>
                     {isRichContent(opt.text) ? (
-                      <RichText value={opt.text} />
+                      <RichText value={opt.text} selectable={false} />
                     ) : (
-                      <Text style={styles.optText}>{opt.text}</Text>
+                      <Text style={styles.optText} selectable={false}>
+                        {opt.text}
+                      </Text>
                     )}
                   </View>
                   {/* option image (to the right) — tap to view full-screen */}
@@ -986,9 +1104,21 @@ export const ObjectiveExamScreen = (): JSX.Element => {
                 <Icon.x size={20} color={ST.danger} />
               </View>
               <Text style={styles.confirmTitle}>Leave the test?</Text>
+              {/* Copy follows the REAL re-entry rule (attempts vs opened_count) — never promise
+                  a return the test doesn't allow. See `canReenter`. */}
               <Text style={styles.confirmSub}>
-                The timer keeps running while you&apos;re away. You can come back and continue until
-                it ends.
+                {canReenter ? (
+                  <>
+                    The timer keeps running while you&apos;re away. You can come back and continue
+                    until it ends.
+                  </>
+                ) : (
+                  <>
+                    The timer keeps running while you&apos;re away, and this is your last attempt —
+                    you <Text style={styles.bold}>won&apos;t be able to re-enter</Text>. If
+                    you&apos;ve finished, submit instead of leaving.
+                  </>
+                )}
               </Text>
               <View style={{ gap: 9, marginTop: 18 }}>
                 <Touchable
@@ -1030,6 +1160,75 @@ export const ObjectiveExamScreen = (): JSX.Element => {
           </View>
         ) : null}
 
+        {/* LOCKDOWN LOST — blocking, no dismiss. The student must restore the lockdown; it
+            clears itself via onLockdownRestored once the guard sees it back in force.
+            ⚠️ PLATFORM: Android can re-grant in-app (Device Admin dialog); iOS Guided Access
+            is user-only, so there we can only instruct. */}
+        {lockdownLost ? (
+          <View style={styles.pauseOverlay}>
+            <View style={styles.pauseCard}>
+              <View style={[styles.pauseIcon, { backgroundColor: ST.dangerSoft }]}>
+                <Icon.shield size={22} color={ST.danger} />
+              </View>
+              <Text style={styles.pauseTitle}>Exam lock removed</Text>
+              <Text style={styles.pauseSub}>
+                {lockdownLost === 'GUIDED_ACCESS_OFF'
+                  ? 'Guided Access was turned off. Triple-click the side button to turn it back on — your test stays paused until then.'
+                  : 'Screen pinning permission was removed, so this test can no longer be locked. Enable it to continue — your test stays paused until then.'}
+              </Text>
+              {Platform.OS === 'android' && lockdownLost === 'DEVICE_ADMIN_OFF' ? (
+                <PrimaryButton
+                  label="Enable"
+                  bg={tone.solid}
+                  height={44}
+                  fontSize={14}
+                  onPress={() => requestExamAdmin()}
+                />
+              ) : null}
+            </View>
+          </View>
+        ) : null}
+
+        {/* PHONE CALL active — blocking, no dismiss. Clears itself when the call ends (IDLE). */}
+        {callActive ? (
+          <View style={styles.pauseOverlay}>
+            <View style={styles.pauseCard}>
+              <View style={[styles.pauseIcon, { backgroundColor: ST.dangerSoft }]}>
+                <Icon.bell size={22} color={ST.danger} />
+              </View>
+              <Text style={styles.pauseTitle}>Phone call detected</Text>
+              <Text style={styles.pauseSub}>
+                Decline or end the call to continue your test. Your test stays paused and this call
+                is logged.
+              </Text>
+            </View>
+          </View>
+        ) : null}
+
+        {/* REQUIRED PERMISSION revoked mid-test — blocking + re-grant, clears once restored. */}
+        {permWatch.lost ? (
+          <View style={styles.pauseOverlay}>
+            <View style={styles.pauseCard}>
+              <View style={[styles.pauseIcon, { backgroundColor: ST.dangerSoft }]}>
+                <Icon.shield size={22} color={ST.danger} />
+              </View>
+              <Text style={styles.pauseTitle}>Permission turned off</Text>
+              <Text style={styles.pauseSub}>
+                {permWatch.lost === 'PHONE_STATE'
+                  ? 'Phone permission was turned off — it detects calls during the exam. Turn it back on to continue.'
+                  : 'Do Not Disturb access was turned off — it keeps calls silent during the exam. Turn it back on to continue.'}
+              </Text>
+              <PrimaryButton
+                label="Enable"
+                bg={tone.solid}
+                height={44}
+                fontSize={14}
+                onPress={permWatch.regrant}
+              />
+            </View>
+          </View>
+        ) : null}
+
         {/* full-screen image viewer (above the sheets) */}
         {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
       </View>
@@ -1059,6 +1258,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   topTitle: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink },
+  // Same height as the topTitle line so the bar doesn't shift when the real title lands.
+  topTitleSkeleton: { height: 17, justifyContent: 'center' },
   topSub: { fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft },
   timer: {
     flexDirection: 'row',
@@ -1239,6 +1440,7 @@ const styles = StyleSheet.create({
   legendItemText: { fontSize: 11.5, color: T.muted },
   confirmTitle: { fontFamily: FONTS.serif, fontSize: 21, color: T.ink },
   confirmSub: { fontSize: 13, color: T.muted, marginTop: 6, lineHeight: 19 },
+  bold: { fontFamily: FONTS.sansBold, color: T.ink },
   statGrid: { flexDirection: 'row', gap: 9, marginVertical: 16 },
   statCell: {
     flex: 1,

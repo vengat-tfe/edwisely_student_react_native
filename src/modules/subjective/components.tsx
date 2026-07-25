@@ -21,7 +21,13 @@ export const QuestionBody = ({
   const { text, images } = parseQuestion(html);
   return (
     <View>
-      {text ? <Text style={textStyle}>{text}</Text> : null}
+      {/* selectable=false: proctoring — the question text must never be copyable (RN <Text> is
+        non-selectable by default, but we pin it explicitly so a future edit can't re-enable it). */}
+      {text ? (
+        <Text style={textStyle} selectable={false}>
+          {text}
+        </Text>
+      ) : null}
       {images.map((uri, i) => (
         <Image
           key={`${uri}-${i}`}

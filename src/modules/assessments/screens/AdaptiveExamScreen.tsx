@@ -8,6 +8,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
+import { useKeepScreenAwake } from '@core/hooks';
 
 import { Bar, PrimaryButton } from '../components';
 import { ADP, bloomFromDiff } from '../data/assessments';
@@ -34,6 +35,10 @@ export const AdaptiveExamScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const A = ADP;
   const tone = TEAL;
+
+  // Screen stays ON for the whole exam — the display must never dim/lock mid-question.
+  // Released on unmount (submit / exit) → normal auto-lock returns.
+  useKeepScreenAwake(true, 'adaptive-exam');
 
   const [secs, setSecs] = useState(A.durationMin * 60);
   const [history, setHistory] = useState<AdaptiveHistoryEntry[]>([]);

@@ -1,5 +1,6 @@
 // Phase-1 proctoring for the subjective test screen (feasible, detect-and-warn):
-//  • Test chrome: hides the Android nav bar (immersive) + keep-awake. The status
+//  • Test chrome: hides the Android nav bar (immersive). Keep-awake comes from the shared
+//    @core/hooks useKeepScreenAwake (same hook the objective/adaptive exams use). The status
 //    bar itself is owned by SubjectiveFlow (SystemBars). Both use react-native-edge-to-edge's
 //    SystemBars (not expo-navigation-bar / expo-status-bar, which use APIs deprecated under
 //    edge-to-edge).
@@ -11,8 +12,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
-import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { SystemBars } from 'react-native-edge-to-edge';
+
+import { useKeepScreenAwake } from '@core/hooks';
 
 import type { IntegrityEvent, ProctorAction, Severity } from '../types';
 
@@ -76,13 +78,14 @@ export const useProctoring = (
   const addEvent = (sev: Severity, msg: string): void =>
     setEvents((e) => [...e, { sev, msg, at: stamp() }]);
 
-  // Test chrome + keep-awake while the test is active.
+  // Screen stays ON while answering — shared with the objective/adaptive exams.
+  useKeepScreenAwake(active, TAG);
+
+  // Test chrome (Android immersive nav bar) while the test is active.
   useEffect(() => {
     if (!active) return;
     enterImmersive();
-    void activateKeepAwakeAsync(TAG);
     return () => {
-      deactivateKeepAwake(TAG);
       if (Platform.OS === 'android') SystemBars.setHidden({ navigationBar: false });
     };
   }, [active]);

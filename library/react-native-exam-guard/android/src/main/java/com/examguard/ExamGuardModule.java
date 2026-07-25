@@ -7,11 +7,16 @@ package com.examguard;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.NotificationManager;
 import android.app.usage.UsageStats;
 import android.app.usage.UsageStatsManager;
 import android.content.Context;
+import android.media.AudioManager;
 import android.os.Build;
 import android.provider.Settings;
+import android.telephony.PhoneStateListener;
+import android.telephony.TelephonyCallback;
+import android.telephony.TelephonyManager;
 import android.view.WindowManager;
 
 import androidx.annotation.NonNull;
@@ -34,6 +39,11 @@ public class ExamGuardModule extends ReactContextBaseJavaModule {
 
     private static final String MODULE_NAME = "ExamGuardNative";
     private final ReactApplicationContext reactContext;
+
+    private TelephonyManager telephonyManager;
+    private PhoneStateListener legacyCallStateListener;
+    private TelephonyCallback callStateCallback;
+    private Integer previousRingerMode = null;
 
     public ExamGuardModule(ReactApplicationContext reactContext) {
         super(reactContext);
@@ -206,6 +216,249 @@ public class ExamGuardModule extends ReactContextBaseJavaModule {
     @ReactMethod
     public void stopNetworkMonitor() {}
 
+    // -- Phone Call Detection + Ringer Silencing -------------------------------------
+    // Requires READ_PHONE_STATE to listen for call state changes. Silencing the
+    // ringer to RINGER_MODE_SILENT requires Do Not Disturb / Notification Policy
+    // access (granted manually via requestNotificationPolicyAccess); without it we
+    // fall back to RINGER_MODE_VIBRATE, which does not require that grant.
+
+    @ReactMethod
+    @SuppressWarnings("deprecation")
+    public void startCallMonitor() {
+        if (telephonyManager != null) return; // already running
+        try {
+            telephonyManager = (TelephonyManager)
+                reactContext.getSystemService(Context.TELEPHONY_SERVICE);
+            if (telephonyManager == null) return;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                callStateCallback = new CallStateCallback();
+                telephonyManager.registerTelephonyCallback(
+                    reactContext.getMainExecutor(),
+                    callStateCallback
+                );
+            } else {
+                legacyCallStateListener = new PhoneStateListener() {
+                    @Override
+                    public void onCallStateChanged(int state, String phoneNumber) {
+                        handleCallStateChanged(state);
+                    }
+                };
+                telephonyManager.listen(legacyCallStateListener, PhoneStateListener.LISTEN_CALL_STATE);
+            }
+        } catch (SecurityException e) {
+            // READ_PHONE_STATE not granted; call detection unavailable on this device.
+            telephonyManager = null;
+        } catch (Exception e) {
+            telephonyManager = null;
+        }
+    }
+
+    @ReactMethod
+    @SuppressWarnings("deprecation")
+    public void stopCallMonitor() {
+        try {
+            if (telephonyManager != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && callStateCallback != null) {
+                    telephonyManager.unregisterTelephonyCallback(callStateCallback);
+                } else if (legacyCallStateListener != null) {
+                    telephonyManager.listen(legacyCallStateListener, PhoneStateListener.LISTEN_NONE);
+                }
+            }
+        } catch (Exception e) {
+            // best-effort cleanup
+        }
+        telephonyManager = null;
+        callStateCallback = null;
+        legacyCallStateListener = null;
+        restoreRinger();
+    }
+
+    private class CallStateCallback extends TelephonyCallback implements TelephonyCallback.CallStateListener {
+        @Override
+        public void onCallStateChanged(int state) {
+            handleCallStateChanged(state);
+        }
+    }
+
+    private void handleCallStateChanged(int state) {
+        String stateName;
+        switch (state) {
+            case TelephonyManager.CALL_STATE_RINGING:
+                stateName = "RINGING";
+                silenceRinger();
+                break;
+            case TelephonyManager.CALL_STATE_OFFHOOK:
+                stateName = "OFFHOOK";
+                break;
+            default:
+                stateName = "IDLE";
+                restoreRinger();
+                break;
+        }
+        com.facebook.react.bridge.WritableMap map = Arguments.createMap();
+        map.putString("state", stateName);
+        sendEvent("onPhoneCallStateChange", map);
+    }
+
+    private void silenceRinger() {
+        try {
+            AudioManager am = (AudioManager) reactContext.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            if (previousRingerMode == null) previousRingerMode = am.getRingerMode();
+            try {
+                am.setRingerMode(AudioManager.RINGER_MODE_SILENT);
+            } catch (SecurityException noDndAccess) {
+                try {
+                    am.setRingerMode(AudioManager.RINGER_MODE_VIBRATE);
+                } catch (SecurityException stillDenied) {
+                    try {
+                        am.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_MUTE, 0);
+                    } catch (Exception ignored) {}
+                }
+            }
+        } catch (Exception e) {
+            // best-effort -- never crash the exam session over ringer control
+        }
+    }
+
+    private void restoreRinger() {
+        if (previousRingerMode == null) return;
+        int modeToRestore = previousRingerMode;
+        previousRingerMode = null;
+        try {
+            AudioManager am = (AudioManager) reactContext.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            try {
+                am.setRingerMode(modeToRestore);
+            } catch (Exception ignored) {
+                try {
+                    am.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_UNMUTE, 0);
+                } catch (Exception ignored2) {}
+            }
+        } catch (Exception e) {
+            // best-effort
+        }
+    }
+
+    @ReactMethod
+    public void isNotificationPolicyAccessGranted(Promise promise) {
+        try {
+            NotificationManager nm = (NotificationManager)
+                reactContext.getSystemService(Context.NOTIFICATION_SERVICE);
+            promise.resolve(nm != null && nm.isNotificationPolicyAccessGranted());
+        } catch (Exception e) {
+            promise.resolve(false);
+        }
+    }
+
+    @ReactMethod
+    public void requestNotificationPolicyAccess() {
+        try {
+            android.content.Intent intent =
+                new android.content.Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS);
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            reactContext.startActivity(intent);
+        } catch (Exception e) {
+            // Settings screen not available on this OEM/Android version.
+        }
+    }
+
+    // One-shot "is a call in progress right now" check for preflight — unlike
+    // startCallMonitor, this doesn't require the listener to already be
+    // registered, so it can run before the exam session mounts.
+    @ReactMethod
+    public void isCallActive(Promise promise) {
+        try {
+            TelephonyManager tm = (TelephonyManager)
+                reactContext.getSystemService(Context.TELEPHONY_SERVICE);
+            promise.resolve(tm != null && tm.getCallState() != TelephonyManager.CALL_STATE_IDLE);
+        } catch (Exception e) {
+            promise.resolve(false);
+        }
+    }
+
+    // Generic "is any VoIP call active" check — TelephonyManager only sees
+    // native SIM/carrier calls, not WhatsApp/Slack/Zoom/etc. Those apps put
+    // the system audio session into MODE_IN_COMMUNICATION while a voice/video
+    // call is active, regardless of which app owns it, so this catches any
+    // VoIP calling app without needing an app-specific package blacklist.
+    @ReactMethod
+    public void isVoipCallActive(Promise promise) {
+        try {
+            AudioManager am = (AudioManager) reactContext.getSystemService(Context.AUDIO_SERVICE);
+            promise.resolve(am != null && am.getMode() == AudioManager.MODE_IN_COMMUNICATION);
+        } catch (Exception e) {
+            promise.resolve(false);
+        }
+    }
+
+    // -- Auto-Reject Incoming Cellular Calls (ExamGuardCallScreeningService) --------
+    // Requires the standalone "Caller ID & spam app" role (API 29+), granted via
+    // requestCallScreeningRole() — a one-time settings prompt, not silent. Exam
+    // state is handed to the service via SharedPreferences since it runs
+    // independently of the RN bridge/JS thread and may be started by the OS
+    // without this module's process already running.
+
+    private static final String CALL_SCREENING_PREFS = "examguard_call_screening";
+
+    @ReactMethod
+    public void isCallScreeningRoleGranted(Promise promise) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                android.app.role.RoleManager rm = (android.app.role.RoleManager)
+                    reactContext.getSystemService(Context.ROLE_SERVICE);
+                promise.resolve(rm != null
+                    && rm.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING));
+            } else {
+                promise.resolve(false);
+            }
+        } catch (Exception e) {
+            promise.resolve(false);
+        }
+    }
+
+    @ReactMethod
+    public void requestCallScreeningRole() {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
+            Activity activity = getCurrentActivity();
+            if (activity == null) return;
+            android.app.role.RoleManager rm = (android.app.role.RoleManager)
+                reactContext.getSystemService(Context.ROLE_SERVICE);
+            if (rm == null) return;
+            android.content.Intent intent =
+                rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_CALL_SCREENING);
+            activity.startActivityForResult(intent, 1002);
+        } catch (Exception e) {
+            // Role not available on this device/OS version.
+        }
+    }
+
+    @ReactMethod
+    public void setExamCallScreeningActive(boolean active) {
+        try {
+            android.content.SharedPreferences prefs =
+                reactContext.getSharedPreferences(CALL_SCREENING_PREFS, Context.MODE_PRIVATE);
+            prefs.edit().putBoolean("exam_active", active).apply();
+        } catch (Exception e) {
+            // best-effort
+        }
+    }
+
+    @ReactMethod
+    public void getAndClearRejectedCallCount(Promise promise) {
+        try {
+            android.content.SharedPreferences prefs =
+                reactContext.getSharedPreferences(CALL_SCREENING_PREFS, Context.MODE_PRIVATE);
+            int count = prefs.getInt("rejected_count", 0);
+            if (count > 0) prefs.edit().putInt("rejected_count", 0).apply();
+            promise.resolve(count);
+        } catch (Exception e) {
+            promise.resolve(0);
+        }
+    }
+
     // â”€â”€ Event Emitter â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     @SuppressWarnings("unused")
@@ -282,10 +535,26 @@ public class ExamGuardModule extends ReactContextBaseJavaModule {
             if (im != null) {
                 for (int id : im.getInputDeviceIds()) {
                     android.view.InputDevice device = im.getInputDevice(id);
-                    if (device != null && !device.isVirtual() &&
-                        (device.getSources() & android.view.InputDevice.SOURCE_KEYBOARD) != 0) {
-                        promise.resolve(true); return;
-                    }
+                    if (device == null || device.isVirtual()) continue;
+                    // SOURCE_KEYBOARD alone is NOT "a QWERTY keyboard is attached": the physical
+                    // volume/power buttons (gpio-keys) and, on emulators, the built-in
+                    // "AT Translated Set 2 keyboard" all advertise SOURCE_KEYBOARD too. Require a
+                    // FULL alphabetic keyboard (KEYBOARD_TYPE_ALPHABETIC) to exclude the buttons,
+                    // AND that it's EXTERNAL to exclude the emulator's built-in one — otherwise this
+                    // fires on every device on every 3s poll (false PHYSICAL_KEYBOARD_DETECTED).
+                    boolean isKeyboard =
+                        (device.getSources() & android.view.InputDevice.SOURCE_KEYBOARD) != 0;
+                    boolean isAlphabetic =
+                        device.getKeyboardType() == android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC;
+                    if (!isKeyboard || !isAlphabetic) continue;
+                    // InputDevice.isExternal() is @hide (not in the public SDK) → reflection, with a
+                    // safe default of "external" if the method is unavailable on this API level.
+                    boolean external = true;
+                    try {
+                        Object r = android.view.InputDevice.class.getMethod("isExternal").invoke(device);
+                        if (r instanceof Boolean) external = (Boolean) r;
+                    } catch (Throwable ignored) {}
+                    if (external) { promise.resolve(true); return; }
                 }
             }
             promise.resolve(false);
@@ -356,8 +625,144 @@ public class ExamGuardModule extends ReactContextBaseJavaModule {
         } catch (Exception e) { promise.resolve(""); }
     }
 
+    // Detects an external display being connected (HDMI/USB-C dock, wireless
+    // display adapter) while the exam is running. Note: some OEMs register
+    // extra virtual displays for internal use, which can occasionally cause
+    // a false positive here — this is a best-effort heuristic, same as the
+    // hotspot/mock-location checks above.
+    private android.hardware.display.DisplayManager displayManager;
+    private android.hardware.display.DisplayManager.DisplayListener displayListener;
+
     @ReactMethod
-    public void startSystemMonitor() {}
+    public void startSystemMonitor() {
+        try {
+            displayManager = (android.hardware.display.DisplayManager)
+                reactContext.getSystemService(Context.DISPLAY_SERVICE);
+            if (displayManager == null) return;
+
+            displayListener = new android.hardware.display.DisplayManager.DisplayListener() {
+                @Override
+                public void onDisplayAdded(int displayId) {
+                    android.view.Display display = displayManager.getDisplay(displayId);
+                    com.facebook.react.bridge.WritableMap map = Arguments.createMap();
+                    map.putString("target", display != null ? display.getName() : "unknown");
+                    sendEvent("onExternalDisplayConnected", map);
+                }
+
+                @Override
+                public void onDisplayRemoved(int displayId) {}
+
+                @Override
+                public void onDisplayChanged(int displayId) {}
+            };
+            displayManager.registerDisplayListener(displayListener, null);
+
+            // Flag a display that was already connected before monitoring started.
+            android.view.Display[] displays = displayManager.getDisplays();
+            if (displays != null && displays.length > 1) {
+                com.facebook.react.bridge.WritableMap map = Arguments.createMap();
+                map.putString("target", "already-connected");
+                sendEvent("onExternalDisplayConnected", map);
+            }
+        } catch (Exception e) {
+            // best-effort
+        }
+    }
+
+    @ReactMethod
+    public void stopSystemMonitor() {
+        try {
+            if (displayManager != null && displayListener != null) {
+                displayManager.unregisterDisplayListener(displayListener);
+            }
+        } catch (Exception e) {
+            // best-effort
+        }
+        displayManager = null;
+        displayListener = null;
+    }
+
+    // ── Wi-Fi State (Android only — iOS has no public API to read radio state) ──
+
+    @ReactMethod
+    public void isWifiEnabled(Promise promise) {
+        try {
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
+                reactContext.getSystemService(Context.WIFI_SERVICE);
+            promise.resolve(wm != null && wm.isWifiEnabled());
+        } catch (Exception e) {
+            promise.resolve(true); // fail open — don't flag what we can't verify
+        }
+    }
+
+    // ── Emulator / Virtual Device Detection ─────────────────────────────────────────
+
+    @ReactMethod
+    public void isRunningOnEmulator(Promise promise) {
+        try {
+            boolean isEmulator =
+                (Build.FINGERPRINT != null && (Build.FINGERPRINT.startsWith("generic")
+                    || Build.FINGERPRINT.startsWith("unknown")))
+                || (Build.MODEL != null && (Build.MODEL.contains("google_sdk")
+                    || Build.MODEL.contains("Emulator")
+                    || Build.MODEL.contains("Android SDK built for x86")))
+                || (Build.MANUFACTURER != null && Build.MANUFACTURER.contains("Genymotion"))
+                || (Build.BRAND != null && Build.BRAND.startsWith("generic")
+                    && Build.DEVICE != null && Build.DEVICE.startsWith("generic"))
+                || "google_sdk".equals(Build.PRODUCT)
+                || (Build.HARDWARE != null && (Build.HARDWARE.contains("goldfish")
+                    || Build.HARDWARE.contains("ranchu")
+                    || Build.HARDWARE.contains("vbox86")))
+                || (Build.PRODUCT != null && (Build.PRODUCT.contains("sdk_gphone")
+                    || Build.PRODUCT.contains("vbox86p")));
+            promise.resolve(isEmulator);
+        } catch (Exception e) {
+            promise.resolve(false);
+        }
+    }
+
+    // ── App Signature / Tamper Detection ────────────────────────────────────────────
+    // Returns SHA-256 hashes of the signing certificate(s) this installed APK was
+    // signed with, so the JS layer can compare against ExamGuardConfig's
+    // expectedSignatureHashes and flag a repackaged/resigned build.
+
+    @ReactMethod
+    public void getAppSignatureHashes(Promise promise) {
+        WritableArray hashes = Arguments.createArray();
+        try {
+            android.content.pm.PackageManager pm = reactContext.getPackageManager();
+            String pkg = reactContext.getPackageName();
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            android.content.pm.Signature[] signatures;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                android.content.pm.PackageInfo info = pm.getPackageInfo(pkg,
+                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES);
+                android.content.pm.SigningInfo signingInfo = info.signingInfo;
+                signatures = signingInfo.hasMultipleSigners()
+                    ? signingInfo.getApkContentsSigners()
+                    : signingInfo.getSigningCertificateHistory();
+            } else {
+                @SuppressWarnings("deprecation")
+                android.content.pm.PackageInfo info = pm.getPackageInfo(pkg,
+                    android.content.pm.PackageManager.GET_SIGNATURES);
+                @SuppressWarnings("deprecation")
+                android.content.pm.Signature[] legacySignatures = info.signatures;
+                signatures = legacySignatures;
+            }
+
+            for (android.content.pm.Signature signature : signatures) {
+                md.reset();
+                byte[] digest = md.digest(signature.toByteArray());
+                StringBuilder hex = new StringBuilder();
+                for (byte b : digest) hex.append(String.format("%02x", b));
+                hashes.pushString(hex.toString());
+            }
+            promise.resolve(hashes);
+        } catch (Exception e) {
+            promise.resolve(hashes);
+        }
+    }
 
     // ── Notification Panel / Foreground (used by KioskGuard & VoiceAssistantGuard) ─
 
