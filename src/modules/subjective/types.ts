@@ -68,6 +68,15 @@ export interface Exam {
   disableTabSwitch: boolean;
   /** True → copy/paste is blocked in the answer field (proctoring_config.disable_copy_paste). */
   disableCopyPaste: boolean;
+  /** True → the test must stay full screen: split-screen / multi-window is a violation
+   *  (proctoring_config.force_fullscreen). Prevention is also enforced natively
+   *  (resizeableActivity=false / UIRequiresFullScreen); this drives the in-app response. */
+  forceFullscreen: boolean;
+  /** True → the app is locked to the test (kiosk / screen-pin) (proctoring_config.lock_tab). */
+  lockTab: boolean;
+  /** True for an open-book assessment (proctoring_config.mode === 'open_book'): NO kiosk,
+   *  NO tab-switch logging, regardless of the individual flags. Forces monitored=false. */
+  openBook: boolean;
   /** True when the app actually monitors/logs behaviour (tab switch, focus loss).
    *  False for open-book assessments (proctoring off) — drives the instructions note
    *  so we don't claim "monitored / tab switches logged" when nothing is monitored. */

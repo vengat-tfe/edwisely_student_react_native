@@ -33,6 +33,7 @@ export const flavorConfig = defineFlavor({
     'around',
     'assessments',
     'activitywall',
+    'discussions',
     'live-interactive-teaching',
   ],
   // NOTE: base URL is environment-driven (see @core/config/environments), not here.

@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { isOfflineError } from '@core/api';
 import { Loader, Touchable } from '@core/components';
+import { useKeepScreenAwake } from '@core/hooks';
 import { ensureOnline, showAlert } from '@core/utils';
 
 import { Bar, PrimaryButton } from '../components';
@@ -49,6 +50,10 @@ export const AdaptiveExamScreen = (): JSX.Element => {
   // internal prototype/demo (static mock pool + a local difficulty model).
   const real = params?.testId != null;
   const testId = params?.testId ?? 0;
+
+  // Screen stays ON for the whole exam — the display must never dim/lock mid-question.
+  // Released on unmount (submit / exit) → normal auto-lock returns.
+  useKeepScreenAwake(true, 'adaptive-exam');
 
   // ── shared ──
   const [num, setNum] = useState(1);
@@ -116,6 +121,8 @@ export const AdaptiveExamScreen = (): JSX.Element => {
       kind: 'adp',
       answered: real ? realAnswered : histRef.current.length,
       origin: params?.origin,
+      // Real test → show its actual name on the receipt (not the ADP prototype title).
+      title: real ? title : undefined,
     });
   };
 

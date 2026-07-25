@@ -80,6 +80,11 @@ export interface Course {
   faculty: string;
   grade: string;
   rank: number;
+  /** Ids to open the course's detail screen (college_subject_mapping_id + section_id +
+   *  college_account_id — the detail API requires the account id). */
+  csmId: number;
+  sectionId: number;
+  accountId: number;
 }
 
 export interface MomentumItem {
@@ -110,11 +115,13 @@ export interface ChallengeTab {
   /** true when a question is available for this tab. */
   hasQuestion: boolean;
   title: string;
-  /** difficulty (coding) or question type (aptitude); '' when none. */
+  /** Difficulty label (Easy/Medium/Hard); '' when none. */
   badge: string;
   /** coding meta line ("Coding · +80 XP · 312 solved · 4d left"); '' for aptitude. */
   meta: string;
   answered: boolean;
+  /** XP reward; 0 → the XP chip is hidden. */
+  xp: number;
 }
 export interface ChallengesDeck {
   aptitude: ChallengeTab;

@@ -215,19 +215,19 @@ export const CourseDetailScreen = (): JSX.Element => {
   const tone: Tone = COURSE_TONES[(params.toneIndex ?? 0) % COURSE_TONES.length] ?? ORANGE;
   const status = TASK_STATUS(tone);
 
-  // Server state. Overview drives the landing skeleton; study/practice/tasks power
-  // their tabs; the tasks query ALSO feeds the tab badge, so it fetches eagerly.
-  // Errors surface via the global popup (no inline handling).
+  const [tab, setTab] = useState<TabKey>('overview');
+
+  // Server state. Overview drives the landing skeleton; tasks feeds the Tasks-tab badge (eager).
+  // Study/Practice are LAZY — fetched only when their tab is open, so the landing calls just
+  // getCourseOverview (matching web). Errors surface via the global popup (no inline handling).
   const { data: overview, isLoading: ovLoading } = useCourseOverview(ref);
-  const { data: study, isLoading: studyLoading } = useStudyContent(ref);
-  const { data: practice, isLoading: practiceLoading } = usePracticeTests(ref);
+  const { data: study, isLoading: studyLoading } = useStudyContent(ref, tab === 'study');
+  const { data: practice, isLoading: practiceLoading } = usePracticeTests(ref, tab === 'practice');
   const tasksQuery = useCourseTasks(csmId, profile?.semester);
   const plannedQuery = usePlannedKeys();
   const trackCard = useTrackCardProgress();
 
   const heroFaculty = params.faculty ?? overview?.faculty_details?.faculty_name ?? '';
-
-  const [tab, setTab] = useState<TabKey>('overview');
   const [deck, setDeck] = useState<DeckOpen | null>(null);
   const [material, setMaterial] = useState<CoMaterial | null>(null);
   const [lbOpen, setLbOpen] = useState(false);

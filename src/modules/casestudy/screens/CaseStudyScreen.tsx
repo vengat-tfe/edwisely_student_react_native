@@ -170,21 +170,17 @@ export const CaseStudyScreen = (): JSX.Element => {
   const paramSelEndMs = parseDate(selectionEnd ?? undefined);
   const paramStartMs = parseDate(startTime ?? undefined);
   const paramEndMs = parseDate(endTime ?? undefined);
-  const hasWindow = paramSelEndMs !== null;
-  // Picker is live only while the selection window is open (chooser, before the deadline).
-  const pickerActive = newFlow && hasWindow && now < paramSelEndMs;
-  const detailEnabled = newFlow ? pickerActive : true;
-  const gdEnabled = newFlow ? !pickerActive : true;
-  // Live mirrors for the focus effect (which has [] deps and would otherwise capture stale
-  // values): refetch ONLY the query that's currently enabled, so viewGroupDetails isn't
-  // hit during the picker window and studentViewCaseStudies isn't hit after the deadline.
+  // studentViewCaseStudies is the AUTHORITATIVE source of the selection window. The Activity-Wall
+  // route params (selectionEnd) can be missing/stale — which used to make the app think the
+  // window was already closed, enable viewGroupDetails during selection, and render a premature
+  // "Groups are being formed" / stuck loader. So we ALWAYS fetch the picker query and read the
+  // real window from it below; the route param is only a fallback used until it resolves.
+  const detailEnabled = true;
   const detailEnabledRef = useRef(detailEnabled);
   detailEnabledRef.current = detailEnabled;
-  const gdEnabledRef = useRef(gdEnabled);
-  gdEnabledRef.current = gdEnabled;
 
   // Pickable cases come entirely from the API. One for an assigned case, several for a
-  // "student chooses" assignment. Gated: only fetched while the picker is live.
+  // "student chooses" assignment.
   const detailQ = useAssignmentDetail(assignmentId, detailEnabled);
   const cases: CaseItem[] = useMemo(() => detailQ.data ?? [], [detailQ.data]);
   const headCase = cases[0] ?? null; // assignment-level info (subject, dates) is shared
@@ -196,6 +192,30 @@ export const CaseStudyScreen = (): JSX.Element => {
   const studentsChoose =
     headCase?.allocationMode === 'students_choose' ||
     (!headCase?.allocationMode && cases.length > 1);
+
+  // ── selection-window gate for viewGroupDetails ──
+  // viewGroupDetails is the ONLY source of "Groups are being formed", and the backend forms the
+  // group only AFTER the selection deadline — so it must NOT run while selection is still open.
+  // The window END is the API value (headCase.selectionEndAt); the route param is a fallback used
+  // only until the picker query resolves.
+  const apiSelEndMs = parseDate(headCase?.selectionEndAt);
+  const selEndForGate = apiSelEndMs ?? paramSelEndMs;
+  const windowResolved = detailQ.isSuccess || detailQ.isError;
+  // Selection is clearly still open by the end date we trust most (API preferred, else param).
+  const clearlyOpen = selEndForGate !== null && now < selEndForGate;
+  // Before the picker resolves the route param may be missing/stale, so ALSO hold viewGroupDetails
+  // off while the window MIGHT still be open (no end known, or a future param) — this is what a
+  // missing param needs. A param clearly in the PAST means selection already ended → don't hold,
+  // so resuming a started case stays fast (gd enables immediately, no wait on the picker).
+  const maybeOpenBeforeResolve = !windowResolved && (paramSelEndMs === null || now < paramSelEndMs);
+  // Selection phase active → the picker drives and viewGroupDetails stays OFF (it's the only
+  // source of "Groups are being formed"). Faculty-allotted (no window) → selEndForGate null and
+  // no future param → gd enables once the picker resolves. When `now` crosses the end this flips
+  // and gd turns on automatically.
+  const pickerActive = newFlow && (clearlyOpen || maybeOpenBeforeResolve);
+  const gdEnabled = newFlow ? !pickerActive : true;
+  const gdEnabledRef = useRef(gdEnabled);
+  gdEnabledRef.current = gdEnabled;
 
   // ── viewGroupDetails: the polled source of truth that drives the whole flow ──
   // Fetched once we leave the picker; the 15s interval starts at "Start individual
@@ -888,15 +908,14 @@ export const CaseStudyScreen = (): JSX.Element => {
     }
   }, [confirming, gd]);
 
-  // ── group-formation poll: the ONLY remaining timer ──
-  // Bridges "Confirm this case" → a group forming. The socket can't help here: it keys
-  // every room by group_id, which doesn't exist until the backend forms the group. So
-  // while `confirming` and no group_id yet, refetch on a short interval. Bounded so it
-  // can never spin forever; it stops the moment group_id lands (the advance effect above
-  // then clears `confirming`), or after the cap (group still forming → let the student
-  // retry rather than hold an infinite spinner).
+  // ── group-formation poll (LEGACY entry only) ──
+  // Bridges "Confirm this case" → a group forming, for legacy entries where the group forms
+  // right after confirm. In the newFlow selection window the group forms only at the deadline,
+  // so there is nothing to poll for — doConfirm clears `confirming` immediately and viewGroup-
+  // Details stays gated off until selection ends. Guarding on `!newFlow` keeps this poll (and
+  // its gdQ.refetch, which bypasses the enabled gate) from firing during the selection window.
   useEffect(() => {
-    if (!confirming || gd?.group_id) return undefined;
+    if (newFlow || !confirming || gd?.group_id) return undefined;
     let tries = 0;
     const id = setInterval(() => {
       tries += 1;

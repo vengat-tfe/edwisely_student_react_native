@@ -74,6 +74,21 @@ ${katexHead}
 };
 
 export const RichTextView = ({ html }: { html: string }): JSX.Element => {
+  // Responses WITHOUT math render fully natively — no WebView at all. Our TenTap editor
+  // can't produce equations (its own docs confirm no equation node), so an app-authored
+  // response never needs KaTeX; only a web-authored one might. Going native here removes
+  // the read-only WebView entirely for the common case, which fixes the iOS jump/expand:
+  // the WebView reported a document.body.scrollHeight larger than the content, so the
+  // container resized bigger the moment it swapped in over the (correctly-sized) native
+  // preview (#018-followup). Native has one exact height, so nothing jumps.
+  if (!hasMath(html)) {
+    return <RichTextPreview html={html} padded={false} />;
+  }
+  return <RichTextViewWeb html={html} />;
+};
+
+/** WebView path — kept ONLY for responses that contain `$…$` math (KaTeX). */
+const RichTextViewWeb = ({ html }: { html: string }): JSX.Element => {
   const [height, setHeight] = useState(0);
   // Painted immediately, in the same pass as the rest of the screen, so the written
   // response never lags the other submission details (#017). The WebView mounts alongside

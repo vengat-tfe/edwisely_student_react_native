@@ -20,6 +20,8 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as FileSystem from 'expo-file-system';
+import Pdf from 'react-native-pdf';
 import { WebView } from 'react-native-webview';
 
 import { LoaderHost, Skeleton, Touchable } from '@core/components';
@@ -1028,6 +1030,110 @@ const DocWebView = ({
   );
 };
 
+/** A safe local filename for the cached remote PDF (strip query + odd chars). */
+const pdfCacheName = (u: string): string =>
+  'pr-preview-' +
+  (((u.split('?')[0] ?? '').split('/').pop() || 'file').replace(/[^\w.-]+/g, '_') || 'file.pdf');
+
+/**
+ * Native, IN-APP PDF preview (react-native-pdf) — replaces the Google gview WebView for
+ * PDFs so the file is rendered on-device instead of streamed to Google (which blanked out
+ * whenever the presigned S3 URL couldn't be fetched — #007). A remote PDF is downloaded to
+ * cache first (fast, and sidesteps the S3 content-type issue that made a direct WebView
+ * load render raw bytes); a local file:// renders straight through. Office docs still use
+ * DocWebView/gview — those genuinely need a remote converter — and images never came here.
+ * Mirrors the proven subjective/FileViewer setup.
+ */
+const DocPdf = ({
+  uri,
+  loading,
+  interactive = true,
+  onFail,
+}: {
+  uri: string;
+  loading: ReactNode;
+  /** false for the non-interactive thumbnail card (parent sets pointerEvents="none"). */
+  interactive?: boolean;
+  onFail?: () => void;
+}): JSX.Element => {
+  const remote = /^https?:\/\//i.test(uri);
+  const [local, setLocal] = useState<string | null>(remote ? null : uri);
+  const [failed, setFailed] = useState(false);
+  // react-native-pdf on Android needs an explicit width/height, so size the page to the
+  // measured frame (Android otherwise renders only page 1 / nothing).
+  const [box, setBox] = useState({ w: 0, h: 0 });
+
+  useEffect(() => {
+    if (!remote) {
+      setLocal(uri);
+      setFailed(false);
+      return;
+    }
+    let cancelled = false;
+    setLocal(null);
+    setFailed(false);
+    (async () => {
+      try {
+        const dl = await FileSystem.downloadAsync(
+          uri,
+          FileSystem.cacheDirectory + pdfCacheName(uri),
+        );
+        if (!cancelled) setLocal(dl.uri);
+      } catch {
+        if (!cancelled) {
+          setFailed(true);
+          onFail?.();
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uri, remote]);
+
+  if (failed) {
+    return (
+      <View style={styles.previewError}>
+        <Text style={styles.previewErrorTitle}>Couldn&apos;t load the preview</Text>
+        <Text style={styles.previewNote}>
+          Check your connection, or download the file to view it.
+        </Text>
+      </View>
+    );
+  }
+  return (
+    <View
+      style={{ flex: 1, backgroundColor: T.surfaceAlt }}
+      onLayout={(e) => {
+        const { width, height } = e.nativeEvent.layout;
+        setBox((p) => (p.w === width && p.h === height ? p : { w: width, h: height }));
+      }}
+    >
+      {local && box.w > 0 ? (
+        <Pdf
+          source={{ uri: local, cache: true }}
+          onError={() => {
+            setFailed(true);
+            onFail?.();
+          }}
+          trustAllCerts={false}
+          horizontal={false}
+          enablePaging={false}
+          enableAnnotationRendering={false}
+          // Non-interactive thumbnail: pin to page 1 and swallow gestures via the parent.
+          scale={1}
+          spacing={8}
+          style={{ width: box.w, height: box.h, backgroundColor: T.surfaceAlt }}
+          {...(interactive ? {} : { scrollEnabled: false })}
+        />
+      ) : (
+        <View style={StyleSheet.absoluteFill}>{loading}</View>
+      )}
+    </View>
+  );
+};
+
 export const FilePreview = ({
   visible,
   file,
@@ -1071,11 +1177,13 @@ export const FilePreview = ({
 
   const ext = (shown.name.split('.').pop() || '').toLowerCase();
   const isImg = IMG_EXT.includes(ext);
+  const isPdf = ext === 'pdf';
   const uri = shown.uri ?? '';
-  // Stream PDFs and Office docs through Google's embedded viewer on BOTH platforms: the
-  // S3 objects aren't served with a PDF content-type, so a direct WebView load renders
-  // the raw bytes as text. The viewer fetches by URL and renders the document properly.
-  const useGViewer = OFFICE_EXT.includes(ext) || ext === 'pdf';
+  // PDFs render NATIVELY in-app (DocPdf / react-native-pdf) — no Google round-trip, so a
+  // presigned S3 URL that Google couldn't fetch no longer blanks out (#007). Office docs
+  // still go through Google's embedded viewer (they need a remote converter); a direct
+  // WebView load would show the raw bytes as text since S3 omits the content-type.
+  const useGViewer = OFFICE_EXT.includes(ext);
   const previewUri = useGViewer
     ? `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(uri)}`
     : uri;
@@ -1130,10 +1238,14 @@ export const FilePreview = ({
               {isImg ? (
                 <Image source={{ uri }} resizeMode="contain" style={{ flex: 1 }} />
               ) : (
-                // The card is a tappable thumbnail — disable WebView interaction so the
-                // tap opens the full-screen viewer instead of scrolling the thumbnail.
+                // The card is a tappable thumbnail — disable interaction so the tap opens
+                // the full-screen viewer instead of scrolling the thumbnail.
                 <View pointerEvents="none" style={{ flex: 1 }}>
-                  <DocWebView uri={previewUri} loading={<PreviewSkeleton />} />
+                  {isPdf ? (
+                    <DocPdf uri={uri} interactive={false} loading={<PreviewSkeleton />} />
+                  ) : (
+                    <DocWebView uri={previewUri} loading={<PreviewSkeleton />} />
+                  )}
                 </View>
               )}
               <Touchable
@@ -1206,6 +1318,15 @@ export const FilePreview = ({
           <View style={{ flex: 1, backgroundColor: T.surfaceAlt }}>
             {!expanded ? null : isImg ? (
               <Image source={{ uri }} resizeMode="contain" style={{ flex: 1 }} />
+            ) : isPdf ? (
+              <DocPdf
+                uri={uri}
+                loading={
+                  <View style={[StyleSheet.absoluteFill, styles.fullLoading]}>
+                    <ActivityIndicator size="large" color={PT.solid} />
+                  </View>
+                }
+              />
             ) : (
               <DocWebView
                 uri={previewUri}

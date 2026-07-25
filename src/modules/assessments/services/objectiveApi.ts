@@ -26,7 +26,6 @@ import type {
   ObjResultsDTO,
   ObjShowAnswers,
   ObjSubmitResponseDTO,
-  ObjTabSwitchDTO,
   ObjTestVM,
   ObjResultData,
   ResultObjQuestion,
@@ -46,7 +45,6 @@ const host = (id: string) =>
   apiFor(`https://${id}.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`);
 
 const core = host('3zvffaau81'); // details · questions · per-answer save · final submission
-const tabswitchHost = host('w6roc55k78'); // tab-switch log
 
 /** One reportable proctoring event: the `action` string sent to recordProctorAction plus the
  *  `proctoring_events` event_code its REQUIRED proctor_event_id is resolved from (at runtime,
@@ -110,6 +108,14 @@ export const VIOLATION_PROCTOR: Record<ViolationType, ObjProctorReport> = {
   MOCK_LOCATION_DETECTED: warn('warningIssued'),
   APP_CLONER_DETECTED: warn('warningIssued'),
   HOTSPOT_SHARING_DETECTED: warn('warningIssued'),
+  // New device-integrity detections (emulator, tampered/repackaged APK, VoIP call). No
+  // dedicated catalog code → warningIssued, like the rest of the integrity family.
+  EMULATOR_DETECTED: warn('warningIssued'),
+  APP_INTEGRITY_COMPROMISED: warn('warningIssued'),
+  VOIP_CALL_DETECTED: warn('warningIssued'),
+  // Lockdown dropped mid-exam (unpinned / Device Admin revoked / Guided Access ended). No
+  // dedicated catalog code, so it lands as warningIssued — faculty still sees it in the log.
+  KIOSK_DISABLED: warn('warningIssued'),
 };
 
 /** Lifecycle reports the screen fires itself (not violations): the guard engaging, and any
@@ -151,6 +157,7 @@ const mapDetails = (d: ObjDetailsDTO): ObjTestVM => ({
   totalMarks: d?.total_marks ?? 0,
   totalQuestions: d?.total_questions ?? 0,
   attempts: Number(d?.attempts ?? 1) || 1,
+  openedCount: d?.opened_count ?? 0,
   testStatus: d?.test_status ?? '',
   studentStatus: d?.student_status ?? '',
   resume: d?.resume_test === 1,
@@ -165,8 +172,16 @@ const mapDetails = (d: ObjDetailsDTO): ObjTestVM => ({
     questionCount: s?.question_count ?? s?.total_questions ?? 0,
   })),
   proctoring: {
+    mode: d?.proctoring?.mode ?? '',
+    // OPEN BOOK when the backend disables tab-switch monitoring. Same derivation as the
+    // subjective module (`monitored = !disable_tab_switch`). Backend sends it as `true` or
+    // `1`, so coerce. Everything else on this object is a flag too — `mode` is never gated on.
+    tabMonitored: !d?.proctoring?.disable_tab_switch,
     lockTab: d?.proctoring?.lock_tab === 1,
     forceFullscreen: d?.proctoring?.force_fullscreen === 1,
+    disableCopyPaste: d?.proctoring?.disable_copy_paste === 1,
+    webcamSnapshots: d?.proctoring?.webcam_snapshots === 1,
+    similarityDetection: d?.proctoring?.similarity_detection === 1,
     tabSwitchThreshold: d?.proctoring?.tab_switch_threshold ?? 0,
   },
   // Canonical proctoring event catalog → { event_code: id }. Resolved at RUNTIME so
@@ -365,26 +380,7 @@ export const objectiveApi = {
       reason: input.reason ?? '',
     }),
 
-  /** API 5 — increment tab-switch counter; `allow_test === 0` ⇒ frontend force-submits.
-   *
-   *  🚩 LEGACY — SUPERSEDED BY recordProctorAction (below). Kept ONLY because it is the sole
-   *  source of the cumulative count + `allow_test` that drives the auto-submit threshold;
-   *  recordProctorAction currently returns no counts. DELETE this endpoint, its call site in
-   *  ObjectiveExamScreen (see LEGACY_TAB_SWITCH_API), ObjTabSwitchDTO and `useLogTabSwitch`
-   *  once the backend returns `tab_switch_count` on recordProctorAction (as the SUBJECTIVE
-   *  version already does). Until then BOTH fire on a tab switch. */
-  logTabSwitch: (questionnaireId: number): Promise<ObjTabSwitchDTO> =>
-    tabswitchHost
-      .post<ObjEnvelope<ObjTabSwitchDTO>>(
-        '/logTabSwitch',
-        { questionnaire_id: questionnaireId, is_adaptive: 0 },
-        // This host 401s even with a freshly refreshed token; without the opt-out its
-        // second 401 ran the global logout seam and killed the running exam.
-        { skipAuthLogout: true },
-      )
-      .then((res) => res.data),
-
-  /** API 6 — POST /objective/recordProctorAction: append ONE proctoring event for this
+  /** API 5 — POST /objective/recordProctorAction: append ONE proctoring event for this
    *  student+test. `proctorEventId` MUST come from the details `proctorEventIds` catalog
    *  (never hardcoded). Same Lambda/host as getObjectiveTestDetails. */
   recordProctorAction: (

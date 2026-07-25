@@ -164,7 +164,14 @@ export const CoursesListScreen = (): JSX.Element => {
             />
           ) : (
             courses.map((c, i) => (
-              <CourseCard key={c.csmId} course={c} index={i} onOpen={() => openCourse(c, i)} />
+              <CourseCard
+                // csmId (college_subject_mapping_id) repeats across sections (e.g. CSE105 has one
+                // csmId over 3 sections) — combine with sectionId so the React key is unique.
+                key={`${c.csmId}-${c.sectionId}`}
+                course={c}
+                index={i}
+                onOpen={() => openCourse(c, i)}
+              />
             ))
           )}
         </ScrollView>

@@ -14,6 +14,15 @@ export const SubjectiveNavigator = (): JSX.Element => (
   // the top/corners while a screen loads or transitions.
   <Stack.Navigator screenOptions={{ headerShown: false, contentStyle: { backgroundColor: T.bg } }}>
     <Stack.Screen name="SubjectiveList" component={SubjectiveListScreen} />
-    <Stack.Screen name="Subjective" component={SubjectiveScreen} />
+    {/* gestureEnabled:false — the exam (Restricted/monitored) must not be swiped away via the
+      iOS left-edge back gesture. STATIC here (not a dynamic navigation.setOptions in the screen,
+      which react-native-screens doesn't reliably apply to the native pop gesture once presented —
+      that's why the earlier fix didn't hold). Every sub-screen (instructions/receipt/results) has
+      its own Back button, so losing the swipe costs no navigation. Matches objective/coding. */}
+    <Stack.Screen
+      name="Subjective"
+      component={SubjectiveScreen}
+      options={{ gestureEnabled: false }}
+    />
   </Stack.Navigator>
 );

@@ -64,6 +64,7 @@ const ROUTE: Record<string, string> = {
   timetable: 'timetable',
   planner: 'planner',
   challenges: 'challenges',
+  discussions: 'discussions',
   wall: 'activitywall',
   around: 'around',
   personality: 'personality',
@@ -104,9 +105,10 @@ const ROUTE_SECTION: Record<string, string[]> = {
 // Flip to true to bring them back.
 const SHOW_POINTS: boolean = false; // header points/XP pill (gamification module — future)
 const SHOW_COMING_SOON_ACTIONS: boolean = false; // quick actions marked `m` (Ask AI, Discussions)
-// Home sections HIDDEN (not deleted) — mobile-only, not on web. Their render code stays in
-// renderSection; remove a key here to bring the section back.
-const HIDDEN_SECTIONS = new Set(['play_learn', 'around_you']);
+// Home sections HIDDEN (not deleted). Their render code stays in renderSection; remove a key
+// here to bring the section back. play_learn/around_you: mobile-only, not on web.
+// wellness_checkin ("How are you doing?") + personality: hidden per request.
+const HIDDEN_SECTIONS = new Set(['play_learn', 'around_you', 'wellness_checkin', 'personality']);
 
 // Quick actions. Items marked `m` are placeholders for future modules — hidden while
 // SHOW_COMING_SOON_ACTIONS is false; when the real module exists, drop `m` and it links via go(k).
@@ -115,7 +117,7 @@ const QUICK: { label: string; icon: IconCmp; k: string; m?: string }[] = [
   { label: 'Join code', icon: Icon.chat, k: 'join' },
   { label: 'Timetable', icon: Icon.calendar, k: 'timetable' },
   { label: 'Planner', icon: Icon.list, k: 'planner' },
-  { label: 'Discussions', icon: Icon.chat, k: 'discussions', m: 'Discussions — coming soon' },
+  { label: 'Discussions', icon: Icon.chat, k: 'discussions' },
   { label: 'Challenges', icon: Icon.flame, k: 'challenges' },
 ];
 
@@ -259,6 +261,34 @@ export const HomeScreen = (): JSX.Element => {
       (ROUTE_SECTION[target] ?? []).forEach((k) => pendingRef.current.add(k));
       (navigation.getParent() as { navigate: (n: string) => void } | undefined)?.navigate(route);
     } else showToast(msg ?? 'Coming soon');
+  };
+
+  // Tapping a course card → open THAT course's detail screen directly (not the course list).
+  // Pass college_account_id when the course has one, omit it otherwise — the detail endpoints
+  // accept both (getStudyContent is gated on the account, so accountless courses don't error).
+  const openCourse = (c: Course): void => {
+    pendingRef.current.add('my_courses');
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('course', {
+      screen: 'CourseDetail',
+      params: {
+        csmId: c.csmId,
+        sectionId: c.sectionId,
+        accountId: c.accountId || undefined,
+        name: c.name,
+        faculty: c.faculty || undefined,
+        completionPct: c.progress,
+      },
+    });
+  };
+
+  // "Solve now" on the daily challenge → open the aptitude question directly (not the hub).
+  const openDailyChallenge = (): void => {
+    pendingRef.current.add('challenges');
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('challenges', { screen: 'AptitudeSolve' });
   };
 
   // Weekly-goal edit (pencil) → open the Planner on its Weekly-goals tab. Editing a goal changes
@@ -698,7 +728,9 @@ export const HomeScreen = (): JSX.Element => {
       case 'challenges':
         if (challengeQ.isPending) return <SectionSkeleton sectionKey="challenges" />;
         if (!challengeQ.data) return null;
-        return <ChallengeSection challenge={challengeQ.data} go={go} />;
+        return (
+          <ChallengeSection challenge={challengeQ.data} go={go} onSolve={openDailyChallenge} />
+        );
       case 'my_planner':
         if (plannerQ.isPending) return <SectionSkeleton sectionKey="my_planner" />;
         if (!plannerQ.data) return null;
@@ -722,7 +754,7 @@ export const HomeScreen = (): JSX.Element => {
                   key={`${c.code}-${i}`}
                   c={c}
                   tone={i % 2 === 0 ? C.orange : C.teal}
-                  onPress={() => go('course')}
+                  onPress={() => openCourse(c)}
                 />
               ))}
             </ScrollView>

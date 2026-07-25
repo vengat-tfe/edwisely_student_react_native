@@ -5,6 +5,7 @@
 #import <CoreBluetooth/CoreBluetooth.h>
 #import <CallKit/CallKit.h>
 #import <LocalAuthentication/LocalAuthentication.h>
+#import <TargetConditionals.h>
 
 @interface ExamGuardNative () <CBCentralManagerDelegate, CXCallObserverDelegate>
 @property (nonatomic, strong) CBCentralManager *bluetoothManager;
@@ -24,6 +25,7 @@ RCT_EXPORT_MODULE();
         @"onVoiceAssistantTriggered",
         @"onBluetoothDeviceConnected",
         @"onPhoneCallStateChange",
+        @"onExternalDisplayConnected",
     ];
 }
 
@@ -147,6 +149,40 @@ RCT_EXPORT_METHOD(stopCallMonitor) {
     self.callObserver = nil;
 }
 
+// iOS has no public API to silence the system ringer or answer/reject calls on
+// an app's behalf (CallKit only lets you *observe* call state). These exist so
+// JS can call them unconditionally on both platforms; on iOS they're no-ops.
+RCT_EXPORT_METHOD(isNotificationPolicyAccessGranted:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) { resolve(@NO); }
+RCT_EXPORT_METHOD(requestNotificationPolicyAccess) {}
+
+// One-shot "is a call in progress right now" check for preflight — reads the
+// call observer's current snapshot directly, so it works even before
+// startCallMonitor has registered a delegate.
+RCT_EXPORT_METHOD(isCallActive:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+    CXCallObserver *observer = self.callObserver ?: [[CXCallObserver alloc] init];
+    BOOL active = NO;
+    for (CXCall *call in observer.calls) {
+        if (!call.hasEnded) { active = YES; break; }
+    }
+    resolve(@(active));
+}
+
+// Not implemented on iOS: unlike Android's system-wide AudioManager mode,
+// there is no public API to read another app's active audio session — each
+// app's AVAudioSession is private to itself. Third-party VoIP apps that
+// integrate CallKit (many mainstream ones do, including WhatsApp) already
+// surface through isCallActive/onPhoneCallStateChange above; apps that don't
+// adopt CallKit are not detectable here.
+RCT_EXPORT_METHOD(isVoipCallActive:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) { resolve(@NO); }
+
+// Not implemented on iOS: there is no public API for a third-party app to
+// auto-reject another app's incoming call, or the system Phone app's calls,
+// without being the device's registered call-handling provider (CXProvider),
+// which doesn't apply here. These exist only so JS can call them
+// unconditionally on both platforms.
+RCT_EXPORT_METHOD(isCallScreeningRoleGranted:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) { resolve(@NO); }
+RCT_EXPORT_METHOD(requestCallScreeningRole) {}
+
 // ── Microphone Usage Detection ────────────────────────────────────────────────
 RCT_EXPORT_METHOD(isMicrophoneInUse:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
     AVAudioSession *session = [AVAudioSession sharedInstance];
@@ -182,6 +218,45 @@ RCT_EXPORT_METHOD(getClipboardContent:(RCTPromiseResolveBlock)resolve rejecter:(
     NSString *content = [UIPasteboard generalPasteboard].string;
     resolve(content ? content : @"");
 }
+
+// ── External Display Detection ────────────────────────────────────────────────
+RCT_EXPORT_METHOD(startSystemMonitor) {
+    [[NSNotificationCenter defaultCenter]
+        addObserver:self
+        selector:@selector(externalScreenConnected)
+        name:UIScreenDidConnectNotification
+        object:nil];
+    if ([UIScreen screens].count > 1) {
+        [self sendEventWithName:@"onExternalDisplayConnected" body:@{@"target": @"already-connected"}];
+    }
+}
+
+- (void)externalScreenConnected {
+    [self sendEventWithName:@"onExternalDisplayConnected" body:@{@"target": @"airplay-or-external-screen"}];
+}
+
+RCT_EXPORT_METHOD(stopSystemMonitor) {
+    [[NSNotificationCenter defaultCenter] removeObserver:self
+        name:UIScreenDidConnectNotification object:nil];
+}
+
+// ── Simulator Detection ───────────────────────────────────────────────────────
+// A simulator build is a genuinely different binary architecture than a device
+// build, so this is a compile-time check, not a heuristic like the Android one.
+RCT_EXPORT_METHOD(isRunningOnEmulator:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+#if TARGET_OS_SIMULATOR
+    resolve(@YES);
+#else
+    resolve(@NO);
+#endif
+}
+
+// ── App Signature / Tamper Detection ──────────────────────────────────────────
+// Not implemented on iOS: Apple's App Store code-signing already prevents a
+// tampered binary from running on a device without a jailbreak, which is a much
+// larger threat model than this library covers. Returns an empty array so JS's
+// expectedSignatureHashes comparison is skipped rather than false-flagged.
+RCT_EXPORT_METHOD(getAppSignatureHashes:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) { resolve(@[]); }
 
 // ── Siri Detection ────────────────────────────────────────────────────────────
 RCT_EXPORT_METHOD(startAssistMonitor) {
@@ -237,7 +312,6 @@ RCT_EXPORT_METHOD(bringToForeground) {}
 RCT_EXPORT_METHOD(isHotspotEnabled:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) { resolve(@NO); }
 RCT_EXPORT_METHOD(isPhysicalKeyboardConnected:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) { resolve(@NO); }
 RCT_EXPORT_METHOD(isGeminiPowerButtonEnabled:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) { resolve(@NO); }
-RCT_EXPORT_METHOD(startSystemMonitor) {}
 RCT_EXPORT_METHOD(getRunningProcesses:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) { resolve(@[]); }
 RCT_EXPORT_METHOD(getRunningServices:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) { resolve(@[]); }
 RCT_EXPORT_METHOD(getOemAssistantSettings:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
