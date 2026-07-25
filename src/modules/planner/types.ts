@@ -157,5 +157,6 @@ export interface TaskInsertInput {
 }
 
 export type PlannerStackParamList = {
-  PlannerHome: undefined;
+  // `tab` opens the screen on a specific tab (e.g. the dashboard's weekly-goal edit → 'goals').
+  PlannerHome: { tab?: PlannerTab } | undefined;
 };

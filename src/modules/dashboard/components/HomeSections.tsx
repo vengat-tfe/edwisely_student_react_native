@@ -2,18 +2,25 @@
 // momentum, Your plan — transcribed 1:1 from the prototype. Each takes `go` for
 // navigation/toast; data comes from the FAKE dashboardApi via props.
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Keyboard, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { Touchable } from '@core/components';
+import { DateTimeModal, Touchable } from '@core/components';
 import { ensureOnline, hideLoader, showLoader, showToast } from '@core/utils';
 import { plannerApi } from '@modules/planner';
 
-import { GradientFill, HexDecor, HexIcon, SubHead } from './primitives';
+import { GradientFill, HexDecor, SubHead } from './primitives';
 import { dashboardKeys } from '../hooks/useDashboard';
 import { Icon } from '../Icons';
 import { C, FONTS, inkOn, ST, T } from '../theme';
-import type { ChallengeItem, LiveActivity, MomentumItem, PlanData, PlanTask } from '../types';
+import type {
+  ChallengeTab,
+  ChallengesDeck,
+  LiveActivity,
+  MomentumItem,
+  PlanData,
+  PlanTask,
+} from '../types';
 
 type Go = (target: string, msg?: string) => void;
 
@@ -99,41 +106,80 @@ export const SurveySection = ({
 };
 
 // ── Daily challenge ──
+// Question-of-the-day/week eyebrow + empty-state copy, keyed off the tab's frequency.
+const qodLabel = (freq: string): string =>
+  freq === 'weekly' ? 'QUESTION OF THE WEEK' : 'QUESTION OF THE DAY';
+const emptyCopy = (freq: string): string =>
+  freq === 'weekly'
+    ? 'No question available this week — check back later!'
+    : 'No question available today — check back tomorrow!';
+
 export const ChallengeSection = ({
   challenge,
   go,
 }: {
-  challenge: ChallengeItem;
+  challenge: ChallengesDeck;
   go: Go;
-}): JSX.Element => (
-  <View>
-    <SubHead label="Daily challenge" action="All challenges" onAction={() => go('challenges')} />
-    <View style={[styles.card, styles.challengeCard, { borderColor: `${C.teal.solid}40` }]}>
-      <GradientFill colors={[C.teal.soft, T.surface]} />
-      <HexIcon size={46} colors={[C.teal.solid, C.teal.ink]}>
-        <Icon.flame size={20} color="#fff" />
-      </HexIcon>
-      <View style={{ flex: 1 }}>
-        <View style={styles.challengeTitleRow}>
-          <Text style={styles.challengeTitle}>{challenge.title}</Text>
-          <Text style={styles.diffBadge}>{challenge.difficulty}</Text>
+}): JSX.Element => {
+  const [active, setActive] = useState<'aptitude' | 'coding'>('aptitude');
+  const tab: ChallengeTab = challenge[active];
+  const tabs: { key: 'aptitude' | 'coding'; t: ChallengeTab; icon: keyof typeof Icon }[] = [
+    { key: 'aptitude', t: challenge.aptitude, icon: 'target' },
+    { key: 'coding', t: challenge.coding, icon: 'code' },
+  ];
+  return (
+    <View>
+      <SubHead label="Challenges" action="All challenges" onAction={() => go('challenges')} />
+      <View style={[styles.card, { borderColor: `${C.teal.solid}40`, overflow: 'hidden' }]}>
+        {/* Tab bar — Aptitude (daily) · Coding (weekly), matching web. */}
+        <View style={styles.chTabs}>
+          {tabs.map(({ key, t, icon }) => {
+            const on = key === active;
+            const TabIcon = Icon[icon];
+            return (
+              <Touchable
+                key={key}
+                accessibilityLabel={t.label}
+                onPress={() => setActive(key)}
+                style={[styles.chTab, on ? styles.chTabActive : null]}
+              >
+                <View style={styles.chTabTop}>
+                  <TabIcon size={14} color={on ? C.teal.ink : T.muted} />
+                  <Text style={[styles.chTabLabel, { color: on ? T.ink : T.muted }]}>
+                    {t.label}
+                  </Text>
+                </View>
+                <Text style={styles.chTabFreq}>{t.frequency.toUpperCase()}</Text>
+              </Touchable>
+            );
+          })}
         </View>
-        <Text style={styles.challengeMeta}>
-          {challenge.kind} · +{challenge.xp} XP · {challenge.solved} solved
-          {challenge.daysLeft > 0 ? ` · ${challenge.daysLeft}d left` : ''}
-        </Text>
+        <Text style={styles.chEyebrow}>{qodLabel(tab.frequency)}</Text>
+        {tab.hasQuestion ? (
+          <View style={styles.chBody}>
+            <View style={{ flex: 1 }}>
+              <View style={styles.challengeTitleRow}>
+                <Text style={styles.challengeTitle}>{tab.title}</Text>
+                {tab.badge ? <Text style={styles.diffBadge}>{tab.badge}</Text> : null}
+              </View>
+              {tab.meta ? <Text style={styles.challengeMeta}>{tab.meta}</Text> : null}
+            </View>
+            <Touchable
+              accessibilityLabel={tab.answered ? 'Solved' : 'Solve'}
+              onPress={() => go('challenges', 'Opening challenge')}
+              style={styles.solveBtn}
+            >
+              <Text style={styles.solveText}>{tab.answered ? 'Solved' : 'Solve'}</Text>
+              <Icon.arrowRight size={14} color={inkOn(C.teal.solid)} />
+            </Touchable>
+          </View>
+        ) : (
+          <Text style={styles.chEmpty}>{emptyCopy(tab.frequency)}</Text>
+        )}
       </View>
-      <Touchable
-        accessibilityLabel={challenge.answered ? 'Solved' : 'Solve'}
-        onPress={() => go('challenges', 'Starting daily challenge')}
-        style={styles.solveBtn}
-      >
-        <Text style={styles.solveText}>{challenge.answered ? 'Solved' : 'Solve'}</Text>
-        <Icon.arrowRight size={14} color={inkOn(C.teal.solid)} />
-      </Touchable>
     </View>
-  </View>
-);
+  );
+};
 
 // ── Your momentum (3 stat cards vs last week) ──
 export const MomentumSection = ({ items }: { items: MomentumItem[] }): JSX.Element => (
@@ -172,8 +218,215 @@ export const MomentumSection = ({ items }: { items: MomentumItem[] }): JSX.Eleme
   </View>
 );
 
+// ── Inline "Add a task" form (mirrors the Planner screen's form + validation) ──
+const nowMin = (): number => {
+  const n = new Date();
+  return n.getHours() * 60 + n.getMinutes();
+};
+const hmMin = (t: string): number => {
+  const [h, m] = t.split(':').map(Number);
+  return (h ?? 0) * 60 + (m ?? 0);
+};
+const to12h = (t: string): string => {
+  const [h, m] = t.split(':').map(Number);
+  const hr = h ?? 0;
+  return `${((hr + 11) % 12) + 1}:${String(m ?? 0).padStart(2, '0')} ${hr < 12 ? 'AM' : 'PM'}`;
+};
+const todOf = (t: string): string | null => {
+  const h = Number(t.split(':')[0]);
+  if (Number.isNaN(h)) return null;
+  return h < 12 ? 'morning' : h < 16 ? 'afternoon' : h < 20 ? 'evening' : 'night';
+};
+const isoOf = (d: Date): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const ddmmyyyyOf = (iso: string): string => {
+  const [y, mo, d] = iso.split('-');
+  return `${d}-${mo}-${y}`;
+};
+const QUICK_TIMES = [
+  { label: 'Morning', v: '08:00' },
+  { label: 'Afternoon', v: '14:00' },
+  { label: 'Evening', v: '18:00' },
+  { label: 'Night', v: '21:00' },
+];
+
+const AddTaskForm = ({
+  onClose,
+  onAdded,
+}: {
+  onClose: () => void;
+  onAdded: () => void;
+}): JSX.Element => {
+  const [txt, setTxt] = useState('');
+  const [date, setDate] = useState(''); // ISO 'YYYY-MM-DD' or ''
+  const [time, setTime] = useState(''); // 'HH:MM' or ''
+  const [timeSrc, setTimeSrc] = useState<'chip' | 'custom' | null>(null);
+  const [pick, setPick] = useState<'date' | 'time' | null>(null);
+  const busyRef = useRef(false);
+  // The home widget is the "Today" list — an empty or today's date is treated as today, so past
+  // presets (Morning/Afternoon once they've passed) are disabled.
+  const isToday = !date || date === isoOf(new Date());
+  const canAdd = !!txt.trim();
+
+  const submit = (): void => {
+    if (busyRef.current || !canAdd || !ensureOnline()) return;
+    const isChip = timeSrc === 'chip' && !!time;
+    const isCustom = timeSrc === 'custom' && !!time;
+    if (isToday && isCustom && hmMin(time) <= nowMin()) {
+      showToast('Pick a time later than now for today');
+      return;
+    }
+    busyRef.current = true;
+    showLoader('Adding task…');
+    plannerApi
+      .insertTask({
+        title: txt.trim(),
+        dueDatetime: date ? `${date}T${isCustom ? time : '23:59'}` : undefined,
+        timeOfDay: isChip ? todOf(time) : null,
+        bucketHint: 'today',
+      })
+      .then(() => {
+        showToast('Task added');
+        onAdded();
+        onClose();
+      })
+      .catch(() => showToast('Could not add the task'))
+      .finally(() => {
+        busyRef.current = false;
+        hideLoader();
+      });
+  };
+
+  return (
+    <View style={styles.addForm}>
+      <TextInput
+        autoFocus
+        value={txt}
+        onChangeText={setTxt}
+        multiline
+        blurOnSubmit
+        returnKeyType="done"
+        maxLength={250}
+        placeholder="What do you want to get done?"
+        placeholderTextColor={T.mutedSoft}
+        style={styles.addInput}
+      />
+      <View style={styles.addPickRow}>
+        <Touchable
+          accessibilityLabel="Pick date"
+          onPress={() => {
+            Keyboard.dismiss();
+            setPick('date');
+          }}
+          style={[styles.pickBtn, { borderColor: date ? C.orange.solid : T.line }]}
+        >
+          <Text style={[styles.pickText, { color: date ? T.ink : T.muted }]}>
+            {date ? ddmmyyyyOf(date) : 'dd-mm-yyyy'}
+          </Text>
+          <Icon.calendar size={13} color={date ? C.orange.solid : T.muted} />
+        </Touchable>
+        <Touchable
+          accessibilityLabel="Pick time"
+          onPress={() => {
+            Keyboard.dismiss();
+            if (!date) {
+              showToast('Please select a date first');
+              return;
+            }
+            setPick('time');
+          }}
+          style={[styles.pickBtn, { borderColor: time ? C.orange.solid : T.line }]}
+        >
+          <Text style={[styles.pickText, { color: time ? T.ink : T.muted }]}>
+            {time ? to12h(time) : '--:-- --'}
+          </Text>
+          <Icon.clock size={13} color={time ? C.orange.solid : T.muted} />
+        </Touchable>
+      </View>
+      <View style={styles.quickRow}>
+        <Text style={styles.quickWord}>Quick:</Text>
+        {QUICK_TIMES.map((q) => {
+          const on = timeSrc === 'chip' && time === q.v;
+          const past = isToday && hmMin(q.v) <= nowMin();
+          return (
+            <Touchable
+              key={q.v}
+              accessibilityLabel={q.label}
+              onPress={() => {
+                Keyboard.dismiss();
+                if (!past) {
+                  setTime(q.v);
+                  setTimeSrc('chip');
+                }
+              }}
+              style={[
+                styles.fillChip,
+                {
+                  borderColor: on ? C.orange.solid : T.line,
+                  backgroundColor: on ? `${C.orange.solid}12` : T.surface,
+                  opacity: past ? 0.4 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.fillText, { color: on ? C.orange.ink : T.muted }]}>
+                {q.label}
+              </Text>
+            </Touchable>
+          );
+        })}
+      </View>
+      <View style={styles.addActions}>
+        <Touchable
+          accessibilityLabel="Add task"
+          onPress={submit}
+          disabled={!canAdd}
+          style={[styles.addSubmit, { opacity: canAdd ? 1 : 0.5 }]}
+        >
+          <Text style={styles.addSubmitText}>Add task</Text>
+        </Touchable>
+        <Touchable accessibilityLabel="Cancel" onPress={onClose} style={styles.addCancel}>
+          <Text style={styles.addCancelText}>Cancel</Text>
+        </Touchable>
+      </View>
+      <DateTimeModal
+        visible={pick !== null}
+        mode={pick ?? 'date'}
+        value={new Date()}
+        minimumDate={pick === 'date' ? new Date() : undefined}
+        onConfirm={(d) => {
+          const p = pick;
+          setPick(null);
+          if (p === 'date') {
+            setDate(isoOf(d));
+          } else {
+            if (isToday && d.getHours() * 60 + d.getMinutes() <= nowMin()) {
+              showToast('Pick a time later than now for today');
+              return;
+            }
+            setTime(
+              `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+            );
+            setTimeSrc('custom');
+          }
+        }}
+        onCancel={() => setPick(null)}
+      />
+    </View>
+  );
+};
+
 // ── Your plan & today's to-do ──
-export const PlanSection = ({ plan, go }: { plan: PlanData; go: Go }): JSX.Element => {
+export const PlanSection = ({
+  plan,
+  go,
+  onEditGoal,
+}: {
+  plan: PlanData;
+  go: Go;
+  // Pencil on the weekly-goal row → open the Planner's Weekly-goals tab.
+  onEditGoal?: () => void;
+}): JSX.Element => {
+  const [adding, setAdding] = useState(false);
   const qc = useQueryClient();
   const [done, setDone] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(plan.tasks.map((t) => [t.id, t.done])),
@@ -217,7 +470,7 @@ export const PlanSection = ({ plan, go }: { plan: PlanData; go: Go }): JSX.Eleme
   };
   return (
     <View>
-      <SubHead label="Your plan" action="Planner" onAction={() => go('planner')} />
+      <SubHead label="My planner" action="Open planner" onAction={() => go('planner')} />
       <View style={styles.card}>
         <View style={styles.planGoalRow}>
           <Icon.target size={22} color={C.orange.solid} />
@@ -230,6 +483,15 @@ export const PlanSection = ({ plan, go }: { plan: PlanData; go: Go }): JSX.Eleme
           <Text style={styles.planGoalCount}>
             {plan.weekDone}/{plan.weekGoal}
           </Text>
+          {onEditGoal ? (
+            <Touchable
+              accessibilityLabel="Edit weekly goal"
+              onPress={onEditGoal}
+              style={styles.goalEdit}
+            >
+              <Icon.pencil size={14} color={T.mutedSoft} />
+            </Touchable>
+          ) : null}
         </View>
         <View style={styles.planProgressTrack}>
           <View
@@ -260,22 +522,36 @@ export const PlanSection = ({ plan, go }: { plan: PlanData; go: Go }): JSX.Eleme
                 >
                   {on ? <Icon.check size={12} color="#fff" /> : null}
                 </View>
-                <Text style={[styles.taskText, on ? styles.taskDone : null]} numberOfLines={1}>
-                  {t.title}
-                </Text>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={[styles.taskText, on ? styles.taskDone : null]} numberOfLines={1}>
+                    {t.title}
+                  </Text>
+                  {t.due ? <Text style={styles.taskDue}>due {t.due}</Text> : null}
+                </View>
                 <Text style={styles.taskTag}>{t.self ? 'self' : 'faculty'}</Text>
               </Touchable>
             );
           })}
         </View>
-        <Touchable
-          accessibilityLabel="Add a task"
-          onPress={() => go('planner')}
-          style={styles.addTask}
-        >
-          <Icon.plus size={14} color={C.orange.solid} />
-          <Text style={styles.addTaskText}>Add a task</Text>
-        </Touchable>
+        {adding ? (
+          <AddTaskForm
+            onClose={() => setAdding(false)}
+            onAdded={() => {
+              // New task changes the planner list AND the `tasks_due` KPI → refetch both.
+              void qc.invalidateQueries({ queryKey: dashboardKeys.section('my_planner') });
+              void qc.invalidateQueries({ queryKey: dashboardKeys.section('stats') });
+            }}
+          />
+        ) : (
+          <Touchable
+            accessibilityLabel="Add a task"
+            onPress={() => setAdding(true)}
+            style={styles.addTask}
+          >
+            <Icon.plus size={14} color={C.orange.solid} />
+            <Text style={styles.addTaskText}>Add a task</Text>
+          </Touchable>
+        )}
       </View>
     </View>
   );
@@ -378,6 +654,46 @@ const styles = StyleSheet.create({
     backgroundColor: C.teal.solid,
   },
   solveText: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: inkOn(C.teal.solid) },
+  // challenge tabs (Aptitude/Coding)
+  chTabs: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: T.line },
+  chTab: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 3,
+    paddingVertical: 12,
+    borderBottomWidth: 2,
+    borderBottomColor: 'transparent',
+  },
+  chTabActive: { borderBottomColor: C.teal.solid, backgroundColor: `${C.teal.solid}0D` },
+  chTabTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  chTabLabel: { fontSize: 13.5, fontFamily: FONTS.sansBold },
+  chTabFreq: { fontSize: 9, fontFamily: FONTS.monoBold, color: T.mutedSoft, letterSpacing: 0.5 },
+  chEyebrow: {
+    fontSize: 10,
+    fontFamily: FONTS.monoBold,
+    color: T.muted,
+    letterSpacing: 0.5,
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 4,
+  },
+  chBody: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 13,
+    paddingHorizontal: 16,
+    paddingBottom: 15,
+    paddingTop: 6,
+  },
+  chEmpty: {
+    fontSize: 12.5,
+    color: T.muted,
+    textAlign: 'center',
+    lineHeight: 19,
+    paddingHorizontal: 24,
+    paddingTop: 10,
+    paddingBottom: 28,
+  },
   // momentum
   momentumSub: {
     fontSize: 10,
@@ -425,6 +741,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   planGoalCount: { fontSize: 19, fontFamily: FONTS.monoBold, color: T.ink },
+  goalEdit: { padding: 4, marginLeft: -2 },
   // Horizontal progress bar (replaces the circular ring) — matches the web weekly-goal design.
   planProgressTrack: {
     height: 6,
@@ -461,9 +778,61 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  taskText: { flex: 1, fontSize: 12.5, color: T.ink },
+  taskText: { fontSize: 12.5, color: T.ink },
   taskDone: { color: T.mutedSoft, textDecorationLine: 'line-through' },
+  taskDue: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.muted, marginTop: 2 },
   taskTag: { fontSize: 9, fontFamily: FONTS.monoBold, color: T.mutedSoft },
+  // inline add-task form
+  addForm: {
+    marginTop: 10,
+    marginHorizontal: 15,
+    marginBottom: 15,
+    borderWidth: 1,
+    borderColor: `${C.orange.solid}40`,
+    borderRadius: 12,
+    padding: 12,
+    gap: 10,
+    backgroundColor: T.surface,
+  },
+  addInput: {
+    fontSize: 13,
+    color: T.ink,
+    minHeight: 44,
+    textAlignVertical: 'center',
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: C.orange.solid,
+    borderRadius: 9,
+    paddingHorizontal: 12,
+  },
+  addPickRow: { flexDirection: 'row', gap: 9 },
+  pickBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    height: 40,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderRadius: 9,
+  },
+  pickText: { fontSize: 12.5, fontFamily: FONTS.mono },
+  quickRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7 },
+  quickWord: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
+  fillChip: { paddingVertical: 7, paddingHorizontal: 13, borderWidth: 1, borderRadius: 999 },
+  fillText: { fontSize: 12, fontFamily: FONTS.sansSemibold },
+  addActions: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 2 },
+  addSubmit: {
+    flex: 1,
+    height: 40,
+    borderRadius: 999,
+    backgroundColor: C.orange.solid,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addSubmitText: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: inkOn(C.orange.solid) },
+  addCancel: { paddingHorizontal: 12, height: 40, justifyContent: 'center' },
+  addCancelText: { fontSize: 12.5, color: T.muted },
   addTask: {
     flexDirection: 'row',
     alignItems: 'center',

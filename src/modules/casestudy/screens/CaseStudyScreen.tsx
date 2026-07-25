@@ -231,6 +231,14 @@ export const CaseStudyScreen = (): JSX.Element => {
   // before the poll resolves.
   const isSolo = gd?.is_solo_mode ?? c?.mode === 'solo';
   const groupEval = gd?.group_evaluation ?? null;
+  // The case already has a RESULT, straight from viewGroupDetails. Any of these means the work
+  // is finished and a report is renderable, so the flow must resume to the report rather than
+  // replay an end-of-attempt screen. Mirrors the "done" signals resumeTarget() reads.
+  const alreadyEvaluated =
+    gd?.report?.report_exists === true ||
+    !!groupEval ||
+    me?.your_rubric_exists === true ||
+    gd?.is_case_study_completed === true;
   const iCredit = me?.credits?.individual;
   const gCredit = me?.credits?.group;
 
@@ -305,8 +313,13 @@ export const CaseStudyScreen = (): JSX.Element => {
       // covers the brief gap before report_exists lands).
       if (!isGroupPhase && me?.your_rubric_exists === true) return 'greport';
     }
-    // Report (only once is_group_phase is true and the evaluation has landed)
-    if (isGroupPhase && reportExists && groupEval) return 'greport';
+    // Report — once EITHER signal has landed, matching the faculty-closed branch above.
+    // Requiring BOTH used to route a student whose group_evaluation had arrived but whose
+    // report_exists still lagged to the pre-final WAITING screen; the `polling && groupEval`
+    // effect then immediately flipped them to the report, which read as a screen jump. The
+    // report renders from group_evaluation — report_exists only gates the PDF download — so
+    // the evaluation alone is enough to land here directly.
+    if (isGroupPhase && (reportExists || groupEval)) return 'greport';
 
     // Pre-group-phase
     if (!isGroupPhase) {
@@ -810,13 +823,16 @@ export const CaseStudyScreen = (): JSX.Element => {
     phase === 'group',
   );
 
-  // When group AI credits run out, force the composer back to "Message team" — the AI is no
-  // longer available once credits hit zero.
+  // When group AI credits run out, force the composer back to "Group" — the AI is no longer
+  // available once credits hit zero. Driven by the LIVE socket count for the same reason as the
+  // no-credits card: viewGroupDetails' block can read low on entry, which would knock the
+  // student off "Ask AI" (and grey it out) even though they still had a credit.
   useEffect(() => {
-    if (phase === 'group' && (gCredit?.remaining ?? 1) <= 0 && gRecipient === 'ai') {
+    const liveGroupLeft = liveCredits.group;
+    if (phase === 'group' && liveGroupLeft != null && liveGroupLeft <= 0 && gRecipient === 'ai') {
       setGRecipient('group');
     }
-  }, [phase, gCredit, gRecipient]);
+  }, [phase, liveCredits.group, gRecipient]);
 
   // "Keep with group" on the group no-credits card: select Message team, hide the card, and
   // persist the choice so re-entry doesn't show it again.
@@ -1174,9 +1190,16 @@ export const CaseStudyScreen = (): JSX.Element => {
   useEffect(() => {
     if (tEnd === null || timerSecs > 0) return;
     if (phase !== 'individual' && phase !== 'group' && phase !== 'ireport') return;
+    // "Time's up" is for a LIVE expiry only — the timer running out WHILE the student is
+    // attempting. On re-entry to a case that already carries an evaluation/report, the timer is
+    // (of course) still expired, so this used to re-fire on EVERY open and hijack the screen.
+    // viewGroupDetails is the source of truth: when it already has the result, resumeTarget()
+    // routes straight to the report and this must stand down. An expired case with NO evaluation
+    // yet still triggers here — that's the recovery path this effect exists for.
+    if (alreadyEvaluated) return;
     triggerTimeout(phase);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timerSecs, phase, tEnd]);
+  }, [timerSecs, phase, tEnd, alreadyEvaluated]);
 
   const viewTimeoutReport = (): void => {
     setTimedOut(false);
@@ -1205,6 +1228,9 @@ export const CaseStudyScreen = (): JSX.Element => {
   // timedOutRef guard makes this idempotent with the live socket path, so they never double-run.
   useEffect(() => {
     if (isSolo || gd?.is_faculty_closed !== true || timedOutRef.current) return;
+    // Same rule as the expiry effect: once the result exists, resumeTarget() owns the routing
+    // (→ report). Re-running the close sequence here would show "Assessment closed" on re-entry.
+    if (alreadyEvaluated) return;
     // Faculty close learned from viewGroupDetails (revisit / reconnect / a socket event missed
     // while backgrounded). ONLY the WAITING screen auto-completes here — nothing is left for the
     // student to do, so run the report sequence for its gate. We deliberately do NOT force-submit
@@ -2447,9 +2473,15 @@ export const CaseStudyScreen = (): JSX.Element => {
       // Prefer the live override (dialogue body / socket) so credits update without a poll.
       const liveLeft = isI ? liveCredits.individual : liveCredits.group;
       const left = liveLeft ?? credit?.remaining ?? cap;
-      // Group no-credits card is showing (not yet acknowledged) → lock the composer (text
-      // field + send) until the student taps "Keep with group".
-      const gNoCreditBlock = !isI && left <= 0 && !groupNoCreditAck;
+      // Group no-credits card + composer lock. Gated on the LIVE socket value ONLY, never on
+      // viewGroupDetails' credit block: on entry that block reports a stale/lower count (it was
+      // observed saying 0 while the student still had 1), which flashed "No AI credits left"
+      // until the socket corrected it. The socket `response` carries the authoritative count and
+      // is REPLAYED to every socket on subscribe — and a genuinely exhausted group must have had
+      // AI replies, so a replay always exists for it. That makes the live value safe to require
+      // here: no flash before it lands, and a real exhaustion still locks the composer.
+      // `left` below keeps the gd fallback so the chip still shows a number immediately.
+      const gNoCreditBlock = !isI && liveLeft != null && liveLeft <= 0 && !groupNoCreditAck;
       const msgs = isI ? iMsgs : gMsgs;
       // CS-STU-007: no empty submissions in the INDIVIDUAL phase — Submit stays disabled until
       // the student has actually chatted with the AI at least once. Keyed off a student message
@@ -2599,7 +2631,7 @@ export const CaseStudyScreen = (): JSX.Element => {
             <View
               style={[styles.inputArea, { paddingBottom: keyboardOpen ? 10 : insets.bottom + 10 }]}
             >
-              {!isI && left <= 0 && !groupNoCreditAck ? (
+              {gNoCreditBlock ? (
                 <View style={styles.noCreditCard}>
                   <View style={styles.noCreditRow}>
                     <Icon.sparkles size={15} color={ST.warning} />

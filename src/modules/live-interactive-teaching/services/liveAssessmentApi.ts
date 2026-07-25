@@ -4,7 +4,7 @@
 // Firestore access goes through the @core/firebase seam — never the SDK. See
 // LIVE_ASSESSMENT_IMPLEMENTATION.md.
 import { api, apiFor } from '@core/api';
-import { pickByEnv } from '@core/config/env';
+import { env } from '@core/config/env';
 import { firebase } from '@core/firebase';
 import { logger } from '@core/utils';
 
@@ -18,12 +18,12 @@ import type {
   ValidateCodeResponse,
 } from './liveTypes';
 
-// Lambda base (join / seen / end). `{env}/liveAssessment` — swap test↔prod by AppEnv.
+// Lambda base (join / seen / end). The stage segment is the SINGLE source in environments.ts
+// (env.environment.appEnvironment → staging 'test' · production 'vapt') — same as every other
+// module. Never hardcode the stage here: 'prod' is a legal LambdaEnv value but no environment
+// uses it, and hardcoding it pointed production at a non-existent stage.
 const lambda = apiFor(
-  pickByEnv({
-    staging: 'https://ycngba0n0j.execute-api.ap-south-1.amazonaws.com/test/liveAssessment',
-    production: 'https://ycngba0n0j.execute-api.ap-south-1.amazonaws.com/prod/liveAssessment',
-  }),
+  `https://ycngba0n0j.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}/liveAssessment`,
 );
 
 // ── Firestore paths (everything hangs off "{test_id}_{code}") ─────────────────
