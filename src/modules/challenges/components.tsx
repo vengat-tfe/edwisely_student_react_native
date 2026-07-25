@@ -101,7 +101,7 @@ export const PageHeader = ({
         {title}
       </Text>
       {subtitle ? (
-        <Text style={styles.pageSub} numberOfLines={1}>
+        <Text style={styles.pageSub} numberOfLines={2}>
           {subtitle}
         </Text>
       ) : null}

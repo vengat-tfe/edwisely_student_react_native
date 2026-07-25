@@ -261,6 +261,16 @@ export const HomeScreen = (): JSX.Element => {
     } else showToast(msg ?? 'Coming soon');
   };
 
+  // Home challenge card → open the tapped challenge STRAIGHT in its answer flow (not the hub):
+  // aptitude = Question of the Day (AptitudeSolve), coding = the coding solver (CodingSolve) —
+  // the same nested screens the challenges hub navigates to.
+  const openChallenge = (kind: 'aptitude' | 'coding'): void => {
+    (ROUTE_SECTION.challenges ?? []).forEach((k) => pendingRef.current.add(k));
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('challenges', { screen: kind === 'coding' ? 'CodingSolve' : 'AptitudeSolve' });
+  };
+
   // Weekly-goal edit (pencil) → open the Planner on its Weekly-goals tab. Editing a goal changes
   // the planner section + stats, so mark them for the silent refetch on return.
   const openPlannerGoals = (): void => {
@@ -698,7 +708,7 @@ export const HomeScreen = (): JSX.Element => {
       case 'challenges':
         if (challengeQ.isPending) return <SectionSkeleton sectionKey="challenges" />;
         if (!challengeQ.data) return null;
-        return <ChallengeSection challenge={challengeQ.data} go={go} />;
+        return <ChallengeSection challenge={challengeQ.data} go={go} onSolve={openChallenge} />;
       case 'my_planner':
         if (plannerQ.isPending) return <SectionSkeleton sectionKey="my_planner" />;
         if (!plannerQ.data) return null;

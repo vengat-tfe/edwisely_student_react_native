@@ -255,18 +255,38 @@ const mapResults = (d: ObjResultsDTO): ObjResultVM => {
   });
   const perQ = qs.map((q) => q?.time_spent ?? 0);
   const status = qs.map((q) => q?.answer_status ?? -1);
-  // Representative per-question marks for the "+X / −Y" note (results API has no global).
-  // marks/question = average (total_marks ÷ N) so it never reads "+0" on an all-wrong attempt;
-  // negative = the actual scored penalty of any wrong question (0 when none were wrong).
+  // Per-question marking for the "+X / −Y" note. The results API returns NO marking scheme, so we
+  // OBSERVE it from what was actually scored: a CORRECT question's marks_scored IS its positive
+  // value; a WRONG question's negative marks_scored IS its penalty. Show the exact value, or a
+  // min–max range when they vary. (The old code used total÷N — a misleading average — for the
+  // positive, and the first negative-scored question for the penalty, which read "−0" whenever the
+  // student had no wrong answers.)
   const totalMarks = d?.test?.total_marks ?? summary?.total ?? 0;
-  const marksPerQ = qs.length ? +(totalMarks / qs.length).toFixed(2) : 0;
-  const negativeMark = Math.abs(qs.find((q) => (q?.marks_scored ?? 0) < 0)?.marks_scored ?? 0);
+  const posScored = qs
+    .filter((q) => q?.answer_status === 1 && (q?.marks_scored ?? 0) > 0)
+    .map((q) => q?.marks_scored ?? 0);
+  const negScored = qs
+    .filter((q) => q?.answer_status === 0 && (q?.marks_scored ?? 0) < 0)
+    .map((q) => Math.abs(q?.marks_scored ?? 0));
+  // Positive: observed correct-question marks; fall back to the average ONLY if nothing was correct
+  // (so it's never blank on an all-wrong attempt).
+  const marksPerQ = posScored.length
+    ? Math.min(...posScored)
+    : qs.length
+      ? +(totalMarks / qs.length).toFixed(2)
+      : 0;
+  const marksPerQMax = posScored.length ? Math.max(...posScored) : marksPerQ;
+  // Negative: observed penalties. 0 ⇒ no negative marking seen → the note hides the "−Y" clause.
+  const negativeMark = negScored.length ? Math.min(...negScored) : 0;
+  const negativeMarkMax = negScored.length ? Math.max(...negScored) : 0;
 
   const result: ObjResultData = {
     title: d?.test?.name ?? 'Test',
     course: '',
     marksPerQ,
+    marksPerQMax,
     negativeMark,
+    negativeMarkMax,
     totalMarks,
     passPct: d?.test?.pass_pct ?? 0,
     durationMin: Math.round((d?.test?.timelimit ?? 0) / 60),
@@ -297,7 +317,9 @@ const mapResults = (d: ObjResultsDTO): ObjResultVM => {
     marks: summary?.score ?? 0,
     pct: Math.round(summary?.score_pct ?? 0),
     passed: (summary?.score_pct ?? 0) >= (d?.test?.pass_pct ?? 0),
-    accAtt: Math.round(summary?.accuracy_pct ?? 0),
+    // Accuracy is shown verbatim from the server (it already sends a sensible decimal), so keep
+    // the decimals instead of rounding to a whole number.
+    accAtt: summary?.accuracy_pct ?? 0,
     timeUsed: summary?.time_spent ?? d?.time?.total ?? 0,
     bySection: (d?.sections ?? []).map((s) => ({
       name: s?.name ?? '',

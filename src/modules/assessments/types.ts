@@ -92,8 +92,13 @@ export interface ResultObjQuestion {
 export interface ObjResultData {
   title: string;
   course: string;
+  /** Per-question positive mark (min observed). `marksPerQMax` > this when marks vary → show a range. */
   marksPerQ: number;
+  marksPerQMax?: number;
+  /** Per-question penalty (min observed). 0 ⇒ no negative marking → hide the "−Y per wrong" note.
+   *  `negativeMarkMax` > this when penalties vary → show a range. */
   negativeMark: number;
+  negativeMarkMax?: number;
   totalMarks: number;
   passPct: number;
   durationMin: number;

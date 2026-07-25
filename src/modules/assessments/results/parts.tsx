@@ -2,7 +2,7 @@
 // stat cards, bar rows, tabs, integrity panel and expandable review list.
 import type { ReactNode } from 'react';
 import { useState } from 'react';
-import type { StyleProp, TextStyle } from 'react-native';
+import type { StyleProp, TextStyle, ViewStyle } from 'react-native';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 
@@ -110,12 +110,15 @@ export const StatCard = ({
   v,
   l,
   c,
+  style,
 }: {
   v: string | number;
   l: string;
   c?: string;
+  /** Width/layout override (e.g. a 2-column grid needs a ~48% flex-basis). */
+  style?: StyleProp<ViewStyle>;
 }): JSX.Element => (
-  <View style={styles.stat}>
+  <View style={[styles.stat, style]}>
     <Text style={[styles.statV, c ? { color: c } : null]}>{v}</Text>
     <Text style={styles.statL}>{l}</Text>
   </View>

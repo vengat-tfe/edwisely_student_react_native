@@ -117,9 +117,13 @@ const emptyCopy = (freq: string): string =>
 export const ChallengeSection = ({
   challenge,
   go,
+  onSolve,
 }: {
   challenge: ChallengesDeck;
   go: Go;
+  /** Open the active challenge in its OWN answer flow: aptitude → Question of the Day,
+   *  coding → the coding solver (not the challenges hub). */
+  onSolve: (kind: 'aptitude' | 'coding') => void;
 }): JSX.Element => {
   const [active, setActive] = useState<'aptitude' | 'coding'>('aptitude');
   const tab: ChallengeTab = challenge[active];
@@ -166,7 +170,7 @@ export const ChallengeSection = ({
             </View>
             <Touchable
               accessibilityLabel={tab.answered ? 'Solved' : 'Solve'}
-              onPress={() => go('challenges', 'Opening challenge')}
+              onPress={() => onSolve(active)}
               style={styles.solveBtn}
             >
               <Text style={styles.solveText}>{tab.answered ? 'Solved' : 'Solve'}</Text>
