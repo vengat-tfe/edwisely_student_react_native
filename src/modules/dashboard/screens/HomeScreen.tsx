@@ -264,13 +264,9 @@ export const HomeScreen = (): JSX.Element => {
   };
 
   // Tapping a course card → open THAT course's detail screen directly (not the course list).
+  // Pass college_account_id when the course has one, omit it otherwise — the detail endpoints
+  // accept both (getStudyContent is gated on the account, so accountless courses don't error).
   const openCourse = (c: Course): void => {
-    // The detail API requires college_account_id; some courses have no assigned faculty account
-    // (college_account_id: null) → open the course LIST instead of erroring with "…is required".
-    if (!c.accountId) {
-      go('course');
-      return;
-    }
     pendingRef.current.add('my_courses');
     (
       navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
