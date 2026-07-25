@@ -106,6 +106,8 @@ interface RawAptitudeQ {
   name: string;
   question_type?: string;
   level?: number;
+  difficulty?: string;
+  xp?: number;
   is_answered?: number; // 0/1
 }
 interface RawChallengeTab<Q> {
@@ -280,6 +282,9 @@ const codingMeta = (q: RawCodingQ): string => {
   if ((q.days_left ?? 0) > 0) bits.push(`${q.days_left}d left`);
   return bits.join(' · ');
 };
+// Aptitude difficulty: prefer an explicit `difficulty`, else derive from `level` (1/2/3).
+const levelDiff = (lvl?: number): string =>
+  lvl === 1 ? 'Easy' : lvl === 2 ? 'Medium' : lvl === 3 ? 'Hard' : '';
 // Both tabs (Aptitude/daily · Coding/weekly), each with its question or none — matches web.
 const mapChallenge = (raw: RawChallenges): ChallengesDeck => {
   const apt = raw.aptitude ?? { question: null };
@@ -292,9 +297,10 @@ const mapChallenge = (raw: RawChallenges): ChallengesDeck => {
       frequency: apt.frequency || 'daily',
       hasQuestion: !!aq,
       title: aq?.name ?? '',
-      badge: aq?.question_type ?? '',
+      badge: aq?.difficulty || levelDiff(aq?.level),
       meta: '',
       answered: !!aq?.is_answered,
+      xp: aq?.xp ?? 0,
     },
     coding: {
       label: cod.tab_label || 'Coding',
@@ -304,6 +310,7 @@ const mapChallenge = (raw: RawChallenges): ChallengesDeck => {
       badge: cq?.difficulty ?? '',
       meta: cq ? codingMeta(cq) : '',
       answered: !!cq?.is_answered,
+      xp: cq?.xp ?? 0,
     },
   };
 };
@@ -458,6 +465,8 @@ interface RawCourse {
   subject_id: number;
   subject_name: string;
   subject_code: string | null;
+  college_subject_mapping_id?: number;
+  section_id?: number;
   units_count: number;
   topics_count: number;
   college_account_details?: { college_account_id: number | null; faculty_name: string | null }[];
@@ -481,18 +490,23 @@ const gradeFromPerf = (p: number): string =>
 // Strip that leading "<CODE>_" so the card shows a clean title ("Database Systems").
 const stripSubjectCode = (name: string): string => name.replace(/^[A-Z0-9]+_/, '').trim();
 const mapCourses = (rows: RawCourse[]): Course[] =>
-  rows.map((r, i) => ({
-    code: r.subject_code || `SUB${r.subject_id}`,
-    name: stripSubjectCode(r.subject_name ?? ''),
-    // course_completion_percentage drives the ring; performance → an indicative grade.
-    progress: Math.round(r.stats?.course_completion_percentage ?? 0),
-    // Faculty name (first assigned, non-empty) — replaces the units/topics line to match web.
-    faculty:
-      (r.college_account_details ?? []).map((a) => (a?.faculty_name ?? '').trim()).find((n) => n) ??
-      '',
-    grade: gradeFromPerf(r.stats?.performance ?? 0),
-    rank: i + 1,
-  }));
+  rows.map((r, i) => {
+    const accts = r.college_account_details ?? [];
+    return {
+      code: r.subject_code || `SUB${r.subject_id}`,
+      name: stripSubjectCode(r.subject_name ?? ''),
+      // course_completion_percentage drives the ring; performance → an indicative grade.
+      progress: Math.round(r.stats?.course_completion_percentage ?? 0),
+      // Faculty name (first assigned, non-empty) — replaces the units/topics line to match web.
+      faculty: accts.map((a) => (a?.faculty_name ?? '').trim()).find((n) => n) ?? '',
+      grade: gradeFromPerf(r.stats?.performance ?? 0),
+      rank: i + 1,
+      csmId: r.college_subject_mapping_id ?? 0,
+      sectionId: r.section_id ?? 0,
+      // The detail API requires college_account_id — take the first assigned faculty account.
+      accountId: accts.find((a) => a?.college_account_id != null)?.college_account_id ?? 0,
+    };
+  });
 
 // ── today_timetable → ClassSlot[] ──
 interface RawTimetable {

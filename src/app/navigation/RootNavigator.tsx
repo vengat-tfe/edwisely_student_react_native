@@ -142,6 +142,7 @@ export const RootNavigator = (): JSX.Element => {
             key={mod.navEntry.name}
             name={mod.navEntry.name as never}
             component={mod.navEntry.navigator}
+            options={mod.navEntry.options}
           />
         ))}
         {/* Shared root route — reachable from any stack (login Terms/Privacy, etc.). */}

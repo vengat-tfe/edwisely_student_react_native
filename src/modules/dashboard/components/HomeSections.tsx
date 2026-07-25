@@ -121,64 +121,52 @@ export const ChallengeSection = ({
 }: {
   challenge: ChallengesDeck;
   go: Go;
-  /** Open the active challenge in its OWN answer flow: aptitude → Question of the Day,
-   *  coding → the coding solver (not the challenges hub). */
-  onSolve: (kind: 'aptitude' | 'coding') => void;
+  // "Solve now" → open the daily question directly (not the challenges hub).
+  onSolve?: () => void;
 }): JSX.Element => {
-  const [active, setActive] = useState<'aptitude' | 'coding'>('aptitude');
-  const tab: ChallengeTab = challenge[active];
-  const tabs: { key: 'aptitude' | 'coding'; t: ChallengeTab; icon: keyof typeof Icon }[] = [
-    { key: 'aptitude', t: challenge.aptitude, icon: 'target' },
-    { key: 'coding', t: challenge.coding, icon: 'code' },
-  ];
+  // Single "Question of the day" card — the aptitude / daily question (matches web).
+  const q: ChallengeTab = challenge.aptitude;
+  const noun = q.frequency === 'weekly' ? 'challenge' : 'question';
+  const every = q.frequency === 'weekly' ? 'week' : 'day';
   return (
     <View>
       <SubHead label="Challenges" action="All challenges" onAction={() => go('challenges')} />
-      <View style={[styles.card, { borderColor: `${C.teal.solid}40`, overflow: 'hidden' }]}>
-        {/* Tab bar — Aptitude (daily) · Coding (weekly), matching web. */}
-        <View style={styles.chTabs}>
-          {tabs.map(({ key, t, icon }) => {
-            const on = key === active;
-            const TabIcon = Icon[icon];
-            return (
-              <Touchable
-                key={key}
-                accessibilityLabel={t.label}
-                onPress={() => setActive(key)}
-                style={[styles.chTab, on ? styles.chTabActive : null]}
-              >
-                <View style={styles.chTabTop}>
-                  <TabIcon size={14} color={on ? C.teal.ink : T.muted} />
-                  <Text style={[styles.chTabLabel, { color: on ? T.ink : T.muted }]}>
-                    {t.label}
-                  </Text>
-                </View>
-                <Text style={styles.chTabFreq}>{t.frequency.toUpperCase()}</Text>
-              </Touchable>
-            );
-          })}
+      <View style={[styles.card, { overflow: 'hidden' }]}>
+        <View style={styles.chEyebrowBar}>
+          <Text style={styles.chEyebrowText}>{qodLabel(q.frequency)}</Text>
         </View>
-        <Text style={styles.chEyebrow}>{qodLabel(tab.frequency)}</Text>
-        {tab.hasQuestion ? (
-          <View style={styles.chBody}>
-            <View style={{ flex: 1 }}>
-              <View style={styles.challengeTitleRow}>
-                <Text style={styles.challengeTitle}>{tab.title}</Text>
-                {tab.badge ? <Text style={styles.diffBadge}>{tab.badge}</Text> : null}
+        {q.hasQuestion ? (
+          <View style={styles.chCardBody}>
+            {q.badge || q.xp > 0 ? (
+              <View style={styles.chChipRow}>
+                {q.badge ? (
+                  <View style={styles.chDiffChip}>
+                    <Text style={styles.chDiffText}>{q.badge}</Text>
+                  </View>
+                ) : null}
+                {q.xp > 0 ? (
+                  <View style={styles.chXpChip}>
+                    <Icon.zap size={12} color={C.orange.solid} />
+                    <Text style={styles.chXpText}>+{q.xp} XP</Text>
+                  </View>
+                ) : null}
               </View>
-              {tab.meta ? <Text style={styles.challengeMeta}>{tab.meta}</Text> : null}
-            </View>
+            ) : null}
+            <Text style={styles.chQuestion}>{q.title}</Text>
             <Touchable
-              accessibilityLabel={tab.answered ? 'Solved' : 'Solve'}
-              onPress={() => onSolve(active)}
-              style={styles.solveBtn}
+              accessibilityLabel={q.answered ? 'Solved' : 'Solve now'}
+              onPress={() => (onSolve ? onSolve() : go('challenges', 'Opening challenge'))}
+              style={[styles.chSolveBtn, q.answered ? { backgroundColor: C.orange.ink } : null]}
             >
-              <Text style={styles.solveText}>{tab.answered ? 'Solved' : 'Solve'}</Text>
-              <Icon.arrowRight size={14} color={inkOn(C.teal.solid)} />
+              <Icon.target size={16} color={inkOn(C.orange.solid)} />
+              <Text style={styles.chSolveText}>{q.answered ? 'Solved' : 'Solve now'}</Text>
             </Touchable>
+            <Text style={styles.chFooter}>
+              A fresh {q.label.toLowerCase()} {noun} every {every}
+            </Text>
           </View>
         ) : (
-          <Text style={styles.chEmpty}>{emptyCopy(tab.frequency)}</Text>
+          <Text style={styles.chEmpty}>{emptyCopy(q.frequency)}</Text>
         )}
       </View>
     </View>
@@ -658,37 +646,46 @@ const styles = StyleSheet.create({
     backgroundColor: C.teal.solid,
   },
   solveText: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: inkOn(C.teal.solid) },
-  // challenge tabs (Aptitude/Coding)
-  chTabs: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: T.line },
-  chTab: {
-    flex: 1,
-    alignItems: 'center',
-    gap: 3,
-    paddingVertical: 12,
-    borderBottomWidth: 2,
-    borderBottomColor: 'transparent',
-  },
-  chTabActive: { borderBottomColor: C.teal.solid, backgroundColor: `${C.teal.solid}0D` },
-  chTabTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  chTabLabel: { fontSize: 13.5, fontFamily: FONTS.sansBold },
-  chTabFreq: { fontSize: 9, fontFamily: FONTS.monoBold, color: T.mutedSoft, letterSpacing: 0.5 },
-  chEyebrow: {
-    fontSize: 10,
+  // challenge — single "Question of the day" card
+  chEyebrowBar: { backgroundColor: C.orange.soft, paddingVertical: 12, paddingHorizontal: 16 },
+  chEyebrowText: {
+    fontSize: 11,
     fontFamily: FONTS.monoBold,
-    color: T.muted,
+    color: C.orange.ink,
     letterSpacing: 0.5,
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 4,
   },
-  chBody: {
+  chCardBody: { padding: 16, gap: 13 },
+  chChipRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  chDiffChip: {
+    backgroundColor: T.surfaceAlt,
+    paddingVertical: 5,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+  },
+  chDiffText: { fontSize: 12.5, fontFamily: FONTS.sansMedium, color: T.muted },
+  chXpChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 13,
-    paddingHorizontal: 16,
-    paddingBottom: 15,
-    paddingTop: 6,
+    gap: 4,
+    backgroundColor: C.orange.soft,
+    paddingVertical: 5,
+    paddingHorizontal: 12,
+    borderRadius: 999,
   },
+  chXpText: { fontSize: 12.5, fontFamily: FONTS.monoBold, color: C.orange.ink },
+  chQuestion: { fontSize: 15, fontFamily: FONTS.sansSemibold, color: T.ink, lineHeight: 23 },
+  chSolveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 9,
+    height: 50,
+    borderRadius: 12,
+    backgroundColor: C.orange.solid,
+    marginTop: 2,
+  },
+  chSolveText: { fontSize: 15, fontFamily: FONTS.sansBold, color: inkOn(C.orange.solid) },
+  chFooter: { fontSize: 12.5, color: T.mutedSoft, textAlign: 'center' },
   chEmpty: {
     fontSize: 12.5,
     color: T.muted,

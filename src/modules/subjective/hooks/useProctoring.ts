@@ -1,9 +1,9 @@
 // Phase-1 proctoring for the subjective test screen (feasible, detect-and-warn):
-//  • Test chrome: hides the Android nav bar (immersive). Keep-awake comes from the shared
-//    @core/hooks useKeepScreenAwake (same hook the objective/adaptive exams use). The status
-//    bar itself is owned by SubjectiveFlow (SystemBars). Both use react-native-edge-to-edge's
-//    SystemBars (not expo-navigation-bar / expo-status-bar, which use APIs deprecated under
-//    edge-to-edge).
+//  • Test chrome: hides the Android nav bar (immersive). Screen keep-awake is held for the
+//    WHOLE subjective flow at the SubjectiveFlow level (useKeepScreenAwake — the same shared
+//    hook the objective/adaptive exams use), NOT here. The status bar itself is owned by
+//    SubjectiveFlow (SystemBars). Both use react-native-edge-to-edge's SystemBars (not
+//    expo-navigation-bar / expo-status-bar, which use APIs deprecated under edge-to-edge).
 //  • Tab switch / focus loss: AppState background/inactive → logs an integrity
 //    event + blurs the screen until the student resumes.
 //  • Network: NetInfo → online/offline banner + logs drops.
@@ -13,8 +13,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import { SystemBars } from 'react-native-edge-to-edge';
-
-import { useKeepScreenAwake } from '@core/hooks';
 
 import type { IntegrityEvent, ProctorAction, Severity } from '../types';
 
@@ -30,8 +28,6 @@ export interface ProctorState {
    *  disabled by config, or if this away-period was already reported. */
   reportTabSwitch: () => void;
 }
-
-const TAG = 'subjective-test';
 
 const enterImmersive = (): void => {
   // Only manage the Android nav bar here (hide it; swipe reveals it transiently by
@@ -78,10 +74,11 @@ export const useProctoring = (
   const addEvent = (sev: Severity, msg: string): void =>
     setEvents((e) => [...e, { sev, msg, at: stamp() }]);
 
-  // Screen stays ON while answering — shared with the objective/adaptive exams.
-  useKeepScreenAwake(active, TAG);
-
-  // Test chrome (Android immersive nav bar) while the test is active.
+  // Test chrome (Android immersive nav bar) while the test is active. NOTE: screen keep-awake
+  // is intentionally NOT here — it's held for the WHOLE subjective flow at the SubjectiveFlow
+  // level (useKeepScreenAwake). Releasing it exactly when the test ends (after a long stretch
+  // with no touches, e.g. auto-submit) makes Android re-check the idle timer and lock the
+  // screen immediately (which also breaks a manual screen-pin).
   useEffect(() => {
     if (!active) return;
     enterImmersive();

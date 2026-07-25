@@ -195,7 +195,10 @@ export type AssessmentsStackParamList = {
   // re-fetch details. `doe` caps the timer: effective time = min(remaining_test_duration,
   // time-until-doe).
   ObjectiveExam: { testId: number; title?: string; doe?: string; origin?: string };
-  AdaptiveExam: { origin?: string } | undefined;
+  // `testId` present ⇒ take a REAL adaptive assessment (feature_id 32, from a course task):
+  // the screen loads adaptiveGetTest and submits via adaptiveMcqQuestionSubmission. Absent ⇒
+  // the internal prototype/demo runs off static mock data. `title` shows immediately.
+  AdaptiveExam: { testId?: number; title?: string; origin?: string } | undefined;
   // `title` = the real assessment name (from the exam), so the receipt shows THIS test's name
   // rather than the fake OBJ/ADP prototype title. Optional — the fake/demo flow omits it.
   AssessmentsSubmitted: { kind: AssessKind; answered: number; origin?: string; title?: string };

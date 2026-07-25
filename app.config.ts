@@ -106,6 +106,11 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         // config comes from the library's own AndroidManifest merge.
         NSFaceIDUsageDescription:
           'Used to confirm your device has a secure lock screen before starting an exam.',
+        // Force full screen: disable iPad Slide Over / Split View so a "Force Full Screen"
+        // proctored test can't run alongside another app. App-wide (there's no per-screen lever);
+        // the in-app SPLIT_SCREEN_DETECTED handler is the backstop. Android equivalent is the
+        // withForceFullscreen plugin (android:resizeableActivity=false).
+        UIRequiresFullScreen: true,
         // Let FCM deliver data pushes while backgrounded.
         ...(fb ? { UIBackgroundModes: ['remote-notification'] } : {}),
       },
@@ -190,6 +195,11 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Re-applies Android release signing on every prebuild (creds come from
       // Gradle properties; safe/no-op for debug builds). See LOCAL_BUILD.md.
       './plugins/withReleaseSigning',
+      // Blocks Android split-screen / multi-window (android:resizeableActivity=false) so a
+      // "Force Full Screen" proctored test can't run alongside another app. App-wide + permanent
+      // for the binary; the in-app SPLIT_SCREEN_DETECTED handler is the backstop. iOS equivalent
+      // is UIRequiresFullScreen below. See plugins/withForceFullscreen.js.
+      './plugins/withForceFullscreen',
       // Adds exam-guard Android permissions, Device Admin receiver, and
       // copies device_admin.xml — survives every expo prebuild.
       // ⛔ TEMPORARILY DISABLED: the react-native-exam-guard package ships NO android/
