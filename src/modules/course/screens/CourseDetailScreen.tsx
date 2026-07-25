@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { isOfflineError } from '@core/api';
 import { EmptyState, Loader, Touchable } from '@core/components';
+import { storage } from '@core/storage';
 import {
   ensureOnline,
   hideLoader,
@@ -244,6 +245,10 @@ export const CourseDetailScreen = (): JSX.Element => {
   const scrollRef = useRef<ScrollView>(null);
   // Set when navigating INTO an activity — on refocus the tasks silently refresh.
   const openedActivityRef = useRef(false);
+  // SC-04: set when opening the catch-up runner — on refocus the overview silently
+  // refetches so "Where you're slipping" flips "Start a catch-up" → "Resume Track"
+  // immediately (the resume state lives in getCourseOverview's action.mode).
+  const openedCatchupRef = useRef(false);
 
   // The whole Analytics tab in one payload; also feeds the Practice tab's leaderboard
   // card, the Overview Next-class attendance gate, and the syllabus/overview "NOW"
@@ -284,7 +289,13 @@ export const CourseDetailScreen = (): JSX.Element => {
         // a submitted/graded task stayed stale. The prefix key matches any semester.
         void qc.invalidateQueries({ queryKey: courseKeys.tasksFor(csmId) });
       }
-    }, [qc, csmId]),
+      if (openedCatchupRef.current) {
+        openedCatchupRef.current = false;
+        // SC-04: after starting/resuming a catch-up, refetch the overview so the
+        // slipping CTA reflects the new resume state without leaving the page.
+        void qc.invalidateQueries({ queryKey: courseKeys.overview(csmId, params.sectionId) });
+      }
+    }, [qc, csmId, params.sectionId]),
   );
 
   const goTab = (k: TabKey): void => {
@@ -326,6 +337,7 @@ export const CourseDetailScreen = (): JSX.Element => {
   // POST /buildTrack → seed the runner cache → open the catch-up runner (same flow
   // as the catchup module's own picker). Used by "Start a catch-up" + spotlight.
   const openTrackRunner = (trackId: number): void => {
+    openedCatchupRef.current = true; // SC-04: refetch overview on return (resume state)
     (navigation.getParent() as RootNav)?.navigate('catchup', {
       screen: 'TrackRunner',
       params: { trackId },
@@ -379,6 +391,15 @@ export const CourseDetailScreen = (): JSX.Element => {
       return;
     }
     buildAndStartTrack(fallbackTopics);
+  };
+
+  // SC-06: deep-open the subject's Course-insights tab (getCourseInsights) in the
+  // catch-up stack — the mobile equivalent of the web's "Full insights" link.
+  const openFullInsights = (): void => {
+    (navigation.getParent() as RootNav)?.navigate('catchup', {
+      screen: 'CatchupHome',
+      params: { insightsCsm: csmId },
+    });
   };
 
   const onSpotlightAction = (s: CoSpotlight): void => {
@@ -473,14 +494,21 @@ export const CourseDetailScreen = (): JSX.Element => {
       });
       return;
     }
-    if (a.featureId === 32 && viewResults) {
-      // Adaptive assessment "View Results" (MOB_012) — mirror the web's /assessment/adaptive/
-      // {test_id} route: the screen fetches adaptiveGetTest and shows the result or "Test not
-      // found". (Taking an adaptive assessment isn't wired yet, so it still falls through.)
-      parent?.navigate('assessments', {
-        screen: 'AdaptiveResults',
-        params: { testId: a.activityId, origin: 'course' },
-      });
+    if (a.featureId === 32) {
+      // Adaptive assessment — mirror the web's /assessment/adaptive/{test_id}. "View Results"
+      // opens AdaptiveResults (adaptiveGetTest); "Start/Resume Test" now opens the real runner
+      // (AdaptiveExam with a testId → loads adaptiveGetTest + submits per question).
+      if (viewResults) {
+        parent?.navigate('assessments', {
+          screen: 'AdaptiveResults',
+          params: { testId: a.activityId, origin: 'course' },
+        });
+      } else {
+        parent?.navigate('assessments', {
+          screen: 'AdaptiveExam',
+          params: { testId: a.activityId, title: a.title, origin: 'course' },
+        });
+      }
       return;
     }
     showToast(`${a.type} isn't available in the app yet`);
@@ -592,7 +620,13 @@ export const CourseDetailScreen = (): JSX.Element => {
     setPracticeRun({ topics, title });
   };
 
-  const toDoCount = tasksQuery.data?.counts.phase.to_do ?? 0;
+  // SC-02: match the web. The web shows the Tasks count as the number of actionable
+  // "TO DO" tasks (its "Pending" count) — derived from the activity items, not a
+  // backend counter. Mobile was using `counts.phase.to_do`, which was off from the web
+  // (e.g. 13 vs 12) and missing entirely for some courses. Count the same items the web
+  // counts: those whose student-phase chip is 'todo' (not submitted / graded / awaiting
+  // / missed) — the "Start Test"/"Resume Test" actionable tasks.
+  const toDoCount = (tasksQuery.data?.items ?? []).filter((a) => taskChip(a) === 'todo').length;
   const TABS: { k: TabKey; label: string; icon: ComponentType<IconProps>; badge?: number }[] = [
     { k: 'overview', label: 'Overview', icon: Icon.home },
     { k: 'study', label: 'Study', icon: Icon.book },
@@ -704,13 +738,13 @@ export const CourseDetailScreen = (): JSX.Element => {
             overview={overview}
             ovLoading={ovLoading}
             sylUnits={sylUnits}
-            tasks={tasksQuery.data}
             attendance={analytics?.kpi?.attendance ?? null}
             goTab={goTab}
             openResume={openResume}
             openSyllabus={() => setSyllabusOpen(true)}
             onStartCatchup={startTrackFromAction}
             onSpotlightAction={onSpotlightAction}
+            onFullInsights={openFullInsights}
           />
         ) : null}
         {tab === 'study' ? (
@@ -858,19 +892,18 @@ const OverviewTab = ({
   overview,
   ovLoading,
   sylUnits,
-  tasks,
   attendance,
   goTab,
   openResume,
   openSyllabus,
   onStartCatchup,
   onSpotlightAction,
+  onFullInsights,
 }: {
   tone: Tone;
   overview?: CourseOverview;
   ovLoading?: boolean;
   sylUnits: SylUnitVM[];
-  tasks?: WallPageResult;
   /** Real course attendance % (getCourseAnalytics) — gates the Next class card. */
   attendance: number | null;
   goTab: (k: TabKey) => void;
@@ -881,6 +914,7 @@ const OverviewTab = ({
     topics: CoTopicRef[],
   ) => void;
   onSpotlightAction: (s: CoSpotlight) => void;
+  onFullInsights: () => void;
 }): JSX.Element => {
   const st = overview?.stats;
   const nTopics = sylUnits.reduce((a, u) => a + u.topics.length, 0);
@@ -915,24 +949,11 @@ const OverviewTab = ({
   // SGC-28: a "strongest" topic at 0% mastery is never valid (untested topics leak
   // into the backend's strongest list on low-activity accounts) — drop them. 0% is
   // legitimate on the "needs work" side, so weak is left unfiltered.
-  const strong = (overview?.strongest_topics ?? []).filter((t) => (t.mastery ?? 0) > 0).slice(0, 2);
-  const weak = (overview?.weakest_topics ?? []).slice(0, 2);
+  // SC-012: web shows up to 5 topics in Strongest/Needs-work; mobile was capped at 2.
+  // Align the cap so the counts match across platforms for the same course/account.
+  const strong = (overview?.strongest_topics ?? []).filter((t) => (t.mastery ?? 0) > 0).slice(0, 5);
+  const weak = (overview?.weakest_topics ?? []).slice(0, 5);
   const spotlight = overview?.spotlight ?? [];
-
-  // Due soon = the wall's OPEN (ongoing) tasks, soonest first (real data); the
-  // overview's own due_soon list is the fallback shape when the wall is empty.
-  const dueSoon = useMemo(() => {
-    const open = (tasks?.items ?? [])
-      .filter((a) => a.status === 'ongoing' && a.end)
-      .sort((a, b) => parseDT(a.end!).getTime() - parseDT(b.end!).getTime())
-      .slice(0, 3)
-      .map((a) => ({ title: a.title, end: fmtWhen(a.end) }));
-    if (open.length) return open;
-    return (overview?.due_soon ?? []).slice(0, 3).map((d) => ({
-      title: String(d.title ?? d.name ?? 'Task'),
-      end: String(d.end ?? d.end_time ?? d.due ?? ''),
-    }));
-  }, [tasks, overview]);
 
   const stats = [
     {
@@ -1083,28 +1104,8 @@ const OverviewTab = ({
         </View>
       ) : null}
 
-      {/* Due soon */}
-      <View style={styles.card}>
-        <View style={[styles.spread, { marginBottom: 11 }]}>
-          <Eyebrow>Due soon</Eyebrow>
-          <Touchable accessibilityLabel="All tasks" onPress={() => goTab('tasks')}>
-            <Text style={[styles.link, { color: tone.ink }]}>All tasks →</Text>
-          </Touchable>
-        </View>
-        {dueSoon.length === 0 ? (
-          <Text style={styles.smallMutedSoft}>Nothing due — you&apos;re clear.</Text>
-        ) : (
-          dueSoon.map((t, i) => (
-            <View key={i} style={styles.dueRow}>
-              <View style={[styles.dueDot, { backgroundColor: ORANGE.solid }]} />
-              <Text style={styles.dueTitle} numberOfLines={1}>
-                {t.title}
-              </Text>
-              <Text style={styles.dueEnd}>{t.end}</Text>
-            </View>
-          ))
-        )}
-      </View>
+      {/* SC-11: "Due soon" removed — the web course Overview has no such section (deadlines
+          live in the Tasks tab). Keeping it made the two platforms inconsistent. */}
 
       {/* At a glance */}
       <View style={styles.grid2}>
@@ -1153,6 +1154,15 @@ const OverviewTab = ({
               <Icon.target size={14} color={ST.warning} />
             </View>
             <Text style={styles.cardHeadText}>Where you&apos;re slipping</Text>
+            {/* SC-06: web parity — "Full insights" opens the subject's Course-insights
+                tab (getCourseInsights) in the catch-up stack. */}
+            <Touchable
+              accessibilityLabel="Full insights"
+              onPress={onFullInsights}
+              style={{ marginLeft: 'auto' }}
+            >
+              <Text style={[styles.link, { color: tone.ink }]}>Full insights →</Text>
+            </Touchable>
           </View>
           <View style={{ gap: 10 }}>
             {slipping.slice(0, 3).map((f, i) => {
@@ -1223,6 +1233,13 @@ const OverviewTab = ({
               const SI = spotlightIcon(s);
               const kind = (s.category ?? s.type ?? 'spotlight').replace(/_/g, ' ');
               const ev = s.evidence?.[0];
+              // SC-13: only show the "→" CTA when the action actually navigates
+              // (same test onSpotlightAction uses). Otherwise the arrow implied a
+              // destination that didn't exist — it just flashed a toast of the label.
+              const sp = s.action?.primary;
+              const navigable =
+                sp?.mode === 'resume' ||
+                (sp?.dest === 'improve' && (sp?.payload?.topics?.length ?? 0) > 0);
               return (
                 <Touchable
                   key={s.id}
@@ -1245,10 +1262,8 @@ const OverviewTab = ({
                   <Text style={styles.smallMutedSoft}>
                     {ev?.label && ev?.value ? `${ev.label} · ${ev.value}` : 'From faculty'}
                   </Text>
-                  {s.action?.primary?.label ? (
-                    <Text style={[styles.spotCta, { color: tone.ink }]}>
-                      {s.action.primary.label} →
-                    </Text>
+                  {navigable && sp?.label ? (
+                    <Text style={[styles.spotCta, { color: tone.ink }]}>{sp.label} →</Text>
                   ) : null}
                 </Touchable>
               );
@@ -1368,6 +1383,12 @@ const StudyTab = ({
   const materialRow = (m: CoMaterial, compact = false, showUnit = false): JSX.Element => {
     const MIc = materialIcon(m);
     const unitLabel = m.unit_id != null ? unitNameById[m.unit_id] : undefined;
+    // SC-21: reflect the "Mark done" state (persisted locally by MaterialViewer under
+    // `course.matDone.<id>`) in the list, so a completed material shows a Done badge —
+    // parity with the web's "Done" tag. Read on render; the list re-renders when the
+    // viewer closes. (Cross-device/web parity needs a backend completion flag — see
+    // API dependency.)
+    const matDone = storage.getBoolean(`course.matDone.${m.id}`) ?? false;
     return (
       <Touchable
         key={m.id}
@@ -1391,6 +1412,11 @@ const StudyTab = ({
           </View>
           <Text style={styles.smallMonoSoft}>{materialMeta(m)}</Text>
         </View>
+        {matDone ? (
+          <Text style={[styles.deckTag, { color: ST.success, backgroundColor: ST.successSoft }]}>
+            DONE
+          </Text>
+        ) : null}
         {showUnit && unitLabel ? (
           <View style={[styles.matUnitChip, { backgroundColor: tone.soft }]}>
             <Text style={[styles.matUnitChipText, { color: tone.ink }]} numberOfLines={1}>
@@ -1798,10 +1824,27 @@ const TasksTab = ({
                 // graded item with no button_phase fell through to the raw `a.action`
                 // text, which could read "Resume" on a graded card (SGC-43).
                 const actionable =
-                  a.buttonPhase != null ||
-                  (a.featureId === 34 && a.action === 'Open') ||
-                  chip === 'graded';
-                const released = a.resultsReleased && a.score != null && a.marks != null;
+                  (a.buttonPhase != null ||
+                    (a.featureId === 34 && a.action === 'Open') ||
+                    chip === 'graded') &&
+                  // SC-14: a submitted item awaiting evaluation has no action — never
+                  // show "Resume"/an action button on an "Awaiting results" card.
+                  chip !== 'awaiting';
+                // SC-01: match the web exactly. The web renders a graded task as the
+                // PERCENTAGE ("scored N%"), never a score/marks fraction — because the
+                // activity-wall `marks` total is often 0 (which is what produced "5/0").
+                // Mirror the web: show `score_percentage` rounded to an integer (falling
+                // back to score/marks only when the API omits the percentage but has a
+                // real total). Full "5/100" would still need the backend to send the
+                // correct `marks` — see API dependency.
+                const scorePct =
+                  a.scorePercentage != null
+                    ? a.scorePercentage
+                    : a.marks != null && a.marks > 0 && a.score != null
+                      ? (a.score / a.marks) * 100
+                      : null;
+                const showScore = a.resultsReleased && scorePct != null;
+                const scoreText = showScore ? `${Math.round(scorePct)}%` : '';
                 return (
                   <View
                     key={key}
@@ -1856,15 +1899,13 @@ const TasksTab = ({
                           {g.key === 'completed' ? (
                             <Text style={styles.smallMonoSoft}>
                               {fmtWhen(a.end)}
-                              {released ? ` · ${a.score}/${a.marks}` : ''}
+                              {showScore ? ` · ${scoreText}` : ''}
                             </Text>
                           ) : null}
                         </View>
                       </View>
-                      {g.key === 'completed' && released ? (
-                        <Text style={styles.gradedScore}>
-                          {a.score}/{a.marks}
-                        </Text>
+                      {g.key === 'completed' && showScore ? (
+                        <Text style={styles.gradedScore}>{scoreText}</Text>
                       ) : null}
                     </View>
                     <View style={[styles.row, { marginTop: 11 }]}>
@@ -1910,6 +1951,12 @@ const TasksTab = ({
                             onPress={() => onAction(a)}
                           />
                         </View>
+                      ) : chip === 'awaiting' ? (
+                        // SC-14: awaiting evaluation — the status chip already says so;
+                        // show a neutral note, not "Resume".
+                        <Text style={[styles.smallMonoSoft, { marginLeft: 'auto' }]}>
+                          Awaiting evaluation
+                        </Text>
                       ) : (
                         <Text style={[styles.smallMonoSoft, { marginLeft: 'auto' }]}>
                           {isUpcoming ? 'Not open yet' : a.action}
@@ -2098,6 +2145,10 @@ const PracticeTab = ({
         onPress={() => onStartPractice(newTestTopics, 'Practice test')}
       />
 
+      {/* SC-17: surface the Subject leaderboard near the top so it's reachable without
+          scrolling past every practice test (it used to sit only at the very bottom). */}
+      <LbEntry rank={rank} tone={tone} onPress={openLb} />
+
       {/* Recommended for you — shown above the taken-tests list (MOB_005). */}
       <View>
         <SubHead
@@ -2267,9 +2318,6 @@ const PracticeTab = ({
           </View>
         )}
       </View>
-
-      {/* Leaderboard entry */}
-      <LbEntry rank={rank} tone={tone} onPress={openLb} />
     </View>
   );
 };

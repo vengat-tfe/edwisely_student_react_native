@@ -1,21 +1,20 @@
 // Courses list — 1:1 with the prototype's CoursesList. Header + course cards
-// (gradient header, code/name, progress ring, faculty + next-deadline chip).
-// Data: GET /getCourses (current semester) + one activity-wall page to derive each
-// card's "next due" chip; falls back to "N units · N topics" (web-app parity).
-import { useMemo, useState } from 'react';
+// (gradient header, code/name, faculty + "N units · N topics" chip).
+// Data: GET /getCourses (current semester). SC-03: every card shows the same
+// "N units · N topics" chip (web-app parity) — the card no longer swaps to a
+// per-course "next due" deadline chip, which made cards inconsistent.
+import { useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSelector } from 'react-redux';
-import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import { EmptyState, Touchable } from '@core/components';
 import { selectAuthProfile } from '@modules/auth';
-import { fetchActivityWall, type WallPageResult } from '@modules/activitywall';
 
 import { CoursesListSkeleton, GradientBg, Icon } from '../components';
-import { courseKeys, useCourses } from '../hooks/useCourseOverview';
+import { useCourses } from '../hooks/useCourseOverview';
 import { COURSE_TONES, FONTS, serifBold, T } from '../theme';
 import type { CourseListItem, CourseStackParamList } from '../types';
 
@@ -27,53 +26,21 @@ const initialsOf = (name: string): string =>
     .join('')
     .toUpperCase();
 
-// "YYYY-MM-DD HH:MM:SS" → Date (Hermes needs the 'T' separator, not a space).
-const parseDT = (s: string): Date => new Date(s.replace(' ', 'T'));
-
-// Prototype chip reads like "Quiz · tomorrow" — same tone from real dates:
-// today / tomorrow / weekday (≤6 days out) / "8 Jul".
-const relativeDue = (end: string): string => {
-  const d = parseDT(end);
-  if (isNaN(d.getTime())) return '';
-  const now = new Date();
-  const day0 = (x: Date): number => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const diffDays = Math.round((day0(d) - day0(now)) / 86400000);
-  if (diffDays <= 0) return 'today';
-  if (diffDays === 1) return 'tomorrow';
-  if (diffDays < 7) return d.toLocaleDateString('en-US', { weekday: 'short' });
-  return d.toLocaleDateString('en-US', { day: 'numeric', month: 'short' });
-};
-
-/** csmId → "Objective · tomorrow" for the soonest OPEN (ongoing) task per course. */
-const nextDueByCourse = (wall: WallPageResult | undefined): Record<number, string> => {
-  const out: Record<number, { at: number; label: string }> = {};
-  const now = Date.now();
-  for (const a of wall?.items ?? []) {
-    if (a.status !== 'ongoing' || !a.end) continue;
-    const at = parseDT(a.end).getTime();
-    if (isNaN(at) || at < now) continue;
-    const cur = out[a.courseId];
-    if (!cur || at < cur.at) out[a.courseId] = { at, label: `${a.type} · ${relativeDue(a.end)}` };
-  }
-  return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.label]));
-};
-
 const CourseCard = ({
   course,
   index,
-  nextDue,
   onOpen,
 }: {
   course: CourseListItem;
   index: number;
-  nextDue: string | null;
   onOpen: () => void;
 }): JSX.Element => {
   const tone = COURSE_TONES[index % COURSE_TONES.length]!;
   const [hw, setHw] = useState(0);
-  // Real deadline when one is open; otherwise the web app's "N units · N topics".
-  const chipText = nextDue ?? `${course.unitsCount} units · ${course.topicsCount} topics`;
-  const ChipIcon = nextDue ? Icon.clock : Icon.layers;
+  // SC-03: the web app shows "N units · N topics" on EVERY card — mirror that here
+  // consistently instead of swapping to a per-course deadline chip.
+  const chipText = `${course.unitsCount} units · ${course.topicsCount} topics`;
+  const ChipIcon = Icon.layers;
   return (
     <Touchable accessibilityLabel={course.name} onPress={onOpen} style={styles.card}>
       <View style={styles.cardHead} onLayout={(e) => setHw(e.nativeEvent.layout.width)}>
@@ -131,15 +98,6 @@ export const CoursesListScreen = (): JSX.Element => {
   const coursesQuery = useCourses();
   const courses = coursesQuery.data ?? [];
 
-  // One un-scoped wall page powers every card's "next due" chip (activities carry
-  // csm + end_time). Silent: the chip just falls back to units·topics on failure.
-  const wallQuery: UseQueryResult<WallPageResult, Error> = useQuery({
-    queryKey: [...courseKeys.all, 'list-next-due'],
-    queryFn: () => fetchActivityWall({ phase: 'all', page: 1, pageSize: 50 }),
-    meta: { silent: true },
-  });
-  const nextDue = useMemo(() => nextDueByCourse(wallQuery.data), [wallQuery.data]);
-
   // Real semester · section (profile first, first course's section_name as fallback).
   const semester = profile?.semester ?? courses[0]?.semesterId ?? null;
   const section = profile?.section ?? courses[0]?.sectionName ?? null;
@@ -195,7 +153,6 @@ export const CoursesListScreen = (): JSX.Element => {
               refreshing={coursesQuery.isRefetching}
               onRefresh={() => {
                 void coursesQuery.refetch();
-                void wallQuery.refetch();
               }}
             />
           }
@@ -207,13 +164,7 @@ export const CoursesListScreen = (): JSX.Element => {
             />
           ) : (
             courses.map((c, i) => (
-              <CourseCard
-                key={c.csmId}
-                course={c}
-                index={i}
-                nextDue={nextDue[c.csmId] ?? null}
-                onOpen={() => openCourse(c, i)}
-              />
+              <CourseCard key={c.csmId} course={c} index={i} onOpen={() => openCourse(c, i)} />
             ))
           )}
         </ScrollView>
