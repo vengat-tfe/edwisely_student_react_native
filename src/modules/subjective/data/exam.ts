@@ -165,6 +165,9 @@ export const buildExam = (count: 5 | 20): Exam => {
     tabSwitchThreshold: 0,
     disableTabSwitch: false,
     disableCopyPaste: false,
+    forceFullscreen: false,
+    lockTab: false,
+    openBook: false,
     monitored: true,
     resume: false,
     remainingSec: (count === 5 ? 90 : 150) * 60,
@@ -315,8 +318,18 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
   const tabSwitchThreshold = data.proctoring_config?.tab_switch_threshold ?? 0;
   // Backend sends this as either `true` (boolean) or `1` (number) — accept both.
   const disableTabSwitch = Boolean(data.proctoring_config?.disable_tab_switch);
-  // When set, copy/paste is blocked in the answer field (contextMenuHidden).
+  // When set, copy/paste is blocked in the answer field (contextMenuHidden + paste guard).
   const disableCopyPaste = Boolean(data.proctoring_config?.disable_copy_paste);
+  // Open-book mode is the authoritative "no proctoring" signal: NO kiosk, NO tab-switch
+  // logging — regardless of whether the backend preset also set disable_tab_switch. Some
+  // open-book presets leave the individual flags on, so gate on the mode itself.
+  const openBook = (data.proctoring_config?.mode ?? '').toLowerCase() === 'open_book';
+  // Force full screen → split-screen / multi-window is a violation. Also enforced natively
+  // (resizeableActivity=false / UIRequiresFullScreen); this flag drives the in-app response.
+  // Never for open book.
+  const forceFullscreen = !openBook && Boolean(data.proctoring_config?.force_fullscreen);
+  // Lock the app to the test (kiosk / screen-pin). Never for open book.
+  const lockTab = !openBook && Boolean(data.proctoring_config?.lock_tab);
   // Canonical proctoring event catalog → { event_code: id } map. Resolved at runtime so
   // proctor_event_id (now REQUIRED by recordProctorAction) is never hardcoded. Empty when
   // the backend didn't send the catalog — the caller then skips the report.
@@ -324,10 +337,10 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
   (data.proctoring_events ?? []).forEach((e) => {
     if (e?.event_code && typeof e.id === 'number') proctorEventIds[e.event_code] = e.id;
   });
-  // The app's only proctoring is tab-switch/focus logging, gated on disableTabSwitch.
-  // So "monitored" == that monitoring is active. Open-book assessments (disable_tab_switch)
-  // are NOT monitored — don't tell the student their tab switches are logged.
-  const monitored = !disableTabSwitch;
+  // "monitored" == tab-switch/focus logging is active. Off when the backend disables tab
+  // switching OR the test is open book (open book is unconditionally unmonitored — no kiosk,
+  // no logging). Drives the instructions note + the guard's disableKiosk below.
+  const monitored = !disableTabSwitch && !openBook;
   // Resume when the backend marks the attempt in-progress (resume_test) OR a
   // question already has a saved answer/file. Honoring resume_test keeps the
   // "Resume" label consistent with the activity wall, which uses the same flag.
@@ -390,6 +403,9 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
     tabSwitchThreshold,
     disableTabSwitch,
     disableCopyPaste,
+    forceFullscreen,
+    lockTab,
+    openBook,
     monitored,
     resume,
     remainingSec,

@@ -8,6 +8,15 @@ const { ExamGuardNative } = NativeModules;
 /** How often we re-check that the lockdown is still in force. Also the notification-panel
  *  collapse cadence (unchanged). */
 const TICK_MS = 500;
+/** After a re-pin ATTEMPT, wait this long before attempting again. On a device that is NOT
+ *  Device Owner, startLockTask() raises the system "Screen pinning → Got it" consent prompt
+ *  instead of pinning silently; re-firing it every TICK_MS re-shows that prompt before the
+ *  student can confirm it — an endless, un-dismissable loop. This back-off gives them time to
+ *  tap "Got it" (which pins → isInKioskMode true → re-engaging stops entirely). On a Device
+ *  Owner the first engage pins silently, so isInKioskMode is true on the next tick and this
+ *  cooldown never matters. A genuine later unpin is still re-pinned promptly (the cooldown has
+ *  long since elapsed). */
+const ENGAGE_COOLDOWN_MS = 5000;
 /** stop() confirms the unpin actually took effect and retries — see forceExit(). This is a
  *  GIVE-UP LIMIT, not a delay: the normal case succeeds on the first check (~250ms) and stops.
  *  2s comfortably covers the real failure (the native exit being dropped while the activity is
@@ -35,6 +44,9 @@ export class KioskGuard {
   private stopped = false;
   /** Last reason reported, so a persistent loss doesn't spam the callback every tick. */
   private reported: LockdownLostReason | null = null;
+  /** Timestamp (ms) of the last enterKioskMode ATTEMPT — throttles re-engagement so a
+   *  non-Device-Owner consent prompt isn't re-fired every tick (see ENGAGE_COOLDOWN_MS). */
+  private lastEngageAt = 0;
 
   constructor(private config: ExamGuardConfig = {}) {}
 
@@ -62,6 +74,14 @@ export class KioskGuard {
     // otherwise re-pin the app right after exitKioskMode(), leaving it stuck pinned on the
     // next screen.
     if (this.stopped || this.config.isExamEnding?.()) return;
+    // Back off re-engagement: on a non-Device-Owner device enterKioskModeWithAdmin →
+    // startLockTask() raises the system "Screen pinning" consent prompt rather than pinning
+    // silently. Calling it every TICK_MS re-shows that prompt before the student can confirm it,
+    // so it never stops. Only re-attempt once per ENGAGE_COOLDOWN_MS. (The initial call from
+    // start() fires immediately — lastEngageAt is 0.)
+    const now = Date.now();
+    if (now - this.lastEngageAt < ENGAGE_COOLDOWN_MS) return;
+    this.lastEngageAt = now;
     if (ExamGuardNative?.enterKioskModeWithAdmin) {
       ExamGuardNative.enterKioskModeWithAdmin();
     }

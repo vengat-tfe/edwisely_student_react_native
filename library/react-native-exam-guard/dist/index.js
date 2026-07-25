@@ -1179,6 +1179,7 @@ var SystemStateGuard = class {
 var import_react_native10 = require("react-native");
 var { ExamGuardNative: ExamGuardNative10 } = import_react_native10.NativeModules;
 var TICK_MS = 500;
+var ENGAGE_COOLDOWN_MS = 5e3;
 var EXIT_ATTEMPTS = 8;
 var EXIT_RETRY_MS = 250;
 var KioskGuard = class {
@@ -1189,6 +1190,9 @@ var KioskGuard = class {
     this.stopped = false;
     /** Last reason reported, so a persistent loss doesn't spam the callback every tick. */
     this.reported = null;
+    /** Timestamp (ms) of the last enterKioskMode ATTEMPT — throttles re-engagement so a
+     *  non-Device-Owner consent prompt isn't re-fired every tick (see ENGAGE_COOLDOWN_MS). */
+    this.lastEngageAt = 0;
   }
   start() {
     this.stopped = false;
@@ -1207,6 +1211,9 @@ var KioskGuard = class {
   engage() {
     var _a, _b;
     if (this.stopped || ((_b = (_a = this.config).isExamEnding) == null ? void 0 : _b.call(_a))) return;
+    const now = Date.now();
+    if (now - this.lastEngageAt < ENGAGE_COOLDOWN_MS) return;
+    this.lastEngageAt = now;
     if (ExamGuardNative10 == null ? void 0 : ExamGuardNative10.enterKioskModeWithAdmin) {
       ExamGuardNative10.enterKioskModeWithAdmin();
     }
