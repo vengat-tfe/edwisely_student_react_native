@@ -5,7 +5,7 @@
 //   picker   → GET /getCourses → GET /getWeakTopics?csm= → POST /buildTrack → runner
 //   insights → GET /getCourseInsights?csm= per subject ("Start a catch-up" builds
 //              a track from that focus area's action params)
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -155,8 +155,8 @@ const HighlightSection = ({
   return (
     <View style={styles.strengthsWrap}>
       <Text style={[styles.strengthsLabel, { color }]}>{label}</Text>
-      {shown.map((h) => (
-        <View key={h.topic.code} style={styles.strengthRow}>
+      {shown.map((h, hi) => (
+        <View key={`${h.topic.code}-${hi}`} style={styles.strengthRow}>
           <RowIcon size={12} color={color} />
           <Text style={styles.strengthText} numberOfLines={2}>
             {h.topic.name} — {h.headline}
@@ -286,6 +286,21 @@ export const CatchupScreen = (): JSX.Element => {
       })
       .finally(hideLoader);
   };
+
+  // Build-a-track intent from a home Insight (dest 'improve'): buildTrack {csm, topics}
+  // → seed cache → refresh getTracks → open the runner. Fires once per intent, then the
+  // params are cleared so returning to this screen doesn't rebuild.
+  const buildCsm = route.params?.buildCsm;
+  const buildTopics = route.params?.buildTopics;
+  const builtRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (buildCsm == null || !buildTopics?.length) return;
+    if (builtRef.current === buildCsm) return;
+    builtRef.current = buildCsm;
+    navigation.setParams({ buildCsm: undefined, buildTopics: undefined });
+    buildAndStart({ csm: buildCsm, topics: buildTopics });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [buildCsm, buildTopics]);
 
   const openPicker = (): void => {
     setPStep('subject');
@@ -418,11 +433,12 @@ export const CatchupScreen = (): JSX.Element => {
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.chipRow}
                 >
-                  {subjects.map((s) => {
+                  {subjects.map((s, si) => {
                     const on = selCsm === s.csm;
                     return (
                       <Touchable
-                        key={s.csm}
+                        // csm can repeat across sections → combine with index for a unique key.
+                        key={`${s.csm}-${si}`}
                         accessibilityLabel={s.name}
                         onPress={() => setSelCsm(s.csm)}
                         style={[
@@ -521,10 +537,11 @@ export const CatchupScreen = (): JSX.Element => {
                             />
                             <Text style={styles.focusLabel}>Focus areas</Text>
                             <View style={{ gap: 9 }}>
-                              {data.focus_areas.map((f) => {
+                              {data.focus_areas.map((f, fi) => {
                                 const sev = Math.round(f.evidence?.mastery ?? 0);
                                 return (
-                                  <View key={f.topic.code} style={styles.focusItem}>
+                                  // topic.code can repeat → combine with index for a unique key.
+                                  <View key={`${f.topic.code}-${fi}`} style={styles.focusItem}>
                                     <View style={styles.focusItemHead}>
                                       <View style={{ flex: 1, minWidth: 0 }}>
                                         <Text style={styles.focusTopic}>{f.topic.name}</Text>

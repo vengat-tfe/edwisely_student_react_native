@@ -229,8 +229,22 @@ export const WellbeingSection = ({ first, go }: { first: string; go: Go }): JSX.
 };
 
 // ── Insights & actions ──
+// Subject-scoped dests → open catch-up for that subject (payload.csm) directly, like web's
+// /improve?csm=… — NOT the course list (which would fire getCourses). All four carry a csm.
+// Subject-scoped dests carry `payload.csm` and are handled before DEST_ROUTE, matching web:
+//   improve         → build a catch-up track from the card's topics, open the runner
+//   practice        → the Quizzes & tests hub, that subject pre-selected (/practice/quizzes?csm=)
+//   course_insights / course_study → the catch-up Course-insights tab for that subject
+const INSIGHTS_DESTS = new Set(['course_study', 'course_insights']);
+type CardTopic = { type?: string; code: string; name: string };
+// Pull the buildTrack topic trio out of the card's (loosely-typed) payload.
+const cardTopics = (payload: Record<string, unknown>): CardTopic[] =>
+  Array.isArray(payload.topics)
+    ? (payload.topics as CardTopic[]).filter((t) => t && !!t.code && !!t.name)
+    : [];
 // `action.primary.dest` → a dashboard route key (undefined → toast "coming soon"). Route by
-// dest, NOT category (the same category can point to different dests per student).
+// dest, NOT category (the same category can point to different dests per student). The
+// subject-scoped dests above are handled before this map.
 const DEST_ROUTE: Record<string, string | undefined> = {
   course_study: 'course',
   practice: 'course',
@@ -261,7 +275,22 @@ const planChips = (): { label: string; date: string }[] => {
   ];
 };
 
-export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): JSX.Element => {
+export const InsightsSection = ({
+  deck,
+  go,
+  onImprove,
+  onPractice,
+  onInsights,
+}: {
+  deck: InsightsDeck;
+  go: Go;
+  // dest 'improve' → build a catch-up track from the card's topics, open the runner.
+  onImprove?: (csm: number, topics: CardTopic[]) => void;
+  // dest 'practice' → the Quizzes & tests hub with that subject pre-selected.
+  onPractice?: (csm: number) => void;
+  // dest 'course_insights' / 'course_study' → the catch-up Course-insights tab.
+  onInsights?: (csm: number) => void;
+}): JSX.Element => {
   const { act, plan, dismiss } = useInsightActions();
   const [expanded, setExpanded] = useState(false);
   const [planningId, setPlanningId] = useState<number | null>(null);
@@ -272,11 +301,35 @@ export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): J
   const VISIBLE = 3;
   const list = expanded ? cards : cards.slice(0, VISIBLE);
 
-  // Act = POST /actCard (optimistic acted:true) then route by dest.
+  // Act = POST /actCard (optimistic acted:true) then route by dest (matching web).
   const openCard = (ins: Insight): void => {
     if (!ins.action) return;
     act(ins.id);
-    const route = DEST_ROUTE[ins.action.dest];
+    const { dest, payload } = ins.action;
+    const csm = Number(payload?.csm) || 0;
+    if (csm) {
+      if (dest === 'practice' && onPractice) {
+        onPractice(csm);
+        return;
+      }
+      if (dest === 'improve') {
+        const topics = cardTopics(payload);
+        // buildTrack needs topics; without them, fall back to the Course-insights tab.
+        if (topics.length && onImprove) {
+          onImprove(csm, topics);
+          return;
+        }
+        if (onInsights) {
+          onInsights(csm);
+          return;
+        }
+      }
+      if (INSIGHTS_DESTS.has(dest) && onInsights) {
+        onInsights(csm);
+        return;
+      }
+    }
+    const route = DEST_ROUTE[dest];
     if (route) go(route);
     else go('', `${ins.action.label} — coming soon`);
   };
@@ -412,16 +465,17 @@ export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): J
                       )}
                     </>
                   )}
-                  <View style={{ flex: 1 }} />
-                  <Touchable
-                    accessibilityLabel="Dismiss"
-                    onPress={() => dismiss(ins.id)}
-                    style={styles.insDismiss}
-                  >
-                    <Icon.x size={13} color={T.mutedSoft} />
-                  </Touchable>
                 </View>
               </View>
+              {/* Dismiss is pinned to the card's top-right corner (out of the action row) so the
+                  row never leaves an empty gap and the CTA keeps a stable width once planned. */}
+              <Touchable
+                accessibilityLabel="Dismiss"
+                onPress={() => dismiss(ins.id)}
+                style={styles.insDismiss}
+              >
+                <Icon.x size={13} color={T.mutedSoft} />
+              </Touchable>
             </View>
           );
         })}
@@ -898,7 +952,15 @@ const styles = StyleSheet.create({
     backgroundColor: T.surface,
   },
   insDateChipText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: PRIMARY },
-  insDismiss: { width: 26, height: 26, alignItems: 'center', justifyContent: 'center' },
+  insDismiss: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 26,
+    height: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   // games
   gameCard: {
     flexDirection: 'row',

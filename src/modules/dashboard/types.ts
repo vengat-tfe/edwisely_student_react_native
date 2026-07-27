@@ -37,6 +37,12 @@ export interface Kpi {
   iconKey: IconKey;
   accent?: AccentKey;
 }
+// Quick-stats payload: the visible KPI tiles + the backend attendance flag (also gates the
+// "Up next"/timetable section on Home).
+export interface StatsData {
+  kpis: Kpi[];
+  attendanceEnabled: boolean;
+}
 
 export type ClassMode = 'Lecture' | 'Lab' | 'Tutorial';
 export interface ClassSlot {
@@ -135,11 +141,17 @@ export interface PlanTask {
   done: boolean;
   /** Human due label, e.g. "Today · 12:00 AM" ('' when the task has no date/time). */
   due?: string;
+  /** true when the task is past due — drives the "OVERDUE" badge (matches My Planner). */
+  overdue?: boolean;
 }
 export interface PlanData {
   weekGoal: number;
   weekDone: number;
   goalLabel: string;
+  /** false when the student hasn't set a weekly goal → show the "No weekly goal set" state. */
+  hasGoal: boolean;
+  /** Weekly goal id — used to log progress (+ Log). null when no goal is set. */
+  goalId: number | null;
   tasks: PlanTask[];
 }
 

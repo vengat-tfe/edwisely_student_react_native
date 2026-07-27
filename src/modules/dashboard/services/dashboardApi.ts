@@ -17,6 +17,7 @@ import type {
   KnowledgeByte,
   KnowledgeReader,
   Kpi,
+  StatsData,
   LiveActivity,
   Peer,
   PlanData,
@@ -267,12 +268,15 @@ const mapPlanner = (raw: RawPlanner): PlanData => {
     weekGoal: g?.target_count ?? 0,
     weekDone: g?.progress_count ?? 0,
     goalLabel: g?.title ?? 'Weekly goal',
+    hasGoal: !!g,
+    goalId: g?.id ?? null,
     tasks: (raw.tasks ?? []).map((t) => ({
       id: String(t.id),
       title: t.title,
       self: false, // API doesn't flag self vs faculty tasks yet
       done: t.is_completed === 1,
       due: dueLabelOf(t.due_datetime, t.time_of_day),
+      overdue: !!t.is_overdue,
     })),
   };
 };
@@ -516,39 +520,16 @@ interface RawTimetable {
   start_time: string;
   end_time: string;
   location: string | null;
-  // Optional day/date so we can confirm a row is actually TODAY. The backend currently omits
-  // both — see isTodayClass below.
-  day?: string | number | null;
-  date?: string | null;
 }
 const CLASS_MODE: Record<string, ClassSlot['mode']> = {
   lecture: 'Lecture',
   lab: 'Lab',
   tutorial: 'Tutorial',
 };
-// Show a class only when it's confirmed to be TODAY. A row with a `date` must match today's date;
-// a row with a `day` must match today's weekday. A row with NEITHER can't be confirmed as today, so
-// it's hidden (the home section then shows the "No classes scheduled for today" empty card) —
-// matches web, which hides day-less timetable rows.
-const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-const isTodayClass = (r: RawTimetable): boolean => {
-  const now = new Date();
-  if (r.date && String(r.date).trim()) {
-    const d = String(r.date).slice(0, 10);
-    const t = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
-      now.getDate(),
-    ).padStart(2, '0')}`;
-    return d === t;
-  }
-  if (r.day != null && String(r.day).trim()) {
-    const s = String(r.day).trim().toLowerCase();
-    const wd = WEEKDAYS[now.getDay()]!;
-    return s === wd || s === wd.slice(0, 3) || Number(r.day) === now.getDay();
-  }
-  return false;
-};
+// The backend returns only today's classes (or [] when there are none), so render them directly;
+// the home section shows the "No classes scheduled for today" empty card when the list is empty.
 const mapTimetable = (rows: RawTimetable[]): ClassSlot[] =>
-  rows.filter(isTodayClass).map((r) => {
+  rows.map((r) => {
     const [h, m] = (r.start_time ?? '0:0').split(':').map((n) => Number(n));
     return {
       course: (r.subject_name ?? '').trim(),
@@ -590,6 +571,8 @@ interface RawStat {
   value?: number | string | null;
   // attendance carries its number here (renamed from `value`); may be null when there's no data.
   overall_attendance_percentage?: number | null;
+  // Backend show/hide flag for the attendance tile — false → all attendance values come back null.
+  attendance_enabled?: boolean;
   unit?: string | null;
   sublabel?: string | null;
   max?: number | null;
@@ -608,14 +591,20 @@ const STAT_META: { key: string; iconKey: Kpi['iconKey']; accent?: 'orange' | 'te
   { key: 'class_rank', iconKey: 'trophy' },
   { key: 'day_streak', iconKey: 'flame', accent: 'orange' },
 ];
-// A stat is shown only when it has a real value. Attendance sends
-// `overall_attendance_percentage: null` when there's no data — hide the whole tile then (it was
-// rendering as "0%"); it reappears automatically once a number arrives. A real 0 (tasks_due /
-// day_streak) is NOT null, so those still show.
-const hasValue = (s: RawStat): boolean =>
-  s.value != null || s.overall_attendance_percentage != null || s.rank != null;
+// Attendance visibility is driven by the backend `attendance_enabled` flag (false → the tile is
+// hidden and all its values come back null). Every other stat shows only when it carries a real
+// value (a real 0 for tasks_due / day_streak is NOT null, so those still show).
+const isShown = (key: string, s: RawStat): boolean => {
+  if (key === 'attendance') {
+    // Use the flag when present; fall back to the value check for older responses without it.
+    return typeof s.attendance_enabled === 'boolean'
+      ? s.attendance_enabled
+      : s.overall_attendance_percentage != null;
+  }
+  return s.value != null || s.overall_attendance_percentage != null || s.rank != null;
+};
 const mapStats = (raw: RawStats): Kpi[] =>
-  STAT_META.filter((m) => raw[m.key] && hasValue(raw[m.key]!)).map((m) => {
+  STAT_META.filter((m) => raw[m.key] && isShown(m.key, raw[m.key]!)).map((m) => {
     const s = raw[m.key]!;
     // '%' glues to the value (e.g. "0%"); word units (tasks/days) become the sublabel.
     const symbolUnit = s.unit === '%' ? s.unit : '';
@@ -750,9 +739,14 @@ export const dashboardApi = {
     };
   },
 
-  getStats: async (): Promise<Kpi[]> => {
+  getStats: async (): Promise<StatsData> => {
     const raw = await safe(dashboardRemote.getSection<RawStats>('stats'), {} as RawStats);
-    return mapStats(raw);
+    // Hide attendance-related UI only when the backend explicitly says false (also gates the
+    // Home "Up next"/timetable section). Absent flag → treat as enabled.
+    return {
+      kpis: mapStats(raw),
+      attendanceEnabled: raw?.attendance?.attendance_enabled !== false,
+    };
   },
   getTimetable: async (): Promise<ClassSlot[]> => {
     const raw = await safe(dashboardRemote.getSection<RawTimetable[]>('today_timetable'), []);

@@ -108,7 +108,13 @@ const SHOW_COMING_SOON_ACTIONS: boolean = false; // quick actions marked `m` (As
 // Home sections HIDDEN (not deleted). Their render code stays in renderSection; remove a key
 // here to bring the section back. play_learn/around_you: mobile-only, not on web.
 // wellness_checkin ("How are you doing?") + personality: hidden per request.
-const HIDDEN_SECTIONS = new Set(['play_learn', 'around_you', 'wellness_checkin', 'personality']);
+const HIDDEN_SECTIONS = new Set([
+  'play_learn',
+  'around_you',
+  'wellness_checkin',
+  'personality',
+  'live_activity',
+]);
 
 // Quick actions. Items marked `m` are placeholders for future modules — hidden while
 // SHOW_COMING_SOON_ACTIONS is false; when the real module exists, drop `m` and it links via go(k).
@@ -281,6 +287,36 @@ export const HomeScreen = (): JSX.Element => {
         completionPct: c.progress,
       },
     });
+  };
+
+  // Insight "Start catch-up" (dest 'improve') → build a catch-up track from the card's topics
+  // and open the runner (the catch-up screen runs POST /buildTrack then refreshes getTracks).
+  const openInsightImprove = (
+    csm: number,
+    topics: { code: string; name: string; type?: string }[],
+  ): void => {
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('catchup', {
+      screen: 'CatchupHome',
+      params: { buildCsm: csm, buildTopics: topics },
+    });
+  };
+
+  // Insight "Start practice" (dest 'practice') → the Quizzes & tests hub with that subject
+  // pre-selected (like web's /practice/quizzes?csm=…).
+  const openInsightPractice = (csm: number): void => {
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('practice-tests', { screen: 'PracticeHome', params: { csm } });
+  };
+
+  // Insight dest 'course_insights' / 'course_study' → the catch-up Course-insights tab for
+  // that subject (passes only the csm — no getCourses/course-list call).
+  const openInsightInsights = (csm: number): void => {
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('catchup', { screen: 'CatchupHome', params: { insightsCsm: csm } });
   };
 
   // "Solve now" on the daily challenge → open the aptitude question directly (not the hub).
@@ -583,7 +619,7 @@ export const HomeScreen = (): JSX.Element => {
     switch (key) {
       case 'stats':
         if (statsQ.isPending) return <SectionSkeleton sectionKey="stats" />;
-        if (!statsQ.data?.length) return null;
+        if (!statsQ.data?.kpis.length) return null;
         return (
           <View>
             <SubHead label="Quick stats" />
@@ -592,7 +628,7 @@ export const HomeScreen = (): JSX.Element => {
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.kpiRow}
             >
-              {statsQ.data.map((k, i) => (
+              {statsQ.data.kpis.map((k, i) => (
                 <KpiCard key={i} k={k} />
               ))}
             </ScrollView>
@@ -614,6 +650,9 @@ export const HomeScreen = (): JSX.Element => {
           />
         );
       case 'today_timetable': {
+        // Gated on the same backend attendance flag as the attendance stat — no attendance, no
+        // timetable. `attendanceEnabled` defaults true while stats loads.
+        if (statsQ.data && !statsQ.data.attendanceEnabled) return null;
         if (timetableQ.isPending || !timetableQ.data)
           return <SectionSkeleton sectionKey="today_timetable" />;
         const today = timetableQ.data;
@@ -764,7 +803,15 @@ export const HomeScreen = (): JSX.Element => {
       case 'insights_actions':
         if (insightsQ.isPending || !insightsQ.data)
           return <SectionSkeleton sectionKey="insights_actions" />;
-        return <InsightsSection deck={insightsQ.data} go={go} />;
+        return (
+          <InsightsSection
+            deck={insightsQ.data}
+            go={go}
+            onImprove={openInsightImprove}
+            onPractice={openInsightPractice}
+            onInsights={openInsightInsights}
+          />
+        );
       case 'play_learn':
         if (gamesQ.isPending) return <SectionSkeleton sectionKey="play_learn" />;
         if (!gamesQ.data?.length) return null;

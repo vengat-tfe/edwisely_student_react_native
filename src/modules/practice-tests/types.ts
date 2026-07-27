@@ -305,7 +305,9 @@ export interface WeakTopic {
 
 // ── navigation ───────────────────────────────────────────────────────────────
 export type PracticeTestsStackParamList = {
-  PracticeHome: undefined;
+  /** `csm` (optional) pre-selects that subject's chip (+ its semester) — from a home
+   *  Insight "Start practice" deep-link (web's /practice/quizzes?csm=…). */
+  PracticeHome: { csm?: number } | undefined;
   SubjectPicker: undefined;
   TopicPicker: { csm: number; subjectName: string };
   /** startTest always runs BEFORE the push, so practiceId is always present

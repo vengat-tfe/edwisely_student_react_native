@@ -20,7 +20,7 @@ import type {
   InsightsDeck,
   KnowledgeByte,
   KnowledgeReader,
-  Kpi,
+  StatsData,
   LiveActivity,
   Peer,
   PlanData,
@@ -39,7 +39,7 @@ export const useDashboardLayout = (): UseQueryResult<DashboardOrder> =>
 // One query per section — each streams in independently. `enabled` gates the fetch so we only
 // hit sections the layout contains (avoids the "Section X does not exist in this layout" 400);
 // `stats` is pinned → always on.
-export const useStats = (): UseQueryResult<Kpi[]> =>
+export const useStats = (): UseQueryResult<StatsData> =>
   useQuery({ queryKey: dashboardKeys.section('stats'), queryFn: dashboardApi.getStats });
 export const useLive = (enabled: boolean): UseQueryResult<LiveActivity | null> =>
   useQuery({

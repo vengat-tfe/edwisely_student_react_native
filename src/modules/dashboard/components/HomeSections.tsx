@@ -460,45 +460,102 @@ export const PlanSection = ({
       })
       .finally(() => hideLoader());
   };
+
+  // "+ Log" → log one unit of weekly-goal progress (same endpoint as My Planner), then refetch the
+  // planner so the ring/count update.
+  const logGoalProgress = (): void => {
+    if (!plan.goalId || !ensureOnline()) return;
+    showLoader('Logging…');
+    plannerApi
+      .logGoal(plan.goalId)
+      .then((r) => {
+        showToast(r.message || 'Progress logged');
+        void qc.invalidateQueries({ queryKey: dashboardKeys.section('my_planner') });
+      })
+      .catch(() => showToast('Could not log progress'))
+      .finally(() => hideLoader());
+  };
   return (
     <View>
       <SubHead label="My planner" action="Open planner" onAction={() => go('planner')} />
-      <View style={styles.card}>
-        <View style={styles.planGoalRow}>
-          <Icon.target size={22} color={C.orange.solid} />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.planGoal} numberOfLines={1}>
-              {plan.goalLabel}
-            </Text>
-            <Text style={styles.planGoalSub}>weekly goal</Text>
-          </View>
-          <Text style={styles.planGoalCount}>
-            {plan.weekDone}/{plan.weekGoal}
-          </Text>
-          {onEditGoal ? (
-            <Touchable
-              accessibilityLabel="Edit weekly goal"
-              onPress={onEditGoal}
-              style={styles.goalEdit}
-            >
-              <Icon.pencil size={14} color={T.mutedSoft} />
-            </Touchable>
-          ) : null}
+      <View style={[styles.card, styles.planCard]}>
+        <View style={styles.goalBand}>
+          {plan.hasGoal ? (
+            <>
+              <View style={styles.planGoalRow}>
+                <Icon.target size={22} color={C.orange.solid} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.planGoal} numberOfLines={1}>
+                    {plan.goalLabel}
+                  </Text>
+                  <Text style={styles.planGoalSub}>weekly goal</Text>
+                </View>
+                <Text style={styles.planGoalCount}>
+                  {plan.weekDone}/{plan.weekGoal}
+                </Text>
+                {onEditGoal ? (
+                  <Touchable
+                    accessibilityLabel="Edit weekly goal"
+                    onPress={onEditGoal}
+                    style={styles.goalEdit}
+                  >
+                    <Icon.pencil size={14} color={T.mutedSoft} />
+                  </Touchable>
+                ) : null}
+              </View>
+              <View style={styles.planProgressRow}>
+                <View style={styles.planProgressTrack}>
+                  <View
+                    style={[
+                      styles.planProgressFill,
+                      {
+                        width: `${plan.weekGoal > 0 ? Math.min(100, Math.round((plan.weekDone / plan.weekGoal) * 100)) : 0}%`,
+                      },
+                    ]}
+                  />
+                </View>
+                {plan.goalId ? (
+                  <Touchable
+                    accessibilityLabel="Log progress"
+                    onPress={logGoalProgress}
+                    style={styles.logBtn}
+                  >
+                    <Icon.plus size={12} color={C.orange.solid} />
+                    <Text style={styles.logText}>Log</Text>
+                  </Touchable>
+                ) : null}
+              </View>
+            </>
+          ) : (
+            // No weekly goal set → prompt to add one (matches web), instead of a fake "0/0".
+            <>
+              <View style={styles.planGoalRow}>
+                <Icon.target size={22} color={C.orange.solid} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.planGoal} numberOfLines={1}>
+                    No weekly goal set
+                  </Text>
+                  <Text style={styles.planGoalSub}>set one to track your week</Text>
+                </View>
+                {onEditGoal ? (
+                  <Touchable
+                    accessibilityLabel="Add goal"
+                    onPress={onEditGoal}
+                    style={styles.addGoalBtn}
+                  >
+                    <Icon.plus size={13} color={C.orange.solid} />
+                    <Text style={styles.addGoalText}>Add goal</Text>
+                  </Touchable>
+                ) : null}
+              </View>
+            </>
+          )}
         </View>
-        <View style={styles.planProgressTrack}>
-          <View
-            style={[
-              styles.planProgressFill,
-              {
-                width: `${plan.weekGoal > 0 ? Math.min(100, Math.round((plan.weekDone / plan.weekGoal) * 100)) : 0}%`,
-              },
-            ]}
-          />
-        </View>
-        <Text style={styles.planTodoLabel}>TODAY’S TO-DO</Text>
+        <Text style={styles.planTodoLabel}>TO-DO</Text>
         <View>
           {plan.tasks.map((t) => {
             const on = done[t.id];
+            const overdue = !!t.overdue && !on;
             return (
               <Touchable
                 key={t.id}
@@ -515,12 +572,21 @@ export const PlanSection = ({
                   {on ? <Icon.check size={12} color="#fff" /> : null}
                 </View>
                 <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={[styles.taskText, on ? styles.taskDone : null]} numberOfLines={1}>
+                  <Text style={[styles.taskText, on ? styles.taskDone : null]} numberOfLines={2}>
                     {t.title}
                   </Text>
-                  {t.due ? <Text style={styles.taskDue}>due {t.due}</Text> : null}
+                  {t.due || overdue ? (
+                    <View style={styles.taskMetaRow}>
+                      {t.due ? <Text style={styles.taskDue}>due {t.due}</Text> : null}
+                      {overdue ? (
+                        <View style={styles.overdueBadge}>
+                          <Icon.flag size={9} color={ST.danger} />
+                          <Text style={styles.overdueText}>OVERDUE</Text>
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : null}
                 </View>
-                <Text style={styles.taskTag}>{t.self ? 'self' : 'faculty'}</Text>
               </Touchable>
             );
           })}
@@ -743,29 +809,63 @@ const styles = StyleSheet.create({
   },
   planGoalCount: { fontSize: 19, fontFamily: FONTS.monoBold, color: T.ink },
   goalEdit: { padding: 4, marginLeft: -2 },
-  // Horizontal progress bar (replaces the circular ring) — matches the web weekly-goal design.
+  addGoalBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 7,
+    paddingHorizontal: 13,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: C.orange.solid,
+  },
+  addGoalText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: C.orange.ink },
+  // planner card: clip the tinted goal band to the rounded top corners.
+  planCard: { overflow: 'hidden' },
+  // Tinted band behind the weekly-goal area (matches web — a subtle shaded header, not a divider).
+  goalBand: { backgroundColor: T.surfaceAlt, paddingBottom: 13 },
+  // Progress bar + "+ Log" button row (matches web weekly-goal design).
+  planProgressRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 12,
+    marginBottom: 6,
+    marginHorizontal: 15,
+  },
   planProgressTrack: {
+    flex: 1,
     height: 6,
     borderRadius: 999,
-    backgroundColor: T.surfaceAlt,
-    marginTop: 12,
-    marginBottom: 13,
-    marginHorizontal: 15,
+    backgroundColor: T.surface,
     overflow: 'hidden',
   },
   planProgressFill: { height: '100%', borderRadius: 999, backgroundColor: C.orange.solid },
+  logBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: C.orange.solid,
+    backgroundColor: T.surface,
+  },
+  logText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: C.orange.ink },
   planTodoLabel: {
     // Bold + accent-colored so the heading stands out (Inter Bold, larger).
     fontSize: 12.5,
     fontFamily: FONTS.sansBold,
     color: C.orange.ink,
     letterSpacing: 0.3,
+    marginTop: 14,
     marginBottom: 8,
     paddingHorizontal: 15,
   },
   taskRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 11,
     paddingVertical: 9,
     paddingHorizontal: 15,
@@ -779,10 +879,26 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  taskText: { fontSize: 12.5, color: T.ink },
+  taskText: { fontSize: 12.5, color: T.ink, lineHeight: 17 },
   taskDone: { color: T.mutedSoft, textDecorationLine: 'line-through' },
-  taskDue: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.muted, marginTop: 2 },
-  taskTag: { fontSize: 9, fontFamily: FONTS.monoBold, color: T.mutedSoft },
+  taskMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 3,
+    flexWrap: 'wrap',
+  },
+  taskDue: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.muted },
+  overdueBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: ST.dangerSoft,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderRadius: 5,
+  },
+  overdueText: { fontSize: 9, fontFamily: FONTS.monoBold, color: ST.danger, letterSpacing: 0.3 },
   // inline add-task form
   addForm: {
     marginTop: 10,

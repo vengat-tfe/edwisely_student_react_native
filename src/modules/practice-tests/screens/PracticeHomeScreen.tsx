@@ -13,7 +13,8 @@ import {
   Text,
   View,
 } from 'react-native';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
+import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -55,6 +56,7 @@ const relWhen = (stamp: string | undefined): string => {
 
 export const PracticeHomeScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
+  const route = useRoute<RouteProp<PracticeTestsStackParamList, 'PracticeHome'>>();
   const insets = useSafeAreaInsets();
   const quizzesQ = useQuizzes();
   const coursesQ = useCourses();
@@ -107,6 +109,20 @@ export const PracticeHomeScreen = (): JSX.Element => {
     const i = courses.findIndex((c) => c.csm === csm);
     return COURSE_TONES[(i < 0 ? 0 : i) % COURSE_TONES.length]!;
   };
+
+  // A "Start practice" insight deep-link (route.params.csm) pre-selects that subject's chip
+  // and its semester once subjects load, then clears the param so it applies once (the focus
+  // effect above still resets to "All" on a later return). If the csm isn't one of the
+  // student's practice subjects, stay on "All" — mirrors the web (/practice/quizzes?csm=).
+  const presetCsm = route.params?.csm;
+  useEffect(() => {
+    if (presetCsm == null || courses.length === 0) return;
+    const subject = subjectByCsm.get(presetCsm);
+    navigation.setParams({ csm: undefined });
+    if (!subject) return;
+    if (subject.semesterId != null) setSem(subject.semesterId);
+    setSubjFilter(presetCsm);
+  }, [presetCsm, courses.length, subjectByCsm, navigation]);
 
   // Semester chips — distinct semesters across test rows + courses, newest first.
   const semesters = useMemo(() => {
