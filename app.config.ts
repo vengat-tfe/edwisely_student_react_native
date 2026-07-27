@@ -10,11 +10,20 @@ import type { NativeBrandConfig } from './src/core/config/native';
  */
 export default ({ config }: ConfigContext): ExpoConfig => {
   const brand = process.env.APP_BRAND ?? 'edwisely';
+  const appEnv = process.env.APP_ENV ?? 'staging'; // 'staging' | 'production'
   const brandRoot = `./brands/${brand}`;
 
   // Require the JSON (Node-safe). The sibling native.ts type-checks this shape.
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const native = require(`${brandRoot}/native.json`) as NativeBrandConfig;
+
+  // Suffix the INSTALLED app name per build environment (Android app_name / iOS
+  // CFBundleDisplayName). native.json keeps the clean source name; only the build-time
+  // APP_ENV decides the visible suffix — a production build shows "… Prod". NOTE: this
+  // is display-name only; staging & prod still share one bundle/package id, so they
+  // can't coexist on one device (that would need distinct ids + matching google-services).
+  const NAME_SUFFIX: Record<string, string> = { staging: ' Debug', production: '' };
+  const appName = `${native.appName}${NAME_SUFFIX[appEnv] ?? ''}`;
 
   // Brand assets store paths relative to the brand folder ('./assets/...').
   const asset = (p: string): string => `${brandRoot}${p.slice(1)}`;
@@ -67,7 +76,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   return {
     ...config,
     newArchEnabled: true, // RN New Architecture (required by react-native-mmkv v3; all our libs support it)
-    name: native.appName, // -> strings.xml app_name + CFBundleDisplayName
+    name: appName, // native.appName + env suffix -> strings.xml app_name + CFBundleDisplayName
     slug: native.slug,
     scheme: native.scheme,
     version: native.version,
