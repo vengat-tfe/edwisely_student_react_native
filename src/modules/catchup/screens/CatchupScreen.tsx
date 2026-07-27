@@ -263,13 +263,16 @@ export const CatchupScreen = (): JSX.Element => {
     );
   };
 
-  /** POST /buildTrack → seed the runner cache → open the runner (web-app flow). */
+  /** POST /buildTrack → open the runner, which fetches GET /getTrack?track_id= (web-app flow). */
   const buildAndStart = (body: BuildTrackBody): void => {
     showLoader('Building your track…');
     catchupApi
       .buildTrack(body)
       .then((runner) => {
-        qc.setQueryData(catchupKeys.track(runner.id), runner);
+        // Do NOT seed the runner cache — navigate and let the runner load via GET /getTrack?track_id=
+        // fresh, exactly like the web (buildTrack → getTrack). Invalidate both the list and this
+        // track so the runner reflects the server's latest.
+        void qc.invalidateQueries({ queryKey: catchupKeys.track(runner.id) });
         void qc.invalidateQueries({ queryKey: catchupKeys.tracks() });
         setPicker(false);
         showToast('Catch-up track started');

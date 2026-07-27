@@ -48,8 +48,8 @@ export const useAllTopics = (csm: number | null): UseQueryResult<CsmUnits[], Err
   });
 
 /**
- * GET /getTrack?track_id= — the runner. buildTrack callers seed this cache with the
- * runner they got back, so opening a just-built track renders instantly.
+ * GET /getTrack?track_id= — the runner. Every open (a just-built track OR one tapped in the
+ * tracks list) fetches this fresh, matching the web (buildTrack → getTrack loads the page).
  */
 export const useTrack = (trackId: number): UseQueryResult<TrackRunner, Error> =>
   useQuery({
