@@ -10,6 +10,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { showConfirm } from '@core/utils';
 
 import { LobbyBadge, PageHeader, Pill, PulseDot, ScreenWash } from '../components';
+import { Icon } from '../Icons';
 import { decideEntry, docId, liveApi } from '../services/liveAssessmentApi';
 import type { LiveMetaInfo, LiveQuestionDoc } from '../services/liveTypes';
 import { FONTS, ORANGE, ST, T } from '../theme';
@@ -43,6 +44,7 @@ export const SurveyLobbyScreen = (): JSX.Element => {
   const confirmingRef = useRef(false); // a leave confirm is already open
 
   const [bank, setBank] = useState<LiveQuestionDoc[]>([]);
+  const [joined, setJoined] = useState(0); // live count of joined students (lobby roster badge)
   const [waitReason, setWaitReason] = useState<WaitReason>('start');
   const bankRef = useRef<LiveQuestionDoc[]>([]);
   bankRef.current = bank;
@@ -60,19 +62,17 @@ export const SurveyLobbyScreen = (): JSX.Element => {
     navigation.replace('SurveyLive', params);
   }, [navigation, params]);
 
-  // Raw back while the poll is LIVE (student held in a wait state) → confirm before leaving; leaving
-  // keeps it joinable (no endStudentTest). Pre-start ('start') → just leave, nothing lost.
+  // ANY back (header or hardware) → confirm before leaving, pre-start included. Leaving keeps it
+  // joinable (no endStudentTest) — the copy differs for pre-start (nothing missed yet) vs live.
   const requestExit = useCallback((): void => {
-    if (waitReason === 'start') {
-      goHome();
-      return;
-    }
     if (confirmingRef.current) return;
     confirmingRef.current = true;
+    const preStart = waitReason === 'start';
     showConfirm({
       title: 'Leave the live poll?',
-      message:
-        "The poll is still live. You can rejoin while it's running, but you'll miss any questions asked in the meantime.",
+      message: preStart
+        ? "You've joined but it hasn't started. You can rejoin with the same code once it's live."
+        : "The poll is still live. You can rejoin while it's running, but you'll miss any questions asked in the meantime.",
       confirmText: 'Leave',
       cancelText: 'Stay',
       destructive: true,
@@ -119,6 +119,12 @@ export const SurveyLobbyScreen = (): JSX.Element => {
     return () => {
       alive = false;
     };
+  }, [id]);
+
+  // Live roster count for the "N joined" badge (matches the faculty/web lobby).
+  useEffect(() => {
+    const unsub = liveApi.listenStudents(id, (rows) => setJoined(rows.length));
+    return () => unsub();
   }, [id]);
 
   // Reliably intercept back on native-stack (the JS BackHandler doesn't win). Our own begin/goHome
@@ -178,6 +184,20 @@ export const SurveyLobbyScreen = (): JSX.Element => {
             </Pill>
           )}
         </View>
+        {bank.length > 0 ? (
+          <View style={styles.metaRow}>
+            <View style={styles.metaItem}>
+              <Icon.list size={13} color={T.mutedSoft} />
+              <Text style={styles.metaText}>
+                {bank.length} {bank.length === 1 ? 'question' : 'questions'}
+              </Text>
+            </View>
+            <View style={styles.metaItem}>
+              <Icon.users size={13} color={T.mutedSoft} />
+              <Text style={styles.metaText}>{joined} joined</Text>
+            </View>
+          </View>
+        ) : null}
         <View style={styles.waitRow}>
           <PulseDot size={7} color={tone.solid} />
           <Text style={styles.waitText}>
@@ -222,6 +242,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   idleDot: { width: 7, height: 7, borderRadius: 7, backgroundColor: T.mutedSoft },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 18,
+    marginTop: 14,
+  },
+  metaItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  metaText: { fontFamily: FONTS.sansMedium, fontSize: 13, color: T.muted },
   waitRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 26 },
   waitText: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted },
 });
