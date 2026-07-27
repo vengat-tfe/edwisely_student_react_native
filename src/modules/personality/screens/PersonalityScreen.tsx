@@ -3,12 +3,19 @@
 // semester). Scoring is SERVER-side: after the last answer the report is generated async, so the
 // report view polls until it's ready. Neuroticism is shown RAW (high = more reactive).
 import { useMemo, useState } from 'react';
-import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
-import { ensureOnline, hideLoader, showAlert, showLoader } from '@core/utils';
+import {
+  downloadToDevice,
+  ensureOnline,
+  hideLoader,
+  showAlert,
+  showLoader,
+  showToast,
+} from '@core/utils';
 
 import { Avatar, Bar, GradientHero, PageHeader, Ring, SecHead, TraitBar } from '../components';
 import { BIG_FIVE, PERSONALITY_TYPES, SCALE, TRAIT_KEYS } from '../data/personality';
@@ -20,7 +27,7 @@ import {
   useSubmitAnswer,
 } from '../hooks/usePersonality';
 import { peerMatchPct, personalityApi, type PersonalityReport } from '../services/personalityApi';
-import { bandLabel, deriveType, parseMarkdown, type MdBlock } from '../utils';
+import { bandLabel, deriveType, parseInline, parseMarkdown, type MdBlock } from '../utils';
 import { Icon } from '../Icons';
 import { FONTS, inkOn, ST, T, TEAL, type Tone } from '../theme';
 import type { PersonalityType, Scores } from '../types';
@@ -118,21 +125,35 @@ export const PersonalityScreen = (): JSX.Element => {
   const allDone = total > 0 && answered === total;
 
   const Header = ({
+    title = 'Personality',
     subtitle,
     onBack,
     right,
   }: {
+    title?: string;
     subtitle: string;
     onBack: () => void;
     right?: JSX.Element;
   }): JSX.Element => (
     <View style={{ paddingTop: insets.top }}>
-      <PageHeader title="Personality" subtitle={subtitle} onBack={onBack} right={right} />
+      <PageHeader title={title} subtitle={subtitle} onBack={onBack} right={right} />
     </View>
   );
 
-  const selectAnswer = (questionId: number, optionId: number): void => {
-    submit.mutate({ questionId, optionId });
+  // Save the tapped answer, THEN advance — never before. A blocking loader covers the request,
+  // and `onSaved` (move to the next question / report) runs ONLY on a successful save. On failure
+  // or offline the loader clears and we stay put (offline shows the global alert; other errors get
+  // the hook's "couldn't save" toast), so a failed save can't skip the question.
+  const selectAnswer = (questionId: number, optionId: number, onSaved: () => void): void => {
+    if (!ensureOnline()) return; // offline → alert + abort before the loader (no flash, no advance)
+    showLoader('Saving…');
+    submit.mutate(
+      { questionId, optionId },
+      {
+        onSuccess: () => onSaved(),
+        onSettled: () => hideLoader(),
+      },
+    );
   };
 
   // ───────── OVERVIEW ─────────
@@ -159,6 +180,10 @@ export const PersonalityScreen = (): JSX.Element => {
       setQi(f === -1 ? 0 : f);
       setMode('quiz');
     };
+    // "Your result" preview card (prototype): shown once every answer is in AND this semester's
+    // report is generated (already fetched by useReportHistory). Links into the full report.
+    const currentReport = history.entries.find((e) => e.sem === currentSem)?.report;
+    const rt = currentReport ? reportType(currentReport) : null;
     return (
       <View style={styles.screen}>
         <Header
@@ -203,6 +228,26 @@ export const PersonalityScreen = (): JSX.Element => {
               </Text>
             </View>
           </View>
+
+          {allDone && rt ? (
+            <Touchable
+              accessibilityLabel="View full report"
+              onPress={() => {
+                setSelectedSem(null);
+                setMode('report');
+              }}
+              style={[styles.resultCard, { borderColor: `${rt.tone.solid}44` }]}
+            >
+              <View style={[styles.resultIcon, { backgroundColor: rt.tone.soft }]}>
+                <Icon.trophy size={21} color={rt.tone.solid} />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.resultEyebrow}>Your result</Text>
+                <Text style={styles.resultType}>{rt.name}</Text>
+                <Text style={[styles.resultLink, { color: rt.tone.ink }]}>View full report →</Text>
+              </View>
+            </Touchable>
+          ) : null}
 
           <View>
             <SecHead label="What it measures" eyebrow="5 traits" />
@@ -317,9 +362,9 @@ export const PersonalityScreen = (): JSX.Element => {
                 <Touchable
                   key={sc.v}
                   accessibilityLabel={sc.l}
-                  onPress={() => {
-                    selectAnswer(it.id, sc.v);
-                    setTimeout(() => {
+                  onPress={() =>
+                    selectAnswer(it.id, sc.v, () => {
+                      // Runs only after the answer is saved.
                       if (qi < questions.length - 1) setQi(qi + 1);
                       else if (
                         questions.every((q) => (q.id === it.id ? true : q.optionId != null))
@@ -328,8 +373,8 @@ export const PersonalityScreen = (): JSX.Element => {
                         setJustCompleted(true);
                         setMode('report');
                       } else setMode('overview');
-                    }, 180);
-                  }}
+                    })
+                  }
                   style={[
                     styles.scaleBtn,
                     {
@@ -482,9 +527,18 @@ export const PersonalityScreen = (): JSX.Element => {
       .then((url) => {
         if (!url) {
           showAlert('The report PDF isn’t available yet. Please try again shortly.');
-          return;
+          return undefined;
         }
-        void Linking.openURL(url).catch(() => showAlert('Could not open the report PDF.'));
+        // Download the presigned PDF straight to the device instead of opening the webapp URL:
+        // Android → public Downloads + system notification; iOS → the Save-to-Files share sheet.
+        return downloadToDevice({
+          url,
+          filename: `personality-report-sem-${reportSem}.pdf`,
+          mimeType: 'application/pdf',
+        }).then(() => {
+          // iOS shows its own share sheet; on Android confirm the silent save with a toast.
+          if (Platform.OS === 'android') showToast('Report saved to Downloads');
+        });
       })
       .catch(() => showAlert('Could not download the report.'))
       .finally(() => hideLoader());
@@ -493,6 +547,7 @@ export const PersonalityScreen = (): JSX.Element => {
   return (
     <View style={styles.screen}>
       <Header
+        title={isHist ? `Sem ${reportSem} report` : 'Your report'}
         subtitle={
           isHist ? `Big Five · ${monthYear(report.completedDate)}` : 'Big Five · this semester'
         }
@@ -593,13 +648,13 @@ export const PersonalityScreen = (): JSX.Element => {
                           <Icon.check size={11} color={TEAL.ink} />
                         </View>
                         <Text style={[styles.mdText, { flex: 1 }]}>
-                          {parseMarkdown(item.text).length
-                            ? parseMarkdown(item.text)[0]!.spans.map((s, k) => (
-                                <Text key={k} style={s.bold ? styles.mdBold : undefined}>
-                                  {s.text}
-                                </Text>
-                              ))
-                            : item.text}
+                          {/* Bold the API's `highlights` phrases within the action-item text
+                            (they arrive as a separate list, not **markdown**). */}
+                          {parseInline(item.text, item.highlights).map((s, k) => (
+                            <Text key={k} style={s.bold ? styles.mdBold : undefined}>
+                              {s.text}
+                            </Text>
+                          ))}
                         </Text>
                       </View>
                     ))}
@@ -704,7 +759,13 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: T.bg },
   centerFill: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 14 },
   generatingText: { fontSize: 12.5, color: T.muted, textAlign: 'center', fontFamily: FONTS.mono },
-  emptyText: { fontSize: 13, color: T.muted, textAlign: 'center', lineHeight: 20 },
+  emptyText: {
+    fontFamily: FONTS.sans,
+    fontSize: 13,
+    color: T.muted,
+    textAlign: 'center',
+    lineHeight: 20,
+  },
   row1: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   // hero
   heroIcon: {
@@ -722,7 +783,13 @@ const styles = StyleSheet.create({
     letterSpacing: -0.3,
     marginTop: 12,
   },
-  heroBlurb: { fontSize: 12.5, color: 'rgba(255,255,255,0.95)', marginTop: 5, lineHeight: 19 },
+  heroBlurb: {
+    fontFamily: FONTS.sans,
+    fontSize: 12.5,
+    color: 'rgba(255,255,255,0.95)',
+    marginTop: 5,
+    lineHeight: 19,
+  },
   heroCta: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -750,7 +817,35 @@ const styles = StyleSheet.create({
   },
   ringText: { fontFamily: FONTS.monoBold, fontSize: 11.5, color: T.ink },
   progTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
-  progSub: { fontSize: 11.5, color: T.muted, marginTop: 2 },
+  progSub: { fontFamily: FONTS.sans, fontSize: 11.5, color: T.muted, marginTop: 2 },
+  // "Your result" preview card (borderColor set inline from the result tone at 0x44 alpha).
+  resultCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 13,
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingVertical: 15,
+    paddingHorizontal: 16,
+  },
+  resultIcon: {
+    width: 46,
+    height: 46,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  resultEyebrow: {
+    fontSize: 10,
+    fontFamily: FONTS.mono,
+    color: T.mutedSoft,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  resultType: { fontSize: 16, fontFamily: FONTS.sansBold, color: T.ink },
+  resultLink: { fontSize: 12, fontFamily: FONTS.sansSemibold, marginTop: 1 },
   // measure
   measureCard: {
     backgroundColor: T.surface,
@@ -769,7 +864,7 @@ const styles = StyleSheet.create({
   },
   keyBoxText: { fontFamily: FONTS.monoBold, fontSize: 12 },
   measureName: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink },
-  measureBlurb: { fontSize: 12, color: T.muted, lineHeight: 18 },
+  measureBlurb: { fontFamily: FONTS.sans, fontSize: 12, color: T.muted, lineHeight: 18 },
   // history
   historyCard: {
     backgroundColor: T.surface,
@@ -896,7 +991,13 @@ const styles = StyleSheet.create({
     letterSpacing: -0.4,
     marginTop: 4,
   },
-  archDesc: { fontSize: 13, color: 'rgba(255,255,255,0.95)', marginTop: 6, lineHeight: 20 },
+  archDesc: {
+    fontFamily: FONTS.sans,
+    fontSize: 13,
+    color: 'rgba(255,255,255,0.95)',
+    marginTop: 6,
+    lineHeight: 20,
+  },
   card: {
     backgroundColor: T.surface,
     borderWidth: 1,
@@ -921,9 +1022,10 @@ const styles = StyleSheet.create({
   detailTop: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 6 },
   detailName: { flex: 1, fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   detailBand: { fontSize: 10, fontFamily: FONTS.monoBold },
-  detailText: { fontSize: 12.5, color: T.muted, lineHeight: 19 },
+  detailText: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted, lineHeight: 19 },
   facetRow: { flexDirection: 'row', gap: 6, marginTop: 9, flexWrap: 'wrap' },
   facet: {
+    fontFamily: FONTS.sans,
     fontSize: 10.5,
     paddingVertical: 2,
     paddingHorizontal: 9,
@@ -932,10 +1034,10 @@ const styles = StyleSheet.create({
   },
   // markdown
   mdHeading: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
-  mdText: { fontSize: 12.5, color: T.muted, lineHeight: 19 },
+  mdText: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted, lineHeight: 19 },
   mdBold: { fontFamily: FONTS.sansBold, color: T.ink },
   mdListRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
-  mdBullet: { fontSize: 12.5, color: TEAL.solid, lineHeight: 19 },
+  mdBullet: { fontFamily: FONTS.sans, fontSize: 12.5, color: TEAL.solid, lineHeight: 19 },
   // study blocks
   studyTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   studyDot: {
