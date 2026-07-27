@@ -291,20 +291,29 @@ export const InsightsSection = ({
   // dest 'course_insights' / 'course_study' → the catch-up Course-insights tab.
   onInsights?: (csm: number) => void;
 }): JSX.Element => {
-  const { act, plan, dismiss } = useInsightActions();
+  const { act, plan } = useInsightActions();
   const [expanded, setExpanded] = useState(false);
   const [planningId, setPlanningId] = useState<number | null>(null);
+  // Card id whose checkbox was just ticked — shows the coloured tick briefly before act() marks
+  // it acted and the card drops off the list.
+  const [checkedId, setCheckedId] = useState<number | null>(null);
+  const markActed = (id: number): void => {
+    if (checkedId === id) return;
+    setCheckedId(id);
+    setTimeout(() => act(id), 380);
+  };
 
-  // Completed (acted) insights are removed from the deck, not shown greyed-out/struck.
+  // Ticking the top-right checkbox marks the insight acted (POST /actCard) and drops it from the
+  // list — an acted card disappears, it isn't shown "Done".
   const cards = deck.cards.filter((c) => !c.acted);
   const pending = cards.length;
   const VISIBLE = 3;
   const list = expanded ? cards : cards.slice(0, VISIBLE);
 
-  // Act = POST /actCard (optimistic acted:true) then route by dest (matching web).
+  // Route by dest only. actCard is NO LONGER fired here — it's fired solely by the per-card
+  // checkbox (below), so navigating to an insight doesn't mark it acted.
   const openCard = (ins: Insight): void => {
     if (!ins.action) return;
-    act(ins.id);
     const { dest, payload } = ins.action;
     const csm = Number(payload?.csm) || 0;
     if (csm) {
@@ -467,14 +476,17 @@ export const InsightsSection = ({
                   )}
                 </View>
               </View>
-              {/* Dismiss is pinned to the card's top-right corner (out of the action row) so the
-                  row never leaves an empty gap and the CTA keeps a stable width once planned. */}
+              {/* Checkbox pinned to the card's top-right corner — the ONLY control that marks the
+                  insight acted (POST /actCard); the card then drops off the list. The CTA below
+                  only navigates. */}
               <Touchable
-                accessibilityLabel="Dismiss"
-                onPress={() => dismiss(ins.id)}
-                style={styles.insDismiss}
+                accessibilityLabel="Mark as acted"
+                onPress={() => markActed(ins.id)}
+                style={styles.insCheckWrap}
               >
-                <Icon.x size={13} color={T.mutedSoft} />
+                <View style={[styles.insCheck, checkedId === ins.id ? styles.insCheckOn : null]}>
+                  {checkedId === ins.id ? <Icon.check size={13} color={PRIMARY} /> : null}
+                </View>
               </Touchable>
             </View>
           );
@@ -829,7 +841,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: T.line,
     borderRadius: 10,
-    paddingVertical: 10,
+    paddingTop: 10,
+    paddingBottom: 15,
     paddingHorizontal: 12,
     // clip the absolute accent bar to the rounded corners
     overflow: 'hidden',
@@ -848,16 +861,17 @@ const styles = StyleSheet.create({
     marginBottom: 6,
     overflow: 'hidden',
   },
+  insCheckWrap: { position: 'absolute', top: 8, right: 8, padding: 4 },
   insCheck: {
-    width: 18,
-    height: 18,
+    width: 20,
+    height: 20,
     borderRadius: 5,
     borderWidth: 1.5,
     borderColor: T.line,
-    marginTop: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  insCheckOn: { borderColor: PRIMARY },
   insItemTitle: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: T.ink, lineHeight: 18 },
   strike: { textDecorationLine: 'line-through', color: T.muted },
   insItemMeta: { fontSize: 11.5, color: T.muted, lineHeight: 16, marginTop: 3 },
@@ -952,15 +966,6 @@ const styles = StyleSheet.create({
     backgroundColor: T.surface,
   },
   insDateChipText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: PRIMARY },
-  insDismiss: {
-    position: 'absolute',
-    top: 6,
-    right: 6,
-    width: 26,
-    height: 26,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   // games
   gameCard: {
     flexDirection: 'row',
