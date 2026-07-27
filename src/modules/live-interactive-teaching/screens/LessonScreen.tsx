@@ -3,13 +3,14 @@
 // tap image → full-screen), a countdown, submit → Firestore + REST, live score chips, the
 // correct/wrong reveal, and — on faculty "completed" — the REST results. Back exits the module.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
+import { useKeepScreenAwake } from '@core/hooks';
 import { showConfirm } from '@core/utils';
 
 import {
@@ -348,9 +349,14 @@ export const LessonScreen = (): JSX.Element => {
   const [viewer, setViewer] = useState<string | null>(null);
   const [result, setResult] = useState<LiveResultData | null>(null);
   const [resultLoading, setResultLoading] = useState(false);
-  const bgCountRef = useRef(0);
   const leavingRef = useRef(false); // set when WE navigate away (goHome) so beforeRemove allows it
   const confirmingRef = useRef(false); // a leave confirm is already open
+
+  // Keep the device screen ON for the whole live runner (a student can read/think on one question
+  // for minutes without touching the screen). This ALSO prevents the OS auto-lock — which used to
+  // fire an AppState background and (with the old anti-cheat) end the test. Released on the results
+  // screen / unmount.
+  useKeepScreenAwake(!live.completed, 'live-lesson');
 
   const goHome = useCallback((): void => {
     leavingRef.current = true;
@@ -400,18 +406,10 @@ export const LessonScreen = (): JSX.Element => {
     return unsub;
   }, [navigation, live.completed, goHome, requestExit]);
 
-  // Anti-cheat: 2nd+ background while a question is active → auto-submit + end + exit.
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => {
-      if (s !== 'background' && s !== 'inactive') return;
-      if (live.currentIndex <= 0 || live.completed) return;
-      bgCountRef.current += 1;
-      if (bgCountRef.current >= 2) {
-        void live.end(true, true).then(goHome);
-      }
-    });
-    return () => sub.remove();
-  }, [live, goHome]);
+  // NOTE: no background/AppState auto-end. Leaving or backgrounding NEVER ends or locks the test —
+  // endStudentTest is one-way (blocks re-entry), so a screen-lock / Wi-Fi-toggle / accidental
+  // background must not trip it. The student can always rejoin while the class is live (product
+  // decision: "leaving keeps it joinable"). Integrity is handled faculty-side.
 
   // On faculty completion → fetch REST results (once).
   useEffect(() => {
@@ -472,10 +470,11 @@ export const LessonScreen = (): JSX.Element => {
           <Text style={styles.getReadyHint}>Get ready</Text>
         </View>
       ) : live.phase === 'waiting' || !q ? (
-        <View style={styles.center}>
-          <PulseDot size={8} color={tone.solid} />
-          <Text style={styles.waitText}>Please wait for your faculty to start…</Text>
-        </View>
+        // The lobby only enters here once the faculty has started (current_question > 0), so this
+        // branch is really just the brief post-navigation load gap while the bank + first snapshot
+        // arrive. Show a neutral loader (not "waiting for faculty") so the hand-off doesn't flash a
+        // different-looking intermediate screen before the get-ready / question paints.
+        <Loader label="Starting…" />
       ) : (
         <>
           <LiveProgressBar
@@ -615,14 +614,6 @@ export const LessonScreen = (): JSX.Element => {
 
 const styles = StyleSheet.create({
   flex: { flex: 1, backgroundColor: T.bg },
-  center: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
-    paddingHorizontal: 24,
-  },
-  waitText: { fontFamily: FONTS.sans, fontSize: 13.5, color: T.muted, textAlign: 'center' },
   // get-ready interstitial ("Question N starts in… / <count> / Get ready")
   getReadyBox: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
   getReadyNum: { fontFamily: FONTS.serif, fontSize: 72, lineHeight: 78 },

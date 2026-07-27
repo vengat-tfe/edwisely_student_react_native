@@ -34,8 +34,8 @@ const questionPath = (id: string, qid: string | number): string =>
   `live_assessments/${id}/Questions/${qid}`;
 const answerPath = (id: string, qid: string | number, uid: string | number): string =>
   `live_assessments/${id}/Questions/${qid}/students/${uid}`;
-const studentPath = (id: string, uid: string | number): string =>
-  `live_assessments/${id}/students/${uid}`;
+const studentsPath = (id: string): string => `live_assessments/${id}/students`;
+const studentPath = (id: string, uid: string | number): string => `${studentsPath(id)}/${uid}`;
 
 /** Firestore Timestamp | millis | ISO → millis (ques_published_time / answered_at). */
 export const tsToMillis = (v: unknown): number | null => {
@@ -168,6 +168,14 @@ export const liveApi = {
   /** One-time read of the student's participation record. */
   readStudent: (id: string, uid: number): Promise<LiveStudentDoc | null> =>
     firebase.firestore.getDoc<LiveStudentDoc>(studentPath(id, uid)),
+
+  /** Live count of joined students (the whole participation sub-collection). Returns an unsubscribe.
+   *  Used by the lobby "N joined" badge — mirrors the faculty/web lobby roster count. */
+  listenStudents: (id: string, cb: (students: LiveStudentDoc[]) => void): (() => void) =>
+    firebase.firestore.onCollection<LiveStudentDoc>(studentsPath(id), (rows) => {
+      fsLog(`students ← ${id}`, { count: rows.length });
+      cb(rows);
+    }),
 
   /** Master state listener (faculty control). Returns an unsubscribe. */
   listenMeta: (id: string, cb: (info: LiveMetaInfo | null) => void): (() => void) =>
