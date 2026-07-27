@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { isOfflineError } from '@core/api';
 import { EmptyState, Loader, Touchable } from '@core/components';
+import { useFeature } from '@core/hooks';
 import { storage } from '@core/storage';
 import {
   ensureOnline,
@@ -2409,6 +2410,7 @@ const AnalyticsTab = ({
   goTab: (k: TabKey) => void;
   openLb: () => void;
 }): JSX.Element => {
+  const attendanceOn = useFeature('attendance');
   if (analyticsLoading || !analytics) {
     return (
       <View style={styles.tabLoading}>
@@ -2437,10 +2439,10 @@ const AnalyticsTab = ({
   const pracPct = roundN(practice_trend.avg);
   const cls = kpi.attendance_classes;
   const hasClasses = cls != null && cls.attended != null && cls.total != null;
-  // When the course has no attendance tracking (backend attendance.available:false), the big
-  // card is already hidden — hide the KPI tile too rather than show a misleading "0%"/"n/a"
-  // (MOB_010).
-  const attAvailable = attendance.available !== false;
+  // Attendance shown only when the feature is enabled (runtime + brand gate) AND this course
+  // actually tracks it (backend attendance.available:false → no tracking, MOB_010). Gates both the
+  // KPI tile and the big attendance block below.
+  const attAvailable = attendanceOn && attendance.available !== false;
   const reading = kpi.reading;
 
   const kpis = [
@@ -2602,8 +2604,8 @@ const AnalyticsTab = ({
         )}
       </View>
 
-      {/* Attendance — hidden when the course has no attendance tracking (available:false). */}
-      {attendance.available !== false ? (
+      {/* Attendance — hidden when the feature is off or the course has no tracking (available:false). */}
+      {attAvailable ? (
         <View style={styles.card}>
           <SubHead icon={Icon.users} label="Attendance" eyebrow="presence" color={tone.solid} />
           <View style={[styles.row, { gap: 13, marginBottom: attTrend.length ? 14 : 0 }]}>

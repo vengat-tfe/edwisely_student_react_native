@@ -3,7 +3,7 @@
 // actions, and the layout-driven sections (pinned Quick stats + the getDashboardLayout
 // sections). Data comes from the live Student Dashboard V2 API via useHome(), with a
 // per-section fake fallback. As the root screen it owns the Android double-back-to-exit.
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -13,7 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { flavorConfig } from '@brand';
 import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
-import { useDoubleBackExit } from '@core/hooks';
+import { mirrorFeature, useDoubleBackExit, useFeature } from '@core/hooks';
 import { ensureOnline, showAlert, showConfirm, showToast, withLoader } from '@core/utils';
 import { DeadlineChooser, planDeadline } from '@modules/activitywall';
 import { selectAuthProfile, useLogout } from '@modules/auth';
@@ -206,6 +206,13 @@ export const HomeScreen = (): JSX.Element => {
   const defaultOrder: string[] = layoutQ.data?.defaultOrder ?? [];
   const has = (k: string): boolean => order.includes(k);
   const statsQ = useStats();
+  // Attendance runtime gate. The stats query owns the flag (attendance_enabled → attendanceEnabled);
+  // mirror it to storage on every success so it's readable app-wide + offline, and read the
+  // resolved value (mirror ?? brand default) via useFeature everywhere attendance UI is gated.
+  useEffect(() => {
+    if (statsQ.data) mirrorFeature('attendance', statsQ.data.attendanceEnabled);
+  }, [statsQ.data]);
+  const attendanceOn = useFeature('attendance');
   const liveQ = useLive(has('live_activity'));
   const timetableQ = useTimetable(has('today_timetable'));
   const facultyQ = useFaculty(has('faculty_feed'));
@@ -650,9 +657,10 @@ export const HomeScreen = (): JSX.Element => {
           />
         );
       case 'today_timetable': {
-        // Gated on the same backend attendance flag as the attendance stat — no attendance, no
-        // timetable. `attendanceEnabled` defaults true while stats loads.
-        if (statsQ.data && !statsQ.data.attendanceEnabled) return null;
+        // Gated on the same attendance flag as the attendance stat — no attendance, no timetable.
+        // `attendanceOn` = resolved (mirror ?? brand default), so it holds a sensible value even
+        // before stats load.
+        if (!attendanceOn) return null;
         if (timetableQ.isPending || !timetableQ.data)
           return <SectionSkeleton sectionKey="today_timetable" />;
         const today = timetableQ.data;
@@ -875,7 +883,12 @@ export const HomeScreen = (): JSX.Element => {
         >
           {/* Hide coming-soon placeholders (Ask AI, Discussions) — kept in QUICK, just not rendered
               while SHOW_COMING_SOON_ACTIONS is false. Drop the `m` marker (or flip the flag) to show. */}
-          {QUICK.filter((q) => SHOW_COMING_SOON_ACTIONS || !q.m).map((q) => {
+          {QUICK.filter(
+            (q) =>
+              (SHOW_COMING_SOON_ACTIONS || !q.m) &&
+              // Timetable rides with attendance (same backend gate) — hide its chip when off.
+              (attendanceOn || q.k !== 'timetable'),
+          ).map((q) => {
             const QI = q.icon;
             return (
               <Touchable

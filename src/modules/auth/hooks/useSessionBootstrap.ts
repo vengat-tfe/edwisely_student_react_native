@@ -12,6 +12,7 @@
 import { useEffect } from 'react';
 
 import { ApiError } from '@core/api';
+import { clearFeatureFlags } from '@core/hooks';
 import { tokenStorage } from '@core/storage';
 import { logger } from '@core/utils';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
@@ -61,6 +62,7 @@ export const useSessionBootstrap = (): { isRestoring: boolean } => {
         } else {
           await tokenStorage.clearTokens();
           persistedSession.clear();
+          clearFeatureFlags(); // same cleanup as an explicit logout — no cross-session flag leak
           dispatch(authLoggedOut());
         }
       }

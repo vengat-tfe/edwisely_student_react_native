@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 
 import { Touchable } from '@core/components';
+import { useFeature } from '@core/hooks';
 
 import { Avatar, GradientFill, HexIcon, SubHead } from './primitives';
 import { useInsightActions } from '../hooks/useDashboard';
@@ -292,6 +293,7 @@ export const InsightsSection = ({
   onInsights?: (csm: number) => void;
 }): JSX.Element => {
   const { act, plan, dismiss } = useInsightActions();
+  const attendanceOn = useFeature('attendance');
   const [expanded, setExpanded] = useState(false);
   const [planningId, setPlanningId] = useState<number | null>(null);
 
@@ -329,7 +331,9 @@ export const InsightsSection = ({
         return;
       }
     }
-    const route = DEST_ROUTE[dest];
+    // Attendance is runtime-gated — never route into it when off (defensive; the API shouldn't
+    // send attendance insights for a disabled brand, but don't navigate there if one slips through).
+    const route = dest === 'attendance' && !attendanceOn ? undefined : DEST_ROUTE[dest];
     if (route) go(route);
     else go('', `${ins.action.label} — coming soon`);
   };

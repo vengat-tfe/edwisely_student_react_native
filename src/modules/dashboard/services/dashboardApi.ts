@@ -4,6 +4,8 @@
 // array / null) when the backend has nothing — the screen then hides that section. The only
 // non-endpoint bits left are the header gamification (xp/level/streak/rank), which are zeroed
 // out and the points pill removed. Momentum + resume were removed from the design.
+import { env } from '@core/config/env';
+
 import type {
   ChallengesDeck,
   ClassSlot,
@@ -599,7 +601,7 @@ const isShown = (key: string, s: RawStat): boolean => {
     // Use the flag when present; fall back to the value check for older responses without it.
     return typeof s.attendance_enabled === 'boolean'
       ? s.attendance_enabled
-      : s.overall_attendance_percentage != null;
+      : env.flavor.featureFlags.needAttendance; // missing flag → brand default (matches useFeature)
   }
   return s.value != null || s.overall_attendance_percentage != null || s.rank != null;
 };
@@ -745,7 +747,11 @@ export const dashboardApi = {
     // Home "Up next"/timetable section). Absent flag → treat as enabled.
     return {
       kpis: mapStats(raw),
-      attendanceEnabled: raw?.attendance?.attendance_enabled !== false,
+      // Resolved gate: explicit API flag when present, else the brand default (matches useFeature).
+      attendanceEnabled:
+        typeof raw?.attendance?.attendance_enabled === 'boolean'
+          ? raw.attendance.attendance_enabled
+          : env.flavor.featureFlags.needAttendance,
     };
   },
   getTimetable: async (): Promise<ClassSlot[]> => {
