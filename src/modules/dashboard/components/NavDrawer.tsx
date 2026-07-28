@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { flavorConfig } from '@brand';
 import { Touchable } from '@core/components';
+import { useFeature } from '@core/hooks';
 
 import { GradientFill } from './primitives';
 import { Icon, type IconProps } from '../Icons';
@@ -140,6 +141,7 @@ export const NavDrawer = ({
   onLogout?: () => void;
 }): JSX.Element | null => {
   const insets = useSafeAreaInsets();
+  const attendanceOn = useFeature('attendance');
   const [mounted, setMounted] = useState(open);
   const [expanded, setExpanded] = useState<string | null>('learn');
   const anim = useRef(new Animated.Value(0)).current;
@@ -221,20 +223,22 @@ export const NavDrawer = ({
                 </Touchable>
                 {isOpen ? (
                   <View style={styles.groupItems}>
-                    {g.items.map((it) => {
-                      const II = it.icon;
-                      return (
-                        <Touchable
-                          key={it.k + it.label}
-                          accessibilityLabel={it.label}
-                          onPress={() => pick(it.k, it.m)}
-                          style={styles.subItem}
-                        >
-                          <II size={15} color={T.mutedSoft} />
-                          <Text style={styles.subItemText}>{it.label}</Text>
-                        </Touchable>
-                      );
-                    })}
+                    {g.items
+                      .filter((it) => attendanceOn || it.k !== 'attendance')
+                      .map((it) => {
+                        const II = it.icon;
+                        return (
+                          <Touchable
+                            key={it.k + it.label}
+                            accessibilityLabel={it.label}
+                            onPress={() => pick(it.k, it.m)}
+                            style={styles.subItem}
+                          >
+                            <II size={15} color={T.mutedSoft} />
+                            <Text style={styles.subItemText}>{it.label}</Text>
+                          </Touchable>
+                        );
+                      })}
                   </View>
                 ) : null}
               </View>

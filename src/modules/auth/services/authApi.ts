@@ -9,6 +9,7 @@
 // "decryption failed". A fixed boundary is safe: our values are alphanumeric or
 // base64 and never contain it.
 import { api } from '@core/api';
+import { env } from '@core/config/env';
 import { encryptRSA } from '@core/security';
 
 import type {
@@ -22,6 +23,11 @@ import type {
 
 const BOUNDARY = '----EdwiselyFormBoundary7MA4YWxkTrZu0gW';
 const FORM_HEADERS = { 'Content-Type': `multipart/form-data; boundary=${BOUNDARY}` };
+
+// The backend enforces college scoping server-side: sendOtp / studentLogin / resetPassword REQUIRE
+// a `college_id` (comma-separated) and resolve the user only within those colleges. We send the
+// active brand's ids so a student from a non-configured college can't authenticate.
+const COLLEGE_ID = env.collegeIds.join(',');
 
 const form = (fields: Record<string, string>): string =>
   `${Object.entries(fields)
@@ -43,6 +49,7 @@ export const authApi = {
         user_name_type: userNameType,
         op_type: String(opType),
         device_type: deviceType,
+        college_id: COLLEGE_ID,
       }),
       { headers: FORM_HEADERS },
     ),
@@ -59,6 +66,7 @@ export const authApi = {
       user_name: userName,
       user_name_type: userNameType,
       login_type: String(loginType),
+      college_id: COLLEGE_ID,
     };
     if (otp) fields.otp = encryptRSA(otp);
     if (password) fields.password = encryptRSA(password);
@@ -77,6 +85,7 @@ export const authApi = {
         user_name: userName,
         user_name_type: userNameType,
         password: encryptRSA(password),
+        college_id: COLLEGE_ID,
       }),
       { headers: FORM_HEADERS },
     ),

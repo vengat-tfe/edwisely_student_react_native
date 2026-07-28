@@ -3,14 +3,15 @@
 // reveal, and there's no graded result — completion shows a "thanks" screen. Option-less kinds
 // (word-cloud / short-text) fall back to a free-text input. Back exits the module.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Touchable } from '@core/components';
+import { Loader, Touchable } from '@core/components';
+import { useKeepScreenAwake } from '@core/hooks';
 import { showConfirm } from '@core/utils';
 
 import {
@@ -253,9 +254,12 @@ export const SurveyScreen = (): JSX.Element => {
 
   const [viewer, setViewer] = useState<string | null>(null);
   const [text, setText] = useState('');
-  const bgCountRef = useRef(0);
   const leavingRef = useRef(false); // set when WE navigate away (goHome) so beforeRemove allows it
   const confirmingRef = useRef(false); // a leave confirm is already open
+
+  // Keep the device screen ON for the whole live poll (see LessonScreen). Also stops the OS
+  // auto-lock that used to trip the old background-based auto-end.
+  useKeepScreenAwake(!live.completed, 'live-survey');
 
   const goHome = useCallback((): void => {
     leavingRef.current = true;
@@ -304,15 +308,8 @@ export const SurveyScreen = (): JSX.Element => {
     return unsub;
   }, [navigation, live.completed, goHome, requestExit]);
 
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => {
-      if (s !== 'background' && s !== 'inactive') return;
-      if (live.currentIndex <= 0 || live.completed) return;
-      bgCountRef.current += 1;
-      if (bgCountRef.current >= 2) void live.end(true, true).then(goHome);
-    });
-    return () => sub.remove();
-  }, [live, goHome]);
+  // NOTE: no background/AppState auto-end (see LessonScreen). Backgrounding / screen-lock / a
+  // network blip never ends or locks the poll — the student can always rejoin while it's live.
 
   const q = live.question;
   const hasOptions = live.options.length > 0;
@@ -360,10 +357,9 @@ export const SurveyScreen = (): JSX.Element => {
           <Text style={styles.getReadyHint}>Get ready</Text>
         </View>
       ) : live.phase === 'waiting' || !q ? (
-        <View style={styles.center}>
-          <PulseDot size={8} color={tone.solid} />
-          <Text style={styles.waitText}>Please wait for your faculty to start…</Text>
-        </View>
+        // Only reached during the brief post-navigation load gap (the lobby enters here only after
+        // the faculty has started). Neutral loader avoids a flash of a different intermediate screen.
+        <Loader label="Starting…" />
       ) : (
         <>
           <LiveProgressBar
@@ -474,7 +470,6 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 24,
   },
-  waitText: { fontFamily: FONTS.sans, fontSize: 13.5, color: T.muted, textAlign: 'center' },
   // get-ready interstitial ("Question N starts in… / <count> / Get ready")
   getReadyBox: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
   getReadyNum: { fontFamily: FONTS.serif, fontSize: 72, lineHeight: 78 },

@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 
 import { queryClient } from '@core/api';
+import { clearFeatureFlags } from '@core/hooks';
 import { tokenStorage } from '@core/storage';
 import { logger } from '@core/utils';
 import { useAppDispatch } from '@store/hooks';
@@ -24,6 +25,7 @@ export const useLogout = (): (() => Promise<void>) => {
     await tokenStorage.clearTokens();
     persistedSession.clear();
     queryClient.clear();
+    clearFeatureFlags(); // drop runtime feature mirrors so they can't leak into the next login
     dispatch(authLoggedOut());
   }, [dispatch]);
 };

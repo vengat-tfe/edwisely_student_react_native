@@ -8,20 +8,30 @@
 // A catch-all (socket.onAny) additionally logs EVERY inbound event, so anything the
 // backend emits is always visible on-device even if it has no dedicated handler.
 //
-// Individual/solo phases stay pure HTTP, so this is only mounted on the group-phase
-// screens (waiting + chat + finalizing). No auth token is sent on connect — the server
-// keys the room by group_id. Payload shapes are still being confirmed on-device, so the
-// hook stays "dumb" (logs + forwards raw payloads); interpretation lives in the screen.
+// Individual/solo phases stay pure HTTP, so rooms are only subscribed on the group-phase
+// screens (waiting + chat + finalizing). Payload shapes are still being confirmed on-device,
+// so the hook stays "dumb" (logs + forwards raw payloads); interpretation lives in the screen.
+//
+// PRESENCE ("who is online in the group chat", green dots) — per the WebSocket-Presence spec:
+//   • ONE socket per APP PROCESS (module singleton below), never one per screen. Screens only
+//     subscribe/unsubscribe rooms; they never create or tear down the connection.
+//   • The handshake carries the student's JWT (`auth: { token }`) — the server attributes
+//     presence from it, so without the token nobody ever shows as online.
+//   • Presence is derived purely from the connection lifecycle (server ref-counts the
+//     `presence:group:{id}` room). There is NO heartbeat timer and NO "leave" API call, and we
+//     deliberately do NOT disconnect on app background — the spec says "do nothing special".
 import { useEffect, useRef } from 'react';
-import { AppState, type AppStateStatus } from 'react-native';
 import { io, type Socket } from 'socket.io-client';
 
 import { env } from '@core/config/env';
+import { tokenStorage } from '@core/storage';
 import { logger } from '@core/utils';
 
 // The socket lives on the MAIN app host (env.apiBaseUrl), the same REST root the rest of
 // the app uses — so it follows the active environment (staging/production) automatically.
-const SOCKET_BASE = env.apiBaseUrl;
+// Trailing slashes are stripped: the production base carries one, which would otherwise
+// build `https://host//casestudy` and break the namespace.
+const SOCKET_BASE = env.apiBaseUrl.replace(/\/+$/, '');
 const SOCKET_PATH = '/app-socket/socket.io';
 const NAMESPACE = '/casestudy';
 
@@ -66,6 +76,8 @@ export interface GroupMessagePayload {
   text?: string;
   group_id?: number;
   name?: string;
+  // Server message id when present — used to drop a replayed/duplicated message.
+  id?: number | null;
   [key: string]: unknown;
 }
 
@@ -87,35 +99,148 @@ export interface MemberStatusPayload {
   [key: string]: unknown;
 }
 
+// `presence` event — the FULL list of student ids currently online in the group, rebroadcast
+// by the server on every 0↔1 transition. The client replaces its local set with this.
+export interface PresencePayload {
+  student_ids?: number[];
+  [key: string]: unknown;
+}
+
 interface Callbacks {
   onGroupResponse: (data: GroupResponsePayload) => void;
   onGroupMessage?: (data: GroupMessagePayload) => void;
   onMemberStatus?: (data: MemberStatusPayload) => void;
+  onPresence?: (data: PresencePayload) => void;
   onConnect?: () => void;
   onDisconnect?: () => void;
 }
 
+// ── ONE socket per APP PROCESS (spec §4.1) ──────────────────────────────────────────────
+// Screens attach listeners + subscribe rooms; they never create or destroy this connection.
+// Keeping it alive across screens is what makes presence connection-driven: the server
+// ref-counts the presence room, so leaving the chat (unsubscribe) is what turns the dot off,
+// NOT tearing down the socket.
+let shared: Socket | null = null;
+
+// The socket now OUTLIVES the screen, so listeners must be bound exactly once per socket —
+// binding them per mount stacks handlers on the singleton and every event fires N times
+// (duplicate AI messages, duplicate credit writes). Instead we bind once and dispatch to
+// whichever screen is currently mounted via these module slots, which the hook swaps.
+let bound = false;
+let activeCb: Callbacks | null = null;
+let activeSubscribe: (() => void) | null = null;
+
+const bindListeners = (s: Socket): void => {
+  if (bound) return;
+  bound = true;
+  // SINGLE inbound pipe. onAny fires for EVERY server event (except the reserved lifecycle
+  // ones), so we both LOG and DISPATCH here — an event can never be logged-but-dropped
+  // because a named .on(name) handler failed to match.
+  s.onAny((event: string, ...args: unknown[]) => {
+    logger.debug('[cs-socket] ◀ event', { event, payload: args });
+    const data = args[0];
+    if (event === 'response') {
+      activeCb?.onGroupResponse(data as GroupResponsePayload);
+    } else if (event === 'message') {
+      activeCb?.onGroupMessage?.(data as GroupMessagePayload);
+    } else if (event === 'status') {
+      activeCb?.onMemberStatus?.(data as MemberStatusPayload);
+    } else if (event === 'presence') {
+      // Full online list for the group — replace the local set with it.
+      activeCb?.onPresence?.(data as PresencePayload);
+    }
+  });
+  s.on('connect', () => {
+    logger.debug('[cs-socket] ✓ CONNECTED', { id: s.id });
+    // Re-subscribing on EVERY connect (initial AND reconnect) is mandatory — the server
+    // drops room membership when a socket drops.
+    activeSubscribe?.();
+    activeCb?.onConnect?.();
+  });
+  s.on('disconnect', (reason: string) => {
+    logger.debug('[cs-socket] ✗ disconnect', { reason });
+    activeCb?.onDisconnect?.();
+  });
+};
+
+const ensureSocket = (token: string | null): Socket => {
+  if (shared) {
+    // Keep the handshake payload fresh so any RECONNECT authenticates with a current JWT.
+    // An already-authenticated socket keeps its identity server-side, so we deliberately do
+    // NOT force a reconnect here — that would churn presence on every token refresh.
+    if (token) shared.auth = { token };
+    if (!shared.connected) shared.connect();
+    return shared;
+  }
+  const url = `${SOCKET_BASE}${NAMESPACE}`;
+  logger.debug('[cs-socket] CONNECTING →', {
+    url,
+    path: SOCKET_PATH,
+    namespace: NAMESPACE,
+    authenticated: !!token,
+  });
+  shared = io(url, {
+    path: SOCKET_PATH,
+    // Spec: polling first, then upgrade. socket.io-client does XHR polling fine on RN, and
+    // the polling handshake survives proxies/LBs that reject a bare websocket upgrade.
+    transports: ['polling', 'websocket'],
+    auth: token ? { token } : {}, // ← JWT: the server attributes presence from this
+    // Belt-and-braces: Flask-SocketIO < 5 never delivers the handshake `auth` payload to the
+    // connect handler, and the server falls back to `request.args.get("token")`. Sending the
+    // token BOTH ways makes presence attribution work regardless of the deployed version —
+    // without it an old server sees an unauthenticated socket and never marks anyone online.
+    query: token ? { token } : undefined,
+    reconnection: true,
+    reconnectionAttempts: 5,
+    reconnectionDelay: 250,
+    timeout: 10000,
+  });
+  shared.on('connect_error', (err: Error) => {
+    // The most useful failure log — wrong host/path/namespace, TLS, or a rejected JWT.
+    logger.debug('[cs-socket] ✗ connect_error', { message: err.message, name: err.name });
+  });
+  shared.io.on('error', (err: Error) => {
+    logger.debug('[cs-socket] ✗ io error', { message: err.message });
+  });
+  shared.io.on('reconnect_attempt', (n: number) => {
+    logger.debug('[cs-socket] … reconnect_attempt', { attempt: n });
+  });
+  shared.io.on('reconnect_failed', () => {
+    logger.debug('[cs-socket] ✗ reconnect_failed (gave up)');
+  });
+  bindListeners(shared);
+  return shared;
+};
+
 /**
- * Subscribes to `response:group:{id}` + `status:group:{id}` on the `/casestudy`
- * namespace. Pass `groupId = null` to stay disconnected (individual/solo phases, ended
- * case studies). Disconnects on unmount, when groupId clears, and on app background;
- * reconnects and re-subscribes to BOTH rooms on foreground.
+ * Subscribes the group's transcript rooms on the `/casestudy` namespace, and — when
+ * `presenceActive` is true (i.e. the student is ON the group chat page) — the
+ * `presence:group:{id}` room that drives the green dots.
+ *
+ * Pass `groupId = null` to subscribe nothing (individual/solo phases, ended case studies).
+ * The connection itself is an app-wide singleton and is never torn down here; unmounting
+ * only unsubscribes rooms. The app is deliberately NOT disconnected on background.
  */
-export function useCaseStudySocket(groupId: number | null, callbacks: Callbacks): void {
+export function useCaseStudySocket(
+  groupId: number | null,
+  callbacks: Callbacks,
+  presenceActive = false,
+): void {
   const cbRef = useRef(callbacks);
   cbRef.current = callbacks;
+  // Read inside the connect handler without making it a dependency (re-subscribing on every
+  // phase flip would tear the listeners down mid-chat).
+  const presenceRef = useRef(presenceActive);
+  presenceRef.current = presenceActive;
 
   useEffect(() => {
-    // Diagnostic: log every time the gate is evaluated so it's obvious WHY the socket
-    // did or didn't connect (the #1 reason for "no logs at all" is groupId === null,
-    // which used to return silently).
+    // Diagnostic: log every time the gate is evaluated so it's obvious WHY nothing was
+    // subscribed (the #1 reason for "no logs at all" is groupId === null).
     if (!groupId) {
       logger.debug('[cs-socket] SKIP — no groupId (not in group phase yet)', { groupId });
       return undefined;
     }
 
-    // Subscribe to every group room we care about. Driven by an array (not a fixed pair)
-    // so adding a room is one line and the CONNECTING/subscribe logs stay in sync:
     //   • response:group — AI replies (and ai_involved:false member echoes)
     //   • message:group  — teammate normal (non-AI) messages
     //   • status:group   — member phase-status changes
@@ -124,90 +249,75 @@ export function useCaseStudySocket(groupId: number | null, callbacks: Callbacks)
       `message:group:${groupId}`,
       `status:group:${groupId}`,
     ];
-    const url = `${SOCKET_BASE}${NAMESPACE}`;
+    const presenceRoom = `presence:group:${groupId}`;
+    let cancelled = false;
+    let socket: Socket | null = null;
 
-    logger.debug('[cs-socket] CONNECTING →', {
-      url,
-      path: SOCKET_PATH,
-      namespace: NAMESPACE,
-      rooms,
-      groupId,
-    });
-
-    const socket: Socket = io(url, {
-      path: SOCKET_PATH,
-      transports: ['websocket'], // RN has no HTTP-polling fallback
-      reconnection: true,
-      reconnectionAttempts: 5,
-      reconnectionDelay: 500,
-      timeout: 10000,
-    });
-
-    const subscribe = (): void => {
-      logger.debug('[cs-socket] → subscribe', { rooms });
-      rooms.forEach((room) => socket.emit('subscribe', { room }));
+    // Re-subscribing on EVERY connect (initial AND reconnect) is mandatory — the server
+    // drops room membership when a socket drops.
+    const subscribeAll = (s: Socket): void => {
+      logger.debug('[cs-socket] → subscribe', { rooms, presence: presenceRef.current });
+      rooms.forEach((room) => s.emit('subscribe', { room }));
+      if (presenceRef.current) s.emit('subscribe', { room: presenceRoom });
     };
 
-    // SINGLE inbound pipe. onAny fires for EVERY server event (all except the reserved
-    // lifecycle events — connect/disconnect/connect_error — handled separately below), so
-    // we both LOG and DISPATCH here. Routing from onAny guarantees that anything which
-    // shows up in the logs is also handled: an event can never be logged-but-dropped
-    // because a named .on(name) handler failed to match. socket.io delivers the emit's
-    // payload as the first arg; the others (if any) are kept in the log.
-    socket.onAny((event: string, ...args: unknown[]) => {
-      logger.debug('[cs-socket] ◀ event', { event, payload: args });
-      const data = args[0];
-      logger.debug('[cs-socket] ◀ print data', { data });
-      if (event === 'response') {
-        // AI reply (ai_involved: true) + credits.
-        cbRef.current.onGroupResponse(data as GroupResponsePayload);
-      } else if (event === 'message') {
-        // A teammate's normal (non-AI) group message: { student_id, text, group_id }.
-        cbRef.current.onGroupMessage?.(data as GroupMessagePayload);
-      } else if (event === 'status') {
-        // A member's phase status changed (e.g. individual_completed / group_submitted).
-        cbRef.current.onMemberStatus?.(data as MemberStatusPayload);
-      }
-    });
-
-    socket.on('connect', () => {
-      logger.debug('[cs-socket] ✓ CONNECTED', { id: socket.id, groupId });
-      subscribe();
-      cbRef.current.onConnect?.();
-    });
-    socket.on('connect_error', (err: Error) => {
-      // The most useful failure log — wrong host/path/namespace or TLS issues land here.
-      logger.debug('[cs-socket] ✗ connect_error', { message: err.message, name: err.name });
-    });
-    socket.io.on('error', (err: Error) => {
-      logger.debug('[cs-socket] ✗ io error', { message: err.message });
-    });
-    socket.io.on('reconnect_attempt', (n: number) => {
-      logger.debug('[cs-socket] … reconnect_attempt', { attempt: n });
-    });
-    socket.io.on('reconnect_failed', () => {
-      logger.debug('[cs-socket] ✗ reconnect_failed (gave up)');
-    });
-    socket.on('disconnect', (reason: string) => {
-      logger.debug('[cs-socket] ✗ disconnect', { reason });
-      cbRef.current.onDisconnect?.();
-    });
-
-    const onAppState = (next: AppStateStatus): void => {
-      logger.debug('[cs-socket] appstate', { next, connected: socket.connected });
-      if (next === 'active') {
-        if (!socket.connected) socket.connect(); // 'connect' handler re-subscribes both rooms
-      } else {
-        socket.disconnect();
-      }
+    // Dispatch target for the ONE bound listener set. Always read through cbRef so the
+    // handler never closes over a stale render's callbacks.
+    const dispatch: Callbacks = {
+      onGroupResponse: (d) => cbRef.current.onGroupResponse(d),
+      onGroupMessage: (d) => cbRef.current.onGroupMessage?.(d),
+      onMemberStatus: (d) => cbRef.current.onMemberStatus?.(d),
+      onPresence: (d) => cbRef.current.onPresence?.(d),
+      onConnect: () => cbRef.current.onConnect?.(),
+      onDisconnect: () => cbRef.current.onDisconnect?.(),
     };
-    const appSub = AppState.addEventListener('change', onAppState);
+
+    void (async () => {
+      // Same access token the REST client sends as `Authorization: Bearer <token>`.
+      const tokens = await tokenStorage.getTokens();
+      if (cancelled) return;
+      const s = ensureSocket(tokens?.accessToken ?? null);
+      socket = s;
+      // Claim the singleton's listener slots for THIS screen (listeners themselves were
+      // bound once, when the socket was created).
+      activeCb = dispatch;
+      activeSubscribe = () => subscribeAll(s);
+      // Already connected (socket outlives screens) → 'connect' won't fire again, so
+      // subscribe right away.
+      if (s.connected) subscribeAll(s);
+    })();
 
     return () => {
-      logger.debug('[cs-socket] cleanup — disconnecting', { groupId });
-      appSub.remove();
-      socket.removeAllListeners();
-      socket.disconnect();
+      cancelled = true;
+      if (!socket) return;
+      logger.debug('[cs-socket] cleanup — unsubscribing rooms', { groupId });
+      rooms.forEach((room) => socket?.emit('unsubscribe', { room }));
+      // Drops this student's presence ref-count → their dot turns off for everyone else.
+      if (presenceRef.current) socket.emit('unsubscribe', { room: presenceRoom });
+      // Release the slots ONLY if this screen still owns them — a remount can claim them
+      // before the previous screen's cleanup runs, and clearing blindly would silence the
+      // new screen (events would arrive and be dropped: the exact "logs but no UI update").
+      if (activeCb === dispatch) {
+        activeCb = null;
+        activeSubscribe = null;
+      }
     };
   }, [groupId]);
+
+  // Presence toggles WITHOUT re-subscribing the transcript rooms: entering the group chat
+  // joins `presence:group:{id}`, leaving it (while staying in the app) leaves it. A duplicate
+  // join is harmless — the server de-dupes per socket (spec §5.4).
+  useEffect(() => {
+    if (!groupId || !shared) return undefined;
+    const room = `presence:group:${groupId}`;
+    const s = shared;
+    if (presenceActive) {
+      logger.debug('[cs-socket] → presence subscribe', { room });
+      s.emit('subscribe', { room });
+    } else {
+      logger.debug('[cs-socket] → presence unsubscribe', { room });
+      s.emit('unsubscribe', { room });
+    }
+    return undefined;
+  }, [groupId, presenceActive]);
 }

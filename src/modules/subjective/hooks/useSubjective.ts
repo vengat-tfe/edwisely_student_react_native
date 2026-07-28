@@ -94,25 +94,40 @@ export const useUpdateTimeSpent = () =>
     meta: { silent: true },
   });
 
-/** POST submitSubjectiveTestQuestion — per-Q submit (surfaces errors). */
+/** Retry TRANSIENT failures a couple of times before surfacing the error — covers a flaky
+ *  mobile connection momentarily dropping a submit (the "trouble reaching the server" toast).
+ *  Retries: 5xx server, plus network / timeout (no-response). NOT offline (already aborted
+ *  upstream — would just fail again) and NOT 4xx validation (a real client error). */
+const retryTransient = (failureCount: number, error: unknown): boolean =>
+  failureCount < 2 &&
+  error instanceof ApiError &&
+  (error.kind === 'server' || error.kind === 'network' || error.kind === 'timeout');
+// Back off between retries so the connection has a moment to recover (0.8s, 1.6s).
+const retryTransientDelay = (attempt: number): number => 800 * 2 ** attempt;
+
+/** POST submitSubjectiveTestQuestion — per-Q submit. Silent: the SCREEN owns the failure UX
+ *  (400 = similar-answer / conflict detection) so it can title the alert "Alert" and, crucially,
+ *  KEEP the student on the conflicting question / BLOCK a manual submit — the global popup would
+ *  fire after the fact and can't stop the submission. */
 export const useSubmitQuestion = () =>
   useMutation({
     mutationFn: (input: SubmitQuestionInput) => subjectiveApi.submitQuestion(input),
-    // The first submit for a question can 500 while the backend warms the eval
-    // session — retry once on a server error so the student doesn't have to tap
-    // twice. 204/400 (validation) are NOT retried.
-    retry: (failureCount, error) =>
-      failureCount < 1 && error instanceof ApiError && error.kind === 'server',
-    retryDelay: 700,
+    // The first submit can 500 while the backend warms the eval session, and mobile data can
+    // blip — retry transient failures so the student doesn't hit "trouble reaching the server".
+    // 204/400 (validation) are NOT retried.
+    retry: retryTransient,
+    retryDelay: retryTransientDelay,
+    meta: { silent: true },
   });
 
-/** POST uploadSubjectiveAnswerSheet — bulk single-file upload (surfaces errors). */
+/** POST uploadSubjectiveAnswerSheet — bulk single-file upload. Silent for the same reason as
+ *  useSubmitQuestion: the screen shows the failure as an "Alert" and stops before finalizing. */
 export const useUploadAnswerSheet = () =>
   useMutation({
     mutationFn: (input: UploadSheetInput) => subjectiveApi.uploadAnswerSheet(input),
-    retry: (failureCount, error) =>
-      failureCount < 1 && error instanceof ApiError && error.kind === 'server',
-    retryDelay: 700,
+    retry: retryTransient,
+    retryDelay: retryTransientDelay,
+    meta: { silent: true },
   });
 
 /** POST recordProctorAction — log a tab-switch / full-screen event; returns the
@@ -134,5 +149,9 @@ export const useSubmitTest = () =>
   useMutation({
     mutationFn: (vars: { questionnaireId: number; submissionType: SubmissionTypeValue }) =>
       subjectiveApi.submitTest(vars.questionnaireId, vars.submissionType),
+    // Final submit is critical — retry transient network/timeout/5xx so a mobile blip doesn't
+    // fail the whole submission with "trouble reaching the server".
+    retry: retryTransient,
+    retryDelay: retryTransientDelay,
     meta: { silent: true },
   });

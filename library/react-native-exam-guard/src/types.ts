@@ -39,7 +39,13 @@ export type ViolationType =
   | 'MOCK_LOCATION_DETECTED'
   | 'APP_CLONER_DETECTED'
   | 'HOTSPOT_SHARING_DETECTED'
-  | 'WIFI_DISABLED_DURING_EXAM';
+  | 'WIFI_DISABLED_DURING_EXAM'
+  | 'EMULATOR_DETECTED'
+  | 'APP_INTEGRITY_COMPROMISED'
+  | 'VOIP_CALL_DETECTED'
+  /** The kiosk lockdown is no longer in force (unpinned / Device Admin revoked / Guided
+   *  Access ended). Carries the specific `reason` in metadata — see LockdownLostReason. */
+  | 'KIOSK_DISABLED';
 
 export interface Violation {
   id: string;
@@ -70,6 +76,15 @@ export interface ViolationReport {
   summary: string;
 }
 
+/** Why the exam lockdown stopped being in force.
+ *  • `UNPINNED`          — Android: student left screen-pinning; Device Admin still granted,
+ *                          so the guard re-pins automatically (informational).
+ *  • `DEVICE_ADMIN_OFF`  — Android: admin revoked, so it CANNOT be re-pinned until the student
+ *                          grants it again (call `requestExamAdmin()`).
+ *  • `GUIDED_ACCESS_OFF` — iOS: Guided Access ended. The OS gives apps no way to restart it —
+ *                          the student must re-enable it (instruction only). */
+export type LockdownLostReason = 'UNPINNED' | 'DEVICE_ADMIN_OFF' | 'GUIDED_ACCESS_OFF';
+
 export interface ExamGuardConfig {
   /** Apps considered suspicious (AI assistants, browsers, etc.) */
   blockedApps?: string[];
@@ -81,8 +96,45 @@ export interface ExamGuardConfig {
   backgroundGracePeriodMs?: number;
   /** Auto-submit if violation count exceeds this */
   autoSubmitOnViolations?: number;
+  /**
+   * SHA-256 hashes (lowercase hex) of the signing certificate(s) your app was
+   * built with — Android only. When set, IntegrityGuard flags
+   * APP_INTEGRITY_COMPROMISED if the installed app's actual signature doesn't
+   * match any of these, which catches a repackaged/tampered APK. Get yours via
+   * `ExamGuardNative.getAppSignatureHashes()` on a build signed with your real
+   * release key. Omit to skip this check.
+   */
+  expectedSignatureHashes?: string[];
+  /**
+   * Auto-reject incoming cellular calls during the exam — Android only, and
+   * only takes effect once the student has granted your app the "Caller ID &
+   * spam app" role (see `ExamGuardNative.requestCallScreeningRole()`/
+   * `isCallScreeningRoleGranted()`). Defaults to true; set false to keep
+   * detect-and-flag-only behavior even when the role is granted.
+   */
+  autoRejectIncomingCalls?: boolean;
   /** Called whenever a new violation is detected */
   onViolation?: (violation: Violation) => void;
+  /** The lockdown is no longer in force. Fired ONCE per episode (not every re-check) and
+   *  again only after it has been restored. Android `UNPINNED` self-heals (the guard re-pins
+   *  immediately); `DEVICE_ADMIN_OFF` / `GUIDED_ACCESS_OFF` need the student to act, so the
+   *  host app should block the exam UI and prompt. */
+  onLockdownLost?: (reason: LockdownLostReason) => void;
+  /** The lockdown is back in force (re-pinned / Guided Access re-enabled) — drop any
+   *  blocking UI shown for `onLockdownLost`. */
+  onLockdownRestored?: () => void;
+  /** Return true while the exam is submitting / navigating away. The kiosk guard then skips
+   *  re-pinning: on a non-Device-Owner device startLockTask() raises the system
+   *  "Screen pinning → Got it" prompt, and a prompt confirmed AFTER the exam ends would pin
+   *  the student on whatever screen came next. */
+  isExamEnding?: () => boolean;
+  /** true ⇒ engage everything EXCEPT the kiosk lock (no screen-pinning, no re-pin, no
+   *  lockdown-lost prompts). For open-book / relaxed tests. Screenshot-blocking still applies. */
+  disableKiosk?: boolean;
+  /** Every telephony state change (Android, needs READ_PHONE_STATE). RINGING/OFFHOOK = a call
+   *  is present; IDLE = it ended (declined or hung up). Lets the host BLUR the exam while a call
+   *  is active and clear the blur on IDLE. Fires in addition to the PHONE_CALL_DETECTED violation. */
+  onCallStateChange?: (state: 'RINGING' | 'OFFHOOK' | 'IDLE') => void;
   /** Called when exam is force-submitted due to violations */
   onForceSubmit?: (report: ViolationReport) => void;
 }
@@ -155,4 +207,8 @@ export const SEVERITY_MAP: Record<ViolationType, ViolationSeverity> = {
   APP_CLONER_DETECTED: 'critical',
   HOTSPOT_SHARING_DETECTED: 'medium',
   WIFI_DISABLED_DURING_EXAM: 'medium',
+  EMULATOR_DETECTED: 'critical',
+  APP_INTEGRITY_COMPROMISED: 'critical',
+  VOIP_CALL_DETECTED: 'high',
+  KIOSK_DISABLED: 'critical',
 };

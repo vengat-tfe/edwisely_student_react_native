@@ -72,7 +72,8 @@ export const Ring = ({
 }): JSX.Element => {
   const r = (size - stroke) / 2;
   const circ = 2 * Math.PI * r;
-  const off = circ - (Math.min(100, Math.max(0, value)) / 100) * circ;
+  const pct = Math.min(100, Math.max(0, value));
+  const off = circ - (pct / 100) * circ;
   return (
     <View style={{ width: size, height: size }}>
       <Svg width={size} height={size}>
@@ -85,17 +86,22 @@ export const Ring = ({
             stroke={track}
             strokeWidth={stroke}
           />
-          <Circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke={color}
-            strokeWidth={stroke}
-            strokeDasharray={`${circ}`}
-            strokeDashoffset={off}
-            strokeLinecap="round"
-          />
+          {/* At 0% the arc is a ZERO-LENGTH dash. Skipped entirely rather than drawn, because
+              `strokeLinecap="round"` renders a zero-length dash as a stray round dot on Android
+              while iOS draws nothing — so at 0% only the track shows, identically on both. */}
+          {pct > 0 ? (
+            <Circle
+              cx={size / 2}
+              cy={size / 2}
+              r={r}
+              fill="none"
+              stroke={color}
+              strokeWidth={stroke}
+              strokeDasharray={`${circ}`}
+              strokeDashoffset={off}
+              strokeLinecap="round"
+            />
+          ) : null}
         </G>
       </Svg>
       <View style={[StyleSheet.absoluteFill, styles.center]}>{children}</View>

@@ -423,12 +423,42 @@ function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo
       label: 'Scheduled',
     };
   }
+  if (end && (a.status === 'awaiting_results' || a.status === 'completed')) {
+    // No eyebrow label — a single line like web (the "ENDED" header read as "two ended").
+    // Relative day words ("Today"/"Yesterday") read lower-case in the "closes/ended" clause.
+    const rel = (dt: Date): string => {
+      const l = dayLabel(dt);
+      return l === 'Today' || l === 'Yesterday' || l === 'Tomorrow' ? l.toLowerCase() : l;
+    };
+    // Case Studies show the full window ("Starts … · closes …") with NO score, matching web. The
+    // mobile card is narrower than the web, so the verbose "…at…today at…" wrapped to two lines —
+    // drop the "at" and the repeated day (shown once) to keep it on ONE line. Spanning days still
+    // label the close day.
+    if (a.featureId === 34 && start) {
+      const sameDay = startOfDay(start) === startOfDay(end);
+      return {
+        text: sameDay
+          ? `Starts ${dayLabel(start)} ${time24(start)} · closes ${time24(end)}`
+          : `Starts ${dayLabel(start)} ${time24(start)} · closes ${rel(end)} ${time24(end)}`,
+        fg: T.muted,
+        bg: T.surfaceAlt,
+        label: '',
+      };
+    }
+    // Other assessments — WHEN it closed, plus the score once graded AND results are released.
+    const pct = a.graded && a.resultsReleased ? a.scorePercentage : null;
+    const scored = pct != null ? ` · scored ${Math.round(pct)}%` : '';
+    return {
+      text: `Ended ${rel(end)} at ${time24(end)}${scored}`,
+      fg: T.muted,
+      bg: T.surfaceAlt,
+      label: '',
+    };
+  }
   return null;
 }
 
 /* ───────────────────────── Faculty activity card ───────────────────────── */
-// Features that never have a question count: Announcements (26), Projects (27), Case Studies (34).
-const NO_QUESTION_FEATURES = new Set([26, 27, 34]);
 
 // A notification's priority warrants the "IMPORTANT" badge when it's SET and not an explicit
 // low/normal level. Backend sends 1 (high) / 0 (normal); robust to string forms too (high/urgent).
@@ -454,28 +484,27 @@ export function FacultyActivity({
   const fm = featureMeta(a.featureId);
   const tone = toneOf(fm.tone);
   const Ic = Icon[fm.icon];
-  // The pill follows the ACTIVITY phase, EXCEPT student-derived states: "Submitted" (turned in,
-  // results not out), "Unattempted" (missed it) and "Graded" (results out). "Submitted" shows
-  // even while the activity is still open ("Open · closes …") — matches web.
-  // Projects are exempt: a completed project always reads "Completed" (never "Unattempted")
-  // and stays openable for its final state/feedback (see the actionable override below).
-  const submittedState = a.submitted && !a.graded && !a.resultsReleased;
+  // The pill follows the ACTIVITY phase, EXCEPT student-derived states. Priority: Unattempted →
+  // Graded → Submitted → activity phase. Details:
+  //  • "Graded" needs results ACTUALLY released — a backend `graded:true` while results are still
+  //    unreleased (results_released:0) isn't visible to the student, so it's NOT "Graded" yet.
+  //  • "Submitted" is a WHILE-OPEN reassurance ("your work is in"), so it shows only while the
+  //    activity is 'ongoing'. Once the window ends the pill falls through to the activity phase
+  //    ("Awaiting Results" / "Completed") until results release flips it to "Graded".
+  // Projects (27) run through this SAME path — backend status pill + backend button only.
+  const gradedState = a.graded && a.resultsReleased;
+  const submittedState = a.submitted && !gradedState && a.status === 'ongoing';
   // Window closed (completed OR awaiting_results) and the student never attempted → "Unattempted",
   // and NO action button. This wins over the activity's own "Completed"/"Graded" state and over a
   // stray backend `view_results` button (an unattempted student has no result to view). A student
   // who DID attempt/submit, or one the activity was reopened for, is excluded (they keep their
-  // real state + button). Projects (27) are exempt — always "Completed" and stay openable.
+  // real state + button).
   const notAttempted =
     !a.attempted &&
     !a.submitted &&
     !a.reopened &&
     (a.buttonPhase == null || a.buttonPhase === 'view_results') &&
-    (a.status === 'completed' || a.status === 'awaiting_results') &&
-    a.featureId !== 27;
-  // Projects: the backend's "Awaiting Results" phase reads as "Completed" on the wall — the
-  // student's work is done (grading happens later), so the pill shows a settled "Completed"
-  // instead of "Awaiting Results". Display-only; the real activity_phase is unchanged.
-  const projectDone = a.featureId === 27 && a.status === 'awaiting_results';
+    (a.status === 'completed' || a.status === 'awaiting_results');
   // No "add to planner" (+) once the student has submitted — planning a done activity is
   // pointless. Uses the raw `submitted` flag so the + drops even if a CTA (e.g. View
   // Results) is present.
@@ -548,29 +577,13 @@ export function FacultyActivity({
     : time;
   const displayShowStatus = csSel ? csSel.show : showStatus;
 
-  const metaBits: { icon: IconName; text: string }[] = [];
-  if (a.mins != null) metaBits.push({ icon: 'clock', text: `${a.mins} min` });
-  // Question count only for question-based assessments. Case Studies (34), Projects (27) and
-  // Announcements (26) have no questions, and a 0 count ("0 Qs") should never render.
-  if (a.questions != null && a.questions > 0 && !NO_QUESTION_FEATURES.has(a.featureId))
-    metaBits.push({ icon: 'docs', text: `${a.questions} Qs` });
-
   // In the open selection window the button is "Open" (actionable → navigate to the picker);
-  // otherwise the normal navigating actions style as primary. Projects (27) always read
-  // "Open" — the detail screen owns start/resume/view, so the wall CTA is a single "Open"
-  // regardless of the backend button_phase_label (Start Test / Resume Test).
-  const displayAction = csSel?.open || a.featureId === 27 ? 'Open' : a.action;
+  // otherwise the button carries the backend CTA (Start Test / Resume Test / View Results).
+  const displayAction = csSel?.open ? 'Open' : a.action;
   // Tappable only when the backend gave a button_phase (Start/Resume/View Results), or the
-  // case-study selection window is open. A Project is ALWAYS openable regardless of phase
-  // (open / awaiting_results / completed) — a project card may carry no backend button_phase,
-  // but its detail screen always shows the current state (group/mentor, submissions,
-  // feedback/grade). The CTA reads "Open" (displayAction) and loads get_project_details.
-  const projectOpenable = a.featureId === 27;
-  // An unattempted student gets no CTA (no "View Results" to view) — the card is just the
-  // "Unattempted" pill.
-  const actionable = csSel
-    ? csSel.open
-    : (a.buttonPhase != null || projectOpenable) && !notAttempted;
+  // case-study selection window is open. An unattempted student gets no CTA (no "View Results"
+  // to view) — the card is just the "Unattempted" pill.
+  const actionable = csSel ? csSel.open : a.buttonPhase != null && !notAttempted;
   const actionTone = actionable ? PRIMARY : T.surfaceAlt;
   const actionColor = actionable ? inkOn(PRIMARY) : T.muted;
 
@@ -659,26 +672,22 @@ export function FacultyActivity({
                 ? csSel.statusPhase
                 : notAttempted
                   ? 'not_attempted'
-                  : a.graded
+                  : gradedState
                     ? 'graded'
                     : submittedState
                       ? 'submitted'
-                      : projectDone
-                        ? 'completed'
-                        : a.status
+                      : a.status
             }
             label={
               csSel
                 ? csSel.statusLabel
                 : notAttempted
                   ? 'Unattempted'
-                  : a.graded
+                  : gradedState
                     ? 'Graded'
                     : submittedState
                       ? a.studentPhaseLabel || 'Submitted'
-                      : projectDone
-                        ? 'Completed'
-                        : a.phaseLabel
+                      : a.phaseLabel
             }
           />
         ) : null}
@@ -693,7 +702,9 @@ export function FacultyActivity({
             <Icon.clock size={15} color={displayTime.fg} />
           )}
           <View style={styles.flex1}>
-            <Text style={[styles.timeLabel, { color: displayTime.fg }]}>{displayTime.label}</Text>
+            {displayTime.label ? (
+              <Text style={[styles.timeLabel, { color: displayTime.fg }]}>{displayTime.label}</Text>
+            ) : null}
             <Text style={[styles.timeText, { color: displayTime.fg }]}>{displayTime.text}</Text>
           </View>
         </View>
@@ -702,17 +713,8 @@ export function FacultyActivity({
       {/* meta + actions */}
       <View style={styles.metaRow}>
         <View style={styles.metaLeft}>
-          {metaBits.map((b) => {
-            const BIc = Icon[b.icon];
-            return (
-              <View key={b.text} style={styles.metaChip}>
-                <BIc size={10} color={T.mutedSoft} />
-                <Text style={styles.metaChipText}>{b.text}</Text>
-              </View>
-            );
-          })}
-          {/* Faculty name follows the meta chips inline (per design); truncates so a long name
-              doesn't break the row. */}
+          {/* Only the faculty name in the meta row — duration ("30 min") and question count
+              ("3 Qs") are intentionally not shown on the wall (matches web). */}
           <View style={styles.fromWrap}>
             <Icon.user size={11} color={T.mutedSoft} />
             <Text style={styles.fromText} numberOfLines={1}>
@@ -1042,16 +1044,6 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     minWidth: 0,
   },
-  metaChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: T.surfaceAlt,
-    paddingVertical: 2,
-    paddingHorizontal: 8,
-    borderRadius: 6,
-  },
-  metaChipText: { fontSize: 10.5, fontFamily: FONTS.monoMedium, color: T.muted },
   fromWrap: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1, minWidth: 0 },
   fromText: { fontSize: 10.5, color: T.mutedSoft, flexShrink: 1 },
   actions: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 7 },

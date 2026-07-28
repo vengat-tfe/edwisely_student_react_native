@@ -59,6 +59,12 @@ export const PracticePlayer = ({
   const fail = useCallback(
     (e: unknown): void => {
       if (isOfflineError(e)) {
+        // SC-18: the network dropped mid-test. Previously we exited silently, so the
+        // student saw the test vanish with no explanation. Tell them clearly. Answers
+        // already submitted this set are logged server-side; the adaptive engine has no
+        // resume endpoint, so re-entry starts a fresh set (full progress-resume needs
+        // backend support — see API dependency).
+        showAlert('Connection lost — check your internet and try again.');
         onClose(startedRef.current);
         return;
       }

@@ -20,4 +20,10 @@ config.resolver.extraNodeModules = {
   'react-native': path.resolve(__dirname, 'node_modules/react-native'),
 };
 
+// SDK 53 / RN 0.79 enable Metro "package.json exports" resolution by default, which breaks deep
+// subpath imports whose package `exports` map doesn't list them — e.g. @react-native-firebase
+// requiring `promise/setimmediate/rejection-tracking` (the file exists on disk; only the exports
+// map hides it). Revert to classic node_modules resolution to match how this app was built.
+config.resolver.unstable_enablePackageExports = false;
+
 module.exports = config;

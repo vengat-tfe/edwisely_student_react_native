@@ -25,17 +25,35 @@ const KATEX = 'https://cdn.jsdelivr.net/npm/katex@0.16.9/dist';
 export const isRichContent = (s: string | null | undefined): boolean =>
   !!s && (/<[a-z!/][\s\S]*?>/i.test(s) || /\$[^$]+\$/.test(s) || /\\\(|\\\[/.test(s));
 
-/** Drop scripts/styles/links from faculty HTML before we inject it as innerHTML. */
+/** Drop scripts/styles/links from faculty HTML before we inject it as innerHTML, then trim any
+ *  trailing blank markup. Faculty HTML often ends with an empty `<p></p>` / `<p>&nbsp;</p>` / `<br>`;
+ *  those still generate a line box, so the auto-height WebView measures a phantom extra line and
+ *  the block (e.g. an option row) renders taller than its visible text. */
 const sanitize = (html: string): string =>
   html
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<link[^>]*>/gi, '');
+    .replace(/<link[^>]*>/gi, '')
+    .replace(/(?:\s|&nbsp;|<br\s*\/?>|<p[^>]*>(?:\s|&nbsp;|<br\s*\/?>)*<\/p>)+$/gi, '');
+
+/** Hard-blocks text selection/copy inside the WebView (proctoring `disable_copy_paste`).
+ *  Belt-and-braces: the wrapper is usually pointerEvents:'none' already, but that's a RN-side
+ *  guard — this stops selection even if touches DO reach the page (pointerless={false}, or a
+ *  platform quirk). CSS kills the long-press callout + selection; the listeners kill the
+ *  context menu and any copy/cut/drag that still gets through. */
+const NO_SELECT_CSS = `
+  #c,#c *{-webkit-user-select:none!important;user-select:none!important;
+          -webkit-touch-callout:none!important;}`;
+const NO_SELECT_JS = `
+    ['contextmenu','selectstart','copy','cut','dragstart','longpress'].forEach(function(t){
+      document.addEventListener(t,function(e){e.preventDefault();return false;},true);
+    });`;
 
 const buildHtml = (
   value: string,
   color: string,
   fontSize: number,
+  selectable: boolean,
 ): string => `<!DOCTYPE html><html><head>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -48,7 +66,15 @@ const buildHtml = (
   #c{color:${color};font-size:${fontSize}px;line-height:1.5;
      font-family:'Inter',-apple-system,Roboto,'Segoe UI',sans-serif;word-wrap:break-word;overflow-wrap:anywhere;}
   #c img{max-width:100%;height:auto;} #c p{margin:0 0 6px;} #c :last-child{margin-bottom:0;}
-  .katex{font-size:1.02em;}
+  /* Code blocks default to white-space:pre, which NEVER wraps — long lines then overflow the
+     fixed-width WebView (scrollEnabled={false}) and get clipped off the right edge. pre-wrap
+     keeps the indentation but lets lines wrap; overflow-wrap/word-break catch unbroken tokens. */
+  #c pre,#c code{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;}
+  #c pre{margin:0 0 6px;max-width:100%;}
+  /* Belt-and-braces for the same phantom-line problem sanitize() trims: an empty block or a
+     trailing <br> still reserves a line box, inflating the measured height. */
+  #c p:empty,#c div:empty,#c br:last-child{display:none;}
+  .katex{font-size:1.02em;}${selectable ? '' : NO_SELECT_CSS}
 </style></head>
 <body>
   <div id="c">${sanitize(value)}</div>
@@ -61,7 +87,7 @@ const buildHtml = (
       try{Array.prototype.forEach.call(c.getElementsByTagName('img'),function(im){im.onload=post;im.onerror=post;});}catch(e){}
       post();setTimeout(post,250);setTimeout(post,700);
     }
-    window.addEventListener('load',go);
+    window.addEventListener('load',go);${selectable ? '' : NO_SELECT_JS}
   </script>
 </body></html>`;
 
@@ -71,6 +97,8 @@ export interface RichTextProps {
   fontSize?: number;
   /** When true (default) the WebView ignores touches so a parent Touchable wins. */
   pointerless?: boolean;
+  /** false ⇒ text can't be selected/copied inside the WebView (proctoring disable_copy_paste). */
+  selectable?: boolean;
 }
 
 export const RichText = ({
@@ -78,10 +106,14 @@ export const RichText = ({
   color = T.ink,
   fontSize = 14.5,
   pointerless = true,
+  selectable = true,
 }: RichTextProps): JSX.Element => {
   const minH = Math.round(fontSize * 1.6);
   const [height, setHeight] = useState(minH);
-  const html = useMemo(() => buildHtml(value, color, fontSize), [value, color, fontSize]);
+  const html = useMemo(
+    () => buildHtml(value, color, fontSize, selectable),
+    [value, color, fontSize, selectable],
+  );
 
   const onMessage = (e: WebViewMessageEvent): void => {
     const h = Number(e.nativeEvent.data);

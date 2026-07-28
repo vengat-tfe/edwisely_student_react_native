@@ -1,0 +1,52 @@
+import { NativeModules, Platform } from 'react-native';
+
+const { ExamGuardNative } = NativeModules;
+
+/**
+ * Is Do Not Disturb / notification-policy access currently granted? (Android only.)
+ * Used to RE-CHECK mid-exam whether the student has revoked it. iOS → always true (no such
+ * concept; pre-flight never gates DND there).
+ */
+export async function isDndAccessGranted(): Promise<boolean> {
+  if (Platform.OS !== 'android') return true;
+  try {
+    return !!(await (
+      ExamGuardNative as { isNotificationPolicyAccessGranted?: () => Promise<boolean> } | undefined
+    )?.isNotificationPolicyAccessGranted?.());
+  } catch {
+    return true; // can't determine → don't false-alarm
+  }
+}
+
+/**
+ * Open the system Do Not Disturb / Notification-Policy access screen so the student can
+ * grant it (Android only). With it, CallDetectionGuard can fully silence incoming calls
+ * during the exam instead of leaving them on vibrate. Re-run `runPreFlightCheck()` after the
+ * user returns; `DND_ACCESS_MISSING` then clears.
+ *
+ * iOS: **no-op** — there is no equivalent concept, and pre-flight never raises this failure
+ * on iOS (the DND check is Android-gated).
+ */
+export function requestDndAccess(): void {
+  if (Platform.OS === 'android') {
+    (
+      ExamGuardNative as { requestNotificationPolicyAccess?: () => void } | undefined
+    )?.requestNotificationPolicyAccess?.();
+  }
+}
+
+/**
+ * Fire the system call-screening role request (Android only) so incoming cellular calls can be
+ * auto-rejected during the exam. It's a one-time OS prompt; the student picks this app as the
+ * "Caller ID & spam app". Re-run `runPreFlightCheck()` after; `CALL_SCREENING_ROLE_MISSING`
+ * then clears.
+ *
+ * iOS: **no-op** — no such role, and pre-flight never raises this failure on iOS.
+ */
+export function requestCallScreeningRole(): void {
+  if (Platform.OS === 'android') {
+    (
+      ExamGuardNative as { requestCallScreeningRole?: () => void } | undefined
+    )?.requestCallScreeningRole?.();
+  }
+}

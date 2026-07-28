@@ -256,7 +256,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   pageTitle: { fontFamily: FONTS.serif, fontSize: 23, color: T.ink, lineHeight: 26 },
-  pageSub: { fontSize: 11.5, color: T.muted, marginTop: 2, lineHeight: 16 },
+  pageSub: { fontFamily: FONTS.sans, fontSize: 11.5, color: T.muted, marginTop: 2, lineHeight: 16 },
   secHead: { flexDirection: 'row', alignItems: 'baseline', gap: 7, marginBottom: 10 },
   secLabel: { fontFamily: FONTS.sansBold, fontSize: 14, color: T.ink },
   secEyebrow: { fontFamily: FONTS.mono, fontSize: 10.5, color: T.mutedSoft, letterSpacing: 0.4 },

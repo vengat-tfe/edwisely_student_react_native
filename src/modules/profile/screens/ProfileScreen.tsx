@@ -23,6 +23,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 
 import { Skeleton, Touchable } from '@core/components';
+import { useFeature } from '@core/hooks';
 import { ensureOnline, showAlert, showToast } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
@@ -340,6 +341,7 @@ const HeroBg = ({ width, height }: { width: number; height: number }): JSX.Eleme
 export const ProfileScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
+  const attendanceOn = useFeature('attendance');
   const { data, isFetching } = useProfile();
   const { data: allLangs } = useAllLanguages();
   const languageOptions = useMemo<string[]>(
@@ -1041,10 +1043,15 @@ export const ProfileScreen = (): JSX.Element => {
   const heroStats = [
     { v: ac.cgpa ? String(ac.cgpa) : '—', l: 'CGPA' },
     { v: ac.points != null ? String(ac.points) : '—', l: 'Points' },
-    {
-      v: P.attendance && P.attendance.overall != null ? P.attendance.overall + '%' : '—',
-      l: 'Attend',
-    },
+    // Attendance stat only when the feature is enabled (runtime + brand gate).
+    ...(attendanceOn
+      ? [
+          {
+            v: P.attendance && P.attendance.overall != null ? P.attendance.overall + '%' : '—',
+            l: 'Attend',
+          },
+        ]
+      : []),
     { v: ac.creditsEarned ? String(ac.creditsEarned) : '—', l: 'Credits' },
   ];
 

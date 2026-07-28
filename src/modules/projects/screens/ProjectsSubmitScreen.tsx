@@ -62,7 +62,7 @@ export const ProjectsSubmitScreen = (): JSX.Element => {
 
   // A submitted checkpoint whose own window has closed (or whose project has closed) is
   // view-only — the student can read their submission but can't edit or re-submit it.
-  const readOnly = !!step.sub && (prStepClosed(p, step) || prDerive(p) === 'closed');
+  const readOnly = !!step.sub && (prStepClosed(p, p.steps, stepNo - 1) || prDerive(p) === 'closed');
 
   return (
     <>

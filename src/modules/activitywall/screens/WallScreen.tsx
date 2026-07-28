@@ -216,11 +216,9 @@ export function WallScreen(): JSX.Element {
     // A submitted case study resolves to "Open" (csSel injects action:'Open') — open it so its own
     // flow resumes to the report (CaseStudyScreen runs studentViewCaseStudies + viewGroupDetails).
     const isCaseStudyOpen = a.featureId === 34 && a.action === 'Open';
-    // A Project is always openable regardless of phase — it may carry no backend button_phase
-    // when awaiting_results / completed, yet its card shows an "Open" CTA — so let any project
-    // through to the projects navigation below.
-    const isProjectOpen = a.featureId === 27;
-    const actionable = a.buttonPhase != null || isCaseStudyOpen || isProjectOpen;
+    // Projects go through the SAME gate as objective/subjective — a button only navigates when the
+    // backend sent a button_phase (Start/Resume/View Results). No project-specific "always open".
+    const actionable = a.buttonPhase != null || isCaseStudyOpen;
     if (!actionable) {
       showToast(a.phaseLabel || a.action);
       return;
@@ -314,6 +312,13 @@ export function WallScreen(): JSX.Element {
         screen: 'ProjectsDetail',
         params: { projectId: String(a.activityId) },
       });
+      return;
+    }
+    if (a.featureId === 2 || a.featureId === 10) {
+      // Live Interactive Teaching (2 = live assessment/lesson, 10 = live survey). The live
+      // session is validated by CODE, so entry is the code/QR JoinSession — there's no
+      // direct-to-lobby deep link (same as the dashboard "Join code" / Live drawer items).
+      parent?.navigate('live-interactive-teaching', { screen: 'JoinSession' });
       return;
     }
     showToast(`${a.type} isn't available in the app yet`);
