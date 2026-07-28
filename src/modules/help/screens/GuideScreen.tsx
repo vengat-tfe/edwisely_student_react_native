@@ -64,7 +64,7 @@ export const GuideScreen = ({ route, navigation }: Props): JSX.Element => {
   // True while a chip-triggered scroll animation is in flight — the spy ignores
   // scroll events during this window so the highlight doesn't flicker.
   const jumpingRef = useRef(false);
-  const jumpTimer = useRef<ReturnType<typeof setTimeout>>();
+  const jumpTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [activeId, setActiveId] = useState(items[0]?.id ?? '');
   const [stripHeight, setStripHeight] = useState(0);
 

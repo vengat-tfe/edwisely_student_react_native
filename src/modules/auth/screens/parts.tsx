@@ -339,7 +339,9 @@ export const OtpRow = ({
         <TextInput
           // eslint-disable-next-line react/no-array-index-key
           key={i}
-          ref={(el) => (refs.current[i] = el)}
+          ref={(el) => {
+            refs.current[i] = el;
+          }}
           value={d}
           onChangeText={(v) => setDigit(i, v)}
           onKeyPress={(e) => onKey(i, e)}
