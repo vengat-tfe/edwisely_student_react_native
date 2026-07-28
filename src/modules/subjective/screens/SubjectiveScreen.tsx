@@ -20,6 +20,7 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import * as Clipboard from 'expo-clipboard';
 import {
   ExamSessionGuard,
+  isGuidedAccessActive,
   requestDndAccess,
   requestExamAdmin,
   runPreFlightCheck,
@@ -79,6 +80,24 @@ const TEST_QUESTIONNAIRE_ID = 1851;
 // more than this many characters is treated as a paste even if the clipboard cache is stale. Set
 // above a gesture-typed/autocorrected word (~15) so normal input is never blocked.
 const PASTE_CHAR_THRESHOLD = 20;
+// Strip emoji from answer text — emoji are not valid answer content and must not be entered
+// (there's no RN prop to hide the keyboard's emoji key, so we filter on input). Covers
+// supplementary-plane emoji (surrogate pairs U+1F000–U+1FFFF via high surrogates \uD83C–\uD83E)
+// plus the common BMP symbol / dingbat / technical blocks and the emoji joiners (variation
+// selectors, ZWJ, keycap). Deliberately Hermes-safe — explicit UTF-16 code-unit ranges, NOT
+// \p{Extended_Pictographic} (Hermes's Unicode-property-escape support is inconsistent and a bad
+// regex would throw mid-exam). Arrows (U+2190–U+21FF) are left in — a student may legitimately
+// write "→" in an answer.
+const EMOJI_RE = new RegExp(
+  // Joiners (variation selectors / ZWJ / keycap) are standalone alternations, NOT class
+  // members, so eslint no-misleading-character-class stays quiet; new RegExp keeps the
+  // source free of invisible characters.
+  '[\\uD83C-\\uD83E][\\uDC00-\\uDFFF]' +
+    '|[\\u2300-\\u23FF\\u2600-\\u27BF\\u2B00-\\u2BFF\\u2122\\u2139\\u3030\\u303D\\u3297\\u3299]' +
+    '|\\uFE0F|\\uFE0E|\\u200D|\\u20E3',
+  'g',
+);
+const stripEmoji = (s: string): string => s.replace(EMOJI_RE, '');
 // READ_PHONE_STATE — a standard Android runtime permission powering incoming-call detection
 // during the exam (blur + log). Not one the exam-guard library grants, so it's checked/requested
 // app-side and folded into the same pre-flight gate (mirrors IntroScreen). Android-only.
@@ -535,6 +554,27 @@ const SubjectiveFlow = ({
     SystemBars.setStyle({ statusBar: plum ? 'light' : 'dark' });
   }, [screen]);
 
+  // iOS: when the test ENDS (→ receipt), pop an alert reminding the student how to EXIT Guided
+  // Access — otherwise they can be stuck (it needs a triple-click + passcode). Shown as an alert
+  // (not just an inline note) so it can't be missed. Gated on the ACTUAL Guided-Access state
+  // (isGuidedAccessActive) so it only appears when the student really turned it on — not on every
+  // exam end. iOS-only (the helper returns false on Android). Fires once per end (deps: screen).
+  useEffect(() => {
+    if (Platform.OS !== 'ios' || screen !== 'receipt') return;
+    let alive = true;
+    void isGuidedAccessActive().then((active) => {
+      if (!alive || !active) return;
+      showAlert(
+        'Guided Access is still on. Triple-click the side button (or Home button) and enter your passcode to exit it.',
+        undefined,
+        'Exit Guided Access',
+      );
+    });
+    return () => {
+      alive = false;
+    };
+  }, [screen]);
+
   // Keep the screen awake for the WHOLE subjective flow (instructions → test → receipt),
   // releasing only when the student LEAVES the module (this screen unmounts, i.e. after a real
   // touch like "Back to dashboard"). Doing it per-test instead would release the wake lock the
@@ -717,8 +757,29 @@ const SubjectiveFlow = ({
     setScreen('test');
   };
 
-  // Run the exam-guard pre-flight (device requirements + Device Admin) BEFORE entering the
-  // test — same gate as the coding/objective assessments.
+  // Run the exam-guard pre-flight and return the ACTIONABLE failures. Shared by startTest and the
+  // auto-refresh-on-foreground effect below, so both apply the same filtering.
+  //  • SIRI_CHECK (iOS) is dropped — the library pushes it UNCONDITIONALLY (no API to read Siri's
+  //    state), so it always "fails" and could never be cleared; it's an honor-system reminder,
+  //    not a verifiable gate. Guided Access (the real, detectable iOS lock) still gates.
+  //  • READ_PHONE_STATE (Android) is a standard runtime permission the library doesn't grant, so
+  //    it's checked app-side and folded in (powers incoming-call detection during the exam).
+  const collectPreflightFailures = useCallback(async (): Promise<PreFlightFailure[]> => {
+    const result = await runPreFlightCheck();
+    const failures = result.failures.filter((f) => f.code !== 'SIRI_CHECK');
+    if (Platform.OS === 'android' && !(await hasReadPhoneState())) {
+      failures.push({
+        code: 'PHONE_STATE_MISSING',
+        message: 'Phone permission is not granted',
+        instruction:
+          'Needed to detect incoming calls during the exam so they can be flagged. Tap Allow.',
+      });
+    }
+    return failures;
+  }, []);
+
+  // Run the pre-flight (device requirements + Device Admin) BEFORE entering the test — same gate
+  // as the coding/objective assessments.
   const startTest = (m: AnswerMode): void => {
     if (preflightChecking) return;
     pendingModeRef.current = m;
@@ -734,30 +795,30 @@ const SubjectiveFlow = ({
       return;
     }
     setPreflightChecking(true);
-    void runPreFlightCheck()
-      .then(async (result) => {
-        // Drop SIRI_CHECK (iOS): the library pushes it UNCONDITIONALLY — there's no API to read
-        // Siri's state, so it always "fails" and Retry can never clear it (the student turns Siri
-        // off and it still shows). It's an honor-system reminder, not a verifiable check, so it
-        // must not BLOCK entry. Guided Access (the real, detectable iOS lock) still gates.
-        const failures = result.failures.filter((f) => f.code !== 'SIRI_CHECK');
-        // READ_PHONE_STATE is a standard runtime permission (not one the library grants), so
-        // check it app-side and fold it into the same gate — it powers incoming-call detection
-        // during the exam (blur + log). Android-only.
-        if (Platform.OS === 'android' && !(await hasReadPhoneState())) {
-          failures.push({
-            code: 'PHONE_STATE_MISSING',
-            message: 'Phone permission is not granted',
-            instruction:
-              'Needed to detect incoming calls during the exam so they can be flagged. Tap Allow.',
-          });
-        }
+    void collectPreflightFailures()
+      .then((failures) => {
         if (failures.length === 0) enterTest(m);
         else setPreflightFailures(failures);
       })
       .catch(() => enterTest(m))
       .finally(() => setPreflightChecking(false));
   };
+
+  // Auto-refresh the pre-flight failures when the student returns to the app from device Settings
+  // (e.g. after granting Do Not Disturb access or enabling a required setting). Without this a
+  // resolved item lingers in the "Device check failed" popup — and its grant button stays — until
+  // the student manually taps "Retry check". Only active while the popup is showing; a resolved
+  // check drops out of the list, and an empty list closes the popup (its `visible` is length-gated).
+  useEffect(() => {
+    if (preflightFailures.length === 0) return undefined;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') return;
+      void collectPreflightFailures()
+        .then(setPreflightFailures)
+        .catch(() => {});
+    });
+    return () => sub.remove();
+  }, [preflightFailures.length, collectPreflightFailures]);
   const goReceipt = (): void => {
     // Attempt is over — drop the pinned timer deadline AND any queued time-spent so a future
     // (re)attempt starts clean and can't inherit a stale subtraction.
@@ -1023,7 +1084,10 @@ const SubjectiveFlow = ({
         return; // drop the paste — keep what was already typed
       }
     }
-    setAnswers((a) => a.map((x, i) => (i === qi ? next : x)));
+    // Emoji are not valid answer content — strip them from what gets stored (there's no RN prop
+    // to hide the keyboard's emoji key, so we filter on input). Applies in every mode.
+    const cleaned = stripEmoji(next);
+    setAnswers((a) => a.map((x, i) => (i === qi ? cleaned : x)));
   };
 
   // Tab-switch threshold enforcement: warn as the student nears the limit, and auto-submit
@@ -2101,17 +2165,8 @@ const SubjectiveFlow = ({
             backgroundColor: T.bg,
           }}
         >
-          {/* iOS: after the exam, remind the student how to turn Guided Access back OFF —
-              they can be stuck otherwise (it needs the triple-click + passcode to exit). */}
-          {Platform.OS === 'ios' ? (
-            <View style={styles.guidedNote}>
-              <Icon.shield size={15} color={ST.warning} />
-              <Text style={styles.guidedNoteText}>
-                If you turned on Guided Access, triple-click the side button (or Home button) and
-                enter your passcode to exit it.
-              </Text>
-            </View>
-          ) : null}
+          {/* The iOS "how to exit Guided Access" reminder is now an ALERT fired on every test end
+              (see the screen==='receipt' effect above) instead of this inline note. */}
           <Text style={styles.centerNote}>
             Results will be released by your faculty. You&apos;ll get a notification when grades are
             published.
@@ -2712,16 +2767,6 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     paddingHorizontal: 8,
   },
-  // iOS Guided-Access "how to exit" reminder on the receipt.
-  guidedNote: {
-    flexDirection: 'row',
-    gap: 9,
-    backgroundColor: ST.warningSoft,
-    borderRadius: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-  },
-  guidedNoteText: { flex: 1, fontSize: 12, color: T.ink, lineHeight: 18 },
   lgPrimary: {
     height: 48,
     flexDirection: 'row',

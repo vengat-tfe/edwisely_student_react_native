@@ -198,6 +198,10 @@ export function requestCallScreeningRole(): void;
  *  Use to re-check mid-exam whether the student revoked it. */
 export function isDndAccessGranted(): Promise<boolean>;
 
+/** Is a Guided Access session currently ACTIVE? (iOS only; Android → false.) Use to show a
+ *  "how to exit Guided Access" reminder only when the student actually turned it on. */
+export function isGuidedAccessActive(): Promise<boolean>;
+
 // ── Exam admin grant ──────────────────────────────────────────────────────
 
 /**
