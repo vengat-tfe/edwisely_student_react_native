@@ -305,6 +305,15 @@ export function WallScreen(): JSX.Element {
       });
       return;
     }
+    if (a.featureId === 36) {
+      // Video assessment — the wall's activity_id IS the test_id (getTest?test_id=). view_results
+      // → the results screens; start/resume → the take flow (landing → system check → record).
+      parent?.navigate('videoassessment', {
+        screen: viewResults ? 'VideoAssessmentResults' : 'VideoAssessmentFlow',
+        params: { testId: a.activityId },
+      });
+      return;
+    }
     showToast(`${a.type} isn't available in the app yet`);
   };
 

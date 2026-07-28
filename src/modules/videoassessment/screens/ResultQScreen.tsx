@@ -2,7 +2,7 @@
 // with confidence arc, summary/transcript) and an AI Insights tab (insights, concept
 // pacing, delivery radar, vocab, feedback). 1:1 with the prototype's ResultQ() +
 // VideoTab()/InsightsTab()/PlayerFS(). Playback is simulated.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ScrollView, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -20,6 +20,7 @@ import { Icon } from '../components/Icon';
 import { vs } from '../components/styles';
 import { Btn, Card, CardEyebrow, Chip } from '../components/ui';
 import { useResults } from '../hooks/useVideoassessment';
+import { videoassessmentRemote } from '../services/videoassessmentRemote';
 import { C, F, lh } from '../theme';
 import type { InsightType, Question, VideoassessmentStackParamList } from '../types';
 
@@ -335,10 +336,10 @@ const TabBtn = ({
 );
 
 export const ResultQScreen = (): JSX.Element => {
-  const { data: a, isPending } = useResults();
+  const route = useRoute<Rt>();
+  const { data: a, isPending } = useResults(route.params.testId);
   const insets = useSafeAreaInsets();
   const nav = useNavigation<Nav>();
-  const route = useRoute<Rt>();
   const [rq, setRq] = useState(route.params.index);
   const [tab, setTab] = useState<'video' | 'insights'>('video');
   const [pfs, setPfs] = useState(false);
@@ -349,6 +350,14 @@ export const ResultQScreen = (): JSX.Element => {
       return () => SystemBars.setStyle({ statusBar: 'light' });
     }, [pfs]),
   );
+
+  // §5 getStudentVideoAiEval — exercise the AI-insights endpoint when its tab opens (real tests).
+  // The blob isn't mapped to the UI yet, so this keeps the endpoint live/verifiable meanwhile.
+  const aiQid = a?.questions[rq]?.qid;
+  useEffect(() => {
+    if (route.params.testId != null && aiQid != null && tab === 'insights')
+      void videoassessmentRemote.getVideoAiEval(route.params.testId, aiQid).catch(() => {});
+  }, [route.params.testId, aiQid, tab]);
 
   if (isPending || !a) {
     return (

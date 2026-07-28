@@ -1,7 +1,7 @@
 // Results overview — total marks card + a tappable row per question. 1:1 with the
 // prototype's ResultsList().
 import { ScrollView, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
@@ -20,7 +20,9 @@ import type { VideoassessmentStackParamList } from '../types';
 type Nav = NativeStackNavigationProp<VideoassessmentStackParamList, 'VideoAssessmentResults'>;
 
 export const ResultsListScreen = (): JSX.Element => {
-  const { data: a, isPending } = useResults();
+  const route = useRoute<RouteProp<VideoassessmentStackParamList, 'VideoAssessmentResults'>>();
+  const testId = route.params?.testId;
+  const { data: a, isPending } = useResults(testId);
   const insets = useSafeAreaInsets();
   const nav = useNavigation<Nav>();
 
@@ -142,7 +144,7 @@ export const ResultsListScreen = (): JSX.Element => {
             <Touchable
               key={i}
               style={vs.qrow}
-              onPress={() => nav.navigate('VideoAssessmentResultQ', { index: i })}
+              onPress={() => nav.navigate('VideoAssessmentResultQ', { index: i, testId })}
             >
               <View
                 style={{

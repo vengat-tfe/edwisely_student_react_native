@@ -28,6 +28,8 @@ export interface QuestionEval {
 export interface Question {
   /** Display id, e.g. "Q:01". */
   id: string;
+  /** Real backend question id (for the record/submit/AI-eval calls). Absent in fake data. */
+  qid?: number;
   /** Bloom's level, e.g. "Create". */
   level: string;
   /** Difficulty label, e.g. "Hard". */
@@ -78,6 +80,9 @@ export interface Assessment {
   maxAttempts: number;
   instructions: string[];
   questions: Question[];
+  /** event_code → proctoring_event_id (from getTest.proctoring_events), for recordProctorAction.
+   *  Absent in fake data / results. */
+  proctoringEvents?: Record<string, number>;
 }
 
 /** A single recorded take (simulated — only its duration is kept). */
@@ -86,10 +91,11 @@ export interface Take {
 }
 
 export type VideoassessmentStackParamList = {
-  /** The recording flow: instructions → system check → record → submitted. */
-  VideoAssessmentFlow: undefined;
+  /** The recording flow: instructions → system check → record → submitted.
+   *  `testId` (the activity's id) drives the real getTest; absent → design-only demo. */
+  VideoAssessmentFlow: { testId?: number } | undefined;
   /** Results overview (per-question score rows). */
-  VideoAssessmentResults: undefined;
+  VideoAssessmentResults: { testId?: number } | undefined;
   /** One question's result detail (video response + AI insights). */
-  VideoAssessmentResultQ: { index: number };
+  VideoAssessmentResultQ: { index: number; testId?: number };
 };

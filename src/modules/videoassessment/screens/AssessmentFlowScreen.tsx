@@ -3,8 +3,8 @@
 // current view (instructions → system check → record → done). Camera/mic are
 // simulated — there is no real recording.
 import { useCallback, useEffect, useReducer, useRef } from 'react';
-import { BackHandler, Platform, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { AppState, BackHandler, Platform, View } from 'react-native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SystemBars } from 'react-native-edge-to-edge';
@@ -19,12 +19,13 @@ import { SystemCheck } from '../components/SystemCheck';
 import { vs } from '../components/styles';
 import { CHECKS, answeredCount, attempts, flowReducer, initFlow } from '../components/flowState';
 import { useAssessment } from '../hooks/useVideoassessment';
+import { videoassessmentRemote } from '../services/videoassessmentRemote';
 import { C } from '../theme';
 import type { Assessment, VideoassessmentStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<VideoassessmentStackParamList, 'VideoAssessmentFlow'>;
 
-const Flow = ({ assessment }: { assessment: Assessment }): JSX.Element => {
+const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number }): JSX.Element => {
   const insets = useSafeAreaInsets();
   const nav = useNavigation<Nav>();
   const [s, dispatch] = useReducer(flowReducer, assessment, initFlow);
@@ -34,6 +35,67 @@ const Flow = ({ assessment }: { assessment: Assessment }): JSX.Element => {
   useEffect(() => {
     viewRef.current = s.view;
   }, [s.view]);
+
+  // ── Real-API telemetry (the "no-camera" endpoints). Fire-and-forget, ONLY for real tests
+  // (testId present) — purely additive, never affects the simulated flow. The record/upload/
+  // face-enroll calls stay dormant until the camera lands.
+  const curQid = assessment.questions[s.idx]?.qid;
+  const idxRef = useRef(s.idx);
+  useEffect(() => {
+    idxRef.current = s.idx;
+  }, [s.idx]);
+
+  // §1 getRegistrationDetails — read the student's registration state once.
+  useEffect(() => {
+    if (testId != null) void videoassessmentRemote.getRegistrationDetails(testId).catch(() => {});
+  }, [testId]);
+
+  // §2 updateSeenStatus — a question is shown in the record view.
+  useEffect(() => {
+    if (testId != null && curQid != null && s.view === 'record')
+      void videoassessmentRemote
+        .updateSeenStatus({ test_id: testId, question_id: curQid })
+        .catch(() => {});
+  }, [testId, curQid, s.view]);
+
+  // §2 recordPrepTime — prep ended (recording began) → accrue the prep window.
+  const prepStartRef = useRef(Date.now());
+  useEffect(() => {
+    if (s.rec.stage === 'prep') prepStartRef.current = Date.now();
+  }, [s.rec.stage, s.idx]);
+  useEffect(() => {
+    if (testId != null && curQid != null && s.rec.stage === 'recording') {
+      const start = Math.floor(prepStartRef.current / 1000);
+      const end = Math.floor(Date.now() / 1000);
+      void videoassessmentRemote
+        .recordPrepTime({
+          test_id: testId,
+          question_id: curQid,
+          prep_timetaken: [[start, end, Math.max(0, end - start)]],
+        })
+        .catch(() => {});
+    }
+  }, [testId, curQid, s.rec.stage]);
+
+  // §3 recordProctorAction — app backgrounded while recording = a tab/app switch.
+  useEffect(() => {
+    if (testId == null) return undefined;
+    const evId = assessment.proctoringEvents?.tabHidden ?? null;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active' || viewRef.current !== 'record') return;
+      const qid = assessment.questions[idxRef.current]?.qid;
+      if (qid == null) return;
+      void videoassessmentRemote
+        .recordProctorAction({
+          questionnaire_id: testId,
+          question_id: qid,
+          action: 'tabHidden',
+          proctoring_event_id: evId,
+        })
+        .catch(() => {});
+    });
+    return () => sub.remove();
+  }, [testId, assessment]);
 
   const clearCheckTimers = useCallback(() => {
     checkTimers.current.forEach(clearTimeout);
@@ -142,7 +204,12 @@ const Flow = ({ assessment }: { assessment: Assessment }): JSX.Element => {
     dispatch({ type: 'setSheet', which: 'end', v: false });
     dispatch({ type: 'setFs', v: false });
     dispatch({ type: 'setView', v: 'done' });
-  }, []);
+    // §4 testSubmission — finalize the whole test (real tests only).
+    if (testId != null)
+      void videoassessmentRemote
+        .submitTest({ questionnaire_id: testId, test_submission_type: 1 })
+        .catch(() => {});
+  }, [testId]);
 
   const recActions: RecActions = {
     openEnd: () => dispatch({ type: 'setSheet', which: 'end', v: true }),
@@ -242,6 +309,7 @@ const Flow = ({ assessment }: { assessment: Assessment }): JSX.Element => {
             topInset={insets.top}
             bottomInset={insets.bottom}
             actions={recActions}
+            testId={testId}
           />
         )
       ) : (
@@ -250,7 +318,7 @@ const Flow = ({ assessment }: { assessment: Assessment }): JSX.Element => {
           answered={answeredCount(s)}
           topInset={insets.top}
           onExit={exit}
-          onResults={() => nav.navigate('VideoAssessmentResults')}
+          onResults={() => nav.navigate('VideoAssessmentResults', { testId })}
         />
       )}
     </View>
@@ -258,7 +326,8 @@ const Flow = ({ assessment }: { assessment: Assessment }): JSX.Element => {
 };
 
 export const AssessmentFlowScreen = (): JSX.Element => {
-  const { data, isPending } = useAssessment();
+  const route = useRoute<RouteProp<VideoassessmentStackParamList, 'VideoAssessmentFlow'>>();
+  const { data, isPending } = useAssessment(route.params?.testId);
   const insets = useSafeAreaInsets();
   if (isPending || !data) {
     return (
@@ -267,5 +336,5 @@ export const AssessmentFlowScreen = (): JSX.Element => {
       </View>
     );
   }
-  return <Flow assessment={data} />;
+  return <Flow assessment={data} testId={route.params?.testId} />;
 };

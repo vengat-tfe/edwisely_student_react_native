@@ -13,6 +13,7 @@ import { Md } from './Md';
 import { DarkPill, FrameGuide, RecBadge, RecDot, SilhGlow, Spin, Waveform } from './mediaBits';
 import { EndSheet, QNavSheet, SubmitSheet } from './sheets';
 import { vs } from './styles';
+import { RecordCamera } from './RecordCamera';
 import { Btn, CameraGradient, Chip, Label } from './ui';
 
 export interface RecActions {
@@ -376,6 +377,8 @@ interface Props {
   topInset: number;
   bottomInset: number;
   actions: RecActions;
+  /** Real test id — drives real recording + upload; absent → live preview only (demo). */
+  testId?: number;
 }
 
 /* ── normal record screen ── */
@@ -385,6 +388,7 @@ export const Record = ({
   topInset,
   bottomInset,
   actions: a,
+  testId,
 }: Props): JSX.Element => {
   const q = assessment.questions[s.idx];
   const r = s.rec;
@@ -434,6 +438,12 @@ export const Record = ({
 
       <View style={vs.cambox}>
         <CameraGradient />
+        <RecordCamera
+          stage={r.stage}
+          testId={testId}
+          questionId={q.qid}
+          attemptNumber={attempts(s, s.idx) + 1}
+        />
         <CamInner s={s} a={a} />
         <Touchable style={vs.fsbtn} onPress={() => a.setFs(true)}>
           <Icon name="expand" size={15} color="#fff" />
