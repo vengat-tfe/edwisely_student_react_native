@@ -25,26 +25,33 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import CodeEditor, { CodeEditorSyntaxStyles } from '@rivascva/react-native-code-editor';
 import { ExamSessionGuard, useExamSession } from 'react-native-exam-guard';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useQueryClient } from '@tanstack/react-query';
+import { useSelector } from 'react-redux';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
 import { useTranslation } from '@core/i18n';
+import { useRealtimeSubscription } from '@core/realtime';
 import { showToast } from '@core/utils';
+import { selectAuthProfile } from '@modules/auth';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { Icon } from '../components/icons';
-import { useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
+import { codingAssessmentKeys, useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
 import {
   COMPILER_IDS,
   codingAssessmentApi,
   mapSubmitResult,
+  type TestSubmissionType,
 } from '../services/codingAssessmentApi';
 import {
   addSubmission,
   clearSession,
+  extendTimer,
   selectCodingAssessmentState,
   setCode,
   setCustomInput,
   setLang,
+  setRemainingSecs,
   setResult,
   setRunning,
   tick,
@@ -101,7 +108,13 @@ const VIOLATION_MESSAGES: Record<string, string> = {
   SCREEN_RECORD_STARTED: 'Warning: Screen recording detected and blocked.',
 };
 
-const ExamBanner = () => {
+interface ExamBannerProps {
+  testId: number;
+  problemId: number;
+  getTimeSpent: () => number;
+}
+
+const ExamBanner = ({ testId, problemId, getTimeSpent }: ExamBannerProps) => {
   const { violations } = useExamSession();
   const [message, setMessage] = useState('');
   const slideY = useRef(new Animated.Value(-80)).current;
@@ -118,6 +131,12 @@ const ExamBanner = () => {
     lastViolId.current = latest.id;
     setMessage(VIOLATION_MESSAGES[latest.type] ?? 'Warning: Violation detected.');
 
+    // API 3: fire-and-forget activity tracking — tab switch / exited test
+    // (action_type 2), so the faculty live monitor flips this student to "flagged".
+    codingAssessmentApi
+      .trackActivity({ testId, problemId, actionType: 2, timeSpent: getTimeSpent() })
+      .catch(() => {});
+
     Animated.spring(slideY, {
       toValue: 0,
       useNativeDriver: true,
@@ -133,7 +152,7 @@ const ExamBanner = () => {
         useNativeDriver: true,
       }).start();
     }, 4000);
-  }, [violations, slideY]);
+  }, [violations, slideY, testId, problemId, getTimeSpent]);
 
   return (
     <Animated.View
@@ -808,6 +827,9 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   const dispatch = useAppDispatch();
   const { session } = useAppSelector(selectCodingAssessmentState);
   const { t } = useTranslation();
+  // For matching `exam.student_removed`'s `student_ids` on the shared activity
+  // channel — the student channel needs no such check (any event there is ours).
+  const myUserId = useSelector(selectAuthProfile)?.user_id;
 
   const [pi, setPi] = useState(0);
   const [tab, setTab] = useState<TestTab>('problem');
@@ -909,6 +931,123 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       });
     }
   }, [session?.autoSubmitted, session?.numericTestId, session?.results, navigation, id]);
+
+  // ── Faculty control events over Centrifugo (receive-only — every write still
+  // goes through REST; see HANDOFF_CODING_REALTIME.md + REALTIME.md) ───────────
+  // Mirrors the `subjective` module's realtime wiring (the only other module on
+  // this seam today), which is the actual working reference — not just the doc.
+  const qc = useQueryClient();
+  const reconcile = useCallback(() => {
+    // A missed/out-of-order critical event — REST is truth, so silently resync
+    // (getTestDetails' `remaining_time_seconds` etc.) rather than guess.
+    void qc.invalidateQueries({ queryKey: codingAssessmentKeys.detail(id) });
+  }, [qc, id]);
+
+  // `submissionType` is explicit per call site — HANDOFF_CODING_REALTIME.md specifies
+  // `timeout_submission` for a faculty end/force-submit (matching the web contract
+  // literally); `student_removed` isn't given a type in the doc, so `interrupted_submission`
+  // is used there as the closest fit (same reasoning as "Leave without submitting").
+  const forceFacultyEnd = useCallback(
+    (message: string, submissionType: TestSubmissionType) => {
+      if (timerRef.current) clearInterval(timerRef.current);
+      showToast(message);
+      codingAssessmentApi
+        .updateTestSubmissionType(session?.numericTestId ?? 0, submissionType)
+        .catch(() => {});
+      navigation.replace('CodingAssessmentSubmitted', {
+        id,
+        submittedCount: session?.results.filter((r) => r?.submitted).length ?? 0,
+        totalCount: session?.results.length ?? 0,
+      });
+    },
+    [session?.numericTestId, session?.results, navigation, id],
+  );
+
+  // TEST channel (scope 'activity') — a room every student in the test shares. Also
+  // carries the faculty-monitor events (`monitor.*`); we only ever act on `exam.*`.
+  //
+  // NOTE — event-name hedge: HANDOFF_CODING_REALTIME.md (written for the web app)
+  // documents `exam.ended` here. `subjective`'s ACTUAL mobile implementation (the
+  // pattern this module mirrors) confirms that name for its own `exam.ended`, so
+  // it's used as-is; `exam.force_submit` is included too since REALTIME.md's own
+  // usage note lists it as an equivalent "stop now" signal in some contracts.
+  //
+  // `exam.student_removed` is ALSO listened for here (per this doc's table, which
+  // puts it on Channel 1 for coding, unlike subjective's Channel 2) — since this
+  // channel is a shared room, its `{student_ids}` payload must be checked against
+  // our own user id before acting; unlike the student channel below, receiving it
+  // here does NOT automatically mean it's about us.
+  useRealtimeSubscription<{ student_ids?: number[] }>(
+    { featureId: 4, scope: 'activity', activityId: Number(id) },
+    {
+      onEvent: (e) => {
+        if (e.type === 'exam.ended' || e.type === 'exam.force_submit') {
+          forceFacultyEnd('Your faculty ended this assessment for everyone.', 'timeout_submission');
+        } else if (e.type === 'exam.student_removed') {
+          const ids = e.payload?.student_ids ?? [];
+          if (myUserId != null && ids.includes(myUserId)) {
+            forceFacultyEnd(
+              'Your faculty removed you from this assessment.',
+              'interrupted_submission',
+            );
+          }
+        }
+      },
+      onGap: reconcile,
+    },
+  );
+
+  // PER-STUDENT channel (scope 'student' — the backend pins it to the authenticated
+  // student; no student_id needed, any event here is about us).
+  //
+  // NOTE — event-name hedge: the coding-specific doc documents `exam.duration_extended`
+  // `{extra_seconds}` and `exam.end_time_extended` `{new_doe}` as TWO separate events on
+  // the ACTIVITY channel, plus `exam.student_removed` there too. But `subjective`'s real
+  // mobile backend unified both duration changes into ONE `exam.time_updated`
+  // `{remaining_seconds}` event and moved `student_removed` to the STUDENT channel
+  // instead. Since coding's mobile contract hasn't been confirmed independently, both
+  // shapes are handled — whichever one the backend actually sends will work; the other
+  // branch is simply dead code until the real contract is confirmed. `student_removed`
+  // is handled on BOTH channels for the same reason (see the activity channel above) —
+  // here, no `student_ids` check is needed since this channel is already ours alone.
+  useRealtimeSubscription<{
+    extra_seconds?: number;
+    remaining_seconds?: number;
+    new_doe?: string;
+  }>(
+    { featureId: 4, scope: 'student', activityId: Number(id) },
+    {
+      onEvent: (e) => {
+        switch (e.type) {
+          case 'exam.duration_extended': {
+            const extra = Number(e.payload?.extra_seconds);
+            if (Number.isFinite(extra) && extra > 0) dispatch(extendTimer(extra));
+            break;
+          }
+          case 'exam.time_updated': {
+            const rem = Number(e.payload?.remaining_seconds);
+            if (Number.isFinite(rem) && rem >= 0) dispatch(setRemainingSecs(rem));
+            break;
+          }
+          case 'exam.end_time_extended':
+            // Only a `new_doe` timestamp, not a ready-to-use remaining-seconds
+            // value — simplest correct move is a silent REST resync.
+            reconcile();
+            break;
+          case 'exam.student_removed':
+            // This channel is ours → receiving it means WE were removed.
+            forceFacultyEnd(
+              'Your faculty removed you from this assessment.',
+              'interrupted_submission',
+            );
+            break;
+          default:
+            break; // student.detail_update etc. (faculty-monitor) → ignore
+        }
+      },
+      onGap: reconcile,
+    },
+  );
 
   if (isLoading || !session) {
     return (
@@ -1189,7 +1328,11 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   return (
     <ExamSessionGuard examId={id} candidateId={String(session.numericTestId)} config={{}}>
       <SafeAreaView style={testStyles.root} edges={['top', 'bottom']}>
-        <ExamBanner />
+        <ExamBanner
+          testId={session.numericTestId}
+          problemId={parseInt(prob.id, 10)}
+          getTimeSpent={getTimeSpent}
+        />
         {/* Exam top bar */}
         <View style={testStyles.examTop}>
           <Touchable
@@ -1335,6 +1478,19 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
                       onPress={() => {
                         // Persist the buffered code for the problem we're leaving.
                         dispatch(setCode({ pi, code: liveCodeRef.current }));
+                        if (i !== pi) {
+                          // API 3: fire-and-forget activity tracking — question change
+                          // (action_type 3), so the faculty live monitor's current-question
+                          // dots advance. Time spent is on the problem being LEFT.
+                          codingAssessmentApi
+                            .trackActivity({
+                              testId: session.numericTestId,
+                              problemId: parseInt(prob.id, 10),
+                              actionType: 3,
+                              timeSpent: getTimeSpent(),
+                            })
+                            .catch(() => {});
+                        }
                         setPi(i);
                         problemStartTimeRef.current = Date.now();
                         setTab('problem');

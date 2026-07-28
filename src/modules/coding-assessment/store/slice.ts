@@ -67,6 +67,17 @@ const slice = createSlice({
         state.session.autoSubmitted = true;
       }
     },
+    // Faculty "extend duration" over realtime — adds seconds to the live countdown
+    // (a reducer, not a component-side `secs + extra` computation, so it's atomic
+    // against the same-second `tick`).
+    extendTimer: (state, action: PayloadAction<number>) => {
+      if (state.session) state.session.secs = Math.max(0, state.session.secs + action.payload);
+    },
+    // Faculty "set end time" over realtime, when the backend sends the student's
+    // new ABSOLUTE remaining seconds directly rather than a delta.
+    setRemainingSecs: (state, action: PayloadAction<number>) => {
+      if (state.session) state.session.secs = Math.max(0, action.payload);
+    },
     setRunning: (state, action: PayloadAction<'run' | 'submit' | 'custom' | null>) => {
       if (state.session) state.session.runningMode = action.payload;
     },
@@ -103,6 +114,8 @@ export const {
   initSession,
   clearSession,
   tick,
+  extendTimer,
+  setRemainingSecs,
   setRunning,
   setLang,
   setCode,
