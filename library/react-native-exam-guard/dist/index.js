@@ -51,6 +51,7 @@ __export(index_exports, {
   SEVERITY_MAP: () => SEVERITY_MAP,
   ViolationBanner: () => ViolationBanner,
   isDndAccessGranted: () => isDndAccessGranted,
+  isGuidedAccessActive: () => isGuidedAccessActive,
   requestCallScreeningRole: () => requestCallScreeningRole,
   requestDndAccess: () => requestDndAccess,
   requestExamAdmin: () => requestExamAdmin,
@@ -1886,6 +1887,15 @@ function requestDndAccess() {
   var _a;
   if (import_react_native17.Platform.OS === "android") {
     (_a = ExamGuardNative15 == null ? void 0 : ExamGuardNative15.requestNotificationPolicyAccess) == null ? void 0 : _a.call(ExamGuardNative15);
+  }
+}
+async function isGuidedAccessActive() {
+  var _a;
+  if (import_react_native17.Platform.OS !== "ios") return false;
+  try {
+    return !!await ((_a = ExamGuardNative15 == null ? void 0 : ExamGuardNative15.isGuidedAccessEnabled) == null ? void 0 : _a.call(ExamGuardNative15));
+  } catch (e) {
+    return false;
   }
 }
 function requestCallScreeningRole() {
