@@ -127,6 +127,14 @@ const fmtWhen = (s: string | null): string => {
   return `${day} · ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
 };
 
+// "28 Jul 2026" — the practice-test date format used by the web.
+const fmtDMY = (s: string | null | undefined): string => {
+  if (!s) return '';
+  const d = parseDT(s);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+};
+
 /** All decks (topics) of a unit, flattened across its syllabuses in order. */
 const unitTopics = (unit: UnitStudyContent | undefined): UnitTopic[] =>
   (unit?.syllabuses ?? []).flatMap((s) => s.topics ?? []);
@@ -300,6 +308,10 @@ export const CourseDetailScreen = (): JSX.Element => {
   );
 
   const goTab = (k: TabKey): void => {
+    // Leaving the Study tab drops the open unit so the next visit lands on the Materials
+    // section (not the last-opened unit). "Continue where you left off" / syllabus jumps set
+    // studySel + setTab directly (not goTab), so they still open their unit.
+    if (tab === 'study' && k !== 'study') setStudySel('materials');
     setTab(k);
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   };
@@ -426,12 +438,21 @@ export const CourseDetailScreen = (): JSX.Element => {
     }
     openedActivityRef.current = true;
     // Route to results when the task is graded — either the backend button_phase says
-    // so, or results are released for an attempt (guards a stale resume button_phase
-    // on a graded task, matching the "View Results" CTA — SGC-43).
-    const viewResults =
-      a.buttonPhase === 'view_results' || Boolean(a.resultsReleased && a.attempted);
+    // so, or results are released (guards a stale resume button_phase on a graded task,
+    // matching the "View Results" CTA — SGC-43; released-but-unattempted still views results).
+    const viewResults = a.buttonPhase === 'view_results' || Boolean(a.resultsReleased);
     const parent = navigation.getParent() as RootNav;
     if (viewResults) void markSeenResults(a.activityId, a.featureId).catch(() => {});
+    if (a.featureId === 2 || a.featureId === 10) {
+      // Live Interactive Teaching (2 = live lesson/assessment, 10 = live survey). The wall payload
+      // now carries the session `code`, so we deep-link straight into THAT session (JoinSession
+      // auto-joins with it); without a code it falls back to the manual code/QR entry.
+      parent?.navigate('live-interactive-teaching', {
+        screen: 'JoinSession',
+        params: a.code ? { code: a.code } : undefined,
+      });
+      return;
+    }
     if (a.featureId === 1) {
       if (viewResults) {
         parent?.navigate('assessments', {
@@ -621,17 +642,14 @@ export const CourseDetailScreen = (): JSX.Element => {
     setPracticeRun({ topics, title });
   };
 
-  // SC-02: match the web. The web shows the Tasks count as the number of actionable
-  // "TO DO" tasks (its "Pending" count) — derived from the activity items, not a
-  // backend counter. Mobile was using `counts.phase.to_do`, which was off from the web
-  // (e.g. 13 vs 12) and missing entirely for some courses. Count the same items the web
-  // counts: those whose student-phase chip is 'todo' (not submitted / graded / awaiting
-  // / missed) — the "Start Test"/"Resume Test" actionable tasks.
-  const toDoCount = (tasksQuery.data?.items ?? []).filter((a) => taskChip(a) === 'todo').length;
+  // Tasks badge = the backend's per-subject activity count (matches web). getActivityWall
+  // returns `counts.subjects: [{ id: college_subject_mapping_id, count }]`; pick this course's
+  // csmId. (The page is scoped to one subject, so only that row's count is shown.)
+  const taskCount = tasksQuery.data?.counts.subjects.find((s) => s.id === csmId)?.count ?? 0;
   const TABS: { k: TabKey; label: string; icon: ComponentType<IconProps>; badge?: number }[] = [
     { k: 'overview', label: 'Overview', icon: Icon.home },
     { k: 'study', label: 'Study', icon: Icon.book },
-    { k: 'tasks', label: 'Tasks', icon: Icon.docs, badge: toDoCount },
+    { k: 'tasks', label: 'Tasks', icon: Icon.docs, badge: taskCount },
     { k: 'practice', label: 'Practice', icon: Icon.target },
     { k: 'grades', label: 'Analytics', icon: Icon.trend },
   ];
@@ -780,6 +798,7 @@ export const CourseDetailScreen = (): JSX.Element => {
             tone={tone}
             practice={practice}
             overview={overview}
+            subjectName={params.name}
             loading={practiceLoading}
             rank={analytics?.leaderboard?.you_rank ?? 0}
             onStartPractice={startPractice}
@@ -884,8 +903,6 @@ const MOCK_ANNOUNCEMENT = {
   body: 'Materials and the weekly plan are posted here. Check the Tasks tab for what is due.',
 };
 const MOCK_NEXT_CLASS = { when: 'This week', topic: 'Next topic' };
-const MOCK_SCHEDULE = [{ day: 'Mon', time: '10:00 AM', room: 'TBA', mode: 'Lecture' }];
-const MOCK_OFFICE_HOURS = 'By appointment';
 
 // ─────────────────────────────────── OVERVIEW ───────────────────────────────
 const OverviewTab = ({
@@ -950,10 +967,10 @@ const OverviewTab = ({
   // SGC-28: a "strongest" topic at 0% mastery is never valid (untested topics leak
   // into the backend's strongest list on low-activity accounts) — drop them. 0% is
   // legitimate on the "needs work" side, so weak is left unfiltered.
-  // SC-012: web shows up to 5 topics in Strongest/Needs-work; mobile was capped at 2.
+  // Show up to 3 topics in Strongest/Needs-work.
   // Align the cap so the counts match across platforms for the same course/account.
-  const strong = (overview?.strongest_topics ?? []).filter((t) => (t.mastery ?? 0) > 0).slice(0, 5);
-  const weak = (overview?.weakest_topics ?? []).slice(0, 5);
+  const strong = (overview?.strongest_topics ?? []).filter((t) => (t.mastery ?? 0) > 0).slice(0, 3);
+  const weak = (overview?.weakest_topics ?? []).slice(0, 3);
   const spotlight = overview?.spotlight ?? [];
 
   const stats = [
@@ -1015,15 +1032,6 @@ const OverviewTab = ({
   const instructorRole = [facd?.role_name, facd?.department_full_name ?? facd?.department_name]
     .filter(Boolean)
     .join(' · ');
-  const schedule = (overview?.classes_schedule ?? []).length
-    ? (overview?.classes_schedule ?? []).map((d) => ({
-        day: String(d.day ?? d.date ?? ''),
-        time: String(d.time ?? d.start_time ?? ''),
-        room: String(d.room ?? d.location ?? ''),
-        mode: String(d.mode ?? d.class_type ?? 'Lecture'),
-      }))
-    : MOCK_SCHEDULE;
-
   // INITIAL landing fetch → screen-shaped skeleton that mirrors this Overview
   // layout (no centered spinner, no layout jump). Hero + tab bar stay visible
   // above the ScrollView. Refetches keep the rest of the UI; the error/retry path
@@ -1052,9 +1060,7 @@ const OverviewTab = ({
           <Icon.bell size={14} color={ORANGE.solid} />
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
-          {/* SGC-1: "This week" sits BELOW the title (per design), not inline with it. */}
           <Text style={styles.announceTitle}>{MOCK_ANNOUNCEMENT.title}</Text>
-          <Text style={[styles.announceWhen, { color: ORANGE.ink }]}>{MOCK_ANNOUNCEMENT.when}</Text>
           <Text style={styles.announceBody}>{MOCK_ANNOUNCEMENT.body}</Text>
         </View>
       </View>
@@ -1273,38 +1279,15 @@ const OverviewTab = ({
         </View>
       ) : null}
 
-      {/* Instructor & schedule (office hours + fallback schedule ⚠️ MOCK, approved) */}
+      {/* Instructor */}
       <View style={styles.card}>
-        <SubHead icon={Icon.user} label="Instructor & schedule" color={tone.solid} />
-        <View style={[styles.row, { marginBottom: 12 }]}>
+        <SubHead icon={Icon.user} label="Instructor" color={tone.solid} />
+        <View style={styles.row}>
           <Avatar initials={initialsOf(instructorName, 'Dr. ')} size={40} />
           <View style={{ minWidth: 0, flex: 1 }}>
             <Text style={styles.instrName}>{instructorName}</Text>
             <Text style={styles.smallMuted}>{instructorRole || 'Faculty'}</Text>
-            <Text style={[styles.smallMonoSoft, { marginTop: 2 }]}>
-              Office hours · {MOCK_OFFICE_HOURS}
-            </Text>
           </View>
-        </View>
-        <View style={{ gap: 7 }}>
-          {schedule.map((d, i) => (
-            <View key={i} style={styles.schedRow}>
-              <Text style={[styles.schedDay, { color: tone.ink }]}>{d.day}</Text>
-              <Text style={styles.schedTime} numberOfLines={1}>
-                {d.time} · {d.room}
-              </Text>
-              <Text
-                style={[
-                  styles.schedMode,
-                  d.mode === 'Lab'
-                    ? { color: TEAL.ink, backgroundColor: TEAL.soft }
-                    : { color: tone.ink, backgroundColor: tone.soft },
-                ]}
-              >
-                {d.mode}
-              </Text>
-            </View>
-          ))}
         </View>
       </View>
     </View>
@@ -1406,24 +1389,24 @@ const StudyTab = ({
           <MIc size={compact ? 15 : 16} color={tone.solid} />
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <View style={styles.row}>
-            <Text style={styles.matTitle} numberOfLines={1}>
-              {m.name}
-            </Text>
+          <Text style={styles.matTitle} numberOfLines={1}>
+            {m.name}
+          </Text>
+          <View style={styles.matMetaRow}>
+            <Text style={styles.smallMonoSoft}>{materialMeta(m)}</Text>
+            {showUnit && unitLabel ? (
+              <View style={[styles.matUnitChip, { backgroundColor: tone.soft }]}>
+                <Text style={[styles.matUnitChipText, { color: tone.ink }]} numberOfLines={1}>
+                  {unitLabel}
+                </Text>
+              </View>
+            ) : null}
           </View>
-          <Text style={styles.smallMonoSoft}>{materialMeta(m)}</Text>
         </View>
         {matDone ? (
           <Text style={[styles.deckTag, { color: ST.success, backgroundColor: ST.successSoft }]}>
             DONE
           </Text>
-        ) : null}
-        {showUnit && unitLabel ? (
-          <View style={[styles.matUnitChip, { backgroundColor: tone.soft }]}>
-            <Text style={[styles.matUnitChipText, { color: tone.ink }]} numberOfLines={1}>
-              {unitLabel}
-            </Text>
-          </View>
         ) : null}
       </Touchable>
     );
@@ -1691,10 +1674,14 @@ const StudyTab = ({
 // student_phase/results drive the chip, button_phase drives the action (routing
 // mirrors the Activity Wall so both surfaces behave identically).
 const taskChip = (a: FacultyItem): TaskChipKey => {
-  if (a.buttonPhase === 'view_results' || (a.resultsReleased && a.attempted)) return 'graded';
-  if (a.status === 'awaiting_results') return a.submitted || a.attempted ? 'awaiting' : 'missed';
-  if (a.status === 'completed' && !a.attempted && !a.submitted) return 'missed';
+  // Results are out → GRADED + View Results, even if the student never attempted (matches web —
+  // a released case study/test shows "View Results", not "Completed"/"Not Attempted").
+  if (a.buttonPhase === 'view_results' || a.resultsReleased) return 'graded';
+  // A submitted (not-yet-graded) attempt shows the "Submitted" chip — even in awaiting_results —
+  // matching web, which never shows "Awaiting results" for a student who already submitted.
   if (a.submitted) return 'submitted';
+  if (a.status === 'awaiting_results') return a.attempted ? 'awaiting' : 'missed';
+  if (a.status === 'completed' && !a.attempted && !a.submitted) return 'missed';
   return 'todo';
 };
 
@@ -1725,10 +1712,15 @@ const TasksTab = ({
   const items = q
     ? allItems.filter((a) => a.title.toLowerCase().includes(q) || a.type.toLowerCase().includes(q))
     : allItems;
-  // A student who has SUBMITTED / attempted an ongoing activity is done with it — it
-  // leaves Pending and joins Completed (only genuinely actionable items stay in Pending).
+  // Pending = the student can still act on it (Start / Resume) and hasn't submitted. A
+  // resumable in-progress attempt (button_phase 'resume_test') stays in Pending instead of
+  // dropping into Completed just because it's been opened once. Submitted items leave Pending.
   const isPendingItem = (a: FacultyItem): boolean =>
-    a.status === 'ongoing' && !a.submitted && !a.attempted;
+    a.status !== 'upcoming' &&
+    !a.submitted &&
+    (a.buttonPhase === 'resume_test' ||
+      a.buttonPhase === 'start_test' ||
+      (a.status === 'ongoing' && !a.attempted));
   const groups = [
     {
       key: 'pending' as const,
@@ -1846,6 +1838,49 @@ const TasksTab = ({
                       : null;
                 const showScore = a.resultsReleased && scorePct != null;
                 const scoreText = showScore ? `${Math.round(scorePct)}%` : '';
+                // Announcements render like web: title + "Published <when>" + a Read button
+                // (opens the body popup and marks it seen) — no status chip / plan / score.
+                if (a.featureId === 26) {
+                  return (
+                    <View key={key} style={[styles.taskCard, { borderColor: T.line }]}>
+                      <View style={styles.taskTop}>
+                        <View style={[styles.taskIcon, { backgroundColor: tm.tone.soft }]}>
+                          <TI size={16} color={tm.tone.solid} />
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={styles.taskTitle}>{a.title}</Text>
+                          <View style={[styles.rowWrap, { marginTop: 7 }]}>
+                            <Text style={styles.smallMonoSoft}>{a.type}</Text>
+                            {a.start ? (
+                              <View style={styles.row}>
+                                <Icon.clock size={11} color={T.mutedSoft} />
+                                <Text style={styles.smallMonoSoft}>
+                                  Published {fmtWhen(a.start)}
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+                        </View>
+                        <Touchable
+                          accessibilityLabel="Read"
+                          onPress={() => {
+                            showAlert(
+                              a.description.trim() ||
+                                'No additional details for this notification.',
+                              undefined,
+                              a.title,
+                            );
+                            void markSeenResults(a.activityId, a.featureId).catch(() => {});
+                          }}
+                          style={[styles.planBtn, { alignSelf: 'center' }]}
+                        >
+                          <Icon.book size={13} color={tone.solid} />
+                          <Text style={[styles.planBtnText, { color: tone.ink }]}>Read</Text>
+                        </Touchable>
+                      </View>
+                    </View>
+                  );
+                }
                 return (
                   <View
                     key={key}
@@ -1864,7 +1899,9 @@ const TasksTab = ({
                           <Text
                             style={[styles.taskStatus, { color: st.fg, backgroundColor: st.bg }]}
                           >
-                            {st.label}
+                            {/* A missed card shows the ACTIVITY phase ("Awaiting Results" /
+                                "Completed") in red — matching web — not the word "Missed". */}
+                            {chip === 'missed' ? a.phaseLabel || st.label : st.label}
                           </Text>
                         </View>
                         <View style={[styles.rowWrap, { marginTop: 7 }]}>
@@ -1947,11 +1984,15 @@ const TasksTab = ({
                             // stale button_phase still said resume_test.
                             label={chip === 'graded' ? 'View Results' : a.action}
                             tone={tone.solid}
-                            leadingIcon={a.featureId === 4 ? Icon.code : undefined}
                             height={34}
                             onPress={() => onAction(a)}
                           />
                         </View>
+                      ) : chip === 'submitted' ? (
+                        // Submitted but not yet graded → "Awaiting grading" (matches web).
+                        <Text style={[styles.smallMonoSoft, { marginLeft: 'auto' }]}>
+                          Awaiting grading
+                        </Text>
                       ) : chip === 'awaiting' ? (
                         // SC-14: awaiting evaluation — the status chip already says so;
                         // show a neutral note, not "Resume".
@@ -1959,7 +2000,14 @@ const TasksTab = ({
                           Awaiting evaluation
                         </Text>
                       ) : (
-                        <Text style={[styles.smallMonoSoft, { marginLeft: 'auto' }]}>
+                        <Text
+                          style={[
+                            styles.smallMonoSoft,
+                            { marginLeft: 'auto' },
+                            // "Not Attempted" (missed) shows red to match web; other statuses stay grey.
+                            chip === 'missed' ? { color: ST.danger } : null,
+                          ]}
+                        >
                           {isUpcoming ? 'Not open yet' : a.action}
                         </Text>
                       )}
@@ -1995,8 +2043,12 @@ interface PracticeVM {
   status: 'active' | 'completed';
   score?: number;
   correct?: number;
+  wrong?: number;
+  skipped?: number;
   total?: number;
   when: string;
+  /** Topic names for the chip row (matches web's topic chips). */
+  topicNames: string[];
   /** Topics to re-run this test ("Practice again"). */
   topics: AdaptiveTopic[];
 }
@@ -2046,30 +2098,60 @@ const practiceVMs = (
   if (!info) return [];
   const topicMeta = buildTopicMeta(overview);
   const unitByTopic: Record<string, string> = {};
+  // Units in syllabus order → the title lists them in order ("Unit I, Unit II, …"), web-style.
+  const orderedUnits: string[] = [];
+  // Every topic_id per unit → used to tell "Whole unit" (test covers ALL of the unit's topics)
+  // from a partial "N topics" test, matching web.
+  const unitTopicIds: Record<string, Set<number>> = {};
   for (const u of overview?.syllabus?.syllabus ?? []) {
+    if (u.unit_name && !orderedUnits.includes(u.unit_name)) orderedUnits.push(u.unit_name);
     for (const sn of u.syllabus_names ?? []) {
       for (const t of sn.topics ?? []) {
         if (t.topic_code) unitByTopic[t.topic_code] = u.unit_name;
         unitByTopic[String(t.topic_id)] = u.unit_name;
+        if (t.topic_id != null) (unitTopicIds[u.unit_name] ??= new Set()).add(t.topic_id);
       }
     }
   }
   const titleFor = (t: CoPracticeTest): { title: string; scope: string } => {
     const topics = t.topics ?? [];
-    const units = new Set(
+    const present = new Set(
       topics
         .map((tp) => unitByTopic[tp.topic_code ?? ''] ?? unitByTopic[String(tp.topic_id ?? '')])
         .filter(Boolean),
     );
-    const unitName = units.size === 1 ? [...units][0] : undefined;
-    const name = t.name?.trim();
+    // Title = the units this test spans, in syllabus order ("Unit I, Unit II, …").
+    const units = orderedUnits.filter((u) => present.has(u));
+    // Scope = "Whole unit(s)" only when the test includes EVERY topic of every unit it spans;
+    // a partial selection shows "{N} topics" (web behaviour).
+    const testIds = new Set(
+      topics.map((tp) => tp.topic_id).filter((id): id is number => id != null),
+    );
+    const whole =
+      units.length > 0 &&
+      units.every((u) => {
+        const ids = unitTopicIds[u];
+        return !!ids && ids.size > 0 && [...ids].every((id) => testIds.has(id));
+      });
     return {
-      title: name || (topics.length ? (topics[0]!.topic_name ?? 'Practice test') : 'Practice test'),
-      scope: unitName ?? (topics.length ? `${topics.length} topics` : (t.test_type ?? 'Practice')),
+      title: units.length
+        ? units.join(', ')
+        : topics.length
+          ? (topics[0]!.topic_name ?? 'Practice test')
+          : 'Practice test',
+      scope: whole
+        ? units.length > 1
+          ? 'Whole units'
+          : 'Whole unit'
+        : topics.length
+          ? `${topics.length} topics`
+          : 'Practice',
     };
   };
   const map = (t: CoPracticeTest, completed: boolean): PracticeVM => {
     const { title, scope } = titleFor(t);
+    const dateStr = fmtDMY(t.created_at);
+    const mins = t.time_spent ? Math.max(1, Math.round(t.time_spent / 60)) : 0;
     return {
       id: String(t.id),
       title,
@@ -2078,8 +2160,12 @@ const practiceVMs = (
       status: completed ? 'completed' : 'active',
       score: completed && t.performance != null ? Math.round(t.performance) : undefined,
       correct: t.correct_questions ?? undefined,
+      wrong: t.wrong_questions ?? undefined,
+      skipped: t.unattempted_questions ?? undefined,
       total: t.total_questions ?? undefined,
-      when: (t.created_at ?? '').slice(0, 10),
+      // Completed rows show "28 Jul 2026 · N min"; in-progress just the date (web).
+      when: completed && mins > 0 ? `${dateStr} · ${mins} min` : dateStr,
+      topicNames: (t.topics ?? []).map((tp) => tp.topic_name ?? '').filter(Boolean),
       topics: toAdaptiveTopics(t.topics, topicMeta),
     };
   };
@@ -2093,6 +2179,7 @@ const PracticeTab = ({
   tone,
   practice,
   overview,
+  subjectName,
   loading,
   rank,
   onStartPractice,
@@ -2101,18 +2188,16 @@ const PracticeTab = ({
   tone: Tone;
   practice?: PracticeTestsInfo;
   overview?: CourseOverview;
+  subjectName?: string;
   loading?: boolean;
   rank: number;
   onStartPractice: (topics: AdaptiveTopic[], title: string) => void;
   openLb: () => void;
 }): JSX.Element => {
   const quizzes = useMemo(() => practiceVMs(practice, overview), [practice, overview]);
-  // "taken" counts COMPLETED tests only — an in_progress row is created the moment a
-  // test starts, so counting the whole list bumps the number before completion (MOB_025b).
-  const takenCount = useMemo(
-    () => quizzes.filter((q) => q.status === 'completed').length,
-    [quizzes],
-  );
+  // Split into In progress / Completed sections with their own counts (web-style).
+  const inProgress = useMemo(() => quizzes.filter((q) => q.status === 'active'), [quizzes]);
+  const completed = useMemo(() => quizzes.filter((q) => q.status === 'completed'), [quizzes]);
   const recs = practice?.recommendations ?? [];
   // topic_id → full topic (incl. topic_type) from the syllabus — startTest needs it.
   const topicMeta = useMemo(() => buildTopicMeta(overview), [overview]);
@@ -2123,6 +2208,95 @@ const PracticeTab = ({
   // "New practice test" (no specific pick) → the top recommendation's weak topics, or
   // the whole syllabus when there are no recommendations yet.
   const newTestTopics = recs[0]?.topics ? toAdaptiveTopics(recs[0].topics, topicMeta) : sylTopics;
+  const renderQuiz = (qz: PracticeVM): JSX.Element => {
+    const done = qz.status === 'completed';
+    const sc = done
+      ? (qz.score ?? 0) >= 80
+        ? ST.success
+        : (qz.score ?? 0) >= 60
+          ? ST.warning
+          : ST.danger
+      : tone.solid;
+    return (
+      <View key={qz.id} style={[styles.card, { gap: 10 }]}>
+        <View style={styles.row}>
+          <Text style={styles.smallMonoSoft}>
+            {qz.scope} · {qz.qCount} Qs
+          </Text>
+          <Text
+            style={[
+              styles.qzStatus,
+              {
+                marginLeft: 'auto',
+                color: done ? ST.success : tone.ink,
+                backgroundColor: done ? ST.successSoft : tone.soft,
+              },
+            ]}
+          >
+            {done ? 'Completed' : 'Active'}
+          </Text>
+        </View>
+        <Text style={styles.qzTitle}>{qz.title}</Text>
+        {qz.topicNames.length > 0 ? (
+          <View style={styles.qzChips}>
+            {qz.topicNames.slice(0, 2).map((n, i) => (
+              <Text key={i} style={styles.qzChip} numberOfLines={1}>
+                {n}
+              </Text>
+            ))}
+            {qz.topicNames.length > 2 ? (
+              <Text style={styles.qzChip}>
+                +{qz.topicNames.length - 2} topic{qz.topicNames.length - 2 === 1 ? '' : 's'} more
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+        <Text style={styles.smallMonoSoft}>{qz.when}</Text>
+        {done ? (
+          <>
+            <View style={[styles.row, { gap: 12 }]}>
+              <Ring value={qz.score ?? 0} size={44} stroke={5} color={sc} track={T.surfaceAlt}>
+                <Text style={[styles.smallMonoBold, { color: sc }]}>{qz.score}%</Text>
+              </Ring>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.qzCorrect}>
+                  {qz.correct}/{qz.total} correct
+                </Text>
+                <Text style={styles.smallMuted}>
+                  <Text style={{ color: ST.danger }}>{qz.wrong ?? 0} wrong</Text>
+                  {qz.skipped ? `   ${qz.skipped} skipped` : ''}
+                </Text>
+                <Text style={styles.smallMuted}>
+                  {(qz.score ?? 0) >= 80
+                    ? 'Strong'
+                    : (qz.score ?? 0) >= 60
+                      ? 'Keep going'
+                      : 'Revisit'}
+                </Text>
+              </View>
+            </View>
+            <SolidButton
+              label="Practice again"
+              tone={tone.solid}
+              leadingIcon={Icon.refresh}
+              height={36}
+              fontSize={12.5}
+              onPress={() => onStartPractice(qz.topics, qz.title)}
+            />
+          </>
+        ) : (
+          <SolidButton
+            label="Start"
+            tone={tone.solid}
+            leadingIcon={Icon.play}
+            height={36}
+            fontSize={12.5}
+            onPress={() => onStartPractice(qz.topics, qz.title)}
+          />
+        )}
+      </View>
+    );
+  };
   return (
     <View style={[styles.tabPad, { gap: 16 }]}>
       <View
@@ -2150,175 +2324,55 @@ const PracticeTab = ({
           scrolling past every practice test (it used to sit only at the very bottom). */}
       <LbEntry rank={rank} tone={tone} onPress={openLb} />
 
-      {/* Recommended for you — shown above the taken-tests list (MOB_005). */}
-      <View>
-        <SubHead
-          icon={Icon.sparkles}
-          label="Recommended for you"
-          eyebrow="targets weak topics"
-          color={tone.solid}
-        />
-        {recs.length === 0 && !loading ? (
-          <EmptyState
-            title="No recommendations yet"
-            body="Recommendations appear as your weak topics are identified."
-          />
-        ) : (
-          <View style={{ gap: 10 }}>
-            {recs.map((p) => (
-              <Touchable
-                key={p.id}
-                accessibilityLabel={p.title}
-                onPress={() => onStartPractice(toAdaptiveTopics(p.topics, topicMeta), p.title)}
-                style={[
-                  styles.card,
-                  { gap: 10, borderColor: p.focus ? `${ORANGE.solid}55` : T.line },
-                ]}
-              >
-                <View style={styles.row}>
-                  <View style={[styles.deckIcon, { backgroundColor: tone.soft }]}>
-                    <Icon.target size={16} color={tone.solid} />
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.recTitle}>{p.title}</Text>
-                    <Text style={[styles.smallMonoSoft, { textTransform: 'uppercase' }]}>
-                      Quiz · {p.topic_count ?? p.topics?.length ?? 0} topics
-                    </Text>
-                  </View>
-                  {p.focus ? (
-                    <Text
-                      style={[
-                        styles.focusPill,
-                        { color: ORANGE.ink, backgroundColor: ORANGE.soft },
-                      ]}
-                    >
-                      Focus
-                    </Text>
-                  ) : null}
-                </View>
-                {p.reason ? <Text style={styles.smallMuted}>{p.reason}</Text> : null}
-                <View>
-                  <View style={[styles.spread, { marginBottom: 4 }]}>
-                    <Text style={styles.smallMuted}>Weakest topic mastery</Text>
-                    <Text style={[styles.smallMono, { color: gradeColor(p.weakest_mastery ?? 0) }]}>
-                      {p.weakest_mastery ?? 0}%
-                    </Text>
-                  </View>
-                  <Bar
-                    value={p.weakest_mastery ?? 0}
-                    color={gradeColor(p.weakest_mastery ?? 0)}
-                    height={6}
-                    track={T.surfaceAlt}
-                  />
-                </View>
-                <View style={[styles.row, { gap: 5 }]}>
-                  <Icon.play size={11} color={tone.solid} />
-                  <Text style={[styles.deckCta, { color: tone.ink }]}>Take test</Text>
-                </View>
-              </Touchable>
-            ))}
-          </View>
-        )}
-      </View>
-
-      <View>
-        <SubHead
-          icon={Icon.layers}
-          label="Your practice tests"
-          eyebrow={loading ? 'loading…' : `${takenCount} taken`}
-          color={tone.solid}
-        />
-        {loading ? (
-          <View style={styles.tabLoading}>
-            <Loader label="Loading practice tests…" color={tone.solid} />
-          </View>
-        ) : quizzes.length === 0 ? (
+      {loading ? (
+        <View style={styles.tabLoading}>
+          <Loader label="Loading practice tests…" color={tone.solid} />
+        </View>
+      ) : quizzes.length === 0 ? (
+        <View>
+          <SubHead icon={Icon.layers} label="Your practice tests" color={tone.solid} />
           <EmptyState
             title="No practice tests yet"
             body="Start one to build readiness on your weaker topics."
           />
-        ) : (
-          <View style={{ gap: 10 }}>
-            {quizzes.map((qz) => {
-              const done = qz.status === 'completed';
-              const sc = done
-                ? (qz.score ?? 0) >= 80
-                  ? ST.success
-                  : (qz.score ?? 0) >= 60
-                    ? ST.warning
-                    : ST.danger
-                : tone.solid;
-              return (
-                <View key={qz.id} style={[styles.card, { gap: 10 }]}>
-                  <View style={styles.row}>
-                    <Text style={styles.smallMonoSoft}>
-                      {qz.scope} · {qz.qCount} Qs
-                    </Text>
-                    <Text
-                      style={[
-                        styles.qzStatus,
-                        {
-                          marginLeft: 'auto',
-                          color: done ? ST.success : tone.ink,
-                          backgroundColor: done ? ST.successSoft : tone.soft,
-                        },
-                      ]}
-                    >
-                      {done ? 'Completed' : 'Active'}
-                    </Text>
-                  </View>
-                  <Text style={styles.qzTitle}>{qz.title}</Text>
-                  <Text style={styles.smallMonoSoft}>{qz.when}</Text>
-                  {done ? (
-                    <>
-                      <View style={[styles.row, { gap: 12 }]}>
-                        <Ring
-                          value={qz.score ?? 0}
-                          size={44}
-                          stroke={5}
-                          color={sc}
-                          track={T.surfaceAlt}
-                        >
-                          <Text style={[styles.smallMonoBold, { color: sc }]}>{qz.score}%</Text>
-                        </Ring>
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text style={styles.qzCorrect}>
-                            {qz.correct}/{qz.total} correct
-                          </Text>
-                          <Text style={styles.smallMuted}>
-                            {(qz.score ?? 0) >= 80
-                              ? 'Strong'
-                              : (qz.score ?? 0) >= 60
-                                ? 'Keep going'
-                                : 'Revisit'}
-                          </Text>
-                        </View>
-                      </View>
-                      <SolidButton
-                        label="Practice again"
-                        tone={tone.solid}
-                        leadingIcon={Icon.refresh}
-                        height={36}
-                        fontSize={12.5}
-                        onPress={() => onStartPractice(qz.topics, qz.title)}
-                      />
-                    </>
-                  ) : (
-                    <SolidButton
-                      label="Start"
-                      tone={tone.solid}
-                      leadingIcon={Icon.play}
-                      height={36}
-                      fontSize={12.5}
-                      onPress={() => onStartPractice(qz.topics, qz.title)}
-                    />
-                  )}
-                </View>
-              );
-            })}
-          </View>
-        )}
-      </View>
+        </View>
+      ) : (
+        <>
+          <SubHead
+            icon={Icon.layers}
+            label="Your practice tests"
+            eyebrow={`${quizzes.length} in ${subjectName ?? ''}`}
+            color={tone.solid}
+          />
+          {inProgress.length > 0 ? (
+            <View>
+              <View style={[styles.row, { marginBottom: 11 }]}>
+                <Text style={styles.groupLabel}>In progress</Text>
+                <Text style={[styles.groupCount, { color: tone.ink, backgroundColor: tone.soft }]}>
+                  {inProgress.length}
+                </Text>
+              </View>
+              <View style={{ gap: 10 }}>{inProgress.map(renderQuiz)}</View>
+            </View>
+          ) : null}
+          {completed.length > 0 ? (
+            <View>
+              <View style={[styles.row, { marginBottom: 11 }]}>
+                <Text style={styles.groupLabel}>Completed</Text>
+                <Text
+                  style={[
+                    styles.groupCount,
+                    { color: ST.success, backgroundColor: ST.successSoft },
+                  ]}
+                >
+                  {completed.length}
+                </Text>
+              </View>
+              <View style={{ gap: 10 }}>{completed.map(renderQuiz)}</View>
+            </View>
+          ) : null}
+        </>
+      )}
     </View>
   );
 };
@@ -2783,9 +2837,11 @@ const AnalyticsTab = ({
                       ) : null;
                     })}
                   </View>
-                  <Text style={styles.chartTick}>
-                    {timeTick}
-                    {i + 1}
+                  <Text style={styles.chartTick} numberOfLines={1}>
+                    {/* Daily buckets carry an ISO date ("2026-07-16"). The phone column is too
+                        narrow for the full "07-16", so show the DAY only ("16") — every day still
+                        gets a label and it fits without truncating. Weekly → W1, W2, …. */}
+                    {wk.label && wk.label.length === 10 ? wk.label.slice(8) : `${timeTick}${i + 1}`}
                   </Text>
                 </View>
               ))}
@@ -2802,74 +2858,71 @@ const AnalyticsTab = ({
         )}
       </View>
 
-      {/* Class leaderboard */}
-      <View style={styles.card}>
-        <SubHead
-          icon={Icon.trophy}
-          label="Class leaderboard"
-          eyebrow={`you're #${lb?.you_rank ?? 0} of ${lb?.section_size ?? 0}`}
-          color={tone.solid}
-        />
-        {lbRows.length === 0 ? (
-          <Text style={styles.smallMutedSoft}>No ranking yet for this section.</Text>
-        ) : (
-          <View style={{ gap: 6 }}>
-            {lbRows.map((r) => {
-              const md = medal(r.rank);
-              return (
-                <View
-                  key={r.student_id}
-                  style={[
-                    styles.lbRow,
-                    {
-                      backgroundColor: r.is_you ? tone.soft : T.surfaceAlt,
-                      borderColor: r.is_you ? `${tone.solid}55` : 'transparent',
-                    },
-                  ]}
-                >
-                  <Text style={[styles.lbRank, { color: md ?? (r.is_you ? tone.ink : T.muted) }]}>
-                    {r.rank}
-                  </Text>
-                  <Avatar initials={lbInitials(r.name)} uri={r.profile_pic} size={27} />
-                  <Text
+      {/* Class leaderboard — hidden for now */}
+      {false && (
+        <View style={styles.card}>
+          <SubHead
+            icon={Icon.trophy}
+            label="Class leaderboard"
+            eyebrow={`you're #${lb?.you_rank ?? 0} of ${lb?.section_size ?? 0}`}
+            color={tone.solid}
+          />
+          {lbRows.length === 0 ? (
+            <Text style={styles.smallMutedSoft}>No ranking yet for this section.</Text>
+          ) : (
+            <View style={{ gap: 6 }}>
+              {lbRows.map((r) => {
+                const md = medal(r.rank);
+                return (
+                  <View
+                    key={r.student_id}
                     style={[
-                      styles.lbName,
-                      { fontFamily: r.is_you ? FONTS.sansBold : FONTS.sansMedium },
+                      styles.lbRow,
+                      {
+                        backgroundColor: r.is_you ? tone.soft : T.surfaceAlt,
+                        borderColor: r.is_you ? `${tone.solid}55` : 'transparent',
+                      },
                     ]}
-                    numberOfLines={1}
                   >
-                    {r.is_you ? `${r.name} (you)` : r.name}
-                  </Text>
-                  {md ? <Icon.trophy size={12} color={md} /> : null}
-                  <Text style={[styles.lbPts, { color: r.is_you ? tone.ink : T.muted }]}>
-                    {r.points} pts
-                  </Text>
-                </View>
-              );
-            })}
-          </View>
-        )}
-        <Touchable
-          accessibilityLabel="View full leaderboard"
-          onPress={openLb}
-          style={styles.lbViewBtn}
-        >
-          <Text style={[styles.lbViewText, { color: tone.ink }]}>View full leaderboard</Text>
-          <Icon.arrowRight size={13} color={tone.solid} />
-        </Touchable>
-        <Text style={[styles.smallMutedSoft, { marginTop: 9 }]}>
-          Points come from practice, decks studied and attendance in this subject.
-        </Text>
-      </View>
+                    <Text style={[styles.lbRank, { color: md ?? (r.is_you ? tone.ink : T.muted) }]}>
+                      {r.rank}
+                    </Text>
+                    <Avatar initials={lbInitials(r.name)} uri={r.profile_pic} size={27} />
+                    <Text
+                      style={[
+                        styles.lbName,
+                        { fontFamily: r.is_you ? FONTS.sansBold : FONTS.sansMedium },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {r.is_you ? `${r.name} (you)` : r.name}
+                    </Text>
+                    {md ? <Icon.trophy size={12} color={md} /> : null}
+                    <Text style={[styles.lbPts, { color: r.is_you ? tone.ink : T.muted }]}>
+                      {r.points} pts
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          )}
+          <Touchable
+            accessibilityLabel="View full leaderboard"
+            onPress={openLb}
+            style={styles.lbViewBtn}
+          >
+            <Text style={[styles.lbViewText, { color: tone.ink }]}>View full leaderboard</Text>
+            <Icon.arrowRight size={13} color={tone.solid} />
+          </Touchable>
+          <Text style={[styles.smallMutedSoft, { marginTop: 9 }]}>
+            Points come from practice, decks studied and attendance in this subject.
+          </Text>
+        </View>
+      )}
 
       {/* SWOC */}
       <View style={styles.card}>
-        <SubHead
-          icon={Icon.layers}
-          label="SWOC analysis"
-          eyebrow="strengths · weaknesses · opportunities · challenges"
-          color={tone.solid}
-        />
+        <SubHead icon={Icon.layers} label="SWOC analysis" color={tone.solid} />
         <View style={styles.swocGrid}>
           {SWOC_META.map((qd) => {
             const items = quadrant(qd.key);
@@ -3049,7 +3102,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   announceTitle: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink },
-  announceWhen: { fontSize: 10.5, fontFamily: FONTS.mono, marginTop: 2 },
   announceBody: { fontSize: 12, color: T.muted, lineHeight: 18, marginTop: 3 },
   // resume
   resume: {
@@ -3217,8 +3269,9 @@ const styles = StyleSheet.create({
   },
   matIcon: { borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
   matTitle: { fontSize: 12.5, fontFamily: FONTS.sansMedium, color: T.ink, flexShrink: 1 },
+  matMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
   matUnitChip: {
-    alignSelf: 'flex-end',
+    flexShrink: 0,
     maxWidth: 96,
     paddingVertical: 2,
     paddingHorizontal: 7,
@@ -3372,6 +3425,18 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   qzTitle: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 18 },
+  qzChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  qzChip: {
+    fontSize: 10.5,
+    fontFamily: FONTS.mono,
+    color: T.muted,
+    backgroundColor: T.surfaceAlt,
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+    maxWidth: 150,
+    overflow: 'hidden',
+  },
   qzCorrect: { fontSize: 12.5, fontFamily: FONTS.sansBold, color: T.ink },
   recTitle: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: T.ink, lineHeight: 16 },
   focusPill: {

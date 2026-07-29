@@ -26,10 +26,8 @@ export const SyllabusDrawer = ({
   onJump: (unitId: number) => void;
   onClose: () => void;
 }): JSX.Element => {
-  const [openU, setOpenU] = useState(() => {
-    const i = units.findIndex((u) => u.current);
-    return i >= 0 ? i : 0;
-  });
+  // All units start collapsed — no unit is expanded by default (the student taps to open one).
+  const [openU, setOpenU] = useState(-1);
   const [hw, setHw] = useState(0);
   const nTopics = units.reduce((a, u) => a + u.topics.length, 0);
   const sylPct = units.length ? Math.round(units.reduce((a, u) => a + u.pct, 0) / units.length) : 0;
@@ -123,7 +121,11 @@ export const SyllabusDrawer = ({
                       </Text>
                     ) : null}
                     <Text style={[styles.unitPct, { color: cc }]}>{u.pct}%</Text>
-                    <Icon.chevronDown size={15} color={T.mutedSoft} />
+                    <Icon.chevronDown
+                      size={15}
+                      color={T.mutedSoft}
+                      style={{ transform: [{ rotate: on ? '180deg' : '0deg' }] }}
+                    />
                   </Touchable>
                   {on ? (
                     <View style={styles.unitBody}>
@@ -155,14 +157,16 @@ export const SyllabusDrawer = ({
                           </View>
                         ))}
                       </View>
-                      <SolidButton
-                        label="Study this unit"
-                        tone={tone.solid}
-                        leadingIcon={Icon.play}
-                        height={34}
-                        fontSize={12.5}
-                        onPress={() => onJump(u.unitId)}
-                      />
+                      {u.topics.length > 0 ? (
+                        <SolidButton
+                          label="Study this unit"
+                          tone={tone.solid}
+                          leadingIcon={Icon.play}
+                          height={34}
+                          fontSize={12.5}
+                          onPress={() => onJump(u.unitId)}
+                        />
+                      ) : null}
                     </View>
                   ) : null}
                 </View>
