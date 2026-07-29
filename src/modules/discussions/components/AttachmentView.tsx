@@ -5,8 +5,8 @@
 // Downloads route through the shared `downloadToDevice` (Android → public Downloads +
 // notification; iOS → share/"Save to Files" sheet). The S3 URL may force-download in a
 // browser, so native always fetches the bytes locally — never opens the URL in a WebView.
-import { useEffect, useState } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { useState } from 'react';
+import { Image, Platform, StyleSheet, Text, View } from 'react-native';
 
 import { Touchable } from '@core/components';
 import { useTranslation } from '@core/i18n';
@@ -34,22 +34,7 @@ export const AttachmentView = ({
 }): JSX.Element => {
   const { t } = useTranslation();
   const [failed, setFailed] = useState(false);
-  // Natural aspect ratio for a full-width image tile — so it shows fully, not cropped.
-  const [aspect, setAspect] = useState<number | null>(null);
   const isVideo = VIDEO_EXT.includes(attachment.ext);
-
-  useEffect(() => {
-    if (!fullWidth || !attachment.isImage || !attachment.url) return;
-    let alive = true;
-    Image.getSize(
-      attachment.url,
-      (w, h) => alive && w > 0 && h > 0 && setAspect(w / h),
-      () => undefined,
-    );
-    return () => {
-      alive = false;
-    };
-  }, [fullWidth, attachment.isImage, attachment.url]);
 
   // No blocking loader — the OS share sheet (iOS) / Downloads notification (Android) is the
   // feedback; a loader over the share sheet was disturbing.
@@ -61,6 +46,10 @@ export const AttachmentView = ({
         filename: attachment.filename,
         mimeType: attachment.mimeType ?? undefined,
       });
+      // Android saves silently to the public Downloads folder (the system
+      // notification can be suppressed on Android 13+), so confirm in-app. iOS's
+      // share / "Save to Files" sheet is its own confirmation.
+      if (Platform.OS === 'android') showToast(t('discussions.downloadSaved'));
     } catch {
       showToast(t('discussions.downloadFailed'));
     }
@@ -69,18 +58,36 @@ export const AttachmentView = ({
   const onTap = (): void => (onPress ? onPress(attachment) : void save());
 
   if (attachment.isImage && !failed) {
+    // Images render as a compact file card with a small thumbnail — same shape as the
+    // PDF/doc card — everywhere (chat bubble AND the channel-details Files list), so
+    // they don't dominate the layout (design parity). `fullWidth` only stretches the
+    // card to the container. Tap → full-screen preview; a load failure falls through
+    // to the generic file card below.
     return (
       <Touchable
         accessibilityLabel={attachment.filename}
         onPress={onTap}
-        style={[styles.imageWrap, fullWidth ? styles.imageWrapFull : null]}
+        style={[styles.fileRow, fullWidth ? styles.fileRowFull : null]}
       >
-        <Image
-          source={{ uri: attachment.url }}
-          style={fullWidth ? [styles.imageFull, { aspectRatio: aspect ?? 1.6 }] : styles.image}
-          resizeMode="cover"
-          onError={() => setFailed(true)}
-        />
+        <View style={styles.thumbTile}>
+          <Image
+            source={{ uri: attachment.url }}
+            style={styles.thumb}
+            resizeMode="cover"
+            onError={() => setFailed(true)}
+          />
+        </View>
+        <View style={styles.fileMeta}>
+          <Text style={styles.fileName} numberOfLines={1}>
+            {attachment.filename}
+          </Text>
+          <Text style={styles.fileSub}>
+            {[attachment.ext.toUpperCase(), formatFileSize(attachment.sizeBytes)]
+              .filter(Boolean)
+              .join(' · ')}
+          </Text>
+        </View>
+        <Icon.download size={16} color={T.muted} />
       </Touchable>
     );
   }
@@ -114,16 +121,15 @@ export const AttachmentView = ({
 };
 
 const styles = StyleSheet.create({
-  imageWrap: {
-    borderRadius: 12,
+  // Compact image thumbnail inside the file card (same footprint as the doc icon tile).
+  thumbTile: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
     overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: T.line,
-    maxWidth: 220,
+    backgroundColor: T.surfaceAlt,
   },
-  image: { width: 220, height: 160, backgroundColor: T.surfaceAlt },
-  imageFull: { width: '100%', backgroundColor: T.surfaceAlt },
-  imageWrapFull: { maxWidth: '100%', alignSelf: 'stretch' },
+  thumb: { width: '100%', height: '100%' },
   fileRow: {
     flexDirection: 'row',
     alignItems: 'center',

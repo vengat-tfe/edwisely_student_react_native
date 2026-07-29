@@ -3,7 +3,7 @@
 // files, a large file card. Download routes through the shared cross-platform flow.
 // Absolute-fill JS overlay (NOT a native <Modal> — project rule).
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, Image, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Animated, Image, Platform, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
@@ -56,6 +56,10 @@ export const AttachmentPreview = ({
         filename: shown.filename,
         mimeType: shown.mimeType ?? undefined,
       });
+      // Android saves silently to the public Downloads folder (the system
+      // notification can be suppressed on Android 13+), so confirm in-app. iOS's
+      // share / "Save to Files" sheet is its own confirmation.
+      if (Platform.OS === 'android') showToast(t('discussions.downloadSaved'));
     } catch {
       showToast(t('discussions.downloadFailed'));
     }

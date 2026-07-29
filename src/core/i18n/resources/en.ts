@@ -107,6 +107,10 @@ export const en = {
 
     searchChannels: 'Search channels',
     searchMembers: 'Search members',
+    mentionEveryone: 'Mention everyone',
+    everyone: 'Everyone',
+    everyoneHint: '@channel · notifies all members',
+    noMatches: 'No matches',
 
     groupCourse: 'Course channels',
     groupClub: 'Clubs',
@@ -204,6 +208,11 @@ export const en = {
     download: 'Download',
     previewUnavailable: 'Preview not available — download to open.',
     downloadFailed: 'Could not download the file.',
+    downloadSaved: 'Saved to Downloads',
+    loadErrorTitle: 'Couldn’t load this channel',
+    loadErrorBody: 'Something went wrong. Please try again.',
+    loadOlderFailed: 'Couldn’t load — tap to retry',
+    removedBanner: 'You’re no longer a member of this channel.',
     fileTooLarge: 'Some files exceed 20 MB and were skipped.',
     tooManyFiles: 'You can attach up to {{count}} files.',
     loadOlder: 'Load earlier messages',
