@@ -36,6 +36,22 @@ export function requestDndAccess(): void {
 }
 
 /**
+ * Is a Guided Access session currently ACTIVE? (iOS only.) Lets the host app show a "how to exit
+ * Guided Access" reminder only when the student actually turned it on — not on every exam end.
+ * Android → always false (Guided Access is an iOS-only concept). Never throws.
+ */
+export async function isGuidedAccessActive(): Promise<boolean> {
+  if (Platform.OS !== 'ios') return false;
+  try {
+    return !!(await (
+      ExamGuardNative as { isGuidedAccessEnabled?: () => Promise<boolean> } | undefined
+    )?.isGuidedAccessEnabled?.());
+  } catch {
+    return false; // can't determine → don't nag
+  }
+}
+
+/**
  * Fire the system call-screening role request (Android only) so incoming cellular calls can be
  * auto-rejected during the exam. It's a one-time OS prompt; the student picks this app as the
  * "Caller ID & spam app". Re-run `runPreFlightCheck()` after; `CALL_SCREENING_ROLE_MISSING`
