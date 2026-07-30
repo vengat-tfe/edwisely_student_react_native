@@ -128,14 +128,9 @@ export function WallScreen(): JSX.Element {
     staleTime: 0,
   });
 
-  const items = useMemo(() => {
-    const flat = query.data?.pages.flatMap((p) => p.items) ?? [];
-    // Upcoming (not-yet-started) activities float to the top so students see what's next first;
-    // everything else keeps the server order. Stable partition (not sort) preserves that order.
-    const upcoming = flat.filter((a) => a.status === 'upcoming');
-    const rest = flat.filter((a) => a.status !== 'upcoming');
-    return [...upcoming, ...rest];
-  }, [query.data]);
+  // Render in the exact server order — no client-side reordering (getActivityWall already
+  // orders the list; we don't float upcoming to the top).
+  const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
 
   // Subject chips + misc = the student's FULL set of subjects for the semester. Keyed by semId
   // ONLY (no search / course / type), so the chips stay STABLE — they don't vanish while typing
@@ -229,7 +224,9 @@ export function WallScreen(): JSX.Element {
     const parent = navigation.getParent() as
       | { navigate: (n: string, p?: unknown) => void }
       | undefined;
-    if (viewResults) void markSeenResults(a.activityId, a.featureId).catch(() => {});
+    // API doc §7: mark seen on ANY tap of an activity whose results haven't been seen yet
+    // (best-effort; not just View Results). Announcements have their own read flow.
+    if (!a.seenResults) void markSeenResults(a.activityId, a.featureId).catch(() => {});
     if (a.featureId === 1) {
       // Objective test. view_results → the results scorecard (gated server-side by the
       // results-release check). Otherwise the answering flow — `buttonPhase` already limited this

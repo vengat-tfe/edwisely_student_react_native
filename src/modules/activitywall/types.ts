@@ -7,8 +7,26 @@
  */
 export type ActivityStatus = 'upcoming' | 'ongoing' | 'awaiting_results' | 'completed';
 
+/** Server-computed student status pill (getActivityWall / getDashboardActivityWall). Drive the
+ *  pill color/icon off THIS key, not off activity_phase/student_phase (which leak "view_results"
+ *  to the whole roster). Null for Announcements (feature 26). */
+export type StatusPillKey =
+  | 'upcoming'
+  | 'not_started'
+  | 'in_progress'
+  | 'submitted'
+  | 'missed'
+  | 'results_out';
+
 /** Backend button_phase — the ONE actionable CTA, or null (no button). */
-export type ButtonPhase = 'start_test' | 'resume_test' | 'view_results';
+export type ButtonPhase =
+  | 'start_test'
+  | 'resume_test'
+  | 'view_results'
+  /** Completed + never attempted → a DISABLED "View Test" button (renders, no-op on tap). */
+  | 'view_test_disabled'
+  /** awaiting_results phase → render as PLAIN TEXT, not a button. */
+  | 'awaiting_results';
 
 export interface FacultyItem {
   /** String form of activity_id (FlatList key). */
@@ -40,8 +58,12 @@ export interface FacultyItem {
   /** time_limit ÷ 60, in minutes. */
   mins: number | null;
   questions: number | null;
-  /** activity_phase — the activity's own lifecycle. Drives the status pill + timing. */
+  /** activity_phase — the activity's own lifecycle. Drives timing (the pill now uses statusPill). */
   status: ActivityStatus;
+  /** student_status_pill — server-computed pill key. THE source of truth for the status pill. */
+  statusPill: StatusPillKey | null;
+  /** student_status_pill_display — render this verbatim as the pill text. */
+  statusPillDisplay: string | null;
   /** activity_phase_label, e.g. "Completed" — the status-pill text (activity lifecycle). */
   phaseLabel: string;
   /** student_phase — the STUDENT's own progress (not_attempted / resume / submitted / view_results). */
@@ -55,6 +77,8 @@ export interface FacultyItem {
   /** Faculty reopened the assessment for the student — they can attempt again (so not "Unattempted"). */
   reopened: boolean;
   resultsReleased: boolean;
+  /** seen_results — false → call markSeenResults on the next tap/open (API doc §7). */
+  seenResults: boolean;
   /** Marks scored (only meaningful once results_released). */
   score: number | null;
   /** Score as a percentage (only meaningful once results_released). */
