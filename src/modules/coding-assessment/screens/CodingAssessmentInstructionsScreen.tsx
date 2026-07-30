@@ -238,19 +238,22 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
           </View>
         ))}
 
-        {/* Warning banner */}
-        <View style={styles.warnBanner}>
-          <Icon name="shield" size={18} color={T.warning} />
-          <Text style={styles.warnTx}>
-            {'This is a '}
-            <Text style={{ fontFamily: FONTS.sansBold }}>timed</Text>
-            {', '}
-            <Text style={{ fontFamily: FONTS.sansBold }}>monitored</Text>
-            {
-              ' test. Network drops are monitored. Repeated violations flag your attempt for malpractice review and auto-submit it.'
-            }
-          </Text>
-        </View>
+        {/* Warning banner — an open-book test isn't proctored the same way, so the
+            "timed, monitored" warning doesn't apply and would be misleading. */}
+        {test.proctoringConfig?.mode !== 'open_book' && (
+          <View style={styles.warnBanner}>
+            <Icon name="shield" size={18} color={T.warning} />
+            <Text style={styles.warnTx}>
+              {'This is a '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>timed</Text>
+              {', '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>monitored</Text>
+              {
+                ' test. Network drops are monitored. Repeated violations flag your attempt for malpractice review and auto-submit it.'
+              }
+            </Text>
+          </View>
+        )}
 
         {/* Agree row */}
         <Touchable
