@@ -8,18 +8,24 @@ import {
   ActivityIndicator,
   Dimensions,
   Keyboard,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import {
+  KeyboardAvoidingView,
+  KeyboardController,
+  KeyboardEvents,
+} from 'react-native-keyboard-controller';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
 
+import { ApiError } from '@core/api';
 import { Loader, Touchable } from '@core/components';
 import { useTranslation } from '@core/i18n';
 import { useRealtimeSubscription } from '@core/realtime';
@@ -30,6 +36,7 @@ import { useQueryClient } from '@tanstack/react-query';
 
 import { AttachmentPreview } from '../components/AttachmentPreview';
 import { DetailsDrawer } from '../components/DetailsDrawer';
+import { MentionPickerSheet } from '../components/MentionPickerSheet';
 import { MessageActionSheet } from '../components/MessageActionSheet';
 import { MessageBubble } from '../components/MessageBubble';
 import { MessageContextMenu, type ContextAnchor } from '../components/MessageContextMenu';
@@ -50,7 +57,7 @@ import {
   useUploadAttachment,
 } from '../hooks/useDiscussions';
 import { DISCUSSIONS_FEATURE_ID, discussionsApi, mapAttachment } from '../services/discussionsApi';
-import { FONTS, inkOn, ORANGE, PRIMARY, T, toneOf } from '../theme';
+import { FONTS, inkOn, ORANGE, PRIMARY, ST, T, toneOf } from '../theme';
 import type {
   Attachment,
   DiscussionsStackParamList,
@@ -59,9 +66,11 @@ import type {
   EvMessageNew,
   EvReactionChanged,
   EvTyping,
+  Member,
   Message,
   PickedFile,
   Reaction,
+  SendMessageInput,
 } from '../types';
 
 const MAX_FILES = 6;
@@ -141,12 +150,18 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   const [ready, setReady] = useState(false);
   const seededRef = useRef<number | null>(null);
   const seededAtRef = useRef(0);
+  // S9: locks each reply's nested/flow decision so pagination doesn't re-shuffle it.
+  const nestLockRef = useRef<Map<number, boolean>>(new Map());
 
   // Composer state.
   const [draft, setDraft] = useState('');
   const [replyTarget, setReplyTarget] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Message | null>(null);
   const [pendingFiles, setPendingFiles] = useState<PickedFile[]>([]);
+  // S19: @-mention picker. `mentioned` records members picked from the sheet so the
+  // send can carry `mentions` (a typed "@" with no pick stays plain text).
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentioned, setMentioned] = useState<Member[]>([]);
   // Controlled ONLY for the frame that prefills an edit — a permanently controlled
   // selection would fight the user's own caret moves (mirrors Faculty's Composer).
   const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(undefined);
@@ -171,11 +186,18 @@ export const DiscussionThreadScreen = (): JSX.Element => {
 
   // Local archived flag (detail + realtime lifecycle events).
   const [archived, setArchived] = useState(false);
+  // S7: the signed-in student was removed from this channel while viewing it.
+  const [removed, setRemoved] = useState(false);
+  // S10: the last "load earlier" request failed (offer a retry).
+  const [olderError, setOlderError] = useState(false);
 
   // Scroll bookkeeping.
   const scrollRef = useRef<ScrollView>(null);
   const atBottomRef = useRef(true);
   const wantEndRef = useRef(false);
+  // S15: set while focusing the composer FOR A REPLY, so the focus doesn't auto-
+  // scroll the list to the bottom (only an actual send should do that).
+  const replyFocusRef = useRef(false);
   const rowY = useRef<Record<number, number>>({});
   const rowRefs = useRef<Record<number, View | null>>({});
 
@@ -191,6 +213,25 @@ export const DiscussionThreadScreen = (): JSX.Element => {
 
   const patch = useCallback((id: number, f: (m: Message) => Message): void => {
     setMessages((ms) => ms.map((m) => (m.id === id ? f(m) : m)));
+  }, []);
+
+  // Commit an optimistic message to its real server id, and drop any duplicate that
+  // the socket echo may have already appended (echo without a client_msg_id can't
+  // reconcile, so it lands as a second copy) — one bubble per message id (S8).
+  const commitSentId = useCallback((tempId: number, realId: number): void => {
+    setMessages((ms) => {
+      const mapped = ms.map((m) =>
+        m.id === tempId ? { ...m, id: realId, pending: false, failed: false } : m,
+      );
+      const seen = new Set<number>();
+      return mapped.filter((m) => {
+        if (m.id > 0) {
+          if (seen.has(m.id)) return false;
+          seen.add(m.id);
+        }
+        return true;
+      });
+    });
   }, []);
 
   const markRead = useCallback(
@@ -212,8 +253,23 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     if (newChannel) setReady(false);
     if (!initialQ.data) return;
     if (!newChannel && initialQ.dataUpdatedAt <= seededAtRef.current) return;
-    setMessages(initialQ.data.messages);
-    setHasMoreBefore(initialQ.data.hasMoreBefore);
+    const page = initialQ.data.messages;
+    if (newChannel) {
+      setMessages(page);
+      setHasMoreBefore(initialQ.data.hasMoreBefore);
+    } else {
+      // S1: a RESEED (reopen refetch / realtime-gap recovery) MERGES the fresh page
+      // with local state instead of replacing it — so paginated older history and
+      // optimistic pending/failed sends (negative ids) survive a reconnect blip
+      // instead of being wiped. `hasMoreBefore` is left as-is (older history kept).
+      setMessages((prev) => {
+        const pageIds = new Set(page.map((m) => m.id));
+        const pageOldest = page[0]?.id ?? Number.MAX_SAFE_INTEGER;
+        const olderKept = prev.filter((m) => m.id > 0 && m.id < pageOldest && !pageIds.has(m.id));
+        const optimistic = prev.filter((m) => m.id < 0);
+        return [...olderKept, ...page, ...optimistic];
+      });
+    }
     setLastReadId(initialQ.data.lastReadMessageId);
     seededRef.current = channelId;
     seededAtRef.current = initialQ.dataUpdatedAt;
@@ -225,6 +281,26 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   useEffect(() => {
     if (detailQ.data) setArchived(detailQ.data.isArchived);
   }, [detailQ.data]);
+
+  // S9: forget locked nesting decisions when switching channels.
+  // S7: a fresh channel is not "removed" until proven otherwise; S10 resets too.
+  useEffect(() => {
+    nestLockRef.current.clear();
+    setRemoved(false);
+    setOlderError(false);
+    setMentioned([]);
+    setMentionOpen(false);
+  }, [channelId]);
+
+  // S7: getChannelDetail 404s / forbids once you're no longer a member — treat that
+  // as "removed" so the composer + per-message React/Reply are hidden and a banner
+  // is shown. (membership.changed refetches detail, so this fires right after.)
+  useEffect(() => {
+    const err = detailQ.error;
+    if (err instanceof ApiError && (err.kind === 'notFound' || err.kind === 'forbidden')) {
+      setRemoved(true);
+    }
+  }, [detailQ.error]);
 
   // ── realtime ROOM subscription ─────────────────────────────────────────────
   const onEvent = useCallback(
@@ -279,7 +355,9 @@ export const DiscussionThreadScreen = (): JSX.Element => {
             if (wantEndRef.current || atBottomRef.current) wantEndRef.current = true;
             return [...ms, incoming];
           });
-          if (p.sender_id !== selfId) markRead(p.message_id);
+          // S4: only mark read if the user is actually at the bottom (has seen it).
+          // Otherwise it's marked when they scroll down to it (see onScroll).
+          if (p.sender_id !== selfId && atBottomRef.current) markRead(p.message_id);
           // Keep the list preview fresh locally — no getChannels fetch from the thread.
           bumpChannelInList(
             qc,
@@ -357,6 +435,11 @@ export const DiscussionThreadScreen = (): JSX.Element => {
           setArchived(false);
           void qc.invalidateQueries({ queryKey: discussionsKeys.detail(channelId) });
           break;
+        case 'channel.removed':
+          // S7: removed from the channel while viewing it — lock it down immediately
+          // (the detail refetch below is the fallback signal).
+          setRemoved(true);
+          break;
         case 'membership.changed':
           // The backend inserts a system message ("X added/removed Y") — re-seed the
           // stream so it appears live, and refresh the roster.
@@ -425,6 +508,7 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     const oldest = messages[0]?.id;
     if (oldest == null || oldest < 0) return;
     setLoadingOlder(true);
+    setOlderError(false);
     void discussionsApi
       .getMessages({ channelId, beforeId: oldest })
       .then((page) => {
@@ -435,7 +519,8 @@ export const DiscussionThreadScreen = (): JSX.Element => {
         });
         setHasMoreBefore(page.hasMoreBefore);
       })
-      .catch(() => undefined)
+      // S10: don't fail silently — surface a retry in the "load earlier" row.
+      .catch(() => setOlderError(true))
       .finally(() => setLoadingOlder(false));
   }, [loadingOlder, hasMoreBefore, messages, channelId]);
 
@@ -473,17 +558,47 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
   };
 
+  // Tapping the composer should reveal the latest messages above the keyboard.
+  // `wantEndRef` arms the pin; if the keyboard is ALREADY open (no keyboardDidShow
+  // will fire) scroll right away, otherwise the keyboardDidShow listener below does
+  // the layout-correct scroll once the keyboard has finished animating in — a fixed
+  // timeout landed short on small iOS devices (last message hidden).
+  const onComposerFocus = (): void => {
+    // S15: a reply-initiated focus must not jump to the bottom — beginReply already
+    // scrolls the replied message into view. Consume the flag and bail.
+    if (replyFocusRef.current) {
+      replyFocusRef.current = false;
+      return;
+    }
+    wantEndRef.current = true;
+    if (KeyboardController.isVisible()) {
+      requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
+    }
+  };
+
   const submitEdit = useCallback(
     (target: Message, content: string): void => {
       const trimmed = content.trim();
       if (!trimmed) return;
+      // S14: on failure, revert the "edited" flag TOO — a never-successfully-edited
+      // message must not keep an "edited" tag. An already-edited message keeps it.
       const prev = target.content;
+      const prevEdited = target.isEdited;
+      const prevEditedAt = target.editedAt;
       patch(target.id, (m) => ({ ...m, content: trimmed, isEdited: true }));
       setEditing(null);
       setDraft('');
       editMut.mutate(
         { messageId: target.id, content: trimmed },
-        { onError: () => patch(target.id, (m) => ({ ...m, content: prev })) },
+        {
+          onError: () =>
+            patch(target.id, (m) => ({
+              ...m,
+              content: prev,
+              isEdited: prevEdited,
+              editedAt: prevEditedAt,
+            })),
+        },
       );
     },
     [editMut, patch],
@@ -492,7 +607,10 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   const doSend = useCallback(async (): Promise<void> => {
     const content = draft.trim();
     const files = pendingFiles;
-    if ((!content && files.length === 0) || initialQ.isPending || archived) return;
+    // S17: also wait for channel detail — `archived` defaults false until it loads,
+    // so sending before it resolves could post into an archived channel (server 400).
+    if ((!content && files.length === 0) || initialQ.isPending || detailQ.isPending || archived)
+      return;
 
     if (editing) {
       submitEdit(editing, content);
@@ -552,9 +670,18 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     };
     setMessages((ms) => [...ms, optimistic]);
     const replyToId = replyTarget?.id ?? null;
+    // S19: only mentions whose token survives in the final text are sent; `@channel`
+    // is a standalone token (`(?!\w)` avoids "@channels").
+    const mentions: NonNullable<SendMessageInput['mentions']> = [
+      ...mentioned
+        .filter((m) => content.includes(`@${m.name}`))
+        .map((m) => ({ kind: 'user' as const, id: m.userId, role: m.userRole })),
+      ...(/(^|\s)@channel(?!\w)/.test(content) ? [{ kind: 'channel' as const }] : []),
+    ];
     setDraft('');
     setReplyTarget(null);
     setPendingFiles([]);
+    setMentioned([]);
     stopTyping();
     scrollToEndSoon();
 
@@ -566,10 +693,16 @@ export const DiscussionThreadScreen = (): JSX.Element => {
       optimistic.createdAt,
     );
     sendMut.mutate(
-      { channelId, content, clientMsgId, attachmentIds, replyToId },
       {
-        onSuccess: (res) =>
-          patch(tempId, (m) => ({ ...m, id: res.messageId, pending: false, failed: false })),
+        channelId,
+        content,
+        clientMsgId,
+        attachmentIds,
+        replyToId,
+        ...(mentions.length ? { mentions } : {}),
+      },
+      {
+        onSuccess: (res) => commitSentId(tempId, res.messageId),
         onError: () => patch(tempId, (m) => ({ ...m, pending: false, failed: true })),
       },
     );
@@ -577,6 +710,7 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     draft,
     pendingFiles,
     initialQ.isPending,
+    detailQ.isPending,
     archived,
     editing,
     submitEdit,
@@ -584,9 +718,11 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     selfId,
     selfName,
     replyTarget,
+    mentioned,
     uploadMut,
     sendMut,
     patch,
+    commitSentId,
     qc,
     stopTyping,
     nextClientId,
@@ -609,12 +745,12 @@ export const DiscussionThreadScreen = (): JSX.Element => {
           replyToId: failed.replyTo?.id ?? null,
         },
         {
-          onSuccess: (res) => patch(tempId, (m) => ({ ...m, id: res.messageId, pending: false })),
+          onSuccess: (res) => commitSentId(tempId, res.messageId),
           onError: () => patch(tempId, (m) => ({ ...m, pending: false, failed: true })),
         },
       );
     },
-    [channelId, sendMut, patch, nextClientId, nextTempId],
+    [channelId, sendMut, patch, commitSentId, nextClientId, nextTempId],
   );
 
   // ── reactions ────────────────────────────────────────────────────────────────
@@ -672,9 +808,32 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     setEditing(null);
     setDraft('');
     setReplyTarget(m);
+    // S15: don't auto-scroll to bottom for this focus; the message being replied to
+    // is scrolled into view instead (below). Only a real send pins to the bottom.
+    replyFocusRef.current = true;
+    wantEndRef.current = false;
     requestAnimationFrame(() => inputRef.current?.focus());
     // Delay so the reply banner + keyboard have laid out before we compute the scroll.
     setTimeout(() => scrollToMessage(m.id, false), 350);
+  };
+
+  // S19: a member picked from the mention sheet → drop "@Name" (or "@channel") into
+  // the draft, REPLACING the in-progress "@token", and record the member so the send
+  // notifies them. Closing the sheet without picking leaves the "@" as plain text.
+  const pickMention = (member: Member | null): void => {
+    setMentionOpen(false);
+    const token = member ? `@${member.name}` : '@channel';
+    setDraft((prev) => {
+      const base = prev.replace(/(^|\s)@[^\s@]*$/, (_m, lead: string) => lead);
+      const needsSpace = base.length > 0 && !base.endsWith(' ');
+      return `${base}${needsSpace ? ' ' : ''}${token} `;
+    });
+    if (member) {
+      setMentioned((prev) =>
+        prev.some((x) => x.userId === member.userId) ? prev : [...prev, member],
+      );
+    }
+    requestAnimationFrame(() => inputRef.current?.focus());
   };
 
   // Edit → prefill the draft, drop the caret AFTER the last char, focus (Faculty parity).
@@ -699,6 +858,35 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   };
   useEffect(() => () => (flashTimer.current ? clearTimeout(flashTimer.current) : undefined), []);
 
+  // Open the React/emoji action sheet smoothly: if the keyboard is up (e.g. a reply
+  // is in progress), close it FIRST and present the sheet only as it hides —
+  // otherwise the sheet and the keyboard fight for the bottom of the screen and the
+  // sheet peeks out from under the keyboard. iOS emits keyboardWillHide at the START
+  // of the hide animation, so presenting then lets the sheet rise as the keyboard
+  // falls (smooth); Android doesn't fire will-hide reliably, so wait for did-hide.
+  const openActionsFor = useCallback((id: number): void => {
+    if (!KeyboardController.isVisible()) {
+      setSheetId(id);
+      return;
+    }
+    const evt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const sub = KeyboardEvents.addListener(evt, () => {
+      sub.remove();
+      setSheetId(id);
+    });
+    Keyboard.dismiss();
+  }, []);
+
+  // When the keyboard finishes opening, land the list at the true bottom (KAV has
+  // resized by now, so scrollToEnd is exact) — but only while pinned to the bottom
+  // (armed on composer focus / send, released the moment the user drags up).
+  useEffect(() => {
+    const sub = KeyboardEvents.addListener('keyboardDidShow', () => {
+      if (wantEndRef.current) scrollRef.current?.scrollToEnd({ animated: true });
+    });
+    return () => sub.remove();
+  }, []);
+
   // Threaded view (prototype): a reply nests under its parent when that parent is a LOADED
   // TOP-LEVEL message (1 level deep); nested replies are pulled OUT of the main flow and
   // shown indented under the parent (expand/collapse). Anything else stays in the flow.
@@ -709,10 +897,17 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   }, [messages]);
   const isNested = useCallback(
     (m: Message): boolean => {
+      // S9: decide once and lock it. A reply whose parent isn't loaded yet stays in
+      // the flow and stays there even after the parent paginates in — so replies
+      // don't suddenly jump under a parent (position churn). Normal threading (parent
+      // already loaded when the reply appears) is unaffected.
+      const cached = nestLockRef.current.get(m.id);
+      if (cached !== undefined) return cached;
       const pid = m.replyTo?.id;
-      if (pid == null) return false;
-      const parent = byId.get(pid);
-      return !!parent && parent.replyTo == null; // parent must itself be top-level
+      const parent = pid != null ? byId.get(pid) : undefined;
+      const nested = !!parent && parent.replyTo == null; // parent must itself be top-level
+      nestLockRef.current.set(m.id, nested);
+      return nested;
     },
     [byId],
   );
@@ -817,7 +1012,7 @@ export const DiscussionThreadScreen = (): JSX.Element => {
             mentionNames={mentionNames}
             compact={nested}
             compactAlignRight={alignRight}
-            onOpenActions={() => setSheetId(m.id)}
+            onOpenActions={() => openActionsFor(m.id)}
             onToggleReaction={(emoji) => toggleReaction(m, emoji)}
             onReply={() => beginReply(m)}
             onToggleReplies={() => toggleReplies(m.id)}
@@ -828,6 +1023,7 @@ export const DiscussionThreadScreen = (): JSX.Element => {
               m.replyTo && byId.has(m.replyTo.id) ? () => scrollToMessage(m.replyTo!.id) : undefined
             }
             onRetry={m.failed ? () => retrySend(m) : undefined}
+            locked={removed}
           />
         </View>
       </View>
@@ -870,6 +1066,23 @@ export const DiscussionThreadScreen = (): JSX.Element => {
           <View style={styles.center}>
             <Loader label={t('discussions.loadingThread')} color={PRIMARY} />
           </View>
+        ) : initialQ.isError ? (
+          // S6: a load failure shows a real error + Retry, NOT the "empty thread" copy.
+          <View style={styles.center}>
+            <Text style={styles.errorTitle}>{t('discussions.loadErrorTitle')}</Text>
+            <Text style={styles.errorBody}>
+              {initialQ.error instanceof ApiError && typeof initialQ.error.details === 'string'
+                ? initialQ.error.details
+                : t('discussions.loadErrorBody')}
+            </Text>
+            <Touchable
+              accessibilityLabel={t('discussions.retry')}
+              onPress={() => void initialQ.refetch()}
+              style={styles.retryBtn}
+            >
+              <Text style={styles.retryText}>{t('discussions.retry')}</Text>
+            </Touchable>
+          </View>
         ) : (
           <ScrollView
             ref={scrollRef}
@@ -880,8 +1093,15 @@ export const DiscussionThreadScreen = (): JSX.Element => {
             maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
             onScroll={(e) => {
               const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-              atBottomRef.current =
+              const nowAtBottom =
                 contentOffset.y + layoutMeasurement.height >= contentSize.height - 40;
+              // S4: reaching the bottom = the user has now seen the latest messages,
+              // so mark them read here (not the moment they arrive off-screen).
+              if (nowAtBottom && !atBottomRef.current) {
+                const last = messages[messages.length - 1];
+                if (last && last.id > 0) markRead(last.id);
+              }
+              atBottomRef.current = nowAtBottom;
               if (contentOffset.y < 80) loadOlder();
             }}
             onScrollBeginDrag={() => {
@@ -901,11 +1121,15 @@ export const DiscussionThreadScreen = (): JSX.Element => {
                   <ActivityIndicator color={PRIMARY} />
                 ) : (
                   <Touchable
-                    accessibilityLabel={t('discussions.loadOlder')}
+                    accessibilityLabel={
+                      olderError ? t('discussions.retry') : t('discussions.loadOlder')
+                    }
                     onPress={loadOlder}
                     style={styles.olderBtn}
                   >
-                    <Text style={styles.olderText}>{t('discussions.loadOlder')}</Text>
+                    <Text style={[styles.olderText, olderError ? styles.olderTextError : null]}>
+                      {olderError ? t('discussions.loadOlderFailed') : t('discussions.loadOlder')}
+                    </Text>
                   </Touchable>
                 )}
               </View>
@@ -953,7 +1177,13 @@ export const DiscussionThreadScreen = (): JSX.Element => {
         ) : null}
 
         {/* composer / read-only banner */}
-        {archived ? (
+        {removed ? (
+          // S7: removed from the channel → no composer, just an explanation.
+          <View style={[styles.readOnly, { paddingBottom: insets.bottom + 12 }]}>
+            <Icon.info size={15} color={T.muted} />
+            <Text style={styles.readOnlyText}>{t('discussions.removedBanner')}</Text>
+          </View>
+        ) : archived ? (
           <View style={[styles.readOnly, { paddingBottom: insets.bottom + 12 }]}>
             <Icon.info size={15} color={T.muted} />
             <Text style={styles.readOnlyText}>{t('discussions.archivedBanner')}</Text>
@@ -1029,12 +1259,21 @@ export const DiscussionThreadScreen = (): JSX.Element => {
                 ref={inputRef}
                 value={draft}
                 onChangeText={(v) => {
+                  // S19: typing "@" (at the start or after a space) opens the mention
+                  // sheet; "a@b" emails don't trigger it. Guard on growth so it fires
+                  // on the keystroke that ADDS the "@".
+                  const typedAt = v.length > draft.length && /(^|\s)@$/.test(v);
                   setDraft(v);
                   notifyTyping();
+                  if (typedAt) {
+                    Keyboard.dismiss();
+                    setMentionOpen(true);
+                  }
                 }}
                 selection={selection}
                 // Hand the caret back to the user once the edit-prefill has landed.
                 onSelectionChange={() => setSelection(undefined)}
+                onFocus={onComposerFocus}
                 editable={!initialQ.isPending}
                 placeholder={t('discussions.messagePlaceholder')}
                 placeholderTextColor={T.mutedSoft}
@@ -1048,7 +1287,11 @@ export const DiscussionThreadScreen = (): JSX.Element => {
                   styles.composerSend,
                   {
                     opacity:
-                      (draft.trim() || pendingFiles.length > 0) && !initialQ.isPending ? 1 : 0.5,
+                      (draft.trim() || pendingFiles.length > 0) &&
+                      !initialQ.isPending &&
+                      !detailQ.isPending
+                        ? 1
+                        : 0.5,
                   },
                 ]}
               >
@@ -1096,6 +1339,13 @@ export const DiscussionThreadScreen = (): JSX.Element => {
       />
 
       <ReadReceiptsSheet message={receiptMessage} onClose={() => setReceiptsId(null)} />
+
+      <MentionPickerSheet
+        visible={mentionOpen}
+        members={detail?.members ?? []}
+        onPick={pickMention}
+        onClose={() => setMentionOpen(false)}
+      />
 
       <AttachmentPreview attachment={previewAtt} onClose={() => setPreviewAtt(null)} />
 
@@ -1153,7 +1403,31 @@ const styles = StyleSheet.create({
   },
   hName: { fontFamily: FONTS.sansBold, fontSize: 15, color: T.ink },
   hSub: { fontFamily: FONTS.mono, fontSize: 11, color: T.muted, marginTop: 1 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 28 },
+  errorTitle: {
+    fontFamily: FONTS.serif,
+    fontSize: 18,
+    color: T.ink,
+    textAlign: 'center',
+    marginBottom: 6,
+  },
+  errorBody: {
+    fontFamily: FONTS.sans,
+    fontSize: 13,
+    lineHeight: 20,
+    color: T.muted,
+    textAlign: 'center',
+  },
+  retryBtn: {
+    marginTop: 16,
+    paddingVertical: 9,
+    paddingHorizontal: 20,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  retryText: { fontFamily: FONTS.sansSemibold, fontSize: 13, color: PRIMARY },
   list: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 20, gap: 14 },
   flashRow: {
     backgroundColor: `${ORANGE.solid}14`,
@@ -1189,6 +1463,7 @@ const styles = StyleSheet.create({
     backgroundColor: T.surface,
   },
   olderText: { fontFamily: FONTS.monoMedium, fontSize: 11.5, color: T.muted },
+  olderTextError: { color: ST.danger },
   dayDivider: { flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 4 },
   dayLine: { flex: 1, height: 1, backgroundColor: T.line },
   dayText: {
