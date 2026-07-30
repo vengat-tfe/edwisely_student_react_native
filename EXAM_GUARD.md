@@ -126,6 +126,7 @@ import type {
   ExamGuardConfig, // guard options (below)
   Violation,
   ViolationReport,
+  LockdownLostReason,
 } from 'react-native-exam-guard';
 ```
 
@@ -140,8 +141,71 @@ import type {
   autoSubmitOnViolations?: number;   // force-submit after N violations
   onViolation?: (v: Violation) => void;
   onForceSubmit?: (r: ViolationReport) => void;
+  // The lockdown stopped being in force mid-exam. Fires ONCE per episode.
+  onLockdownLost?: (reason: LockdownLostReason) => void;   // 'UNPINNED' | 'DEVICE_ADMIN_OFF' | 'GUIDED_ACCESS_OFF'
+  onLockdownRestored?: () => void;                          // back in force → drop blocking UI
+  isExamEnding?: () => boolean;                             // true while submitting → skip re-pinning
+  disableKiosk?: boolean;                                   // open-book: no pinning (screenshot-block still on)
+  expectedSignatureHashes?: string[];                       // Android APK-tamper check (IntegrityGuard)
+  autoRejectIncomingCalls?: boolean;                        // Android: auto-reject calls (needs screening role)
 }
 ```
+
+### Detection catalogue (upstream sync — 2026-07)
+
+Beyond the app-lock + screenshot-block, `<ExamSessionGuard>` runs a set of detection guards
+that raise `ViolationType`s through `onViolation`. The July upstream sync added:
+
+- **`IntegrityGuard`** → `EMULATOR_DETECTED` (virtual device) and `APP_INTEGRITY_COMPROMISED`
+  (installed APK's signing cert matches none of `expectedSignatureHashes` — pass your **release**
+  cert's SHA-256, from `ExamGuardNative.getAppSignatureHashes()`, or the check is a no-op).
+- **`CallDetectionGuard`** → `VOIP_CALL_DETECTED` (WhatsApp/Zoom/etc.) and, with the Android
+  call-screening role granted, auto-rejects incoming cellular calls (`autoRejectIncomingCalls`,
+  default true) reporting them as `PHONE_CALL_DETECTED`. Needs the new
+  `ExamGuardCallScreeningService` + `READ_PHONE_STATE` (both in the manifest additions).
+- **`SystemStateGuard`** → `PHYSICAL_KEYBOARD_DETECTED`, `WIFI_DISABLED_DURING_EXAM`.
+- **Pre-flight** gained `CALL_IN_PROGRESS`, `EMULATOR_DETECTED`, `APP_INTEGRITY_COMPROMISED`,
+  `DND_ACCESS_MISSING`, `CALL_SCREENING_ROLE_MISSING` failures. `runPreFlightCheck` now takes an
+  optional `{ expectedSignatureHashes }`. ⚠️ These new failures can BLOCK exam entry until the
+  student grants the role / DND access — surface each failure's `instruction`.
+
+The objective flow maps all of these to `warningIssued` in `VIOLATION_PROCTOR` (no dedicated
+`proctoring_events` catalog code), so they're logged but don't drive the tab-switch threshold.
+
+⚠️ **This sync includes NATIVE changes** (new `ExamGuardCallScreeningService.java`, updated
+`ExamGuardModule.java` / manifest / `ExamGuardNative.mm`), so it needs
+`npx expo prebuild --clean` + a full rebuild — a Metro reload is NOT enough. Our student-app
+additions (`KioskGuard` re-assert / `disableKiosk` / `onLockdownLost*` / `isExamEnding`,
+`requestExamAdmin`, `KIOSK_DISABLED`) were preserved through the merge.
+
+### Lockdown is re-asserted, not just engaged once
+
+Engaging on mount isn't enough: a student can leave screen-pinning (Android: hold
+Back+Recents) or end Guided Access (iOS) and the exam would stay unlocked for the rest of the
+attempt. `KioskGuard` re-checks every 500 ms **and** the moment the app returns to the
+foreground (the "unpin → leave → come back" case), then reacts by platform:
+
+| Situation                                     | `reason`            | What happens                                                                                      |
+| --------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------- |
+| Android, unpinned, Device Admin still granted | `UNPINNED`          | **Re-pins automatically.** Informational — don't block the UI.                                    |
+| Android, Device Admin revoked                 | `DEVICE_ADMIN_OFF`  | Cannot re-pin. App should BLOCK the exam and offer `requestExamAdmin()` (system grant dialog).    |
+| iOS, Guided Access ended                      | `GUIDED_ACCESS_OFF` | ⚠️ No API can restart it — app should BLOCK the exam and INSTRUCT (triple-click the side button). |
+
+> ⚠️ **Re-pinning is NOT silent unless the app is Device OWNER.** With plain Device Admin,
+> `startLockTask()` raises the system _"Screen pinning → Got it"_ prompt; the pin only applies
+> when the student confirms. If that prompt is raised as the test auto-submits, they can confirm
+> it **after** the app has navigated away — pinning them on the results screen. That's why the
+> host app must supply **`isExamEnding`**: the guard then skips re-pinning while the exam is
+> finishing. `stop()` additionally verifies the unpin actually took effect and retries for up to 2s (the
+> native exit is fire-and-forget and is silently dropped if the activity is momentarily
+> unavailable during the navigation away).
+> Truly silent pinning needs `setLockTaskPackages()`, which requires Device Owner provisioning
+> (factory-reset QR/NFC/adb) — not possible on a student's personal device.
+
+Every loss also raises a `KIOSK_DISABLED` violation (severity `critical`, `metadata.reason`),
+so it flows through `onViolation` / the proctoring log like any other detection. Both the
+objective and subjective exam screens implement this: a blocking, non-dismissable overlay that
+clears itself on `onLockdownRestored`.
 
 ---
 

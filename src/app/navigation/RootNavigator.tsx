@@ -6,6 +6,7 @@ import {
   type Theme as NavTheme,
 } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { useFonts } from 'expo-font';
 import { SystemBars } from 'react-native-edge-to-edge';
 
 import { setUnauthorizedHandler } from '@core/api';
@@ -14,7 +15,7 @@ import { env } from '@core/config/env';
 import { firebase } from '@core/firebase';
 import { resolveEnabledModules } from '@core/module';
 import { useRealtimeLifecycle } from '@core/realtime';
-import { useTheme } from '@core/theme';
+import { FONT_MAP, useTheme } from '@core/theme';
 import { ALL_MODULES } from '@modules';
 import {
   authLoggedOut,
@@ -80,6 +81,11 @@ const syncStatusBar = (): void => {
  */
 export const RootNavigator = (): JSX.Element => {
   const { isRestoring } = useSessionBootstrap();
+  // Runtime font fallback: the .ttf families are ALSO embedded natively via the expo-font config
+  // plugin, but if a build ships without them (stale native project / prebuild not re-run) every
+  // screen silently falls back to the system font. Loading FONT_MAP from assets here guarantees
+  // the prototype fonts regardless of the native binary. Same family names → nothing else changes.
+  const [fontsLoaded, fontError] = useFonts(FONT_MAP);
   const isAuthed = useAppSelector(selectIsAuthenticated);
   const userId = useAppSelector(selectAuthProfile)?.user_id;
   const dispatch = useAppDispatch();
@@ -122,7 +128,9 @@ export const RootNavigator = (): JSX.Element => {
     };
   }, [theme]);
 
-  if (isRestoring) {
+  // Hold the splash until fonts are ready; on a load error, proceed anyway (system-font fallback)
+  // rather than hang forever.
+  if (isRestoring || (!fontsLoaded && !fontError)) {
     return <SplashScreen />;
   }
 
@@ -142,6 +150,7 @@ export const RootNavigator = (): JSX.Element => {
             key={mod.navEntry.name}
             name={mod.navEntry.name as never}
             component={mod.navEntry.navigator}
+            options={mod.navEntry.options}
           />
         ))}
         {/* Shared root route — reachable from any stack (login Terms/Privacy, etc.). */}

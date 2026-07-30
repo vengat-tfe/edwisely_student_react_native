@@ -22,6 +22,7 @@ import { CallDetectionGuard } from './guards/CallDetectionGuard';
 import { SystemStateGuard } from './guards/SystemStateGuard';
 import { KioskGuard } from './guards/KioskGuard';
 import { ProcessMonitorGuard } from './guards/ProcessMonitorGuard';
+import { IntegrityGuard } from './guards/IntegrityGuard';
 import { violationBus } from './utils/ViolationEventBus';
 import { ExamGuardConfig } from './types';
 
@@ -60,10 +61,13 @@ export function ExamSessionGuard({
       devtools: new DevToolsGuard(),
       accessibility: new AccessibilityGuard(),
       voiceAssistant: new VoiceAssistantGuard(),
-      call: new CallDetectionGuard(),
+      call: new CallDetectionGuard(config),
       system: new SystemStateGuard(),
-      kiosk: new KioskGuard(),
+      // Needs the config: it re-asserts the lockdown, reports losses via onLockdownLost,
+      // and honours disableKiosk / isExamEnding.
+      kiosk: new KioskGuard(config),
       process: new ProcessMonitorGuard(),
+      integrity: new IntegrityGuard(config),
     };
 
     guardsRef.current = guards;
@@ -80,6 +84,7 @@ export function ExamSessionGuard({
     guards.system.start();
     guards.kiosk.start();
     guards.process.start();
+    guards.integrity.start();
 
     // Cleanup when the component unmounts (after exam submission)
     return () => {
@@ -94,6 +99,7 @@ export function ExamSessionGuard({
       guards.system.stop();
       guards.kiosk.stop();
       guards.process.stop();
+      guards.integrity.stop();
     };
   }, [examId]); // Restart guards if a new exam session begins
 

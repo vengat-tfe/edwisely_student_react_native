@@ -103,6 +103,11 @@ export interface ChatMsg {
   text: string;
   who?: string; // member name
   role?: string; // member role label
+  // Server message id — carried by BOTH the REST transcript (RawMessage.id) and the socket
+  // `response` payload. Needed because the server REPLAYS the last response when a socket
+  // (re)subscribes, so the same message can arrive from two sources; the id is what lets the
+  // screen recognise it and not render it twice.
+  id?: number | null;
 }
 
 export type CaseStudyStackParamList = {

@@ -7,11 +7,15 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Touchable } from '@core/components';
+import { isOfflineError } from '@core/api';
+import { Loader, Touchable } from '@core/components';
+import { useKeepScreenAwake } from '@core/hooks';
+import { ensureOnline, showAlert } from '@core/utils';
 
 import { Bar, PrimaryButton } from '../components';
 import { ADP, bloomFromDiff } from '../data/assessments';
 import { Icon } from '../Icons';
+import { adaptiveApi, type AdaptiveQuestionDTO } from '../services/adaptiveApi';
 import type {
   AdaptiveHistoryEntry,
   AdaptiveQuestion,
@@ -19,6 +23,14 @@ import type {
   Difficulty,
 } from '../types';
 import { clockOf, DIFF_C, FONTS, inkOn, ST, T, TEAL } from '../theme';
+
+/** Backend wants "YYYY-MM-DD HH:MM:SS" (local) for started/answered times. */
+const fmtDT = (d: Date): string => {
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(
+    d.getMinutes(),
+  )}:${p(d.getSeconds())}`;
+};
 
 const drawQ = (diff: Difficulty, seenList: AdaptiveHistoryEntry[]): AdaptiveQuestion => {
   const seen = seenList.map((h) => h.q.q);
@@ -34,30 +46,88 @@ export const AdaptiveExamScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const A = ADP;
   const tone = TEAL;
+  // `testId` present ⇒ take a REAL adaptive assessment via the backend; absent ⇒ the
+  // internal prototype/demo (static mock pool + a local difficulty model).
+  const real = params?.testId != null;
+  const testId = params?.testId ?? 0;
 
-  const [secs, setSecs] = useState(A.durationMin * 60);
-  const [history, setHistory] = useState<AdaptiveHistoryEntry[]>([]);
-  const [difficulty, setDifficulty] = useState<Difficulty>(A.startDifficulty);
-  const [current, setCurrent] = useState<AdaptiveQuestion>(() => drawQ(A.startDifficulty, []));
+  // Screen stays ON for the whole exam — the display must never dim/lock mid-question.
+  // Released on unmount (submit / exit) → normal auto-lock returns.
+  useKeepScreenAwake(true, 'adaptive-exam');
+
+  // ── shared ──
   const [num, setNum] = useState(1);
   const [sel, setSel] = useState<number | null>(null);
   const [sheet, setSheet] = useState<'end' | null>(null);
   const doneRef = useRef(false);
+  const qStart = useRef(Date.now());
+  const testStart = useRef(Date.now());
+
+  // ── mock/prototype state ──
+  const [history, setHistory] = useState<AdaptiveHistoryEntry[]>([]);
+  const [difficulty, setDifficulty] = useState<Difficulty>(A.startDifficulty);
+  const [mockQ, setMockQ] = useState<AdaptiveQuestion>(() => drawQ(A.startDifficulty, []));
   const histRef = useRef(history);
   histRef.current = history;
-  const qStart = useRef(Date.now());
+
+  // ── real-assessment state ──
+  const [loading, setLoading] = useState(real);
+  const [title, setTitle] = useState(params?.title ?? A.title);
+  const [realQ, setRealQ] = useState<AdaptiveQuestionDTO | null>(null);
+  const [realAnswered, setRealAnswered] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [limitSecs, setLimitSecs] = useState(A.durationMin * 60);
+  const [secs, setSecs] = useState(A.durationMin * 60);
+  const startedTimeRef = useRef(fmtDT(new Date()));
+
+  // Load the real test on mount (metadata + first question). Mock mode skips this.
+  useEffect(() => {
+    if (!real) return;
+    if (!ensureOnline()) {
+      navigation.goBack();
+      return;
+    }
+    adaptiveApi
+      .loadTest(testId)
+      .then((t) => {
+        setTitle(t.name || params?.title || A.title);
+        const lim = t.timelimit > 0 ? t.timelimit : A.durationMin * 60;
+        setLimitSecs(lim);
+        setSecs(lim);
+        const q0 = t.questions[0] ?? null;
+        setRealQ(q0);
+        const now = Date.now();
+        testStart.current = now;
+        qStart.current = now;
+        startedTimeRef.current = fmtDT(new Date());
+        if (!q0) showAlert('This adaptive test has no questions yet.');
+      })
+      .catch((e: unknown) => {
+        if (!isOfflineError(e)) showAlert('Could not load the adaptive test. Please try again.');
+        navigation.goBack();
+      })
+      .finally(() => setLoading(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount
+  }, []);
+
+  const answeredCount = real ? realAnswered : history.length;
 
   const finish = (): void => {
     if (doneRef.current) return;
     doneRef.current = true;
+    // Both modes end on the submission confirmation (a real adaptive test has no
+    // completed-result payload yet — "View Results" shows "Test not found", same as web).
     navigation.replace('AssessmentsSubmitted', {
       kind: 'adp',
-      answered: histRef.current.length,
+      answered: real ? realAnswered : histRef.current.length,
       origin: params?.origin,
+      // Real test → show its actual name on the receipt (not the ADP prototype title).
+      title: real ? title : undefined,
     });
   };
 
   useEffect(() => {
+    if (loading) return undefined;
     if (secs <= 0) {
       finish();
       return undefined;
@@ -65,15 +135,16 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     const t = setTimeout(() => setSecs((s) => s - 1), 1000);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mirror the prototype's per-tick effect
-  }, [secs]);
+  }, [secs, loading]);
 
   const lowTime = secs <= 30;
   const correctSoFar = history.filter((h) => h.correct).length;
   const dColor = DIFF_C[difficulty] ?? ST.warning;
 
-  const submitAnswer = (): void => {
+  // Mock/prototype: local difficulty model, static pool.
+  const submitMock = (): void => {
     if (sel == null) return;
-    const correct = sel === current.answer;
+    const correct = sel === mockQ.answer;
     const timeMs = Date.now() - qStart.current;
     const nextDiff: Difficulty = correct
       ? difficulty === 'Easy'
@@ -83,11 +154,11 @@ export const AdaptiveExamScreen = (): JSX.Element => {
         ? 'Medium'
         : 'Easy';
     const entry: AdaptiveHistoryEntry = {
-      q: current,
+      q: mockQ,
       picked: sel,
       correct,
       d: difficulty,
-      topic: current.topic || 'General',
+      topic: mockQ.topic || 'General',
       bloom: bloomFromDiff(difficulty),
       timeMs,
     };
@@ -95,10 +166,64 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     setHistory(newHist);
     setDifficulty(nextDiff);
     setSel(null);
-    setCurrent(drawQ(nextDiff, newHist));
+    setMockQ(drawQ(nextDiff, newHist));
     setNum((n) => n + 1);
     qStart.current = Date.now();
   };
+
+  // Real assessment: submit the answer; the server returns the next adaptive question
+  // (empty ⇒ the test is complete).
+  const submitReal = (): void => {
+    if (sel == null || realQ == null || submitting) return;
+    const opt = realQ.test_questions_options[sel];
+    if (!opt) return;
+    setSubmitting(true);
+    adaptiveApi
+      .submitMcq({
+        testId,
+        questionId: realQ.id,
+        optionIds: [opt.id],
+        startedTime: startedTimeRef.current,
+        answeredTime: fmtDT(new Date()),
+        fieldType: realQ.field_type ?? 1,
+        totalTimeTaken: Math.round((Date.now() - testStart.current) / 1000),
+      })
+      .then((next) => {
+        setRealAnswered((n) => n + 1);
+        const nq = next[0] ?? null;
+        if (!nq) {
+          finish();
+          return;
+        }
+        setRealQ(nq);
+        setSel(null);
+        setNum((n) => n + 1);
+        startedTimeRef.current = fmtDT(new Date());
+        qStart.current = Date.now();
+      })
+      .catch((e: unknown) => {
+        if (!isOfflineError(e)) showAlert('Could not submit your answer. Please try again.');
+      })
+      .finally(() => setSubmitting(false));
+  };
+
+  const onSubmit = real ? submitReal : submitMock;
+
+  // Unified display values (real question or mock question).
+  const qText = real ? (realQ?.name ?? '') : mockQ.q;
+  const qOptions = real ? (realQ?.test_questions_options ?? []).map((o) => o.name) : mockQ.options;
+  const qTopic = real ? (realQ?.blooms_level ?? 'Adaptive') : mockQ.topic;
+  const progPct = ((limitSecs - secs) / limitSecs) * 100;
+
+  if (real && loading) {
+    return (
+      <View style={styles.screen}>
+        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+          <Loader label="Loading test…" color={tone.solid} />
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.screen}>
@@ -114,10 +239,10 @@ export const AdaptiveExamScreen = (): JSX.Element => {
           </Touchable>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.topTitle} numberOfLines={1}>
-              {A.title}
+              {title}
             </Text>
             <Text style={styles.topSub}>
-              Question {num} · {correctSoFar} correct
+              Question {num} · {real ? `${realAnswered} answered` : `${correctSoFar} correct`}
             </Text>
           </View>
           <View style={[styles.timer, lowTime ? { backgroundColor: ST.dangerSoft } : null]}>
@@ -131,7 +256,7 @@ export const AdaptiveExamScreen = (): JSX.Element => {
           <Text style={styles.progLabel}>TIME</Text>
           <View style={{ flex: 1 }}>
             <Bar
-              value={((A.durationMin * 60 - secs) / (A.durationMin * 60)) * 100}
+              value={progPct}
               color={lowTime ? ST.danger : tone.solid}
               height={5}
               track={T.surfaceAlt}
@@ -149,16 +274,18 @@ export const AdaptiveExamScreen = (): JSX.Element => {
           </View>
           <View style={{ minWidth: 0 }}>
             <Text style={styles.qHeadTitle}>Question {num}</Text>
-            <Text style={styles.qHeadTopic}>{current.topic}</Text>
+            <Text style={styles.qHeadTopic}>{qTopic}</Text>
           </View>
-          <View style={[styles.diffPill, { backgroundColor: `${dColor}1A` }]}>
-            <View style={[styles.diffDot, { backgroundColor: dColor }]} />
-            <Text style={[styles.diffText, { color: dColor }]}>{difficulty}</Text>
-          </View>
+          {real ? null : (
+            <View style={[styles.diffPill, { backgroundColor: `${dColor}1A` }]}>
+              <View style={[styles.diffDot, { backgroundColor: dColor }]} />
+              <Text style={[styles.diffText, { color: dColor }]}>{difficulty}</Text>
+            </View>
+          )}
         </View>
-        <Text style={styles.qText}>{current.q}</Text>
+        <Text style={styles.qText}>{qText}</Text>
         <View style={{ gap: 10 }}>
-          {current.options.map((opt, k) => {
+          {qOptions.map((opt, k) => {
             const on = sel === k;
             return (
               <Touchable
@@ -196,14 +323,14 @@ export const AdaptiveExamScreen = (): JSX.Element => {
       {/* footer */}
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <PrimaryButton
-          label="Submit & next"
+          label={submitting ? 'Submitting…' : 'Submit & next'}
           bg={tone.solid}
           height={48}
           fontSize={14.5}
           full
-          disabled={sel == null}
+          disabled={sel == null || submitting}
           trailing={<Icon.arrowRight size={15} color={inkOn(tone.solid)} />}
-          onPress={submitAnswer}
+          onPress={onSubmit}
         />
       </View>
 
@@ -224,18 +351,18 @@ export const AdaptiveExamScreen = (): JSX.Element => {
             </View>
             <Text style={styles.confirmTitle}>Are you sure you want to end?</Text>
             <Text style={styles.confirmSub}>
-              {history.length === 0
+              {answeredCount === 0
                 ? 'You haven’t answered anything yet — nothing will be submitted.'
-                : `Your ${history.length} answered question${history.length !== 1 ? 's' : ''} will be submitted for evaluation. You can't go back to add more.`}
+                : `Your ${answeredCount} answered question${answeredCount !== 1 ? 's' : ''} will be submitted for evaluation. You can't go back to add more.`}
             </Text>
             <View style={{ gap: 9, marginTop: 18 }}>
               <Touchable
-                accessibilityLabel={history.length === 0 ? 'Leave test' : 'End test'}
-                onPress={history.length === 0 ? () => navigation.goBack() : finish}
+                accessibilityLabel={answeredCount === 0 ? 'Leave test' : 'End test'}
+                onPress={answeredCount === 0 ? () => navigation.goBack() : finish}
                 style={styles.leaveBtn}
               >
                 <Text style={styles.leaveText}>
-                  {history.length === 0 ? 'Leave test' : 'Yes, end the test'}
+                  {answeredCount === 0 ? 'Leave test' : 'Yes, end the test'}
                 </Text>
               </Touchable>
               <Touchable

@@ -45,7 +45,7 @@ export const flavorConfig = defineFlavor({
     'practice-tests',
   ],
   // NOTE: base URL is environment-driven (see @core/config/environments), not here.
-  featureFlags: { biometricLogin: true, offlineBanner: true },
+  featureFlags: { biometricLogin: true, offlineBanner: true, needAttendance: false },
   // Freshchat "Chat with us" widget id — pairs with the environment-level loader
   // src in @core/config/environments.
   freshchat: { widgetId: '43c81822-58f7-47cc-b08b-bb22a2f97e4c' },

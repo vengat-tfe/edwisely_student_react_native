@@ -16,6 +16,7 @@ import { hideLoader, showConfirm, showLoader, showToast } from '@core/utils';
 
 import {
   Bar,
+  Chip,
   GradingCard,
   HexIcon,
   PdfReading,
@@ -86,13 +87,16 @@ export const AssessmentScreen = (): JSX.Element => {
   const redirectedRef = useRef(false);
 
   // mode=live can't be entered (403 not assigned; 409 already submitted / assessment
-  // closed / not open / reading still preparing) — block the screen and bounce back
-  // to the list instead of the global error popup (see useCuriosityAttemptLive).
+  // closed / not open / reading still preparing) — block the screen and leave the
+  // whole assessment flow instead of the global error popup (see
+  // useCuriosityAttemptLive). `getParent()?.goBack()` (not `popToTop()`) so this
+  // returns to wherever the student entered from — the module's own list screen,
+  // or Activity Wall when opened directly at Intro/Assessment.
   useEffect(() => {
     if (isError && !redirectedRef.current) {
       redirectedRef.current = true;
       showToast(typeof error.details === 'string' ? error.details : 'Something went wrong.');
-      navigation.popToTop();
+      navigation.getParent()?.goBack();
     }
   }, [isError, error, navigation]);
 
@@ -347,8 +351,16 @@ export const AssessmentScreen = (): JSX.Element => {
                   Read it through, then <Text style={styles.emptyTitleItalic}>ask</Text>.
                 </Text>
                 <Text style={styles.emptyBody}>
-                  Ask up to five questions. Strong ones compare ideas or stress-test a defense.
+                  Ask up to {target} question{target !== 1 ? 's' : ''}. Strong ones compare ideas or
+                  stress-test a defense.
                 </Text>
+                <View style={styles.emptyChipsRow}>
+                  {['mechanism', 'comparison', 'defense'].map((word) => (
+                    <Chip key={word} bg={PRIMARY.soft} color={PRIMARY.ink}>
+                      + {word}
+                    </Chip>
+                  ))}
+                </View>
               </View>
             ) : null}
             {asked.map((q, i) => (
@@ -403,6 +415,7 @@ export const AssessmentScreen = (): JSX.Element => {
                   style={[
                     styles.composerSend,
                     gradeQuestion.isPending && { backgroundColor: T.line },
+                    !gradeQuestion.isPending && !draft.trim() && styles.composerSendDisabled,
                   ]}
                 >
                   {gradeQuestion.isPending ? (
@@ -514,6 +527,13 @@ const styles = StyleSheet.create({
   },
   emptyTitleItalic: { fontFamily: FONTS.serifItalic, letterSpacing: 0.3 },
   emptyBody: { fontSize: 13, color: T.muted, lineHeight: 20, marginTop: 7, textAlign: 'center' },
+  emptyChipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 14,
+  },
   composer: {
     borderTopWidth: 1,
     borderTopColor: T.line,
@@ -547,6 +567,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  composerSendDisabled: { opacity: 0.45 },
   composerHint: {
     fontSize: 11,
     fontFamily: FONTS.mono,

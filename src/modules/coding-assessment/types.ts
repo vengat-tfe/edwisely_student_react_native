@@ -101,12 +101,18 @@ export interface CodingTest extends CodingTestItem {
   instructions: string[];
   problems: Problem[];
   alreadyStarted?: boolean; // true when getTestDetails returns "Student has already started this test!"
+  remainingTimeSecs?: number; // from getTestDetails `remaining_time_seconds` — actual time left when resuming
 }
 
 export type CodingAssessmentStackParamList = {
   CodingAssessmentList: undefined;
-  CodingAssessmentInstructions: { id: string };
+  /** `attempted` mirrors Activity Wall's own `attempted`/`button_phase` flag — handed
+   *  over directly because getTestDetails' own `already_started` field has shown up
+   *  out of sync with it (see CodingAssessmentInstructionsScreen). */
+  CodingAssessmentInstructions: { id: string; attempted?: boolean };
   CodingAssessmentTest: { id: string };
+  /** Acknowledgement shown right after submitting the whole test. */
+  CodingAssessmentSubmitted: { id: string; submittedCount: number; totalCount: number };
   CodingAssessmentResult: { id: string };
   CodingAssessmentResultProblem: {
     id: string;

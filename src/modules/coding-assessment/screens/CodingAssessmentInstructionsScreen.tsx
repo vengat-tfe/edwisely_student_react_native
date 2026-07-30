@@ -1,27 +1,31 @@
 // Test overview: stats, problem list, instructions, agree checkbox, start CTA.
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useQueryClient } from '@tanstack/react-query';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
 import { useTranslation } from '@core/i18n';
-import { showToast } from '@core/utils';
+import { showAlert, showToast } from '@core/utils';
 import { useAppDispatch } from '@store/hooks';
 
 import { Icon } from '../components/icons';
-import { useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
+import { codingAssessmentKeys, useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
+import { codingAssessmentApi } from '../services/codingAssessmentApi';
 import { initSession } from '../store/slice';
 import { T, FONTS, diffColor, formatDurationMin } from '../theme';
-import type { CodingAssessmentStackParamList, Language, Problem } from '../types';
+import type { CodingAssessmentStackParamList, CodingTest, Language, Problem } from '../types';
 import type { PreFlightFailure } from 'react-native-exam-guard';
 import { requestExamAdmin, runPreFlightCheck } from 'react-native-exam-guard';
 
 type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentInstructions'>;
 
 export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props): JSX.Element => {
-  const { id } = route.params;
+  const { id, attempted } = route.params;
   const { data: test, isLoading, error } = useCodingAssessmentDetail(id);
   const dispatch = useAppDispatch();
+  const qc = useQueryClient();
   const { t } = useTranslation();
   const [agreed, setAgreed] = useState(false);
 
@@ -33,6 +37,28 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
   }, [error, navigation]);
   const [preflightChecking, setPreflightChecking] = useState(false);
   const [preflightFailures, setPreflightFailures] = useState<PreFlightFailure[]>([]);
+  const [loadingProblems, setLoadingProblems] = useState(false);
+
+  // Re-fetch getTestDetails + getTestProblems every time this screen regains focus for
+  // an id it's ALREADY seen — e.g. tapping "Start Test"/"Resume Test" on Activity Wall
+  // again for the same activity — so a fresh real re-entry never shows a stale cached
+  // attempt. Tracked by id, NOT a one-time boolean: React Navigation reuses this same
+  // screen instance across different tests (new params, no remount), so a plain
+  // "first focus ever" flag would treat every OTHER test's genuine first visit as a
+  // re-entry and invalidate immediately — which, since getTestDetails itself registers
+  // a start server-side, flipped already_started to true before the student had even
+  // read the instructions. The Test/Result/ResultProblem screens never invalidate this
+  // key themselves, so going Instructions → Test doesn't re-trigger it either way.
+  const lastSeenId = useRef<string | null>(null);
+  useFocusEffect(
+    useCallback(() => {
+      if (lastSeenId.current !== id) {
+        lastSeenId.current = id;
+        return;
+      }
+      void qc.invalidateQueries({ queryKey: codingAssessmentKeys.detail(id) });
+    }, [qc, id]),
+  );
 
   if (isLoading) {
     return (
@@ -50,39 +76,18 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     );
   }
 
-  if (test.alreadyStarted) {
-    return (
-      <Screen scroll={false} style={styles.screen}>
-        <View style={styles.alreadyStartedWrap}>
-          <View style={styles.alreadyStartedBox}>
-            <Text style={styles.alreadyStartedTitle}>Test has already started</Text>
-            <Text style={styles.alreadyStartedSub}>
-              This test is already in progress. Please contact your instructor for assistance.
-            </Text>
-            <View style={styles.alreadyStartedActions}>
-              <Touchable onPress={() => navigation.goBack()} style={styles.cancelBtn}>
-                <Text style={styles.cancelBtnTx}>Cancel</Text>
-              </Touchable>
-              <View style={[styles.goToTestBtn, styles.goToTestBtnDisabled]}>
-                <Text style={styles.goToTestBtnTx}>Go to test</Text>
-              </View>
-            </View>
-          </View>
-        </View>
-      </Screen>
-    );
-  }
-
-  const doStart = () => {
+  const doStart = (problems: Problem[]) => {
     const defaultLang = test.languages[0] as Language;
     dispatch(
       initSession({
         testId: test.id,
         numericTestId: parseInt(test.id, 10) || 0,
         collegeSubjectMappingId: test.collegeSubjectMappingId,
-        secs: test.durationMin * 60,
-        langs: test.problems.map(() => defaultLang),
-        codes: test.problems.map((p: Problem) => p.starter?.[defaultLang] ?? ''),
+        // Resuming an already-started test: seed from the API's actual time left,
+        // not a fresh full-duration countdown.
+        secs: test.remainingTimeSecs ?? test.durationMin * 60,
+        langs: problems.map(() => defaultLang),
+        codes: problems.map((p: Problem) => p.starter?.[defaultLang] ?? ''),
       }),
     );
     navigation.navigate('CodingAssessmentTest', { id: test.id });
@@ -90,6 +95,27 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
 
   const handleStart = async () => {
     if (!agreed) return;
+    // Re-fetch the problem set right now rather than trusting whatever Instructions
+    // loaded earlier (the student may have sat on this screen a while) — this is the
+    // Test screen's actual source of truth, so it must be current at the moment of
+    // starting. getTestDetails is deliberately NOT re-hit here (see getTestProblems).
+    setLoadingProblems(true);
+    let problems = test.problems;
+    try {
+      problems = await codingAssessmentApi.getTestProblems(id);
+      qc.setQueryData<CodingTest>(codingAssessmentKeys.detail(id), (old: CodingTest | undefined) =>
+        old ? { ...old, problems } : old,
+      );
+    } catch (e) {
+      setLoadingProblems(false);
+      showAlert(
+        e instanceof Error ? e.message : 'Failed to load problems. Please try again.',
+        undefined,
+        'Unable to Start',
+      );
+      return;
+    }
+    setLoadingProblems(false);
     // Always run pre-flight so device requirements + permissions are satisfied BEFORE entering the
     // exam screen (entering first and discovering a missing permission is bad UX). The library
     // itself relaxes ONLY the USB-debugging / developer-options / ADB checks in dev builds
@@ -101,10 +127,10 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
       if (!result.passed) {
         setPreflightFailures(result.failures);
       } else {
-        doStart();
+        doStart(problems);
       }
     } catch {
-      doStart();
+      doStart(problems);
     } finally {
       setPreflightChecking(false);
     }
@@ -220,7 +246,9 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
             <Text style={{ fontFamily: FONTS.sansBold }}>timed</Text>
             {', '}
             <Text style={{ fontFamily: FONTS.sansBold }}>monitored</Text>
-            {` test. The ${formatDurationMin(test.durationMin)} clock starts when you begin and auto-submits at 0:00. Tab switches and outside copy/paste are flagged.`}
+            {
+              ' test. Network drops are monitored. Repeated violations flag your attempt for malpractice review and auto-submit it.'
+            }
           </Text>
         </View>
 
@@ -240,16 +268,27 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
       <View style={styles.stickyCta}>
         <Touchable
           onPress={handleStart}
-          style={[styles.startBtn, (!agreed || preflightChecking) && styles.startBtnDisabled]}
-          disabled={!agreed || preflightChecking}
+          style={[
+            styles.startBtn,
+            (!agreed || preflightChecking || loadingProblems) && styles.startBtnDisabled,
+          ]}
+          disabled={!agreed || preflightChecking || loadingProblems}
         >
-          {preflightChecking ? (
+          {preflightChecking || loadingProblems ? (
             <ActivityIndicator size="small" color="#fff" />
           ) : (
             <Icon name="code" size={16} color="#fff" />
           )}
           <Text style={styles.startBtnTx}>
-            {preflightChecking ? 'Checking device…' : t('codingAssessment.startCodingTest')}
+            {loadingProblems
+              ? 'Loading test…'
+              : preflightChecking
+                ? 'Checking device…'
+                : t(
+                    test.alreadyStarted || attempted
+                      ? 'codingAssessment.resumeCodingTest'
+                      : 'codingAssessment.startCodingTest',
+                  )}
           </Text>
         </Touchable>
       </View>
@@ -510,53 +549,6 @@ const styles = StyleSheet.create({
   },
   startBtnDisabled: { opacity: 0.55 },
   startBtnTx: { fontSize: 15, fontFamily: FONTS.sansSemiBold, color: '#fff' },
-  alreadyStartedWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
-  alreadyStartedBox: {
-    backgroundColor: T.dangerSoft,
-    borderRadius: 18,
-    padding: 28,
-    alignItems: 'center',
-    width: '100%',
-    maxWidth: 360,
-    borderWidth: 1,
-    borderColor: `${T.danger}40`,
-  },
-  alreadyStartedTitle: {
-    fontSize: 20,
-    fontFamily: FONTS.sansBold,
-    color: T.danger,
-    textAlign: 'center',
-    marginBottom: 10,
-    letterSpacing: -0.3,
-  },
-  alreadyStartedSub: {
-    fontSize: 13.5,
-    fontFamily: FONTS.sans,
-    color: T.muted,
-    textAlign: 'center',
-    lineHeight: 20,
-    marginBottom: 24,
-  },
-  alreadyStartedActions: { flexDirection: 'row', justifyContent: 'center', gap: 10 },
-  cancelBtn: {
-    flex: 1,
-    backgroundColor: '#fff',
-    borderRadius: 12,
-    paddingVertical: 13,
-    borderWidth: 1,
-    borderColor: T.line,
-    alignItems: 'center',
-  },
-  cancelBtnTx: { fontSize: 15, fontFamily: FONTS.sansBold, color: T.ink },
-  goToTestBtn: {
-    flex: 1,
-    borderRadius: 12,
-    paddingVertical: 13,
-    backgroundColor: T.danger,
-    alignItems: 'center',
-  },
-  goToTestBtnDisabled: { opacity: 0.35 },
-  goToTestBtnTx: { fontSize: 15, fontFamily: FONTS.sansBold, color: '#fff' },
   preflightOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.55)',

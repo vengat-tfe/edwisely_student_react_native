@@ -17,11 +17,18 @@ export interface AttachLimits {
 
 const IMG_FORMATS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif'];
 
+/** Decimal units (1 MB = 1,000,000 B) — the same convention iOS Files, Android's file
+ *  manager and the backend use. Dividing by 1024² instead showed a 5.08 MB pick as
+ *  "4.81 MB", which read as the app corrupting the upload (#024). */
+const MB = 1e6;
 const toSize = (bytes?: number | null): string => {
   if (!bytes || bytes <= 0) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes < 1000) return `${bytes} B`;
+  if (bytes < MB) return `${Math.round(bytes / 1000)} KB`;
+  // ONE decimal, matching what iOS Files / Android's file manager print — 1,150,000 B is
+  // "1.2 MB" there, and showing "1.15 MB" read as a mismatch even though it's the same
+  // number.
+  return `${(bytes / MB).toFixed(1)} MB`;
 };
 
 const extOf = (name?: string | null): string => ((name ?? '').split('.').pop() || '').toLowerCase();
@@ -37,7 +44,9 @@ const violation = (
     return `This step accepts ${formats.map((f) => '.' + f).join(', ')} only.`;
   }
   const maxMB = limits?.maxMB ?? 0;
-  if (maxMB > 0 && bytes && bytes > maxMB * 1024 * 1024) {
+  // Same decimal MB as the display above, so the number in the error matches the number
+  // shown on the file.
+  if (maxMB > 0 && bytes && bytes > maxMB * MB) {
     return `File is too large — the limit for this step is ${maxMB} MB.`;
   }
   return null;

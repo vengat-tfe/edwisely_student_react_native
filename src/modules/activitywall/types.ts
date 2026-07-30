@@ -17,6 +17,8 @@ export interface FacultyItem {
   activityId: number;
   /** feature_id (1 Objective … 3 Subjective … 34 Case Studies) — drives icon/tone. */
   featureId: number;
+  /** Live (feature 2/10) join code — enables joining THAT session directly. Null otherwise. */
+  code: string | null;
   /** display_name, e.g. "Subjective" — shown as the type label. */
   type: string;
   /** faculty name (trimmed). */
@@ -50,6 +52,8 @@ export interface FacultyItem {
   attempted: boolean;
   submitted: boolean;
   graded: boolean;
+  /** Faculty reopened the assessment for the student — they can attempt again (so not "Unattempted"). */
+  reopened: boolean;
   resultsReleased: boolean;
   /** Marks scored (only meaningful once results_released). */
   score: number | null;

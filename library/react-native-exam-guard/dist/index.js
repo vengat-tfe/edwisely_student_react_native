@@ -50,6 +50,10 @@ __export(index_exports, {
   ExamSessionGuard: () => ExamSessionGuard,
   SEVERITY_MAP: () => SEVERITY_MAP,
   ViolationBanner: () => ViolationBanner,
+  isDndAccessGranted: () => isDndAccessGranted,
+  isGuidedAccessActive: () => isGuidedAccessActive,
+  requestCallScreeningRole: () => requestCallScreeningRole,
+  requestDndAccess: () => requestDndAccess,
   requestExamAdmin: () => requestExamAdmin,
   runPreFlightCheck: () => runPreFlightCheck,
   useExamSession: () => useExamSession,
@@ -59,7 +63,7 @@ module.exports = __toCommonJS(index_exports);
 
 // src/ExamSessionGuard.tsx
 var import_react2 = __toESM(require("react"));
-var import_react_native12 = require("react-native");
+var import_react_native13 = require("react-native");
 
 // src/context/ExamContext.tsx
 var import_react = __toESM(require("react"));
@@ -130,7 +134,11 @@ var SEVERITY_MAP = {
   MOCK_LOCATION_DETECTED: "high",
   APP_CLONER_DETECTED: "critical",
   HOTSPOT_SHARING_DETECTED: "medium",
-  WIFI_DISABLED_DURING_EXAM: "medium"
+  WIFI_DISABLED_DURING_EXAM: "medium",
+  EMULATOR_DETECTED: "critical",
+  APP_INTEGRITY_COMPROMISED: "critical",
+  VOIP_CALL_DETECTED: "high",
+  KIOSK_DISABLED: "critical"
 };
 
 // src/utils/ViolationEventBus.ts
@@ -885,13 +893,49 @@ var VoiceAssistantGuard = class {
 var import_react_native8 = require("react-native");
 var { ExamGuardNative: ExamGuardNative8 } = import_react_native8.NativeModules;
 var CallDetectionGuard = class {
-  constructor() {
+  constructor(config = {}) {
     this.nativeEventSubscriptions = [];
+    this.voipPollInterval = null;
+    this.voipCallFlagged = false;
+    this.rejectedCallPollInterval = null;
+    this.checkVoipCall = async () => {
+      try {
+        const active = await ExamGuardNative8.isVoipCallActive();
+        if (active && !this.voipCallFlagged) {
+          this.voipCallFlagged = true;
+          violationBus.emit(
+            "VOIP_CALL_DETECTED",
+            "VoIP call (WhatsApp/Slack/Zoom/etc.) detected during exam",
+            void 0,
+            "high"
+          );
+        } else if (!active) {
+          this.voipCallFlagged = false;
+        }
+      } catch (e) {
+      }
+    };
+    this.checkRejectedCalls = async () => {
+      try {
+        const count = await ExamGuardNative8.getAndClearRejectedCallCount();
+        if (count > 0) {
+          violationBus.emit(
+            "PHONE_CALL_DETECTED",
+            `${count} incoming call(s) auto-rejected during exam`,
+            { autoRejected: true, count },
+            "high"
+          );
+        }
+      } catch (e) {
+      }
+    };
+    this.config = config;
   }
   start() {
     if (!ExamGuardNative8) return;
     const emitter = new import_react_native8.NativeEventEmitter(ExamGuardNative8);
     const callSub = emitter.addListener("onPhoneCallStateChange", (event) => {
+      var _a, _b;
       const state = event == null ? void 0 : event.state;
       if (state === "RINGING") {
         violationBus.emit(
@@ -908,10 +952,22 @@ var CallDetectionGuard = class {
           "high"
         );
       }
+      if (state === "RINGING" || state === "OFFHOOK" || state === "IDLE") {
+        (_b = (_a = this.config).onCallStateChange) == null ? void 0 : _b.call(_a, state);
+      }
     });
     this.nativeEventSubscriptions.push(callSub);
     if (ExamGuardNative8.startCallMonitor) {
       ExamGuardNative8.startCallMonitor();
+    }
+    if (import_react_native8.Platform.OS === "android") {
+      if (ExamGuardNative8.isVoipCallActive) {
+        this.voipPollInterval = setInterval(this.checkVoipCall, 3e3);
+      }
+      if (this.config.autoRejectIncomingCalls !== false && ExamGuardNative8.setExamCallScreeningActive) {
+        ExamGuardNative8.setExamCallScreeningActive(true);
+        this.rejectedCallPollInterval = setInterval(this.checkRejectedCalls, 3e3);
+      }
     }
   }
   stop() {
@@ -919,6 +975,18 @@ var CallDetectionGuard = class {
     this.nativeEventSubscriptions = [];
     if (ExamGuardNative8 == null ? void 0 : ExamGuardNative8.stopCallMonitor) {
       ExamGuardNative8.stopCallMonitor();
+    }
+    if (this.voipPollInterval) {
+      clearInterval(this.voipPollInterval);
+      this.voipPollInterval = null;
+    }
+    this.voipCallFlagged = false;
+    if (this.rejectedCallPollInterval) {
+      clearInterval(this.rejectedCallPollInterval);
+      this.rejectedCallPollInterval = null;
+    }
+    if (ExamGuardNative8 == null ? void 0 : ExamGuardNative8.setExamCallScreeningActive) {
+      ExamGuardNative8.setExamCallScreeningActive(false);
     }
   }
 };
@@ -968,8 +1036,10 @@ var SystemStateGuard = class {
   constructor() {
     this.pollInterval = null;
     this.nativeEventSubscriptions = [];
+    this.wifiInitiallyEnabled = null;
+    this.wifiDisabledFlagged = false;
     this.runChecks = async () => {
-      var _a, _b, _c, _d, _e, _f, _g, _h, _i;
+      var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k;
       if (!ExamGuardNative9) return;
       try {
         const splitScreen = await ((_a = ExamGuardNative9.isInSplitScreenMode) == null ? void 0 : _a.call(ExamGuardNative9));
@@ -1000,7 +1070,28 @@ var SystemStateGuard = class {
       } catch (e) {
       }
       try {
-        const packageName = await ((_e = ExamGuardNative9.getForegroundApp) == null ? void 0 : _e.call(ExamGuardNative9));
+        const keyboardConnected = await ((_e = ExamGuardNative9.isPhysicalKeyboardConnected) == null ? void 0 : _e.call(ExamGuardNative9));
+        if (keyboardConnected) {
+          violationBus.emit("PHYSICAL_KEYBOARD_DETECTED", "Physical keyboard connected during exam", void 0, "medium");
+        }
+      } catch (e) {
+      }
+      if (import_react_native9.Platform.OS === "android") {
+        try {
+          const wifiEnabled = await ((_f = ExamGuardNative9.isWifiEnabled) == null ? void 0 : _f.call(ExamGuardNative9));
+          if (this.wifiInitiallyEnabled === null) {
+            this.wifiInitiallyEnabled = wifiEnabled;
+          } else if (wifiEnabled) {
+            this.wifiDisabledFlagged = false;
+          } else if (this.wifiInitiallyEnabled && !this.wifiDisabledFlagged) {
+            this.wifiDisabledFlagged = true;
+            violationBus.emit("WIFI_DISABLED_DURING_EXAM", "Wi-Fi was disabled during the exam", void 0, "medium");
+          }
+        } catch (e) {
+        }
+      }
+      try {
+        const packageName = await ((_g = ExamGuardNative9.getForegroundApp) == null ? void 0 : _g.call(ExamGuardNative9));
         if (!packageName) return;
         const isOverlay = OVERLAY_PACKAGES.some((p) => packageName.includes(p));
         if (isOverlay) {
@@ -1018,14 +1109,14 @@ var SystemStateGuard = class {
       }
       if (import_react_native9.Platform.OS === "ios") {
         try {
-          const micInUse = await ((_f = ExamGuardNative9.isMicrophoneInUse) == null ? void 0 : _f.call(ExamGuardNative9));
+          const micInUse = await ((_h = ExamGuardNative9.isMicrophoneInUse) == null ? void 0 : _h.call(ExamGuardNative9));
           if (micInUse) {
             violationBus.emit("OVERLAY_APP_DETECTED", "Another app is using the microphone during exam", void 0, "critical");
           }
         } catch (e) {
         }
         try {
-          const screenRecording = await ((_g = ExamGuardNative9.isScreenBeingRecorded) == null ? void 0 : _g.call(ExamGuardNative9));
+          const screenRecording = await ((_i = ExamGuardNative9.isScreenBeingRecorded) == null ? void 0 : _i.call(ExamGuardNative9));
           if (screenRecording) {
             violationBus.emit("SCREEN_RECORD_STARTED", "Screen is being recorded during exam", void 0, "critical");
           }
@@ -1033,7 +1124,7 @@ var SystemStateGuard = class {
         }
       }
       try {
-        const installedPackages = (_i = await ((_h = ExamGuardNative9.getInstalledPackages) == null ? void 0 : _h.call(ExamGuardNative9))) != null ? _i : [];
+        const installedPackages = (_k = await ((_j = ExamGuardNative9.getInstalledPackages) == null ? void 0 : _j.call(ExamGuardNative9))) != null ? _k : [];
         const cloner = installedPackages.find((p) => APP_CLONER_PACKAGES.some((c) => p.includes(c)));
         if (cloner) {
           violationBus.emit("APP_CLONER_DETECTED", "App cloner installed on device: " + cloner, { packageName: cloner }, "critical");
@@ -1057,6 +1148,9 @@ var SystemStateGuard = class {
     }
     this.nativeEventSubscriptions.forEach((s) => s.remove());
     this.nativeEventSubscriptions = [];
+    if (ExamGuardNative9 == null ? void 0 : ExamGuardNative9.stopSystemMonitor) {
+      ExamGuardNative9.stopSystemMonitor();
+    }
   }
   listenForNativeEvents() {
     if (!ExamGuardNative9) return;
@@ -1085,27 +1179,142 @@ var SystemStateGuard = class {
 // src/guards/KioskGuard.ts
 var import_react_native10 = require("react-native");
 var { ExamGuardNative: ExamGuardNative10 } = import_react_native10.NativeModules;
+var TICK_MS = 500;
+var ENGAGE_COOLDOWN_MS = 5e3;
+var EXIT_ATTEMPTS = 8;
+var EXIT_RETRY_MS = 250;
 var KioskGuard = class {
-  constructor() {
-    this.collapseInterval = null;
+  constructor(config = {}) {
+    this.config = config;
+    this.tickInterval = null;
+    this.appStateSub = null;
+    this.stopped = false;
+    /** Last reason reported, so a persistent loss doesn't spam the callback every tick. */
+    this.reported = null;
+    /** Timestamp (ms) of the last enterKioskMode ATTEMPT — throttles re-engagement so a
+     *  non-Device-Owner consent prompt isn't re-fired every tick (see ENGAGE_COOLDOWN_MS). */
+    this.lastEngageAt = 0;
   }
   start() {
-    if (ExamGuardNative10 == null ? void 0 : ExamGuardNative10.enterKioskModeWithAdmin) {
-      ExamGuardNative10.enterKioskModeWithAdmin();
-    }
-    this.collapseInterval = setInterval(() => {
+    this.stopped = false;
+    if (this.config.disableKiosk) return;
+    this.engage();
+    this.tickInterval = setInterval(() => {
       if (ExamGuardNative10 == null ? void 0 : ExamGuardNative10.collapseNotificationPanel) {
         ExamGuardNative10.collapseNotificationPanel();
       }
-    }, 500);
+      void this.reassert();
+    }, TICK_MS);
+    this.appStateSub = import_react_native10.AppState.addEventListener("change", (s) => {
+      if (s === "active") void this.reassert();
+    });
+  }
+  engage() {
+    var _a, _b;
+    if (this.stopped || ((_b = (_a = this.config).isExamEnding) == null ? void 0 : _b.call(_a))) return;
+    const now = Date.now();
+    if (now - this.lastEngageAt < ENGAGE_COOLDOWN_MS) return;
+    this.lastEngageAt = now;
+    if (ExamGuardNative10 == null ? void 0 : ExamGuardNative10.enterKioskModeWithAdmin) {
+      ExamGuardNative10.enterKioskModeWithAdmin();
+    }
+  }
+  /** Report a lost lockdown once per episode (cleared when it's restored). */
+  report(reason) {
+    var _a, _b;
+    if (this.reported === reason) return;
+    this.reported = reason;
+    violationBus.emit(
+      "KIOSK_DISABLED",
+      reason === "GUIDED_ACCESS_OFF" ? "Guided Access was turned off during the exam" : reason === "DEVICE_ADMIN_OFF" ? "Device Admin was revoked \u2014 the exam can no longer be pinned" : "The exam was unpinned from the screen",
+      { reason },
+      "critical"
+    );
+    (_b = (_a = this.config).onLockdownLost) == null ? void 0 : _b.call(_a, reason);
+  }
+  /** Lockdown is back in force — tell the app (so it can drop any blocking UI) and re-arm
+   *  reporting for a future loss. */
+  clearReport() {
+    var _a, _b;
+    if (this.reported === null) return;
+    this.reported = null;
+    (_b = (_a = this.config).onLockdownRestored) == null ? void 0 : _b.call(_a);
+  }
+  /** Re-assert the lockdown if it's no longer in force. Never throws.
+   *  Skipped entirely while the exam is finishing (see config.isExamEnding): on a device that
+   *  is NOT Device Owner, startLockTask() shows the system "Screen pinning → Got it" prompt
+   *  instead of pinning immediately. If that prompt is raised as the test auto-submits, the
+   *  student can confirm it AFTER we've navigated away — pinning them on the results screen.
+   *  NOTE the `stopped` re-checks after every await: stop() can land mid-flight (the student
+   *  submitted / navigated away), and acting on a stale reading would re-pin the app AFTER
+   *  exitKioskMode() — leaving it pinned on whatever screen came next. */
+  async reassert() {
+    var _a, _b, _c, _d, _e;
+    if (this.stopped || !ExamGuardNative10) return;
+    if ((_b = (_a = this.config).isExamEnding) == null ? void 0 : _b.call(_a)) return;
+    try {
+      if (import_react_native10.Platform.OS === "ios") {
+        const active = await ((_c = ExamGuardNative10.isGuidedAccessEnabled) == null ? void 0 : _c.call(ExamGuardNative10));
+        if (this.stopped) return;
+        if (active) this.clearReport();
+        else this.report("GUIDED_ACCESS_OFF");
+        return;
+      }
+      const pinned = await ((_d = ExamGuardNative10.isInKioskMode) == null ? void 0 : _d.call(ExamGuardNative10));
+      if (this.stopped) return;
+      if (pinned) {
+        this.clearReport();
+        return;
+      }
+      const adminActive = await ((_e = ExamGuardNative10.isDeviceAdminActive) == null ? void 0 : _e.call(ExamGuardNative10));
+      if (this.stopped) return;
+      if (adminActive) {
+        this.report("UNPINNED");
+        this.engage();
+      } else {
+        this.report("DEVICE_ADMIN_OFF");
+      }
+    } catch (e) {
+    }
   }
   stop() {
-    if (this.collapseInterval) {
-      clearInterval(this.collapseInterval);
-      this.collapseInterval = null;
+    var _a;
+    this.stopped = true;
+    this.reported = null;
+    if (this.tickInterval) {
+      clearInterval(this.tickInterval);
+      this.tickInterval = null;
     }
-    if (ExamGuardNative10 == null ? void 0 : ExamGuardNative10.exitKioskMode) {
-      ExamGuardNative10.exitKioskMode();
+    (_a = this.appStateSub) == null ? void 0 : _a.remove();
+    this.appStateSub = null;
+    if (!this.config.disableKiosk) void this.forceExit();
+  }
+  /**
+   * Leave the lockdown and VERIFY it actually happened, retrying if not.
+   *
+   * A single fire-and-forget exitKioskMode() is not enough. Native does:
+   *     Activity a = getCurrentActivity(); if (a == null) return;   // silent no-op
+   * so if the activity is momentarily unavailable during the submit/navigation transition,
+   * the exit is dropped and the app stays PINNED on the next screen with nothing left running
+   * to correct it (the tick + AppState listener are gone by now). A queued startLockTask from
+   * a re-pin that was in flight when stop() ran can also land after the exit.
+   *
+   * So: exit, confirm with isInKioskMode, and retry a few times. Idempotent — stopLockTask on
+   * an already-unpinned activity is a no-op.
+   */
+  async forceExit() {
+    var _a;
+    if (!(ExamGuardNative10 == null ? void 0 : ExamGuardNative10.exitKioskMode)) return;
+    for (let attempt = 0; attempt < EXIT_ATTEMPTS; attempt += 1) {
+      try {
+        ExamGuardNative10.exitKioskMode();
+        if (import_react_native10.Platform.OS === "ios") return;
+        await new Promise((r) => setTimeout(r, EXIT_RETRY_MS));
+        const stillPinned = await ((_a = ExamGuardNative10.isInKioskMode) == null ? void 0 : _a.call(ExamGuardNative10));
+        if (!stillPinned) return;
+      } catch (e) {
+        return;
+      }
     }
   }
 };
@@ -1210,6 +1419,59 @@ var ProcessMonitorGuard = class {
   }
 };
 
+// src/guards/IntegrityGuard.ts
+var import_react_native12 = require("react-native");
+var { ExamGuardNative: ExamGuardNative12 } = import_react_native12.NativeModules;
+var IntegrityGuard = class {
+  constructor(config) {
+    this.checkInterval = null;
+    this.runChecks = async () => {
+      var _a, _b, _c;
+      if (!ExamGuardNative12) return;
+      try {
+        const isEmulator = await ((_a = ExamGuardNative12.isRunningOnEmulator) == null ? void 0 : _a.call(ExamGuardNative12));
+        if (isEmulator) {
+          violationBus.emit(
+            "EMULATOR_DETECTED",
+            "Exam is running on an emulator or virtual device",
+            void 0,
+            "critical"
+          );
+        }
+      } catch (e) {
+      }
+      const expectedHashes = this.config.expectedSignatureHashes;
+      if (import_react_native12.Platform.OS === "android" && expectedHashes && expectedHashes.length > 0) {
+        try {
+          const actualHashes = (_c = await ((_b = ExamGuardNative12.getAppSignatureHashes) == null ? void 0 : _b.call(ExamGuardNative12))) != null ? _c : [];
+          const normalizedExpected = expectedHashes.map((h) => h.toLowerCase());
+          const matches = actualHashes.some((h) => normalizedExpected.includes(h.toLowerCase()));
+          if (actualHashes.length > 0 && !matches) {
+            violationBus.emit(
+              "APP_INTEGRITY_COMPROMISED",
+              "Installed app signature does not match the expected build \u2014 app may have been repackaged",
+              { actualHashes },
+              "critical"
+            );
+          }
+        } catch (e) {
+        }
+      }
+    };
+    this.config = config;
+  }
+  start() {
+    this.runChecks();
+    this.checkInterval = setInterval(this.runChecks, 3e4);
+  }
+  stop() {
+    if (this.checkInterval) {
+      clearInterval(this.checkInterval);
+      this.checkInterval = null;
+    }
+  }
+};
+
 // src/ExamSessionGuard.tsx
 function ExamSessionGuard({
   children,
@@ -1228,10 +1490,13 @@ function ExamSessionGuard({
       devtools: new DevToolsGuard(),
       accessibility: new AccessibilityGuard(),
       voiceAssistant: new VoiceAssistantGuard(),
-      call: new CallDetectionGuard(),
+      call: new CallDetectionGuard(config),
       system: new SystemStateGuard(),
-      kiosk: new KioskGuard(),
-      process: new ProcessMonitorGuard()
+      // Needs the config: it re-asserts the lockdown, reports losses via onLockdownLost,
+      // and honours disableKiosk / isExamEnding.
+      kiosk: new KioskGuard(config),
+      process: new ProcessMonitorGuard(),
+      integrity: new IntegrityGuard(config)
     };
     guardsRef.current = guards;
     guards.app.start();
@@ -1245,6 +1510,7 @@ function ExamSessionGuard({
     guards.system.start();
     guards.kiosk.start();
     guards.process.start();
+    guards.integrity.start();
     return () => {
       guards.app.stop();
       guards.screen.stop();
@@ -1257,11 +1523,12 @@ function ExamSessionGuard({
       guards.system.stop();
       guards.kiosk.stop();
       guards.process.stop();
+      guards.integrity.stop();
     };
   }, [examId]);
-  return /* @__PURE__ */ import_react2.default.createElement(ExamGuardProvider, { examId, candidateId, config }, /* @__PURE__ */ import_react2.default.createElement(import_react_native12.View, { style: styles.container }, children));
+  return /* @__PURE__ */ import_react2.default.createElement(ExamGuardProvider, { examId, candidateId, config }, /* @__PURE__ */ import_react2.default.createElement(import_react_native13.View, { style: styles.container }, children));
 }
-var styles = import_react_native12.StyleSheet.create({
+var styles = import_react_native13.StyleSheet.create({
   container: {
     flex: 1
   }
@@ -1269,7 +1536,7 @@ var styles = import_react_native12.StyleSheet.create({
 
 // src/ViolationBanner.tsx
 var import_react3 = __toESM(require("react"));
-var import_react_native13 = require("react-native");
+var import_react_native14 = require("react-native");
 var SEVERITY_COLORS = {
   low: "#F59E0B",
   medium: "#F97316",
@@ -1288,11 +1555,11 @@ function ViolationBanner({
 }) {
   const { violations, criticalCount } = useExamSession();
   const [currentAlert, setCurrentAlert] = (0, import_react3.useState)(null);
-  const translateY = (0, import_react3.useRef)(new import_react_native13.Animated.Value(-100)).current;
+  const translateY = (0, import_react3.useRef)(new import_react_native14.Animated.Value(-100)).current;
   const dismissTimer = (0, import_react3.useRef)(null);
   const lastShownId = (0, import_react3.useRef)(null);
   const dismissBanner = (0, import_react3.useCallback)(() => {
-    import_react_native13.Animated.timing(translateY, {
+    import_react_native14.Animated.timing(translateY, {
       toValue: -120,
       duration: 250,
       useNativeDriver: true
@@ -1304,7 +1571,7 @@ function ViolationBanner({
     if (latest.id === lastShownId.current) return;
     lastShownId.current = latest.id;
     setCurrentAlert(latest);
-    import_react_native13.Animated.spring(translateY, {
+    import_react_native14.Animated.spring(translateY, {
       toValue: 0,
       useNativeDriver: true,
       tension: 100,
@@ -1317,16 +1584,16 @@ function ViolationBanner({
   const color = SEVERITY_COLORS[currentAlert.severity];
   const label = SEVERITY_LABELS[currentAlert.severity];
   return /* @__PURE__ */ import_react3.default.createElement(
-    import_react_native13.Animated.View,
+    import_react_native14.Animated.View,
     {
       style: [styles2.container, { borderLeftColor: color, transform: [{ translateY }] }]
     },
-    /* @__PURE__ */ import_react3.default.createElement(import_react_native13.View, { style: styles2.header }, /* @__PURE__ */ import_react3.default.createElement(import_react_native13.Text, { style: [styles2.severityLabel, { color }] }, label), showCount && violations.length > 1 && /* @__PURE__ */ import_react3.default.createElement(import_react_native13.Text, { style: styles2.count }, violations.length, " total violations"), /* @__PURE__ */ import_react3.default.createElement(import_react_native13.TouchableOpacity, { onPress: dismissBanner, style: styles2.dismissButton }, /* @__PURE__ */ import_react3.default.createElement(import_react_native13.Text, { style: styles2.dismissText }, "\u2715"))),
-    /* @__PURE__ */ import_react3.default.createElement(import_react_native13.Text, { style: styles2.description, numberOfLines: 2 }, currentAlert.description),
-    criticalCount > 0 && /* @__PURE__ */ import_react3.default.createElement(import_react_native13.Text, { style: styles2.warningFooter }, criticalCount, " critical violation", criticalCount > 1 ? "s" : "", " recorded. This exam may be flagged for review.")
+    /* @__PURE__ */ import_react3.default.createElement(import_react_native14.View, { style: styles2.header }, /* @__PURE__ */ import_react3.default.createElement(import_react_native14.Text, { style: [styles2.severityLabel, { color }] }, label), showCount && violations.length > 1 && /* @__PURE__ */ import_react3.default.createElement(import_react_native14.Text, { style: styles2.count }, violations.length, " total violations"), /* @__PURE__ */ import_react3.default.createElement(import_react_native14.TouchableOpacity, { onPress: dismissBanner, style: styles2.dismissButton }, /* @__PURE__ */ import_react3.default.createElement(import_react_native14.Text, { style: styles2.dismissText }, "\u2715"))),
+    /* @__PURE__ */ import_react3.default.createElement(import_react_native14.Text, { style: styles2.description, numberOfLines: 2 }, currentAlert.description),
+    criticalCount > 0 && /* @__PURE__ */ import_react3.default.createElement(import_react_native14.Text, { style: styles2.warningFooter }, criticalCount, " critical violation", criticalCount > 1 ? "s" : "", " recorded. This exam may be flagged for review.")
   );
 }
-var styles2 = import_react_native13.StyleSheet.create({
+var styles2 = import_react_native14.StyleSheet.create({
   container: {
     position: "absolute",
     top: 0,
@@ -1382,36 +1649,74 @@ var styles2 = import_react_native13.StyleSheet.create({
 });
 
 // src/utils/PreFlightCheck.ts
-var import_react_native14 = require("react-native");
-var { ExamGuardNative: ExamGuardNative12 } = import_react_native14.NativeModules;
-async function runPreFlightCheck() {
-  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u;
+var import_react_native15 = require("react-native");
+var { ExamGuardNative: ExamGuardNative13 } = import_react_native15.NativeModules;
+async function runPreFlightCheck(options = {}) {
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _A;
   const failures = [];
-  if (!ExamGuardNative12) return { passed: true, failures };
+  if (!ExamGuardNative13) return { passed: true, failures };
+  try {
+    const [callActive, voipActive] = await Promise.all([
+      (_a = ExamGuardNative13.isCallActive) == null ? void 0 : _a.call(ExamGuardNative13),
+      (_b = ExamGuardNative13.isVoipCallActive) == null ? void 0 : _b.call(ExamGuardNative13)
+    ]);
+    if (callActive || voipActive) {
+      failures.push({
+        code: "CALL_IN_PROGRESS",
+        message: "A phone or VoIP call is currently active",
+        instruction: "End your current call before starting the exam"
+      });
+    }
+  } catch (e) {
+  }
+  try {
+    const isEmulator = await ((_c = ExamGuardNative13.isRunningOnEmulator) == null ? void 0 : _c.call(ExamGuardNative13));
+    if (isEmulator) failures.push({
+      code: "EMULATOR_DETECTED",
+      message: "This exam cannot be taken on an emulator or virtual device",
+      instruction: "Please use a physical device to take this exam"
+    });
+  } catch (e) {
+  }
+  if (import_react_native15.Platform.OS === "android" && options.expectedSignatureHashes && options.expectedSignatureHashes.length > 0) {
+    try {
+      const actualHashes = (_e = await ((_d = ExamGuardNative13.getAppSignatureHashes) == null ? void 0 : _d.call(ExamGuardNative13))) != null ? _e : [];
+      const normalizedExpected = options.expectedSignatureHashes.map((h) => h.toLowerCase());
+      const matches = actualHashes.some((h) => normalizedExpected.includes(h.toLowerCase()));
+      if (actualHashes.length > 0 && !matches) {
+        failures.push({
+          code: "APP_INTEGRITY_COMPROMISED",
+          message: "This app does not match the official signed build",
+          instruction: "Reinstall the exam app from the official store link"
+        });
+      }
+    } catch (e) {
+    }
+  }
   if (!isDevBuild) {
     try {
-      const usbDebug = await ((_a = ExamGuardNative12.isUsbDebuggingEnabled) == null ? void 0 : _a.call(ExamGuardNative12));
+      const usbDebug = await ((_f = ExamGuardNative13.isUsbDebuggingEnabled) == null ? void 0 : _f.call(ExamGuardNative13));
       if (usbDebug) failures.push({ code: "USB_DEBUG_ON", message: "USB Debugging is enabled", instruction: "Settings > Developer Options > turn off USB Debugging" });
     } catch (e) {
     }
     try {
-      const devOpts = await ((_b = ExamGuardNative12.isDeveloperOptionsEnabled) == null ? void 0 : _b.call(ExamGuardNative12));
+      const devOpts = await ((_g = ExamGuardNative13.isDeveloperOptionsEnabled) == null ? void 0 : _g.call(ExamGuardNative13));
       if (devOpts) failures.push({ code: "DEV_OPTIONS_ON", message: "Developer Options is enabled", instruction: "Settings > Developer Options > turn it off" });
     } catch (e) {
     }
     try {
-      const adb = await ((_c = ExamGuardNative12.isAdbConnected) == null ? void 0 : _c.call(ExamGuardNative12));
+      const adb = await ((_h = ExamGuardNative13.isAdbConnected) == null ? void 0 : _h.call(ExamGuardNative13));
       if (adb) failures.push({ code: "ADB_CONNECTED", message: "ADB connection is active", instruction: "Disconnect USB cable or disable ADB" });
     } catch (e) {
     }
   }
   try {
-    const secure = await ((_d = ExamGuardNative12.isDeviceSecure) == null ? void 0 : _d.call(ExamGuardNative12));
+    const secure = await ((_i = ExamGuardNative13.isDeviceSecure) == null ? void 0 : _i.call(ExamGuardNative13));
     if (!secure) failures.push({ code: "NO_LOCK_SCREEN", message: "Device has no secure lock screen", instruction: "Settings > Security > Screen Lock > set PIN or password" });
   } catch (e) {
   }
   try {
-    const oemSettings = await ((_e = ExamGuardNative12.getOemAssistantSettings) == null ? void 0 : _e.call(ExamGuardNative12));
+    const oemSettings = await ((_j = ExamGuardNative13.getOemAssistantSettings) == null ? void 0 : _j.call(ExamGuardNative13));
     if (oemSettings) {
       const voiceService = oemSettings.voice_interaction_service || "";
       const assistant = oemSettings.assistant || "";
@@ -1444,13 +1749,13 @@ async function runPreFlightCheck() {
   } catch (e) {
   }
   try {
-    const sideKey = await ((_f = ExamGuardNative12.isSideKeyGemini) == null ? void 0 : _f.call(ExamGuardNative12));
+    const sideKey = await ((_k = ExamGuardNative13.isSideKeyGemini) == null ? void 0 : _k.call(ExamGuardNative13));
     if (sideKey) failures.push({ code: "GEMINI_SIDE_KEY", message: "Side key is set to open Gemini or Google Assistant", instruction: "Settings > Advanced Features > Side key > Press and hold > change to Power off menu" });
   } catch (e) {
   }
   try {
-    const defaultAssist = await ((_g = ExamGuardNative12.isGeminiDefaultAssistant) == null ? void 0 : _g.call(ExamGuardNative12));
-    const sideKey = await ((_h = ExamGuardNative12.isSideKeyGemini) == null ? void 0 : _h.call(ExamGuardNative12));
+    const defaultAssist = await ((_l = ExamGuardNative13.isGeminiDefaultAssistant) == null ? void 0 : _l.call(ExamGuardNative13));
+    const sideKey = await ((_m = ExamGuardNative13.isSideKeyGemini) == null ? void 0 : _m.call(ExamGuardNative13));
     if (defaultAssist && sideKey) failures.push({
       code: "GEMINI_DEFAULT_ASSISTANT",
       message: "Google Assistant is active via both default assistant and side key",
@@ -1459,31 +1764,31 @@ async function runPreFlightCheck() {
   } catch (e) {
   }
   try {
-    const qsTiles = (_j = await ((_i = ExamGuardNative12.getQuickSettingsTiles) == null ? void 0 : _i.call(ExamGuardNative12))) != null ? _j : "";
+    const qsTiles = (_o = await ((_n = ExamGuardNative13.getQuickSettingsTiles) == null ? void 0 : _n.call(ExamGuardNative13))) != null ? _o : "";
     const aiTiles = ["com.openai.chatgpt", "com.anthropic.claude", "com.perplexity.app"];
     const foundTile = aiTiles.find((tile) => qsTiles.includes(tile));
     if (foundTile) failures.push({ code: "AI_QUICK_SETTINGS_TILE", message: "AI app tile found in Quick Settings panel", instruction: "Pull down notification panel > hold the AI tile > drag it out to remove it" });
   } catch (e) {
   }
   try {
-    const vpn = await ((_k = ExamGuardNative12.isVpnActive) == null ? void 0 : _k.call(ExamGuardNative12));
+    const vpn = await ((_p = ExamGuardNative13.isVpnActive) == null ? void 0 : _p.call(ExamGuardNative13));
     if (vpn) failures.push({ code: "VPN_ACTIVE", message: "VPN is active on this device", instruction: "Disconnect your VPN before starting the exam" });
   } catch (e) {
   }
   try {
-    const mock = await ((_l = ExamGuardNative12.isMockLocationEnabled) == null ? void 0 : _l.call(ExamGuardNative12));
+    const mock = await ((_q = ExamGuardNative13.isMockLocationEnabled) == null ? void 0 : _q.call(ExamGuardNative13));
     if (mock) failures.push({ code: "MOCK_LOCATION", message: "Mock location is enabled", instruction: "Settings > Developer Options > disable Mock location app" });
   } catch (e) {
   }
   try {
-    const installedPackages = (_n = await ((_m = ExamGuardNative12.getInstalledPackages) == null ? void 0 : _m.call(ExamGuardNative12))) != null ? _n : [];
+    const installedPackages = (_s = await ((_r = ExamGuardNative13.getInstalledPackages) == null ? void 0 : _r.call(ExamGuardNative13))) != null ? _s : [];
     const clonerPackages = ["com.lbe.parallel.intl", "com.excelliance.dualaid", "com.ludashi.dualspace", "com.polestar.cloner", "com.applisto.appcloner"];
     const found = installedPackages.find((p) => clonerPackages.some((c) => p.includes(c)));
     if (found) failures.push({ code: "APP_CLONER_INSTALLED", message: "App cloner is installed on this device", instruction: "Uninstall app cloner apps before taking the exam" });
   } catch (e) {
   }
   try {
-    const processes = (_p = await ((_o = ExamGuardNative12.getRunningProcesses) == null ? void 0 : _o.call(ExamGuardNative12))) != null ? _p : [];
+    const processes = (_u = await ((_t = ExamGuardNative13.getRunningProcesses) == null ? void 0 : _t.call(ExamGuardNative13))) != null ? _u : [];
     const aiBlacklist = ["com.openai.chatgpt", "com.anthropic.claude", "com.google.android.apps.bard", "com.microsoft.copilot", "com.perplexity.app", "com.character.ai"];
     const foundProcess = processes.find((p) => aiBlacklist.some((a) => {
       var _a2;
@@ -1497,7 +1802,7 @@ async function runPreFlightCheck() {
   } catch (e) {
   }
   try {
-    const services = (_r = await ((_q = ExamGuardNative12.getRunningServices) == null ? void 0 : _q.call(ExamGuardNative12))) != null ? _r : [];
+    const services = (_w = await ((_v = ExamGuardNative13.getRunningServices) == null ? void 0 : _v.call(ExamGuardNative13))) != null ? _w : [];
     const aiBlacklist = ["com.openai.chatgpt", "com.anthropic.claude", "com.google.android.apps.bard", "com.microsoft.copilot", "com.perplexity.app"];
     const foundService = services.find((s) => aiBlacklist.some((a) => {
       var _a2, _b2;
@@ -1510,26 +1815,26 @@ async function runPreFlightCheck() {
     });
   } catch (e) {
   }
-  if (import_react_native14.Platform.OS === "ios") {
-    let guidedAccessActive = false;
+  if (import_react_native15.Platform.OS === "ios") {
     try {
-      guidedAccessActive = !!await ((_s = ExamGuardNative12.isGuidedAccessEnabled) == null ? void 0 : _s.call(ExamGuardNative12));
-      if (!guidedAccessActive) failures.push({
+      const guidedAccess = await ((_x = ExamGuardNative13.isGuidedAccessEnabled) == null ? void 0 : _x.call(ExamGuardNative13));
+      if (!guidedAccess) failures.push({
         code: "GUIDED_ACCESS_OFF",
         message: "Guided Access is not enabled",
         instruction: "Settings > Accessibility > Guided Access > turn ON. Then triple-click the side button when starting exam to lock the app"
       });
     } catch (e) {
     }
-    if (!guidedAccessActive) {
+    try {
       failures.push({
         code: "SIRI_CHECK",
         message: "Please ensure Siri is disabled during the exam",
         instruction: "Settings > Siri & Search > turn off Listen for Hey Siri and Press Side Button for Siri"
       });
+    } catch (e) {
     }
     try {
-      const recording = await ((_t = ExamGuardNative12.isScreenBeingRecorded) == null ? void 0 : _t.call(ExamGuardNative12));
+      const recording = await ((_y = ExamGuardNative13.isScreenBeingRecorded) == null ? void 0 : _y.call(ExamGuardNative13));
       if (recording) failures.push({
         code: "SCREEN_RECORDING",
         message: "Screen is currently being recorded",
@@ -1539,8 +1844,17 @@ async function runPreFlightCheck() {
     }
   } else {
     try {
-      const adminActive = await ((_u = ExamGuardNative12.isDeviceAdminActive) == null ? void 0 : _u.call(ExamGuardNative12));
+      const adminActive = await ((_z = ExamGuardNative13.isDeviceAdminActive) == null ? void 0 : _z.call(ExamGuardNative13));
       if (!adminActive) failures.push({ code: "DEVICE_ADMIN_OFF", message: "Exam Guard Device Admin is not enabled", instruction: "Tap the Grant Admin button to enable kiosk mode for secure exam taking" });
+    } catch (e) {
+    }
+    try {
+      const dndAccess = await ((_A = ExamGuardNative13.isNotificationPolicyAccessGranted) == null ? void 0 : _A.call(ExamGuardNative13));
+      if (!dndAccess) failures.push({
+        code: "DND_ACCESS_MISSING",
+        message: "Do Not Disturb access is not granted",
+        instruction: "Settings > Apps > Special app access > Do Not Disturb access > allow this app, so incoming calls are fully silenced instead of just vibrating"
+      });
     } catch (e) {
     }
   }
@@ -1548,12 +1862,46 @@ async function runPreFlightCheck() {
 }
 
 // src/utils/requestExamAdmin.ts
-var import_react_native15 = require("react-native");
-var { ExamGuardNative: ExamGuardNative13 } = import_react_native15.NativeModules;
+var import_react_native16 = require("react-native");
+var { ExamGuardNative: ExamGuardNative14 } = import_react_native16.NativeModules;
 function requestExamAdmin() {
   var _a;
-  if (import_react_native15.Platform.OS === "android") {
-    (_a = ExamGuardNative13 == null ? void 0 : ExamGuardNative13.requestDeviceAdmin) == null ? void 0 : _a.call(ExamGuardNative13);
+  if (import_react_native16.Platform.OS === "android") {
+    (_a = ExamGuardNative14 == null ? void 0 : ExamGuardNative14.requestDeviceAdmin) == null ? void 0 : _a.call(ExamGuardNative14);
+  }
+}
+
+// src/utils/requestPermissions.ts
+var import_react_native17 = require("react-native");
+var { ExamGuardNative: ExamGuardNative15 } = import_react_native17.NativeModules;
+async function isDndAccessGranted() {
+  var _a;
+  if (import_react_native17.Platform.OS !== "android") return true;
+  try {
+    return !!await ((_a = ExamGuardNative15 == null ? void 0 : ExamGuardNative15.isNotificationPolicyAccessGranted) == null ? void 0 : _a.call(ExamGuardNative15));
+  } catch (e) {
+    return true;
+  }
+}
+function requestDndAccess() {
+  var _a;
+  if (import_react_native17.Platform.OS === "android") {
+    (_a = ExamGuardNative15 == null ? void 0 : ExamGuardNative15.requestNotificationPolicyAccess) == null ? void 0 : _a.call(ExamGuardNative15);
+  }
+}
+async function isGuidedAccessActive() {
+  var _a;
+  if (import_react_native17.Platform.OS !== "ios") return false;
+  try {
+    return !!await ((_a = ExamGuardNative15 == null ? void 0 : ExamGuardNative15.isGuidedAccessEnabled) == null ? void 0 : _a.call(ExamGuardNative15));
+  } catch (e) {
+    return false;
+  }
+}
+function requestCallScreeningRole() {
+  var _a;
+  if (import_react_native17.Platform.OS === "android") {
+    (_a = ExamGuardNative15 == null ? void 0 : ExamGuardNative15.requestCallScreeningRole) == null ? void 0 : _a.call(ExamGuardNative15);
   }
 }
 //# sourceMappingURL=index.js.map

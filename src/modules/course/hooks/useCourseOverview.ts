@@ -57,11 +57,17 @@ export const useCourseOverview = (ref: SubjectRef): UseQueryResult<CourseOvervie
     enabled: Boolean(ref.csmId && ref.sectionId),
   });
 
-export const useStudyContent = (ref: SubjectRef): UseQueryResult<StudyContent, Error> =>
+// `active` → only fetch when the Study tab is open (lazy, matches web — the course landing calls
+// only getCourseOverview). getStudyContent also REQUIRES college_account_id (unlike overview/
+// practice), so a course with no faculty account never calls it (avoids the "…required" 400).
+export const useStudyContent = (
+  ref: SubjectRef,
+  active = true,
+): UseQueryResult<StudyContent, Error> =>
   useQuery({
     queryKey: courseKeys.study(ref.csmId, ref.sectionId),
     queryFn: () => courseApi.getStudyContent(ref),
-    enabled: Boolean(ref.csmId),
+    enabled: Boolean(ref.csmId && ref.accountId) && active,
   });
 
 // GET /getUnitStudyContent — lazy per unit (null unitId → idle). The Study tab mounts
@@ -77,11 +83,15 @@ export const useUnitStudyContent = (
     enabled: Boolean(ref.csmId && unitId != null),
   });
 
-export const usePracticeTests = (ref: SubjectRef): UseQueryResult<PracticeTestsInfo, Error> =>
+// `active` → only fetch when the Practice tab is open (lazy, matches web).
+export const usePracticeTests = (
+  ref: SubjectRef,
+  active = true,
+): UseQueryResult<PracticeTestsInfo, Error> =>
   useQuery({
     queryKey: courseKeys.practice(ref.csmId),
     queryFn: () => courseApi.getPracticeTests(ref),
-    enabled: Boolean(ref.csmId),
+    enabled: Boolean(ref.csmId) && active,
   });
 
 // The activity wall scoped to this subject — powers the Tasks tab AND the tab badge

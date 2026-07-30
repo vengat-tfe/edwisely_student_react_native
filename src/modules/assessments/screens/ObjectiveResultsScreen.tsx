@@ -85,6 +85,27 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
     time: A.perQ[i] ?? 0,
   }));
 
+  // Marking-note labels: a single value, or a "min–max" range when per-question marks vary.
+  // negLabel is null when there's no negative marking (0) so the "−Y per wrong" clause is hidden.
+  const posLabel =
+    A.marksPerQMax && A.marksPerQMax > A.marksPerQ
+      ? `${A.marksPerQ}–${A.marksPerQMax}`
+      : `${A.marksPerQ}`;
+  const negLabel =
+    A.negativeMark > 0
+      ? A.negativeMarkMax && A.negativeMarkMax > A.negativeMark
+        ? `${A.negativeMark}–${A.negativeMarkMax}`
+        : `${A.negativeMark}`
+      : null;
+
+  // Time-tab pacing note. If the slowest question (server-identified via d.slowestI) ran clearly
+  // longer than the average (≥1.5×), call it out by number; otherwise keep the neutral "even pace".
+  const slowestSec = d.slowestI >= 0 ? (d.perQ[d.slowestI] ?? 0) : 0;
+  const paceNote =
+    d.slowestI >= 0 && d.avgT > 0 && slowestSec >= d.avgT * 1.5
+      ? `Q${d.slowestI + 1} took noticeably longer than your average — worth reviewing your approach there.`
+      : 'Your pace was fairly even across questions.';
+
   return (
     <View style={styles.screen}>
       <ResultHeader
@@ -144,7 +165,19 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
               <StatCard v={d.correct} l="correct" c={ST.success} />
               <StatCard v={d.wrong} l="wrong" c={ST.danger} />
               <StatCard v={d.skipped} l="skipped" c={T.muted} />
-              <StatCard v={`−${d.penalty.toFixed(2)}`} l="penalty" c={ST.danger} />
+              {/* Penalty display: normalise to a magnitude so we always show ONE leading "−"
+                (the server may send it already signed, e.g. "-0.25" → guard against "−-0.25"),
+                and no penalty → plain "0" in muted, not "−0.00" in red. */}
+              {(() => {
+                const mag = Math.abs(d.penalty);
+                return (
+                  <StatCard
+                    v={mag > 0 ? `−${mag.toFixed(2)}` : '0'}
+                    l="penalty"
+                    c={mag > 0 ? ST.danger : T.muted}
+                  />
+                );
+              })()}
               <StatCard v={`${d.accAtt}%`} l="accuracy" c={accColor(d.accAtt)} />
             </View>
 
@@ -181,7 +214,7 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
                 ))}
               </View>
               <Text style={styles.breakNote}>
-                Marking: +{A.marksPerQ} per correct, −{A.negativeMark} per wrong. Net{' '}
+                Marking: +{posLabel} per correct{negLabel ? `, −${negLabel} per wrong` : ''}. Net{' '}
                 <Text style={styles.bold}>
                   {d.marks}/{A.totalMarks}
                 </Text>
@@ -296,14 +329,18 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
 
         {tab === 'time' ? (
           <>
+            {/* 2×2 grid (matches the prototype): the half-width style forces two per row. */}
             <View style={styles.statgrid2}>
-              <StatCard v={fmtT(d.timeUsed)} l="Total time" />
-              <StatCard v={`${d.avgT.toFixed(0)}s`} l="Avg / question" />
+              <StatCard style={styles.statHalf} v={fmtT(d.timeUsed)} l="Total time" />
+              {/* Avg/question keeps the server's decimal (e.g. 28.0s), not rounded to a whole. */}
+              <StatCard style={styles.statHalf} v={`${d.avgT.toFixed(1)}s`} l="Avg / question" />
               <StatCard
+                style={styles.statHalf}
                 v={d.fastestI >= 0 ? `${d.perQ[d.fastestI]}s` : '—'}
                 l={`Fastest (Q${d.fastestI + 1})`}
               />
               <StatCard
+                style={styles.statHalf}
                 v={d.slowestI >= 0 ? `${d.perQ[d.slowestI]}s` : '—'}
                 l={`Slowest (Q${d.slowestI + 1})`}
               />
@@ -311,16 +348,17 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
             <View style={cardStyle}>
               <SecLabel label="seconds per question" title="Time distribution" />
               <View style={styles.chart}>
-                {d.median > 0 ? (
+                {/* Reference line = the AVG time per question (from the API), not the median. */}
+                {d.avgT > 0 ? (
                   <View
                     style={[
                       styles.medianLine,
-                      { bottom: `${(d.median / d.maxPerQ) * 100}%`, borderTopColor: tone.solid },
+                      { bottom: `${(d.avgT / d.maxPerQ) * 100}%`, borderTopColor: tone.solid },
                     ]}
                   >
                     <View style={[styles.medianTag, { backgroundColor: tone.soft }]}>
                       <Text style={[styles.medianTagText, { color: tone.ink }]}>
-                        median {d.median.toFixed(0)}s
+                        avg {d.avgT.toFixed(1)}s
                       </Text>
                     </View>
                   </View>
@@ -329,7 +367,7 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
                   {d.perQ.map((s, i) => {
                     const st = d.status[i] ?? -1; // 1 correct · 0 wrong · -1 skipped
                     const cc = st === -1 ? T.line : st === 1 ? ST.success : ST.danger;
-                    const above = s > d.median && d.median > 0;
+                    const above = s > d.avgT && d.avgT > 0;
                     return (
                       <View key={i} style={styles.chartCol}>
                         <View
@@ -363,7 +401,7 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
                 ))}
                 <View style={styles.legendItem}>
                   <View style={[styles.medianSwatch, { borderTopColor: tone.solid }]} />
-                  <Text style={styles.legendText}>Median</Text>
+                  <Text style={styles.legendText}>Avg</Text>
                 </View>
               </View>
             </View>
@@ -372,8 +410,7 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
               border={T.line}
               icon={<Icon.clock size={16} color={T.muted} />}
             >
-              You used {fmtT(d.timeUsed)} of {A.durationMin} min. Your pace was fairly even across
-              questions.
+              You used {fmtT(d.timeUsed)} of {A.durationMin} min. {paceNote}
             </Callout>
           </>
         ) : null}
@@ -432,6 +469,9 @@ const styles = StyleSheet.create({
   },
   statgrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
   statgrid2: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
+  // Half-width card → exactly two per row (2×2 grid). Overrides the base 18% flex-basis; flexGrow
+  // (from the base `stat` style) then expands the pair to fill the row.
+  statHalf: { flexBasis: '47%' },
   breakBar: {
     flexDirection: 'row',
     height: 12,

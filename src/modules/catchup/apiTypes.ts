@@ -57,6 +57,12 @@ export interface Subject {
   /** college_subject_mapping_id — what getWeakTopics / buildTrack need. */
   csm: number;
   name: string;
+  /** For the picker card subtitle (web shows "Semester N"). */
+  semesterId: number | null;
+  /** Needed to open the subject's course page ("Open subject" — BUG_008). */
+  sectionId: number | null;
+  /** college_account_id — the course page's overview/tasks endpoints require it. */
+  accountId: number | null;
 }
 
 // ── getCourseInsights?csm= — the Course insights tab (verified from the web app) ──
@@ -104,6 +110,30 @@ export interface WeakTopic extends TopicRef {
 }
 export interface WeakTopicsData {
   topics: WeakTopic[];
+}
+
+// ── All-topics picker (GET /common/vr1/getUnitsBasedOnCsmIds — same source the
+//    web "All topics" tab uses; lives on the DEFAULT app host, not the remediation
+//    Lambda). Topics carry no mastery here — only the id/code/name/type quad. ──
+export interface AllTopic {
+  topic_id: number;
+  topic_code: string;
+  topic_name: string;
+  /** 'GGrandTopic' | 'GTopic' | 'GSubTopic' — echo into buildTrack's TopicRef.type. */
+  topic_type: string;
+}
+export interface AllTopicsGroup {
+  topics?: AllTopic[];
+}
+export interface AllTopicsUnit {
+  unit_id: number;
+  unit_name: string;
+  syllabus_groups?: AllTopicsGroup[];
+}
+/** One entry per csm; an entry WITHOUT `units` has no mapped questions. */
+export interface CsmUnits {
+  csm_id: number;
+  units?: AllTopicsUnit[];
 }
 
 // ── S2 buildTrack / S4 getTrack — the runner ────────────────────────

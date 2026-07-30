@@ -12,6 +12,7 @@ import {
   MENTOR_SCOPE,
   mentorMode,
   mentorOf,
+  prBufferScopeNote,
   prDerive,
   prFmtDate,
   prClosedMsg,
@@ -339,6 +340,10 @@ export const DetailView = ({
                         Late buffer:{' '}
                       </Text>
                       {p.timeline.bufferDays}d · −{p.timeline.penaltyPctPerDay}%/day
+                      {/* Spell out WHICH checkpoints the buffer reaches — it no longer
+                          extends every deadline, so stating the days alone would read as
+                          "every checkpoint gets 2 extra days". */}
+                      {prBufferScopeNote(p) ? ` · ${prBufferScopeNote(p)}` : ''}
                     </Text>
                   ) : null}
                 </View>
@@ -373,7 +378,7 @@ export const DetailView = ({
               // A submitted step whose window (or project) has closed can only be viewed,
               // not edited — the submit flow opens read-only.
               const submittedViewOnly =
-                avail === 'submitted' && (prStepClosed(p, s) || st === 'closed');
+                avail === 'submitted' && (prStepClosed(p, p.steps, i) || st === 'closed');
               const blockedByGroup =
                 submitBlockedByGroup && (avail === 'open' || avail === 'upcoming');
               const isOpen = expanded.has(s.id);
@@ -459,9 +464,13 @@ export const DetailView = ({
                             Due {prFmtDate(s.dueISO)}
                           </Text>
                         </View>
-                        <View style={styles.row1}>
-                          <Icon.docs size={12} color={T.mutedSoft} />
-                          <Text style={styles.stepInfo}>
+                        {/* Accepted formats — every one is shown. The block shrinks onto
+                            its own line when it no longer fits beside the due date, and the
+                            text then wraps across as many lines as it needs (never clipped,
+                            never ellipsised). */}
+                        <View style={styles.stepFormatRow}>
+                          <Icon.docs size={12} color={T.mutedSoft} style={styles.stepFormatIcon} />
+                          <Text style={styles.stepFormats}>
                             {s.formats.map((f) => '.' + f).join(' ')}
                           </Text>
                         </View>
@@ -488,6 +497,9 @@ export const DetailView = ({
 
                       {avail === 'submitted' ? (
                         <View style={styles.submittedBox}>
+                          {/* Single row: the message takes the remaining width and wraps
+                              (line count follows the screen width), the action link keeps
+                              its natural width and stays vertically centred beside it. */}
                           <Icon.check size={14} color={PT.solid} />
                           <Text style={styles.submittedText}>
                             Submitted{s.sub?.late ? ' · late' : ''} — awaiting grade.
@@ -497,7 +509,7 @@ export const DetailView = ({
                               submittedViewOnly ? 'View submission' : 'View or edit'
                             }
                             onPress={() => h.onSubmitStep(s.id)}
-                            style={{ marginLeft: 'auto' }}
+                            style={styles.submittedAction}
                           >
                             <Text style={styles.fbLink}>
                               {submittedViewOnly ? 'View' : 'View / edit'}
@@ -579,10 +591,15 @@ const GroupSection = ({
   if (studentFormed && !p.myGroup && p.pendingInvite) {
     const inv = p.pendingInvite;
     const roster = [
-      { name: inv.from, av: inv.fromAv, lead: true },
+      { name: inv.from, av: inv.fromAv, lead: true, pending: false },
       ...inv.members.map((m) => ({ ...m, lead: false })),
     ];
-    const wouldSize = roster.length + 1;
+    // Real numbers, never inferred from the visible roster: how many have actually
+    // accepted (incl. the inviter) vs. the team size faculty configured. The old
+    // "member N of an N-person team" counted only accepted members, so a creator with
+    // four outstanding invitations read as a 2-person team.
+    const confirmed = inv.confirmedCount ?? roster.filter((m) => !m.pending).length;
+    const maxSize = p.mode.kind === 'group' ? p.mode.groupSize.max : confirmed;
     return (
       <View
         style={[styles.card, { backgroundColor: ORANGE.soft, borderColor: `${ORANGE.solid}55` }]}
@@ -594,18 +611,19 @@ const GroupSection = ({
           <Text style={styles.inviteTitle}>{inv.from} invited you to their group</Text>
         </View>
         <Text style={styles.inviteBody}>
-          Accepting adds you as member {wouldSize} of a {wouldSize}-person team. You can decline
-          with a note instead.
+          Accepting joins you to {inv.from}&apos;s team — currently {confirmed} of up to {maxSize}{' '}
+          member{maxSize === 1 ? '' : 's'}. You can decline with a note instead.
         </Text>
         <View style={styles.rosterRow}>
           {roster.map((m, i) => (
-            <View key={i} style={styles.rosterMember}>
+            <View key={i} style={[styles.rosterMember, m.pending ? styles.rosterPending : null]}>
               <Avatar initials={m.av} size={30} tone={colorForName(m.name)} />
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.rosterName} numberOfLines={2}>
                   {m.name}
                 </Text>
                 {m.lead ? <Text style={styles.rosterRole}>Group creator</Text> : null}
+                {m.pending ? <Text style={styles.rosterRole}>Invite pending</Text> : null}
               </View>
             </View>
           ))}
@@ -681,6 +699,13 @@ const GroupSection = ({
     // invite roster separately blocks re-inviting an already-pending student (#17).
     const freeSlots = gs.max - g.members.length;
     const canInviteMore = studentFormed && editable && freeSlots > 0;
+    // Until someone accepts, the creator IS the group — leaving would orphan it, and the
+    // pending invitations would outlive it (there's no cancel/disband endpoint). So the
+    // creator only gets "Leave" once at least one invited member has accepted. Everyone
+    // else can leave whenever the group is still editable.
+    const iAmCreator = g.members.some((m) => m.you && m.role === 'Creator');
+    const confirmedCount = g.members.filter((m) => !m.pending).length;
+    const canLeave = !iAmCreator || confirmedCount > 1;
     const showMentor = !!mentorOf(p) || canSetMentor(p) || mentorMode(p) === 'mapped';
     return (
       <View style={styles.card}>
@@ -783,14 +808,16 @@ const GroupSection = ({
                       : 'Editable'}
                   </Text>
                 </View>
-                <Touchable
-                  accessibilityLabel="Leave group"
-                  onPress={h.onLeaveGroup}
-                  style={styles.leaveBtn}
-                >
-                  <Icon.x size={13} color={ST.danger} />
-                  <Text style={styles.leaveText}>Leave</Text>
-                </Touchable>
+                {canLeave ? (
+                  <Touchable
+                    accessibilityLabel="Leave group"
+                    onPress={h.onLeaveGroup}
+                    style={styles.leaveBtn}
+                  >
+                    <Icon.x size={13} color={ST.danger} />
+                    <Text style={styles.leaveText}>Leave</Text>
+                  </Touchable>
+                ) : null}
               </>
             ) : (
               <View style={styles.row1}>
@@ -996,6 +1023,8 @@ const styles = StyleSheet.create({
   // lines inside the card instead of overflowing the tile on very long names.
   rosterRow: { gap: 10, marginTop: 12 },
   rosterMember: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  // Invited-but-not-yet-accepted classmates read as secondary, not as team members.
+  rosterPending: { opacity: 0.5 },
   rosterName: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: T.ink },
   rosterRole: { fontSize: 10, color: T.mutedSoft },
   inviteBtns: { flexDirection: 'row', gap: 10, marginTop: 14 },
@@ -1182,6 +1211,23 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   stepInfo: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
+  // flexShrink + minWidth:0 let this block collapse onto its own line (the parent
+  // stepInfoRow wraps) instead of overflowing the tile when there are many formats.
+  stepFormatRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 5,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  stepFormatIcon: { marginTop: 1.5 },
+  stepFormats: {
+    flex: 1,
+    fontSize: 11,
+    lineHeight: 16,
+    fontFamily: FONTS.mono,
+    color: T.mutedSoft,
+  },
   gradedBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1197,6 +1243,9 @@ const styles = StyleSheet.create({
   fbLink: { fontSize: 12, fontFamily: FONTS.sansBold, color: PT.ink },
   submittedBox: {
     flexDirection: 'row',
+    // Centres the tick and the View/edit link against the message block, whether it
+    // renders on one line or wraps to two. No flexWrap — the link must stay on the
+    // same row, not get pushed under the text.
     alignItems: 'center',
     gap: 9,
     marginTop: 11,
@@ -1204,9 +1253,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     backgroundColor: PT.soft,
     borderRadius: 10,
-    flexWrap: 'wrap',
   },
-  submittedText: { fontSize: 12, color: T.ink },
+  // flex:1 → the message gets whatever width is left after the tick + link, so it wraps
+  // at the device's own width instead of at a hardcoded break.
+  submittedText: { flex: 1, fontSize: 12, lineHeight: 17, color: T.ink },
+  submittedAction: { flexShrink: 0 },
   submitStepBtn: {
     alignSelf: 'flex-start',
     flexDirection: 'row',

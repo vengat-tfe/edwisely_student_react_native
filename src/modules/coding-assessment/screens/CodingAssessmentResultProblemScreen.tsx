@@ -13,6 +13,10 @@ import {
   useCodingAssessmentDetail,
   useCodingAssessmentProblemResult,
 } from '../hooks/useCodingAssessment';
+import type {
+  AssessmentRubricCategory,
+  AssessmentSubmission,
+} from '../services/codingAssessmentApi';
 import { selectCodingAssessmentState } from '../store/slice';
 import { T, FONTS, diffColor } from '../theme';
 import type { CodingAssessmentStackParamList, Example, ResultProblemTab } from '../types';
@@ -131,8 +135,8 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
   // Session data — optional, may be null if session was cleared after the test
   const sessionResult = session?.results[pi];
   const sessionSubs = session?.submissions[pi] ?? [];
-  const sessionCode = session?.codes[pi] ?? '';
   const sessionLang = session?.langs[pi];
+  const sessionCode = (sessionLang && session?.codes[pi]?.[sessionLang]) ?? '';
 
   // API data (primary source); fall back to session where API doesn't provide it
   const apiRes = probResult?.result;
@@ -189,8 +193,8 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
     resultStatus === null
       ? 'This problem was not submitted during the test.'
       : allPassed
-        ? `Your solution cleared the full suite — all ${testsTotal} tests passed.`
-        : `Your solution passed ${testsPassed} of ${testsTotal} tests (${passedPct}%). Review the failing cases and edge handling.`;
+        ? `Your solution cleared the full suite — all ${testsTotal} test${testsTotal === 1 ? '' : 's'} passed.`
+        : `Your solution passed ${testsPassed} of ${testsTotal} test${testsTotal === 1 ? '' : 's'} (${passedPct}%). Review the failing cases and edge handling.`;
 
   const TABS: { id: ResultProblemTab; label: string; icon: string }[] = [
     { id: 'problem', label: 'Problem', icon: 'doc' },
@@ -253,7 +257,7 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
                     {resultStatus ?? 'Not submitted'}
                   </Text>
                   <Text style={styles.testPassTx}>
-                    {testsPassed}/{testsTotal} tests passed
+                    {testsPassed}/{testsTotal} test{testsTotal === 1 ? '' : 's'} passed
                   </Text>
                   {(runtimeMs != null || memMb != null) && (
                     <View style={styles.metricsRow}>
@@ -284,7 +288,7 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
                   <Icon name="target" size={14} color={T.mutedSoft} />
                   <Text style={styles.rubricHeaderTx}>MARKING RUBRIC</Text>
                 </View>
-                {apiRubrics.categories.map((cat, ci) => {
+                {apiRubrics.categories.map((cat: AssessmentRubricCategory, ci: number) => {
                   const pct = cat.total > 0 ? cat.scored / cat.total : 0;
                   const barColor = pct >= 1 ? T.success : pct > 0 ? T.warning : T.lineSoft;
                   return (
@@ -369,11 +373,13 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
               <View style={styles.langChip}>
                 <Text style={styles.langChipTx}>{lang}</Text>
               </View>
-              <Text style={styles.codeMetaLabel}>{code.split('\n').length} lines</Text>
+              <Text style={styles.codeMetaLabel}>
+                {code.split('\n').length} line{code.split('\n').length === 1 ? '' : 's'}
+              </Text>
             </View>
             <View style={styles.edWrap}>
               <View style={styles.gutter}>
-                {code.split('\n').map((_, i) => (
+                {code.split('\n').map((_: string, i: number) => (
                   <Text key={i} style={styles.lineNum}>
                     {i + 1}
                   </Text>
@@ -392,7 +398,7 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
               <Text style={styles.noSubsTx}>No submissions recorded.</Text>
             ) : apiSubs.length > 0 ? (
               // API submissions (primary source)
-              apiSubs.map((sub, i) => {
+              apiSubs.map((sub: AssessmentSubmission, i: number) => {
                 const ok = sub.status === 'Accepted';
                 const open = openSubId === String(sub.id);
                 return (

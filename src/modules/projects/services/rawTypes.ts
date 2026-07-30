@@ -3,6 +3,16 @@
 // are mapped defensively in adapters.ts and should be verified against a real
 // graded / grouped / invited project payload.
 
+/** The next checkpoint the student still has to submit (get_my_projects). Null/absent
+ *  once nothing is pending — that's what switches the card footer from a checkpoint
+ *  deadline to the project's own closing date. */
+export interface RawNextCheckpoint {
+  id: number;
+  title: string;
+  order: number;
+  due_date: string; // "YYYY-MM-DD HH:mm:ss"
+}
+
 export interface RawProjectListItem {
   id: number;
   name: string;
@@ -19,6 +29,8 @@ export interface RawProjectListItem {
   total_marks: number;
   total_steps: number;
   steps_completed: number;
+  steps_graded?: number;
+  next_checkpoint?: RawNextCheckpoint | null;
   mentoring_type: string; // "No Mentors" | "Student-Sourced" | (pool/mapped strings TBD)
   in_group: boolean;
   team: number;
@@ -208,8 +220,12 @@ export interface RawInvitationEntry {
   invited_by?: RawGroupMember;
   /** The student who was invited — present on `sent` invitations. */
   invited_student?: RawGroupMember;
-  /** Current team roster — INCLUDES the inviter. */
+  /** Current team roster — INCLUDES the inviter. Accepted members only. */
   team_members?: RawGroupMember[];
+  /** Other students this team has invited who haven't answered yet. Rendered as greyed
+   *  "invite pending" rows on the invitation card so the invitee can see why the team
+   *  isn't full. Absent in older payloads — the card degrades to the accepted roster. */
+  pending_invitations?: RawGroupMember[];
 }
 
 export interface RawInvitations {

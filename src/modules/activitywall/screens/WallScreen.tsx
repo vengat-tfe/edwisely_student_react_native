@@ -216,11 +216,9 @@ export function WallScreen(): JSX.Element {
     // A submitted case study resolves to "Open" (csSel injects action:'Open') — open it so its own
     // flow resumes to the report (CaseStudyScreen runs studentViewCaseStudies + viewGroupDetails).
     const isCaseStudyOpen = a.featureId === 34 && a.action === 'Open';
-    // A Project is always openable regardless of phase — it may carry no backend button_phase
-    // when awaiting_results / completed, yet its card shows an "Open" CTA — so let any project
-    // through to the projects navigation below.
-    const isProjectOpen = a.featureId === 27;
-    const actionable = a.buttonPhase != null || isCaseStudyOpen || isProjectOpen;
+    // Projects go through the SAME gate as objective/subjective — a button only navigates when the
+    // backend sent a button_phase (Start/Resume/View Results). No project-specific "always open".
+    const actionable = a.buttonPhase != null || isCaseStudyOpen;
     if (!actionable) {
       showToast(a.phaseLabel || a.action);
       return;
@@ -252,9 +250,14 @@ export function WallScreen(): JSX.Element {
     }
     if (a.featureId === 4) {
       // Coding assessment. start/resume → instructions/test flow; view_results → results screen.
+      // `attempted` rides along for Instructions — its own getTestDetails call has an
+      // `already_started` field, but it's shown up out of sync with this wall's own
+      // attempted/button_phase, so Instructions ORs both rather than trusting one alone.
       parent?.navigate('coding-assessment', {
         screen: viewResults ? 'CodingAssessmentResult' : 'CodingAssessmentInstructions',
-        params: { id: String(a.activityId) },
+        params: viewResults
+          ? { id: String(a.activityId) }
+          : { id: String(a.activityId), attempted: a.attempted },
       });
       return;
     }
@@ -287,11 +290,17 @@ export function WallScreen(): JSX.Element {
       return;
     }
     if (a.featureId === 44) {
-      // Intro reads the real assessment id from route params (see
-      // stu-curiosity-assessment's IntroScreen + getAttemptPreview).
+      // view_results → straight to the scored breakdown (ResultsScreen calls
+      // getCuriosityResults itself and shows its own skeleton while it loads).
+      // Otherwise Intro, which reads the real assessment id from route params
+      // (see stu-curiosity-assessment's IntroScreen + getAttemptPreview).
+      // `attempted` rides along too — Intro's own preview call has no notion
+      // of it, but it drives "Start" vs "Resume" on the button there.
       parent?.navigate('stu-curiosity-assessment', {
-        screen: 'Intro',
-        params: { assessmentId: String(a.activityId) },
+        screen: viewResults ? 'Results' : 'Intro',
+        params: viewResults
+          ? { assessmentId: String(a.activityId) }
+          : { assessmentId: String(a.activityId), attempted: a.attempted },
       });
       return;
     }
@@ -302,6 +311,16 @@ export function WallScreen(): JSX.Element {
       parent?.navigate('projects', {
         screen: 'ProjectsDetail',
         params: { projectId: String(a.activityId) },
+      });
+      return;
+    }
+    if (a.featureId === 2 || a.featureId === 10) {
+      // Live Interactive Teaching (2 = live assessment/lesson, 10 = live survey). The wall payload
+      // now carries the session `code`, so we deep-link straight into THAT session (JoinSession
+      // auto-joins); without a code it falls back to the manual code/QR entry.
+      parent?.navigate('live-interactive-teaching', {
+        screen: 'JoinSession',
+        params: a.code ? { code: a.code } : undefined,
       });
       return;
     }

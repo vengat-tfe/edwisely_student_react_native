@@ -14,10 +14,57 @@ export interface PreFlightResult {
   failures: PreFlightFailure[];
 }
 
-export async function runPreFlightCheck(): Promise<PreFlightResult> {
+export interface PreFlightOptions {
+  /** SHA-256 signing-cert hashes (lowercase hex), Android only — see ExamGuardConfig.expectedSignatureHashes */
+  expectedSignatureHashes?: string[];
+}
+
+export async function runPreFlightCheck(options: PreFlightOptions = {}): Promise<PreFlightResult> {
   const failures: PreFlightFailure[] = [];
 
   if (!ExamGuardNative) return { passed: true, failures };
+
+  // Active call check (cellular + VoIP) — block starting the exam mid-call
+  // rather than only flagging it after the fact.
+  try {
+    const [callActive, voipActive] = await Promise.all([
+      ExamGuardNative.isCallActive?.(),
+      ExamGuardNative.isVoipCallActive?.(),
+    ]);
+    if (callActive || voipActive) {
+      failures.push({
+        code: 'CALL_IN_PROGRESS',
+        message: 'A phone or VoIP call is currently active',
+        instruction: 'End your current call before starting the exam',
+      });
+    }
+  } catch {}
+
+  // Emulator / virtual device check
+  try {
+    const isEmulator = await ExamGuardNative.isRunningOnEmulator?.();
+    if (isEmulator) failures.push({
+      code: 'EMULATOR_DETECTED',
+      message: 'This exam cannot be taken on an emulator or virtual device',
+      instruction: 'Please use a physical device to take this exam',
+    });
+  } catch {}
+
+  // App signature / tamper check (Android only, and only if configured)
+  if (Platform.OS === 'android' && options.expectedSignatureHashes && options.expectedSignatureHashes.length > 0) {
+    try {
+      const actualHashes: string[] = await ExamGuardNative.getAppSignatureHashes?.() ?? [];
+      const normalizedExpected = options.expectedSignatureHashes.map(h => h.toLowerCase());
+      const matches = actualHashes.some(h => normalizedExpected.includes(h.toLowerCase()));
+      if (actualHashes.length > 0 && !matches) {
+        failures.push({
+          code: 'APP_INTEGRITY_COMPROMISED',
+          message: 'This app does not match the official signed build',
+          instruction: 'Reinstall the exam app from the official store link',
+        });
+      }
+    } catch {}
+  }
 
   // Skip USB debugging / developer options / ADB checks in dev builds — the
   // dev team always has these on while building/testing via Metro. Release
@@ -151,30 +198,24 @@ export async function runPreFlightCheck(): Promise<PreFlightResult> {
   } catch {}
 
   if (Platform.OS === 'ios') {
-    // iOS: Check Guided Access instead of Device Admin. isGuidedAccessEnabled maps to the native
-    // UIAccessibilityIsGuidedAccessEnabled(), which is true only while a Guided Access SESSION is
-    // actually active — and that is also the moment iOS disables Siri (used by the Siri check below).
-    let guidedAccessActive = false;
+    // iOS: Check Guided Access instead of Device Admin
     try {
-      guidedAccessActive = !!(await ExamGuardNative.isGuidedAccessEnabled?.());
-      if (!guidedAccessActive) failures.push({
+      const guidedAccess = await ExamGuardNative.isGuidedAccessEnabled?.();
+      if (!guidedAccess) failures.push({
         code: 'GUIDED_ACCESS_OFF',
         message: 'Guided Access is not enabled',
         instruction: 'Settings > Accessibility > Guided Access > turn ON. Then triple-click the side button when starting exam to lock the app',
       });
     } catch {}
 
-    // iOS: Siri check. iOS exposes no API to read the Siri setting directly, but an ACTIVE Guided
-    // Access session disables Siri at the OS level — so the Siri requirement is treated as satisfied
-    // once Guided Access is active. The warning therefore shows only while Guided Access is still
-    // off, and clears automatically once the student enables (locks into) Guided Access.
-    if (!guidedAccessActive) {
+    // iOS: Check Siri
+    try {
       failures.push({
         code: 'SIRI_CHECK',
         message: 'Please ensure Siri is disabled during the exam',
         instruction: 'Settings > Siri & Search > turn off Listen for Hey Siri and Press Side Button for Siri',
       });
-    }
+    } catch {}
 
     // iOS: Check screen recording
     try {
@@ -192,6 +233,32 @@ export async function runPreFlightCheck(): Promise<PreFlightResult> {
       const adminActive = await ExamGuardNative.isDeviceAdminActive?.();
       if (!adminActive) failures.push({ code: 'DEVICE_ADMIN_OFF', message: 'Exam Guard Device Admin is not enabled', instruction: 'Tap the Grant Admin button to enable kiosk mode for secure exam taking' });
     } catch {}
+
+    // Android: Do Not Disturb / Notification Policy access — not strictly required
+    // (incoming calls still fall back to vibrate-only without it), but needed for
+    // CallDetectionGuard to fully silence the ringer during an exam.
+    try {
+      const dndAccess = await ExamGuardNative.isNotificationPolicyAccessGranted?.();
+      if (!dndAccess) failures.push({
+        code: 'DND_ACCESS_MISSING',
+        message: 'Do Not Disturb access is not granted',
+        instruction: 'Settings > Apps > Special app access > Do Not Disturb access > allow this app, so incoming calls are fully silenced instead of just vibrating',
+      });
+    } catch {}
+
+    // 🚫 Android: Call-screening role — INTENTIONALLY NOT CHECKED. Requiring the student to make
+    // this app the default "Caller ID & spam" handler is a Play-policy rejection risk and a
+    // system-wide overreach (see the commented CallScreeningService in the manifest). Detection
+    // + ringer silencing work without it; only auto-reject needed it. Re-enable later only if the
+    // call-screening service is shipped and the Play implications are resolved.
+    // try {
+    //   const screeningGranted = await ExamGuardNative.isCallScreeningRoleGranted?.();
+    //   if (!screeningGranted) failures.push({
+    //     code: 'CALL_SCREENING_ROLE_MISSING',
+    //     message: 'Call screening role is not granted',
+    //     instruction: 'Settings > Apps > Default apps > Caller ID & spam app',
+    //   });
+    // } catch {}
   }
 
   return { passed: failures.length === 0, failures };

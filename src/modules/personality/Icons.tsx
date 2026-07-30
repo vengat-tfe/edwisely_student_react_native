@@ -42,4 +42,7 @@ export const Icon = {
       {s('M10 13h4M9 20h6M11 16h2v4h-2z', c, sw)}
     </>
   )),
+  // Trending-up arrow (Your strengths) and flag (Areas to grow).
+  trend: make(p('M23 6l-9.5 9.5-5-5L1 18M17 6h6v6')),
+  flag: make(p('M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1zM4 22v-7')),
 };

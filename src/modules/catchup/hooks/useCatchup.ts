@@ -5,6 +5,7 @@ import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { catchupApi } from '../services/catchupApi';
 import type {
   CourseInsightsData,
+  CsmUnits,
   MyTracks,
   Subject,
   TrackRunner,
@@ -17,6 +18,7 @@ export const catchupKeys = {
   track: (id: number) => [...catchupKeys.all, 'track', id] as const,
   subjects: () => [...catchupKeys.all, 'subjects'] as const,
   weakTopics: (csm: number) => [...catchupKeys.all, 'weakTopics', csm] as const,
+  allTopics: (csm: number) => [...catchupKeys.all, 'allTopics', csm] as const,
   insights: (csm: number) => [...catchupKeys.all, 'insights', csm] as const,
 };
 
@@ -36,9 +38,18 @@ export const useWeakTopics = (csm: number | null): UseQueryResult<WeakTopicsData
     enabled: csm != null,
   });
 
+/** GET /getUnitsBasedOnCsmIds?csm_ids= — the "All topics" picker for the chosen subject. */
+export const useAllTopics = (csm: number | null): UseQueryResult<CsmUnits[], Error> =>
+  useQuery({
+    queryKey: catchupKeys.allTopics(csm ?? 0),
+    queryFn: () => catchupApi.getAllTopics(csm as number),
+    enabled: csm != null,
+    staleTime: 10 * 60_000, // syllabus is static within a session
+  });
+
 /**
- * GET /getTrack?track_id= — the runner. buildTrack callers seed this cache with the
- * runner they got back, so opening a just-built track renders instantly.
+ * GET /getTrack?track_id= — the runner. Every open (a just-built track OR one tapped in the
+ * tracks list) fetches this fresh, matching the web (buildTrack → getTrack loads the page).
  */
 export const useTrack = (trackId: number): UseQueryResult<TrackRunner, Error> =>
   useQuery({
