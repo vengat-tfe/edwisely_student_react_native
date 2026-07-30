@@ -3,6 +3,7 @@
 // student always enters via Activity Wall (feature_id 44), which supplies a
 // real assessment id, so there's no local inbox/list of its own.
 import { apiFor } from '@core/api';
+import { env } from '@core/config/env';
 
 import type {
   CuriosityAttemptLive,
@@ -14,9 +15,12 @@ import type {
 } from '../types';
 
 // This student Lambda lives on a different host than the app's main API (see
-// FRONTEND_HANDOFF_FINAL.md §2).
-// TODO: move this host into env/flavor config instead of hardcoding it here.
-const be = apiFor('https://gyep8eszlj.execute-api.ap-south-1.amazonaws.com/test');
+// FRONTEND_HANDOFF_FINAL.md §2). Stage must track the build's own environment
+// (test/vapt) — hardcoding "test" here sent production builds' tokens to the
+// staging stage, which rejected them as unauthorized and logged the student out.
+const be = apiFor(
+  `https://gyep8eszlj.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`,
+);
 
 // gradeCuriosityQuestion is AI-scored (~2-6s per the handoff doc, but real grading
 // can run well past that — same ECONNABORTED/network-error class of issue the
