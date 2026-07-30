@@ -18,6 +18,18 @@ export const COMPILER_IDS: Record<Language, number> = {
   C: 11,
 };
 
+const ALL_LANGUAGES: Language[] = ['JavaScript', 'Python', 'Java', 'C++', 'C'];
+
+// getTestDetails' `allowed_language_ids` restricts a specific test to a subset of
+// compilers — filters ALL_LANGUAGES down to just those (in our canonical order),
+// rather than trusting the API's own array order or its `allowed_languages[].name`
+// labels (which don't match our Language strings exactly, e.g. "Python 3.x").
+function languagesFromAllowedIds(allowedIds: number[] | undefined): Language[] {
+  if (!allowedIds || allowedIds.length === 0) return ALL_LANGUAGES;
+  const allowed = new Set(allowedIds);
+  return ALL_LANGUAGES.filter((lang) => allowed.has(COMPILER_IDS[lang]));
+}
+
 function difficultyFromLevel(level: number): Difficulty {
   if (level === 1) return 'Easy';
   if (level === 3) return 'Hard';
@@ -45,6 +57,9 @@ interface TestDetailsData {
   server_time: string;
   already_started?: boolean;
   remaining_time_seconds?: number;
+  // Sphere Engine compiler ids this specific test allows (see COMPILER_IDS below) —
+  // absent/empty means no restriction, so every language stays available.
+  allowed_language_ids?: number[];
 }
 
 // timeLimit is seconds-as-string from the API; convert to whole minutes for CodingTest.durationMin.
@@ -226,7 +241,7 @@ export const codingAssessmentApi = {
         durationMin: durationMinFromTimeLimit(d?.timeLimit),
         totalMarks: d?.total_marks ?? 0,
         totalProblems: d?.no_of_questions ?? 0,
-        languages: ['JavaScript', 'Python', 'Java', 'C++', 'C'],
+        languages: languagesFromAllowedIds(d?.allowed_language_ids),
       },
     ];
   },
@@ -239,8 +254,15 @@ export const codingAssessmentApi = {
     ]);
 
     // When the student has already started, getTestDetails returns the full
-    // TestDetailsData with already_started: true (data is never emptied).
+    // TestDetailsData with already_started: true (data is never emptied). A response
+    // with NO usable `id` means something actually went wrong (e.g. max attempts
+    // exceeded, which comes back with no `data` at all) — surface that as a real
+    // error instead of silently falling through every `??` below into a fake
+    // "0 problems / 0 marks" screen.
     const rawData = detailsEnv.data as (TestDetailsData & { message?: string }) | undefined;
+    if (rawData?.id == null) {
+      throw new Error(detailsEnv.message || 'Unable to load this test.');
+    }
     const alreadyStarted =
       rawData?.already_started === true ||
       rawData?.message === 'Student has already started this test!';
@@ -252,7 +274,7 @@ export const codingAssessmentApi = {
     }
     const problems = problemsData?.problems ?? [];
 
-    const languages: Language[] = ['JavaScript', 'Python', 'Java', 'C++', 'C'];
+    const languages = languagesFromAllowedIds(details?.allowed_language_ids);
 
     const testId = details?.id != null ? String(details.id) : id;
     const durationMin = durationMinFromTimeLimit(details?.timeLimit);
