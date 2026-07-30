@@ -5,7 +5,7 @@
 // LIVE_ASSESSMENT_IMPLEMENTATION.md.
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { liveApi, docId, remainingSecFor } from '../services/liveAssessmentApi';
+import { liveApi, docId, remainingSecFor, tsToMillis } from '../services/liveAssessmentApi';
 import type {
   LiveMetaInfo,
   LiveOption,
@@ -20,6 +20,9 @@ export interface LiveSessionInput {
   /** `reveal_correct` from validateCode (informational; the timer-end reveal is gated on the
    *  metadata `auto_result === 1`). */
   revealCorrect: string;
+  /** `pacing_mode` from validateCode ('faculty-paced' | 'auto-paced'). Only drives copy — 'auto-paced'
+   *  means questions advance automatically, so the between-questions text drops "your faculty". */
+  pacingMode: string;
   /** profile fields for the join / status writes (from validateCode). */
   student: LiveStudentDoc;
 }
@@ -34,10 +37,13 @@ export interface LiveState {
   options: LiveOption[];
   remainingSec: number | null; // answering seconds left (null = untimed / not started)
   getReadyLeft: number | null; // "starts in X" seconds during the get-ready lead-in (else null)
+  pauseLeft: number | null; // "next question in X" seconds during the between-questions pause
   autoResult: number; // 1 reveal correct/wrong · 0 attempted/unattempted
   isSubmitted: boolean;
   isReveal: boolean; // the correct answer is revealed (answer timer ended, auto_result 1)
   revealMode: boolean; // per-question reveal is on (auto_result === 1)
+  neverGraded: boolean; // "Never Graded" method (reveal_correct 'never') — answers/scores never shown
+  autoPaced: boolean; // pacing_mode 'auto-paced' — questions advance automatically (copy: no "faculty")
   selectedId: number | null; // selected option id (null = none)
   chips: { correct: number; wrong: number; correctLabel: string; wrongLabel: string };
 }
@@ -61,6 +67,7 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [isReveal, setIsReveal] = useState(false);
   const [chips, setChips] = useState<LiveState['chips']>(emptyChips());
+  const [pauseLeft, setPauseLeft] = useState<number | null>(null);
   const [completed, setCompleted] = useState(false);
 
   const bankRef = useRef<LiveQuestionDoc[]>([]);
@@ -74,6 +81,9 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
   selectedRef.current = selectedId;
   const seenSentRef = useRef(false);
   const publishRef = useRef(-1); // highest publish_answer index already revealed (monotonic)
+  const remainingSecRef = useRef<number | null>(null);
+  remainingSecRef.current = remainingSec;
+  const revealPendingRef = useRef<number | null>(null); // publish arrived while timer still running
   const curIdxRef = useRef(0);
   const qUnsubRef = useRef<(() => void) | null>(null);
   const endedRef = useRef(false);
@@ -141,6 +151,7 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
       setSelectedId(null);
       setIsSubmitted(false);
       setIsReveal(false);
+      revealPendingRef.current = null;
       startRef.current = Date.now();
       setLiveQ(q);
       setRemainingSec(computeRemaining(q));
@@ -277,9 +288,17 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
       ) {
         publishRef.current = pub;
         const rq = bankRef.current[pub - 1]!;
-        if (!submittedRef.current) submitRef.current(true); // lock/write the answer before revealing
         if (liveQRef.current?.id !== rq.id) setLiveQ(rq); // keep the enriched doc if already on it
-        setIsReveal(true);
+        // Reveal ONLY once the student's OWN timer has ended. If the faculty published while it's
+        // still running (clock skew / no timelimit-shrink, esp. the last question), HOLD it so the
+        // correct answer never shows while the student can still answer — the countdown submits at
+        // 0 and the deferred-reveal effect fires it then.
+        if (remainingSecRef.current == null || remainingSecRef.current <= 0) {
+          if (!submittedRef.current) submitRef.current(true); // lock/write before revealing
+          setIsReveal(true);
+        } else {
+          revealPendingRef.current = pub;
+        }
       }
       void refreshChips(idx);
     });
@@ -346,6 +365,39 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveQ?.id, isReveal, completed]);
 
+  // ── Deferred reveal ─────────────────────────────────────────────────────────
+  // The faculty published this question's answer while the student's timer was still running, so
+  // the master listener HELD the reveal (revealPendingRef). Fire it the instant the timer reaches
+  // 0 — the countdown has just submitted/locked the answer — so the correct answer never appears
+  // before the student's own timer ends (e.g. the last question at 0:02).
+  useEffect(() => {
+    if (revealPendingRef.current != null && remainingSec === 0 && !isReveal && !completed) {
+      revealPendingRef.current = null;
+      setIsReveal(true);
+    }
+  }, [remainingSec, isReveal, completed]);
+
+  // ── Between-questions pause countdown ("Next question in Ns"). Driven by the SHARED
+  // reveal_ends_at timestamp the faculty writes when a question locks — never computed locally, so
+  // faculty and every student tick the same clock (same pattern as the get-ready timer). pauseLeft
+  // is 0 when there's no active pause (reveal_ends_at absent / already elapsed); the screens show
+  // the countdown only while it's > 0. ──
+  const revealEndsAt = tsToMillis(info?.reveal_ends_at ?? null);
+  useEffect(() => {
+    if (revealEndsAt == null) {
+      setPauseLeft(null);
+      return undefined;
+    }
+    const compute = (): number => Math.max(0, Math.ceil((revealEndsAt - Date.now()) / 1000));
+    setPauseLeft(compute());
+    const t = setInterval(() => {
+      const left = compute();
+      setPauseLeft(left);
+      if (left <= 0) clearInterval(t);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [revealEndsAt]);
+
   // Cleanup all listeners on unmount.
   useEffect(
     () => () => {
@@ -401,6 +453,14 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
 
   // Per-question reveal is on when the faculty toggled auto_result.
   const revealMode = autoResult === 1;
+  // "Never Graded" grading method (reveal_correct === 'never'): answers/scores are NEVER shown —
+  // distinct from "reveal at end" (auto_result 0 but reveal_correct 'on-end'), so the answered-
+  // waiting card must not promise a reveal that never comes.
+  const neverGraded = input.revealCorrect.trim().toLowerCase() === 'never';
+  // "Auto-Paced" (pacing_mode === 'auto-paced'): questions advance automatically (no human faculty
+  // click), so the between-questions copy must not say "waiting for your faculty". Advancement is
+  // still Firestore-driven — this only swaps the wording.
+  const autoPaced = input.pacingMode.trim().toLowerCase() === 'auto-paced';
 
   const state: LiveState = {
     phase,
@@ -410,10 +470,13 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     options,
     remainingSec,
     getReadyLeft,
+    pauseLeft,
     autoResult,
     isSubmitted,
     isReveal,
     revealMode,
+    neverGraded,
+    autoPaced,
     selectedId,
     chips,
   };

@@ -196,12 +196,14 @@ export const adaptMessages = (
   messages: RawMessage[] | undefined,
   currentUserName: string,
 ): ChatMsg[] =>
+  // `id` is carried through so the screen can recognise a socket REPLAY of a message the
+  // transcript already contains (the server re-emits the last `response` on re-subscribe).
   (messages ?? []).map((m) => {
-    if (m.speaker_type === 'ai') return { from: 'ai', text: m.content };
+    if (m.speaker_type === 'ai') return { from: 'ai', text: m.content, id: m.id };
     const isMe = (m.speaker_name ?? '') === currentUserName;
     return isMe
-      ? { from: 'student', text: m.content }
-      : { from: 'member', who: m.speaker_name ?? 'Teammate', text: m.content };
+      ? { from: 'student', text: m.content, id: m.id }
+      : { from: 'member', who: m.speaker_name ?? 'Teammate', text: m.content, id: m.id };
   });
 
 // ─────────────────────── evaluation → report ───────────────────────

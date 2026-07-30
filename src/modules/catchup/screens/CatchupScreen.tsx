@@ -5,15 +5,16 @@
 //   picker   → GET /getCourses → GET /getWeakTopics?csm= → POST /buildTrack → runner
 //   insights → GET /getCourseInsights?csm= per subject ("Start a catch-up" builds
 //              a track from that focus area's action params)
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { isOfflineError } from '@core/api';
 import { ErrorState, Loader, Touchable } from '@core/components';
+import { storage } from '@core/storage';
 import { hideLoader, showAlert, showLoader, showToast } from '@core/utils';
 
 import { Bar, PageHeader, PrimaryButton, Segmented } from '../components';
@@ -21,6 +22,7 @@ import { Icon } from '../Icons';
 import { catchupApi } from '../services/catchupApi';
 import {
   catchupKeys,
+  useAllTopics,
   useCourseInsights,
   useSubjects,
   useTracks,
@@ -31,12 +33,17 @@ import type {
   FocusArea,
   InsightHighlight,
   Subject,
+  TopicRef,
   TrackSummary,
 } from '../apiTypes';
 import { C, FONTS, INSIGHT_KIND, ST, T, inkOn } from '../theme';
 import type { CatchupStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<CatchupStackParamList>;
+type Rt = RouteProp<CatchupStackParamList, 'CatchupHome'>;
+
+/** Persisted so the Course-insights subject survives leaving/returning (QA BUG_007). */
+const SEL_CSM_KEY = 'catchup.insights.selCsm';
 
 /** Server error message (carried in ApiError.details for in-body errors). */
 const errText = (e: unknown): string => {
@@ -148,8 +155,8 @@ const HighlightSection = ({
   return (
     <View style={styles.strengthsWrap}>
       <Text style={[styles.strengthsLabel, { color }]}>{label}</Text>
-      {shown.map((h) => (
-        <View key={h.topic.code} style={styles.strengthRow}>
+      {shown.map((h, hi) => (
+        <View key={`${h.topic.code}-${hi}`} style={styles.strengthRow}>
           <RowIcon size={12} color={color} />
           <Text style={styles.strengthText} numberOfLines={2}>
             {h.topic.name} — {h.headline}
@@ -167,14 +174,19 @@ const HighlightSection = ({
 export const CatchupScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
+  const route = useRoute<Rt>();
   const qc = useQueryClient();
-  const [sub, setSub] = useState<'insights' | 'tracks'>('tracks');
+  // A "See related course insights" jump (from Logs & outcomes) lands here with a csm.
+  const paramCsm = route.params?.insightsCsm;
+  const [sub, setSub] = useState<'insights' | 'tracks'>(paramCsm != null ? 'insights' : 'tracks');
 
   // start-a-new-track picker
   const [picker, setPicker] = useState(false);
   const [pStep, setPStep] = useState<'subject' | 'topics'>('subject');
   const [pSubject, setPSubject] = useState<Subject | null>(null);
-  const [pSel, setPSel] = useState<string[]>([]); // selected weak-topic codes
+  const [pSel, setPSel] = useState<string[]>([]); // selected topic codes
+  // Weak-topics vs. All-topics tab in the topic step (web parity — BUG_003/004).
+  const [pMode, setPMode] = useState<'weak' | 'all'>('weak');
 
   // My catch-up tracks (GET /getTracks) — only fetched while the Tracks tab is active.
   const tracksQ = useTracks(sub === 'tracks');
@@ -187,21 +199,80 @@ export const CatchupScreen = (): JSX.Element => {
   const weakQ = useWeakTopics(pStep === 'topics' ? (pSubject?.csm ?? null) : null);
   const weakTopics = weakQ.data?.topics ?? [];
 
+  // "All topics" tab (BUG_003/004) — units → groups → topics for the chosen subject.
+  // Fetched lazily only when the All-topics tab is active (like the web app).
+  const allQ = useAllTopics(pStep === 'topics' && pMode === 'all' ? (pSubject?.csm ?? null) : null);
+  // Flatten to unit sections (for grouped rendering) and a code→TopicRef map (for build).
+  const allUnits = (allQ.data ?? []).flatMap((c) => c.units ?? []);
+  const allTopicByCode = new Map<string, TopicRef>();
+  allUnits.forEach((u) =>
+    (u.syllabus_groups ?? []).forEach((g) =>
+      (g.topics ?? []).forEach((t) =>
+        allTopicByCode.set(t.topic_code, {
+          type: t.topic_type,
+          code: t.topic_code,
+          name: t.topic_name,
+        }),
+      ),
+    ),
+  );
+  const allTopicsCount = allTopicByCode.size;
+
   // Course insights — like the web app: pick a course chip first, then fetch that
-  // course's GET /getCourseInsights?csm=. Nothing is fetched until a chip is chosen.
-  const [selCsm, setSelCsm] = useState<number | null>(null);
+  // course's GET /getCourseInsights?csm=. The choice is restored from a nav param
+  // (Logs jump) or from MMKV, so it survives leaving and returning (QA BUG_007).
+  const [selCsm, setSelCsmState] = useState<number | null>(
+    () => paramCsm ?? storage.getNumber(SEL_CSM_KEY) ?? null,
+  );
+  const setSelCsm = (csm: number | null): void => {
+    setSelCsmState(csm);
+    if (csm == null) storage.remove(SEL_CSM_KEY);
+    else storage.setNumber(SEL_CSM_KEY, csm);
+  };
+  // Re-selecting via a fresh nav param (arriving here while already mounted).
+  useEffect(() => {
+    if (paramCsm != null) {
+      setSelCsm(paramCsm);
+      setSub('insights');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paramCsm]);
   const selSubject = subjects.find((s) => s.csm === selCsm) ?? null;
   const insightsQ = useCourseInsights(selCsm, sub === 'insights');
 
   const openTrack = (trackId: number): void => navigation.navigate('TrackRunner', { trackId });
 
-  /** POST /buildTrack → seed the runner cache → open the runner (web-app flow). */
+  /** Web parity (BUG_008): jump to the subject's course page from Course insights. */
+  const openSubject = (s: Subject): void => {
+    if (s.sectionId == null) {
+      showAlert("This subject can't be opened right now.");
+      return;
+    }
+    (navigation.getParent() as { navigate: (n: string, p?: object) => void } | undefined)?.navigate(
+      'course',
+      {
+        screen: 'CourseDetail',
+        params: {
+          csmId: s.csm,
+          sectionId: s.sectionId,
+          accountId: s.accountId ?? undefined,
+          name: s.name,
+          semesterId: s.semesterId ?? undefined,
+        },
+      },
+    );
+  };
+
+  /** POST /buildTrack → open the runner, which fetches GET /getTrack?track_id= (web-app flow). */
   const buildAndStart = (body: BuildTrackBody): void => {
     showLoader('Building your track…');
     catchupApi
       .buildTrack(body)
       .then((runner) => {
-        qc.setQueryData(catchupKeys.track(runner.id), runner);
+        // Do NOT seed the runner cache — navigate and let the runner load via GET /getTrack?track_id=
+        // fresh, exactly like the web (buildTrack → getTrack). Invalidate both the list and this
+        // track so the runner reflects the server's latest.
+        void qc.invalidateQueries({ queryKey: catchupKeys.track(runner.id) });
         void qc.invalidateQueries({ queryKey: catchupKeys.tracks() });
         setPicker(false);
         showToast('Catch-up track started');
@@ -219,29 +290,101 @@ export const CatchupScreen = (): JSX.Element => {
       .finally(hideLoader);
   };
 
+  // Build-a-track intent from a home Insight (dest 'improve'): buildTrack {csm, topics}
+  // → seed cache → refresh getTracks → open the runner. Fires once per intent, then the
+  // params are cleared so returning to this screen doesn't rebuild.
+  const buildCsm = route.params?.buildCsm;
+  const buildTopics = route.params?.buildTopics;
+  const builtRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (buildCsm == null || !buildTopics?.length) return;
+    if (builtRef.current === buildCsm) return;
+    builtRef.current = buildCsm;
+    navigation.setParams({ buildCsm: undefined, buildTopics: undefined });
+    buildAndStart({ csm: buildCsm, topics: buildTopics });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [buildCsm, buildTopics]);
+
   const openPicker = (): void => {
     setPStep('subject');
     setPSubject(null);
     setPSel([]);
+    setPMode('weak');
     setPicker(true);
   };
   const chooseSubject = (s: Subject): void => {
     setPSubject(s);
     setPSel([]);
+    setPMode('weak');
     setPStep('topics'); // triggers useWeakTopics(csm)
+  };
+  // Switching the Weak/All tab clears the selection (the two tabs list different topics).
+  const changeMode = (m: 'weak' | 'all'): void => {
+    if (m === pMode) return;
+    setPMode(m);
+    setPSel([]);
   };
   const toggleSel = (code: string): void =>
     setPSel((sm) => (sm.includes(code) ? sm.filter((x) => x !== code) : [...sm, code]));
   const startFromPicker = (): void => {
     if (!pSubject || pSel.length === 0) return;
     // Pass the topic trio back verbatim ({type, code, name}) — exactly what web sends.
-    const topics = weakTopics
-      .filter((t) => pSel.includes(t.code))
-      .map((t) => ({ type: t.type, code: t.code, name: t.name }));
+    // Weak tab → the weak-topic list; All tab → the syllabus topic map (BUG_003/004).
+    const topics: TopicRef[] =
+      pMode === 'weak'
+        ? weakTopics
+            .filter((t) => pSel.includes(t.code))
+            .map((t) => ({ type: t.type, code: t.code, name: t.name }))
+        : pSel.map((code) => allTopicByCode.get(code)).filter((t): t is TopicRef => t != null);
+    if (topics.length === 0) return;
     buildAndStart({ csm: pSubject.csm, topics });
   };
   const startFromFocus = (csm: number, f: FocusArea): void =>
     buildAndStart(f.action?.params ?? { csm, topics: [f.topic] });
+
+  // One selectable topic checkbox row — shared by the Weak and All-topics tabs.
+  const topicRow = (code: string, name: string, sub: string | null): JSX.Element => {
+    const on = pSel.includes(code);
+    return (
+      <Touchable
+        key={code}
+        accessibilityLabel={name}
+        onPress={() => toggleSel(code)}
+        style={[
+          styles.topicRow,
+          {
+            borderColor: on ? C.orange.solid : T.line,
+            backgroundColor: on ? C.orange.soft : T.surface,
+          },
+        ]}
+      >
+        <View
+          style={[
+            styles.topicCheck,
+            on
+              ? { backgroundColor: C.orange.solid, borderWidth: 0 }
+              : { borderWidth: 2, borderColor: T.line },
+          ]}
+        >
+          {on ? <Icon.check size={12} color={inkOn(C.orange.solid)} /> : null}
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text
+            style={[styles.topicText, { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium }]}
+          >
+            {name}
+          </Text>
+          {sub ? <Text style={styles.topicSub}>{sub}</Text> : null}
+        </View>
+      </Touchable>
+    );
+  };
+
+  // The active tab has a usable topic list (drives the pinned CTA visibility).
+  const topicsReady =
+    pMode === 'weak'
+      ? !weakQ.isPending && !weakQ.error && weakTopics.length > 0
+      : !allQ.isPending && !allQ.error && allTopicsCount > 0;
 
   return (
     <View style={styles.root}>
@@ -293,11 +436,12 @@ export const CatchupScreen = (): JSX.Element => {
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.chipRow}
                 >
-                  {subjects.map((s) => {
+                  {subjects.map((s, si) => {
                     const on = selCsm === s.csm;
                     return (
                       <Touchable
-                        key={s.csm}
+                        // csm can repeat across sections → combine with index for a unique key.
+                        key={`${s.csm}-${si}`}
                         accessibilityLabel={s.name}
                         onPress={() => setSelCsm(s.csm)}
                         style={[
@@ -354,6 +498,16 @@ export const CatchupScreen = (): JSX.Element => {
                           {!onTrack ? <Text style={styles.attnBadge}>Attention</Text> : null}
                         </View>
                         <Text style={styles.focusHeadline}>{data.headline}</Text>
+                        {/* Web parity: open the subject's course page (BUG_008). */}
+                        <Touchable
+                          accessibilityLabel="Open subject"
+                          onPress={() => openSubject(selSubject)}
+                          style={styles.openSubjectBtn}
+                        >
+                          <Icon.book size={13} color={C.orange.ink} />
+                          <Text style={styles.openSubjectText}>Open subject</Text>
+                          <Icon.arrowRight size={12} color={C.orange.ink} />
+                        </Touchable>
                         {onTrack ? (
                           <View style={styles.noteRow}>
                             <Icon.check size={14} color={ST.success} />
@@ -386,10 +540,11 @@ export const CatchupScreen = (): JSX.Element => {
                             />
                             <Text style={styles.focusLabel}>Focus areas</Text>
                             <View style={{ gap: 9 }}>
-                              {data.focus_areas.map((f) => {
+                              {data.focus_areas.map((f, fi) => {
                                 const sev = Math.round(f.evidence?.mastery ?? 0);
                                 return (
-                                  <View key={f.topic.code} style={styles.focusItem}>
+                                  // topic.code can repeat → combine with index for a unique key.
+                                  <View key={`${f.topic.code}-${fi}`} style={styles.focusItem}>
                                     <View style={styles.focusItemHead}>
                                       <View style={{ flex: 1, minWidth: 0 }}>
                                         <Text style={styles.focusTopic}>{f.topic.name}</Text>
@@ -590,75 +745,95 @@ export const CatchupScreen = (): JSX.Element => {
                         </View>
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <Text style={styles.subjectName}>{s.name}</Text>
-                          <Text style={styles.subjectSub}>Pick topics to catch up on</Text>
+                          <Text style={styles.subjectSub}>
+                            {s.semesterId != null
+                              ? `Semester ${s.semesterId} · pick topics to catch up on`
+                              : 'Pick topics to catch up on'}
+                          </Text>
                         </View>
                         <Icon.chevronRight size={16} color={T.muted} />
                       </Touchable>
                     ))}
                   </View>
                 )
-              ) : weakQ.isPending ? (
-                <View style={styles.sheetLoading}>
-                  <Loader label="Finding weak topics…" />
-                </View>
-              ) : weakQ.error ? (
-                <ErrorState error={weakQ.error} onRetry={() => void weakQ.refetch()} />
-              ) : weakTopics.length === 0 ? (
-                <Text style={styles.sheetEmpty}>No weak topics flagged for this subject.</Text>
               ) : (
+                // ── Topic step: Weak-topics vs All-topics tabs (BUG_003/004) ──
                 <>
-                  <Text style={styles.topicsLabel}>Topics to practice</Text>
-                  <View style={{ gap: 8 }}>
-                    {weakTopics.map((t) => {
-                      const on = pSel.includes(t.code);
+                  <View style={styles.modeToggle}>
+                    {(['weak', 'all'] as const).map((m) => {
+                      const on = pMode === m;
                       return (
                         <Touchable
-                          key={t.code}
-                          accessibilityLabel={t.name}
-                          onPress={() => toggleSel(t.code)}
-                          style={[
-                            styles.topicRow,
-                            {
-                              borderColor: on ? C.orange.solid : T.line,
-                              backgroundColor: on ? C.orange.soft : T.surface,
-                            },
-                          ]}
+                          key={m}
+                          accessibilityLabel={m === 'weak' ? 'Weak topics' : 'All topics'}
+                          onPress={() => changeMode(m)}
+                          style={[styles.modeTab, on ? styles.modeTabOn : null]}
                         >
-                          <View
-                            style={[
-                              styles.topicCheck,
-                              on
-                                ? { backgroundColor: C.orange.solid, borderWidth: 0 }
-                                : { borderWidth: 2, borderColor: T.line },
-                            ]}
-                          >
-                            {on ? <Icon.check size={12} color={inkOn(C.orange.solid)} /> : null}
-                          </View>
-                          <View style={{ flex: 1, minWidth: 0 }}>
-                            <Text
-                              style={[
-                                styles.topicText,
-                                { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium },
-                              ]}
-                            >
-                              {t.name}
-                            </Text>
-                            <Text style={styles.topicSub}>{Math.round(t.mastery)}% mastery</Text>
-                          </View>
+                          <Text style={[styles.modeTabText, on ? styles.modeTabTextOn : null]}>
+                            {m === 'weak' ? 'Weak topics' : 'All topics'}
+                          </Text>
                         </Touchable>
                       );
                     })}
                   </View>
+
+                  {pMode === 'weak' ? (
+                    weakQ.isPending ? (
+                      <View style={styles.sheetLoading}>
+                        <Loader label="Finding weak topics…" />
+                      </View>
+                    ) : weakQ.error ? (
+                      <ErrorState error={weakQ.error} onRetry={() => void weakQ.refetch()} />
+                    ) : weakTopics.length === 0 ? (
+                      <Text style={styles.sheetEmpty}>
+                        {
+                          "No weak topics observed — you're on track. Switch to All topics to practice anything."
+                        }
+                      </Text>
+                    ) : (
+                      <>
+                        <Text style={styles.topicsLabel}>Topics to practice</Text>
+                        <View style={{ gap: 8 }}>
+                          {weakTopics.map((t) =>
+                            topicRow(t.code, t.name, `${Math.round(t.mastery)}% mastery`),
+                          )}
+                        </View>
+                      </>
+                    )
+                  ) : allQ.isPending ? (
+                    <View style={styles.sheetLoading}>
+                      <Loader label="Loading topics…" />
+                    </View>
+                  ) : allQ.error ? (
+                    <ErrorState error={allQ.error} onRetry={() => void allQ.refetch()} />
+                  ) : allTopicsCount === 0 ? (
+                    <Text style={styles.sheetEmpty}>No topics mapped for this subject yet.</Text>
+                  ) : (
+                    allUnits.map((u) => {
+                      const topics = (u.syllabus_groups ?? []).flatMap((g) => g.topics ?? []);
+                      if (topics.length === 0) return null;
+                      return (
+                        <View key={u.unit_id}>
+                          <Text style={styles.unitLabel}>{u.unit_name}</Text>
+                          <View style={{ gap: 8, marginBottom: 12 }}>
+                            {topics.map((t) => topicRow(t.topic_code, t.topic_name, null))}
+                          </View>
+                        </View>
+                      );
+                    })
+                  )}
                 </>
               )}
             </ScrollView>
 
             {/* CTA pinned to the sheet bottom (QA: keep it fixed, not scrolling
-                away when there are many weak topics). */}
-            {pStep === 'topics' && !weakQ.isPending && !weakQ.error && weakTopics.length > 0 ? (
+                away when there are many topics). Shown for whichever tab has a list. */}
+            {pStep === 'topics' && topicsReady ? (
               <View style={[styles.sheetFooter, { paddingBottom: 14 + insets.bottom }]}>
                 <PrimaryButton
-                  label="Build & start track"
+                  label={
+                    pSel.length > 0 ? `Build & start track (${pSel.length})` : 'Build & start track'
+                  }
                   leftIcon="zap"
                   tone={C.orange}
                   onPress={startFromPicker}
@@ -749,6 +924,19 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   focusHeadline: { fontSize: 12.5, color: T.muted, lineHeight: 18, marginBottom: 11 },
+  openSubjectBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 9,
+    paddingVertical: 7,
+    paddingHorizontal: 11,
+    marginBottom: 12,
+  },
+  openSubjectText: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: C.orange.ink },
   focusLabel: {
     fontSize: 10,
     fontFamily: FONTS.monoBold,
@@ -937,6 +1125,34 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.4,
     marginBottom: 8,
+  },
+  // Weak / All-topics segmented toggle inside the picker (BUG_003/004)
+  modeToggle: {
+    flexDirection: 'row',
+    gap: 4,
+    padding: 3,
+    borderRadius: 10,
+    backgroundColor: T.surfaceAlt,
+    marginBottom: 14,
+  },
+  modeTab: {
+    flex: 1,
+    height: 32,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeTabOn: { backgroundColor: T.surface },
+  modeTabText: { fontSize: 12.5, fontFamily: FONTS.sansMedium, color: T.muted },
+  modeTabTextOn: { color: C.orange.ink, fontFamily: FONTS.sansSemibold },
+  unitLabel: {
+    fontSize: 10.5,
+    fontFamily: FONTS.monoBold,
+    color: T.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    marginBottom: 8,
+    marginTop: 2,
   },
   topicRow: {
     flexDirection: 'row',

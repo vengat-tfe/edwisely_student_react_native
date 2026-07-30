@@ -66,6 +66,7 @@ import {
   type GroupResponsePayload,
   type GroupMessagePayload,
   type MemberStatusPayload,
+  type PresencePayload,
 } from '../hooks/useCaseStudySocket';
 import { Icon } from '../Icons';
 import { caseStudyApi } from '../services/caseStudyApi';
@@ -104,6 +105,30 @@ const fmtCountdown = (secs: number): string => {
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s % 60)}` : `${pad(m)}:${pad(s % 60)}`;
+};
+// CS-STU-012: web enforces a 3-WORD minimum on chat input. "Words" are whitespace-separated
+// tokens — anything counts (letters, numbers, symbols) — so it matches the web rule exactly
+// without trying to detect "real" words.
+const MIN_WORDS = 3;
+const wordCount = (s: string): number => s.trim().split(/\s+/).filter(Boolean).length;
+// CSM-S-02: a paste is a newline or a long run of characters arriving in ONE change. Android
+// gesture/swipe typing commits a whole WORD per change, so the threshold sits above the longest
+// realistic single-word commit (the gocode editor uses 12, but it isn't swipe-typed).
+const PASTE_RUN = 24;
+// CS-STU-010 / duplicate AI reply on re-entry: the server REPLAYS the last `response` to a
+// socket the moment it (re)subscribes, and the REST transcript already contains that message —
+// so a blind append renders it twice. Match on the server message id when both sides have one;
+// fall back to exact text for AI messages only, which covers the sources that carry NO id
+// (startGroup's `initial_message`, the welcome shown on entering the group chat). The text
+// fallback is deliberately NOT applied to student/member messages — those are short and a
+// teammate legitimately repeating "ok" must not be swallowed.
+const appendUnique = (prev: ChatMsg[], next: ChatMsg): ChatMsg[] => {
+  const duplicate = prev.some(
+    (m) =>
+      (next.id != null && m.id != null && m.id === next.id) ||
+      (next.from === 'ai' && m.from === 'ai' && m.text === next.text),
+  );
+  return duplicate ? prev : [...prev, next];
 };
 const initialsOf = (name: string): string =>
   name
@@ -145,21 +170,17 @@ export const CaseStudyScreen = (): JSX.Element => {
   const paramSelEndMs = parseDate(selectionEnd ?? undefined);
   const paramStartMs = parseDate(startTime ?? undefined);
   const paramEndMs = parseDate(endTime ?? undefined);
-  const hasWindow = paramSelEndMs !== null;
-  // Picker is live only while the selection window is open (chooser, before the deadline).
-  const pickerActive = newFlow && hasWindow && now < paramSelEndMs;
-  const detailEnabled = newFlow ? pickerActive : true;
-  const gdEnabled = newFlow ? !pickerActive : true;
-  // Live mirrors for the focus effect (which has [] deps and would otherwise capture stale
-  // values): refetch ONLY the query that's currently enabled, so viewGroupDetails isn't
-  // hit during the picker window and studentViewCaseStudies isn't hit after the deadline.
+  // studentViewCaseStudies is the AUTHORITATIVE source of the selection window. The Activity-Wall
+  // route params (selectionEnd) can be missing/stale — which used to make the app think the
+  // window was already closed, enable viewGroupDetails during selection, and render a premature
+  // "Groups are being formed" / stuck loader. So we ALWAYS fetch the picker query and read the
+  // real window from it below; the route param is only a fallback used until it resolves.
+  const detailEnabled = true;
   const detailEnabledRef = useRef(detailEnabled);
   detailEnabledRef.current = detailEnabled;
-  const gdEnabledRef = useRef(gdEnabled);
-  gdEnabledRef.current = gdEnabled;
 
   // Pickable cases come entirely from the API. One for an assigned case, several for a
-  // "student chooses" assignment. Gated: only fetched while the picker is live.
+  // "student chooses" assignment.
   const detailQ = useAssignmentDetail(assignmentId, detailEnabled);
   const cases: CaseItem[] = useMemo(() => detailQ.data ?? [], [detailQ.data]);
   const headCase = cases[0] ?? null; // assignment-level info (subject, dates) is shared
@@ -171,6 +192,30 @@ export const CaseStudyScreen = (): JSX.Element => {
   const studentsChoose =
     headCase?.allocationMode === 'students_choose' ||
     (!headCase?.allocationMode && cases.length > 1);
+
+  // ── selection-window gate for viewGroupDetails ──
+  // viewGroupDetails is the ONLY source of "Groups are being formed", and the backend forms the
+  // group only AFTER the selection deadline — so it must NOT run while selection is still open.
+  // The window END is the API value (headCase.selectionEndAt); the route param is a fallback used
+  // only until the picker query resolves.
+  const apiSelEndMs = parseDate(headCase?.selectionEndAt);
+  const selEndForGate = apiSelEndMs ?? paramSelEndMs;
+  const windowResolved = detailQ.isSuccess || detailQ.isError;
+  // Selection is clearly still open by the end date we trust most (API preferred, else param).
+  const clearlyOpen = selEndForGate !== null && now < selEndForGate;
+  // Before the picker resolves the route param may be missing/stale, so ALSO hold viewGroupDetails
+  // off while the window MIGHT still be open (no end known, or a future param) — this is what a
+  // missing param needs. A param clearly in the PAST means selection already ended → don't hold,
+  // so resuming a started case stays fast (gd enables immediately, no wait on the picker).
+  const maybeOpenBeforeResolve = !windowResolved && (paramSelEndMs === null || now < paramSelEndMs);
+  // Selection phase active → the picker drives and viewGroupDetails stays OFF (it's the only
+  // source of "Groups are being formed"). Faculty-allotted (no window) → selEndForGate null and
+  // no future param → gd enables once the picker resolves. When `now` crosses the end this flips
+  // and gd turns on automatically.
+  const pickerActive = newFlow && (clearlyOpen || maybeOpenBeforeResolve);
+  const gdEnabled = newFlow ? !pickerActive : true;
+  const gdEnabledRef = useRef(gdEnabled);
+  gdEnabledRef.current = gdEnabled;
 
   // ── viewGroupDetails: the polled source of truth that drives the whole flow ──
   // Fetched once we leave the picker; the 15s interval starts at "Start individual
@@ -206,6 +251,14 @@ export const CaseStudyScreen = (): JSX.Element => {
   // before the poll resolves.
   const isSolo = gd?.is_solo_mode ?? c?.mode === 'solo';
   const groupEval = gd?.group_evaluation ?? null;
+  // The case already has a RESULT, straight from viewGroupDetails. Any of these means the work
+  // is finished and a report is renderable, so the flow must resume to the report rather than
+  // replay an end-of-attempt screen. Mirrors the "done" signals resumeTarget() reads.
+  const alreadyEvaluated =
+    gd?.report?.report_exists === true ||
+    !!groupEval ||
+    me?.your_rubric_exists === true ||
+    gd?.is_case_study_completed === true;
   const iCredit = me?.credits?.individual;
   const gCredit = me?.credits?.group;
 
@@ -220,12 +273,20 @@ export const CaseStudyScreen = (): JSX.Element => {
       }
     : (c?.roles.find((r) => r.id === c.myRole) ??
       (c || gd ? (isSolo ? { id: '', name: '', persona: '', tasks: [] } : null) : null));
+  // CSM-S10: the student's role belongs to the GROUP phase only — hide the "YOUR ROLE"
+  // section (and the "you are …" header) during the brief / individual phase, and reveal it
+  // once the group phase begins.
+  const showYourRole = phase === 'group';
   // Teammates: prefer live members, else the picked case's group members.
   const others: CaseMember[] = members.length
     ? members
         .filter((m) => !m.is_current_user)
         .map((m) => ({ name: m.name, roleId: String(m.role?.id ?? ''), av: initialsOf(m.name) }))
     : (c?.groupMembers ?? []).filter((g) => !g.me);
+  // "In the room" roster — TEAMMATES only. The viewer is never listed among the presence
+  // dots (they're obviously present), so this drops the current user. Kept as raw members
+  // (not `others`) because presence is matched on `student_id`, which `others` doesn't carry.
+  const roomMembers = members.filter((m) => !m.is_current_user);
 
   // The screen the server state implies once the flow is entered. null → the launch
   // (brief) screen. Used both to auto-resume and to hold a loader until it's known.
@@ -272,8 +333,13 @@ export const CaseStudyScreen = (): JSX.Element => {
       // covers the brief gap before report_exists lands).
       if (!isGroupPhase && me?.your_rubric_exists === true) return 'greport';
     }
-    // Report (only once is_group_phase is true and the evaluation has landed)
-    if (isGroupPhase && reportExists && groupEval) return 'greport';
+    // Report — once EITHER signal has landed, matching the faculty-closed branch above.
+    // Requiring BOTH used to route a student whose group_evaluation had arrived but whose
+    // report_exists still lagged to the pre-final WAITING screen; the `polling && groupEval`
+    // effect then immediately flipped them to the report, which read as a screen jump. The
+    // report renders from group_evaluation — report_exists only gates the PDF download — so
+    // the evaluation alone is enough to land here directly.
+    if (isGroupPhase && (reportExists || groupEval)) return 'greport';
 
     // Pre-group-phase
     if (!isGroupPhase) {
@@ -300,6 +366,11 @@ export const CaseStudyScreen = (): JSX.Element => {
   // (before the first event, or completed-before students if the backend doesn't replay on
   // connect). Resets on screen remount; gd seeds it until socket events arrive.
   const [socketStatus, setSocketStatus] = useState<Record<number, string>>({});
+  // ── presence: who is CURRENTLY in the group chat (green dots) ──
+  // Fed by the socket `presence` event, which carries the FULL online list for the group on
+  // every change — so we replace the set wholesale rather than patching it. Empty until the
+  // first broadcast lands (everyone renders grey), which is correct: we don't know yet.
+  const [presentIds, setPresentIds] = useState<Set<number>>(() => new Set());
   const statusOf = (m: { student_id?: number; assignment_status: string }): string =>
     (m.student_id != null ? socketStatus[m.student_id] : undefined) ?? m.assignment_status;
 
@@ -371,6 +442,10 @@ export const CaseStudyScreen = (): JSX.Element => {
   const [iInput, setIInput] = useState('');
   const [gMsgs, setGMsgs] = useState<ChatMsg[]>([]);
   const [gInput, setGInput] = useState('');
+  // CSM-S-02: bumping this forces the controlled chat TextInput to re-render so its `value`
+  // reverts the native text when a paste is rejected (the value itself is unchanged, so without
+  // a forced render RN would never reconcile the pasted text back out).
+  const [, setPasteTick] = useState(0);
   const [gRecipient, setGRecipient] = useState<'group' | 'ai'>('group');
   // Group no-credits card acknowledged via "Keep with group" → hide the card and let the
   // student message the team. Persisted (groupAckKey) so it stays dismissed on re-entry.
@@ -380,10 +455,10 @@ export const CaseStudyScreen = (): JSX.Element => {
   // The AI individual_dialogue reply signalled is_conclusion → swap the composer for the
   // "wrap up" view (Submit Individual / Continue Chat) and hide the input/send/submit.
   const [iConcluded, setIConcluded] = useState(false);
-  // Group chat: show the same wrap-up view (Submit Group / Continue Chat) once group AI
-  // credits drop to 1. One-shot — dismissing it (Continue Chat) doesn't re-open it.
+  // Group chat: show the same wrap-up view (Submit Group / Continue Chat) when the AI reply
+  // signals is_conclusion (over the socket) — mirrors the individual phase. "Continue Chat"
+  // dismisses it and it can re-show if the AI concludes again.
   const [gConcluded, setGConcluded] = useState(false);
-  const gConcludeShownRef = useRef(false);
   // True while a sent message is awaiting the AI reply (individual: the dialogue response
   // body; group: the websocket `response` event).
   const [aiTyping, setAiTyping] = useState(false);
@@ -532,7 +607,6 @@ export const CaseStudyScreen = (): JSX.Element => {
       setConfirmSubmit(null);
       preselected.current = false;
       settledRef.current = false;
-      gConcludeShownRef.current = false;
       // Only refetch the enabled query (picker window → studentViewCaseStudies; after the
       // deadline / allotted → viewGroupDetails), so gating is honored on re-entry too.
       if (detailEnabledRef.current) void detailQ.refetch();
@@ -644,92 +718,141 @@ export const CaseStudyScreen = (): JSX.Element => {
     });
   }, [phase, isSolo, gd?.group_id, socketGroupId]);
 
-  useCaseStudySocket(socketGroupId, {
-    onGroupResponse: (data: GroupResponsePayload) => {
-      // Content can arrive in `response` (AI replies) or `text` (member messages) — read both.
-      logger.debug('debug log - data', { data });
-      const text =
-        (typeof data.response === 'string' && data.response.trim()) ||
-        (typeof data.text === 'string' && data.text.trim()) ||
-        '';
-      // ai_involved === false ⇒ a member (teammate OR our own) message. Identify the sender
-      // by student_id (reliable) and fall back to display name. The room broadcast includes
-      // the sender, so skip our OWN echo (already shown optimistically); render teammates'.
-      // A member message never touches the AI typing indicator or credits → return early.
-      if (data.ai_involved === false) {
-        const fromName = typeof data.name === 'string' ? data.name : '';
-        const isOwn =
-          typeof data.student_id === 'number'
-            ? data.student_id === me?.student_id
-            : fromName === myName;
-        const who =
-          fromName || members.find((m) => m.student_id === data.student_id)?.name || 'Teammate';
-        if (text && !isOwn) {
-          setGMsgs((prev) => [...prev, { from: 'member', who, text }]);
+  useCaseStudySocket(
+    socketGroupId,
+    {
+      onGroupResponse: (data: GroupResponsePayload) => {
+        // Content can arrive in `response` (AI replies) or `text` (member messages) — read both.
+        logger.debug('debug log - data', { data });
+        const text =
+          (typeof data.response === 'string' && data.response.trim()) ||
+          (typeof data.text === 'string' && data.text.trim()) ||
+          '';
+        // ai_involved === false ⇒ a member (teammate OR our own) message. Identify the sender
+        // by student_id (reliable) and fall back to display name. The room broadcast includes
+        // the sender, so skip our OWN echo (already shown optimistically); render teammates'.
+        // A member message never touches the AI typing indicator or credits → return early.
+        if (data.ai_involved === false) {
+          const fromName = typeof data.name === 'string' ? data.name : '';
+          const isOwn =
+            typeof data.student_id === 'number'
+              ? data.student_id === me?.student_id
+              : fromName === myName;
+          const who =
+            fromName || members.find((m) => m.student_id === data.student_id)?.name || 'Teammate';
+          if (text && !isOwn) {
+            setGMsgs((prev) => appendUnique(prev, { from: 'member', who, text, id: data.id }));
+          }
+          return;
         }
-        return;
-      }
-      // Otherwise it's the AI reply — append it and release the composer.
-      if (text) setGMsgs((prev) => [...prev, { from: 'ai', text }]);
-      // Credits arrive as the `credits` object (string values) — remaining = limit − used.
-      const limit = Number(data.credits?.group_credits_limit);
-      const used = Number(data.credits?.group_credits_used);
-      if (Number.isFinite(limit) && Number.isFinite(used)) {
-        setLiveCredits((c) => ({ ...c, group: Math.max(0, limit - used) }));
-      }
-      setAiTyping(false);
-      clearTypingTimeout();
-    },
-    onGroupMessage: (raw: GroupMessagePayload) => {
-      // A teammate's normal (non-AI) message: { student_id, text, group_id }. The room
-      // broadcast includes the sender, so skip our OWN echo (already shown optimistically)
-      // and render everyone else's. Identify the sender by student_id; resolve the display
-      // name from the roster (the payload's `name` if present, else the member list).
-      // Defensive: if the server ever wraps the payload in an array, unwrap the first item.
-      const data = (Array.isArray(raw) ? raw[0] : raw) as GroupMessagePayload;
-      const text = typeof data.text === 'string' ? data.text.trim() : '';
-      if (!text) return;
-      const sid = data.student_id;
-      if (typeof sid === 'number' && sid === me?.student_id) return; // our own echo
-      const who =
-        (typeof data.name === 'string' && data.name) ||
-        members.find((m) => m.student_id === sid)?.name ||
-        'Teammate';
-      setGMsgs((prev) => [...prev, { from: 'member', who, text }]);
-    },
-    onMemberStatus: (data: MemberStatusPayload) => {
-      // Close-assessment flow: the faculty/expiry close is NOT delivered over the socket — it
-      // arrives on the group_dialogue / create_group_conversation HTTP responses (handled in
-      // sendG / startGroup, per the Force-Submit handoff; confirmed on-device: the socket only
-      // ever emits response/message/status, never an assessment_closed). So this handler just
-      // tracks member status. A close learned incidentally from the gd refetch below (is_faculty_
-      // closed) is picked up by the viewGroupDetails effect for the WAITING screen.
-      // Patch the live status map straight from the event — the roster/gate read statusOf()
-      // which keeps THIS value as the source of truth, even if the refetch below lags.
-      if (typeof data.student_id === 'number' && typeof data.assignment_status === 'string') {
+        // Otherwise it's the AI reply — append it and release the composer. Deduped: this same
+        // payload is replayed whenever the socket re-subscribes (e.g. re-entering the chat),
+        // and the REST transcript already carries it.
+        if (text) setGMsgs((prev) => appendUnique(prev, { from: 'ai', text, id: data.id }));
+        // Credits arrive as the `credits` object (string values) — remaining = limit − used.
+        const limit = Number(data.credits?.group_credits_limit);
+        const used = Number(data.credits?.group_credits_used);
+        // Diagnostic: prints the id of the AI reply alongside the credit numbers we computed,
+        // so a "count not reducing" report can be pinned to either a MISSING/repeated event
+        // (same msgId, or no line at all for the 2nd send) or a bad computation.
+        logger.debug('[cs-credits] group', {
+          msgId: data.id,
+          limit: data.credits?.group_credits_limit,
+          used: data.credits?.group_credits_used,
+          remaining: Number.isFinite(limit) && Number.isFinite(used) ? limit - used : 'NOT-APPLIED',
+        });
+        if (Number.isFinite(limit) && Number.isFinite(used)) {
+          setLiveCredits((c) => ({ ...c, group: Math.max(0, limit - used) }));
+        }
+        // CS-STU-004: the SAME payload also carries the individual counters (the socket sends
+        // `used`, e.g. 4 of 10 — the chip must show the REMAINDER, 6/10). We were ignoring these,
+        // so the individual chip stayed pinned at its limit during a group case study.
+        const iLimit = Number(data.credits?.individual_credits_limit);
+        const iUsed = Number(data.credits?.individual_credits_used);
+        if (Number.isFinite(iLimit) && Number.isFinite(iUsed)) {
+          setLiveCredits((c) => ({ ...c, individual: Math.max(0, iLimit - iUsed) }));
+        }
+        setAiTyping(false);
+        clearTypingTimeout();
+        // AI signalled the group dialogue is wrapping up → show the "Submit / Continue chat"
+        // view (same as the individual is_conclusion path). This is in ADDITION to the
+        // 1-credit trigger below; "Continue Chat" dismisses it and lets the student keep going.
+        if (data.is_conclusion === true) {
+          Keyboard.dismiss();
+          setGConcluded(true);
+        }
+      },
+      onGroupMessage: (raw: GroupMessagePayload) => {
+        // A teammate's normal (non-AI) message: { student_id, text, group_id }. The room
+        // broadcast includes the sender, so skip our OWN echo (already shown optimistically)
+        // and render everyone else's. Identify the sender by student_id; resolve the display
+        // name from the roster (the payload's `name` if present, else the member list).
+        // Defensive: if the server ever wraps the payload in an array, unwrap the first item.
+        const data = (Array.isArray(raw) ? raw[0] : raw) as GroupMessagePayload;
+        const text = typeof data.text === 'string' ? data.text.trim() : '';
+        if (!text) return;
         const sid = data.student_id;
-        const st = data.assignment_status;
-        setSocketStatus((prev) => (prev[sid] === st ? prev : { ...prev, [sid]: st }));
-      }
-      // Still refetch for data the status event does NOT carry: individual/group
-      // evaluations, the report URL, and group_conversation existence (drives the flow
-      // advance to the report). Status itself stays socket-driven via statusOf().
-      void gdQ.refetch();
+        if (typeof sid === 'number' && sid === me?.student_id) return; // our own echo
+        const who =
+          (typeof data.name === 'string' && data.name) ||
+          members.find((m) => m.student_id === sid)?.name ||
+          'Teammate';
+        setGMsgs((prev) => appendUnique(prev, { from: 'member', who, text, id: data.id }));
+      },
+      onPresence: (raw: PresencePayload) => {
+        // Full online list for the group — replace the set wholesale (the server rebroadcasts
+        // it on every 0↔1 transition, so it is always authoritative).
+        // Defensive on BOTH quirks this backend already shows elsewhere: the payload may arrive
+        // ARRAY-WRAPPED (the `message` event does), and ids may come back as STRINGS (credits
+        // do) — so unwrap, then coerce with Number() instead of filtering on `typeof number`,
+        // which would silently drop every id and leave the whole roster grey.
+        const data = (Array.isArray(raw) ? raw[0] : raw) as PresencePayload | undefined;
+        const ids = Array.isArray(data?.student_ids) ? data.student_ids : [];
+        const parsed = ids.map((n) => Number(n)).filter((n) => Number.isFinite(n));
+        logger.debug('[cs-presence] online', { raw, parsed });
+        setPresentIds(new Set(parsed));
+      },
+      onMemberStatus: (data: MemberStatusPayload) => {
+        // Close-assessment flow: the faculty/expiry close is NOT delivered over the socket — it
+        // arrives on the group_dialogue / create_group_conversation HTTP responses (handled in
+        // sendG / startGroup, per the Force-Submit handoff; confirmed on-device: the socket only
+        // ever emits response/message/status, never an assessment_closed). So this handler just
+        // tracks member status. A close learned incidentally from the gd refetch below (is_faculty_
+        // closed) is picked up by the viewGroupDetails effect for the WAITING screen.
+        // Patch the live status map straight from the event — the roster/gate read statusOf()
+        // which keeps THIS value as the source of truth, even if the refetch below lags.
+        if (typeof data.student_id === 'number' && typeof data.assignment_status === 'string') {
+          const sid = data.student_id;
+          const st = data.assignment_status;
+          setSocketStatus((prev) => (prev[sid] === st ? prev : { ...prev, [sid]: st }));
+        }
+        // Still refetch for data the status event does NOT carry: individual/group
+        // evaluations, the report URL, and group_conversation existence (drives the flow
+        // advance to the report). Status itself stays socket-driven via statusOf().
+        void gdQ.refetch();
+      },
+      // On (re)connect — revisit, app foreground, network recovery — pull the latest state. The
+      // socket only delivers LIVE events; anything that fired while we were disconnected (a faculty
+      // close, a teammate finishing) is NOT replayed, so we catch up via viewGroupDetails. The
+      // status-driven effect below then resolves a faculty close learned this way.
+      onConnect: () => void gdQ.refetch(),
+      // Presence is only meaningful while the student is actually ON the group chat page —
+      // joining `presence:group:{id}` is what marks them online, leaving it turns the dot off.
+      // The waiting screens (`ireport`) keep the transcript rooms but must NOT claim presence.
     },
-    // On (re)connect — revisit, app foreground, network recovery — pull the latest state. The
-    // socket only delivers LIVE events; anything that fired while we were disconnected (a faculty
-    // close, a teammate finishing) is NOT replayed, so we catch up via viewGroupDetails. The
-    // status-driven effect below then resolves a faculty close learned this way.
-    onConnect: () => void gdQ.refetch(),
-  });
+    phase === 'group',
+  );
 
-  // When group AI credits run out, force the composer back to "Message team" — the AI is no
-  // longer available once credits hit zero.
+  // When group AI credits run out, force the composer back to "Group" — the AI is no longer
+  // available once credits hit zero. Driven by the LIVE socket count for the same reason as the
+  // no-credits card: viewGroupDetails' block can read low on entry, which would knock the
+  // student off "Ask AI" (and grey it out) even though they still had a credit.
   useEffect(() => {
-    if (phase === 'group' && (gCredit?.remaining ?? 1) <= 0 && gRecipient === 'ai') {
+    const liveGroupLeft = liveCredits.group;
+    if (phase === 'group' && liveGroupLeft != null && liveGroupLeft <= 0 && gRecipient === 'ai') {
       setGRecipient('group');
     }
-  }, [phase, gCredit, gRecipient]);
+  }, [phase, liveCredits.group, gRecipient]);
 
   // "Keep with group" on the group no-credits card: select Message team, hide the card, and
   // persist the choice so re-entry doesn't show it again.
@@ -738,18 +861,6 @@ export const CaseStudyScreen = (): JSX.Element => {
     setGroupNoCreditAck(true);
     storage.setBoolean(groupAckKey, true);
   };
-
-  // Group chat: surface the wrap-up view once the group AI credit drops to exactly 1. Fires
-  // once; "Continue Chat" dismisses it without re-opening (the ref stays set).
-  useEffect(() => {
-    if (gConcludeShownRef.current || phase !== 'group') return;
-    const gRemaining = liveCredits.group ?? gCredit?.remaining ?? null;
-    if (gRemaining !== 1) return;
-    gConcludeShownRef.current = true;
-    Keyboard.dismiss();
-    setGConcluded(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, liveCredits.group, gCredit]);
 
   // ── pre-select the case the server already marked as selected (is_selected === 1) ──
   useEffect(() => {
@@ -797,15 +908,14 @@ export const CaseStudyScreen = (): JSX.Element => {
     }
   }, [confirming, gd]);
 
-  // ── group-formation poll: the ONLY remaining timer ──
-  // Bridges "Confirm this case" → a group forming. The socket can't help here: it keys
-  // every room by group_id, which doesn't exist until the backend forms the group. So
-  // while `confirming` and no group_id yet, refetch on a short interval. Bounded so it
-  // can never spin forever; it stops the moment group_id lands (the advance effect above
-  // then clears `confirming`), or after the cap (group still forming → let the student
-  // retry rather than hold an infinite spinner).
+  // ── group-formation poll (LEGACY entry only) ──
+  // Bridges "Confirm this case" → a group forming, for legacy entries where the group forms
+  // right after confirm. In the newFlow selection window the group forms only at the deadline,
+  // so there is nothing to poll for — doConfirm clears `confirming` immediately and viewGroup-
+  // Details stays gated off until selection ends. Guarding on `!newFlow` keeps this poll (and
+  // its gdQ.refetch, which bypasses the enabled gate) from firing during the selection window.
   useEffect(() => {
-    if (!confirming || gd?.group_id) return undefined;
+    if (newFlow || !confirming || gd?.group_id) return undefined;
     let tries = 0;
     const id = setInterval(() => {
       tries += 1;
@@ -1099,9 +1209,16 @@ export const CaseStudyScreen = (): JSX.Element => {
   useEffect(() => {
     if (tEnd === null || timerSecs > 0) return;
     if (phase !== 'individual' && phase !== 'group' && phase !== 'ireport') return;
+    // "Time's up" is for a LIVE expiry only — the timer running out WHILE the student is
+    // attempting. On re-entry to a case that already carries an evaluation/report, the timer is
+    // (of course) still expired, so this used to re-fire on EVERY open and hijack the screen.
+    // viewGroupDetails is the source of truth: when it already has the result, resumeTarget()
+    // routes straight to the report and this must stand down. An expired case with NO evaluation
+    // yet still triggers here — that's the recovery path this effect exists for.
+    if (alreadyEvaluated) return;
     triggerTimeout(phase);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timerSecs, phase, tEnd]);
+  }, [timerSecs, phase, tEnd, alreadyEvaluated]);
 
   const viewTimeoutReport = (): void => {
     setTimedOut(false);
@@ -1130,6 +1247,9 @@ export const CaseStudyScreen = (): JSX.Element => {
   // timedOutRef guard makes this idempotent with the live socket path, so they never double-run.
   useEffect(() => {
     if (isSolo || gd?.is_faculty_closed !== true || timedOutRef.current) return;
+    // Same rule as the expiry effect: once the result exists, resumeTarget() owns the routing
+    // (→ report). Re-running the close sequence here would show "Assessment closed" on re-entry.
+    if (alreadyEvaluated) return;
     // Faculty close learned from viewGroupDetails (revisit / reconnect / a socket event missed
     // while backgrounded). ONLY the WAITING screen auto-completes here — nothing is left for the
     // student to do, so run the report sequence for its gate. We deliberately do NOT force-submit
@@ -1283,6 +1403,12 @@ export const CaseStudyScreen = (): JSX.Element => {
     const convId = iConvId ?? me?.individual_conversation?.conversation_id ?? null;
     // One message per turn — block while the facilitator (AI) is still responding.
     if (!txt || !convId || aiTyping) return;
+    // CS-STU-012: 3-word minimum (matches web). Toast instead of disabling send, so the
+    // student sees WHY the message didn't go — and the draft is left intact to edit.
+    if (wordCount(txt) < MIN_WORDS) {
+      showToast(`Please enter at least ${MIN_WORDS} words`);
+      return;
+    }
     setIInput('');
     setIMsgs((m) => [...m, { from: 'student', text: txt }]); // optimistic
     setAiTyping(true); // show "Typing…" until the AI reply returns in the response body
@@ -1402,6 +1528,11 @@ export const CaseStudyScreen = (): JSX.Element => {
     // Block another send while an AI ask is still in flight (team messages set no
     // aiTyping, so they remain free to send).
     if (!txt || !groupId || aiTyping) return;
+    // CS-STU-012: 3-word minimum (matches web) — same rule as the individual chat.
+    if (wordCount(txt) < MIN_WORDS) {
+      showToast(`Please enter at least ${MIN_WORDS} words`);
+      return;
+    }
     const aiOn = gRecipient === 'ai';
     setGInput('');
     setGMsgs((m) => [...m, { from: 'student', text: txt }]); // optimistic
@@ -1567,7 +1698,7 @@ export const CaseStudyScreen = (): JSX.Element => {
           <View style={styles.groupEmptyIcon}>
             <Icon.docs size={24} color={T.mutedSoft} />
           </View>
-          <Text style={styles.groupEmptyTitle}>Nothing to show here</Text>
+          <Text style={styles.groupEmptyTitle}>You have not attempted this case study yet.</Text>
           <Text style={styles.groupEmptyBody}>
             Your individual report isn&apos;t available for this case study.
           </Text>
@@ -1632,7 +1763,7 @@ export const CaseStudyScreen = (): JSX.Element => {
           <View style={styles.groupEmptyIcon}>
             <Icon.docs size={24} color={T.mutedSoft} />
           </View>
-          <Text style={styles.groupEmptyTitle}>Nothing to show here</Text>
+          <Text style={styles.groupEmptyTitle}>You have not attempted this case study yet.</Text>
           <Text style={styles.groupEmptyBody}>
             The group phase wasn&apos;t completed within the given time, so a group report
             couldn&apos;t be generated.
@@ -1744,7 +1875,42 @@ export const CaseStudyScreen = (): JSX.Element => {
                 </Text>
               </View>
             </View>
-            {myRole.name ? (
+            {showYourRole && roomMembers.length > 0 ? (
+              <View>
+                <Text style={styles.eyebrow}>IN THE ROOM</Text>
+                {roomMembers.map((m) => {
+                  // Green = this teammate currently has the group chat open (socket `presence`);
+                  // grey = in the group but not on the page right now.
+                  const online = presentIds.has(m.student_id);
+                  return (
+                    <View key={m.student_id} style={styles.roomRow}>
+                      <View>
+                        <Avatar
+                          initials={initialsOf(m.name)}
+                          size={34}
+                          tone={roleColorFor(m.name)}
+                        />
+                        <View
+                          style={[
+                            styles.presenceDot,
+                            { backgroundColor: online ? ST.success : T.mutedSoft },
+                          ]}
+                        />
+                      </View>
+                      <View style={styles.flex1}>
+                        <Text style={styles.roomName}>{m.name}</Text>
+                        {m.role?.title ? (
+                          <Text style={styles.roomRole} numberOfLines={2}>
+                            {m.role.title}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
+            {myRole.name && showYourRole ? (
               <View style={styles.roleBox}>
                 <Text style={[styles.eyebrow, { color: TONE.ink }]}>YOUR ROLE</Text>
                 <Text style={styles.roleName}>{myRole.name}</Text>
@@ -2326,13 +2492,40 @@ export const CaseStudyScreen = (): JSX.Element => {
       // Prefer the live override (dialogue body / socket) so credits update without a poll.
       const liveLeft = isI ? liveCredits.individual : liveCredits.group;
       const left = liveLeft ?? credit?.remaining ?? cap;
-      // Group no-credits card is showing (not yet acknowledged) → lock the composer (text
-      // field + send) until the student taps "Keep with group".
-      const gNoCreditBlock = !isI && left <= 0 && !groupNoCreditAck;
+      // Group no-credits card + composer lock. Gated on the LIVE socket value ONLY, never on
+      // viewGroupDetails' credit block: on entry that block reports a stale/lower count (it was
+      // observed saying 0 while the student still had 1), which flashed "No AI credits left"
+      // until the socket corrected it. The socket `response` carries the authoritative count and
+      // is REPLAYED to every socket on subscribe — and a genuinely exhausted group must have had
+      // AI replies, so a replay always exists for it. That makes the live value safe to require
+      // here: no flash before it lands, and a real exhaustion still locks the composer.
+      // `left` below keeps the gd fallback so the chip still shows a number immediately.
+      const gNoCreditBlock = !isI && liveLeft != null && liveLeft <= 0 && !groupNoCreditAck;
       const msgs = isI ? iMsgs : gMsgs;
+      // CS-STU-007: no empty submissions in the INDIVIDUAL phase — Submit stays disabled until
+      // the student has actually chatted with the AI at least once. Keyed off a student message
+      // in the transcript (not a credit counter), so a RESUMED attempt still counts: iMsgs is
+      // rehydrated from individual_conversation.messages. The group phase is unchanged.
+      const submitBlocked = isI && !msgs.some((m) => m.from === 'student');
       const input = isI ? iInput : gInput;
       const setInput = isI ? setIInput : setGInput;
       const send = isI ? sendI : sendG;
+      // CSM-S-02: block paste in BOTH phases (this one input serves individual + group).
+      // `contextMenuHidden` is unreliable on Android multiline (the long-press "paste" bubble
+      // and the keyboard's own clipboard still fire), so also reject the paste here. Real typing
+      // arrives a few chars at a time; the IME composing region legitimately reports multi-char
+      // deltas per keystroke, so gate on "added a newline" OR "added a long run" rather than a
+      // plain "grew by >1", which would wrongly block normal typing.
+      const onChangeInput = (v: string): void => {
+        const added = v.length - input.length;
+        const addsLine = (v.match(/\n/g)?.length ?? 0) > (input.match(/\n/g)?.length ?? 0);
+        if (added > 1 && (addsLine || added >= PASTE_RUN)) {
+          showToast('Pasting is disabled — type your answer');
+          setPasteTick((n) => n + 1);
+          return;
+        }
+        setInput(v.slice(0, CS_MAX));
+      };
       return (
         <KeyboardAvoidingView
           style={[styles.screen, { paddingTop: insets.top }]}
@@ -2359,7 +2552,9 @@ export const CaseStudyScreen = (): JSX.Element => {
               style={styles.briefBtn}
             >
               <Icon.docs size={13} color={TONE.solid} />
-              <Text style={styles.briefBtnText}>View case brief & your role</Text>
+              <Text style={styles.briefBtnText}>
+                {showYourRole ? 'View case brief & your role' : 'View case brief'}
+              </Text>
             </Touchable>
           </View>
           <ScrollView
@@ -2421,7 +2616,8 @@ export const CaseStudyScreen = (): JSX.Element => {
             </View>
           ) : (isI && iConcluded) || (!isI && gConcluded) ? (
             // Wrap-up view — swap the composer (input/send/submit hidden) for two buttons.
-            // Individual: triggered by is_conclusion. Group chat: triggered at 1 AI credit.
+            // Individual: triggered by is_conclusion. Group chat: triggered by is_conclusion
+            // (socket) or at 1 AI credit.
             // Same background as the Facilitator bubble (TONE.soft).
             <View
               style={[
@@ -2454,7 +2650,7 @@ export const CaseStudyScreen = (): JSX.Element => {
             <View
               style={[styles.inputArea, { paddingBottom: keyboardOpen ? 10 : insets.bottom + 10 }]}
             >
-              {!isI && left <= 0 && !groupNoCreditAck ? (
+              {gNoCreditBlock ? (
                 <View style={styles.noCreditCard}>
                   <View style={styles.noCreditRow}>
                     <Icon.sparkles size={15} color={ST.warning} />
@@ -2482,7 +2678,7 @@ export const CaseStudyScreen = (): JSX.Element => {
                 <View style={styles.recipientRow}>
                   {(
                     [
-                      ['group', 'Message team'],
+                      ['group', 'Group'],
                       ['ai', `Ask AI · ${left}`],
                     ] as const
                   ).map(([k, l]) => {
@@ -2520,14 +2716,26 @@ export const CaseStudyScreen = (): JSX.Element => {
               <View style={styles.inputRow}>
                 <TextInput
                   value={input}
-                  onChangeText={(v) => setInput(v.slice(0, CS_MAX))}
+                  // CSM-S-02: paste-guard (see onChangeInput) — the reliable cross-platform block.
+                  onChangeText={onChangeInput}
                   maxLength={CS_MAX}
                   multiline
-                  // CSM-S03: no autocorrect / autocomplete / spellcheck suggestions while attempting.
+                  // CSM-S-02/S03: suppress keyboard suggestions/autofill on both platforms. iOS
+                  // QuickType is removed by autoCorrect+spellCheck=false; the rest strip Android
+                  // autofill and iOS content-type suggestions.
                   autoCorrect={false}
                   spellCheck={false}
                   autoComplete="off"
-                  // CSM-S04: hide the cut/copy/paste context menu (both platforms).
+                  autoCapitalize="none"
+                  importantForAutofill="no"
+                  textContentType="none"
+                  // ⚠️ PLATFORM: Android Gboard may still show a prediction strip on a MULTILINE
+                  // field regardless of these props; fully removing it needs the native
+                  // TYPE_TEXT_FLAG_NO_SUGGESTIONS inputType (keeps multiline) —
+                  // keyboardType="visible-password" also works but can render monospace / change
+                  // Enter behaviour on some devices, so it's left out pending an on-device call.
+                  // CSM-S-02: hide the cut/copy/paste context menu (works on iOS; Android is
+                  // covered by the onChangeInput paste-guard above).
                   contextMenuHidden
                   editable={!aiTyping && !gNoCreditBlock}
                   placeholder={
@@ -2557,10 +2765,11 @@ export const CaseStudyScreen = (): JSX.Element => {
               <View style={styles.rowBetween}>
                 <Touchable
                   accessibilityLabel={`Submit ${isI ? 'individual' : 'group'}`}
-                  // Disable Submit while the AI reply is being fetched, mirroring the send button.
-                  disabled={aiTyping}
+                  // Disable Submit while the AI reply is being fetched, mirroring the send button,
+                  // and (CS-STU-007) until the individual phase has at least one student message.
+                  disabled={aiTyping || submitBlocked}
                   onPress={() => setConfirmSubmit(isI ? 'individual' : 'group')}
-                  style={[styles.submitChip, aiTyping ? { opacity: 0.5 } : null]}
+                  style={[styles.submitChip, aiTyping || submitBlocked ? { opacity: 0.5 } : null]}
                 >
                   <Icon.check size={13} color={TONE.solid} />
                   <Text style={styles.submitChipText}>Submit {isI ? 'individual' : 'group'}</Text>
@@ -2907,6 +3116,21 @@ const styles = StyleSheet.create({
   teamRowBorder: { borderBottomWidth: 1, borderBottomColor: T.lineSoft },
   teamName: { fontFamily: FONTS.sansSemibold, fontSize: 13, color: T.ink },
   teamRole: { fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft },
+  // "In the room" presence roster — avatar + online dot + name/role.
+  roomRow: { flexDirection: 'row', alignItems: 'center', gap: 11, paddingVertical: 8 },
+  roomName: { fontFamily: FONTS.sansSemibold, fontSize: 14, color: T.ink },
+  roomRole: { fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft, marginTop: 2 },
+  // Sits on the avatar's bottom-right corner; the ring keeps it readable on any tone.
+  presenceDot: {
+    position: 'absolute',
+    right: -1,
+    bottom: -1,
+    width: 11,
+    height: 11,
+    borderRadius: 6,
+    borderWidth: 2,
+    borderColor: T.surface,
+  },
   aiNote: {
     flexDirection: 'row',
     gap: 9,

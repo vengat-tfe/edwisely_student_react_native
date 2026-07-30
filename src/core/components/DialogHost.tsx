@@ -133,7 +133,7 @@ const styles = StyleSheet.create({
   card: { width: '100%', maxWidth: 420, padding: 22 },
   title: { fontSize: 21, marginBottom: 8 },
   message: { fontSize: 14, lineHeight: 21, marginBottom: 20 },
-  buttons: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10 },
+  buttons: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 10 },
   btn: {
     minWidth: 96,
     height: 44,

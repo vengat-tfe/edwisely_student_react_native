@@ -36,6 +36,15 @@ export const useAllLanguages = () =>
     meta: { silent: true },
   });
 
+// Master skill list (id + name + category) for the category / skill dropdowns. Cached + silent.
+export const useAllSkills = () =>
+  useQuery({
+    queryKey: [...profileKeys.all, 'allSkills'],
+    queryFn: profileApi.listAllSkills,
+    staleTime: 60 * 60 * 1000,
+    meta: { silent: true },
+  });
+
 export const useSaveProfile = () => {
   const qc = useQueryClient();
   return useMutation({
@@ -115,6 +124,29 @@ export const useVerifyMobileOtp = () => {
 // updateEmail sends a verification LINK to the new address (no in-app OTP step).
 export const useUpdateEmail = () =>
   useMutation({ mutationFn: (email: string) => profileWriteApi.updateEmail(email) });
+
+// Personal-email OTP flow (V3) — send OTP to the personal email, then verify the code.
+export const useSendPersonalEmailOtp = () =>
+  useMutation({ mutationFn: (email: string) => profileWriteApi.sendPersonalEmailOtp(email) });
+export const useVerifyPersonalEmailOtp = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    meta: { silent: true },
+    mutationFn: (otp: string) => profileWriteApi.verifyPersonalEmailOtp(otp),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: profileKeys.detail() }),
+  });
+};
+// Alternate-mobile OTP flow (V3) — trigger OTP to the alternate number, then verify.
+export const useUpdateAltMobile = () =>
+  useMutation({ mutationFn: (mobile: string) => profileWriteApi.updateAltMobile(mobile) });
+export const useVerifyAltMobileOtp = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    meta: { silent: true },
+    mutationFn: (otp: string) => profileWriteApi.verifyAltMobileOtp(otp),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: profileKeys.detail() }),
+  });
+};
 
 // Self-contained writes (no granular-field rework needed) — wired into the UI first.
 export const useUploadDocument = () =>

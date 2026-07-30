@@ -8,7 +8,7 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Loader, Touchable } from '@core/components';
+import { Touchable } from '@core/components';
 import { showToast } from '@core/utils';
 
 import {
@@ -21,6 +21,7 @@ import {
   PdfReading,
   QCard,
   ReadingDrawer,
+  ResultsSkeleton,
   Ring,
   cardStyle,
 } from '../components';
@@ -50,7 +51,7 @@ const fmtDuration = (totalSec: number): string =>
 // names (the same question `best_submission_id` should point at).
 const toQuestionResult = (
   q: CuriosityResultQuestion,
-  bestSubmissionId: number,
+  bestSubmissionId: number | null,
   classRank?: number,
 ): CuriosityQuestionResult => ({
   id: q.id,
@@ -197,39 +198,35 @@ export const ResultsScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Route>();
   const insets = useSafeAreaInsets();
-  const { data: results, isError, error } = useCuriosityResults();
+  const { data: results, isError, error } = useCuriosityResults(params.assessmentId);
 
   const [tab, setTab] = useState<Tab>('overview');
   const [openId, setOpenId] = useState<number | null>(null);
   const [reading, setReading] = useState(false);
   const redirectedRef = useRef(false);
 
-  // 409 "Results are available after you submit." — block the screen and bounce
-  // back instead of the global error popup (same pattern as the live call).
+  // 409 "Results are available after you submit." — block the screen and leave
+  // the whole assessment flow instead of the global error popup (same pattern
+  // as the live call). `getParent()?.goBack()` (not `popToTop()`) returns to
+  // wherever the student entered from, not just this module's own first screen.
   useEffect(() => {
     if (isError && !redirectedRef.current) {
       redirectedRef.current = true;
       showToast(typeof error.details === 'string' ? error.details : 'Something went wrong.');
-      navigation.popToTop();
+      navigation.getParent()?.goBack();
     }
   }, [isError, error, navigation]);
 
   if (isError || !results) {
-    return (
-      <View style={styles.screen}>
-        <Loader
-          label="Loading results…"
-          color={PRIMARY.solid}
-          labelStyle={{ fontFamily: FONTS.serif }}
-        />
-      </View>
-    );
+    return <ResultsSkeleton />;
   }
 
   const ta = results.topic_analytics;
   const asked = results.questions_submitted;
-  const avgScore = results.total_score;
-  const avgBloom = Math.round(results.blooms_avg);
+  // Both `null` when `asked` is 0 (e.g. the timer ran out unanswered) —
+  // nothing was ever scored, so there's nothing to average.
+  const avgScore = results.total_score ?? 0;
+  const avgBloom = results.blooms_avg != null ? Math.round(results.blooms_avg) : 0;
   const timeUsed = results.time_elapsed_seconds;
   const questions = results.questions.map((q) =>
     toQuestionResult(q, results.best_submission_id, ta?.highlights.best_question?.class_rank),
@@ -238,10 +235,13 @@ export const ResultsScreen = (): JSX.Element => {
   const best = bestQ?.score ?? 0;
   // Best question is expanded by default until the student toggles a card.
   const effectiveOpenId = openId ?? bestQ?.id ?? null;
-  // `class_avg_composite` is `null` until the class has enough submissions to average.
+  // `class_avg_composite`/`overall_composite` are `null` until there's enough
+  // data to average (class-side, or this student's own 0-question attempt).
   const hasClassAvg = typeof ta?.me.class_avg_composite === 'number';
   const overallDelta =
-    ta && typeof ta.me.class_avg_composite === 'number'
+    ta &&
+    typeof ta.me.class_avg_composite === 'number' &&
+    typeof ta.me.overall_composite === 'number'
       ? ta.me.overall_composite - ta.me.class_avg_composite
       : 0;
   const neverAskedTopic = ta?.unexplored_topics.find((t) => t.class_asked_count === 0);
@@ -264,7 +264,7 @@ export const ResultsScreen = (): JSX.Element => {
         <View style={styles.heroTopRow}>
           <Touchable
             accessibilityLabel="Close"
-            onPress={() => navigation.popToTop()}
+            onPress={() => navigation.getParent()?.goBack()}
             style={styles.iconBtn}
           >
             <Icon.x size={16} color="#fff" />
@@ -364,12 +364,9 @@ export const ResultsScreen = (): JSX.Element => {
                 ...(ta
                   ? [
                       [`${ta.me.topics_explored}/${ta.me.topics_covered}`, 'Topics'],
-                      [
-                        typeof ta.me.class_avg_composite === 'number'
-                          ? ta.me.class_avg_composite.toFixed(2)
-                          : '—',
-                        'Class avg',
-                      ],
+                      ...(typeof ta.me.class_avg_composite === 'number'
+                        ? [[ta.me.class_avg_composite.toFixed(2), 'Class avg']]
+                        : []),
                     ]
                   : []),
               ].map(([value, label]) => (
@@ -392,8 +389,8 @@ export const ResultsScreen = (): JSX.Element => {
                 <Text style={styles.skillEyebrow}>· session average</Text>
               </View>
               <View style={{ gap: 12, marginTop: 4 }}>
-                <MetricBar label="Relevance" value={results.relevance_avg} />
-                <MetricBar label="Depth" value={results.depth_avg} />
+                <MetricBar label="Relevance" value={results.relevance_avg ?? 0} />
+                <MetricBar label="Depth" value={results.depth_avg ?? 0} />
                 <BloomDots level={avgBloom} />
               </View>
             </View>
@@ -572,16 +569,8 @@ export const ResultsScreen = (): JSX.Element => {
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <Touchable
-          accessibilityLabel="Retake"
-          onPress={() => navigation.navigate('Assessment', { assessmentId: params.assessmentId })}
-          style={styles.retakeBtn}
-        >
-          <Icon.refresh size={14} color={T.muted} />
-          <Text style={styles.retakeText}>Retake</Text>
-        </Touchable>
-        <Touchable
           accessibilityLabel="Done"
-          onPress={() => navigation.popToTop()}
+          onPress={() => navigation.getParent()?.goBack()}
           style={styles.doneBtn}
         >
           <Text style={styles.doneText}>Done</Text>
@@ -808,20 +797,8 @@ const styles = StyleSheet.create({
     borderTopColor: T.line,
     backgroundColor: T.surface,
   },
-  retakeBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    height: 48,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: T.line,
-  },
-  retakeText: { fontFamily: FONTS.sansSemibold, fontSize: 14, color: T.ink },
   doneBtn: {
-    flex: 1.4,
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

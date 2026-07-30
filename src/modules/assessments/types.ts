@@ -92,8 +92,13 @@ export interface ResultObjQuestion {
 export interface ObjResultData {
   title: string;
   course: string;
+  /** Per-question positive mark (min observed). `marksPerQMax` > this when marks vary → show a range. */
   marksPerQ: number;
+  marksPerQMax?: number;
+  /** Per-question penalty (min observed). 0 ⇒ no negative marking → hide the "−Y per wrong" note.
+   *  `negativeMarkMax` > this when penalties vary → show a range. */
   negativeMark: number;
+  negativeMarkMax?: number;
   totalMarks: number;
   passPct: number;
   durationMin: number;
@@ -192,7 +197,9 @@ export type AssessmentsStackParamList = {
   // time-until-doe).
   ObjectiveExam: { testId: number; title?: string; doe?: string; origin?: string };
   AdaptiveExam: { testId: number; origin?: string };
-  AssessmentsSubmitted: { kind: AssessKind; answered: number; origin?: string };
+  // `title` = the real assessment name (from the exam), so the receipt shows THIS test's name
+  // rather than the fake OBJ/ADP prototype title. Optional — the fake/demo flow omits it.
+  AssessmentsSubmitted: { kind: AssessKind; answered: number; origin?: string; title?: string };
   ObjectiveResults: { testId: number };
   AdaptiveResults: { testId?: number } | undefined;
 };
@@ -207,7 +214,12 @@ export interface ObjEnvelope<T> {
   data: T;
 }
 
+/** getObjectiveTestDetails → `proctoring`. Faculty picks a MODE preset in the web app
+ *  (Open book / Standard / Restricted / Strict / Custom) and the backend resolves it into
+ *  these individual flags. The app drives every behaviour off the FLAGS, never off `mode` —
+ *  "Custom" lets faculty hand-tune each control, so the preset name isn't authoritative. */
 export interface ObjProctoringDTO {
+  /** Preset label only (display/debug) — never gate behaviour on this. */
   mode: string;
   lock_tab: number;
   disable_copy_paste: number;
@@ -215,6 +227,18 @@ export interface ObjProctoringDTO {
   webcam_snapshots: number;
   similarity_detection: number;
   tab_switch_threshold: number;
+  /** Truthy (`true` or `1`) = tab-switch monitoring OFF (open book). Same field/semantics as
+   *  the subjective module's proctoring_config.disable_tab_switch. */
+  disable_tab_switch?: number | boolean;
+}
+/** One row of the canonical proctoring event catalog (getObjectiveTestDetails
+ *  `proctoring_events`). `proctor_event_id` is resolved from this by `event_code` at
+ *  RUNTIME — never hardcode the id (seed values differ per environment). */
+export interface ObjProctoringEventDTO {
+  id: number;
+  event_code: string;
+  severity?: string;
+  description?: string;
 }
 export interface ObjSectionDTO {
   id: number;
@@ -238,7 +262,12 @@ export interface ObjDetailsDTO {
   timelimit: number;
   effective_timelimit: number;
   total_marks: number;
+  /** Total opens allowed for this test (sent as a string, e.g. "1"). */
   attempts: string;
+  /** How many times the student has already OPENED the test. Together with `attempts` this
+   *  tells us whether leaving mid-test still permits re-entry. */
+  opened_count?: number;
+  reopen_count?: number;
   partial_credit: number;
   test_status: string; // draft | scheduled | live | ended | released
   student_status: string; // not_started | in_progress | submitted
@@ -249,6 +278,54 @@ export interface ObjDetailsDTO {
   total_sections: number;
   total_questions: number;
   proctoring: ObjProctoringDTO;
+  /** Canonical proctoring event catalog — resolve proctor_event_id by event_code. */
+  proctoring_events?: ObjProctoringEventDTO[];
+}
+
+// ── recordProctorAction (POST /objective/recordProctorAction) ──
+/** The canonical `proctoring_events` catalog codes (recordProctorAction handoff). The backend
+ *  takes `action` as a free string, and `proctor_event_id` is resolved from the details
+ *  catalog BY THIS CODE at runtime — so the union is the catalog, not a hand-picked subset.
+ *  Which device violations map onto which code lives in VIOLATION_PROCTOR (objectiveApi). */
+export type ObjProctorEventCode =
+  | 'fullscreenEntered'
+  | 'fullscreenExited'
+  | 'tabHidden'
+  | 'tabVisible'
+  | 'windowFocused'
+  | 'windowBlurred'
+  | 'navigationAttempted'
+  | 'copyAttempted'
+  | 'pasteAttempted'
+  | 'cutAttempted'
+  | 'rightClickAttempted'
+  | 'networkDisconnected'
+  | 'networkReconnected'
+  | 'sessionExpired'
+  | 'keyboardShortcutBlocked'
+  | 'screenCaptureAttempted'
+  | 'multiMonitorDetected'
+  | 'autoSubmitTriggered'
+  | 'warningIssued'
+  | 'monitoringStarted'
+  | 'windowResized';
+
+/** `action` sent to recordProctorAction. `tab_switch` / `full_screen` are the legacy
+ *  semantic actions (kept so the backend's tab-switch bookkeeping is unchanged); every other
+ *  event is reported under its catalog code. */
+export type ObjProctorAction = 'tab_switch' | 'full_screen' | ObjProctorEventCode;
+
+/** recordProctorAction 200 `data`.
+ *  ⚠️ BACKEND TODO: unlike the SUBJECTIVE version, this does NOT return cumulative counts
+ *  (`tab_switch_count`), so it can't drive the auto-submit threshold. The old /logTabSwitch
+ *  (which supplied the server's `allow_test`) was REMOVED — it 401'd on every call — so the
+ *  threshold is now counted client-side in ObjectiveExamScreen against
+ *  proctoring.tab_switch_threshold. If a count is added here, prefer it: server-authoritative
+ *  and it survives an app restart, which the local count does not. */
+export interface ObjProctorActionResult {
+  action?: string;
+  proctor_event_id?: number;
+  timestamp_ist?: string;
 }
 
 export interface ObjOptionDTO {
@@ -287,14 +364,16 @@ export interface ObjQuestionsDTO {
   questions: ObjQuestionDTO[];
 }
 
-/** POST /logTabSwitch → data */
-export interface ObjTabSwitchDTO {
-  student_id: number;
-  test_id: number;
-  tab_switch_count: number;
-  threshold: number;
-  allow_test: number; // 1 continue · 0 force-submit
-}
+/** `test_submission_type` sent to submitObjectiveTest. Mirrors the web student app's
+ *  handleAutoSubmit codes (and the subjective module's SubmissionType). */
+export const ObjSubmissionType = {
+  timerExpired: 1,
+  interruption: 2, // student removed by faculty / session interrupted
+  manual: 3,
+  tabSwitch: 4,
+  facultySubmitted: 5, // faculty ended the test / force-submitted over realtime
+} as const;
+export type ObjSubmissionTypeValue = (typeof ObjSubmissionType)[keyof typeof ObjSubmissionType];
 
 /** POST /testsubmission → top-level */
 export interface ObjSubmitResponseDTO {
@@ -317,6 +396,9 @@ export interface ObjTestVM {
   totalMarks: number;
   totalQuestions: number;
   attempts: number;
+  /** Opens already used. `attempts - max(openedCount, 1) > 0` ⇒ the student can leave and
+   *  re-enter; otherwise leaving ends their only remaining open (see the exit sheet copy). */
+  openedCount: number;
   testStatus: string;
   studentStatus: string;
   resume: boolean;
@@ -330,7 +412,28 @@ export interface ObjTestVM {
     negativeMarks: number;
     questionCount: number;
   }[];
-  proctoring: { lockTab: boolean; forceFullscreen: boolean; tabSwitchThreshold: number };
+  /** Resolved proctoring controls. Every behaviour is driven by these FLAGS, not by `mode`. */
+  proctoring: {
+    /** Preset label — display/debug only. Never gate on it (Custom hand-tunes the flags). */
+    mode: string;
+    /** false ⇒ OPEN BOOK: no tab-switch reporting, no threshold auto-submit, and the Intro
+     *  skips the Device-Admin pre-flight (so kiosk never engages). Screenshot-blocking still
+     *  applies at all times — it needs no permission and is not part of the mode presets. */
+    tabMonitored: boolean;
+    lockTab: boolean;
+    forceFullscreen: boolean;
+    /** Block text selection/copy in questions. */
+    disableCopyPaste: boolean;
+    /** ⚠️ NOT IMPLEMENTED on mobile — a Strict test will NOT capture webcam snapshots. */
+    webcamSnapshots: boolean;
+    /** Server-side only; no app behaviour. */
+    similarityDetection: boolean;
+    tabSwitchThreshold: number;
+  };
+  /** proctoring_events catalog mapped event_code → id. Used to resolve the REQUIRED
+   *  proctor_event_id at runtime. Empty when the backend didn't send the catalog — the
+   *  caller then SKIPS the report rather than sending an invalid id (it would 400). */
+  proctorEventIds: Record<string, number>;
 }
 export interface ObjOptionVM {
   id: number;

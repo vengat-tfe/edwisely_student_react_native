@@ -3,16 +3,18 @@
 // reveal, and there's no graded result — completion shows a "thanks" screen. Option-less kinds
 // (word-cloud / short-text) fall back to a free-text input. Back exits the module.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, BackHandler, StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Touchable } from '@core/components';
+import { Loader, Touchable } from '@core/components';
+import { useKeepScreenAwake } from '@core/hooks';
+import { showConfirm } from '@core/utils';
 
 import {
-  LeaveLiveSheet,
   LiveProgressBar,
   mmss,
   PageHeader,
@@ -114,31 +116,47 @@ const OptionRow = ({
    state). The prototype's live class-results bars are shown only when the faculty reveals results
    AND the poll aggregates are available; those aren't wired yet, so we always show the
    results-hidden variant (the honest state — the answer is counted, results shared by faculty). ── */
-const SurveyWaiting = ({ remainingSec }: { remainingSec: number | null }): JSX.Element => (
-  <View style={{ marginTop: 16 }}>
-    <View style={styles.lockedChip}>
-      <Icon.check size={14} color={ST.success} />
-      <Text style={styles.lockedChipText}>Answer locked in</Text>
-    </View>
-    <View style={styles.waitCard}>
-      <View style={styles.waitCardIcon}>
-        <Icon.shield size={18} color={T.mutedSoft} />
+const SurveyWaiting = ({
+  remainingSec,
+  pauseLeft,
+  autoPaced,
+}: {
+  remainingSec: number | null;
+  pauseLeft: number | null;
+  autoPaced: boolean;
+}): JSX.Element => {
+  // Auto-paced (pacing_mode 'auto-paced') advances on its own → label it; faculty-paced shows no tail.
+  const paceTail = autoPaced ? ' · auto-paced' : '';
+  return (
+    <View style={{ marginTop: 16 }}>
+      <View style={styles.lockedChip}>
+        <Icon.check size={14} color={ST.success} />
+        <Text style={styles.lockedChipText}>Answer locked in</Text>
       </View>
-      <Text style={styles.waitCardHead}>Your response is in</Text>
-      <Text style={styles.waitCardSub}>
-        Your faculty will share the class results. Your answer was counted.
-      </Text>
+      <View style={styles.waitCard}>
+        <View style={styles.waitCardIcon}>
+          <Icon.shield size={18} color={T.mutedSoft} />
+        </View>
+        <Text style={styles.waitCardHead}>Your response is in</Text>
+        <Text style={styles.waitCardSub}>
+          Your faculty will share the class results. Your answer was counted.
+        </Text>
+      </View>
+      <View style={styles.waitFooter}>
+        <PulseDot size={7} color={ORANGE.solid} />
+        <Text style={styles.waitFooterText}>
+          {remainingSec != null && remainingSec > 0
+            ? `Question closes in ${mmss(remainingSec)}${paceTail}`
+            : pauseLeft != null && pauseLeft > 0
+              ? `Next question in ${mmss(pauseLeft)}${paceTail}`
+              : autoPaced
+                ? 'Loading the next question…'
+                : 'Waiting for your faculty to continue…'}
+        </Text>
+      </View>
     </View>
-    <View style={styles.waitFooter}>
-      <PulseDot size={7} color={ORANGE.solid} />
-      <Text style={styles.waitFooterText}>
-        {remainingSec != null && remainingSec > 0
-          ? `Next question in ${mmss(remainingSec)} · your faculty sets the pace`
-          : 'Waiting for your faculty'}
-      </Text>
-    </View>
-  </View>
-);
+  );
+};
 
 /* ── Reveal (auto_result 1): the faculty published the answer → show correct/wrong. Same shape as
    the assessment reveal, adapted to the poll screen's tone. Only used for option questions. ── */
@@ -146,11 +164,17 @@ const PollReveal = ({
   options,
   selectedId,
   presentationNotes,
+  pauseLeft,
+  isLast,
+  autoPaced,
   onImage,
 }: {
   options: LiveOption[];
   selectedId: number | null;
   presentationNotes?: string;
+  pauseLeft: number | null;
+  isLast: boolean;
+  autoPaced: boolean;
   onImage: (uri: string) => void;
 }): JSX.Element => {
   const answered = selectedId != null;
@@ -199,7 +223,15 @@ const PollReveal = ({
       ) : null}
       <View style={styles.waitFooter}>
         <PulseDot size={7} color={ORANGE.solid} />
-        <Text style={styles.waitFooterText}>Waiting for your faculty</Text>
+        <Text style={styles.waitFooterText}>
+          {isLast
+            ? 'Wrapping up…'
+            : pauseLeft != null && pauseLeft > 0
+              ? `Next question in ${mmss(pauseLeft)}…`
+              : autoPaced
+                ? 'Loading the next question…'
+                : 'Waiting for your faculty to continue…'}
+        </Text>
       </View>
     </View>
   );
@@ -208,6 +240,7 @@ const PollReveal = ({
 export const SurveyScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Rt>();
+  const insets = useSafeAreaInsets();
   const tone = ORANGE;
 
   const live = useLiveAssessment({
@@ -215,51 +248,72 @@ export const SurveyScreen = (): JSX.Element => {
     code: params.code,
     studentId: params.studentId,
     revealCorrect: params.revealCorrect,
+    pacingMode: params.pacingMode,
     student: params.student,
   });
 
   const [viewer, setViewer] = useState<string | null>(null);
   const [text, setText] = useState('');
-  const [confirmExit, setConfirmExit] = useState(false);
-  const bgCountRef = useRef(0);
+  const leavingRef = useRef(false); // set when WE navigate away (goHome) so beforeRemove allows it
+  const confirmingRef = useRef(false); // a leave confirm is already open
+
+  // Keep the device screen ON for the whole live poll (see LessonScreen). Also stops the OS
+  // auto-lock that used to trip the old background-based auto-end.
+  useKeepScreenAwake(!live.completed, 'live-survey');
 
   const goHome = useCallback((): void => {
+    leavingRef.current = true;
     (navigation.getParent() as { goBack: () => void } | undefined)?.goBack();
   }, [navigation]);
 
-  // Back (top button OR system): once the poll is over just leave; while it's live, confirm first.
+  // While the poll is LIVE, confirm before leaving via the app-standard popup. Leaving does NOT end
+  // it — the student can rejoin while it's still running (no endStudentTest).
   const requestExit = useCallback((): void => {
     if (live.completed) {
       goHome();
       return;
     }
-    setConfirmExit(true);
+    if (confirmingRef.current) return;
+    confirmingRef.current = true;
+    showConfirm({
+      title: 'Leave the live poll?',
+      message:
+        "The poll is still live. You can rejoin while it's running, but you'll miss any questions asked in the meantime.",
+      confirmText: 'Leave',
+      cancelText: 'Stay',
+      destructive: true,
+      onConfirm: () => {
+        confirmingRef.current = false;
+        goHome();
+      },
+      onCancel: () => {
+        confirmingRef.current = false;
+      },
+    });
   }, [live.completed, goHome]);
 
+  // Reliably intercept ALL back navigation on native-stack — Android hardware back (the JS
+  // BackHandler doesn't win here) and, on the done screen, route it to the Dashboard rather than the
+  // module's internal pop. Our own goHome sets leavingRef so it isn't re-intercepted.
   useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (confirmExit) {
-        setConfirmExit(false);
-        return true;
+    const unsub = navigation.addListener('beforeRemove', (e) => {
+      if (leavingRef.current) return;
+      e.preventDefault();
+      if (live.completed) {
+        goHome();
+        return;
       }
       requestExit();
-      return true;
     });
-    return () => sub.remove();
-  }, [confirmExit, requestExit]);
+    return unsub;
+  }, [navigation, live.completed, goHome, requestExit]);
 
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => {
-      if (s !== 'background' && s !== 'inactive') return;
-      if (live.currentIndex <= 0 || live.completed) return;
-      bgCountRef.current += 1;
-      if (bgCountRef.current >= 2) void live.end(true, true).then(goHome);
-    });
-    return () => sub.remove();
-  }, [live, goHome]);
+  // NOTE: no background/AppState auto-end (see LessonScreen). Backgrounding / screen-lock / a
+  // network blip never ends or locks the poll — the student can always rejoin while it's live.
 
   const q = live.question;
   const hasOptions = live.options.length > 0;
+  const isLast = live.total > 0 && live.currentIndex >= live.total;
   // Option-less kinds (word-cloud / short-text): free-text answer.
   // TODO: persist the free text once the survey's Firestore text field is confirmed — for now
   // submit records participation (same as the assessment's empty answer).
@@ -282,7 +336,7 @@ export const SurveyScreen = (): JSX.Element => {
           <Text style={styles.doneTitle}>All done — thank you!</Text>
           <Text style={styles.doneDesc}>Your responses have been recorded.</Text>
         </View>
-        <View style={styles.footer}>
+        <View style={[styles.footer, { paddingBottom: insets.bottom + 18 }]}>
           <PrimaryButton label="Back to home" tone={tone} onPress={goHome} height={46} />
         </View>
       </View>
@@ -303,10 +357,9 @@ export const SurveyScreen = (): JSX.Element => {
           <Text style={styles.getReadyHint}>Get ready</Text>
         </View>
       ) : live.phase === 'waiting' || !q ? (
-        <View style={styles.center}>
-          <PulseDot size={8} color={tone.solid} />
-          <Text style={styles.waitText}>Please wait for your faculty to start…</Text>
-        </View>
+        // Only reached during the brief post-navigation load gap (the lobby enters here only after
+        // the faculty has started). Neutral loader avoids a flash of a different intermediate screen.
+        <Loader label="Starting…" />
       ) : (
         <>
           <LiveProgressBar
@@ -342,11 +395,18 @@ export const SurveyScreen = (): JSX.Element => {
                 options={live.options}
                 selectedId={live.selectedId}
                 presentationNotes={q.presentation_notes}
+                pauseLeft={live.pauseLeft}
+                isLast={isLast}
+                autoPaced={live.autoPaced}
                 onImage={setViewer}
               />
             ) : live.isSubmitted ? (
               /* Answered — options/input are replaced by the locked placeholder. */
-              <SurveyWaiting remainingSec={live.remainingSec} />
+              <SurveyWaiting
+                remainingSec={live.remainingSec}
+                pauseLeft={live.pauseLeft}
+                autoPaced={live.autoPaced}
+              />
             ) : hasOptions ? (
               <View style={{ gap: 8, marginTop: 14 }}>
                 {live.options.map((opt, i) => (
@@ -374,12 +434,16 @@ export const SurveyScreen = (): JSX.Element => {
             )}
 
             {live.phase === 'timeout' && !live.isSubmitted ? (
-              <Text style={styles.timeout}>Time&apos;s up — waiting for the next question.</Text>
+              <Text style={styles.timeout}>
+                {live.pauseLeft != null && live.pauseLeft > 0
+                  ? `Time’s up · next question in ${mmss(live.pauseLeft)}`
+                  : 'Time’s up — waiting for the next question.'}
+              </Text>
             ) : null}
           </KeyboardAwareScrollView>
 
           {!live.isSubmitted && !live.isReveal && live.phase !== 'timeout' ? (
-            <View style={styles.footer}>
+            <View style={[styles.footer, { paddingBottom: insets.bottom + 18 }]}>
               <PrimaryButton
                 label="Submit"
                 tone={tone}
@@ -393,15 +457,6 @@ export const SurveyScreen = (): JSX.Element => {
       )}
 
       {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
-
-      <LeaveLiveSheet
-        visible={confirmExit}
-        title="Leave the live poll?"
-        message="The poll is still live. If you leave now, you won't be able to respond to the remaining questions."
-        leaveLabel="Leave poll"
-        onLeave={goHome}
-        onStay={() => setConfirmExit(false)}
-      />
     </View>
   );
 };
@@ -415,7 +470,6 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 24,
   },
-  waitText: { fontFamily: FONTS.sans, fontSize: 13.5, color: T.muted, textAlign: 'center' },
   // get-ready interstitial ("Question N starts in… / <count> / Get ready")
   getReadyBox: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
   getReadyNum: { fontFamily: FONTS.serif, fontSize: 72, lineHeight: 78 },

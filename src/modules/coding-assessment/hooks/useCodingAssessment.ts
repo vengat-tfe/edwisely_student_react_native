@@ -32,6 +32,14 @@ export const useCodingAssessmentDetail = (id: string) =>
     enabled: Boolean(id),
     retry: false,
     meta: { silent: true },
+    // getTestDetails/getTestProblems (API 1+2) are reused by Test/Result/ResultProblem
+    // from cache without an implicit background refetch (see MODULE_OVERVIEW.md) —
+    // getTestDetails counts toward the student's attempt limit server-side, so those
+    // screens re-mounting the same query must NOT silently refire it. Instructions is
+    // the only screen that deliberately refreshes this query — via an explicit
+    // `invalidateQueries` on focus (see CodingAssessmentInstructionsScreen), not this
+    // staleTime — so every genuine re-entry from Activity Wall still gets fresh data.
+    staleTime: Infinity,
   });
 
 export const useCodingAssessmentResult = (testId: string) =>

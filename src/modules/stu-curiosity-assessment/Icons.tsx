@@ -90,6 +90,7 @@ export const Icon = {
       {s('M12 11v5M12 8h.01', c, sw)}
     </>
   )),
+  shield: make((c, sw) => <>{s('M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z', c, sw)}</>),
   helpCircle: make((c, sw) => (
     <>
       <Circle cx={12} cy={12} r={9} stroke={c} strokeWidth={sw} />

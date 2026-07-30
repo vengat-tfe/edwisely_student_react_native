@@ -17,6 +17,10 @@ export interface FeatureFlags {
   biometricLogin: boolean;
   /** Show the offline banner from useNetwork. */
   offlineBanner: boolean;
+  /** Brand DEFAULT for the attendance feature. The runtime API (dashboard stats
+   *  `attendance_enabled`) overrides this; this value is the fallback before/without the API.
+   *  Resolve + read via `useFeature('attendance')`. */
+  needAttendance: boolean;
   /** Open module ids gate further flags as the product grows. */
   [flag: string]: boolean;
 }

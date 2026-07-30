@@ -37,6 +37,129 @@ export const prRelDue = (iso: string): string => {
   return `in ${days} days`;
 };
 
+// ── list-card footer ──────────────────────────────────────────────────────────
+// One line on every project card, derived ONLY from: start_time, end_time +
+// late_buffer, next_checkpoint, and the submitted/graded counts. The rule that
+// keeps it meaningful: a checkpoint deadline is shown whenever one is still
+// pending; the PROJECT's closing date is shown only once `next_checkpoint` is
+// null (nothing left to submit).
+const MS_H = 36e5;
+const MS_D = 864e5;
+
+const timeOf = (t: number): string => {
+  const d = new Date(t);
+  let h = d.getHours();
+  const ap = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return `${h}:${String(d.getMinutes()).padStart(2, '0')} ${ap}`;
+};
+const dayOf = (t: number): string => {
+  const d = new Date(t);
+  return `${d.getDate()} ${MON[d.getMonth()]}`;
+};
+/** Calendar-day difference (not raw hours) so "today"/"tomorrow" match the date the
+ *  student sees — 11 PM tonight vs 1 AM tomorrow is 2h apart but a day apart. */
+const dayDiff = (t: number): number => {
+  const midnight = (x: number): number => new Date(x).setHours(0, 0, 0, 0);
+  return Math.round((midnight(t) - midnight(Date.now())) / MS_D);
+};
+
+export type FooterTone = 'muted' | 'primary' | 'warn' | 'danger' | 'success';
+export interface CardFooter {
+  text: string;
+  tone: FooterTone;
+  icon: 'clock' | 'check' | 'alert';
+}
+
+export const prCardFooter = (p: Project): CardFooter => {
+  const now = Date.now();
+  const t = p.timeline;
+  const start = new Date(t?.startISO ?? '').getTime();
+  const end = new Date(t?.endISO ?? '').getTime();
+  const buffer = Math.max(0, t?.bufferDays ?? 0);
+  const projEnd = Number.isNaN(end) ? NaN : end + buffer * MS_D;
+
+  const total = p.steps.length;
+  const submitted =
+    p.stepsCompleted ??
+    p.steps.filter((s) => s.sub?.state === 'submitted' || s.sub?.state === 'graded').length;
+  const graded = p.stepsGraded ?? p.steps.filter((s) => s.sub?.state === 'graded').length;
+
+  // 1 — hasn't opened yet.
+  if (!Number.isNaN(start) && now < start)
+    return { text: `Starts ${prFmtDate(t.startISO)}`, tone: 'muted', icon: 'clock' };
+
+  // 2–4 — closed (API CLOSED, or past end_time + buffer).
+  if (prDerive(p) === 'closed') {
+    if (total > 0 && graded >= total)
+      return {
+        text: `Graded · ${graded}/${total} checkpoint${total === 1 ? '' : 's'}`,
+        tone: 'success',
+        icon: 'check',
+      };
+    if (submitted > 0)
+      return { text: `Closed · ${submitted}/${total} submitted`, tone: 'muted', icon: 'check' };
+    return { text: 'Closed · no submissions', tone: 'muted', icon: 'check' };
+  }
+
+  // 5–9 — a checkpoint is still pending: its deadline wins over the project's.
+  const nx = p.nextCheckpoint;
+  const due = nx ? new Date(nx.dueISO).getTime() : NaN;
+  if (nx && !Number.isNaN(due)) {
+    // Always "Checkpoint <order>" — faculty-authored titles are arbitrary ("C1",
+    // "Final doc"), so the position reads more clearly on a one-line card footer.
+    const label = `Checkpoint ${nx.order}`;
+    if (now <= due) {
+      const left = due - now;
+      if (left <= MS_H) {
+        const m = Math.max(1, Math.round(left / 6e4));
+        return { text: `${label} · due in ${m} min`, tone: 'warn', icon: 'clock' };
+      }
+      const dd = dayDiff(due);
+      if (dd <= 0)
+        return { text: `${label} · due today, ${timeOf(due)}`, tone: 'warn', icon: 'clock' };
+      if (dd === 1) return { text: `${label} · due tomorrow`, tone: 'warn', icon: 'clock' };
+      return { text: `${label} · due in ${dd} days`, tone: 'primary', icon: 'clock' };
+    }
+    // Overdue but the late buffer is still open → late submission is possible. The buffer
+    // reaches the LAST checkpoint only, so an earlier one goes straight to "missed".
+    const nxBuffered = buffer > 0 && total > 0 && nx.order >= total;
+    const cpEnd = due + (nxBuffered ? buffer : 0) * MS_D;
+    if (nxBuffered && now <= cpEnd) {
+      const pen = t?.penaltyPctPerDay ?? 0;
+      return {
+        text:
+          pen > 0
+            ? `${label} late · submit by ${dayOf(cpEnd)} (−${pen}%/day)`
+            : `${label} late · submit by ${dayOf(cpEnd)}`,
+        tone: 'danger',
+        icon: 'alert',
+      };
+    }
+    // Window gone. The API still reports it as next, so name it rather than silently
+    // jumping to the project deadline.
+    return { text: `${label} missed`, tone: 'danger', icon: 'alert' };
+  }
+
+  // 10–12 — the API reports nothing pending: fall back to the project's own closing date.
+  // "All checkpoints submitted" is claimed ONLY when the counts agree. When they don't
+  // (next_checkpoint is null but submitted < total — seen when the backend omits it), the
+  // card states just the project deadline rather than asserting nothing is left to do.
+  const allDone = total > 0 && submitted >= total;
+  if (Number.isNaN(projEnd))
+    return allDone
+      ? { text: 'All checkpoints submitted', tone: 'muted', icon: 'check' }
+      : { text: `${submitted}/${total} submitted`, tone: 'muted', icon: 'clock' };
+
+  const dd = dayDiff(projEnd);
+  if (dd <= 0)
+    return { text: `Project closes today · ${timeOf(projEnd)}`, tone: 'warn', icon: 'clock' };
+  const closes = dd === 1 ? 'closes tomorrow' : `closes in ${dd} days`;
+  return allDone
+    ? { text: `All checkpoints submitted · ${closes}`, tone: 'muted', icon: 'check' }
+    : { text: `Project ${closes}`, tone: 'muted', icon: 'clock' };
+};
+
 // Program/section are not in the projects API — shown in the List hero as a label.
 export const STUDENT = {
   program: 'B.Tech · Computer Science',
@@ -105,21 +228,43 @@ export const prStatusMeta = (st: ProjDerived): StatusMeta => {
   }
 };
 
-/** A checkpoint's effective submission deadline = its OWN due_date + the project's
- *  late-buffer days (buffer 0 → the due_date itself). e.g. due 2 Jul 16:35 with buffer 2
- *  → 4 Jul 16:35. NaN when the checkpoint has no valid due date (→ treated as no deadline). */
-export const prStepDeadline = (p: Project, step: Step): number => {
-  const due = new Date(step.dueISO).getTime();
-  if (Number.isNaN(due)) return NaN;
-  return due + Math.max(0, p.timeline?.bufferDays ?? 0) * 864e5;
+/** Does THIS checkpoint get the project's late buffer?
+ *
+ *  Faculty configures one project-level buffer, and it applies to the LAST checkpoint only
+ *  — the project's finish line. Every earlier checkpoint closes exactly at its own
+ *  due_date, gated or not. (Previously the buffer extended every checkpoint, which let
+ *  students submit checkpoint 1 days after its deadline.) */
+export const prStepHasBuffer = (p: Project, steps: Step[], i: number): boolean => {
+  if ((p.timeline?.bufferDays ?? 0) <= 0) return false;
+  if (!steps[i]) return false;
+  return i === steps.length - 1;
 };
 
-/** True once a checkpoint can no longer be submitted because its OWN window
- *  (due_date + late-buffer) has elapsed — independent of the project-level window. */
-export const prStepClosed = (p: Project, step: Step): boolean => {
-  const dl = prStepDeadline(p, step);
+/** Buffer days that actually apply to this checkpoint (0 when it isn't gated/last). */
+export const prStepBufferDays = (p: Project, steps: Step[], i: number): number =>
+  prStepHasBuffer(p, steps, i) ? Math.max(0, p.timeline?.bufferDays ?? 0) : 0;
+
+/** A checkpoint's effective submission deadline = its OWN due_date + the buffer days that
+ *  apply to IT (see prStepHasBuffer). NaN when it has no valid due date (→ no deadline). */
+export const prStepDeadline = (p: Project, steps: Step[], i: number): number => {
+  const st = steps[i];
+  const due = st ? new Date(st.dueISO).getTime() : NaN;
+  if (Number.isNaN(due)) return NaN;
+  return due + prStepBufferDays(p, steps, i) * 864e5;
+};
+
+/** True once a checkpoint can no longer be submitted because its OWN window has elapsed —
+ *  independent of the project-level window. */
+export const prStepClosed = (p: Project, steps: Step[], i: number): boolean => {
+  const dl = prStepDeadline(p, steps, i);
   return !Number.isNaN(dl) && Date.now() > dl;
 };
+
+/** Scope note for the project tile's "Late buffer" line — states that the buffer reaches
+ *  the last checkpoint only, so a student never assumes it covers every deadline. Null on a
+ *  single-checkpoint project (that one IS the last — nothing to disambiguate). */
+export const prBufferScopeNote = (p: Project): string | null =>
+  (p.timeline?.bufferDays ?? 0) > 0 && (p.steps?.length ?? 0) > 1 ? 'last checkpoint only' : null;
 
 export const prStepAvail = (p: Project, steps: Step[], i: number): StepAvail => {
   const st = steps[i];
@@ -129,9 +274,9 @@ export const prStepAvail = (p: Project, steps: Step[], i: number): StepAvail => 
   // Whole project closed (past its buffered end_time, or API CLOSED) → no more submission.
   if (prDerive(p) === 'closed') return 'closed';
   // This checkpoint's OWN window has elapsed → closed, even while the project is still
-  // active. Window = due_date + late-buffer days (buffer 0 → the due_date itself). e.g.
-  // Check 1 due 2 Jul 16:35 with buffer 0 is submittable only until 16:35.
-  if (st && prStepClosed(p, st)) return 'closed';
+  // active. Window = due_date + the buffer days that apply to IT — so anything before the
+  // last checkpoint closes exactly at its due_date, regardless of the project buffer.
+  if (st && prStepClosed(p, steps, i)) return 'closed';
   // A GATED earlier checkpoint blocks this one. If that gated checkpoint's own window has
   // ALSO elapsed without a submission, its gate can never be satisfied → every checkpoint
   // after it is permanently closed too. Otherwise this one is only locked until the gated
@@ -139,7 +284,7 @@ export const prStepAvail = (p: Project, steps: Step[], i: number): StepAvail => 
   for (let k = 0; k < i; k++) {
     const sk = steps[k];
     if (sk?.gate && sk.sub?.state !== 'graded') {
-      if (sk.sub?.state !== 'submitted' && prStepClosed(p, sk)) return 'closed';
+      if (sk.sub?.state !== 'submitted' && prStepClosed(p, steps, k)) return 'closed';
       return 'locked';
     }
   }
@@ -179,8 +324,10 @@ export const prClosedMsg = (p: Project, steps: Step[], i: number): string => {
   if (prDerive(p) === 'closed')
     return 'This project has closed — submissions are no longer accepted.';
   const st = steps[i];
-  if (st && prStepClosed(p, st)) {
-    const buf = p.timeline?.bufferDays ?? 0;
+  if (st && prStepClosed(p, steps, i)) {
+    // Only mention the buffer when it actually applied to THIS checkpoint — otherwise the
+    // message would explain an extension the student never had.
+    const buf = prStepBufferDays(p, steps, i);
     return buf > 0
       ? `Submission window closed — this checkpoint was due ${prFmtDate(st.dueISO)} with a ${buf}-day late buffer.`
       : `Submission window closed — this checkpoint was due ${prFmtDate(st.dueISO)}.`;
@@ -191,7 +338,7 @@ export const prClosedMsg = (p: Project, steps: Step[], i: number): string => {
       sk?.gate &&
       sk.sub?.state !== 'graded' &&
       sk.sub?.state !== 'submitted' &&
-      prStepClosed(p, sk)
+      prStepClosed(p, steps, k)
     )
       return `Locked — the gated checkpoint “${sk.title}” closed without a submission, so the later checkpoints can no longer be submitted.`;
   }

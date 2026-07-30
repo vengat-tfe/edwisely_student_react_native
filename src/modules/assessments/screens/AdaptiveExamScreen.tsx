@@ -10,6 +10,8 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ErrorState, Loader, Touchable } from '@core/components';
+import { useKeepScreenAwake } from '@core/hooks';
+import { ensureOnline } from '@core/utils';
 
 import { Bar, PrimaryButton } from '../components';
 import { Icon } from '../Icons';
@@ -23,6 +25,10 @@ export const AdaptiveExamScreen = (): JSX.Element => {
   const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'AdaptiveExam'>>();
   const insets = useSafeAreaInsets();
   const tone = TEAL;
+
+  // Screen stays ON for the whole exam — the display must never dim/lock mid-question.
+  // Released on unmount (submit / exit) → normal auto-lock returns.
+  useKeepScreenAwake(true, 'adaptive-exam');
 
   const testId = params?.testId ?? 0;
   const runner = useAdaptiveRunner(testId);
@@ -83,6 +89,9 @@ export const AdaptiveExamScreen = (): JSX.Element => {
 
   const onPrimary = (): void => {
     if (runner.advancing || runner.submitting) return;
+    // Offline guard: bail cleanly before the submit/advance action (shows the shared
+    // "No internet" alert). If offline the api seam would reject anyway — this avoids the flash.
+    if (!ensureOnline()) return;
     if (runner.noMore) void submitFinal('manual');
     else void runner.advance(sel != null ? [sel] : []);
   };

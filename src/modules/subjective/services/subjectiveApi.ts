@@ -153,7 +153,8 @@ export const subjectiveApi = {
     api.post(
       '/questionnaireSubjective/updateSubjectiveTimespent',
       toForm({ questionnaire_id: questionnaireId, question_id: questionId, timetaken }),
-      { headers: FORM_HEADERS },
+      // Fire-and-forget telemetry — never let its 401 log the student out mid-exam.
+      { headers: FORM_HEADERS, skipAuthLogout: true },
     ),
 
   // 6. POST submitSubjectiveTestQuestion → per-Q answer + optional files. 60s
@@ -209,16 +210,21 @@ export const subjectiveApi = {
       { params: { test_id: testId } },
     ),
 
-  // 10. POST recordProctorAction → log one proctoring event (tab_switch /
-  //     full_screen). The body returns cumulative counts (vs tab_switch_threshold).
+  // 10. POST recordProctorAction → log one proctoring event (tab_switch / full_screen),
+  //     linked to its canonical proctoring_events row via proctor_event_id (now REQUIRED —
+  //     resolved from the getSubjectiveTest catalog by event_code, never hardcoded). The
+  //     body returns cumulative counts (vs tab_switch_threshold).
   recordProctorAction: (
     questionnaireId: number,
     action: ProctorAction,
+    proctorEventId: number,
   ): Promise<SubjectiveEnvelope<ProctorActionResult>> =>
     api.post<SubjectiveEnvelope<ProctorActionResult>>(
       '/questionnaireSubjective/recordProctorAction',
-      toForm({ questionnaire_id: questionnaireId, action }),
-      { headers: FORM_HEADERS },
+      toForm({ questionnaire_id: questionnaireId, action, proctor_event_id: proctorEventId }),
+      // Background telemetry — a persistent 401 fails this call only; it must never run the
+      // global logout seam and end the student's exam session.
+      { headers: FORM_HEADERS, skipAuthLogout: true },
     ),
 
   // 11. GET getActivityWallDataByType → the student's subjective tests (activity

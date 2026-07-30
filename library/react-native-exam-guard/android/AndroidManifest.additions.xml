@@ -1,0 +1,85 @@
+<!--
+  AndroidManifest.xml additions required for react-native-exam-guard
+  Add these to your app's AndroidManifest.xml
+
+  NOTE (Edwisely vendored copy): these entries are AUTO-MERGED via this module's
+  src/main/AndroidManifest.xml — you do NOT need to copy them by hand. That merged
+  manifest also declares the ExamGuardAdminReceiver <receiver> (device-admin / kiosk),
+  which the upstream reference omits. Keep both in sync when re-vendoring.
+-->
+
+<!-- Device-Admin receiver backing kiosk lockdown (kiosk / isDeviceAdminActive). -->
+<receiver android:name="com.examguard.ExamGuardAdminReceiver"
+    android:permission="android.permission.BIND_DEVICE_ADMIN"
+    android:exported="true">
+    <meta-data android:name="android.app.device_admin" android:resource="@xml/device_admin" />
+    <intent-filter>
+        <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+    </intent-filter>
+</receiver>
+
+<!-- Required permissions — each one maps to a specific guard, see README.md -->
+<uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+    tools:ignore="ProtectedPermissions" />
+<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+<uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
+<uses-permission android:name="android.permission.READ_PHONE_STATE" />
+<uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+
+<!--
+  Required for CallDetectionGuard's auto-reject-incoming-calls feature.
+  Add this <service> block inside your app's <application> tag — it lets the
+  OS bind ExamGuardCallScreeningService once the user grants the "Caller ID &
+  spam app" role (see ExamGuardNative.requestCallScreeningRole(), API 29+).
+  Without this declaration, the role can still be granted but no service will
+  ever be bound to act on it, so incoming calls will not be auto-rejected —
+  detection (PHONE_CALL_DETECTED, ringer silencing) is unaffected either way.
+-->
+<!-- 🚫 DISABLED (Play/regular-use risk) — see src/main/AndroidManifest.xml. Auto-reject needs
+     it; detection + silencing don't. Kept commented per decision to remove fully later.
+<service android:name="com.examguard.ExamGuardCallScreeningService"
+    android:permission="android.permission.BIND_SCREENING_SERVICE"
+    android:exported="true">
+    <intent-filter>
+        <action android:name="android.telecom.CallScreeningService" />
+    </intent-filter>
+</service>
+-->
+
+<!--
+  NOTE: NetworkMonitorGuard only intercepts AI-domain calls made from inside
+  this app's JS layer (via fetch/XHR patching). There is no native/VPN-level
+  network interception in this version — a VpnService that inspects
+  system-wide traffic is NOT implemented, so no VPN-related manifest entries
+  or permissions are required.
+-->
+
+<!--
+  NOTE: PACKAGE_USAGE_STATS requires a special grant.
+  Direct the user to Settings > Security > Apps with Usage Access
+  and have them grant your app permission before starting the exam.
+
+  You can check with:
+    AppOpsManager appOps = (AppOpsManager) context.getSystemService(APP_OPS_SERVICE);
+    int mode = appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                                      Process.myUid(), context.getPackageName());
+    boolean granted = mode == AppOpsManager.MODE_ALLOWED;
+-->
+
+<!--
+  NOTE: READ_PHONE_STATE is a dangerous runtime permission — CallDetectionGuard
+  will silently do nothing on Android until your app requests it at runtime
+  (e.g. via PermissionsAndroid.request), same as any other dangerous permission.
+  Without it, ExamGuardNative.startCallMonitor() catches the SecurityException
+  and no-ops.
+
+  NOTE: ACCESS_NOTIFICATION_POLICY only unlocks full ringer silencing
+  (RINGER_MODE_SILENT). It requires the user to manually grant "Do Not Disturb
+  access" via Settings > Apps > Special app access > Do Not Disturb access —
+  there is no runtime prompt for it. Use
+  ExamGuardNative.requestNotificationPolicyAccess() to jump straight to that
+  settings screen, and ExamGuardNative.isNotificationPolicyAccessGranted() to
+  check first. Without this grant, an incoming call still gets silenced down
+  to RINGER_MODE_VIBRATE automatically (no extra permission needed for that
+  fallback) — DND access is what's needed to reach true silent.
+-->

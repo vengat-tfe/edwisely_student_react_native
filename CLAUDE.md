@@ -34,6 +34,9 @@ White-label Expo + TypeScript (strict) React Native foundation. See:
 - `LOCAL_BUILD.md` — local Android build & release runbook
 - `CONVENTIONS.md` — the rules every feature module follows
 - `MODULE_PROMPT.md` — paste-in prompt for generating a module
+- `FIREBASE.md` — Firebase console setup + the `@core/firebase` seam usage
+- `EXAM_GUARD.md` — the exam-lockdown library (`react-native-exam-guard`): what it does,
+  how it's vendored + autolinked, and how to use `runPreFlightCheck` / `<ExamSessionGuard>`
 
 Architecture in one line: `core/` (shared toolbox, owner-reviewed) + `modules/`
 (one folder per feature, single-owner); server state via TanStack Query, client
@@ -247,6 +250,30 @@ in `RootNavigator` (`useRealtimeLifecycle`) off "authenticated + foreground" —
 - **`casestudy` stays on `socket.io-client`** (different backend) — only `centrifuge` is banned.
 - Missing a client method? EXTEND the seam (`types.ts` interface → `client.ts`), don't reach around it.
 - Pure-JS dep (no native) → JS-only change, no rebuild. Full contract + usage: **`REALTIME.md`**.
+
+## Exam Guard — go through the `react-native-exam-guard` library, READ `EXAM_GUARD.md` first
+
+Exam lockdown / proctoring (screenshot block, kiosk, pre-flight device checks, violation
+monitoring) is ONE vendored native library at `library/react-native-exam-guard`, consumed via
+its **public API** (`import { … } from 'react-native-exam-guard'`). **Before doing ANY
+exam-guard work — using it in a screen, changing the library, debugging the native module,
+touching the pre-flight/kiosk/Device-Admin flow — you MUST read `EXAM_GUARD.md`.** It is the
+single source of truth for what it does per-platform, how it's wired, and how to use/compile it.
+
+Non-negotiables (full detail + code in `EXAM_GUARD.md`):
+
+- **Use the public API only** — `runPreFlightCheck()` to gate entry, `<ExamSessionGuard examId
+candidateId config>` around the exam UI, `useExamSession()` for violations, `requestExamAdmin()`
+  to grant the lockdown permission. **NEVER reach into `NativeModules.ExamGuardNative` from a
+  screen** — if a native method isn't exposed, add it to the library's public API + rebuild `dist`.
+- **Autolinking only** — the library autolinks (Android `ExamGuardPackage` + its own
+  `AndroidManifest.xml` merge; iOS podspec). ⛔ **Never enable `plugins/withExamGuard.js`** (manual
+  linker → double-registration build failure).
+- **Cross-platform is asymmetric** — Android kiosk/grant is programmatic (Device Admin); iOS
+  lockdown is **Guided Access**, user-enabled (instruction + check only). Handle both.
+- **`dist/` is what ships**, not `src/`. Editing the library `src/` → rebuild `dist/index.js`
+  (esbuild) AND hand-update `dist/index.d.ts`. Native/manifest/gradle changes → `prebuild --clean`
+  - rebuild. Keep the vendored copy in sync with its reference/canonical copies.
 
 ## Loading states — `<Loader>` by default, `Skeleton` for known layouts
 

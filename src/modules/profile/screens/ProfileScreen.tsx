@@ -23,7 +23,8 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 
 import { Skeleton, Touchable } from '@core/components';
-import { showAlert, showToast } from '@core/utils';
+import { useFeature } from '@core/hooks';
+import { ensureOnline, showAlert, showToast } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 
@@ -52,6 +53,7 @@ import {
   useAddVideoResume,
   useDeleteResume,
   useAllLanguages,
+  useAllSkills,
   useDeleteVideoResume,
   useGenerateResume,
   useUpdateResumeStatus,
@@ -60,14 +62,17 @@ import {
   useResumeTemplates,
   useSaveProfile,
   useSaveSections,
-  useUpdateEmail,
+  useSendPersonalEmailOtp,
+  useUpdateAltMobile,
   useUpdateMobile,
   useUpdateProfilePic,
   useUpdateResume,
   useUploadDocument,
+  useVerifyAltMobileOtp,
   useVerifyMobileOtp,
+  useVerifyPersonalEmailOtp,
 } from '../hooks/useProfile';
-import { AnchorContext, type AnchorRegistry } from '../anchor';
+import { AnchorContext, useAnchor, type AnchorRegistry } from '../anchor';
 import { Icon, type IconProps } from '../Icons';
 import {
   FONTS,
@@ -336,17 +341,32 @@ const HeroBg = ({ width, height }: { width: number; height: number }): JSX.Eleme
 export const ProfileScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
+  const attendanceOn = useFeature('attendance');
   const { data, isFetching } = useProfile();
   const { data: allLangs } = useAllLanguages();
   const languageOptions = useMemo<string[]>(
     () => (allLangs ?? []).map((l: { id: number; name: string }) => l.name),
     [allLangs],
   );
+  // Master skills → the distinct category list + skill names grouped by category, for the
+  // Skills editor's Category dropdown and its category-filtered Skill dropdown.
+  const { data: allSkills } = useAllSkills();
+  const { skillCategories, skillsByCategory } = useMemo(() => {
+    const byCat: Record<string, string[]> = {};
+    (allSkills ?? []).forEach((s: { id: number; name: string; category?: string }) => {
+      const cat = (s.category || 'Other').trim();
+      (byCat[cat] ??= []).push(s.name);
+    });
+    return { skillCategories: Object.keys(byCat).sort(), skillsByCategory: byCat };
+  }, [allSkills]);
   const session = useAppSelector(selectAuthProfile); // name + roll available pre-fetch
   const saveMut = useSaveProfile();
   const mobileMut = useUpdateMobile();
   const otpMut = useVerifyMobileOtp();
-  const emailMut = useUpdateEmail();
+  const emailOtpMut = useSendPersonalEmailOtp();
+  const verifyEmailOtpMut = useVerifyPersonalEmailOtp();
+  const altMobileMut = useUpdateAltMobile();
+  const verifyAltOtpMut = useVerifyAltMobileOtp();
   const sectionsMut = useSaveSections();
   const uploadDocMut = useUploadDocument();
   const addVideoMut = useAddVideoResume();
@@ -413,7 +433,7 @@ export const ProfileScreen = (): JSX.Element => {
     type: string;
   } | null>(null);
   const [otp, setOtp] = useState<{
-    field: 'personalEmail' | 'phone';
+    field: 'personalEmail' | 'phone' | 'altPhone';
     channel: 'sms' | 'email';
     target: string;
   } | null>(null);
@@ -487,6 +507,20 @@ export const ProfileScreen = (): JSX.Element => {
     else navigation.goBack();
   };
 
+  // Open a profile link (GitHub/LinkedIn/Portfolio) in the in-app WebView — the same
+  // 'WebView' root route the login screen uses for Terms/Privacy. Prefixes https:// when
+  // the stored value omits a scheme, and blocks + alerts when offline.
+  const openWeb = (title: string, url: string): void => {
+    const trimmed = (url ?? '').trim();
+    if (!trimmed) return;
+    if (!ensureOnline()) return;
+    const full = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const root = navigation.getParent() as
+      | { navigate: (name: string, params: { title: string; url: string }) => void }
+      | undefined;
+    root?.navigate('WebView', { title, url: full });
+  };
+
   const set = (path: string, val: unknown): void =>
     setDraft((d) => (d ? setPath(d, path, val) : d));
   const addItem = (path: string, blank: unknown): void =>
@@ -543,10 +577,13 @@ export const ProfileScreen = (): JSX.Element => {
       // (a locked field showing a validation error the user can't fix is confusing).
       if (!draft.contact.personalEmailVerified)
         add('contact.personalEmail', MVAL.emailOpt(draft.contact.personalEmail));
-      if (!draft.contact.phoneVerified) add('contact.phone', MVAL.phone(draft.contact.phone));
+      // Primary phone is read-only in the form (see Contact card) — no validation needed.
+      add('contact.altPhone', MVAL.phoneOpt(draft.contact.altPhone));
       draft.guardians.forEach((g, i) => {
-        add(`guardians.${i}.name`, MVAL.required(g.name));
+        // Guardians are OPTIONAL — never require a name (empty slots must save fine).
+        // Only validate the format of a phone/email the user actually typed.
         add(`guardians.${i}.phone`, MVAL.phoneOpt(g.phone));
+        add(`guardians.${i}.email`, MVAL.emailOpt(g.email ?? ''));
       });
       // a chosen language must have a proficiency level (no silent default).
       draft.personal.languages.forEach((l, i) => {
@@ -558,9 +595,12 @@ export const ProfileScreen = (): JSX.Element => {
       draft.education.forEach((ed, i) => {
         add(`education.${i}.institution`, MVAL.required(ed.institution));
         add(`education.${i}.detail`, MVAL.required(ed.detail));
-        add(`education.${i}.meta`, MVAL.gradeOpt(ed.meta));
-        add(`education.${i}.from`, futureDateError(ed.from));
-        add(`education.${i}.to`, futureDateError(ed.to) ?? dateRangeError(ed.from, ed.to));
+        add(`education.${i}.meta`, MVAL.required(ed.meta) ?? MVAL.gradeOpt(ed.meta));
+        add(`education.${i}.from`, MVAL.required(ed.from) ?? futureDateError(ed.from));
+        add(
+          `education.${i}.to`,
+          MVAL.required(ed.to) ?? futureDateError(ed.to) ?? dateRangeError(ed.from, ed.to),
+        );
       });
     }
     if (tab === 'work') {
@@ -572,13 +612,22 @@ export const ProfileScreen = (): JSX.Element => {
       );
       draft.experience.forEach((ex, i) => {
         add(`experience.${i}.role`, MVAL.required(ex.role));
-        add(`experience.${i}.org`, MVAL.required(ex.org));
-        add(`experience.${i}.from`, futureDateError(ex.from));
-        add(`experience.${i}.to`, futureDateError(ex.to) ?? dateRangeError(ex.from, ex.to));
+        add(`experience.${i}.location`, MVAL.required(ex.location));
+        add(`experience.${i}.type`, MVAL.required(ex.type));
+        add(`experience.${i}.from`, MVAL.required(ex.from) ?? futureDateError(ex.from));
+        add(
+          `experience.${i}.to`,
+          MVAL.required(ex.to) ?? futureDateError(ex.to) ?? dateRangeError(ex.from, ex.to),
+        );
+        // Highlights are mandatory — need at least one non-empty highlight.
+        if (!ex.bullets.some((b) => b.trim()))
+          add(`experience.${i}.bullets`, 'Add at least one highlight');
       });
       draft.projects.forEach((p, i) => {
         add(`projects.${i}.name`, MVAL.required(p.name));
         add(`projects.${i}.link`, MVAL.url(p.link));
+        if (!p.bullets.some((b) => b.trim()))
+          add(`projects.${i}.bullets`, 'Add at least one highlight');
       });
     }
     if (tab === 'skills') {
@@ -599,18 +648,25 @@ export const ProfileScreen = (): JSX.Element => {
     if (tab === 'awards') {
       draft.achievements.awards.forEach((a, i) => {
         add(`awards.${i}.title`, MVAL.required(a.title));
+        add(`awards.${i}.org`, MVAL.required(a.org));
+        add(`awards.${i}.level`, MVAL.required(a.level));
+        add(`awards.${i}.category`, MVAL.required(a.category));
         add(`awards.${i}.year`, MVAL.year(a.year));
       });
       draft.achievements.certifications.forEach((c, i) => {
         add(`certs.${i}.name`, MVAL.required(c.name));
-        add(`certs.${i}.when`, futureDateError(c.when));
+        add(`certs.${i}.issuer`, MVAL.required(c.issuer));
+        add(`certs.${i}.when`, MVAL.required(c.when) ?? futureDateError(c.when));
       });
       draft.achievements.activities.forEach((a, i) => {
         add(`act.${i}.name`, MVAL.required(a.name));
-        add(`achievements.activities.${i}.from`, futureDateError(a.from));
+        add(`act.${i}.role`, MVAL.required(a.role));
+        add(`act.${i}.org`, MVAL.required(a.org));
+        add(`act.${i}.desc`, MVAL.required(a.desc));
+        add(`achievements.activities.${i}.from`, MVAL.required(a.from) ?? futureDateError(a.from));
         add(
           `achievements.activities.${i}.to`,
-          futureDateError(a.to) ?? dateRangeError(a.from, a.to),
+          MVAL.required(a.to) ?? futureDateError(a.to) ?? dateRangeError(a.from, a.to),
         );
       });
     }
@@ -623,11 +679,14 @@ export const ProfileScreen = (): JSX.Element => {
   // top-to-bottom validation order, so the first key is the topmost error. Deferred a frame so
   // the just-shown error rows have laid out.
   const scrollToFirstError = (): void => {
-    const firstKey = Object.keys(errs)[0];
-    if (!firstKey) return;
+    const keys = Object.keys(errs);
+    if (!keys.length) return;
     requestAnimationFrame(() => {
-      const node = fieldRefs.current[firstKey];
       const scrollNode = scrollBodyRef.current;
+      // Scroll to the FIRST error that has a registered node. Skipping unregistered keys
+      // means an error whose field didn't register an anchor (e.g. an older field) never
+      // swallows the scroll — the next registered error is used instead.
+      const node = keys.map((k) => fieldRefs.current[k]).find(Boolean);
       if (!node || !scrollNode) return;
       // Pass the scroll body's ref (native component), NOT a findNodeHandle number — the New
       // Architecture's measureLayout rejects a numeric handle.
@@ -653,8 +712,10 @@ export const ProfileScreen = (): JSX.Element => {
     const emailChanged =
       String(np.contact.personalEmail || '') !== String(P.contact.personalEmail || '');
     const phoneChanged = mDigits10(np.contact.phone) !== mDigits10(P.contact.phone);
+    const altPhoneChanged = mDigits10(np.contact.altPhone) !== mDigits10(P.contact.altPhone);
     if (emailChanged) np.contact.personalEmailVerified = false;
     if (phoneChanged) np.contact.phoneVerified = false;
+    if (altPhoneChanged) np.contact.altPhoneVerified = false;
     np.contact.phone = mFmtPhone(np.contact.phone) || np.contact.phone;
     np.guardians = np.guardians.map((g) => ({
       ...g,
@@ -693,7 +754,9 @@ export const ProfileScreen = (): JSX.Element => {
     setTriedSave(false);
     // Mobile/email are NOT part of updateProfile — they have their own OTP/link flow.
     if (phoneChanged) void startMobileVerify(np.contact.phone);
-    if (emailChanged) void startEmailVerify(np.contact.personalEmail);
+    else if (emailChanged) void startEmailVerify(np.contact.personalEmail);
+    else if (altPhoneChanged && np.contact.altPhone.trim())
+      void startAltMobileVerify(np.contact.altPhone);
   };
   const cancel = (): void => {
     // Discard a video added this session but not saved — delete it from the server.
@@ -706,8 +769,8 @@ export const ProfileScreen = (): JSX.Element => {
     setTriedSave(false);
   };
 
-  // Mobile = updateMobile (sends OTP to the number) → OTP sheet → otpVerify.
-  // Email = updateEmail (sends a verification LINK; no in-app OTP step).
+  // Mobile / personal email / alternate mobile each trigger their own V3 OTP endpoint,
+  // then share the same in-app OTP sheet. (Personal email now uses an OTP, not a link.)
   const startMobileVerify = async (mobile: string): Promise<void> => {
     const m = mDigits10(mobile);
     if (m.length < 10) return;
@@ -722,15 +785,26 @@ export const ProfileScreen = (): JSX.Element => {
     const e = String(email || '').trim();
     if (!e) return;
     try {
-      await emailMut.mutateAsync(e);
-      showToast(`Verification link sent to ${e}`);
+      await emailOtpMut.mutateAsync(e);
+      setOtp({ field: 'personalEmail', channel: 'email', target: e });
     } catch {
       // failure already surfaced via the global error popup
     }
   };
-  const verifyField = (field: 'personalEmail' | 'phone', channel: 'sms' | 'email'): void => {
+  const startAltMobileVerify = async (mobile: string): Promise<void> => {
+    const m = mDigits10(mobile);
+    if (m.length < 10) return;
+    try {
+      await altMobileMut.mutateAsync(m);
+      setOtp({ field: 'altPhone', channel: 'sms', target: m });
+    } catch {
+      // failure already surfaced via the global error popup
+    }
+  };
+  const verifyField = (field: 'personalEmail' | 'phone' | 'altPhone'): void => {
     if (!P) return;
-    if (channel === 'sms') void startMobileVerify(P.contact.phone);
+    if (field === 'phone') void startMobileVerify(P.contact.phone);
+    else if (field === 'altPhone') void startAltMobileVerify(P.contact.altPhone);
     else void startEmailVerify(P.contact.personalEmail);
   };
   const onVerified = (): void => {
@@ -738,7 +812,13 @@ export const ProfileScreen = (): JSX.Element => {
     const f = otp.field;
     setP((p) => (p ? { ...p, contact: { ...p.contact, [`${f}Verified`]: true } } : p));
     setOtp(null);
-    showToast('Mobile number verified');
+    showToast(
+      f === 'personalEmail'
+        ? 'Email verified'
+        : f === 'altPhone'
+          ? 'Alternate mobile verified'
+          : 'Mobile number verified',
+    );
   };
 
   // ── file uploads (separate endpoints; upload immediately, then refetch) ──
@@ -812,10 +892,19 @@ export const ProfileScreen = (): JSX.Element => {
       });
       const a = res.canceled ? undefined : res.assets[0];
       if (!a) return;
+      // The picker's `type: application/pdf` is only a HINT on Android (a file manager can
+      // still let the user pick any file), so enforce PDF-only ourselves: require a .pdf name
+      // AND a PDF (or absent) mime. Otherwise a non-PDF slips through and is saved as a .pdf.
+      const isPdf =
+        /\.pdf$/i.test(a.name ?? '') && (a.mimeType == null || a.mimeType === 'application/pdf');
+      if (!isPdf) {
+        showAlert('Only PDF files can be uploaded. Please choose a PDF file.');
+        return;
+      }
       await uploadDocMut.mutateAsync({
         uri: a.uri,
         name: a.name,
-        type: a.mimeType ?? 'application/pdf',
+        type: 'application/pdf',
       });
       showToast('Document submitted for review');
     } catch {
@@ -954,10 +1043,15 @@ export const ProfileScreen = (): JSX.Element => {
   const heroStats = [
     { v: ac.cgpa ? String(ac.cgpa) : '—', l: 'CGPA' },
     { v: ac.points != null ? String(ac.points) : '—', l: 'Points' },
-    {
-      v: P.attendance && P.attendance.overall != null ? P.attendance.overall + '%' : '—',
-      l: 'Attend',
-    },
+    // Attendance stat only when the feature is enabled (runtime + brand gate).
+    ...(attendanceOn
+      ? [
+          {
+            v: P.attendance && P.attendance.overall != null ? P.attendance.overall + '%' : '—',
+            l: 'Attend',
+          },
+        ]
+      : []),
     { v: ac.creditsEarned ? String(ac.creditsEarned) : '—', l: 'Credits' },
   ];
 
@@ -1043,7 +1137,11 @@ export const ProfileScreen = (): JSX.Element => {
           <View style={{ flex: 1 }}>
             <Text style={styles.heroName}>{id.name}</Text>
             <Text style={styles.heroSub}>
-              {id.roll} · {id.program} {id.branch.split(' ')[0]}
+              {/* Prefix the roll with "Roll No" so it reads as a roll number, not a repeat of
+                  the name above (some accounts have roll === username). */}
+              {[id.roll ? `Roll No - ${id.roll}` : null, `${id.program} ${id.branch.split(' ')[0]}`]
+                .filter(Boolean)
+                .join(' · ')}
             </Text>
             <View style={styles.heroPills}>
               <View style={styles.heroPill}>
@@ -1156,6 +1254,7 @@ export const ProfileScreen = (): JSX.Element => {
                     rmItem={rmItem}
                     eShow={eShow}
                     setDoc={setDoc}
+                    onOpenLink={openWeb}
                   />
                 ) : null}
                 {tab === 'skills' ? (
@@ -1167,6 +1266,8 @@ export const ProfileScreen = (): JSX.Element => {
                     addItem={addItem}
                     rmItem={rmItem}
                     eShow={eShow}
+                    skillCategories={skillCategories}
+                    skillsByCategory={skillsByCategory}
                   />
                 ) : null}
                 {tab === 'awards' ? (
@@ -1186,6 +1287,7 @@ export const ProfileScreen = (): JSX.Element => {
                     P={P}
                     onUploadDocument={uploadDocument}
                     uploading={uploadDocMut.isPending}
+                    setDoc={setDoc}
                   />
                 ) : null}
               </>
@@ -1215,7 +1317,10 @@ export const ProfileScreen = (): JSX.Element => {
           onVerified={onVerified}
           verify={async (code) => {
             try {
-              return await otpMut.mutateAsync({ mobile: otp.target, otp: code });
+              if (otp.field === 'phone')
+                return await otpMut.mutateAsync({ mobile: otp.target, otp: code });
+              if (otp.field === 'altPhone') return await verifyAltOtpMut.mutateAsync(code);
+              return await verifyEmailOtpMut.mutateAsync(code);
             } catch (e) {
               // Surface the backend message (e.g. "Enter valid OTP" from the in-body
               // 422) inline in the sheet — it lives on ApiError.details, not .message.
@@ -1225,7 +1330,13 @@ export const ProfileScreen = (): JSX.Element => {
               );
             }
           }}
-          onResend={() => mobileMut.mutateAsync(otp.target)}
+          onResend={() =>
+            otp.field === 'phone'
+              ? mobileMut.mutateAsync(otp.target)
+              : otp.field === 'altPhone'
+                ? altMobileMut.mutateAsync(otp.target)
+                : emailOtpMut.mutateAsync(otp.target)
+          }
         />
       ) : null}
     </View>
@@ -1242,10 +1353,16 @@ interface TabProps {
   rmItem: (path: string, i: number) => void;
   eShow: (k: string) => string | null;
   setDoc?: (f: string) => void;
+  /** Open a URL in the in-app WebView (title shown in the WebView header). */
+  onOpenLink?: (title: string, url: string) => void;
 }
 
 const SubLabel = ({ children }: { children: string }): JSX.Element => (
   <Text style={styles.subLabel}>{children}</Text>
+);
+// Empty-state placeholder shown when a section has no items (view mode).
+const EmptyHint = ({ text }: { text: string }): JSX.Element => (
+  <Text style={styles.emptyHint}>{text}</Text>
 );
 
 // ─────────────────────────────────── BASIC ───────────────────────────────────
@@ -1266,7 +1383,7 @@ const BasicTab = ({
   videoStaged,
   languageOptions,
 }: TabProps & {
-  verifyField: (f: 'personalEmail' | 'phone', c: 'sms' | 'email') => void;
+  verifyField: (f: 'personalEmail' | 'phone' | 'altPhone') => void;
   pendingFor: (path: string) => boolean;
   onAddVideo: () => void;
   onRemoveVideo: () => void;
@@ -1492,21 +1609,34 @@ const BasicTab = ({
             ) : null}
           </InlineField>
           <InlineField label="Phone" top>
+            {/* Primary phone is the login/registered number — read-only in the profile form
+                (changed via its own flow), so it can't be edited here. */}
             <EInput
               value={D.contact.phone}
               onChange={(v) => set('contact.phone', v.replace(/\D/g, '').slice(0, 10))}
-              error={eShow('contact.phone')}
-              anchor={'contact.phone'}
               mono
               inputMode="numeric"
               prefix="+91"
               placeholder="10-digit mobile"
               maxLength={10}
-              editable={!P.contact.phoneVerified}
+              editable={false}
             />
-            {D.contact.phone &&
-            mDigits10(D.contact.phone) !== mDigits10(P.contact.phone) &&
-            P.contact.phone ? (
+          </InlineField>
+          <InlineField label="Alternate phone" top>
+            <EInput
+              value={D.contact.altPhone}
+              onChange={(v) => set('contact.altPhone', v.replace(/\D/g, '').slice(0, 10))}
+              error={eShow('contact.altPhone')}
+              anchor={'contact.altPhone'}
+              mono
+              inputMode="numeric"
+              prefix="+91"
+              placeholder="10-digit mobile"
+              maxLength={10}
+            />
+            {D.contact.altPhone &&
+            mDigits10(D.contact.altPhone) !== mDigits10(P.contact.altPhone) &&
+            P.contact.altPhone ? (
               <ReVerify />
             ) : null}
           </InlineField>
@@ -1518,21 +1648,39 @@ const BasicTab = ({
             <Text style={styles.verifyRowValue} numberOfLines={1}>
               {P.contact.personalEmail}
             </Text>
-            <MVerifyPill
-              verified={P.contact.personalEmailVerified}
-              onVerify={() => verifyField('personalEmail', 'email')}
-            />
+            {isReal(P.contact.personalEmail) ? (
+              <MVerifyPill
+                verified={P.contact.personalEmailVerified}
+                onVerify={() => verifyField('personalEmail')}
+              />
+            ) : null}
           </View>
           <View style={styles.verifyRow}>
             <Text style={styles.verifyRowLabel}>Phone</Text>
             <Text style={[styles.verifyRowValue, { fontFamily: FONTS.mono }]}>
               {P.contact.phone}
             </Text>
-            <MVerifyPill
-              verified={P.contact.phoneVerified}
-              onVerify={() => verifyField('phone', 'sms')}
-            />
+            {isReal(P.contact.phone) ? (
+              <MVerifyPill
+                verified={P.contact.phoneVerified}
+                onVerify={() => verifyField('phone')}
+              />
+            ) : null}
           </View>
+          {P.contact.altPhone ? (
+            <View style={styles.verifyRow}>
+              <Text style={styles.verifyRowLabel}>Alternate phone</Text>
+              <Text style={[styles.verifyRowValue, { fontFamily: FONTS.mono }]}>
+                {P.contact.altPhone}
+              </Text>
+              {isReal(P.contact.altPhone) ? (
+                <MVerifyPill
+                  verified={!!P.contact.altPhoneVerified}
+                  onVerify={() => verifyField('altPhone')}
+                />
+              ) : null}
+            </View>
+          ) : null}
         </>
       )}
       <View style={{ paddingTop: 9 }}>
@@ -1556,29 +1704,37 @@ const BasicTab = ({
       {D.guardians.map((g, i) =>
         editing ? (
           <View key={i} style={styles.guardianEdit}>
-            <View style={styles.inlineRow}>
-              <View style={{ width: 120 }}>
-                <MSelect
-                  value={g.rel}
-                  onChange={(v) => set(`guardians.${i}.rel`, v)}
-                  options={['Father', 'Mother', 'Guardian', 'Sibling', 'Other']}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <EInput
-                  value={g.name}
-                  onChange={(v) => set(`guardians.${i}.name`, v)}
-                  error={eShow(`guardians.${i}.name`)}
-                  anchor={`guardians.${i}.name`}
-                  placeholder="Full name"
-                  limit={100}
-                />
+            {/* Fixed relation label (Father / Mother / Guardian) — the slots are fixed
+                roles, so no relation dropdown (matches web). */}
+            <View style={styles.guardianEditHead}>
+              <Avatar initials={g.rel.charAt(0).toUpperCase()} size={34} color={TEAL.solid} />
+              <View style={styles.rowWrap}>
+                <Text style={styles.guardianName}>{g.rel}</Text>
+                {g.primary ? <Badge text="PRIMARY" fg={ORANGE.ink} bg={ORANGE.soft} /> : null}
               </View>
             </View>
+            <EInput
+              value={g.name}
+              onChange={(v) => set(`guardians.${i}.name`, v)}
+              error={eShow(`guardians.${i}.name`)}
+              anchor={`guardians.${i}.name`}
+              placeholder="Full name"
+              limit={100}
+            />
             <EInput
               value={g.occupation}
               onChange={(v) => set(`guardians.${i}.occupation`, v)}
               placeholder="Occupation"
+              limit={100}
+            />
+            <EInput
+              value={g.email ?? ''}
+              onChange={(v) => set(`guardians.${i}.email`, v.replace(/\s/g, '').toLowerCase())}
+              error={eShow(`guardians.${i}.email`)}
+              anchor={`guardians.${i}.email`}
+              mono
+              inputMode="email"
+              placeholder="Email"
               limit={100}
             />
             <EInput
@@ -1599,17 +1755,22 @@ const BasicTab = ({
         ) : (
           <View key={i} style={styles.guardianRow}>
             <Avatar
-              initials={g.name
-                .split(' ')
-                .map((w) => w[0])
-                .join('')
-                .slice(0, 2)}
+              // an empty slot (no name yet) shows its relation initial (F / M / G), like web
+              initials={
+                g.name.trim()
+                  ? g.name
+                      .split(' ')
+                      .map((w) => w[0])
+                      .join('')
+                      .slice(0, 2)
+                  : g.rel.charAt(0).toUpperCase()
+              }
               size={34}
               color={TEAL.solid}
             />
             <View style={{ flex: 1 }}>
               <View style={styles.rowWrap}>
-                <Text style={styles.guardianName}>{g.name}</Text>
+                <Text style={styles.guardianName}>{g.name.trim() || '—'}</Text>
                 {g.primary ? <Badge text="PRIMARY" fg={ORANGE.ink} bg={ORANGE.soft} /> : null}
                 {pendingFor(`guardians.${i}.name`) ||
                 pendingFor(`guardians.${i}.phone`) ||
@@ -1618,19 +1779,22 @@ const BasicTab = ({
                 ) : null}
               </View>
               <Text style={styles.guardianMeta}>
-                {g.rel} · {g.occupation}
+                {g.occupation ? `${g.rel} · ${g.occupation}` : g.rel}
               </Text>
+              {g.email ? <Text style={styles.guardianMeta}>{g.email}</Text> : null}
             </View>
-            <Touchable
-              accessibilityLabel={`Call ${g.name}`}
-              onPress={() => {
-                // Opens the phone dialer/keypad prefilled with the number (real device).
-                void Linking.openURL(`tel:${g.phone.replace(/[^\d+]/g, '')}`);
-              }}
-              style={styles.callBtn}
-            >
-              <Icon.phone size={14} color={T.muted} />
-            </Touchable>
+            {g.phone ? (
+              <Touchable
+                accessibilityLabel={`Call ${g.name}`}
+                onPress={() => {
+                  // Opens the phone dialer/keypad prefilled with the number (real device).
+                  void Linking.openURL(`tel:${g.phone.replace(/[^\d+]/g, '')}`);
+                }}
+                style={styles.callBtn}
+              >
+                <Icon.phone size={14} color={T.muted} />
+              </Touchable>
+            ) : null}
           </View>
         ),
       )}
@@ -1717,6 +1881,7 @@ const EducationTab = ({
           {D.education.map((e, i) => (
             <EditItem key={i} onRemove={() => rmItem('education', i)}>
               <LabeledInput
+                required
                 label="Institution"
                 value={e.institution}
                 onChange={(v) => set(`education.${i}.institution`, v)}
@@ -1725,7 +1890,8 @@ const EducationTab = ({
                 limit={200}
               />
               <LabeledInput
-                label="Detail"
+                required
+                label="Degree / Qualification"
                 value={e.detail}
                 onChange={(v) => set(`education.${i}.detail`, v)}
                 error={eShow(`education.${i}.detail`)}
@@ -1733,6 +1899,7 @@ const EducationTab = ({
                 limit={200}
               />
               <LabeledInput
+                required
                 label="Grade / score"
                 value={e.meta}
                 // CGPA (8.79), percentage (90 / 90%) or letter grade (A+, B-). mGrade only strips
@@ -1745,7 +1912,7 @@ const EducationTab = ({
                 maxLength={GRADE_MAXLEN}
               />
               <View style={styles.twoCol}>
-                <Field label="Start" flex>
+                <Field label="Start" flex required>
                   <MMonthYear
                     value={e.from ?? ''}
                     onChange={(v) => set(`education.${i}.from`, v)}
@@ -1754,7 +1921,7 @@ const EducationTab = ({
                     noFuture
                   />
                 </Field>
-                <Field label="End" flex>
+                <Field label="End" flex required>
                   <MMonthYear
                     value={e.to ?? ''}
                     onChange={(v) => set(`education.${i}.to`, v)}
@@ -1788,7 +1955,7 @@ const EducationTab = ({
             }
           />
         </View>
-      ) : (
+      ) : P.education.length ? (
         P.education.map((e, i) => (
           <View key={i} style={styles.timelineRow}>
             <View style={styles.timelineRail}>
@@ -1809,6 +1976,8 @@ const EducationTab = ({
             </View>
           </View>
         ))
+      ) : (
+        <EmptyHint text="No education added yet." />
       )}
     </PCard>
   </>
@@ -1856,7 +2025,17 @@ const LinksEditor = ({
 };
 
 // ─────────────────────────────────── WORK ────────────────────────────────────
-const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProps): JSX.Element => (
+const WorkTab = ({
+  P,
+  D,
+  editing,
+  set,
+  addItem,
+  rmItem,
+  eShow,
+  setDoc,
+  onOpenLink,
+}: TabProps): JSX.Element => (
   <>
     <PCard title="Summary" icon={Icon.user}>
       {editing ? (
@@ -1880,14 +2059,21 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
           />
         ) : (
           <View style={styles.chipsWrap}>
-            {Object.entries(P.links).map(([key, v]) => (
-              <View key={key} style={styles.linkChip}>
-                <Icon.link size={10} color={ORANGE.solid} />
-                <Text style={styles.linkChipText} numberOfLines={1}>
-                  {v}
-                </Text>
-              </View>
-            ))}
+            {Object.entries(P.links)
+              .filter(([, v]) => !!(v && v.trim()))
+              .map(([key, v]) => (
+                <Touchable
+                  key={key}
+                  accessibilityLabel={`Open ${key}`}
+                  onPress={() => onOpenLink?.(key.charAt(0).toUpperCase() + key.slice(1), v)}
+                  style={styles.linkChip}
+                >
+                  <Icon.link size={10} color={ORANGE.solid} />
+                  <Text style={styles.linkChipText} numberOfLines={1}>
+                    {v}
+                  </Text>
+                </Touchable>
+              ))}
           </View>
         )}
       </View>
@@ -1899,6 +2085,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
           {D.experience.map((e, i) => (
             <EditItem key={i} onRemove={() => rmItem('experience', i)}>
               <LabeledInput
+                required
                 label="Role"
                 value={e.role}
                 onChange={(v) => set(`experience.${i}.role`, v)}
@@ -1911,23 +2098,26 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
                   <EInput
                     value={e.org}
                     onChange={(v) => set(`experience.${i}.org`, v)}
-                    error={eShow(`experience.${i}.org`)}
-                    anchor={`experience.${i}.org`}
                     limit={200}
                   />
                 </Field>
-                <Field label="Location" flex>
+                <Field label="Location" flex required>
                   <EInput
                     value={e.location}
                     onChange={(v) => set(`experience.${i}.location`, v)}
+                    error={eShow(`experience.${i}.location`)}
+                    anchor={`experience.${i}.location`}
                     limit={100}
                   />
                 </Field>
               </View>
-              <Field label="Type">
+              <Field label="Type" required>
                 <MSelect
-                  value={e.type ?? 'Internship'}
+                  value={e.type || ''}
                   onChange={(v) => set(`experience.${i}.type`, v)}
+                  error={eShow(`experience.${i}.type`)}
+                  anchor={`experience.${i}.type`}
+                  placeholder="Select"
                   options={[
                     'Internship',
                     'Part-Time',
@@ -1939,7 +2129,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
                 />
               </Field>
               <View style={styles.twoCol}>
-                <Field label="From" flex>
+                <Field label="From" flex required>
                   <MMonthYear
                     value={e.from}
                     onChange={(v) => set(`experience.${i}.from`, v)}
@@ -1948,7 +2138,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
                     noFuture
                   />
                 </Field>
-                <Field label="To" flex>
+                <Field label="To" flex required>
                   <MMonthYear
                     value={e.to}
                     onChange={(v) => set(`experience.${i}.to`, v)}
@@ -1964,6 +2154,8 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
                 onChange={(bi, v) => set(`experience.${i}.bullets.${bi}`, v)}
                 onAdd={() => addItem(`experience.${i}.bullets`, '')}
                 onRemove={(bi) => rmItem(`experience.${i}.bullets`, bi)}
+                error={eShow(`experience.${i}.bullets`)}
+                anchor={`experience.${i}.bullets`}
               />
               <MFile
                 file={e.file}
@@ -1987,7 +2179,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
             }
           />
         </View>
-      ) : (
+      ) : P.experience.length ? (
         P.experience.map((e, i) => {
           const org = joinReal([e.org, e.location], ' · ');
           const period = joinReal([e.from, e.to], ' – ');
@@ -2003,6 +2195,8 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
             </View>
           );
         })
+      ) : (
+        <EmptyHint text="No experience added yet." />
       )}
     </PCard>
 
@@ -2012,6 +2206,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
           {D.projects.map((p, i) => (
             <EditItem key={i} onRemove={() => rmItem('projects', i)}>
               <LabeledInput
+                required
                 label="Name"
                 value={p.name}
                 onChange={(v) => set(`projects.${i}.name`, v)}
@@ -2040,6 +2235,8 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
                 onChange={(bi, v) => set(`projects.${i}.bullets.${bi}`, v)}
                 onAdd={() => addItem(`projects.${i}.bullets`, '')}
                 onRemove={(bi) => rmItem(`projects.${i}.bullets`, bi)}
+                error={eShow(`projects.${i}.bullets`)}
+                anchor={`projects.${i}.bullets`}
               />
               <MFile
                 file={p.file}
@@ -2056,7 +2253,7 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
             }
           />
         </View>
-      ) : (
+      ) : P.projects.length ? (
         P.projects.map((p, i) => (
           <View
             key={i}
@@ -2072,13 +2269,28 @@ const WorkTab = ({ P, D, editing, set, addItem, rmItem, eShow, setDoc }: TabProp
             {p.file && setDoc ? <DocChip file={p.file} onOpen={setDoc} /> : null}
           </View>
         ))
+      ) : (
+        <EmptyHint text="No projects added yet." />
       )}
     </PCard>
   </>
 );
 
 // ─────────────────────────────────── SKILLS ──────────────────────────────────
-const SkillsTab = ({ D, P, editing, set, addItem, rmItem, eShow }: TabProps): JSX.Element => (
+const SkillsTab = ({
+  D,
+  P,
+  editing,
+  set,
+  addItem,
+  rmItem,
+  eShow,
+  skillCategories,
+  skillsByCategory,
+}: TabProps & {
+  skillCategories: string[];
+  skillsByCategory: Record<string, string[]>;
+}): JSX.Element => (
   <>
     {(editing ? D : P).skillGroups.map((g, i) => (
       <PCard key={i} title={editing ? undefined : g.category} icon={editing ? undefined : Icon.zap}>
@@ -2086,13 +2298,15 @@ const SkillsTab = ({ D, P, editing, set, addItem, rmItem, eShow }: TabProps): JS
           <View style={styles.skillCatRow}>
             <Icon.zap size={14} color={ORANGE.solid} />
             <View style={{ flex: 1 }}>
-              <EInput
+              <MSelect
                 value={g.category}
+                // Changing the category clears the group's skills — they belong to a category.
                 onChange={(v) => set(`skillGroups.${i}.category`, v)}
                 error={eShow(`skillGroups.${i}.category`)}
                 anchor={`skillGroups.${i}.category`}
-                placeholder="Category name"
-                limit={200}
+                options={skillCategories}
+                placeholder="Select category"
+                searchable
               />
             </View>
             <RmBtnInline onPress={() => rmItem('skillGroups', i)} />
@@ -2103,13 +2317,14 @@ const SkillsTab = ({ D, P, editing, set, addItem, rmItem, eShow }: TabProps): JS
             {g.items.map((sk, si) => (
               <View key={si} style={styles.inlineRow}>
                 <View style={{ flex: 1 }}>
-                  <EInput
+                  <MSelect
                     value={sk.name}
                     onChange={(v) => set(`skillGroups.${i}.items.${si}.name`, v)}
                     error={eShow(`skillGroups.${i}.items.${si}.name`)}
                     anchor={`skillGroups.${i}.items.${si}.name`}
-                    placeholder="Skill"
-                    limit={100}
+                    options={skillsByCategory[g.category] ?? []}
+                    placeholder={g.category ? 'Select skill' : 'Pick a category first'}
+                    searchable
                   />
                 </View>
                 <View style={{ width: 140 }}>
@@ -2148,12 +2363,17 @@ const SkillsTab = ({ D, P, editing, set, addItem, rmItem, eShow }: TabProps): JS
         )}
       </PCard>
     ))}
+    {!editing && !P.skillGroups.length ? (
+      <PCard title="Skills" icon={Icon.zap}>
+        <EmptyHint text="No skills added yet." />
+      </PCard>
+    ) : null}
     {editing ? (
       <AddBtn
         label="Add a skill category"
         onPress={() =>
           addItem('skillGroups', {
-            category: 'New category',
+            category: '',
             items: [{ name: '', level: 'Beginner' }],
           })
         }
@@ -2212,6 +2432,7 @@ const AwardsTab = ({
           {D.achievements.awards.map((a, i) => (
             <EditItem key={i} onRemove={() => rmItem('achievements.awards', i)}>
               <LabeledInput
+                required
                 label="Title"
                 value={a.title}
                 onChange={(v) => set(`achievements.awards.${i}.title`, v)}
@@ -2220,16 +2441,22 @@ const AwardsTab = ({
                 limit={200}
               />
               <LabeledInput
+                required
                 label="Awarding body"
                 value={a.org}
                 onChange={(v) => set(`achievements.awards.${i}.org`, v)}
+                error={eShow(`awards.${i}.org`)}
+                anchor={`awards.${i}.org`}
                 limit={200}
               />
               <View style={styles.twoCol}>
-                <Field label="Level" flex>
+                <Field label="Level" flex required>
                   <MSelect
-                    value={a.level || 'University'}
+                    value={a.level || ''}
                     onChange={(v) => set(`achievements.awards.${i}.level`, v)}
+                    error={eShow(`awards.${i}.level`)}
+                    anchor={`awards.${i}.level`}
+                    placeholder="Select"
                     options={[
                       'School',
                       'District',
@@ -2241,15 +2468,18 @@ const AwardsTab = ({
                     ]}
                   />
                 </Field>
-                <Field label="Category" flex>
+                <Field label="Category" flex required>
                   <MSelect
-                    value={a.category ?? 'Technical'}
+                    value={a.category || ''}
                     onChange={(v) => set(`achievements.awards.${i}.category`, v)}
+                    error={eShow(`awards.${i}.category`)}
+                    anchor={`awards.${i}.category`}
+                    placeholder="Select"
                     options={['Technical', 'Academic', 'Cultural', 'Sports', 'Social', 'Other']}
                   />
                 </Field>
               </View>
-              <Field label="Year">
+              <Field label="Year" required>
                 <MSelect
                   value={a.year || ''}
                   onChange={(v) => set(`achievements.awards.${i}.year`, v)}
@@ -2279,8 +2509,8 @@ const AwardsTab = ({
               addItem('achievements.awards', {
                 title: '',
                 org: '',
-                level: 'University',
-                category: 'Technical',
+                level: '',
+                category: '',
                 year: '',
                 desc: '',
                 file: null,
@@ -2288,7 +2518,7 @@ const AwardsTab = ({
             }
           />
         </View>
-      ) : (
+      ) : P.achievements.awards.length ? (
         P.achievements.awards.map((a, i) => (
           <View
             key={i}
@@ -2312,6 +2542,8 @@ const AwardsTab = ({
             {a.file && setDoc ? <DocChip file={a.file} onOpen={setDoc} /> : null}
           </View>
         ))
+      ) : (
+        <EmptyHint text="No awards added yet." />
       )}
     </PCard>
 
@@ -2321,11 +2553,21 @@ const AwardsTab = ({
           {D.achievements.certifications.map((c, i) => (
             <EditItem key={i} onRemove={() => rmItem('achievements.certifications', i)}>
               <LabeledInput
+                required
                 label="Name"
                 value={c.name}
                 onChange={(v) => set(`achievements.certifications.${i}.name`, v)}
                 error={eShow(`certs.${i}.name`)}
                 anchor={`certs.${i}.name`}
+                limit={200}
+              />
+              <LabeledInput
+                required
+                label="Issuing organisation"
+                value={c.issuer}
+                onChange={(v) => set(`achievements.certifications.${i}.issuer`, v)}
+                error={eShow(`certs.${i}.issuer`)}
+                anchor={`certs.${i}.issuer`}
                 limit={200}
               />
               <View style={styles.twoCol}>
@@ -2336,7 +2578,7 @@ const AwardsTab = ({
                     limit={100}
                   />
                 </Field>
-                <Field label="When" flex>
+                <Field label="When" flex required>
                   <MMonthYear
                     value={c.when}
                     onChange={(v) => set(`achievements.certifications.${i}.when`, v)}
@@ -2359,6 +2601,7 @@ const AwardsTab = ({
             onPress={() =>
               addItem('achievements.certifications', {
                 name: '',
+                issuer: '',
                 when: '',
                 score: 'Certified',
                 file: null,
@@ -2366,7 +2609,7 @@ const AwardsTab = ({
             }
           />
         </View>
-      ) : (
+      ) : P.achievements.certifications.length ? (
         P.achievements.certifications.map((c, i) => (
           <View
             key={i}
@@ -2378,7 +2621,9 @@ const AwardsTab = ({
             <View style={styles.rowBetween}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.skillName}>{c.name}</Text>
-                {c.when && c.when !== '—' ? <Text style={styles.itemMeta}>{c.when}</Text> : null}
+                {joinReal([c.issuer, c.when], ' · ') ? (
+                  <Text style={styles.itemMeta}>{joinReal([c.issuer, c.when], ' · ')}</Text>
+                ) : null}
               </View>
               {c.score && c.score !== '—' ? (
                 <Text
@@ -2394,6 +2639,8 @@ const AwardsTab = ({
             {c.file && setDoc ? <DocChip file={c.file} onOpen={setDoc} /> : null}
           </View>
         ))
+      ) : (
+        <EmptyHint text="No certifications added yet." />
       )}
     </PCard>
 
@@ -2403,6 +2650,7 @@ const AwardsTab = ({
           {D.achievements.activities.map((a: Activity, i) => (
             <EditItem key={i} onRemove={() => rmItem('achievements.activities', i)}>
               <LabeledInput
+                required
                 label="Club / activity"
                 value={a.name}
                 onChange={(v) => set(`achievements.activities.${i}.name`, v)}
@@ -2412,24 +2660,28 @@ const AwardsTab = ({
                 limit={200}
               />
               <View style={styles.twoCol}>
-                <Field label="Role" flex>
+                <Field label="Role" flex required>
                   <EInput
                     value={a.role}
                     onChange={(v) => set(`achievements.activities.${i}.role`, v)}
+                    error={eShow(`act.${i}.role`)}
+                    anchor={`act.${i}.role`}
                     placeholder="Lead / Member"
                     limit={100}
                   />
                 </Field>
-                <Field label="Organisation" flex>
+                <Field label="Organisation" flex required>
                   <EInput
                     value={a.org}
                     onChange={(v) => set(`achievements.activities.${i}.org`, v)}
+                    error={eShow(`act.${i}.org`)}
+                    anchor={`act.${i}.org`}
                     limit={200}
                   />
                 </Field>
               </View>
               <View style={styles.twoCol}>
-                <Field label="From" flex>
+                <Field label="From" flex required>
                   <MMonthYear
                     value={a.from}
                     onChange={(v) => set(`achievements.activities.${i}.from`, v)}
@@ -2438,7 +2690,7 @@ const AwardsTab = ({
                     noFuture
                   />
                 </Field>
-                <Field label="To" flex>
+                <Field label="To" flex required>
                   <MMonthYear
                     value={a.to}
                     onChange={(v) => set(`achievements.activities.${i}.to`, v)}
@@ -2450,9 +2702,12 @@ const AwardsTab = ({
                 </Field>
               </View>
               <LabeledInput
+                required
                 label="What you did"
                 value={a.desc}
                 onChange={(v) => set(`achievements.activities.${i}.desc`, v)}
+                error={eShow(`act.${i}.desc`)}
+                anchor={`act.${i}.desc`}
                 area
                 limit={400}
                 counter
@@ -2480,7 +2735,7 @@ const AwardsTab = ({
             }
           />
         </View>
-      ) : (
+      ) : P.achievements.activities.length ? (
         <View style={{ gap: 12 }}>
           {P.achievements.activities.map((a, i) => {
             const isCur = a.current || a.to === 'Present';
@@ -2522,6 +2777,8 @@ const AwardsTab = ({
             );
           })}
         </View>
+      ) : (
+        <EmptyHint text="No activities added yet." />
       )}
     </PCard>
   </>
@@ -2532,10 +2789,12 @@ const AdminTab = ({
   P,
   onUploadDocument,
   uploading,
+  setDoc,
 }: {
   P: StudentProfile;
   onUploadDocument: () => void;
   uploading?: boolean;
+  setDoc?: (f: string) => void;
 }): JSX.Element => {
   // No API for these yet — show a card only when it actually has data (auto-appears once
   // the backend provides it). Documents always shows (it has a working API).
@@ -2640,32 +2899,49 @@ const AdminTab = ({
       ) : null}
 
       <PCard title="Documents" icon={Icon.docs}>
-        {P.documents.map((d, i) => (
-          <View
-            key={i}
-            style={[styles.docRow, i < P.documents.length - 1 ? styles.certDivider : null]}
-          >
-            <View style={styles.docIcon}>
-              <Icon.docs size={14} color={T.muted} />
-            </View>
-            <Text style={styles.docName}>{d.name}</Text>
-            {d.verified ? (
-              <View style={styles.verifiedPill}>
-                <Icon.check size={9} color={ST.success} />
-                <Text style={styles.verifiedText}>Verified</Text>
+        {P.documents.length ? (
+          P.documents.map((d, i) => (
+            <View
+              key={i}
+              style={[styles.docRow, i < P.documents.length - 1 ? styles.certDivider : null]}
+            >
+              <View style={styles.docIcon}>
+                <Icon.docs size={14} color={T.muted} />
               </View>
-            ) : (
-              <Text style={styles.awaitingPill}>Awaiting</Text>
-            )}
-          </View>
-        ))}
+              <Text style={styles.docName} numberOfLines={1}>
+                {d.name}
+              </Text>
+              {d.verified ? (
+                <View style={styles.verifiedPill}>
+                  <Icon.check size={9} color={ST.success} />
+                  <Text style={styles.verifiedText}>Verified</Text>
+                </View>
+              ) : (
+                <Text style={styles.awaitingPill}>Awaiting</Text>
+              )}
+              {d.file ? (
+                <Touchable
+                  accessibilityLabel={`View ${d.name}`}
+                  onPress={() => setDoc?.(d.file!)}
+                  style={styles.docActBtn}
+                >
+                  <Icon.docs size={15} color={T.muted} />
+                </Touchable>
+              ) : null}
+            </View>
+          ))
+        ) : (
+          <EmptyHint text="No documents added yet." />
+        )}
         <Touchable
           accessibilityLabel="Upload a document"
           onPress={uploading ? () => {} : onUploadDocument}
           style={[styles.uploadDocBtn, uploading ? { opacity: 0.6 } : null]}
         >
           <Icon.plus size={13} color={T.muted} />
-          <Text style={styles.uploadDocText}>{uploading ? 'Uploading…' : 'Upload a document'}</Text>
+          <Text style={styles.uploadDocText}>
+            {uploading ? 'Uploading…' : 'Upload a document (PDF only)'}
+          </Text>
         </Touchable>
         <Text style={styles.docHint}>
           Upload certificates and records (PDF only). Files upload immediately — no need to click
@@ -2692,17 +2968,24 @@ const awardYears = (): string[] => {
   return ys;
 };
 
+// A red asterisk appended to a label to mark a mandatory field.
+const Req = (): JSX.Element => <Text style={styles.reqStar}> *</Text>;
 const Field = ({
   label,
   children,
   flex,
+  required,
 }: {
   label: string;
   children: ReactNode;
   flex?: boolean;
+  required?: boolean;
 }): JSX.Element => (
   <View style={[styles.field, flex ? { flex: 1 } : null]}>
-    <Text style={styles.subLabel}>{label}</Text>
+    <Text style={styles.subLabel}>
+      {label}
+      {required ? <Req /> : null}
+    </Text>
     {children}
   </View>
 );
@@ -2713,13 +2996,18 @@ const InlineField = ({
   label,
   children,
   top,
+  required,
 }: {
   label: string;
   children: ReactNode;
   top?: boolean;
+  required?: boolean;
 }): JSX.Element => (
   <View style={[styles.inlineField, top ? { alignItems: 'flex-start' } : null]}>
-    <Text style={[styles.inlineFieldLabel, top ? { paddingTop: 9 } : null]}>{label}</Text>
+    <Text style={[styles.inlineFieldLabel, top ? { paddingTop: 9 } : null]}>
+      {label}
+      {required ? <Req /> : null}
+    </Text>
     <View style={{ flex: 1, minWidth: 0 }}>{children}</View>
   </View>
 );
@@ -2736,6 +3024,7 @@ const LabeledInput = ({
   limit,
   counter,
   anchor,
+  required,
 }: {
   label: string;
   value: string;
@@ -2749,9 +3038,10 @@ const LabeledInput = ({
   limit?: number;
   counter?: boolean;
   anchor?: string;
+  required?: boolean;
 }): JSX.Element => (
   <View>
-    <ELabel>{label}</ELabel>
+    <ELabel required={required}>{label}</ELabel>
     <EInput
       value={value}
       onChange={onChange}
@@ -2799,27 +3089,43 @@ const BulletEditor = ({
   onChange,
   onAdd,
   onRemove,
+  error,
+  anchor,
 }: {
   bullets: string[];
   onChange: (i: number, v: string) => void;
   onAdd: () => void;
   onRemove: (i: number) => void;
-}): JSX.Element => (
-  <View>
-    <ELabel>Highlights</ELabel>
-    <View style={{ gap: 6 }}>
-      {bullets.map((b, bi) => (
-        <View key={bi} style={styles.bulletEditRow}>
-          <View style={{ flex: 1 }}>
-            <EInput value={b} onChange={(v) => onChange(bi, v)} area rows={2} limit={400} counter />
+  error?: string | null;
+  /** Validation-path key so Save can scroll to the highlights when it's the first error. */
+  anchor?: string;
+}): JSX.Element => {
+  const anchorRef = useAnchor(anchor);
+  return (
+    <View ref={anchorRef}>
+      <ELabel required>Highlights</ELabel>
+      <View style={{ gap: 6 }}>
+        {bullets.map((b, bi) => (
+          <View key={bi} style={styles.bulletEditRow}>
+            <View style={{ flex: 1 }}>
+              <EInput
+                value={b}
+                onChange={(v) => onChange(bi, v)}
+                area
+                rows={2}
+                limit={400}
+                counter
+              />
+            </View>
+            <RmBtnInline onPress={() => onRemove(bi)} />
           </View>
-          <RmBtnInline onPress={() => onRemove(bi)} />
-        </View>
-      ))}
-      <InlineAdd label="Add highlight" onPress={onAdd} />
+        ))}
+        <InlineAdd label="Add highlight" onPress={onAdd} />
+        {error ? <Text style={styles.bulletErr}>{error}</Text> : null}
+      </View>
     </View>
-  </View>
-);
+  );
+};
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: T.bg },
@@ -2945,6 +3251,8 @@ const styles = StyleSheet.create({
     letterSpacing: 0.3,
     marginBottom: 6,
   },
+  reqStar: { color: ST.danger },
+  emptyHint: { fontSize: 12.5, color: T.mutedSoft, paddingVertical: 6 },
   field: { paddingVertical: 8, gap: 0, borderBottomWidth: 0 },
   inlineField: {
     flexDirection: 'row',
@@ -3044,6 +3352,7 @@ const styles = StyleSheet.create({
     textAlign: 'right',
   },
   guardianEdit: { paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: T.lineSoft, gap: 7 },
+  guardianEditHead: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 2 },
   guardianRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -3132,6 +3441,7 @@ const styles = StyleSheet.create({
   bulletDot: { fontSize: 12.5 },
   bulletText: { flex: 1, fontSize: 12.5, color: T.muted, lineHeight: 19 },
   bulletEditRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 7 },
+  bulletErr: { fontSize: 10.5, color: ST.danger, marginTop: 3 },
   projView: {},
   projDivider: {
     paddingBottom: 12,
@@ -3251,6 +3561,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   docName: { flex: 1, fontSize: 13, color: T.ink },
+  docActBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   verifiedPill: {
     flexDirection: 'row',
     alignItems: 'center',

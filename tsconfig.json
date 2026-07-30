@@ -8,21 +8,20 @@
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
-    "ignoreDeprecations": "5.0",
-    "baseUrl": ".",
+    "moduleResolution": "bundler",
     "paths": {
-      "@app": ["src/app"],
-      "@app/*": ["src/app/*"],
-      "@core": ["src/core"],
-      "@core/*": ["src/core/*"],
-      "@modules": ["src/modules"],
-      "@modules/*": ["src/modules/*"],
-      "@store": ["src/store"],
-      "@store/*": ["src/store/*"],
-      "@brand": ["current-brand/index.ts"],
-      "@brand/*": ["current-brand/*"]
+      "@app": ["./src/app"],
+      "@app/*": ["./src/app/*"],
+      "@core": ["./src/core"],
+      "@core/*": ["./src/core/*"],
+      "@modules": ["./src/modules"],
+      "@modules/*": ["./src/modules/*"],
+      "@store": ["./src/store"],
+      "@store/*": ["./src/store/*"],
+      "@brand": ["./current-brand/index.ts"],
+      "@brand/*": ["./current-brand/*"]
     }
   },
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["node_modules", "current-brand", "scripts", "**/Safe Exam App/**"]
+  "exclude": ["node_modules", "current-brand", "scripts", "library"]
 }

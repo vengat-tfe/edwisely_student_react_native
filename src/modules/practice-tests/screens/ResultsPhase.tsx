@@ -24,8 +24,8 @@ import { useQuizAnalysis, useWeakTopics } from '../hooks/usePracticeTests';
 import {
   BLOOM_META,
   DIFF_META,
-  fmtClock,
-  fmtT,
+  fmtDuration,
+  fmtDurationShort,
   FONTS,
   inkOn,
   ST,
@@ -79,9 +79,12 @@ const humanizeEvent = (code: string): string =>
  *  so no device-timezone/Intl surprises). */
 const eventTime = (stamp: string): string => /(\d{2}:\d{2}:\d{2})/.exec(stamp)?.[1] ?? '';
 
-/** monitoringStarted/-Stopped is a session-lifecycle marker, NOT a violation — hidden from
- *  the proctoring log so a clean attempt doesn't read as "1 event". */
-const isMonitoringEvent = (code: string): boolean => /monitoring/i.test(code);
+/** Codes that aren't student violations — hidden from the proctoring log (and its count) so a
+ *  clean attempt doesn't read as "1 event":
+ *  · monitoringStarted/-Stopped — session-lifecycle markers.
+ *  · warningIssued — OUR reaction to a tabHidden that's already listed, so showing it logs the
+ *    same incident twice (note the matching timestamps in the log). */
+const isNonViolationEvent = (code: string): boolean => /monitoring|warningIssued/i.test(code);
 
 /** Severity → badge colors (LOW green · MEDIUM amber · HIGH/CRITICAL red). */
 const SEVERITY: Record<string, { fg: string; bg: string }> = {
@@ -155,7 +158,7 @@ const OverviewTab = ({ a, tone }: { a: QuizAnalysis; tone: Tone }): JSX.Element 
   // Newest first, like the reference (timestamps are fixed-width IST strings, so a plain
   // string compare orders them correctly).
   const events = [...(o.proctoring.events ?? [])]
-    .filter((e) => !isMonitoringEvent(e.event_code))
+    .filter((e) => !isNonViolationEvent(e.event_code))
     .sort((x, y) => y.timestamp.localeCompare(x.timestamp));
   const clean = events.length === 0;
   return (
@@ -165,55 +168,71 @@ const OverviewTab = ({ a, tone }: { a: QuizAnalysis; tone: Tone }): JSX.Element 
         cells={[
           { v: `${o.correct}/${o.total}`, l: 'Correct' },
           { v: `${Math.round(o.accuracy)}%`, l: 'Accuracy' },
-          { v: fmtT(o.avg_time_per_question), l: 'Avg / Q' },
+          { v: fmtDurationShort(o.avg_time_per_question), l: 'Avg / Q' },
         ]}
       />
       <View style={styles.card}>
         <SecHead label="Performance trend" eyebrow="cumulative accuracy" />
-        <TrendChart a={a} tone={tone} />
+        {o.performance_trend.length === 0 ? (
+          <Text style={styles.emptyNote}>Not enough data to show a trend.</Text>
+        ) : (
+          <TrendChart a={a} tone={tone} />
+        )}
       </View>
       <View style={styles.card}>
         <SecHead label="By difficulty" eyebrow="how the test adapted" />
-        <View style={{ gap: 11 }}>
-          {o.by_difficulty.map((d) => {
-            const meta = DIFF_META[d.level] ?? DIFF_META.Medium;
-            return (
-              <View key={d.level}>
-                <View style={styles.barHead}>
-                  <Text style={[styles.barLabel, { color: meta.tone.ink }]}>{d.level}</Text>
-                  <Text style={styles.barMeta}>
-                    {d.correct}/{d.total} · {Math.round(d.accuracy)}%
-                  </Text>
-                </View>
-                <Bar value={d.accuracy} color={meta.tone.solid} height={7} track={T.surfaceAlt} />
+        {o.by_difficulty.length === 0 ? (
+          <Text style={styles.emptyNote}>No difficulty breakdown yet.</Text>
+        ) : (
+          <>
+            <View style={{ gap: 11 }}>
+              {o.by_difficulty.map((d) => {
+                const meta = DIFF_META[d.level] ?? DIFF_META.Medium;
+                return (
+                  <View key={d.level}>
+                    <View style={styles.barHead}>
+                      <Text style={[styles.barLabel, { color: meta.tone.ink }]}>{d.level}</Text>
+                      <Text style={styles.barMeta}>
+                        {d.correct}/{d.total} · {Math.round(d.accuracy)}%
+                      </Text>
+                    </View>
+                    <Bar
+                      value={d.accuracy}
+                      color={meta.tone.solid}
+                      height={7}
+                      track={T.surfaceAlt}
+                    />
+                  </View>
+                );
+              })}
+            </View>
+            {o.path.length > 0 ? (
+              <View style={styles.pathRow}>
+                <Text style={styles.pathLabel}>PATH</Text>
+                {o.path.map((ch, i) => {
+                  const meta =
+                    ch === 'E' ? DIFF_META.Easy : ch === 'H' ? DIFF_META.Hard : DIFF_META.Medium;
+                  const status = o.performance_trend[i]?.answer_status;
+                  return (
+                    <View
+                      key={i}
+                      style={[
+                        styles.pathChip,
+                        {
+                          backgroundColor: meta.tone.soft,
+                          borderColor:
+                            status === 1 ? ST.success : status === 0 ? ST.danger : T.line,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.pathChipText, { color: meta.tone.ink }]}>{ch}</Text>
+                    </View>
+                  );
+                })}
               </View>
-            );
-          })}
-        </View>
-        {o.path.length > 0 ? (
-          <View style={styles.pathRow}>
-            <Text style={styles.pathLabel}>PATH</Text>
-            {o.path.map((ch, i) => {
-              const meta =
-                ch === 'E' ? DIFF_META.Easy : ch === 'H' ? DIFF_META.Hard : DIFF_META.Medium;
-              const status = o.performance_trend[i]?.answer_status;
-              return (
-                <View
-                  key={i}
-                  style={[
-                    styles.pathChip,
-                    {
-                      backgroundColor: meta.tone.soft,
-                      borderColor: status === 1 ? ST.success : status === 0 ? ST.danger : T.line,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.pathChipText, { color: meta.tone.ink }]}>{ch}</Text>
-                </View>
-              );
-            })}
-          </View>
-        ) : null}
+            ) : null}
+          </>
+        )}
       </View>
       <View style={styles.card}>
         <View style={styles.proctorHead}>
@@ -306,17 +325,17 @@ const TopicsTab = ({ a, csm }: { a: QuizAnalysis; csm: number }): JSX.Element =>
 };
 
 // ── Bloom's ───────────────────────────────────────────────────────────────────
-const BloomTab = ({ a }: { a: QuizAnalysis }): JSX.Element => {
-  const total = a.blooms.reduce((s, b) => s + b.total, 0);
-  const weakest = [...a.blooms].sort((x, y) => x.accuracy - y.accuracy)[0];
-  return (
-    <View style={{ gap: 14 }}>
-      <View style={styles.card}>
-        <SecHead label="Bloom's taxonomy" eyebrow="cognitive level" />
-        <Text style={styles.bloomDesc}>
-          How you performed across levels of thinking — from recalling facts to higher-order
-          reasoning.
-        </Text>
+const BloomTab = ({ a }: { a: QuizAnalysis }): JSX.Element => (
+  <View style={{ gap: 14 }}>
+    <View style={styles.card}>
+      <SecHead label="Bloom's taxonomy" eyebrow="cognitive level" />
+      <Text style={styles.bloomDesc}>
+        How you performed across levels of thinking — from recalling facts to higher-order
+        reasoning.
+      </Text>
+      {a.blooms.length === 0 ? (
+        <Text style={styles.emptyNote}>{"No Bloom's data available for this test."}</Text>
+      ) : (
         <View style={{ gap: 14 }}>
           {a.blooms.map((b) => {
             const meta = BLOOM_META[b.blooms_name] ?? { tone: TONE2, hint: '' };
@@ -334,48 +353,10 @@ const BloomTab = ({ a }: { a: QuizAnalysis }): JSX.Element => {
             );
           })}
         </View>
-      </View>
-      <View style={styles.card}>
-        <SecHead label="Question mix" eyebrow="by level" />
-        <View style={styles.mixBar}>
-          {a.blooms.map((b) => {
-            const meta = BLOOM_META[b.blooms_name] ?? { tone: TONE2, hint: '' };
-            return (
-              <View
-                key={b.blooms_level}
-                style={{
-                  width: `${total > 0 ? (b.total / total) * 100 : 0}%`,
-                  backgroundColor: meta.tone.solid,
-                }}
-              />
-            );
-          })}
-        </View>
-        <View style={styles.mixLegend}>
-          {a.blooms.map((b) => {
-            const meta = BLOOM_META[b.blooms_name] ?? { tone: TONE2, hint: '' };
-            return (
-              <View key={b.blooms_level} style={styles.mixLegendItem}>
-                <View style={[styles.mixDot, { backgroundColor: meta.tone.solid }]} />
-                <Text style={styles.mixLegendText}>
-                  {b.blooms_name} ({b.total})
-                </Text>
-              </View>
-            );
-          })}
-        </View>
-        {weakest && weakest.accuracy < 60 ? (
-          <View style={styles.hintBox}>
-            <Text style={styles.hintText}>
-              💡 Weakest at <Text style={styles.hintStrong}>{weakest.blooms_name}</Text>-level
-              questions — practising application and reasoning, not just recall, will help most.
-            </Text>
-          </View>
-        ) : null}
-      </View>
+      )}
     </View>
-  );
-};
+  </View>
+);
 
 // ── Time ──────────────────────────────────────────────────────────────────────
 const TimeTab = ({ a, tone }: { a: QuizAnalysis; tone: Tone }): JSX.Element => {
@@ -384,46 +365,55 @@ const TimeTab = ({ a, tone }: { a: QuizAnalysis; tone: Tone }): JSX.Element => {
   return (
     <View style={{ gap: 14 }}>
       <StatCells
-        vSize={14.5}
+        // 4-up in the width the other rows give 3 cells, so a notch smaller — fits the widest
+        // short duration ("1hr 40m") without truncating on a narrow device.
+        vSize={13.5}
         cells={[
-          { v: fmtT(a.time.avg_per_question), l: 'Avg / Q' },
-          { v: fmtT(a.time.fastest), l: 'Fastest' },
-          { v: fmtT(a.time.slowest), l: 'Slowest' },
+          { v: fmtDurationShort(a.time.total), l: 'Total time' },
+          { v: fmtDurationShort(a.time.avg_per_question), l: 'Avg / Q' },
+          { v: fmtDurationShort(a.time.fastest), l: 'Fastest' },
+          { v: fmtDurationShort(a.time.slowest), l: 'Slowest' },
         ]}
       />
       <View style={styles.card}>
-        <SecHead label="Time per question" eyebrow={`${fmtClock(a.time.total)} total`} />
-        <View style={styles.timeBars}>
-          {times.map((t) => (
-            <View key={t.question_number} style={styles.timeBarCol}>
-              <View
-                style={[
-                  styles.timeBar,
-                  {
-                    height: Math.max(5, (t.time_spent / slowest) * 80),
-                    backgroundColor:
-                      t.answer_status === 1
-                        ? tone.solid
-                        : t.answer_status === 0
-                          ? `${ST.danger}99`
-                          : T.mutedSoft,
-                  },
-                ]}
-              />
-              <Text style={styles.timeBarNum}>{t.question_number}</Text>
+        <SecHead label="Time per question" eyebrow={`${fmtDurationShort(a.time.total)} total`} />
+        {times.length === 0 ? (
+          <Text style={styles.emptyNote}>No per-question time data available.</Text>
+        ) : (
+          <>
+            <View style={styles.timeBars}>
+              {times.map((t) => (
+                <View key={t.question_number} style={styles.timeBarCol}>
+                  <View
+                    style={[
+                      styles.timeBar,
+                      {
+                        height: Math.max(5, (t.time_spent / slowest) * 80),
+                        backgroundColor:
+                          t.answer_status === 1
+                            ? tone.solid
+                            : t.answer_status === 0
+                              ? `${ST.danger}99`
+                              : T.mutedSoft,
+                      },
+                    ]}
+                  />
+                  <Text style={styles.timeBarNum}>{t.question_number}</Text>
+                </View>
+              ))}
             </View>
-          ))}
-        </View>
-        <View style={styles.timeLegend}>
-          <View style={styles.mixLegendItem}>
-            <View style={[styles.mixDot, { backgroundColor: tone.solid }]} />
-            <Text style={styles.mixLegendText}>Correct</Text>
-          </View>
-          <View style={styles.mixLegendItem}>
-            <View style={[styles.mixDot, { backgroundColor: `${ST.danger}99` }]} />
-            <Text style={styles.mixLegendText}>Wrong</Text>
-          </View>
-        </View>
+            <View style={styles.timeLegend}>
+              <View style={styles.mixLegendItem}>
+                <View style={[styles.mixDot, { backgroundColor: tone.solid }]} />
+                <Text style={styles.mixLegendText}>Correct</Text>
+              </View>
+              <View style={styles.mixLegendItem}>
+                <View style={[styles.mixDot, { backgroundColor: `${ST.danger}99` }]} />
+                <Text style={styles.mixLegendText}>Wrong</Text>
+              </View>
+            </View>
+          </>
+        )}
       </View>
     </View>
   );
@@ -461,7 +451,7 @@ const ReviewCard = ({ r, tone }: { r: ReviewQuestion; tone: Tone }): JSX.Element
             Q{r.question_number}. {stripHtml(r.question_text)}
           </Text>
           <Text style={styles.reviewMeta} numberOfLines={1}>
-            {r.topic_name} · {r.difficulty_label} · {fmtT(r.time_spent)}
+            {r.topic_name} · {r.difficulty_label} · {fmtDurationShort(r.time_spent)}
           </Text>
         </View>
         <Icon.chevronDown
@@ -635,7 +625,7 @@ export const ResultsPhase = ({
                   {a.header.correct_questions} / {a.header.total_questions} correct
                 </Text>
                 <Text style={styles.heroReason}>
-                  {reasonText(submissionType, a)} · {fmtClock(a.header.time_spent)} taken
+                  {reasonText(submissionType, a)} · {fmtDuration(a.header.time_spent)} taken
                 </Text>
               </View>
             </View>
@@ -681,7 +671,10 @@ export const ResultsPhase = ({
           </View>
           <ScrollView
             key={tab}
-            contentContainerStyle={styles.tabContent}
+            contentContainerStyle={[
+              styles.tabContent,
+              tab === 'review' && a.review.length === 0 ? styles.tabContentCenter : null,
+            ]}
             showsVerticalScrollIndicator={false}
           >
             {tab === 'overview' ? <OverviewTab a={a} tone={tone} /> : null}
@@ -689,11 +682,15 @@ export const ResultsPhase = ({
             {tab === 'bloom' ? <BloomTab a={a} /> : null}
             {tab === 'time' ? <TimeTab a={a} tone={tone} /> : null}
             {tab === 'review' ? (
-              <View style={{ gap: 9 }}>
-                {a.review.map((r) => (
-                  <ReviewCard key={r.question_id} r={r} tone={tone} />
-                ))}
-              </View>
+              a.review.length === 0 ? (
+                <Text style={styles.emptyNote}>No questions to review.</Text>
+              ) : (
+                <View style={{ gap: 9 }}>
+                  {a.review.map((r) => (
+                    <ReviewCard key={r.question_id} r={r} tone={tone} />
+                  ))}
+                </View>
+              )
             ) : null}
           </ScrollView>
           <View style={[styles.footer, { paddingBottom: 12 + insets.bottom }]}>
@@ -773,6 +770,14 @@ const styles = StyleSheet.create({
   },
   tabText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold },
   tabContent: { paddingTop: 16, paddingHorizontal: 16, paddingBottom: 28 },
+  tabContentCenter: { flexGrow: 1, justifyContent: 'center', alignItems: 'center' },
+  emptyNote: {
+    fontSize: 12.5,
+    fontFamily: FONTS.sansMedium,
+    color: T.muted,
+    textAlign: 'center',
+    paddingVertical: 18,
+  },
   card: {
     backgroundColor: T.surface,
     borderWidth: 1,
@@ -869,14 +874,6 @@ const styles = StyleSheet.create({
   bloomName: { fontSize: 13, fontFamily: FONTS.sansBold },
   bloomHint: { fontSize: 10.5, color: T.mutedSoft, flexShrink: 1 },
   bloomPct: { marginLeft: 'auto', fontSize: 11, fontFamily: FONTS.monoBold },
-  mixBar: {
-    flexDirection: 'row',
-    height: 14,
-    borderRadius: 7,
-    overflow: 'hidden',
-    marginBottom: 11,
-  },
-  mixLegend: { flexDirection: 'row', flexWrap: 'wrap', gap: 9 },
   mixLegendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   mixDot: { width: 9, height: 9, borderRadius: 2 },
   mixLegendText: { fontSize: 11, color: T.muted, fontFamily: FONTS.mono },

@@ -1,6 +1,13 @@
 import { api } from '@core/api';
 
-import type { CodingTest, CodingTestItem, Difficulty, Language, ProblemResult } from '../types';
+import type {
+  CodingTest,
+  CodingTestItem,
+  Difficulty,
+  Language,
+  Problem,
+  ProblemResult,
+} from '../types';
 
 // ─── Sphere Engine compiler IDs for endpoint 241fe65b ────────────────────────
 export const COMPILER_IDS: Record<Language, number> = {
@@ -29,13 +36,20 @@ interface TestDetailsData {
   id: number;
   name: string;
   subject_name: string;
-  timeLimit: string; // minutes as string, e.g. "90"
+  timeLimit: string; // seconds as string, e.g. "5400"
   no_of_questions: number;
   total_marks: number;
   college_subject_mapping_id: number;
   start_time: string;
   doe: string;
   server_time: string;
+  already_started?: boolean;
+  remaining_time_seconds?: number;
+}
+
+// timeLimit is seconds-as-string from the API; convert to whole minutes for CodingTest.durationMin.
+function durationMinFromTimeLimit(timeLimit: string | undefined): number {
+  return timeLimit ? Math.max(1, Math.round(parseInt(timeLimit, 10) / 60)) : 90;
 }
 
 interface ApiProblem {
@@ -75,6 +89,12 @@ interface ProblemsData {
   status?: string;
 }
 
+// `inprogress` is set implicitly server-side on Start — never sent from the client.
+export type TestSubmissionType =
+  | 'user_submission'
+  | 'timeout_submission'
+  | 'interrupted_submission';
+
 export interface SubmitCodeParams {
   testId: number;
   problemId: number;
@@ -98,6 +118,24 @@ export interface SubmitCodeResult {
   output: string;
   error: string;
   cmpinfo: string;
+}
+
+function parseProblems(problems: ApiProblem[]): Problem[] {
+  return [...problems]
+    .sort((a, b) => a.id - b.id)
+    .map((p) => ({
+      id: String(p.id),
+      title: p.name,
+      sphereEngineProblemId: p.sphere_engine_problem_id,
+      languageId: p.language_id ?? 0,
+      difficulty: difficultyFromLevel(p.difficulty_level),
+      marks: p.marks,
+      topic: [...p.grand_topics, ...p.topics].map((t) => t.name).join(' · ') || 'General',
+      statement: htmlToText(p.body),
+      starter: STARTER_TEMPLATES,
+      tests: p.sample_test_cases.map((tc) => ({ in: tc.input, exp: tc.output })),
+      examples: p.sample_test_cases.map((tc) => ({ in: tc.input, out: tc.output })),
+    }));
 }
 
 // Update this to switch which test the list screen shows.
@@ -185,7 +223,7 @@ export const codingAssessmentApi = {
         title: d?.name ?? 'Coding Assessment',
         course: d?.subject_name ?? 'Assessment',
         code: `TEST-${testId}`,
-        durationMin: d?.timeLimit ? Math.max(1, parseInt(d.timeLimit, 10)) : 90,
+        durationMin: durationMinFromTimeLimit(d?.timeLimit),
         totalMarks: d?.total_marks ?? 0,
         totalProblems: d?.no_of_questions ?? 0,
         languages: ['JavaScript', 'Python', 'Java', 'C++', 'C'],
@@ -200,12 +238,13 @@ export const codingAssessmentApi = {
       api.get<ApiEnvelope<ProblemsData>>(`/codingAssessment/getTestProblems?test_id=${id}`),
     ]);
 
-    // When the student has already started, getTestDetails returns
-    // data: { message: "Student has already started this test!", status: "200" }
-    // instead of the normal TestDetailsData fields.
+    // When the student has already started, getTestDetails returns the full
+    // TestDetailsData with already_started: true (data is never emptied).
     const rawData = detailsEnv.data as (TestDetailsData & { message?: string }) | undefined;
-    const alreadyStarted = rawData?.message === 'Student has already started this test!';
-    const details = alreadyStarted ? undefined : (rawData as TestDetailsData | undefined);
+    const alreadyStarted =
+      rawData?.already_started === true ||
+      rawData?.message === 'Student has already started this test!';
+    const details = rawData;
 
     const problemsData = problemsEnv.data;
     if (problemsData?.status && problemsData.status !== '200') {
@@ -216,7 +255,7 @@ export const codingAssessmentApi = {
     const languages: Language[] = ['JavaScript', 'Python', 'Java', 'C++', 'C'];
 
     const testId = details?.id != null ? String(details.id) : id;
-    const durationMin = details?.timeLimit ? Math.max(1, parseInt(details.timeLimit, 10)) : 90;
+    const durationMin = durationMinFromTimeLimit(details?.timeLimit);
     const totalMarks = details?.total_marks ?? problems.reduce((s, p) => s + p.marks, 0);
 
     return {
@@ -230,23 +269,27 @@ export const codingAssessmentApi = {
       languages,
       collegeSubjectMappingId: details?.college_subject_mapping_id,
       alreadyStarted,
+      remainingTimeSecs: details?.remaining_time_seconds,
       instructions: DEFAULT_INSTRUCTIONS,
-      problems: [...problems]
-        .sort((a, b) => a.id - b.id)
-        .map((p) => ({
-          id: String(p.id),
-          title: p.name,
-          sphereEngineProblemId: p.sphere_engine_problem_id,
-          languageId: p.language_id ?? 0,
-          difficulty: difficultyFromLevel(p.difficulty_level),
-          marks: p.marks,
-          topic: [...p.grand_topics, ...p.topics].map((t) => t.name).join(' · ') || 'General',
-          statement: htmlToText(p.body),
-          starter: STARTER_TEMPLATES,
-          tests: p.sample_test_cases.map((tc) => ({ in: tc.input, exp: tc.output })),
-          examples: p.sample_test_cases.map((tc) => ({ in: tc.input, out: tc.output })),
-        })),
+      problems: parseProblems(problems),
     };
+  },
+
+  // API 2 alone — re-fetched right when the student taps Start/Resume on
+  // Instructions, so the Test screen gets the freshest problem set rather than
+  // whatever was cached at Instructions' mount (which may be a while earlier).
+  // Deliberately does NOT touch getTestDetails (API 1), which counts toward the
+  // student's attempt limit server-side — that's fetched once per Instructions
+  // focus, never again for the same attempt (see useCodingAssessmentDetail).
+  getTestProblems: async (id: string): Promise<Problem[]> => {
+    const env = await api.get<ApiEnvelope<ProblemsData>>(
+      `/codingAssessment/getTestProblems?test_id=${id}`,
+    );
+    const data = env.data;
+    if (data?.status && data.status !== '200') {
+      throw new Error(data.message ?? 'Failed to load problems');
+    }
+    return parseProblems(data?.problems ?? []);
   },
 
   // API 3: fire-and-forget activity tracking (multipart/form-data)
@@ -262,6 +305,21 @@ export const codingAssessmentApi = {
     form.append('action_type', String(params.actionType));
     form.append('time_spent', String(Math.min(params.timeSpent, 3600)));
     await api.post<ApiEnvelope<unknown>>('/codingAssessment/trackStudentCodingActivity', form, {
+      headers: { 'Content-Type': null },
+    });
+  },
+
+  // Marks the test-level submission status (fire-and-forget, multipart/form-data) —
+  // called once per exit path (manual submit / leave without submitting / timer
+  // auto-submit) so the backend knows how the attempt actually ended.
+  updateTestSubmissionType: async (
+    testId: number,
+    submissionType: TestSubmissionType,
+  ): Promise<void> => {
+    const form = new FormData();
+    form.append('test_id', String(testId));
+    form.append('submission_type', submissionType);
+    await api.post<ApiEnvelope<unknown>>('/codingAssessment/updateTestSubmissionType', form, {
       headers: { 'Content-Type': null },
     });
   },

@@ -5,7 +5,10 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  Keyboard,
+  LayoutAnimation,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,29 +16,42 @@ import {
   TextInput,
   View,
 } from 'react-native';
+// Used only for its imperative dismiss() (resolves after keyboardDidHide) before
+// opening a bottom-sheet Modal — NOT its KeyboardAvoidingView, which toggles the
+// Activity's windowSoftInputMode globally and corrupted every <Modal> sheet's size
+// on this screen once the editor's keyboard had shown at least once.
+import { KeyboardController } from 'react-native-keyboard-controller';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import CodeEditor, { CodeEditorSyntaxStyles } from '@rivascva/react-native-code-editor';
 import { ExamSessionGuard, useExamSession } from 'react-native-exam-guard';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useQueryClient } from '@tanstack/react-query';
+import { useSelector } from 'react-redux';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
 import { useTranslation } from '@core/i18n';
+import { useRealtimeSubscription } from '@core/realtime';
+import { showToast } from '@core/utils';
+import { selectAuthProfile } from '@modules/auth';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { Icon } from '../components/icons';
-import { useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
+import { codingAssessmentKeys, useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
 import {
   COMPILER_IDS,
   codingAssessmentApi,
   mapSubmitResult,
+  type TestSubmissionType,
 } from '../services/codingAssessmentApi';
 import {
   addSubmission,
   clearSession,
+  extendTimer,
   selectCodingAssessmentState,
   setCode,
   setCustomInput,
   setLang,
+  setRemainingSecs,
   setResult,
   setRunning,
   tick,
@@ -92,7 +108,13 @@ const VIOLATION_MESSAGES: Record<string, string> = {
   SCREEN_RECORD_STARTED: 'Warning: Screen recording detected and blocked.',
 };
 
-const ExamBanner = () => {
+interface ExamBannerProps {
+  testId: number;
+  problemId: number;
+  getTimeSpent: () => number;
+}
+
+const ExamBanner = ({ testId, problemId, getTimeSpent }: ExamBannerProps) => {
   const { violations } = useExamSession();
   const [message, setMessage] = useState('');
   const slideY = useRef(new Animated.Value(-80)).current;
@@ -109,6 +131,12 @@ const ExamBanner = () => {
     lastViolId.current = latest.id;
     setMessage(VIOLATION_MESSAGES[latest.type] ?? 'Warning: Violation detected.');
 
+    // API 3: fire-and-forget activity tracking — tab switch / exited test
+    // (action_type 2), so the faculty live monitor flips this student to "flagged".
+    codingAssessmentApi
+      .trackActivity({ testId, problemId, actionType: 2, timeSpent: getTimeSpent() })
+      .catch(() => {});
+
     Animated.spring(slideY, {
       toValue: 0,
       useNativeDriver: true,
@@ -124,7 +152,7 @@ const ExamBanner = () => {
         useNativeDriver: true,
       }).start();
     }, 4000);
-  }, [violations, slideY]);
+  }, [violations, slideY, testId, problemId, getTimeSpent]);
 
   return (
     <Animated.View
@@ -303,7 +331,6 @@ const CodePane = memo(function CodePane({
   onSubmit,
 }: CodePaneProps) {
   const [showResetTip, setShowResetTip] = useState(false);
-  const [editorHeight, setEditorHeight] = useState(300);
   const [resetKey, setResetKey] = useState(0);
   return (
     <View style={codeStyles.pane}>
@@ -327,7 +354,7 @@ const CodePane = memo(function CodePane({
           ))}
         </ScrollView>
       </View>
-      <View style={{ flex: 1 }} onLayout={(e) => setEditorHeight(e.nativeEvent.layout.height)}>
+      <View style={{ flex: 1 }}>
         <CodeEditor
           key={resetKey}
           language={LANG_TO_HIGHLIGHT[selectedLang] ?? 'javascript'}
@@ -335,12 +362,21 @@ const CodePane = memo(function CodePane({
           showLineNumbers
           initialValue={code}
           onChange={onChangeCode}
+          // Anti-cheating: no copy/cut/paste/select-all bubble during a timed test.
+          contextMenuHidden
+          // Catches paste routes contextMenuHidden can't reach (e.g. the keyboard's
+          // own clipboard-suggestion strip).
+          onPasteBlocked={() => showToast('Pasting is disabled during the test')}
           style={{
             fontSize: 13,
             backgroundColor: T.editorBg,
             padding: 4,
             fontFamily: FONTS.mono,
-            height: editorHeight,
+            // '100%' (not a JS-measured onLayout height) so Yoga resizes it in the
+            // same native layout pass as the parent's keyboard-driven paddingBottom
+            // animation — a React-state round trip lagged a frame behind, flashing a
+            // gap between the editor and the action bar while the keyboard opened/closed.
+            height: '100%',
             inputLineHeight: 20,
             highlighterLineHeight: 20,
           }}
@@ -791,6 +827,9 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   const dispatch = useAppDispatch();
   const { session } = useAppSelector(selectCodingAssessmentState);
   const { t } = useTranslation();
+  // For matching `exam.student_removed`'s `student_ids` on the shared activity
+  // channel — the student channel needs no such check (any event there is ours).
+  const myUserId = useSelector(selectAuthProfile)?.user_id;
 
   const [pi, setPi] = useState(0);
   const [tab, setTab] = useState<TestTab>('problem');
@@ -800,6 +839,31 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   const [endSheetOpen, setEndSheetOpen] = useState(false);
   const [submitSheetOpen, setSubmitSheetOpen] = useState(false);
   const [openSubId, setOpenSubId] = useState<string | null>(null);
+
+  // Keyboard-avoidance for the Code tab's action bar, tracked manually via core RN
+  // Keyboard events + LayoutAnimation instead of react-native-keyboard-controller's
+  // KeyboardAvoidingView. That component's useResizeMode() toggles the Activity's
+  // windowSoftInputMode globally for as long as it's mounted, which — once the
+  // editor's keyboard had shown at least once — corrupted the size of every <Modal>
+  // sheet on this screen (problem picker / end test / submit) to a near-zero sliver.
+  // Plain Keyboard events don't touch that native mode at all, so sheets are unaffected.
+  const [kbHeight, setKbHeight] = useState(0);
+  useEffect(() => {
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const show = Keyboard.addListener(showEvt, (e) => {
+      LayoutAnimation.easeInEaseOut();
+      setKbHeight(e.endCoordinates.height);
+    });
+    const hide = Keyboard.addListener(hideEvt, () => {
+      LayoutAnimation.easeInEaseOut();
+      setKbHeight(0);
+    });
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
 
   // ── Editor caret stability ────────────────────────────────────────────────
   // The code editor is UNCONTROLLED (seeded from `initialValue` on mount) and the
@@ -850,13 +914,140 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     };
   }, [dispatch]);
 
-  // Auto-navigate when timer hits 0
+  // Auto-navigate when timer hits 0 — Submitted, not Results, same as a manual
+  // finish (mirrors stu-curiosity-assessment's flow). Reads counts off `session.
+  // results` (sized to the problem count from initSession) rather than `test`,
+  // which isn't guaranteed loaded yet this early in the render.
   useEffect(() => {
     if (session?.autoSubmitted) {
       if (timerRef.current) clearInterval(timerRef.current);
-      navigation.replace('CodingAssessmentResult', { id });
+      codingAssessmentApi
+        .updateTestSubmissionType(session.numericTestId, 'timeout_submission')
+        .catch(() => {});
+      navigation.replace('CodingAssessmentSubmitted', {
+        id,
+        submittedCount: session.results.filter((r) => r?.submitted).length,
+        totalCount: session.results.length,
+      });
     }
-  }, [session?.autoSubmitted, navigation, id]);
+  }, [session?.autoSubmitted, session?.numericTestId, session?.results, navigation, id]);
+
+  // ── Faculty control events over Centrifugo (receive-only — every write still
+  // goes through REST; see HANDOFF_CODING_REALTIME.md + REALTIME.md) ───────────
+  // Mirrors the `subjective` module's realtime wiring (the only other module on
+  // this seam today), which is the actual working reference — not just the doc.
+  const qc = useQueryClient();
+  const reconcile = useCallback(() => {
+    // A missed/out-of-order critical event — REST is truth, so silently resync
+    // (getTestDetails' `remaining_time_seconds` etc.) rather than guess.
+    void qc.invalidateQueries({ queryKey: codingAssessmentKeys.detail(id) });
+  }, [qc, id]);
+
+  // `submissionType` is explicit per call site — HANDOFF_CODING_REALTIME.md specifies
+  // `timeout_submission` for a faculty end/force-submit (matching the web contract
+  // literally); `student_removed` isn't given a type in the doc, so `interrupted_submission`
+  // is used there as the closest fit (same reasoning as "Leave without submitting").
+  const forceFacultyEnd = useCallback(
+    (message: string, submissionType: TestSubmissionType) => {
+      if (timerRef.current) clearInterval(timerRef.current);
+      showToast(message);
+      codingAssessmentApi
+        .updateTestSubmissionType(session?.numericTestId ?? 0, submissionType)
+        .catch(() => {});
+      navigation.replace('CodingAssessmentSubmitted', {
+        id,
+        submittedCount: session?.results.filter((r) => r?.submitted).length ?? 0,
+        totalCount: session?.results.length ?? 0,
+      });
+    },
+    [session?.numericTestId, session?.results, navigation, id],
+  );
+
+  // TEST channel (scope 'activity') — a room every student in the test shares. Also
+  // carries the faculty-monitor events (`monitor.*`); we only ever act on `exam.*`.
+  //
+  // NOTE — event-name hedge: HANDOFF_CODING_REALTIME.md (written for the web app)
+  // documents `exam.ended` here. `subjective`'s ACTUAL mobile implementation (the
+  // pattern this module mirrors) confirms that name for its own `exam.ended`, so
+  // it's used as-is; `exam.force_submit` is included too since REALTIME.md's own
+  // usage note lists it as an equivalent "stop now" signal in some contracts.
+  //
+  // `exam.student_removed` is ALSO listened for here (per this doc's table, which
+  // puts it on Channel 1 for coding, unlike subjective's Channel 2) — since this
+  // channel is a shared room, its `{student_ids}` payload must be checked against
+  // our own user id before acting; unlike the student channel below, receiving it
+  // here does NOT automatically mean it's about us.
+  useRealtimeSubscription<{ student_ids?: number[] }>(
+    { featureId: 4, scope: 'activity', activityId: Number(id) },
+    {
+      onEvent: (e) => {
+        if (e.type === 'exam.ended' || e.type === 'exam.force_submit') {
+          forceFacultyEnd('Your faculty ended this assessment for everyone.', 'timeout_submission');
+        } else if (e.type === 'exam.student_removed') {
+          const ids = e.payload?.student_ids ?? [];
+          if (myUserId != null && ids.includes(myUserId)) {
+            forceFacultyEnd(
+              'Your faculty removed you from this assessment.',
+              'interrupted_submission',
+            );
+          }
+        }
+      },
+      onGap: reconcile,
+    },
+  );
+
+  // PER-STUDENT channel (scope 'student' — the backend pins it to the authenticated
+  // student; no student_id needed, any event here is about us).
+  //
+  // NOTE — event-name hedge: the coding-specific doc documents `exam.duration_extended`
+  // `{extra_seconds}` and `exam.end_time_extended` `{new_doe}` as TWO separate events on
+  // the ACTIVITY channel, plus `exam.student_removed` there too. But `subjective`'s real
+  // mobile backend unified both duration changes into ONE `exam.time_updated`
+  // `{remaining_seconds}` event and moved `student_removed` to the STUDENT channel
+  // instead. Since coding's mobile contract hasn't been confirmed independently, both
+  // shapes are handled — whichever one the backend actually sends will work; the other
+  // branch is simply dead code until the real contract is confirmed. `student_removed`
+  // is handled on BOTH channels for the same reason (see the activity channel above) —
+  // here, no `student_ids` check is needed since this channel is already ours alone.
+  useRealtimeSubscription<{
+    extra_seconds?: number;
+    remaining_seconds?: number;
+    new_doe?: string;
+  }>(
+    { featureId: 4, scope: 'student', activityId: Number(id) },
+    {
+      onEvent: (e) => {
+        switch (e.type) {
+          case 'exam.duration_extended': {
+            const extra = Number(e.payload?.extra_seconds);
+            if (Number.isFinite(extra) && extra > 0) dispatch(extendTimer(extra));
+            break;
+          }
+          case 'exam.time_updated': {
+            const rem = Number(e.payload?.remaining_seconds);
+            if (Number.isFinite(rem) && rem >= 0) dispatch(setRemainingSecs(rem));
+            break;
+          }
+          case 'exam.end_time_extended':
+            // Only a `new_doe` timestamp, not a ready-to-use remaining-seconds
+            // value — simplest correct move is a silent REST resync.
+            reconcile();
+            break;
+          case 'exam.student_removed':
+            // This channel is ours → receiving it means WE were removed.
+            forceFacultyEnd(
+              'Your faculty removed you from this assessment.',
+              'interrupted_submission',
+            );
+            break;
+          default:
+            break; // student.detail_update etc. (faculty-monitor) → ignore
+        }
+      },
+      onGap: reconcile,
+    },
+  );
 
   if (isLoading || !session) {
     return (
@@ -883,8 +1074,10 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
 
   const secs = session.secs;
   const low = secs <= 60;
-  const code = session.codes[pi] ?? '';
   const selectedLang = (session.langs[pi] ?? test.languages[0]) as Language;
+  // Each language keeps its own code for this problem — switching languages
+  // never overwrites what was already written in another one.
+  const code = session.codes[pi]?.[selectedLang] ?? prob.starter?.[selectedLang] ?? '';
 
   // Reseed the live-code buffer whenever the editor remounts (new problem or
   // language — same key <CodePane/> uses). Only on key change, never every render,
@@ -896,10 +1089,16 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   }
 
   const handleSwitchLang = (lang: Language) => {
-    const starter = prob.starter?.[lang] ?? '';
-    liveCodeRef.current = starter;
+    // Flush the buffer for the language we're leaving so it's saved into
+    // session.codes[pi][selectedLang] (setCode writes to whatever `langs[pi]`
+    // still is, so this must dispatch BEFORE setLang below) — otherwise
+    // switching away lost whatever was typed and hadn't hit Run/Submit yet.
+    dispatch(setCode({ pi, code: liveCodeRef.current }));
+    // Restore this problem's own saved code for the target language, if any,
+    // instead of always resetting to the starter template.
+    const nextCode = session.codes[pi]?.[lang] ?? prob.starter?.[lang] ?? '';
+    liveCodeRef.current = nextCode;
     dispatch(setLang({ pi, lang }));
-    dispatch(setCode({ pi, code: starter }));
   };
 
   const handleReset = () => {
@@ -1090,7 +1289,16 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
 
   const handleFinish = () => {
     if (timerRef.current) clearInterval(timerRef.current);
-    navigation.replace('CodingAssessmentResult', { id });
+    codingAssessmentApi
+      .updateTestSubmissionType(session.numericTestId, 'user_submission')
+      .catch(() => {});
+    // Submitted, not Results — the student goes to Results via Activity Wall once
+    // grading is actually done (mirrors stu-curiosity-assessment's flow).
+    navigation.replace('CodingAssessmentSubmitted', {
+      id,
+      submittedCount,
+      totalCount: test.problems.length,
+    });
   };
 
   // Point the stable wrappers at this render's handlers so the memoized editor never
@@ -1120,13 +1328,34 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   return (
     <ExamSessionGuard examId={id} candidateId={String(session.numericTestId)} config={{}}>
       <SafeAreaView style={testStyles.root} edges={['top', 'bottom']}>
-        <ExamBanner />
+        <ExamBanner
+          testId={session.numericTestId}
+          problemId={parseInt(prob.id, 10)}
+          getTimeSpent={getTimeSpent}
+        />
         {/* Exam top bar */}
         <View style={testStyles.examTop}>
-          <Touchable onPress={() => setEndSheetOpen(true)} style={testStyles.exitBtn}>
+          <Touchable
+            onPress={async () => {
+              // Wait for the code editor's keyboard to fully close first — opening the
+              // sheet while it's still hiding raced that animation against the editor's
+              // height:'100%' reflow (KeyboardAvoidingView), corrupting the sheet's first
+              // paint. dismiss() resolves only after keyboardDidHide (a no-op if already
+              // closed), so this never adds a delay when there's nothing to dismiss.
+              await KeyboardController.dismiss();
+              setEndSheetOpen(true);
+            }}
+            style={testStyles.exitBtn}
+          >
             <Icon name="x" size={16} color={T.danger} />
           </Touchable>
-          <Touchable onPress={() => setProbSheetOpen(true)} style={testStyles.navBtn}>
+          <Touchable
+            onPress={async () => {
+              await KeyboardController.dismiss();
+              setProbSheetOpen(true);
+            }}
+            style={testStyles.navBtn}
+          >
             <View style={testStyles.navPill}>
               <Text style={testStyles.navPillTx}>
                 {pi + 1}/{test.problems.length}
@@ -1179,7 +1408,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         </View>
 
         {/* Tab content */}
-        <View style={{ flex: 1, overflow: 'hidden' }}>
+        <View style={{ flex: 1, overflow: 'hidden', paddingBottom: kbHeight }}>
           {tab === 'problem' && (
             <ProblemPane
               pi={pi}
@@ -1249,6 +1478,19 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
                       onPress={() => {
                         // Persist the buffered code for the problem we're leaving.
                         dispatch(setCode({ pi, code: liveCodeRef.current }));
+                        if (i !== pi) {
+                          // API 3: fire-and-forget activity tracking — question change
+                          // (action_type 3), so the faculty live monitor's current-question
+                          // dots advance. Time spent is on the problem being LEFT.
+                          codingAssessmentApi
+                            .trackActivity({
+                              testId: session.numericTestId,
+                              problemId: parseInt(prob.id, 10),
+                              actionType: 3,
+                              timeSpent: getTimeSpent(),
+                            })
+                            .catch(() => {});
+                        }
                         setPi(i);
                         problemStartTimeRef.current = Date.now();
                         setTab('problem');
@@ -1337,7 +1579,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
                 <Text style={{ fontFamily: FONTS.sansBold }}>
                   {submittedCount} of {test.problems.length}
                 </Text>{' '}
-                problems.
+                {test.problems.length === 1 ? 'problem.' : 'problems.'}
                 {submittedCount < test.problems.length && (
                   <Text style={{ color: T.warning }}>
                     {' '}
@@ -1359,8 +1601,14 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
                 <Touchable
                   onPress={() => {
                     setEndSheetOpen(false);
+                    codingAssessmentApi
+                      .updateTestSubmissionType(session.numericTestId, 'interrupted_submission')
+                      .catch(() => {});
                     dispatch(clearSession());
-                    navigation.goBack();
+                    // getParent()?.goBack() (not goBack()), which only pops within this
+                    // module's own stack and lands back on Instructions instead of
+                    // leaving the module — same fix as CodingAssessmentResultScreen (SGC-19).
+                    navigation.getParent()?.goBack();
                   }}
                   style={[sheetStyles.ghostBtn, { borderColor: 'rgba(216,58,42,0.35)' }]}
                 >
@@ -1388,7 +1636,9 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
               <View style={sheetStyles.grab} />
               <Text style={sheetStyles.sheetTitle}>Submit the whole test?</Text>
               <Text style={sheetStyles.sheetBody}>
-                {submittedCount} of {test.problems.length} problems submitted.
+                {`${submittedCount} of ${test.problems.length} problem${
+                  test.problems.length === 1 ? '' : 's'
+                } submitted.`}
               </Text>
               <View style={{ gap: 7, marginVertical: 14 }}>
                 {test.problems.map((p: Problem, i: number) => {

@@ -1,11 +1,10 @@
-// Curiosity Assessment student API. Most of the student flow is wired to the
-// real Lambda now — only `listInbox` is still 🔧 FAKE (see ADDING_A_FEATURE.md
-// → "No API yet?"); its fake data lives ONLY in `ASSESSMENT` below.
+// Curiosity Assessment student API. The full student flow — preview, live
+// attempt, grading, submit, results — is wired to the real Lambda; the
+// student always enters via Activity Wall (feature_id 44), which supplies a
+// real assessment id, so there's no local inbox/list of its own.
 import { apiFor } from '@core/api';
 
 import type {
-  CuriosityAssessmentDetail,
-  CuriosityAssessmentSummary,
   CuriosityAttemptLive,
   CuriosityAttemptPreview,
   CuriosityGradedQuestion,
@@ -13,9 +12,6 @@ import type {
   CuriositySubmitReason,
   CuriositySubmitResult,
 } from '../types';
-
-const delay = <T>(value: T, ms = 400): Promise<T> =>
-  new Promise((resolve) => setTimeout(() => resolve(value), ms));
 
 // This student Lambda lives on a different host than the app's main API (see
 // FRONTEND_HANDOFF_FINAL.md §2).
@@ -34,104 +30,6 @@ interface Envelope<T> {
   message: string;
   data: T;
 }
-
-// Hardcoded while `getResults` has no id source of its own yet (the Intro
-// screen now gets a real id via route params — see getAttemptPreview above).
-// Change this to point Results at a different assessment.
-const cur_assessment_id = 78;
-
-const ASSESSMENT_ID = 'sqli-primer';
-
-const ASSESSMENT: CuriosityAssessmentDetail = {
-  id: ASSESSMENT_ID,
-  title: 'SQL Injection — A Primer',
-  course: 'Cybersecurity I',
-  chapter: 'Ch. 3',
-  kind: 'Curiosity Check',
-  questionsTarget: 5,
-  estMin: 15,
-  attempt: 2,
-  attemptsAllowed: 3,
-  best: 6.8,
-  due: 'Fri, 6 Jun',
-  status: 'assigned',
-  passage: [
-    {
-      type: 'heading',
-      level: 1,
-      runs: [{ text: 'What an attacker sees when they look at your login form.' }],
-    },
-    {
-      type: 'paragraph',
-      muted: true,
-      runs: [
-        {
-          text: "A SQL injection isn't a hack of your server. It's a quiet renegotiation of the question your database thought it was answering.",
-        },
-      ],
-    },
-    { type: 'heading', level: 2, runs: [{ text: 'The vulnerable query' }] },
-    {
-      type: 'paragraph',
-      tight: true,
-      runs: [
-        {
-          text: "Most login forms compile a query like this — the user's input dropped directly into SQL:",
-        },
-      ],
-    },
-    {
-      type: 'code',
-      runs: [
-        { text: "SELECT * FROM users\nWHERE username = '" },
-        { text: '{input}', highlight: true },
-        { text: "'\n  AND password = '" },
-        { text: '{pw}', highlight: true },
-        { text: "'" },
-      ],
-    },
-    {
-      type: 'paragraph',
-      runs: [
-        { text: 'When the username contains ' },
-        { text: "' OR 1=1 --", code: true },
-        { text: ', the query stops asking “is there a user” and starts asking ' },
-        { text: '“give me every row, because 1 always equals 1.”', italic: true },
-      ],
-    },
-    { type: 'heading', level: 2, runs: [{ text: 'Why the comment matters' }] },
-    {
-      type: 'paragraph',
-      tight: true,
-      runs: [
-        { text: 'The trailing ' },
-        { text: '--', code: true },
-        {
-          text: ' tells the parser to ignore everything that follows — including the password check.',
-        },
-      ],
-    },
-    { type: 'heading', level: 2, runs: [{ text: 'Three defenses' }] },
-    {
-      type: 'list',
-      items: [
-        { title: 'Parameterised queries', body: 'the value never enters SQL grammar.' },
-        { title: 'ORMs with bound params', body: 'safer, but raw-query escape hatches bite.' },
-        { title: 'Input validation', body: 'necessary, not sufficient.' },
-      ],
-    },
-    {
-      type: 'paragraph',
-      muted: true,
-      runs: [
-        {
-          text: "Hashing the password column doesn't stop the attack. The injection bypasses the comparison entirely.",
-          italic: true,
-        },
-      ],
-    },
-  ],
-};
 
 export const stuCuriosityAssessmentApi = {
   /** Real call — GET /getCuriosityAttempt?id=<id>&mode=preview. `id` is the real
@@ -162,26 +60,6 @@ export const stuCuriosityAssessmentApi = {
       >('/gradeCuriosityQuestion', { id, question }, GRADE_TIMEOUT)
       .then((res) => res.data),
 
-  listInbox: (): Promise<CuriosityAssessmentSummary[]> =>
-    delay([
-      { ...ASSESSMENT, status: 'assigned' },
-      { ...ASSESSMENT, status: 'resultsReady' },
-      {
-        id: 'csrf-same-origin',
-        title: 'CSRF & Same-Origin Policy',
-        course: 'Cybersecurity I',
-        chapter: 'Ch. 5',
-        kind: 'Curiosity Check',
-        questionsTarget: 5,
-        estMin: 12,
-        attempt: 1,
-        attemptsAllowed: 3,
-        best: 8.4,
-        due: 'Mon, 26 May',
-        status: 'completed',
-      },
-    ]),
-
   /** Real call — POST /submitCuriosity. Ends the attempt and generates the
    *  coach takeaway server-side; `data.already` is set instead of
    *  `questions_submitted` on a repeat submit. */
@@ -190,12 +68,10 @@ export const stuCuriosityAssessmentApi = {
       .post<Envelope<CuriositySubmitResult>>('/submitCuriosity', { id, reason })
       .then((res) => res.data),
 
-  /** Real call — GET /getCuriosityResults?id=<cur_assessment_id>. Coaching
-   *  (`nudge`/`stronger_rewrite`/`coach_takeaway`) is revealed only here. */
-  getResults: (): Promise<CuriosityResults> =>
+  /** Real call — GET /getCuriosityResults?id=<id>. Coaching (`nudge`/
+   *  `stronger_rewrite`/`coach_takeaway`) is revealed only here. */
+  getResults: (id: number): Promise<CuriosityResults> =>
     be
-      .get<Envelope<CuriosityResults>>('/getCuriosityResults', {
-        params: { id: cur_assessment_id },
-      })
+      .get<Envelope<CuriosityResults>>('/getCuriosityResults', { params: { id } })
       .then((res) => res.data),
 };

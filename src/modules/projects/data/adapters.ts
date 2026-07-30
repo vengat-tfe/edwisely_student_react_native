@@ -28,6 +28,7 @@ import type {
   ProjectMode,
   Project,
   ProjFile,
+  RejectedInvite,
   RubricItem,
   Step,
   StepSub,
@@ -107,6 +108,19 @@ export const adaptListItem = (raw: RawProjectListItem): Project => {
     },
     status: raw.status === 'CLOSED' ? 'closed' : undefined,
     apiStatus: raw.status,
+    stepsCompleted: done,
+    stepsGraded: Math.min(raw.steps_graded ?? 0, total),
+    // Drives the card footer. Only mapped when the API sends a usable due_date —
+    // otherwise the footer treats it as "nothing pending" rather than showing a
+    // checkpoint with no deadline.
+    nextCheckpoint: raw.next_checkpoint?.due_date
+      ? {
+          id: String(raw.next_checkpoint.id),
+          title: str(raw.next_checkpoint.title) || `Checkpoint ${raw.next_checkpoint.order}`,
+          order: raw.next_checkpoint.order,
+          dueISO: iso(raw.next_checkpoint.due_date),
+        }
+      : null,
     steps,
   };
 };
@@ -133,6 +147,7 @@ const adaptStepSub = (cp: RawCheckpoint): StepSub | undefined => {
       state: 'graded',
       marks: cp.grade.total_score ?? cp.grade.marks ?? 0,
       feedback: cp.grade.feedback ?? '',
+      gradedBy: str(cp.grade.graded_by).trim() || undefined,
       files: mapAttachments(cp),
       text: submissionText(cp),
       late: cp.submission?.is_late === 1,
@@ -170,11 +185,20 @@ const adaptRubric = (cp: RawCheckpoint): RubricItem[] =>
       const levels = [...(r?.levels ?? r?.descriptors ?? [])].sort(
         (a, b) => levelOrder(a) - levelOrder(b),
       );
+      // `rubric_scores` selects a level by its INDEX in this array, so the array must stay
+      // index-aligned with `levels`. Dropping unnamed entries (the old `.filter(Boolean)`)
+      // shifted every later index and highlighted the wrong option (#010) — so a nameless
+      // level keeps its slot under a positional label instead. If NONE of them are named
+      // the shape is unrecognised and we emit nothing, which hides the section as before.
+      const names = levels.map(levelText);
+      const descriptors = names.some((n) => n.trim())
+        ? names.map((n, li) => n.trim() || `Level ${li + 1}`)
+        : [];
       return {
         id: String(r?.id ?? `r${i + 1}`),
         criterion,
         weight: r?.weight ?? r?.weightage ?? 0,
-        descriptors: levels.map(levelText).filter(Boolean),
+        descriptors,
       };
     })
     .filter((r): r is RubricItem => r != null);
@@ -209,14 +233,16 @@ const fileNameFromUrl = (url: string): string => {
 };
 
 /** Attachment size → display string. Backend sends a pre-formatted string
- *  ("210.65 KB"); older payloads sent raw bytes as a number. Both handled. */
+ *  ("210.65 KB"); older payloads sent raw bytes as a number. Both handled.
+ *  Decimal units (1 MB = 1,000,000 B) to match the picker's formatting — see
+ *  pickers.ts `toSize` (#024). */
 const attachSize = (raw: string | number | null | undefined): string => {
   if (raw == null) return '';
   if (typeof raw === 'string') return raw.trim();
   if (raw <= 0) return '';
-  if (raw < 1024) return `${raw} B`;
-  if (raw < 1024 * 1024) return `${Math.round(raw / 1024)} KB`;
-  return `${(raw / (1024 * 1024)).toFixed(1)} MB`;
+  if (raw < 1000) return `${raw} B`;
+  if (raw < 1e6) return `${Math.round(raw / 1000)} KB`;
+  return `${(raw / 1e6).toFixed(1)} MB`;
 };
 
 const mapAttachments = (cp: RawCheckpoint): ProjFile[] =>
@@ -370,17 +396,37 @@ export const adaptPendingInvite = (received: RawInvitationEntry[]): PendingInvit
   const inv = received[0];
   if (!inv) return null;
   const inviterId = inv.invited_by?.student_id;
+  // team_members includes the inviter — drop them so the invite card doesn't list them
+  // twice (they're already shown as the group creator).
+  const accepted = (inv.team_members ?? [])
+    .filter((m) => m.student_id !== inviterId)
+    .map((m) => ({ name: str(m.name), av: mIni(m.name), pending: false }));
+  // Everyone else this team has invited. Absent in older payloads → no pending rows, and
+  // the "N of up to M" line still states the real limit.
+  const seen = new Set(accepted.map((m) => m.name.trim().toLowerCase()));
+  const pending = (inv.pending_invitations ?? [])
+    .filter((m) => m.student_id !== inviterId && !seen.has(str(m.name).trim().toLowerCase()))
+    .map((m) => ({ name: str(m.name), av: mIni(m.name), pending: true }));
   return {
     invitationId: inv.invitation_id,
     from: str(inv.invited_by?.name) || 'A classmate',
     fromAv: mIni(inv.invited_by?.name || '?'),
-    // team_members includes the inviter — drop them so the invite card doesn't list
-    // them twice (they're already shown as the group creator).
-    members: (inv.team_members ?? [])
-      .filter((m) => m.student_id !== inviterId)
-      .map((m) => ({ name: str(m.name), av: mIni(m.name) })),
+    members: [...accepted, ...pending],
+    // Authoritative accepted count (includes the inviter); falls back to the roster.
+    confirmedCount: inv.current_member_count ?? accepted.length + 1,
   };
 };
+
+// ── sent invitations that were declined → the "Rejected" tile under the group card.
+// Only `sent` entries with a Rejected status qualify; each carries the invited student's
+// name and the reason they gave (decline_note, which may be empty). ──
+export const adaptRejectedInvites = (sent: RawInvitationEntry[] | undefined): RejectedInvite[] =>
+  (sent ?? [])
+    .filter((s) => (s?.status || '').toLowerCase() === 'rejected')
+    .map((s) => ({
+      name: str(s?.invited_student?.name) || 'Invited student',
+      note: str(s?.decline_note).trim(),
+    }));
 
 // ── get_faculties → College-tab directory (id + name only; dept = group label) ──
 export const adaptFaculties = (raw: RawFaculties): FacultyDir[] => [

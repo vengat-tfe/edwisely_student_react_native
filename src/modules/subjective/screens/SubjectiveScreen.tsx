@@ -2,17 +2,41 @@
 // instructions → mode → test (per-question / bulk) → receipt → results → detail.
 // Whole-test timer (auto-submit at 0). Phase-1 proctoring via useProctoring
 // (full screen, tab-switch/focus-loss warn+blur, network banner). No API — fake data.
-import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  Keyboard,
+  Modal,
+  PermissionsAndroid,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import * as Clipboard from 'expo-clipboard';
+import {
+  ExamSessionGuard,
+  isGuidedAccessActive,
+  requestDndAccess,
+  requestExamAdmin,
+  runPreFlightCheck,
+  type LockdownLostReason,
+  type PreFlightFailure,
+  type Violation,
+} from 'react-native-exam-guard';
 import { SystemBars } from 'react-native-edge-to-edge';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 import { useQueryClient } from '@tanstack/react-query';
 
-import { ApiError } from '@core/api';
+import { ApiError, isOfflineError } from '@core/api';
 import { ErrorState, Loader, Touchable } from '@core/components';
+import { useExamPermissionWatch, useKeepScreenAwake } from '@core/hooks';
 import { useRealtimeSubscription } from '@core/realtime';
 import { storage } from '@core/storage';
 import { hideLoader, logger, showAlert, showLoader, showToast } from '@core/utils';
@@ -27,11 +51,11 @@ import {
   useSubmitTest,
   useTrackSession,
   useUpdateSeen,
-  useUpdateTimeSpent,
   useUploadAnswerSheet,
 } from '../hooks/useSubjective';
 import { useProctoring } from '../hooks/useProctoring';
-import { PERQ_FORMATS, PERQ_MAX_FILES, PERQ_MAX_SIZE_MB } from '../data/exam';
+import { useTimeSpentLedger } from '../hooks/useTimeSpentLedger';
+import { PERQ_FORMATS, PERQ_MAX_FILES, PERQ_MAX_SIZE_MB, PROCTOR_EVENT_CODE } from '../data/exam';
 import { pickAttachment, type AttachSource, type PickedFile } from '../pickers';
 import { SubjectiveResultsScreen } from './SubjectiveResultsScreen';
 import { Icon } from '../Icons';
@@ -51,6 +75,41 @@ import {
 // Hardcoded until the dashboard passes a questionnaire_id through (mirrors the
 // course module's TEST_SUBJECT). Current live test id.
 const TEST_QUESTIONNAIRE_ID = 1851;
+// Paste guard FALLBACK: the primary detector compares the inserted text against the clipboard
+// (catches short pastes too). This backstops it — a single onChangeText that grows the field by
+// more than this many characters is treated as a paste even if the clipboard cache is stale. Set
+// above a gesture-typed/autocorrected word (~15) so normal input is never blocked.
+const PASTE_CHAR_THRESHOLD = 20;
+// Strip emoji from answer text — emoji are not valid answer content and must not be entered
+// (there's no RN prop to hide the keyboard's emoji key, so we filter on input). Covers
+// supplementary-plane emoji (surrogate pairs U+1F000–U+1FFFF via high surrogates \uD83C–\uD83E)
+// plus the common BMP symbol / dingbat / technical blocks and the emoji joiners (variation
+// selectors, ZWJ, keycap). Deliberately Hermes-safe — explicit UTF-16 code-unit ranges, NOT
+// \p{Extended_Pictographic} (Hermes's Unicode-property-escape support is inconsistent and a bad
+// regex would throw mid-exam). Arrows (U+2190–U+21FF) are left in — a student may legitimately
+// write "→" in an answer.
+const EMOJI_RE = new RegExp(
+  // Joiners (variation selectors / ZWJ / keycap) are standalone alternations, NOT class
+  // members, so eslint no-misleading-character-class stays quiet; new RegExp keeps the
+  // source free of invisible characters.
+  '[\\uD83C-\\uD83E][\\uDC00-\\uDFFF]' +
+    '|[\\u2300-\\u23FF\\u2600-\\u27BF\\u2B00-\\u2BFF\\u2122\\u2139\\u3030\\u303D\\u3297\\u3299]' +
+    '|\\uFE0F|\\uFE0E|\\u200D|\\u20E3',
+  'g',
+);
+const stripEmoji = (s: string): string => s.replace(EMOJI_RE, '');
+// READ_PHONE_STATE — a standard Android runtime permission powering incoming-call detection
+// during the exam (blur + log). Not one the exam-guard library grants, so it's checked/requested
+// app-side and folded into the same pre-flight gate (mirrors IntroScreen). Android-only.
+const READ_PHONE_STATE = PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE;
+const hasReadPhoneState = async (): Promise<boolean> => {
+  if (Platform.OS !== 'android' || !READ_PHONE_STATE) return true;
+  return PermissionsAndroid.check(READ_PHONE_STATE);
+};
+const requestReadPhoneState = (): void => {
+  if (Platform.OS !== 'android' || !READ_PHONE_STATE) return;
+  void PermissionsAndroid.request(READ_PHONE_STATE);
+};
 // Per-question upload rules (PERQ_FORMATS / PERQ_MAX_FILES / PERQ_MAX_SIZE_MB) now live in
 // data/exam.ts so the instructions line and the attach UI advertise the SAME rules.
 // Two picks are the "same file" if they share a uri, or the same name + byte size
@@ -164,24 +223,37 @@ const SubjectiveFlow = ({
   // that's actually left instead of restarting the timer. The backend's
   // remaining_test_duration isn't reliably reduced on resume, so we pin a deadline
   // when the test first starts and restore from it on resume (same device).
+  // ── time-spent ledger — what the server has actually ACCEPTED (see useTimeSpentLedger) ──
+  const ledger = useTimeSpentLedger(questionnaireId);
+  // When the CURRENT question was first shown. Time since then has NOT been reported yet, so
+  // it's invisible to the server. Reset on question change AND at the moment we report.
+  const qShownAt = useRef(Date.now());
+  const currentQuestionSecs = (): number =>
+    Math.max(0, Math.round((Date.now() - qShownAt.current) / 1000));
+  // Adopt a server-provided remaining. The server computed it from the time-spent it has
+  // accepted, so subtract everything we're still holding (queued failed pushes + the live
+  // current-question time) — otherwise the student is handed back time they already used.
+  const adoptRemaining = (serverSecs: number): number =>
+    Math.max(0, serverSecs - ledger.unsyncedSecs(currentQuestionSecs()));
+
   const deadlineKey = `subjective:deadline:${questionnaireId}`;
   const resolveRemainingSecs = (): number => {
+    const serverRem = adoptRemaining(exam.remainingSec);
     const deadline = storage.getNumber(deadlineKey);
     if (deadline != null) {
       // Resuming: seconds left on the pinned deadline, but never MORE than the server
       // reports — so the server can only ever shorten the remaining time, never extend it.
-      return Math.max(0, Math.min(exam.remainingSec, Math.round((deadline - Date.now()) / 1000)));
+      return Math.max(0, Math.min(serverRem, Math.round((deadline - Date.now()) / 1000)));
     }
     // First start on this device → trust the server's remaining and pin the deadline.
-    storage.setNumber(deadlineKey, Date.now() + exam.remainingSec * 1000);
-    return exam.remainingSec;
+    storage.setNumber(deadlineKey, Date.now() + serverRem * 1000);
+    return serverRem;
   };
 
   // ── API mutations (per-Q submit / bulk upload / final submit / telemetry) ──
   const submitQuestion = useSubmitQuestion();
   const uploadSheet = useUploadAnswerSheet();
   const submitTestM = useSubmitTest();
-  const timeSpent = useUpdateTimeSpent();
   const recordProctor = useRecordProctorAction();
   const seen = useUpdateSeen();
   const session = useTrackSession();
@@ -191,10 +263,12 @@ const SubjectiveFlow = ({
   // return below) covers everything — so the test / "Resume assessment" instructions don't
   // sit dimmed behind the loader during auto-submit.
   const [finalizing, setFinalizing] = useState(false);
-  // Dim global blocking loader (<LoaderHost/>) — for the quick per-question Save & Next only
-  // (save answer + its time-spent). The final submit is NOT here; it's covered by the opaque
-  // "Submitting…" screen. Reads keep their own <Loader>; telemetry stays silent.
-  const busy = (saving || timeSpent.isPending) && !finalizing;
+  // Dim global blocking loader (<LoaderHost/>) — for the quick per-question answer save only.
+  // The final submit is NOT here; it's covered by the opaque "Submitting…" screen. Reads keep
+  // their own <Loader>. The time-spent push is deliberately NOT included: it's a background
+  // report (now with a retry), and blocking the screen on it would dim the UI for a call that
+  // saves nothing — e.g. leaving an untouched question fires only that.
+  const busy = saving && !finalizing;
   useEffect(() => {
     if (!busy) return undefined;
     showLoader('Saving…');
@@ -264,9 +338,12 @@ const SubjectiveFlow = ({
   useEffect(() => {
     if (reconcileRef.current && exam) {
       reconcileRef.current = false;
-      setSecs(exam.remainingSec);
-      storage.setNumber(deadlineKey, Date.now() + exam.remainingSec * 1000);
+      // REST's remaining is server-computed too → subtract our unsynced time before adopting it.
+      const rem = adoptRemaining(exam.remainingSec);
+      setSecs(rem);
+      storage.setNumber(deadlineKey, Date.now() + rem * 1000);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exam, deadlineKey]);
 
   // TEST channel (scope 'activity'). For a STUDENT this carries only `exam.ended`; it also carries
@@ -294,12 +371,16 @@ const SubjectiveFlow = ({
         switch (e.type) {
           case 'exam.time_updated': {
             // Faculty changed duration/end-time → the server sends OUR absolute remaining
-            // (min(duration−spent, doe−now), already accounting for lost time). SET the countdown
-            // (not a delta) and re-pin the deadline so a resume matches. Idempotent on redelivery.
+            // (min(duration−spent, doe−now)). It's computed from the time-spent the server has
+            // ACCEPTED, so subtract what we're still holding (unreported current-question time +
+            // any queued failed push) before adopting it — otherwise the student gets back time
+            // they already used. SET the countdown (not a delta) and re-pin the deadline so a
+            // resume matches. Idempotent on redelivery.
             const rem = Number(e.payload?.remaining_seconds);
             if (!Number.isFinite(rem) || rem < 0) return;
-            setSecs(rem);
-            storage.setNumber(deadlineKey, Date.now() + rem * 1000);
+            const eff = adoptRemaining(rem);
+            setSecs(eff);
+            storage.setNumber(deadlineKey, Date.now() + eff * 1000);
             break;
           }
           case 'exam.student_removed':
@@ -323,22 +404,146 @@ const SubjectiveFlow = ({
     startedRef.current = true;
     seen.mutate(questionnaireId);
     session.mutate(questionnaireId);
+    // Re-push any time-spent left queued by a previous session (failed pushes survive a kill),
+    // so the server's record — and therefore its remaining — heals as early as possible.
+    void ledger.flush();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen, questionnaireId]);
 
   // Report each distraction (tab switch / app left / call) to the backend, then
   // enforce the configured tab-switch threshold from the returned counts.
   const enforcedRef = useRef(false);
+  // Local tab-away counter — enforced SYNCHRONOUSLY so a slow recordProctorAction round-trip
+  // can't let a second switch slip through before the first is enforced (issue: Restricted Mode
+  // allowed >1 tab switch). The server's cumulative count reconciles as the source of truth in
+  // enforceProctorLimit (which bumps this if the server is ahead).
+  const tabAwayRef = useRef(0);
   const proctor = useProctoring(
     screen === 'test',
     startEpoch.current,
-    (action) =>
-      recordProctor.mutate(
-        { questionnaireId, action },
-        { onSuccess: (res) => enforceProctorLimit(action, res.data) },
-      ),
-    exam.disableTabSwitch,
+    (action) => {
+      // Enforce the threshold off the local counter first — don't wait for the network.
+      if (action === 'tab_switch') {
+        tabAwayRef.current += 1;
+        enforceTabAway(tabAwayRef.current);
+      }
+      sendProctorAction(action);
+    },
+    // Suppress tab-switch reporting/logging whenever the test isn't monitored — which now
+    // includes open book (monitored folds in openBook), even if the backend left
+    // disable_tab_switch=0. Open book must NOT generate proctoring logs.
+    !exam.monitored,
   );
+
+  // Exam-guard: pre-flight gate on start + tab-switch sourced from the SDK. The SDK's
+  // APP_BACKGROUNDED violation drives proctor.reportTabSwitch() (→ blur + recordProctorAction
+  // + threshold), replacing the hook's old AppState detection. A ref keeps `onViolation`
+  // stable while always calling the latest reporter.
+  const [preflightChecking, setPreflightChecking] = useState(false);
+  const [preflightFailures, setPreflightFailures] = useState<PreFlightFailure[]>([]);
+  const pendingModeRef = useRef<AnswerMode | null>(null);
+  const reportTabRef = useRef(proctor.reportTabSwitch);
+  reportTabRef.current = proctor.reportTabSwitch;
+  // ── Lockdown lost mid-exam (unpinned / Device Admin revoked / Guided Access ended) ──
+  // `UNPINNED` self-heals (the guard re-pins immediately) → logged, never blocks. The other
+  // two need the STUDENT to act, so the exam is blocked until it's restored.
+  // ⚠️ PLATFORM: Android can re-grant in-app (Device Admin dialog); iOS Guided Access is
+  // user-only, so there we can only instruct.
+  const [lockdownLost, setLockdownLost] = useState<LockdownLostReason | null>(null);
+  const handleLockdownLost = useCallback((reason: LockdownLostReason) => {
+    logger.info(
+      `[SEB][subjective] lockdown lost: ${reason}${reason === 'UNPINNED' ? ' (self-heals)' : ' → blocking'}`,
+    );
+    if (reason !== 'UNPINNED') setLockdownLost(reason);
+  }, []);
+  const handleLockdownRestored = useCallback(() => {
+    logger.info('[SEB][subjective] lockdown restored');
+    setLockdownLost(null);
+  }, []);
+
+  // Phone call during the test → blocking blur until the call ends (IDLE). The OS shows its own
+  // call UI over the app; we blur the answer sheet so nothing can be read/edited while a call is
+  // active. Cleared automatically when the call is declined or hung up.
+  const [callActive, setCallActive] = useState(false);
+  const handleCallStateChange = useCallback((s: 'RINGING' | 'OFFHOOK' | 'IDLE') => {
+    logger.info(
+      `[SEB][subjective] call state: ${s}${s === 'IDLE' ? ' → blur cleared' : ' → blur'}`,
+    );
+    setCallActive(s !== 'IDLE');
+  }, []);
+
+  // Mid-test permission watchdog — block the exam if the student revokes call detection /
+  // ringer-silencing permission after the pre-flight passed. (Subjective's recordProctorAction
+  // has no catalog code for this, so it's logged locally; the blocking overlay is the enforcement.)
+  const permWatch = useExamPermissionWatch(screen === 'test', (perm) =>
+    logger.info(`[SEB][subjective] permission revoked mid-exam: ${perm} → blocking`),
+  );
+  // Same rule as the objective exam: no pin prompt while the test is finishing, or the student
+  // could confirm it after we've moved to the receipt and get pinned there. `finalizing` covers
+  // every submit path (manual / timer / faculty-ended); mirroring it into a ref keeps this
+  // callback stable (the guard captures config once, on mount).
+  const finalizingRef = useRef(false);
+  finalizingRef.current = finalizing;
+  // `facultyEndedRef` is checked too: forceFacultyEnd (faculty ended the test / removed the
+  // student over realtime) goes STRAIGHT to the receipt without ever setting `finalizing`, so
+  // that path would otherwise still look "not ending" to the guard.
+  const isExamEnding = useCallback(() => finalizingRef.current || facultyEndedRef.current, []);
+
+  // ── Force full screen: split-screen / multi-window is a violation ──
+  // Prevention is enforced NATIVELY (Android resizeableActivity=false / iOS
+  // UIRequiresFullScreen — the OS won't let a force-fullscreen test go split-screen). This is
+  // the in-app BACKSTOP for any device/edge case the OS block misses: block the answer sheet
+  // until the student returns to full screen, and record a full-screen-exit proctor event once
+  // per episode. Gated on force_fullscreen; refs keep handleViolation stable (the guard captures
+  // config once on mount).
+  const [splitScreen, setSplitScreen] = useState(false);
+  const forceFullscreenRef = useRef(exam.forceFullscreen);
+  forceFullscreenRef.current = exam.forceFullscreen;
+  const fullScreenReportedRef = useRef(false);
+  const reportFullScreenRef = useRef<() => void>(() => {});
+
+  const handleViolation = useCallback((v: Violation) => {
+    logger.info(`[SEB][subjective] violation: ${v.type}`);
+    if (v.type === 'APP_BACKGROUNDED') reportTabRef.current();
+    if (v.type === 'SPLIT_SCREEN_DETECTED' && forceFullscreenRef.current) {
+      setSplitScreen(true);
+      reportFullScreenRef.current();
+    }
+  }, []);
+
+  // [SEB] One-time trace of the resolved proctoring config for this test (prints to the Metro
+  // terminal). Grep the device log for "[SEB]" to follow the whole exam-guard lifecycle.
+  useEffect(() => {
+    logger.info(
+      `[SEB][subjective] guard config → openBook=${exam.openBook} monitored=${exam.monitored} ` +
+        `disableKiosk=${!exam.lockTab} lockTab=${exam.lockTab} ` +
+        `forceFullscreen=${exam.forceFullscreen} tabThreshold=${exam.tabSwitchThreshold} ` +
+        `disableCopyPaste=${exam.disableCopyPaste} mode=${exam.mode}`,
+    );
+  }, [
+    exam.openBook,
+    exam.monitored,
+    exam.lockTab,
+    exam.forceFullscreen,
+    exam.tabSwitchThreshold,
+    exam.disableCopyPaste,
+    exam.mode,
+  ]);
+  // Pre-flight failures the app can resolve in-place by opening the right OS prompt/settings
+  // (all Android; the library no-ops them on iOS, and iOS never raises these codes). The student
+  // grants, returns, and taps "Retry check". Everything else stays instruction-only. Mirrors the
+  // objective IntroScreen. NOTE: CALL_SCREENING_ROLE_MISSING is intentionally NOT handled — the
+  // call-screening role is disabled for Play/regular-use reasons, so pre-flight never raises it.
+  const grantActions: Partial<Record<string, () => void>> = {
+    DEVICE_ADMIN_OFF: requestExamAdmin, // Device Admin activation dialog
+    DND_ACCESS_MISSING: requestDndAccess, // DND / notification-policy access settings
+    PHONE_STATE_MISSING: requestReadPhoneState, // runtime phone-state permission dialog
+  };
+  const grantLabel: Record<string, string> = {
+    DEVICE_ADMIN_OFF: 'Grant Device Admin',
+    DND_ACCESS_MISSING: 'Allow Do Not Disturb access',
+    PHONE_STATE_MISSING: 'Allow phone access',
+  };
 
   // Status bar ICON style: light icons for the plum instructions hero; dark icons for
   // every other screen (test / receipt / results all have white headers). The bar is
@@ -349,11 +554,46 @@ const SubjectiveFlow = ({
     SystemBars.setStyle({ statusBar: plum ? 'light' : 'dark' });
   }, [screen]);
 
-  // Per-question stopwatch (per-Q mode). The elapsed time is only SENT (via
-  // updateSubjectiveTimespent) when the student taps "Save & next" — see
-  // saveAndNext. This effect just resets the clock when the shown question
-  // changes (Previous / palette jump don't report time).
-  const qShownAt = useRef(Date.now());
+  // iOS: when the test ENDS (→ receipt), pop an alert reminding the student how to EXIT Guided
+  // Access — otherwise they can be stuck (it needs a triple-click + passcode). Shown as an alert
+  // (not just an inline note) so it can't be missed. Gated on the ACTUAL Guided-Access state
+  // (isGuidedAccessActive) so it only appears when the student really turned it on — not on every
+  // exam end. iOS-only (the helper returns false on Android). Fires once per end (deps: screen).
+  useEffect(() => {
+    if (Platform.OS !== 'ios' || screen !== 'receipt') return;
+    let alive = true;
+    void isGuidedAccessActive().then((active) => {
+      if (!alive || !active) return;
+      showAlert(
+        'Guided Access is still on. Triple-click the side button (or Home button) and enter your passcode to exit it.',
+        undefined,
+        'Exit Guided Access',
+      );
+    });
+    return () => {
+      alive = false;
+    };
+  }, [screen]);
+
+  // Keep the screen awake for the WHOLE subjective flow (instructions → test → receipt),
+  // releasing only when the student LEAVES the module (this screen unmounts, i.e. after a real
+  // touch like "Back to dashboard"). Doing it per-test instead would release the wake lock the
+  // instant the test ends; after a long stretch with no touches (e.g. an auto-submit) Android
+  // then re-checks the idle timer and locks the screen immediately. Shared hook — same as the
+  // objective/adaptive exams (they pass `true` too).
+  useKeepScreenAwake(true, 'subjective-flow');
+
+  // iOS: the interactive swipe-back gesture is blocked for the whole Subjective route STATICALLY
+  // in routes.tsx (options={{ gestureEnabled: false }}) — so a student can't exit the assessment
+  // by swiping from the left edge. It's static (not a dynamic navigation.setOptions here) because
+  // react-native-screens doesn't reliably apply a runtime gestureEnabled change to the native pop
+  // gesture, which is why the earlier dynamic fix didn't hold. Every sub-screen has its own Back
+  // button, so no navigation is lost. (⚠️ Android hardware back is handled by the exam guard.)
+
+  // Per-question stopwatch (per-Q mode). `qShownAt` is declared above (the timer math needs
+  // it). Time is SENT whenever the student leaves a question — Save & next, Previous, or a
+  // palette jump — via leaveCurrentQuestion, which also resets the clock at report time. This
+  // effect is the backstop for any other path that changes the shown question.
   useEffect(() => {
     qShownAt.current = Date.now();
   }, [qi]);
@@ -385,6 +625,21 @@ const SubjectiveFlow = ({
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen, secs]);
+
+  // Timer accuracy across backgrounding: the setTimeout countdown is throttled/paused while
+  // the app is in the background, so it under-counts elapsed time. On returning to the
+  // foreground, recompute the remaining time from the pinned wall-clock deadline (Date.now-
+  // based) so the timer reflects real elapsed time (and auto-submits if it ran out while away).
+  useEffect(() => {
+    if (screen !== 'test') return;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') return;
+      const deadline = storage.getNumber(deadlineKey);
+      if (deadline == null) return;
+      setSecs(Math.max(0, Math.round((deadline - Date.now()) / 1000)));
+    });
+    return () => sub.remove();
+  }, [screen, deadlineKey]);
 
   const backHome = (): void => navigation.goBack();
 
@@ -446,6 +701,13 @@ const SubjectiveFlow = ({
     }
   };
 
+  // Open the attach chooser sheet. Dismiss the keyboard FIRST so the bottom sheet isn't
+  // hidden behind it when the answer field was focused (was: options appeared off-screen).
+  const openAttach = (kind: 'perq' | 'bulk'): void => {
+    Keyboard.dismiss();
+    setAttachKind(kind);
+  };
+
   // Open a picker source for the current target, then close the chooser sheet.
   const chooseSource = (source: AttachSource): void => {
     const kind = attachKind;
@@ -477,33 +739,118 @@ const SubjectiveFlow = ({
   // Open an already-uploaded file (remote URL) from a resumed attempt.
   const openSavedFile = (url: string): void => setViewTarget({ uri: url });
 
-  const startTest = (m: AnswerMode): void => {
+  const enterTest = (m: AnswerMode): void => {
     // Resume → jump straight to the first unsaved question; fresh → start at Q1.
     const firstUnsaved = saved.findIndex((v) => !v);
     const startQi = exam.resume && firstUnsaved !== -1 ? firstUnsaved : 0;
     setMode(m);
     setQi(startQi);
+    // Reset the per-question clock BEFORE resolving the remaining — resolveRemainingSecs
+    // subtracts "time on the current question", which must be 0 as this attempt begins.
+    qShownAt.current = Date.now();
     setSecs(resolveRemainingSecs());
     startEpoch.current = Date.now();
-    qShownAt.current = Date.now();
     enforcedRef.current = false;
     // Arm the 5-min warning fresh for this attempt (fires when secs first hits ≤ 300, or
     // immediately if a resume begins with under 5 minutes left).
     warned5.current = false;
     setScreen('test');
   };
+
+  // Run the exam-guard pre-flight and return the ACTIONABLE failures. Shared by startTest and the
+  // auto-refresh-on-foreground effect below, so both apply the same filtering.
+  //  • SIRI_CHECK (iOS) is dropped — the library pushes it UNCONDITIONALLY (no API to read Siri's
+  //    state), so it always "fails" and could never be cleared; it's an honor-system reminder,
+  //    not a verifiable gate. Guided Access (the real, detectable iOS lock) still gates.
+  //  • READ_PHONE_STATE (Android) is a standard runtime permission the library doesn't grant, so
+  //    it's checked app-side and folded in (powers incoming-call detection during the exam).
+  const collectPreflightFailures = useCallback(async (): Promise<PreFlightFailure[]> => {
+    const result = await runPreFlightCheck();
+    const failures = result.failures.filter((f) => f.code !== 'SIRI_CHECK');
+    if (Platform.OS === 'android' && !(await hasReadPhoneState())) {
+      failures.push({
+        code: 'PHONE_STATE_MISSING',
+        message: 'Phone permission is not granted',
+        instruction:
+          'Needed to detect incoming calls during the exam so they can be flagged. Tap Allow.',
+      });
+    }
+    return failures;
+  }, []);
+
+  // Run the pre-flight (device requirements + Device Admin) BEFORE entering the test — same gate
+  // as the coding/objective assessments.
+  const startTest = (m: AnswerMode): void => {
+    if (preflightChecking) return;
+    pendingModeRef.current = m;
+    // The pre-flight exists to satisfy the KIOSK lock's requirements (Device Admin + device
+    // checks), so run it ONLY when the test actually LOCKS the app to itself (lock_tab). Open
+    // book AND a merely-monitored test (Standard mode) skip it — they never pin, so demanding
+    // Device Admin for them would nag for a permission they never use (and block entry if it's
+    // declined, and — once granted — let the kiosk guard re-trigger Android's "App is pinned"
+    // prompt forever). Tab-switch monitoring still runs for monitored tests (the guard's
+    // AppState detection needs no permission); screenshot-blocking always applies.
+    if (!exam.lockTab) {
+      enterTest(m);
+      return;
+    }
+    setPreflightChecking(true);
+    void collectPreflightFailures()
+      .then((failures) => {
+        if (failures.length === 0) enterTest(m);
+        else setPreflightFailures(failures);
+      })
+      .catch(() => enterTest(m))
+      .finally(() => setPreflightChecking(false));
+  };
+
+  // Auto-refresh the pre-flight failures when the student returns to the app from device Settings
+  // (e.g. after granting Do Not Disturb access or enabling a required setting). Without this a
+  // resolved item lingers in the "Device check failed" popup — and its grant button stays — until
+  // the student manually taps "Retry check". Only active while the popup is showing; a resolved
+  // check drops out of the list, and an empty list closes the popup (its `visible` is length-gated).
+  useEffect(() => {
+    if (preflightFailures.length === 0) return undefined;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') return;
+      void collectPreflightFailures()
+        .then(setPreflightFailures)
+        .catch(() => {});
+    });
+    return () => sub.remove();
+  }, [preflightFailures.length, collectPreflightFailures]);
   const goReceipt = (): void => {
-    // Attempt is over — drop the pinned timer deadline so a future (re)attempt starts clean.
+    // Attempt is over — drop the pinned timer deadline AND any queued time-spent so a future
+    // (re)attempt starts clean and can't inherit a stale subtraction.
     storage.remove(deadlineKey);
+    ledger.clear();
     setFinalizing(false);
     setSubmitOpen(false);
     setPaletteOpen(false);
     setScreen('receipt');
   };
 
-  // Submit the CURRENT per-question answer (text as shown + any attachment), then
-  // run `after` on success. `expired` (in-body 204) ends the attempt → receipt.
-  // Genuine errors surface via the global popup.
+  // Show a per-question save / bulk-upload failure as a themed alert titled "Alert" (was the
+  // generic global "Something went wrong"). The 400 case is the backend's similar-answer /
+  // conflict detection — its message ("Conflict detected in submitted answers") is carried in
+  // error.details. We own this UX (the mutations are silent) so we can both title it and keep
+  // the student on the current question / block the submit. Offline is already alerted by the
+  // api layer → skip it. Returns true when it showed an alert (i.e. a genuine, non-offline
+  // failure the caller must NOT proceed past).
+  const alertSubmitFailure = (e: unknown): boolean => {
+    if (isOfflineError(e)) return false;
+    const msg =
+      e instanceof ApiError && typeof e.details === 'string' && e.details.trim().length > 0
+        ? e.details
+        : 'We couldn’t save your answer. Please review and try again.';
+    showAlert(msg, undefined, 'Alert');
+    return true;
+  };
+
+  // Submit the CURRENT per-question answer (text as shown + any attachment), then run `after`
+  // on success. `expired` (in-body 204) ends the attempt → receipt. On failure (e.g. the
+  // similar-answer / conflict check) we alert and DON'T run `after`, so the student stays on
+  // this question to fix it — navigation/submit never proceeds past a failed save.
   const saveCurrentQuestion = (after?: () => void): void => {
     const q = exam.questions[qi];
     if (!q?.id) {
@@ -519,6 +866,7 @@ const SubjectiveFlow = ({
         files: attachments[qi] ?? [],
       },
       {
+        onError: alertSubmitFailure,
         onSuccess: (res) => {
           if (res.expired) {
             goReceipt();
@@ -540,26 +888,33 @@ const SubjectiveFlow = ({
     );
   };
 
-  // "Save & next": report time spent (fire-and-forget), then persist + advance.
+  // Leaving the current question — Save & next, Previous, AND palette jump all go through
+  // here, so every exit reports its time (the server's remaining is only as good as what it
+  // has been told) and persists the answer under the same rules:
   //  • Has text/attachment → save (marks answered).
   //  • Was answered but now CLEARED → save the empty answer so the server clears it and the
   //    question is un-marked (fixes "erased the answer but it's still marked answered").
-  //  • Untouched empty question → just advance (don't submit / don't mark).
-  //  • Untouched question with only a server-side upload (resume) → just advance, so an empty
+  //  • Untouched empty question → just move (saving empty would change nothing).
+  //  • Untouched question with only a server-side upload (resume) → just move, so an empty
   //    re-submit doesn't wipe the uploaded file.
-  const saveAndNext = (): void => {
+  const leaveCurrentQuestion = (go: () => void): void => {
     const q = exam.questions[qi];
-    const spent = Math.round((Date.now() - qShownAt.current) / 1000);
-    if (q?.id && spent > 0) {
-      timeSpent.mutate({ questionnaireId, questionId: q.id, timetaken: spent });
-    }
-    const advance = (): void => setQi((i) => Math.min(exam.qCount - 1, i + 1));
+    const spent = currentQuestionSecs();
+    // Reset the clock NOW: these seconds belong to the ledger from here on. Without this, a
+    // failed answer-save (which leaves `qi` unchanged) would report the same window twice.
+    qShownAt.current = Date.now();
+    if (q?.id && spent > 0) void ledger.report(q.id, spent);
     const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
     const wasSaved = saved[qi] ?? false;
     const hasServerUpload = (exam.questions[qi]?.savedFileUrls?.length ?? 0) > 0;
-    if (hasInput || (wasSaved && !hasServerUpload)) saveCurrentQuestion(advance);
-    else advance();
+    if (hasInput || (wasSaved && !hasServerUpload)) saveCurrentQuestion(go);
+    else go();
   };
+
+  const saveAndNext = (): void =>
+    leaveCurrentQuestion(() => setQi((i) => Math.min(exam.qCount - 1, i + 1)));
+  const goPrevQuestion = (): void => leaveCurrentQuestion(() => setQi((i) => Math.max(0, i - 1)));
+  const goToQuestion = (i: number): void => leaveCurrentQuestion(() => setQi(i));
 
   // Final submission (type: 1 timer / 2 system / 3 manual). Success and `expired`
   // (in-body 204, already submitted) both end at the receipt; other errors alert.
@@ -595,12 +950,13 @@ const SubjectiveFlow = ({
     const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
     if (q?.id) {
       // 1. Time spent FIRST — the backend's submit logic keys off updateSubjectiveTimespent.
-      const spent = Math.max(1, Math.round((Date.now() - qShownAt.current) / 1000));
-      try {
-        await timeSpent.mutateAsync({ questionnaireId, questionId: q.id, timetaken: spent });
-      } catch {
-        // Telemetry is best-effort — never block the submit on it.
-      }
+      //    Through the ledger, so a failure is retried then queued; `report` never throws.
+      const spent = Math.max(1, currentQuestionSecs());
+      qShownAt.current = Date.now();
+      await ledger.report(q.id, spent);
+      // Drain anything still queued from earlier failures so faculty sees the real per-question
+      // totals — the final submit is the last chance to heal them.
+      await ledger.flush();
       // 2. If the student typed/attached anything on this (current) question, run the
       //    same Save & Next persist and AWAIT it, so the answer reaches faculty BEFORE
       //    the final submit fires. A failed save still falls through to finalize so the
@@ -619,8 +975,19 @@ const SubjectiveFlow = ({
             return;
           }
           setSaved((s) => (s[savedIdx] ? s : s.map((v, i) => (i === savedIdx ? true : v))));
-        } catch {
-          // Save failed — surfaced by the mutation's own error handling; still finalize.
+        } catch (e) {
+          // The per-question save failed — most importantly the backend's similar-answer /
+          // conflict detection (400). For a MANUAL "Submit now" / "Review & submit" this must
+          // VALIDATE BEFORE SUBMITTING: block the final submit and keep the student on this
+          // question to fix it (previously the error was swallowed and the test submitted
+          // anyway, so the conflict only showed on the receipt). Drop the "Submitting…" screen
+          // and alert. Auto/timer submits can't block (time's up / system-driven) → fall
+          // through and finalize regardless. Offline returns silently (already alerted).
+          if (type === SubmissionType.manual) {
+            setFinalizing(false);
+            alertSubmitFailure(e);
+            return;
+          }
         }
       }
     }
@@ -641,14 +1008,98 @@ const SubjectiveFlow = ({
     goReceipt();
   };
 
-  // Tab-switch threshold enforcement: warn as the student nears the limit, and
-  // auto-submit (system) once the cumulative count reaches it. tab_switch_threshold
-  // of 0 disables enforcement; full_screen events don't count toward this limit.
-  const enforceProctorLimit = (action: ProctorAction, data?: ProctorActionResult): void => {
+  // Record a proctoring action (tab switch / full-screen exit) to the backend, resolving its
+  // proctor_event_id from the getSubjectiveTest catalog (exam.proctorEventIds) by event_code.
+  // If the backend didn't send a matching event, skip the report (the call would 422) rather
+  // than send an invalid id. On success, reconcile the tab-switch count with the server.
+  const sendProctorAction = (action: ProctorAction): void => {
+    const proctorEventId = exam.proctorEventIds[PROCTOR_EVENT_CODE[action]];
+    if (proctorEventId == null) {
+      logger.warn(`[subjective] no proctor_event_id for "${action}" — skipping report`);
+      return;
+    }
+    recordProctor.mutate(
+      { questionnaireId, action, proctorEventId },
+      { onSuccess: (res) => enforceProctorLimit(action, res.data) },
+    );
+  };
+
+  // Report a full-screen exit (split-screen) once per episode — reset when the student returns
+  // to full screen (the overlay's dismiss), so a later split-screen is recorded again.
+  reportFullScreenRef.current = (): void => {
+    if (fullScreenReportedRef.current) return;
+    fullScreenReportedRef.current = true;
+    sendProctorAction('full_screen');
+  };
+
+  // Clipboard cache for the paste guard. Refreshed on test entry, when the app returns to the
+  // foreground (student copied in another app), and via the OS clipboard-change listener — NOT
+  // on every keystroke, so we don't fire Android 12's "pasted from clipboard" toast while the
+  // student types. Only maintained for non-open-book tests (open book allows paste).
+  const clipboardRef = useRef('');
+  useEffect(() => {
+    if (screen !== 'test' || exam.openBook) return undefined;
+    let alive = true;
+    const refresh = (): void => {
+      Clipboard.getStringAsync()
+        .then((s) => {
+          if (alive) clipboardRef.current = (s ?? '').trim();
+        })
+        .catch(() => {});
+    };
+    refresh();
+    // Guard the native listener: if expo-clipboard isn't in the native build yet, this throws —
+    // fall back to the length-based paste check (the getStringAsync above also no-ops via catch).
+    let clipSub: { remove: () => void } | null = null;
+    try {
+      clipSub = Clipboard.addClipboardListener(refresh);
+    } catch {
+      /* native module unavailable — the PASTE_CHAR_THRESHOLD fallback still guards pastes */
+    }
+    const appSub = AppState.addEventListener('change', (st) => {
+      if (st === 'active') refresh();
+    });
+    return () => {
+      alive = false;
+      clipSub?.remove();
+      appSub.remove();
+    };
+  }, [screen, exam.openBook]);
+
+  // Answer field change with a PASTE GUARD. Paste is blocked in EVERY mode except open book
+  // (per requirement — only open book allows copy/paste). `contextMenuHidden` hides the
+  // long-press copy/paste menu, but the keyboard clipboard strip (Gboard) and hardware paste
+  // bypass it, so we also detect the paste here: a paste inserts the clipboard's contents in a
+  // single change event, so if this change added a run equal to the cached clipboard text, drop
+  // it. Typing (incl. gesture/autocorrect) never matches the clipboard, so it's untouched. The
+  // length fallback catches a large paste even if the clipboard cache is momentarily stale.
+  const onAnswerChange = (next: string): void => {
+    const prev = answers[qi] ?? '';
+    if (!exam.openBook && next.length > prev.length) {
+      const clip = clipboardRef.current;
+      const pastedClip = clip.length >= 2 && next.includes(clip) && !prev.includes(clip);
+      const pastedBlock = next.length - prev.length > PASTE_CHAR_THRESHOLD;
+      if (pastedClip || pastedBlock) {
+        showToast('Pasting is disabled for this test.');
+        return; // drop the paste — keep what was already typed
+      }
+    }
+    // Emoji are not valid answer content — strip them from what gets stored (there's no RN prop
+    // to hide the keyboard's emoji key, so we filter on input). Applies in every mode.
+    const cleaned = stripEmoji(next);
+    setAnswers((a) => a.map((x, i) => (i === qi ? cleaned : x)));
+  };
+
+  // Tab-switch threshold enforcement: warn as the student nears the limit, and auto-submit
+  // (system) once the cumulative count reaches it. `count` is how many times the student has
+  // left the test. tab_switch_threshold of 0 disables enforcement; the auto-submit is guarded
+  // by enforcedRef so it fires exactly ONCE. full_screen events don't count toward this limit.
+  const enforceTabAway = (count: number): void => {
     const threshold = exam.tabSwitchThreshold;
-    if (action !== 'tab_switch' || threshold <= 0 || enforcedRef.current) return;
-    const count = data?.tab_switch_count ?? 0;
+    if (threshold <= 0 || enforcedRef.current) return;
+    logger.info(`[SEB][subjective] tab-away ${count} / ${threshold}`);
     if (count >= threshold) {
+      logger.info('[SEB][subjective] tab-switch limit reached → auto-submit');
       enforcedRef.current = true;
       showAlert(
         `You've left the test ${count} times, exceeding the allowed limit of ${threshold}. Your test has been submitted automatically.`,
@@ -662,6 +1113,19 @@ const SubjectiveFlow = ({
       showToast(
         `Warning ${count}/${threshold}: leaving the test is monitored — ${left} more will auto-submit your test.`,
       );
+    }
+  };
+
+  // Reconcile with the SERVER's cumulative count when recordProctorAction returns — the server
+  // is the source of truth. The local counter (tabAwayRef) already enforced synchronously; this
+  // only kicks in if the server count is HIGHER than what we've counted locally (e.g. a report
+  // banked from a previous session), so enforcement still triggers.
+  const enforceProctorLimit = (action: ProctorAction, data?: ProctorActionResult): void => {
+    if (action !== 'tab_switch') return;
+    const serverCount = data?.tab_switch_count ?? 0;
+    if (serverCount > tabAwayRef.current) {
+      tabAwayRef.current = serverCount;
+      enforceTabAway(serverCount);
     }
   };
 
@@ -682,10 +1146,12 @@ const SubjectiveFlow = ({
         await uploadSheet.mutateAsync({ questionnaireId, file });
       }
       finalizeTest(SubmissionType.manual);
-    } catch {
-      // Upload failed — surfaced by the mutation itself; drop the "Submitting…" screen so
-      // the student stays on the test and can retry.
+    } catch (e) {
+      // Upload failed (e.g. a conflicting file). Validate before finalizing: drop the
+      // "Submitting…" screen so the student stays on the test to fix it, and alert ("Alert").
+      // We stop BEFORE finalizeTest, so a bad upload never yields a completed submission.
       setFinalizing(false);
+      alertSubmitFailure(e);
     }
   };
 
@@ -727,6 +1193,72 @@ const SubjectiveFlow = ({
       </View>
     ) : null;
 
+  // LOCKDOWN LOST — blocking, no dismiss. Clears itself via onLockdownRestored once the guard
+  // sees the lockdown back in force. Rendered ABOVE the tab-switch blur (it outranks it).
+  const lockdownOverlay = lockdownLost ? (
+    <View style={styles.blur}>
+      <View style={styles.blurCard}>
+        <View style={styles.blurIcon}>
+          <Icon.shield size={26} color={ST.danger} />
+        </View>
+        <Text style={styles.blurTitle}>Exam lock removed</Text>
+        <Text style={styles.blurBody}>
+          {lockdownLost === 'GUIDED_ACCESS_OFF'
+            ? 'Guided Access was turned off. Triple-click the side button to turn it back on — your test stays paused until then.'
+            : 'Screen pinning permission was removed, so this test can no longer be locked. Enable it to continue — your test stays paused until then.'}
+        </Text>
+        {Platform.OS === 'android' && lockdownLost === 'DEVICE_ADMIN_OFF' ? (
+          <Touchable
+            accessibilityLabel="Enable screen pinning"
+            onPress={() => requestExamAdmin()}
+            style={styles.blurBtn}
+          >
+            <Text style={styles.blurBtnText}>Enable</Text>
+          </Touchable>
+        ) : null}
+      </View>
+    </View>
+  ) : null;
+
+  // PHONE CALL active — blocking, no dismiss. Clears itself when the call ends (IDLE).
+  const callOverlay = callActive ? (
+    <View style={styles.blur}>
+      <View style={styles.blurCard}>
+        <View style={styles.blurIcon}>
+          <Icon.shield size={26} color={ST.danger} />
+        </View>
+        <Text style={styles.blurTitle}>Phone call detected</Text>
+        <Text style={styles.blurBody}>
+          Decline or end the call to continue your test. Your test stays paused until the call ends.
+        </Text>
+      </View>
+    </View>
+  ) : null;
+
+  // REQUIRED PERMISSION revoked mid-test — blocking + re-grant, clears once restored.
+  const permOverlay = permWatch.lost ? (
+    <View style={styles.blur}>
+      <View style={styles.blurCard}>
+        <View style={styles.blurIcon}>
+          <Icon.shield size={26} color={ST.danger} />
+        </View>
+        <Text style={styles.blurTitle}>Permission turned off</Text>
+        <Text style={styles.blurBody}>
+          {permWatch.lost === 'PHONE_STATE'
+            ? 'Phone permission was turned off — it detects calls during the exam. Turn it back on to continue.'
+            : 'Do Not Disturb access was turned off — it keeps calls silent during the exam. Turn it back on to continue.'}
+        </Text>
+        <Touchable
+          accessibilityLabel="Enable permission"
+          onPress={permWatch.regrant}
+          style={styles.blurBtn}
+        >
+          <Text style={styles.blurBtnText}>Enable</Text>
+        </Touchable>
+      </View>
+    </View>
+  ) : null;
+
   const blurOverlay = proctor.blurred ? (
     <View style={styles.blur}>
       <View style={styles.blurCard}>
@@ -745,13 +1277,41 @@ const SubjectiveFlow = ({
     </View>
   ) : null;
 
+  // Force-full-screen violation: split-screen / multi-window detected. Blocks the sheet until
+  // the student returns to full screen. Dismiss resets the report guard so a later episode is
+  // recorded again; if they're still split, the SDK's next poll re-raises it and this returns.
+  const splitScreenOverlay = splitScreen ? (
+    <View style={styles.blur}>
+      <View style={styles.blurCard}>
+        <View style={styles.blurIcon}>
+          <Icon.shield size={26} color={ST.danger} />
+        </View>
+        <Text style={styles.blurTitle}>Return to full screen</Text>
+        <Text style={styles.blurBody}>
+          This test must stay full screen. Split-screen and multi-window are not allowed and are
+          logged. Close the other window, then continue.
+        </Text>
+        <Touchable
+          accessibilityLabel="I'm back in full screen"
+          onPress={() => {
+            fullScreenReportedRef.current = false;
+            setSplitScreen(false);
+          }}
+          style={styles.blurBtn}
+        >
+          <Text style={styles.blurBtnText}>Continue</Text>
+        </Touchable>
+      </View>
+    </View>
+  ) : null;
+
   const examTop = (sub: string, withPalette: boolean): JSX.Element => {
     const low = secs <= redAtSecs;
-    // Per-question mode: bar tracks the CURRENT position (Q x of N) so it matches the
-    // "Q x / N" label and moves as the student navigates (palette jump / next / prev) —
-    // not the saved count. Bulk mode: bar = files added / max files.
+    // Per-question mode: bar = ANSWERED (saved) questions / total, so it only advances
+    // when a question is actually answered — NOT when the student just navigates between
+    // questions (palette jump / next / prev). Bulk mode: bar = files added / max files.
     const progress = withPalette
-      ? Math.round(((qi + 1) / Math.max(1, exam.qCount)) * 100)
+      ? Math.round((completedCount / Math.max(1, exam.qCount)) * 100)
       : Math.round((bulkAttachments.length / Math.max(1, exam.upload.maxFiles)) * 100);
     return (
       <View style={[styles.examTop, { paddingTop: insets.top + 10 }]}>
@@ -939,17 +1499,71 @@ const SubjectiveFlow = ({
         <View style={[styles.stickyCta, { paddingBottom: insets.bottom + 13 }]}>
           <Touchable
             accessibilityLabel={exam.resume ? 'Resume assessment' : 'Start assessment'}
-            disabled={!agreed}
+            disabled={!agreed || preflightChecking}
             // Skip the mode picker — submission_mode decides the answer mode.
             onPress={() => agreed && startTest(exam.mode)}
-            style={[styles.startBtn, { opacity: agreed ? 1 : 0.4 }]}
+            style={[styles.startBtn, { opacity: agreed && !preflightChecking ? 1 : 0.4 }]}
           >
             <Icon.play size={15} color="#fff" />
             <Text style={styles.startText}>
-              {exam.resume ? 'Resume assessment' : 'Start assessment'}
+              {preflightChecking
+                ? 'Checking device…'
+                : exam.resume
+                  ? 'Resume assessment'
+                  : 'Start assessment'}
             </Text>
           </Touchable>
         </View>
+
+        {/* Exam-guard pre-flight failures — resolve device requirements before entry. */}
+        <Modal
+          visible={preflightFailures.length > 0}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setPreflightFailures([])}
+        >
+          <View style={styles.pfOverlay}>
+            <View style={styles.pfSheet}>
+              <Text style={styles.pfTitle}>Device check failed</Text>
+              <Text style={styles.pfSub}>Resolve the issues below before starting the test.</Text>
+              <ScrollView style={styles.pfList} showsVerticalScrollIndicator={false}>
+                {preflightFailures.map((f) => (
+                  <View key={f.code} style={styles.pfItem}>
+                    <View style={styles.pfDot} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.pfMsg}>{f.message}</Text>
+                      <Text style={styles.pfInstruction}>{f.instruction}</Text>
+                      {(() => {
+                        const grant = grantActions[f.code];
+                        return grant ? (
+                          <Touchable onPress={grant} style={styles.pfGrantBtn}>
+                            <Text style={styles.pfGrantTx}>
+                              {grantLabel[f.code] ?? 'Open settings'}
+                            </Text>
+                          </Touchable>
+                        ) : null;
+                      })()}
+                    </View>
+                  </View>
+                ))}
+              </ScrollView>
+              <View style={styles.pfActions}>
+                <Touchable onPress={() => setPreflightFailures([])} style={styles.pfDismiss}>
+                  <Text style={styles.pfDismissTx}>Dismiss</Text>
+                </Touchable>
+                <Touchable
+                  onPress={() => {
+                    setPreflightFailures([]);
+                    if (pendingModeRef.current) startTest(pendingModeRef.current);
+                  }}
+                  style={styles.pfRetry}
+                >
+                  <Text style={styles.pfRetryTx}>Retry check</Text>
+                </Touchable>
+              </View>
+            </View>
+          </View>
+        </Modal>
       </View>
     );
   }
@@ -959,192 +1573,94 @@ const SubjectiveFlow = ({
     const q = exam.questions[qi];
     const last = qi === exam.qCount - 1;
     return (
-      <View style={styles.root}>
-        {mode === 'perq' && q ? (
-          <>
-            {examTop(`Question ${qi + 1} of ${exam.qCount} · per-question`, true)}
-            {networkBanner}
-            <KeyboardAwareScrollView
-              contentContainerStyle={styles.pad}
-              bottomOffset={24}
-              keyboardShouldPersistTaps="handled"
-            >
-              <View style={styles.qmeta}>
-                <View style={styles.num}>
-                  <Text style={styles.numText}>{qi + 1}</Text>
-                </View>
-                <Text style={styles.label}>{q.topic.toUpperCase()}</Text>
-                <Text style={styles.marks}>{q.marks} marks</Text>
-              </View>
-              {/* Cap the question height so a very long prompt scrolls WITHIN this box
-                  instead of pushing the answer input far down the page. Short questions
-                  render fully (content below the cap → no inner scroll). */}
-              <ScrollView
-                style={styles.questionScroll}
-                nestedScrollEnabled
-                showsVerticalScrollIndicator
+      // Exam-guard: engages screenshot-block + kiosk for the duration of the test; its
+      // APP_BACKGROUNDED violation drives the tab-switch report (proctor.reportTabSwitch).
+      <ExamSessionGuard
+        examId={String(questionnaireId)}
+        candidateId={String(questionnaireId)}
+        config={{
+          onViolation: handleViolation,
+          onLockdownLost: handleLockdownLost,
+          onLockdownRestored: handleLockdownRestored,
+          onCallStateChange: handleCallStateChange,
+          isExamEnding,
+          // Kiosk (app-pin / screen-pin) engages ONLY when the test LOCKS the app to itself
+          // (proctoring_config.lock_tab). A merely MONITORED test (Standard mode) logs tab
+          // switches but must NOT pin: coupling the pin to `monitored` made Standard re-trigger
+          // Android's "App is pinned" consent dialog on every 500ms kiosk re-check (it never
+          // stopped). Open book forces lock_tab off (see exam.ts). Screenshot-block is a
+          // separate guard and still applies regardless.
+          disableKiosk: !exam.lockTab,
+        }}
+      >
+        <View style={styles.root}>
+          {mode === 'perq' && q ? (
+            <>
+              {examTop(`Question ${qi + 1} of ${exam.qCount} · per-question`, true)}
+              {networkBanner}
+              <KeyboardAwareScrollView
+                contentContainerStyle={styles.pad}
+                bottomOffset={24}
                 keyboardShouldPersistTaps="handled"
               >
-                <QuestionBody html={q.q} textStyle={styles.qText} />
-              </ScrollView>
-              <Text style={[styles.label, { marginBottom: 8 }]}>YOUR ANSWER</Text>
-              <TextInput
-                value={answers[qi]}
-                onChangeText={(v) => setAnswers((a) => a.map((x, i) => (i === qi ? v : x)))}
-                multiline
-                placeholder="Type your answer here…"
-                placeholderTextColor={T.mutedSoft}
-                // Proctoring: when disable_copy_paste is set, hide the selection/copy/paste
-                // context menu so the student can't paste (or copy) in the answer field.
-                contextMenuHidden={exam.disableCopyPaste}
-                style={styles.textarea}
-              />
-              <Text style={[styles.label, { marginTop: 15, marginBottom: 8 }]}>
-                ATTACH HANDWRITTEN SCAN
-              </Text>
-              {/* Already-uploaded files from a resumed attempt — view-only (on the server
-                  already, so no delete); new files add on top and stay removable. */}
-              {(q.savedFileUrls ?? []).map((url, si) => (
-                <View key={`saved-${si}`} style={styles.fileChip}>
-                  <Touchable
-                    accessibilityLabel="View uploaded file"
-                    onPress={() => openSavedFile(url)}
-                    style={styles.fileChipMain}
-                  >
-                    <Icon.file size={16} color={ST.successInk} />
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={styles.fileName} numberOfLines={1}>
-                        {savedFileLabel(url, si)}
-                      </Text>
-                      <Text style={styles.fileMeta}>Uploaded · tap to view</Text>
-                    </View>
-                  </Touchable>
-                  <View style={styles.uploadedTag}>
-                    <Text style={styles.uploadedTagText}>UPLOADED</Text>
+                <View style={styles.qmeta}>
+                  <View style={styles.num}>
+                    <Text style={styles.numText}>{qi + 1}</Text>
                   </View>
+                  <Text style={styles.label}>{q.topic.toUpperCase()}</Text>
+                  <Text style={styles.marks}>{q.marks} marks</Text>
                 </View>
-              ))}
-              {(attachments[qi] ?? []).map((file, fi) => (
-                <View key={`${file.uri}-${fi}`} style={styles.fileChip}>
-                  <Touchable
-                    accessibilityLabel={`View ${file.name}`}
-                    onPress={() => openAttachment(file)}
-                    style={styles.fileChipMain}
-                  >
-                    <Icon.file size={16} color={ST.successInk} />
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={styles.fileName} numberOfLines={1}>
-                        {file.name}
-                      </Text>
-                      <Text style={styles.fileMeta}>{file.size} · tap to view</Text>
-                    </View>
-                  </Touchable>
-                  <Touchable
-                    accessibilityLabel="Remove file"
-                    onPress={() =>
-                      setAttachments((f) =>
-                        f.map((arr, i) => (i === qi ? arr.filter((_, k) => k !== fi) : arr)),
-                      )
-                    }
-                  >
-                    <Icon.x size={14} color={ST.successInk} />
-                  </Touchable>
-                </View>
-              ))}
-              {(q.savedFileUrls?.length ?? 0) + (attachments[qi]?.length ?? 0) < PERQ_MAX_FILES ? (
-                <Touchable
-                  accessibilityLabel="Attach a scan"
-                  onPress={() => setAttachKind('perq')}
-                  style={styles.dropzone}
+                {/* Cap the question height so a very long prompt scrolls WITHIN this box
+                  instead of pushing the answer input far down the page. Short questions
+                  render fully (content below the cap → no inner scroll). */}
+                <ScrollView
+                  style={styles.questionScroll}
+                  nestedScrollEnabled
+                  showsVerticalScrollIndicator
+                  keyboardShouldPersistTaps="handled"
                 >
-                  <Icon.camera size={22} color={T.mutedSoft} />
-                  <Text style={styles.dzText}>Take a photo or browse files</Text>
-                  <Text style={styles.dzSub}>
-                    {PERQ_FORMATS.join(', ')} · max {PERQ_MAX_SIZE_MB} MB · up to {PERQ_MAX_FILES}{' '}
-                    files
-                  </Text>
-                </Touchable>
-              ) : (
-                <Text style={styles.maxNote}>Maximum {PERQ_MAX_FILES} files reached</Text>
-              )}
-            </KeyboardAwareScrollView>
-            <View style={[styles.examFoot, { paddingBottom: insets.bottom + 11 }]}>
-              {/* On the LAST question the "Review & submit" primary button already opens the
-                  submit sheet, so the separate "Submit" shortcut is redundant — hide it. */}
-              {!last ? (
-                <Touchable
-                  accessibilityLabel="Submit"
-                  onPress={() => setSubmitOpen(true)}
-                  style={styles.footGhostSm}
-                >
-                  <Text style={styles.footGhostText}>Submit</Text>
-                </Touchable>
-              ) : null}
-              <Touchable
-                accessibilityLabel="Previous"
-                disabled={qi === 0}
-                onPress={() => setQi((i) => Math.max(0, i - 1))}
-                style={[styles.footArrow, { opacity: qi === 0 ? 0.4 : 1 }]}
-              >
-                <Icon.chevL size={16} color={T.ink} />
-              </Touchable>
-              {last ? (
-                <Touchable
-                  accessibilityLabel="Review and submit"
-                  onPress={() => setSubmitOpen(true)}
-                  style={styles.footPrimary}
-                >
-                  <Text style={styles.footPrimaryText}>Review &amp; submit</Text>
-                  <Icon.check size={14} color="#fff" />
-                </Touchable>
-              ) : (
-                <Touchable
-                  accessibilityLabel="Save and next"
-                  disabled={saving}
-                  onPress={saveAndNext}
-                  style={[styles.footPrimary, saving ? { opacity: 0.9 } : null]}
-                >
-                  <Text style={styles.footPrimaryText}>{saving ? 'Saving…' : 'Save & next'}</Text>
-                  {saving ? (
-                    <ActivityIndicator size="small" color="#fff" />
-                  ) : (
-                    <Icon.chevR size={15} color="#fff" />
-                  )}
-                </Touchable>
-              )}
-            </View>
-          </>
-        ) : (
-          <>
-            {examTop('Single-file submission', false)}
-            {networkBanner}
-            <ScrollView contentContainerStyle={styles.pad}>
-              <Text style={[styles.label, { marginBottom: 11 }]}>
-                ALL QUESTIONS · {exam.totalMarks} MARKS
-              </Text>
-              <View style={{ gap: 10 }}>
-                {exam.questions.map((qq, i) => (
-                  <View key={i} style={[styles.card, { padding: 13 }]}>
-                    <View style={styles.qmetaSm}>
-                      <View style={styles.numSm}>
-                        <Text style={styles.numSmText}>{i + 1}</Text>
+                  <QuestionBody html={q.q} textStyle={styles.qText} />
+                </ScrollView>
+                <Text style={[styles.label, { marginBottom: 8 }]}>YOUR ANSWER</Text>
+                <TextInput
+                  value={answers[qi]}
+                  onChangeText={onAnswerChange}
+                  multiline
+                  placeholder="Type your answer here…"
+                  placeholderTextColor={T.mutedSoft}
+                  // Proctoring: hide the selection/copy/paste context menu for EVERY mode except
+                  // open book, so the student can't copy or paste via the long-press menu.
+                  // onAnswerChange adds the paste guard for the keyboard-clipboard / hardware path.
+                  contextMenuHidden={!exam.openBook}
+                  style={styles.textarea}
+                />
+                <Text style={[styles.label, { marginTop: 15, marginBottom: 8 }]}>
+                  ATTACH HANDWRITTEN SCAN
+                </Text>
+                {/* Already-uploaded files from a resumed attempt — view-only (on the server
+                  already, so no delete); new files add on top and stay removable. */}
+                {(q.savedFileUrls ?? []).map((url, si) => (
+                  <View key={`saved-${si}`} style={styles.fileChip}>
+                    <Touchable
+                      accessibilityLabel="View uploaded file"
+                      onPress={() => openSavedFile(url)}
+                      style={styles.fileChipMain}
+                    >
+                      <Icon.file size={16} color={ST.successInk} />
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.fileName} numberOfLines={1}>
+                          {savedFileLabel(url, si)}
+                        </Text>
+                        <Text style={styles.fileMeta}>Uploaded · tap to view</Text>
                       </View>
-                      <Text style={styles.label}>{qq.topic.toUpperCase()}</Text>
-                      <Text style={styles.marks}>{qq.marks} marks</Text>
+                    </Touchable>
+                    <View style={styles.uploadedTag}>
+                      <Text style={styles.uploadedTagText}>UPLOADED</Text>
                     </View>
-                    <QuestionBody html={qq.q} textStyle={styles.qCardText} imageHeight={140} />
                   </View>
                 ))}
-              </View>
-              <View style={styles.uploadBox}>
-                <Text style={styles.uploadTitle}>Upload your answer file</Text>
-                <Text style={styles.uploadDesc}>
-                  Combine all answers into one document (handwritten scans are fine).{' '}
-                  {exam.upload.maxFiles === 1 ? '1 file' : `Up to ${exam.upload.maxFiles} files`} ·{' '}
-                  {exam.upload.formats.join(', ')} · max {exam.upload.maxSizeMB} MB.
-                </Text>
-                {bulkAttachments.map((file, i) => (
-                  <View key={`${file.uri}-${i}`} style={styles.fileChip}>
+                {(attachments[qi] ?? []).map((file, fi) => (
+                  <View key={`${file.uri}-${fi}`} style={styles.fileChip}>
                     <Touchable
                       accessibilityLabel={`View ${file.name}`}
                       onPress={() => openAttachment(file)}
@@ -1160,266 +1676,391 @@ const SubjectiveFlow = ({
                     </Touchable>
                     <Touchable
                       accessibilityLabel="Remove file"
-                      onPress={() => setBulkAttachments((b) => b.filter((_, k) => k !== i))}
+                      onPress={() =>
+                        setAttachments((f) =>
+                          f.map((arr, i) => (i === qi ? arr.filter((_, k) => k !== fi) : arr)),
+                        )
+                      }
                     >
                       <Icon.x size={14} color={ST.successInk} />
                     </Touchable>
                   </View>
                 ))}
-                {bulkAttachments.length < exam.upload.maxFiles ? (
+                {(q.savedFileUrls?.length ?? 0) + (attachments[qi]?.length ?? 0) <
+                PERQ_MAX_FILES ? (
                   <Touchable
-                    accessibilityLabel="Add a file"
-                    onPress={() => setAttachKind('bulk')}
+                    accessibilityLabel="Attach a scan"
+                    onPress={() => openAttach('perq')}
                     style={styles.dropzone}
                   >
                     <Icon.camera size={22} color={T.mutedSoft} />
                     <Text style={styles.dzText}>Take a photo or browse files</Text>
                     <Text style={styles.dzSub}>
-                      {exam.upload.formats.join(', ')} · max {exam.upload.maxSizeMB} MB
+                      {PERQ_FORMATS.join(', ')} · max {PERQ_MAX_SIZE_MB} MB · up to {PERQ_MAX_FILES}{' '}
+                      files
                     </Text>
                   </Touchable>
                 ) : (
-                  <Text style={styles.maxNote}>
-                    {exam.upload.maxFiles === 1
-                      ? 'One file added'
-                      : `Maximum ${exam.upload.maxFiles} files reached`}
-                  </Text>
+                  <Text style={styles.maxNote}>Maximum {PERQ_MAX_FILES} files reached</Text>
+                )}
+              </KeyboardAwareScrollView>
+              <View style={[styles.examFoot, { paddingBottom: insets.bottom + 11 }]}>
+                <Touchable
+                  accessibilityLabel="Submit"
+                  onPress={() => setSubmitOpen(true)}
+                  style={styles.footGhostSm}
+                >
+                  <Text style={styles.footGhostText}>Submit</Text>
+                </Touchable>
+                <Touchable
+                  accessibilityLabel="Previous"
+                  disabled={qi === 0}
+                  onPress={goPrevQuestion}
+                  style={[styles.footArrow, { opacity: qi === 0 ? 0.4 : 1 }]}
+                >
+                  <Icon.chevL size={16} color={T.ink} />
+                </Touchable>
+                {last ? (
+                  <Touchable
+                    accessibilityLabel="Review and submit"
+                    onPress={() => setSubmitOpen(true)}
+                    style={styles.footPrimary}
+                  >
+                    <Text style={styles.footPrimaryText}>Review &amp; submit</Text>
+                    <Icon.check size={14} color="#fff" />
+                  </Touchable>
+                ) : (
+                  <Touchable
+                    accessibilityLabel="Save and next"
+                    disabled={saving}
+                    onPress={saveAndNext}
+                    style={[styles.footPrimary, saving ? { opacity: 0.9 } : null]}
+                  >
+                    <Text style={styles.footPrimaryText}>{saving ? 'Saving…' : 'Save & next'}</Text>
+                    {saving ? (
+                      <ActivityIndicator size="small" color="#fff" />
+                    ) : (
+                      <Icon.chevR size={15} color="#fff" />
+                    )}
+                  </Touchable>
                 )}
               </View>
-            </ScrollView>
-            <View style={[styles.examFoot, { paddingBottom: insets.bottom + 11 }]}>
-              <Touchable
-                accessibilityLabel="Submit assignment"
-                onPress={() =>
-                  bulkAttachments.length === 0
-                    ? showAlert('Please upload your answer file before submitting.')
-                    : setSubmitOpen(true)
-                }
-                style={[
-                  styles.footPrimary,
-                  { flex: 1, opacity: bulkAttachments.length === 0 ? 0.5 : 1 },
-                ]}
-              >
-                <Icon.check size={15} color="#fff" />
-                <Text style={styles.footPrimaryText}>Submit assignment</Text>
-              </Touchable>
-            </View>
-          </>
-        )}
-
-        {/* Palette sheet */}
-        {paletteOpen ? (
-          <View style={styles.overlay}>
-            <Touchable
-              accessibilityLabel="Close"
-              onPress={() => setPaletteOpen(false)}
-              style={StyleSheet.absoluteFill}
-            >
-              <View />
-            </Touchable>
-            <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
-              <View style={styles.grab} />
-              <Text style={styles.sheetTitle}>Question palette</Text>
-              <Text style={styles.sheetSub}>Tap any question to jump to it.</Text>
-              <View style={styles.palGrid}>
-                {exam.questions.map((_, i) => {
-                  const done = saved[i] ?? false;
-                  const cur = i === qi;
-                  const isFlagged = flagged[i] ?? false;
-                  return (
-                    <Touchable
-                      key={i}
-                      accessibilityLabel={`Question ${i + 1}`}
-                      onPress={() => {
-                        setQi(i);
-                        setPaletteOpen(false);
-                      }}
-                      onLongPress={() => setFlagged((f) => f.map((v, k) => (k === i ? !v : v)))}
-                      style={[
-                        styles.palCell,
-                        cur
-                          ? {
-                              borderColor: PRIMARY.solid,
-                              borderWidth: 2,
-                              backgroundColor: PRIMARY.soft,
-                            }
-                          : done
-                            ? { backgroundColor: PRIMARY.solid, borderColor: PRIMARY.solid }
-                            : null,
-                      ]}
-                    >
-                      <Text
-                        style={{
-                          fontFamily: FONTS.monoBold,
-                          fontSize: 13,
-                          color: cur ? PRIMARY.ink : done ? '#fff' : T.muted,
-                        }}
+            </>
+          ) : (
+            <>
+              {examTop('Single-file submission', false)}
+              {networkBanner}
+              <ScrollView contentContainerStyle={styles.pad}>
+                <Text style={[styles.label, { marginBottom: 11 }]}>
+                  ALL QUESTIONS · {exam.totalMarks} MARKS
+                </Text>
+                <View style={{ gap: 10 }}>
+                  {exam.questions.map((qq, i) => (
+                    <View key={i} style={[styles.card, { padding: 13 }]}>
+                      <View style={styles.qmetaSm}>
+                        <View style={styles.numSm}>
+                          <Text style={styles.numSmText}>{i + 1}</Text>
+                        </View>
+                        <Text style={styles.label}>{qq.topic.toUpperCase()}</Text>
+                        <Text style={styles.marks}>{qq.marks} marks</Text>
+                      </View>
+                      <QuestionBody html={qq.q} textStyle={styles.qCardText} imageHeight={140} />
+                    </View>
+                  ))}
+                </View>
+                <View style={styles.uploadBox}>
+                  <Text style={styles.uploadTitle}>Upload your answer file</Text>
+                  <Text style={styles.uploadDesc}>
+                    Combine all answers into one document (handwritten scans are fine).{' '}
+                    {exam.upload.maxFiles === 1 ? '1 file' : `Up to ${exam.upload.maxFiles} files`}{' '}
+                    · {exam.upload.formats.join(', ')} · max {exam.upload.maxSizeMB} MB.
+                  </Text>
+                  {bulkAttachments.map((file, i) => (
+                    <View key={`${file.uri}-${i}`} style={styles.fileChip}>
+                      <Touchable
+                        accessibilityLabel={`View ${file.name}`}
+                        onPress={() => openAttachment(file)}
+                        style={styles.fileChipMain}
                       >
-                        {i + 1}
+                        <Icon.file size={16} color={ST.successInk} />
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={styles.fileName} numberOfLines={1}>
+                            {file.name}
+                          </Text>
+                          <Text style={styles.fileMeta}>{file.size} · tap to view</Text>
+                        </View>
+                      </Touchable>
+                      <Touchable
+                        accessibilityLabel="Remove file"
+                        onPress={() => setBulkAttachments((b) => b.filter((_, k) => k !== i))}
+                      >
+                        <Icon.x size={14} color={ST.successInk} />
+                      </Touchable>
+                    </View>
+                  ))}
+                  {bulkAttachments.length < exam.upload.maxFiles ? (
+                    <Touchable
+                      accessibilityLabel="Add a file"
+                      onPress={() => openAttach('bulk')}
+                      style={styles.dropzone}
+                    >
+                      <Icon.camera size={22} color={T.mutedSoft} />
+                      <Text style={styles.dzText}>Take a photo or browse files</Text>
+                      <Text style={styles.dzSub}>
+                        {exam.upload.formats.join(', ')} · max {exam.upload.maxSizeMB} MB
                       </Text>
-                      {isFlagged ? <View style={styles.palFlag} /> : null}
                     </Touchable>
-                  );
-                })}
+                  ) : (
+                    <Text style={styles.maxNote}>
+                      {exam.upload.maxFiles === 1
+                        ? 'One file added'
+                        : `Maximum ${exam.upload.maxFiles} files reached`}
+                    </Text>
+                  )}
+                </View>
+              </ScrollView>
+              <View style={[styles.examFoot, { paddingBottom: insets.bottom + 11 }]}>
+                <Touchable
+                  accessibilityLabel="Submit assignment"
+                  onPress={() =>
+                    bulkAttachments.length === 0
+                      ? showAlert('Please upload your answer file before submitting.')
+                      : setSubmitOpen(true)
+                  }
+                  style={[
+                    styles.footPrimary,
+                    { flex: 1, opacity: bulkAttachments.length === 0 ? 0.5 : 1 },
+                  ]}
+                >
+                  <Icon.check size={15} color="#fff" />
+                  <Text style={styles.footPrimaryText}>Submit assignment</Text>
+                </Touchable>
               </View>
-              {/* Status legend — matches the palette cell states. */}
-              <View style={styles.palLegend}>
-                <View style={styles.legItem}>
-                  <View style={[styles.legDot, { backgroundColor: PRIMARY.solid }]} />
-                  <Text style={styles.legText}>Answered</Text>
-                </View>
-                <View style={styles.legItem}>
-                  <View
-                    style={[
-                      styles.legDot,
-                      { borderWidth: 2, borderColor: PRIMARY.solid, backgroundColor: PRIMARY.soft },
-                    ]}
-                  />
-                  <Text style={styles.legText}>Current</Text>
-                </View>
-                <View style={styles.legItem}>
-                  <View style={[styles.legDot, { borderWidth: 1, borderColor: T.line }]} />
-                  <Text style={styles.legText}>Not answered</Text>
-                </View>
-                <View style={styles.legItem}>
-                  <View style={[styles.legDot, { backgroundColor: ST.warning }]} />
-                  <Text style={styles.legText}>Flagged</Text>
-                </View>
-              </View>
-              <Touchable
-                accessibilityLabel="Submit test"
-                onPress={() => {
-                  setPaletteOpen(false);
-                  setSubmitOpen(true);
-                }}
-                style={[styles.sheetPrimary, { marginTop: 15 }]}
-              >
-                <Icon.check size={14} color="#fff" />
-                <Text style={styles.sheetPrimaryText}>Submit test</Text>
-              </Touchable>
+            </>
+          )}
+
+          {/* Palette sheet */}
+          {paletteOpen ? (
+            <View style={styles.overlay}>
               <Touchable
                 accessibilityLabel="Close"
                 onPress={() => setPaletteOpen(false)}
-                style={[styles.sheetGhost, { marginTop: 10 }]}
+                style={StyleSheet.absoluteFill}
               >
-                <Text style={styles.sheetGhostText}>Close</Text>
+                <View />
               </Touchable>
-            </View>
-          </View>
-        ) : null}
-
-        {/* Submit sheet */}
-        {submitOpen ? (
-          <View style={styles.overlay}>
-            <Touchable
-              accessibilityLabel="Close"
-              onPress={() => setSubmitOpen(false)}
-              style={StyleSheet.absoluteFill}
-            >
-              <View />
-            </Touchable>
-            <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
-              <View style={styles.grab} />
-              <Text style={styles.sheetTitle}>Submit your answers?</Text>
-              <Text style={styles.sheetSub}>
-                Once submitted you can&apos;t upload or edit further.
-              </Text>
-              <View style={styles.summaryCard}>
-                {mode === 'bulk' ? (
-                  <View style={styles.summaryRow}>
-                    <Text style={styles.summaryL}>Files attached</Text>
-                    <Text style={styles.summaryV}>
-                      {bulkAttachments.length} of {exam.upload.maxFiles}
-                    </Text>
+              <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
+                <View style={styles.grab} />
+                <Text style={styles.sheetTitle}>Question palette</Text>
+                <Text style={styles.sheetSub}>Tap any question to jump to it.</Text>
+                <View style={styles.palGrid}>
+                  {exam.questions.map((_, i) => {
+                    const done = saved[i] ?? false;
+                    const cur = i === qi;
+                    const isFlagged = flagged[i] ?? false;
+                    return (
+                      <Touchable
+                        key={i}
+                        accessibilityLabel={`Question ${i + 1}`}
+                        onPress={() => {
+                          goToQuestion(i);
+                          setPaletteOpen(false);
+                        }}
+                        onLongPress={() => setFlagged((f) => f.map((v, k) => (k === i ? !v : v)))}
+                        style={[
+                          styles.palCell,
+                          cur
+                            ? {
+                                borderColor: PRIMARY.solid,
+                                borderWidth: 2,
+                                backgroundColor: PRIMARY.soft,
+                              }
+                            : done
+                              ? { backgroundColor: PRIMARY.solid, borderColor: PRIMARY.solid }
+                              : null,
+                        ]}
+                      >
+                        <Text
+                          style={{
+                            fontFamily: FONTS.monoBold,
+                            fontSize: 13,
+                            color: cur ? PRIMARY.ink : done ? '#fff' : T.muted,
+                          }}
+                        >
+                          {i + 1}
+                        </Text>
+                        {isFlagged ? <View style={styles.palFlag} /> : null}
+                      </Touchable>
+                    );
+                  })}
+                </View>
+                {/* Status legend — matches the palette cell states. */}
+                <View style={styles.palLegend}>
+                  <View style={styles.legItem}>
+                    <View style={[styles.legDot, { backgroundColor: PRIMARY.solid }]} />
+                    <Text style={styles.legText}>Answered</Text>
                   </View>
-                ) : (
-                  <>
+                  <View style={styles.legItem}>
+                    <View
+                      style={[
+                        styles.legDot,
+                        {
+                          borderWidth: 2,
+                          borderColor: PRIMARY.solid,
+                          backgroundColor: PRIMARY.soft,
+                        },
+                      ]}
+                    />
+                    <Text style={styles.legText}>Current</Text>
+                  </View>
+                  <View style={styles.legItem}>
+                    <View style={[styles.legDot, { borderWidth: 1, borderColor: T.line }]} />
+                    <Text style={styles.legText}>Not answered</Text>
+                  </View>
+                  <View style={styles.legItem}>
+                    <View style={[styles.legDot, { backgroundColor: ST.warning }]} />
+                    <Text style={styles.legText}>Flagged</Text>
+                  </View>
+                </View>
+                <Touchable
+                  accessibilityLabel="Submit test"
+                  onPress={() => {
+                    setPaletteOpen(false);
+                    setSubmitOpen(true);
+                  }}
+                  style={[styles.sheetPrimary, { marginTop: 15 }]}
+                >
+                  <Icon.check size={14} color="#fff" />
+                  <Text style={styles.sheetPrimaryText}>Submit test</Text>
+                </Touchable>
+                <Touchable
+                  accessibilityLabel="Close"
+                  onPress={() => setPaletteOpen(false)}
+                  style={[styles.sheetGhost, { marginTop: 10 }]}
+                >
+                  <Text style={styles.sheetGhostText}>Close</Text>
+                </Touchable>
+              </View>
+            </View>
+          ) : null}
+
+          {/* Submit sheet */}
+          {submitOpen ? (
+            <View style={styles.overlay}>
+              <Touchable
+                accessibilityLabel="Close"
+                onPress={() => setSubmitOpen(false)}
+                style={StyleSheet.absoluteFill}
+              >
+                <View />
+              </Touchable>
+              <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
+                <View style={styles.grab} />
+                <Text style={styles.sheetTitle}>Submit your answers?</Text>
+                <Text style={styles.sheetSub}>
+                  Once submitted you can&apos;t upload or edit further.
+                </Text>
+                <View style={styles.summaryCard}>
+                  {mode === 'bulk' ? (
                     <View style={styles.summaryRow}>
-                      <Text style={styles.summaryL}>Questions answered</Text>
+                      <Text style={styles.summaryL}>Files attached</Text>
                       <Text style={styles.summaryV}>
-                        {ansCount} of {exam.qCount}
+                        {bulkAttachments.length} of {exam.upload.maxFiles}
                       </Text>
                     </View>
-                    <View style={styles.summaryRow}>
-                      <Text style={styles.summaryL}>Photos attached</Text>
-                      <Text style={styles.summaryV}>{fileCount} files</Text>
-                    </View>
-                  </>
-                )}
-                <View style={styles.summaryRow}>
-                  <Text style={styles.summaryL}>Time remaining</Text>
-                  <Text style={styles.summaryV}>{fmt(secs)}</Text>
+                  ) : (
+                    <>
+                      <View style={styles.summaryRow}>
+                        <Text style={styles.summaryL}>Questions answered</Text>
+                        <Text style={styles.summaryV}>
+                          {ansCount} of {exam.qCount}
+                        </Text>
+                      </View>
+                      <View style={styles.summaryRow}>
+                        <Text style={styles.summaryL}>Files attached</Text>
+                        <Text style={styles.summaryV}>{fileCount} files</Text>
+                      </View>
+                    </>
+                  )}
+                  <View style={styles.summaryRow}>
+                    <Text style={styles.summaryL}>Time remaining</Text>
+                    <Text style={styles.summaryV}>{fmt(secs)}</Text>
+                  </View>
+                </View>
+                <View style={styles.row9}>
+                  <Touchable
+                    accessibilityLabel="Keep working"
+                    onPress={() => setSubmitOpen(false)}
+                    style={[styles.sheetGhost, { flex: 1 }]}
+                  >
+                    <Text style={styles.sheetGhostText}>Keep working</Text>
+                  </Touchable>
+                  <Touchable
+                    accessibilityLabel="Submit now"
+                    onPress={() => {
+                      setSubmitOpen(false);
+                      // Bulk: upload the added files, then finalize. Per-Q: record time
+                      // + save the current answer (if any), then finalize.
+                      if (mode === 'bulk') void submitBulk();
+                      else void finalizePerQ(SubmissionType.manual);
+                    }}
+                    style={[styles.sheetPrimary, { flex: 1 }]}
+                  >
+                    <Text style={styles.sheetPrimaryText}>Submit now</Text>
+                  </Touchable>
                 </View>
               </View>
-              <View style={styles.row9}>
-                <Touchable
-                  accessibilityLabel="Keep working"
-                  onPress={() => setSubmitOpen(false)}
-                  style={[styles.sheetGhost, { flex: 1 }]}
-                >
-                  <Text style={styles.sheetGhostText}>Keep working</Text>
-                </Touchable>
-                <Touchable
-                  accessibilityLabel="Submit now"
-                  onPress={() => {
-                    setSubmitOpen(false);
-                    // Bulk: upload the added files, then finalize. Per-Q: record time
-                    // + save the current answer (if any), then finalize.
-                    if (mode === 'bulk') void submitBulk();
-                    else void finalizePerQ(SubmissionType.manual);
-                  }}
-                  style={[styles.sheetPrimary, { flex: 1 }]}
-                >
-                  <Text style={styles.sheetPrimaryText}>Submit now</Text>
-                </Touchable>
+            </View>
+          ) : null}
+
+          {/* Attach chooser — cross-platform bottom sheet (replaces a native Alert that
+            dropped buttons on Android). Shown for both per-question and bulk attach. */}
+          {attachKind ? (
+            <View style={styles.overlay}>
+              <Touchable
+                accessibilityLabel="Close"
+                onPress={() => setAttachKind(null)}
+                style={StyleSheet.absoluteFill}
+              >
+                <View />
+              </Touchable>
+              <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
+                <View style={styles.grab} />
+                <Text style={styles.sheetTitle}>Add answer scan</Text>
+                <Text style={styles.sheetSub}>Choose how to attach your answer.</Text>
+                {attachSources(attachKind).map((opt) => (
+                  <Touchable
+                    key={opt.src}
+                    accessibilityLabel={opt.label}
+                    onPress={() => {
+                      logger.info(`[subjective] tapped "${opt.label}" → ${opt.src}`);
+                      chooseSource(opt.src);
+                    }}
+                    style={styles.attachOption}
+                  >
+                    <View style={styles.attachOptionIcon}>
+                      <opt.Icon size={19} color={PRIMARY.solid} />
+                    </View>
+                    <Text style={styles.attachOptionText}>{opt.label}</Text>
+                    <Icon.chevR size={16} color={T.mutedSoft} />
+                  </Touchable>
+                ))}
               </View>
             </View>
-          </View>
-        ) : null}
+          ) : null}
 
-        {/* Attach chooser — cross-platform bottom sheet (replaces a native Alert that
-            dropped buttons on Android). Shown for both per-question and bulk attach. */}
-        {attachKind ? (
-          <View style={styles.overlay}>
-            <Touchable
-              accessibilityLabel="Close"
-              onPress={() => setAttachKind(null)}
-              style={StyleSheet.absoluteFill}
-            >
-              <View />
-            </Touchable>
-            <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
-              <View style={styles.grab} />
-              <Text style={styles.sheetTitle}>Add answer scan</Text>
-              <Text style={styles.sheetSub}>Choose how to attach your answer.</Text>
-              {attachSources(attachKind).map((opt) => (
-                <Touchable
-                  key={opt.src}
-                  accessibilityLabel={opt.label}
-                  onPress={() => {
-                    logger.info(`[subjective] tapped "${opt.label}" → ${opt.src}`);
-                    chooseSource(opt.src);
-                  }}
-                  style={styles.attachOption}
-                >
-                  <View style={styles.attachOptionIcon}>
-                    <opt.Icon size={19} color={PRIMARY.solid} />
-                  </View>
-                  <Text style={styles.attachOptionText}>{opt.label}</Text>
-                  <Icon.chevR size={16} color={T.mutedSoft} />
-                </Touchable>
-              ))}
-            </View>
-          </View>
-        ) : null}
-
-        {blurOverlay}
-        <FileViewer
-          uri={viewTarget?.uri ?? null}
-          name={viewTarget?.name}
-          onClose={() => setViewTarget(null)}
-        />
-      </View>
+          {blurOverlay}
+          {splitScreenOverlay}
+          {lockdownOverlay}
+          {callOverlay}
+          {permOverlay}
+          <FileViewer
+            uri={viewTarget?.uri ?? null}
+            name={viewTarget?.name}
+            onClose={() => setViewTarget(null)}
+          />
+        </View>
+      </ExamSessionGuard>
     );
   }
 
@@ -1478,7 +2119,9 @@ const SubjectiveFlow = ({
             </View>
           ) : null}
         </View>
-        {/* Only the proctoring log scrolls. */}
+        {/* Only the proctoring log scrolls. It's shown ONLY for a monitored test — an open-book
+            / unmonitored assessment records no integrity events, so there's no proctoring log to
+            show (was rendering an empty "PROCTORING LOG · 0 events" card for open book). */}
         <ScrollView
           style={{ flex: 1 }}
           contentContainerStyle={{
@@ -1488,24 +2131,26 @@ const SubjectiveFlow = ({
             gap: 15,
           }}
         >
-          <View style={[styles.card, { padding: 0, overflow: 'hidden' }]}>
-            <View style={styles.logHead}>
-              <Icon.shield size={15} color={T.muted} />
-              <Text style={styles.label}>PROCTORING LOG</Text>
-              <Text style={styles.logCount}>{proctor.events.length} events</Text>
+          {exam.monitored ? (
+            <View style={[styles.card, { padding: 0, overflow: 'hidden' }]}>
+              <View style={styles.logHead}>
+                <Icon.shield size={15} color={T.muted} />
+                <Text style={styles.label}>PROCTORING LOG</Text>
+                <Text style={styles.logCount}>{proctor.events.length} events</Text>
+              </View>
+              {log.length === 0 ? (
+                <Text style={styles.logEmpty}>No integrity events were recorded.</Text>
+              ) : (
+                log.map((e, i) => (
+                  <View key={i} style={styles.integRow}>
+                    <View style={[styles.sevDot, { backgroundColor: sevColor(e.sev) }]} />
+                    <Text style={styles.integMsg}>{e.msg}</Text>
+                    <Text style={styles.integAt}>{e.at}</Text>
+                  </View>
+                ))
+              )}
             </View>
-            {log.length === 0 ? (
-              <Text style={styles.logEmpty}>No integrity events were recorded.</Text>
-            ) : (
-              log.map((e, i) => (
-                <View key={i} style={styles.integRow}>
-                  <View style={[styles.sevDot, { backgroundColor: sevColor(e.sev) }]} />
-                  <Text style={styles.integMsg}>{e.msg}</Text>
-                  <Text style={styles.integAt}>{e.at}</Text>
-                </View>
-              ))
-            )}
-          </View>
+          ) : null}
         </ScrollView>
         {/* Sticky footer — the "results released by faculty" note + "Back to dashboard" stay
             pinned to the bottom no matter how long the log is. Results aren't viewable here. */}
@@ -1520,6 +2165,8 @@ const SubjectiveFlow = ({
             backgroundColor: T.bg,
           }}
         >
+          {/* The iOS "how to exit Guided Access" reminder is now an ALERT fired on every test end
+              (see the screen==='receipt' effect above) instead of this inline note. */}
           <Text style={styles.centerNote}>
             Results will be released by your faculty. You&apos;ll get a notification when grades are
             published.
@@ -1546,6 +2193,43 @@ const SubjectiveFlow = ({
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: T.bg },
+  // Exam-guard pre-flight failure sheet.
+  pfOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 24 },
+  pfSheet: { backgroundColor: T.surface, borderRadius: 18, padding: 18, maxHeight: '80%' },
+  pfTitle: { fontFamily: FONTS.serif, fontSize: 18, color: T.ink, marginBottom: 4 },
+  pfSub: { fontSize: 13, color: T.muted, lineHeight: 19, marginBottom: 12 },
+  pfList: { flexGrow: 0 },
+  pfItem: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  pfDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: ST.danger, marginTop: 6 },
+  pfMsg: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
+  pfInstruction: { fontSize: 12.5, color: T.muted, lineHeight: 18, marginTop: 2 },
+  pfGrantBtn: {
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    backgroundColor: ST.danger,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+  },
+  pfGrantTx: { color: '#fff', fontFamily: FONTS.sansSemibold, fontSize: 12.5 },
+  pfActions: { flexDirection: 'row', gap: 10, marginTop: 6 },
+  pfDismiss: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: T.line,
+  },
+  pfDismissTx: { fontFamily: FONTS.sansSemibold, fontSize: 13.5, color: T.muted },
+  pfRetry: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderRadius: 11,
+    backgroundColor: PRIMARY.solid,
+  },
+  pfRetryTx: { fontFamily: FONTS.sansSemibold, fontSize: 13.5, color: '#fff' },
   row: { flexDirection: 'row', alignItems: 'center' },
   row1: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   row9: { flexDirection: 'row', gap: 9 },

@@ -5,7 +5,7 @@
 // While the student is answering, this is a full-screen immersive view: the status bar and
 // (Android) navigation bar are hidden via <SystemBars/>. It's mounted ONLY in the exam phase,
 // so leaving to results/boot/close pops the stack entry and restores the bars automatically.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Image, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SystemBars } from 'react-native-edge-to-edge';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -57,10 +57,15 @@ export const ExamPhase = ({
   const [selIds, setSelIds] = useState<number[]>([]);
   const [numText, setNumText] = useState('');
 
-  // Fresh question → clear the selection.
+  const scrollRef = useRef<ScrollView>(null);
+
+  // Fresh question → clear the selection AND jump back to the top. Without the scroll reset the
+  // ScrollView keeps the previous question's offset, so after a long question the next one opens
+  // mid-way down and the student has to scroll up to read it.
   useEffect(() => {
     setSelIds([]);
     setNumText('');
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
   }, [q?.question_id]);
 
   if (!q) return <View style={styles.flex} />;
@@ -118,6 +123,7 @@ export const ExamPhase = ({
       </View>
 
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={styles.body}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
@@ -127,7 +133,16 @@ export const ExamPhase = ({
         </Text>
         {isRichContent(q.question_text) ? (
           <View style={{ marginBottom: 18 }}>
-            <RichText value={q.question_text} color={T.ink} fontSize={17} />
+            {/* Keyed by question: RichText is an auto-height WebView holding its measured height
+                in state, so a reused instance would keep the PREVIOUS question's (taller) height
+                until the new content re-measures. Remounting resets it. */}
+            <RichText
+              key={q.question_id}
+              value={q.question_text}
+              color={T.ink}
+              fontSize={17}
+              showLoadingPlaceholder
+            />
           </View>
         ) : (
           <Text style={styles.questionText}>{q.question_text}</Text>
@@ -159,7 +174,11 @@ export const ExamPhase = ({
               const on = selIds.includes(opt.option_id);
               return (
                 <Touchable
-                  key={opt.option_id}
+                  // Question id in the key so a new question always gets FRESH option rows —
+                  // otherwise a reused RichText keeps the previous option's measured height and
+                  // the text sits at the top of an over-tall row. Also guards against the bank
+                  // reusing the same option_id across questions.
+                  key={`${q.question_id}-${opt.option_id}`}
                   accessibilityLabel={`Option ${String.fromCharCode(65 + oi)}`}
                   onPress={() =>
                     q.field_type === 2 ? toggleMulti(opt.option_id) : pickSingle(opt.option_id)

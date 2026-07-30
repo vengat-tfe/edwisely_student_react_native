@@ -5,3 +5,8 @@ export type { KeyboardState } from './useKeyboard';
 export { useAppState } from './useAppState';
 export { useDebounce } from './useDebounce';
 export { useDoubleBackExit } from './useDoubleBackExit';
+export { useKeepScreenAwake } from './useKeepScreenAwake';
+export { useExamPermissionWatch } from './useExamPermissionWatch';
+export type { ExamPermission } from './useExamPermissionWatch';
+export { useFeature, mirrorFeature, clearFeatureFlags } from './useFeature';
+export type { FeatureKey } from './useFeature';
