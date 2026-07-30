@@ -1826,14 +1826,6 @@ async function runPreFlightCheck(options = {}) {
     } catch (e) {
     }
     try {
-      failures.push({
-        code: "SIRI_CHECK",
-        message: "Please ensure Siri is disabled during the exam",
-        instruction: "Settings > Siri & Search > turn off Listen for Hey Siri and Press Side Button for Siri"
-      });
-    } catch (e) {
-    }
-    try {
       const recording = await ((_y = ExamGuardNative13.isScreenBeingRecorded) == null ? void 0 : _y.call(ExamGuardNative13));
       if (recording) failures.push({
         code: "SCREEN_RECORDING",

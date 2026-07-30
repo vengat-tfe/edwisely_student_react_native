@@ -10,6 +10,7 @@ import type { ViolationType } from 'react-native-exam-guard';
 
 import { apiFor } from '@core/api';
 import { env } from '@core/config/env';
+import { toDirectImageUrl } from '@core/utils';
 
 import type { ObjComputed } from '../results/compute';
 import type {
@@ -197,14 +198,14 @@ const mapQuestion = (q: ObjQuestionDTO): ObjQuestionsVM['questions'][number] => 
   const options = (q?.test_questions_options ?? []).map((o) => ({
     id: o?.id ?? 0,
     text: o?.name ?? '',
-    image: o?.option_img || null,
+    image: toDirectImageUrl(o?.option_img),
   }));
   // Restore prior selection (resume): first option flagged selected_option === 1.
   const selIdx = (q?.test_questions_options ?? []).findIndex((o) => o?.selected_option === 1);
   return {
     id: q?.id ?? 0,
     text: q?.name ?? '',
-    image: q?.question_img || null,
+    image: toDirectImageUrl(q?.question_img),
     fieldType: q?.field_type ?? 1,
     sectionId: q?.section_id ?? 0,
     sectionName: q?.section_name ?? '',

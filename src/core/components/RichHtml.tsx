@@ -8,8 +8,9 @@
 // A `@core` component can't import a module's theme, so fonts/colours are passed IN
 // (same pattern as RichTextEditor tokens). The module keeps its thin `RichText` wrapper
 // that forwards its palette here.
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
+  Image,
   Linking,
   LogBox,
   StyleSheet,
@@ -21,9 +22,35 @@ import {
 } from 'react-native';
 import RenderHtml, {
   defaultSystemFonts,
+  type CustomBlockRenderer,
   type MixedStyleDeclaration,
   type MixedStyleRecord,
 } from 'react-native-render-html';
+
+import { rewriteHtmlImageUrls } from '../utils/media';
+
+// Custom <img> renderer. The library's DEFAULT img renderer calls Image.getSize(uri) — a
+// SEPARATE network request per image just to measure it before layout. With several images
+// (esp. slow Google Drive URLs) that burst of measure-fetches blocks the JS thread: styled +
+// image questions load slowly on iOS and can hang on Android. This renders a plain RN <Image>
+// and derives the aspect ratio from onLoad (which the display load already provides) — no
+// getSize, no extra request, no blocking.
+const HtmlImage = ({ uri, maxWidth }: { uri: string; maxWidth: number }): JSX.Element => {
+  const [ratio, setRatio] = useState<number | null>(null);
+  const width = maxWidth;
+  const height = ratio ? Math.round(width / ratio) : Math.round(width * 0.6);
+  return (
+    <Image
+      source={{ uri }}
+      style={{ width, height, maxWidth: '100%' }}
+      resizeMode="contain"
+      onLoad={(e) => {
+        const s = e.nativeEvent?.source;
+        if (s?.width && s?.height) setRatio(s.width / s.height);
+      }}
+    />
+  );
+};
 
 // react-native-render-html@6 still uses defaultProps internally, which RN warns about.
 // It's harmless — silence the noise so it doesn't flood LogBox (one per rendered node).
@@ -118,7 +145,13 @@ export const RichHtml = ({
       strike: { textDecorationLine: 'line-through' },
       del: { textDecorationLine: 'line-through' },
       a: { color: colors.primary, textDecorationLine: 'underline' },
-      code: { fontFamily: fonts.mono ?? baseFamily, backgroundColor: colors.surfaceAlt },
+      // whiteSpace:'normal' makes long code WRAP inside the content width instead of running
+      // off-screen on one line (the horizontal-scroll / clipped-code problem on Android).
+      code: {
+        fontFamily: fonts.mono ?? baseFamily,
+        backgroundColor: colors.surfaceAlt,
+        whiteSpace: 'normal',
+      },
       pre: {
         fontFamily: fonts.mono ?? baseFamily,
         backgroundColor: colors.surfaceAlt,
@@ -126,6 +159,7 @@ export const RichHtml = ({
         borderRadius: 8,
         marginTop: 0,
         marginBottom: blockGap,
+        whiteSpace: 'normal',
       },
       blockquote: {
         borderLeftWidth: 3,
@@ -173,13 +207,29 @@ export const RichHtml = ({
     [fonts, colors, fontSize, compact],
   );
 
+  // Fix un-loadable image URLs (e.g. Google Drive share links) in editor <img> markup so
+  // embedded images actually render — see rewriteHtmlImageUrls. No-op for normal URLs.
+  const safeHtml = useMemo(() => rewriteHtmlImageUrls(html), [html]);
+
+  const effWidth = contentWidth ?? Math.max(1, width - 40);
+  const renderers = useMemo<Record<string, CustomBlockRenderer>>(
+    () => ({
+      img: ({ tnode }) => {
+        const src = tnode.attributes?.src;
+        return src ? <HtmlImage uri={src} maxWidth={effWidth} /> : null;
+      },
+    }),
+    [effWidth],
+  );
+
   const rendered = (
     <RenderHtml
-      contentWidth={contentWidth ?? Math.max(1, width - 40)}
-      source={{ html }}
+      contentWidth={effWidth}
+      source={{ html: safeHtml }}
       baseStyle={baseStyle}
       systemFonts={systemFonts}
       tagsStyles={tagsStyles}
+      renderers={renderers}
       renderersProps={{
         a: {
           onPress: (_e, href) => {
