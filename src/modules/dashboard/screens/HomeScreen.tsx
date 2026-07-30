@@ -14,6 +14,7 @@ import { flavorConfig } from '@brand';
 import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
 import { mirrorFeature, useDoubleBackExit, useFeature } from '@core/hooks';
+import { ensurePushDeviceSynced } from '@core/push';
 import { ensureOnline, showAlert, showConfirm, showToast, withLoader } from '@core/utils';
 import { DeadlineChooser, planDeadline } from '@modules/activitywall';
 import { selectAuthProfile, useLogout } from '@modules/auth';
@@ -191,6 +192,15 @@ export const HomeScreen = (): JSX.Element => {
   // Student identity comes from the auth session (already fetched via getProfile at login /
   // bootstrap and stored in Redux) — no extra getProfile call. Only gamification is faked.
   const authProfile = useSelector(selectAuthProfile);
+  // Register this device's FCM token with the backend (addPushDevice). The dashboard is the single
+  // sync point; the helper hits the API only when there's something new (first sync / rotated token
+  // / different user) and is a silent no-op otherwise. Runs on every focus so a token that arrives
+  // or rotates later gets picked up.
+  useFocusEffect(
+    useCallback(() => {
+      void ensurePushDeviceSynced(authProfile?.user_id ?? 0);
+    }, [authProfile?.user_id]),
+  );
   // Root/landing screen → Android "press back again to exit" (no-op on iOS).
   useDoubleBackExit();
   const [drawer, setDrawer] = useState(false);
