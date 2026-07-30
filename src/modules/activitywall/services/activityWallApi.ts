@@ -26,6 +26,8 @@ interface RawActivity {
   activity_name?: string;
   subject_name?: string;
   college_subject_mapping_id: number;
+  /** Live (feature 2/10) join code — lets us join THAT session directly. Null for non-live. */
+  code?: number | string | null;
   start_time?: string | null;
   end_time?: string | null;
   // Case Study only: the selection window. Non-null ONLY for allocation_mode
@@ -123,6 +125,7 @@ const map = (a: RawActivity): FacultyItem => {
     id: String(a.activity_id),
     activityId: a.activity_id,
     featureId: a.feature_id,
+    code: a.code != null ? String(a.code) : null,
     type: a.display_name ?? 'Activity',
     from: (a.faculty_name ?? '').trim() || 'Faculty',
     course: a.subject_name ?? '',

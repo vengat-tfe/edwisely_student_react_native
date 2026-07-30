@@ -2,7 +2,7 @@
 // Modes: overview → 44-question quiz (answers submit per-tap) → report (current or an archived
 // semester). Scoring is SERVER-side: after the last answer the report is generated async, so the
 // report view polls until it's ready. Neuroticism is shown RAW (high = more reactive).
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -17,7 +17,16 @@ import {
   showToast,
 } from '@core/utils';
 
-import { Avatar, Bar, GradientHero, PageHeader, Ring, SecHead, TraitBar } from '../components';
+import {
+  Avatar,
+  Bar,
+  GradientHero,
+  PageHeader,
+  Ring,
+  SecHead,
+  TraitBar,
+  TraitRadar,
+} from '../components';
 import { BIG_FIVE, PERSONALITY_TYPES, SCALE, TRAIT_KEYS } from '../data/personality';
 import {
   useCurrentSemester,
@@ -114,6 +123,24 @@ export const PersonalityScreen = (): JSX.Element => {
   const reportSem = selectedSem ?? currentSem;
   const reportQ = useReport(reportSem, mode === 'report' && justCompleted && selectedSem === null);
 
+  // Back handling for the internal overview→quiz→report modes on this single native-stack screen.
+  // A native back (iOS swipe / Android hardware / programmatic goBack) pops the WHOLE screen to
+  // home — but in a sub-mode we want it to return to the OVERVIEW instead. On native-stack
+  // `preventDefault` can't stop the iOS swipe, so we DISABLE the gesture in sub-modes (the custom
+  // header Back handles those) and re-enable it in overview so a swipe there leaves to home.
+  // `beforeRemove` covers Android hardware back (+ any programmatic goBack) on both platforms.
+  useEffect(() => {
+    navigation.setOptions({ gestureEnabled: mode === 'overview' });
+    const sub = navigation.addListener('beforeRemove', (e) => {
+      if (mode === 'overview') return; // leaving from overview → home is correct
+      e.preventDefault();
+      setSelectedSem(null);
+      setJustCompleted(false);
+      setMode('overview');
+    });
+    return sub;
+  }, [navigation, mode]);
+
   // Ordered question list (stable by id) with the resumed answer inlined.
   const questions = useMemo(() => {
     const q = questionsQ.data;
@@ -162,7 +189,7 @@ export const PersonalityScreen = (): JSX.Element => {
       return (
         <View style={styles.screen}>
           <Header
-            subtitle="A 44-question Big Five check-in you can take and refine each semester"
+            subtitle={`A ${total || 44}-question Big Five check-in you can take and refine each semester`}
             onBack={() => navigation.goBack()}
           />
           <Loader />
@@ -184,10 +211,13 @@ export const PersonalityScreen = (): JSX.Element => {
     // report is generated (already fetched by useReportHistory). Links into the full report.
     const currentReport = history.entries.find((e) => e.sem === currentSem)?.report;
     const rt = currentReport ? reportType(currentReport) : null;
+    // "Previous reports" = archived semesters ONLY — the current semester is shown above (hero +
+    // "Your result"), so exclude it here (with current sem 1 there are none → the section hides).
+    const previousReports = history.entries.filter((e) => e.sem !== currentSem);
     return (
       <View style={styles.screen}>
         <Header
-          subtitle="A 44-question Big Five check-in you can take and refine each semester"
+          subtitle={`A ${total || 44}-question Big Five check-in you can take and refine each semester`}
           onBack={() => navigation.goBack()}
         />
         <ScrollView
@@ -199,8 +229,8 @@ export const PersonalityScreen = (): JSX.Element => {
             </View>
             <Text style={styles.heroTitle}>Know how you tick</Text>
             <Text style={styles.heroBlurb}>
-              The Big Five measures five core traits. Answer {total || 44} quick statements — no
-              right answers. Edit anytime this semester.
+              The Big Five measures five core traits. Answer {total || 44} quick statements — there
+              are no right answers.
             </Text>
             <Touchable accessibilityLabel={ctaLabel} onPress={startQuiz} style={styles.heroCta}>
               <Text style={[styles.heroCtaText, { color: TEAL.ink }]}>{ctaLabel}</Text>
@@ -266,11 +296,11 @@ export const PersonalityScreen = (): JSX.Element => {
             </View>
           </View>
 
-          {history.entries.length > 0 ? (
+          {previousReports.length > 0 ? (
             <View>
-              <SecHead label="Previous reports" eyebrow={`${history.entries.length} archived`} />
+              <SecHead label="Previous reports" eyebrow={`${previousReports.length} archived`} />
               <View style={styles.historyCard}>
-                {history.entries
+                {previousReports
                   .slice()
                   .reverse()
                   .map((h, i, arr) => {
@@ -358,10 +388,15 @@ export const PersonalityScreen = (): JSX.Element => {
           <View style={{ gap: 9 }}>
             {SCALE.map((sc) => {
               const on = cur === sc.v;
+              // Already answered → the non-selected options render DISABLED (dimmed).
+              const dim = cur != null && !on;
               return (
                 <Touchable
                   key={sc.v}
                   accessibilityLabel={sc.l}
+                  // Answers are final: once this question has an answer (cur != null) the options
+                  // are VIEW-ONLY — you can navigate back to see it, but not change it.
+                  disabled={cur != null}
                   onPress={() =>
                     selectAnswer(it.id, sc.v, () => {
                       // Runs only after the answer is saved.
@@ -386,7 +421,11 @@ export const PersonalityScreen = (): JSX.Element => {
                   <View
                     style={[
                       styles.scaleDot,
-                      { borderWidth: on ? 0 : 2, backgroundColor: on ? TEAL.solid : 'transparent' },
+                      {
+                        borderWidth: on ? 0 : 2,
+                        borderColor: dim ? T.lineSoft : T.line,
+                        backgroundColor: on ? TEAL.solid : 'transparent',
+                      },
                     ]}
                   >
                     {on ? <Icon.check size={13} color={inkOn(TEAL.solid)} /> : null}
@@ -394,7 +433,10 @@ export const PersonalityScreen = (): JSX.Element => {
                   <Text
                     style={[
                       styles.scaleLabel,
-                      { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium },
+                      {
+                        fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium,
+                        color: dim ? T.mutedSoft : T.ink,
+                      },
                     ]}
                   >
                     {sc.l}
@@ -576,6 +618,12 @@ export const PersonalityScreen = (): JSX.Element => {
         </GradientHero>
 
         <View style={styles.card}>
+          <View style={{ alignItems: 'center' }}>
+            <TraitRadar traits={traitData} tone={rType.tone} />
+          </View>
+        </View>
+
+        <View style={styles.card}>
           <Text style={styles.cardEyebrow}>YOUR FIVE TRAITS</Text>
           <View style={{ gap: 14 }}>
             {traitData.map((t) => (
@@ -622,14 +670,20 @@ export const PersonalityScreen = (): JSX.Element => {
 
         {report.strengthsMd ? (
           <View style={styles.card}>
-            <Text style={styles.cardEyebrow}>YOUR STRENGTHS</Text>
+            <View style={styles.insightHead}>
+              <Icon.trend size={15} color={ST.success} strokeWidth={2} />
+              <Text style={styles.insightHeadText}>YOUR STRENGTHS</Text>
+            </View>
             <Markdown md={report.strengthsMd} />
           </View>
         ) : null}
 
         {report.growthMd ? (
           <View style={styles.card}>
-            <Text style={styles.cardEyebrow}>AREAS TO GROW</Text>
+            <View style={styles.insightHead}>
+              <Icon.flag size={15} color={ST.warning} strokeWidth={2} />
+              <Text style={styles.insightHeadText}>AREAS TO GROW</Text>
+            </View>
             <Markdown md={report.growthMd} />
           </View>
         ) : null}
@@ -644,9 +698,7 @@ export const PersonalityScreen = (): JSX.Element => {
                   <View style={{ gap: 8, marginTop: 8 }}>
                     {b.items.map((item, j) => (
                       <View key={j} style={styles.mdListRow}>
-                        <View style={styles.studyDot}>
-                          <Icon.check size={11} color={TEAL.ink} />
-                        </View>
+                        <View style={styles.studyDot} />
                         <Text style={[styles.mdText, { flex: 1 }]}>
                           {/* Bold the API's `highlights` phrases within the action-item text
                             (they arrive as a separate list, not **markdown**). */}
@@ -673,11 +725,22 @@ export const PersonalityScreen = (): JSX.Element => {
                 const ht = typeByName(h.type);
                 return (
                   <View key={i} style={styles.timelineRow}>
-                    <Text
-                      style={[styles.timelineSem, { color: h.current ? ht.tone.ink : T.muted }]}
-                    >
-                      {h.sem}
-                    </Text>
+                    <View style={styles.timelineLabel}>
+                      <Text
+                        style={[styles.timelineSem, { color: h.current ? ht.tone.ink : T.muted }]}
+                      >
+                        {h.sem}
+                      </Text>
+                      {/* Current semester marker — BELOW the "Sem N" text (in the label column) so
+                        it doesn't sit beside the bars and shrink them; bars stay aligned everywhere. */}
+                      {h.current ? (
+                        <View style={[styles.nowPill, { backgroundColor: ht.tone.solid }]}>
+                          <Text style={[styles.nowPillText, { color: inkOn(ht.tone.solid) }]}>
+                            NOW
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
                     <View style={styles.timelineBars}>
                       {TRAIT_KEYS.map((k) => (
                         <View key={k} style={styles.timelineCell}>
@@ -694,13 +757,6 @@ export const PersonalityScreen = (): JSX.Element => {
                         </View>
                       ))}
                     </View>
-                    {h.current ? (
-                      <View style={[styles.nowPill, { backgroundColor: ht.tone.solid }]}>
-                        <Text style={[styles.nowPillText, { color: inkOn(ht.tone.solid) }]}>
-                          NOW
-                        </Text>
-                      </View>
-                    ) : null}
                   </View>
                 );
               })}
@@ -1012,6 +1068,15 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
     marginBottom: 14,
   },
+  // Strengths / Areas-to-grow header: icon + a BOLD, ink-coloured label so it stands out from the
+  // muted body text (the plain cardEyebrow was blending in).
+  insightHead: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 12 },
+  insightHeadText: {
+    fontSize: 11.5,
+    fontFamily: FONTS.monoBold,
+    color: T.ink,
+    letterSpacing: 0.5,
+  },
   detailCard: {
     backgroundColor: T.surface,
     borderWidth: 1,
@@ -1041,16 +1106,19 @@ const styles = StyleSheet.create({
   // study blocks
   studyTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   studyDot: {
-    width: 20,
-    height: 20,
-    borderRadius: 6,
-    backgroundColor: TEAL.soft,
-    alignItems: 'center',
-    justifyContent: 'center',
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: TEAL.solid,
+    marginTop: 7, // align the dot with the first text line
   },
   // timeline
   timelineRow: { flexDirection: 'row', alignItems: 'center', gap: 11 },
-  timelineSem: { width: 54, fontSize: 11.5, fontFamily: FONTS.monoBold },
+  // Left column: "Sem N" text with the current-semester "NOW" chip stacked beneath it.
+  timelineLabel: { width: 54, gap: 3, alignItems: 'flex-start' },
+  timelineSem: { fontSize: 11.5, fontFamily: FONTS.monoBold },
+  nowPill: { paddingVertical: 1, paddingHorizontal: 6, borderRadius: 999, alignSelf: 'flex-start' },
+  nowPillText: { fontSize: 8.5, fontFamily: FONTS.monoBold, letterSpacing: 0.3 },
   timelineBars: { flex: 1, flexDirection: 'row', gap: 4 },
   timelineCell: {
     flex: 1,
@@ -1059,8 +1127,6 @@ const styles = StyleSheet.create({
     backgroundColor: T.surfaceAlt,
     overflow: 'hidden',
   },
-  nowPill: { paddingVertical: 2, paddingHorizontal: 7, borderRadius: 999 },
-  nowPillText: { fontSize: 9, fontFamily: FONTS.monoBold },
   timelineAxis: { flexDirection: 'row', gap: 4, marginTop: 8, paddingLeft: 65 },
   axisLabel: {
     flex: 1,

@@ -167,6 +167,8 @@ export interface SendMessageInput {
   clientMsgId: string;
   attachmentIds?: number[];
   replyToId?: number | null;
+  /** Per-user mentions picked from the composer; `@channel` notifies everyone. */
+  mentions?: ({ kind: 'user'; id: number; role: 'faculty' | 'student' } | { kind: 'channel' })[];
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

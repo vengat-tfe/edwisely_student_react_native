@@ -120,8 +120,9 @@ export interface LiveJoinParams {
 }
 
 export type LiveInteractiveTeachingStackParamList = {
-  // Code / QR entry (pushed from the dashboard "Join Code" tile).
-  JoinSession: undefined;
+  // Code / QR entry (pushed from the dashboard "Join Code" tile). An optional `code` (e.g. deep-
+  // linked from a Live task in the Activity Wall / Course) auto-joins that session on mount.
+  JoinSession: { code?: string } | undefined;
   // Survey: wait (lobby) → live questions + "done".
   SurveyLobby: LiveJoinParams;
   SurveyLive: LiveJoinParams;

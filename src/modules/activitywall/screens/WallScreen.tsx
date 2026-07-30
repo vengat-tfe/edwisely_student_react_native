@@ -315,10 +315,13 @@ export function WallScreen(): JSX.Element {
       return;
     }
     if (a.featureId === 2 || a.featureId === 10) {
-      // Live Interactive Teaching (2 = live assessment/lesson, 10 = live survey). The live
-      // session is validated by CODE, so entry is the code/QR JoinSession — there's no
-      // direct-to-lobby deep link (same as the dashboard "Join code" / Live drawer items).
-      parent?.navigate('live-interactive-teaching', { screen: 'JoinSession' });
+      // Live Interactive Teaching (2 = live assessment/lesson, 10 = live survey). The wall payload
+      // now carries the session `code`, so we deep-link straight into THAT session (JoinSession
+      // auto-joins); without a code it falls back to the manual code/QR entry.
+      parent?.navigate('live-interactive-teaching', {
+        screen: 'JoinSession',
+        params: a.code ? { code: a.code } : undefined,
+      });
       return;
     }
     showToast(`${a.type} isn't available in the app yet`);

@@ -68,19 +68,22 @@ const isNotFound = (err: unknown): boolean => err instanceof ApiError && err.sta
 
 /** Ep 3 — one semester's report. `poll` drives the async-generation wait: after the last
  *  answer, poll every 3s until all-5 scores are non-zero (the screen caps the total time). */
-export const useReport = (semId: number, poll = false) =>
-  useQuery<PersonalityReport>({
+export const useReport = (semId: number, poll = false) => {
+  const myId = useSelector(selectAuthProfile)?.user_id ?? 0;
+  return useQuery<PersonalityReport>({
     queryKey: personalityKeys.report(semId),
-    queryFn: () => personalityApi.getReport(semId),
+    queryFn: () => personalityApi.getReport(semId, myId),
     enabled: semId > 0,
     meta: { silent: true },
     // Keep trying while generating (a missing report 404s early on); the screen bounds it.
     retry: (count, err) => poll && !isNotFound(err) && count < 1,
     refetchInterval: (query) => (poll && !query.state.data?.generated ? 3000 : false),
   });
+};
 
 /** Multi-semester history: reports for sem 1..current, keeping only generated ones. */
 export const useReportHistory = (currentSem: number) => {
+  const myId = useSelector(selectAuthProfile)?.user_id ?? 0;
   const semIds = useMemo(
     () => Array.from({ length: Math.max(0, currentSem) }, (_, i) => i + 1),
     [currentSem],
@@ -88,7 +91,7 @@ export const useReportHistory = (currentSem: number) => {
   const results = useQueries({
     queries: semIds.map((sem) => ({
       queryKey: personalityKeys.report(sem),
-      queryFn: () => personalityApi.getReport(sem),
+      queryFn: () => personalityApi.getReport(sem, myId),
       enabled: currentSem > 0,
       // A semester with no report simply 404s — don't retry, just skip it.
       retry: (count: number, err: unknown) => !isNotFound(err) && count < 1,

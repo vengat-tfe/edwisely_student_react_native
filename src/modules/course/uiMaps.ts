@@ -22,10 +22,7 @@ export type TaskChipKey = 'todo' | 'submitted' | 'awaiting' | 'graded' | 'missed
 export const TASK_STATUS = (
   tone: Tone,
 ): Record<TaskChipKey, { label: string; fg: string; bg: string }> => ({
-  // "Not started" (was "To do") — a lifecycle status, not a planner marker. "To do"
-  // read as "in my planner/to-do list" and confused students when it showed on cards
-  // they hadn't planned (SGC-40); the "In planner ✓" pill is the planner indicator.
-  todo: { label: 'Not started', fg: ORANGE.ink, bg: ORANGE.soft },
+  todo: { label: 'To Do', fg: ORANGE.ink, bg: ORANGE.soft },
   submitted: { label: 'Submitted', fg: tone.ink, bg: tone.soft },
   awaiting: { label: 'Awaiting results', fg: tone.ink, bg: tone.soft },
   graded: { label: 'Graded', fg: ST.success, bg: ST.successSoft },

@@ -297,6 +297,9 @@ export const discussionsApi = {
             ? { attachment_ids: JSON.stringify(input.attachmentIds) }
             : {}),
           ...(input.replyToId != null ? { reply_to_id: input.replyToId } : {}),
+          ...(input.mentions && input.mentions.length
+            ? { mentions: JSON.stringify(input.mentions) }
+            : {}),
         }),
         { headers: FORM_HEADERS },
       )
