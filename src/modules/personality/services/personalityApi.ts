@@ -178,8 +178,24 @@ const rekey = <V>(obj: Record<string, V> | null | undefined): Record<TraitKey, V
   return any ? out : null;
 };
 
-const mapReport = (d: ReportDataDTO): PersonalityReport => {
-  const scores = mapScores(d.scores);
+// Our own five scores for the queried semester, taken from `all_students_score` matched on the
+// logged-in student id — the authoritative per-semester source (top-level `d.scores` may be empty
+// for past semesters, which would wrongly mark them "not generated" and hide them from history).
+const myScoresFromAll = (rows: AllStudentScoreDTO[] | undefined, myId: number): Scores | null => {
+  const row = myId ? rows?.find((p) => p.id === myId) : undefined;
+  return row
+    ? {
+        O: row.openness_score ?? 0,
+        C: row.conscientiousness_score ?? 0,
+        E: row.extraversion_score ?? 0,
+        A: row.agreeableness_score ?? 0,
+        N: row.neuroticism_score ?? 0,
+      }
+    : null;
+};
+
+const mapReport = (d: ReportDataDTO, myId = 0): PersonalityReport => {
+  const scores = myScoresFromAll(d.all_students_score, myId) ?? mapScores(d.scores);
   const traitTexts = rekey<string>(d.trait_texts ?? null);
   const facetsByKey = rekey<FacetDTO>(d.facets_json ?? null);
   const insights: Record<TraitKey, TraitInsight> | null = facetsByKey
@@ -272,10 +288,10 @@ export const personalityApi = {
       .then(() => undefined),
 
   /** 3 — scored report for a semester. 404 ⇒ no report for that sem (history filters it out). */
-  getReport: (semId: number): Promise<PersonalityReport> =>
+  getReport: (semId: number, myId = 0): Promise<PersonalityReport> =>
     reportHost
       .get<ReportDTO>('/personalityAssessment/getPersonalityReport', { params: { sem_id: semId } })
-      .then((res) => safeMap('report', () => mapReport(res.data ?? {}))),
+      .then((res) => safeMap('report', () => mapReport(res.data ?? {}, myId))),
 
   /** 4 — presigned S3 PDF url (main api host). `color` = optional hex brand tint. */
   downloadReport: (semId: number, color?: string): Promise<string> =>
