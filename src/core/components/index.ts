@@ -19,3 +19,16 @@ export { LoaderHost } from './LoaderHost';
 export { NotificationBanner } from './NotificationBanner';
 export { WebViewScreen } from './WebViewScreen';
 export { DateTimeModal } from './DateTimeModal';
+
+// Rich text: Froala WebView editor (authoring) + react-native-render-html renderer
+// (display). Theme-agnostic — palettes/fonts are passed IN as tokens.
+export { RichTextEditor, RichTextField, RichTextFieldGroup, BridgeEvent } from './RichTextEditor';
+export type {
+  RichTextEditorProps,
+  RichTextEditorHandle,
+  RichTextEditorTokens,
+  RichTextFieldProps,
+  BridgeMessage,
+} from './RichTextEditor';
+export { RichHtml } from './RichHtml';
+export type { RichHtmlProps, RichHtmlFonts, RichHtmlColors } from './RichHtml';

@@ -9,10 +9,27 @@ import Svg, { Circle } from 'react-native-svg';
 import { Touchable } from '@core/components';
 
 import { cardStyle } from '../components';
+import { isRichContent, RichText } from '../RichContent';
 import { Icon } from '../Icons';
 import type { Difficulty, Proctor } from '../types';
 import { FONTS, ORANGE, ST, T, type Tone } from '../theme';
 import { fmtMMSS, fmtT, fmtTheta } from './compute';
+
+// Plain-text preview for the collapsed review row (1-line title). The question body is HTML,
+// so without stripping, the row shows literal `<pre style=…>` markup. Drop tags, decode the
+// few entities that matter, and collapse whitespace so the title reads as clean text.
+export const plainPreview = (s: string): string =>
+  (s ?? '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\*\*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 // ── inline **bold** / `code` renderer ──
 const tokenize = (s: string): { t: 'b' | 'c' | 'p'; s: string }[] => {
@@ -368,7 +385,7 @@ export const ReviewTab = ({
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.revQ} numberOfLines={isOpen ? undefined : 1}>
                   <Text style={styles.revNum}>{i + 1}. </Text>
-                  {isOpen ? '' : q.q.replace(/\*\*/g, '')}
+                  {isOpen ? '' : plainPreview(q.q)}
                 </Text>
                 <View style={styles.revMeta}>
                   {q.diff ? (
@@ -400,7 +417,15 @@ export const ReviewTab = ({
             </Touchable>
             {isOpen ? (
               <View style={styles.revBody}>
-                <MdText value={q.q} style={styles.revBodyQ} />
+                {/* Rich (HTML/LaTeX) question bodies render faithfully via RichText; plain
+                    markdown strings keep the lightweight MdText path. */}
+                {isRichContent(q.q) ? (
+                  <View style={styles.revBodyQRich}>
+                    <RichText value={q.q} fontSize={13.5} />
+                  </View>
+                ) : (
+                  <MdText value={q.q} style={styles.revBodyQ} />
+                )}
                 <View style={{ gap: 6 }}>
                   {q.options.map((opt, k) => {
                     const isAns = k === q.answer;
@@ -412,7 +437,13 @@ export const ReviewTab = ({
                         key={k}
                         style={[styles.revOpt, { backgroundColor: bg, borderColor: bd }]}
                       >
-                        <MdText value={opt} style={styles.revOptText} />
+                        {isRichContent(opt) ? (
+                          <View style={styles.revOptTextRich}>
+                            <RichText value={opt} fontSize={12.5} />
+                          </View>
+                        ) : (
+                          <MdText value={opt} style={styles.revOptText} />
+                        )}
                         {isAns ? (
                           <Text style={[styles.revTag, { color: ST.success }]}>CORRECT</Text>
                         ) : isYours ? (
@@ -436,7 +467,11 @@ export const ReviewTab = ({
                       <Icon.bulb size={14} color={tone.solid} />
                       <Text style={[styles.solHeadText, { color: tone.ink }]}>Solution</Text>
                     </View>
-                    <MdText value={q.sol} style={styles.solText} />
+                    {isRichContent(q.sol) ? (
+                      <RichText value={q.sol} fontSize={12.5} />
+                    ) : (
+                      <MdText value={q.sol} style={styles.solText} />
+                    )}
                   </View>
                 ) : null}
               </View>
@@ -607,6 +642,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   revBodyQ: { fontSize: 13.5, color: T.ink, lineHeight: 21, marginBottom: 10 },
+  // Rich (RichText) variants keep the same layout box as the plain-text styles above:
+  // the question keeps its bottom gap; the option cell keeps flex:1 so the CORRECT / YOUR
+  // PICK tag still sits beside it.
+  revBodyQRich: { marginBottom: 10 },
+  revOptTextRich: { flex: 1 },
   revOpt: {
     flexDirection: 'row',
     alignItems: 'center',

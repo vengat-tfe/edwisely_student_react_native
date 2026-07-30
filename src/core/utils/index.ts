@@ -20,3 +20,4 @@ export type { InAppNotification } from './notification';
 export { ensureOnline, isOnline, showOfflineAlert, OFFLINE_MESSAGE } from './offline';
 export { downloadToDevice } from './download';
 export type { DownloadToDeviceOptions } from './download';
+export { toDirectImageUrl, rewriteHtmlImageUrls } from './media';
