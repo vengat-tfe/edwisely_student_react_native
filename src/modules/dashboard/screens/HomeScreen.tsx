@@ -1221,14 +1221,24 @@ const FacultyCard = ({
             </Touchable>
           )
         ) : null}
-        <Touchable
-          accessibilityLabel={a.action}
-          onPress={onPress}
-          style={[styles.facAction, { backgroundColor: live ? ST.success : C.orange.solid }]}
-        >
-          {live ? <Icon.play size={11} color="#fff" /> : null}
-          <Text style={styles.facActionText}>{a.action}</Text>
-        </Touchable>
+        {a.action === 'Submitted' ? (
+          // A submitted activity is done — show a non-tappable status chip, NOT a solid button that
+          // only toasts on tap. Mirrors the Activity Wall, where non-actionable states read as a
+          // chip/pill rather than a fake CTA.
+          <View style={styles.facChip}>
+            <Icon.check size={11} color={ST.success} />
+            <Text style={styles.facChipText}>{a.action}</Text>
+          </View>
+        ) : (
+          <Touchable
+            accessibilityLabel={a.action}
+            onPress={onPress}
+            style={[styles.facAction, { backgroundColor: live ? ST.success : C.orange.solid }]}
+          >
+            {live ? <Icon.play size={11} color="#fff" /> : null}
+            <Text style={styles.facActionText}>{a.action}</Text>
+          </Touchable>
+        )}
       </View>
       {canPlan && picking && !added ? (
         <DeadlineChooser
@@ -1641,6 +1651,18 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
   },
   facActionText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: '#fff' },
+  // Non-tappable "inform" chip (e.g. Submitted) — muted, no button affordance.
+  facChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 30,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+    alignSelf: 'flex-start',
+    backgroundColor: T.surfaceAlt,
+  },
+  facChipText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: T.muted },
   facMoreBtn: {
     flexDirection: 'row',
     alignItems: 'center',
