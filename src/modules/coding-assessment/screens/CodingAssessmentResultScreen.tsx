@@ -271,15 +271,17 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
           );
         })}
 
-        {/* Footer */}
-        <View style={styles.monitorNote}>
-          <Icon name="shield" size={16} color={T.success} />
-          <Text style={styles.monitorTx}>
-            {'Session monitored — '}
-            <Text style={{ fontFamily: FONTS.sansBold }}>no malpractice flags</Text>
-            {' were raised during this attempt.'}
-          </Text>
-        </View>
+        {/* Footer — an open-book attempt isn't proctored, so this note doesn't apply. */}
+        {test?.proctoringConfig?.mode !== 'open_book' && (
+          <View style={styles.monitorNote}>
+            <Icon name="shield" size={16} color={T.success} />
+            <Text style={styles.monitorTx}>
+              {'Session monitored — '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>no malpractice flags</Text>
+              {' were raised during this attempt.'}
+            </Text>
+          </View>
+        )}
         {/* Exit the whole coding-assessment stack back to the caller (the Tasks page),
             NOT popToTop() which lands on this stack's own first screen (SGC-19). */}
         <Touchable onPress={() => navigation.getParent()?.goBack()} style={styles.dashBtn}>

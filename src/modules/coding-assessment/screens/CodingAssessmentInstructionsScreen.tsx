@@ -124,10 +124,17 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     setPreflightChecking(true);
     try {
       const result = await runPreFlightCheck();
-      if (!result.passed) {
-        setPreflightFailures(result.failures);
-      } else {
+      // SIRI_CHECK (iOS) is dropped — the library pushes it UNCONDITIONALLY (no API to read Siri's
+      // state), so it always "fails" and could never be cleared: the alert re-appears on every
+      // Retry even after the student has turned Siri off, and (since it's always present) the
+      // pre-flight can never pass on iOS. It's an honor-system reminder, not a verifiable gate.
+      // Mirrors the subjective pre-flight (SubjectiveScreen.collectPreflightFailures). Guided
+      // Access — the real, detectable iOS lock — still gates.
+      const failures = result.failures.filter((f) => f.code !== 'SIRI_CHECK');
+      if (failures.length === 0) {
         doStart(problems);
+      } else {
+        setPreflightFailures(failures);
       }
     } catch {
       doStart(problems);
@@ -238,19 +245,22 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
           </View>
         ))}
 
-        {/* Warning banner */}
-        <View style={styles.warnBanner}>
-          <Icon name="shield" size={18} color={T.warning} />
-          <Text style={styles.warnTx}>
-            {'This is a '}
-            <Text style={{ fontFamily: FONTS.sansBold }}>timed</Text>
-            {', '}
-            <Text style={{ fontFamily: FONTS.sansBold }}>monitored</Text>
-            {
-              ' test. Network drops are monitored. Repeated violations flag your attempt for malpractice review and auto-submit it.'
-            }
-          </Text>
-        </View>
+        {/* Warning banner — an open-book test isn't proctored the same way, so the
+            "timed, monitored" warning doesn't apply and would be misleading. */}
+        {test.proctoringConfig?.mode !== 'open_book' && (
+          <View style={styles.warnBanner}>
+            <Icon name="shield" size={18} color={T.warning} />
+            <Text style={styles.warnTx}>
+              {'This is a '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>timed</Text>
+              {', '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>monitored</Text>
+              {
+                ' test. Network drops are monitored. Repeated violations flag your attempt for malpractice review and auto-submit it.'
+              }
+            </Text>
+          </View>
+        )}
 
         {/* Agree row */}
         <Touchable

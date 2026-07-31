@@ -54,11 +54,11 @@ export const useSubjectiveTest = (questionnaireId: number, enabled = true) =>
 /** GET getStudentSubjectiveTestResults → mapped to SubjectiveResult (see mapApiToResult).
  *  Silent: a 204 (results not released) is shown via the screen's own alert, and other
  *  errors render inline <ErrorState> — so the global popup would be a duplicate. */
-export const useSubjectiveResults = (testId: number) =>
+export const useSubjectiveResults = (testId: number, enabled = true) =>
   useQuery<SubjectiveEnvelope<ApiSubjectiveResultsData>, ApiError, SubjectiveResult>({
     queryKey: subjectiveKeys.results(testId),
     queryFn: () => subjectiveApi.getResults(testId),
-    enabled: Boolean(testId),
+    enabled: enabled && Boolean(testId),
     select: mapApiToResult,
     meta: { silent: true },
   });

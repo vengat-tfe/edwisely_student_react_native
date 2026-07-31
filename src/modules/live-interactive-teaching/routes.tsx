@@ -2,6 +2,7 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 
 import { JoinSessionScreen } from './screens/JoinSessionScreen';
 import { LessonLobbyScreen } from './screens/LessonLobbyScreen';
+import { LessonResultScreen } from './screens/LessonResultScreen';
 import { LessonScreen } from './screens/LessonScreen';
 import { SurveyLobbyScreen } from './screens/SurveyLobbyScreen';
 import { SurveyScreen } from './screens/SurveyScreen';
@@ -30,5 +31,8 @@ export const LiveInteractiveTeachingNavigator = (): JSX.Element => (
       options={{ gestureEnabled: false }}
     />
     <Stack.Screen name="LessonLive" component={LessonScreen} options={{ gestureEnabled: false }} />
+    {/* Completed-session results, deep-linked from the Activity Wall "View Results" (feature 2).
+        Standalone — no live runner; swipe-back is fine (it just exits to the wall). */}
+    <Stack.Screen name="LessonResult" component={LessonResultScreen} />
   </Stack.Navigator>
 );

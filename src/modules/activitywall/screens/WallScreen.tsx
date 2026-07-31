@@ -40,6 +40,17 @@ import { WallSkeleton } from './WallSkeleton';
 
 const PAGE_SIZE = 20;
 const ALL_TYPES = 'All types';
+
+// Parse the wall's "YYYY-MM-DD HH:MM:SS" (local, no timezone) start into epoch ms. Used only to
+// know WHEN an upcoming activity is due, so the wall can auto-refresh at that boundary (#4).
+const parseStartMs = (s: string | null): number | null => {
+  if (!s) return null;
+  const [datePart, timePart] = s.split(' ');
+  const [y, mo, d] = (datePart ?? '').split('-').map(Number);
+  const [h, mi, se] = (timePart ?? '0:0:0').split(':').map(Number);
+  if (!y || !mo || !d) return null;
+  return new Date(y, mo - 1, d, h || 0, mi || 0, se || 0).getTime();
+};
 const TABS: { k: WallTab; label: string; phase: 'all' | 'to_do' | 'graded' }[] = [
   { k: 'all', label: 'All', phase: 'all' },
   { k: 'todo', label: 'To do', phase: 'to_do' },
@@ -136,6 +147,26 @@ export function WallScreen(): JSX.Element {
     const rest = flat.filter((a) => a.status !== 'upcoming');
     return [...upcoming, ...rest];
   }, [query.data]);
+
+  // #4 — auto-refresh when an upcoming activity reaches its start time. The card's status and CTA
+  // come straight from the backend `activity_phase`; a student sitting on the wall when a test's
+  // start time passes would otherwise keep seeing "Upcoming" until they manually refresh. Schedule
+  // one silent refetch just after the soonest upcoming start so the backend's flip surfaces on its
+  // own. (If the backend itself is slow to flip the phase, that lag is a backend fix — this only
+  // removes the "you must pull-to-refresh" gap.) Capped at 6h so we never hold a giant timer (and
+  // dodge setTimeout's ~24-day overflow); a nearer refetch/refocus reschedules it.
+  useEffect(() => {
+    const now = Date.now();
+    const future = items
+      .filter((a) => a.status === 'upcoming')
+      .map((a) => parseStartMs(a.start))
+      .filter((t): t is number => t != null && t > now);
+    if (!future.length) return undefined;
+    const delay = Math.min(...future) - now + 2000;
+    if (delay > 6 * 3_600_000) return undefined;
+    const id = setTimeout(() => void qc.invalidateQueries({ queryKey: ['activitywall'] }), delay);
+    return () => clearTimeout(id);
+  }, [items, qc]);
 
   // Subject chips + misc = the student's FULL set of subjects for the semester. Keyed by semId
   // ONLY (no search / course / type), so the chips stay STABLE — they don't vanish while typing
@@ -332,9 +363,20 @@ export function WallScreen(): JSX.Element {
       return;
     }
     if (a.featureId === 2 || a.featureId === 10) {
-      // Live Interactive Teaching (2 = live assessment/lesson, 10 = live survey). The wall payload
-      // now carries the session `code`, so we deep-link straight into THAT session (JoinSession
-      // auto-joins); without a code it falls back to the manual code/QR entry.
+      // Live Interactive Teaching (2 = live assessment/lesson, 10 = live survey).
+      // A completed live ASSESSMENT (feature 2) with view_results deep-links straight to the
+      // standalone results screen — the session is over, so there's nothing to "join". It fetches
+      // getLiveAssessmentResult by test_id (= the wall's activity_id). Survey (10) has no results
+      // view, so it always falls through to the join flow below.
+      if (viewResults && a.featureId === 2) {
+        parent?.navigate('live-interactive-teaching', {
+          screen: 'LessonResult',
+          params: { testId: a.activityId, title: a.title },
+        });
+        return;
+      }
+      // Otherwise deep-link into THAT session via its `code` (JoinSession auto-joins); without a
+      // code it falls back to the manual code/QR entry.
       parent?.navigate('live-interactive-teaching', {
         screen: 'JoinSession',
         params: a.code ? { code: a.code } : undefined,
