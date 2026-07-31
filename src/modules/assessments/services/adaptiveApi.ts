@@ -1,149 +1,232 @@
-// Adaptive assessment RESULTS (MOB_012). Mirrors the web app, which routes adaptive
-// "View Results" to `/assessment/adaptive/{test_id}` and calls `GET /adaptiveGetTest?test_id=`
-// on this gateway host. Same `apiFor` seam as objectiveApi → Bearer token + offline/error
-// handling still apply.
-//
-// ⚠️ The rich AdaptiveResultsScreen (ability model / topics / bloom's / …) is NOT wired to
-// this response yet: it needs a COMPLETED adaptive test to map the success shape against, and
-// none exist in the current account (every adaptive test returns "Test not found" on the web
-// too). So for now the flow fetches the real endpoint and shows the real title + a graceful
-// "Test not found" / "not available" state — exactly what the web shows for these empty tests.
-// Wiring the full breakdown is a follow-up once a real adaptiveGetTest success payload is known.
+// Adaptive (IRT) assessment endpoints — adaptive-assessment-api-handoff. A SEPARATE
+// Lambda host from objective; the stage (test/prod) comes from environments.ts
+// (env.environment.appEnvironment), bound via apiFor(...) so the Bearer token + in-body
+// error → ApiError + global offline handling all apply. The engine serves ONE question at
+// a time (forward-only); the frontend only ever holds the current question + a fallback
+// bank. DTO→VM mapping happens here so the runner/screen stay thin.
+import { Platform } from 'react-native';
+import Constants from 'expo-constants';
+
 import { apiFor } from '@core/api';
 import { env } from '@core/config/env';
+import { logger } from '@core/utils';
 
-const adaptiveHost = apiFor(
+// Adaptive Lambda gateway; stage = env.environment.appEnvironment (test/prod). Fallback
+// base in the handoff is `…/test`, which this reproduces for the test stage.
+const adaptive = apiFor(
   `https://g5yrbrzz1i.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`,
 );
 
-/** What the screen consumes: whether the backend has a result for this test, and its title. */
-export interface AdaptiveResultInfo {
-  found: boolean;
-  title: string;
-  raw: unknown;
-}
+const DEVICE = Constants.deviceName ?? Platform.OS;
+const DEVICE_DETAILS = `${Platform.OS} ${String(Platform.Version)}; EdwiselyStudent`.slice(0, 120);
 
-interface AdaptiveEnvelope {
-  status?: number;
-  message?: string;
-  data?: Record<string, unknown> | null;
-}
+// IST "YYYY-MM-DD HH:MM:SS" without Intl (Hermes lacks reliable timeZone support): shift the
+// epoch by +5:30 and read the UTC wall-clock, which then equals IST wall-clock.
+export const istFmt = (ms: number): string =>
+  new Date(ms + 5.5 * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
+export const istNow = (): string => istFmt(Date.now());
 
-// ── Taking a real adaptive assessment (feature_id 32). Traced from the web app, which
-// routes "Start Test" to /assessment/adaptive/{test_id} and drives the flow with two
-// endpoints on THIS host. Both responses are UNWRAPPED (fields at the top level, not
-// under `data`) — same shape as getObjectiveTestQuestions. ──
+const safeMap = <T>(label: string, fn: () => T): T => {
+  try {
+    return fn();
+  } catch (err) {
+    logger.error(err, { label: `adaptive:${label}` });
+    throw err;
+  }
+};
 
-/** One MCQ option as the backend returns it (`is_answer` is present but NOT used to grade
- *  during the test — the server scores each submission). */
-export interface AdaptiveOptionDTO {
+// ── wire DTOs (handoff shapes) ──
+interface AdaOptionDTO {
   id: number;
-  name: string;
+  name?: string;
+  selected_option?: number;
+  media?: number;
   option_img?: string;
 }
-
-/** One adaptive question. `field_type`/`blooms_level` echoed back on submit. */
-export interface AdaptiveQuestionDTO {
+interface AdaQuestionDTO {
   id: number;
-  name: string;
-  field_type?: number;
+  name?: string;
+  field_type?: 1 | 2 | 3;
+  marks?: number;
+  negative_marks?: number;
+  topic_code?: string;
   blooms_level?: string;
+  test_questions_options?: AdaOptionDTO[];
+  media?: number;
   question_img?: string;
-  test_questions_options: AdaptiveOptionDTO[];
+  math_type?: 1 | 2;
+  section_id?: number;
+  index?: number;
+  is_ai_picker?: 0 | 1;
 }
-
-/** GET /adaptiveGetTest?test_id= — the test metadata + the FIRST question. */
-interface AdaptiveTestDTO {
+interface AdaInitDTO {
   status?: number;
   message?: string;
-  test_id?: number;
+  test_id: number;
   name?: string;
-  /** seconds. */
-  timelimit?: number;
-  questions?: AdaptiveQuestionDTO[];
+  description?: string;
+  timelimit?: number; // minutes
+  subject_name?: string;
+  start_time?: string;
+  expiry_date?: string;
+  questions?: AdaQuestionDTO[]; // exactly one — the first question
+  default_questions?: Record<string, AdaQuestionDTO[]>;
 }
-
-/** POST /adaptiveMcqQuestionSubmission — the server returns the NEXT question(s) (adaptive),
- *  or an empty list once the test is complete. */
-interface AdaptiveSubmitDTO {
+interface AdaSubmitQDTO {
   status?: number;
-  questions?: AdaptiveQuestionDTO[];
+  message?: string;
+  questions?: AdaQuestionDTO[]; // next question, or [] when none remain
+}
+interface AdaSubmitFinalDTO {
+  status?: number;
+  data?: {
+    submission_id?: string;
+    submitted_questions_count?: number;
+    test_submission_type?: number;
+  };
 }
 
-/** Loaded test the runner drives off. */
-export interface AdaptiveTestLoad {
+// ── view models (what the runner/screen consume) ──
+export interface AdaptiveOption {
+  id: number;
+  name: string;
+}
+export interface AdaptiveQ {
+  id: number;
+  name: string;
+  fieldType: 1 | 2 | 3; // 1 SCQ · 2 MCQ · 3 Numeric (SCQ handled for now)
+  marks: number;
+  negativeMarks: number;
+  topicCode: string;
+  bloomsLevel: string;
+  sectionId: number;
+  options: AdaptiveOption[];
+  isAiPicker: boolean; // true → served from the local fallback bank ("Fallback" badge)
+  mathType: number;
+  questionImg?: string;
+}
+export interface AdaptiveInit {
   testId: number;
   name: string;
-  /** seconds; 0 when the backend omits a limit. */
-  timelimit: number;
-  questions: AdaptiveQuestionDTO[];
+  subjectName: string;
+  durationSec: number; // timelimit × 60
+  first: AdaptiveQ | null;
+  bank: Record<string, AdaptiveQ[]>; // default_questions, keyed by topic_code
+}
+/** Result of a submit-and-advance: the next question, or null when the engine has none. */
+export interface AdaptiveAdvance {
+  next: AdaptiveQ | null;
+  noMore: boolean;
+}
+export interface AdaptiveSubmitResult {
+  submissionId: string;
+  submittedCount: number;
 }
 
-export interface SubmitAdaptiveMcqInput {
-  testId: number;
+/** One answer's structured input — the runner supplies this; the api builds the wire row. */
+export interface AdaptiveAnswer {
   questionId: number;
-  /** the picked option id(s); empty = skipped. */
-  optionIds: number[];
-  /** ISO-ish "YYYY-MM-DD HH:MM:SS" — when this question was shown. */
-  startedTime: string;
-  /** ISO-ish "YYYY-MM-DD HH:MM:SS" — now. */
-  answeredTime: string;
   fieldType: number;
-  /** whole-test seconds so far. */
-  totalTimeTaken: number;
+  sectionId: number;
+  sectionMarks: number;
+  optionIds: number[]; // selected option ids ([] = skipped)
+  startedTimeMs: number; // when the question was first shown
+  totalTimetaken: number; // seconds spent on this question
+  isAiPicker: boolean;
 }
+
+const mapQuestion = (q: AdaQuestionDTO): AdaptiveQ => ({
+  id: q.id,
+  name: q.name ?? '',
+  fieldType: (q.field_type ?? 1) as 1 | 2 | 3,
+  marks: q.marks ?? 0,
+  negativeMarks: q.negative_marks ?? 0,
+  topicCode: q.topic_code ?? '',
+  bloomsLevel: q.blooms_level ?? '',
+  sectionId: q.section_id ?? 0,
+  options: (q.test_questions_options ?? []).map((o) => ({ id: o.id, name: o.name ?? '' })),
+  isAiPicker: (q.is_ai_picker ?? 0) === 1,
+  mathType: q.math_type ?? 1,
+  questionImg: q.question_img || undefined,
+});
+
+const mapInit = (d: AdaInitDTO): AdaptiveInit => ({
+  testId: d.test_id,
+  name: d.name ?? '',
+  subjectName: d.subject_name ?? '',
+  durationSec: (d.timelimit ?? 0) * 60,
+  first: (d.questions ?? []).map(mapQuestion)[0] ?? null,
+  bank: Object.fromEntries(
+    Object.entries(d.default_questions ?? {}).map(([k, arr]) => [k, (arr ?? []).map(mapQuestion)]),
+  ),
+});
+
+// question_answers[0] wire row — shared by advance (next:1) and final (next:0).
+const answerRow = (a: AdaptiveAnswer, next: 0 | 1): Record<string, unknown> => ({
+  question_id: a.questionId,
+  timetaken: istNow(),
+  screenshot: 0,
+  isBookMarked: false,
+  action_type: a.optionIds.length > 0 ? 1 : 0, // 1 answered · 0 skipped
+  field_type: a.fieldType,
+  question_section_id: a.sectionId,
+  question_section_marks: a.sectionMarks,
+  started_time: istFmt(a.startedTimeMs),
+  option_order: 0,
+  total_timetaken: a.totalTimetaken,
+  internet_speed: 0,
+  question_option_id: a.optionIds,
+  is_ai_picker: a.isAiPicker ? 1 : 0,
+  next,
+});
 
 export const adaptiveApi = {
-  /** GET /adaptiveGetTest?test_id= — the web's adaptive-results endpoint. Returns
-   *  `found:false` (mirroring the web's "Test not found") when the backend has no data. */
-  getTest: (testId: number): Promise<AdaptiveResultInfo> =>
-    adaptiveHost
-      .get<AdaptiveEnvelope>('/adaptiveGetTest', { params: { test_id: testId } })
+  /** 1 — init the session: first question + fallback bank + meta. */
+  getTest: (testId: number): Promise<AdaptiveInit> =>
+    adaptive
+      .get<AdaInitDTO>('/adaptiveGetTest', { params: { test_id: testId } })
+      .then((res) => safeMap('init', () => mapInit(res))),
+
+  /** 2 — submit the current answer and fetch the next question. 4.5s timeout → caller
+   *  falls back to the local bank. `noMore` when the engine returns no questions. */
+  submitQuestion: (testId: number, a: AdaptiveAnswer): Promise<AdaptiveAdvance> =>
+    adaptive
+      .post<AdaSubmitQDTO>(
+        '/adaptiveMcqQuestionSubmission',
+        {
+          questionnaire_id: testId,
+          question_answers: [answerRow(a, 1)],
+          total_timetaken: a.totalTimetaken,
+        },
+        { timeout: 4500 },
+      )
       .then((res) => {
-        const data = res?.data ?? null;
-        const msg = (res?.message ?? '').toLowerCase();
-        const found = !!data && Object.keys(data).length > 0 && !msg.includes('not found');
-        const title =
-          (data?.name as string) || (data?.test_name as string) || (data?.title as string) || '';
-        return { found, title, raw: data };
+        const qs = (res.questions ?? []).map(mapQuestion);
+        return { next: qs[0] ?? null, noMore: qs.length === 0 };
       }),
 
-  /** GET /adaptiveGetTest?test_id= — load a real adaptive assessment for TAKING (metadata
-   *  + the first question). Unwrapped payload (fields at the top level). */
-  loadTest: (testId: number): Promise<AdaptiveTestLoad> =>
-    adaptiveHost
-      .get<AdaptiveTestDTO>('/adaptiveGetTest', { params: { test_id: testId } })
+  /** 3 — final submission. Returns the submission id + recorded count. */
+  submitTestFinal: (
+    testId: number,
+    a: AdaptiveAnswer,
+    submissionType: number, // 1 timeout · 2 back · 3 manual · 4 tab-switch
+    reason: string,
+  ): Promise<AdaptiveSubmitResult> =>
+    adaptive
+      .post<AdaSubmitFinalDTO>('/adaptiveMcqTestSubmission', {
+        questionnaire_id: testId,
+        question_answers: [answerRow(a, 0)],
+        test_submission_type: submissionType,
+        device: DEVICE,
+        device_details: DEVICE_DETAILS,
+        reason,
+      })
       .then((res) => ({
-        testId: res?.test_id ?? testId,
-        name: res?.name ?? '',
-        timelimit: res?.timelimit ?? 0,
-        questions: res?.questions ?? [],
+        submissionId: res.data?.submission_id ?? '',
+        submittedCount: res.data?.submitted_questions_count ?? 0,
       })),
 
-  /** POST /adaptiveMcqQuestionSubmission — submit the current answer; the response carries
-   *  the next adaptive question (empty `questions` ⇒ the test is complete). */
-  submitMcq: (input: SubmitAdaptiveMcqInput): Promise<AdaptiveQuestionDTO[]> =>
-    adaptiveHost
-      .post<AdaptiveSubmitDTO>('/adaptiveMcqQuestionSubmission', {
-        questionnaire_id: input.testId,
-        total_timetaken: input.totalTimeTaken,
-        question_answers: [
-          {
-            question_id: input.questionId,
-            question_option_id: input.optionIds,
-            started_time: input.startedTime,
-            timetaken: input.answeredTime,
-            total_timetaken: input.totalTimeTaken,
-            action_type: 1,
-            field_type: input.fieldType,
-            option_order: 0,
-            screenshot: 0,
-            internet_speed: 0,
-            is_ai_picker: 0,
-            isBookMarked: false,
-            next: 1,
-          },
-        ],
-      })
-      .then((res) => res?.questions ?? []),
+  /** 4 — proctoring tab-switch log (fire-and-forget; adaptive host, is_adaptive: 1). */
+  logTabSwitch: (testId: number): Promise<unknown> =>
+    adaptive.post('/logTabSwitch', { questionnaire_id: testId, is_adaptive: 1 }),
 };

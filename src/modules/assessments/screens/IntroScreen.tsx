@@ -28,7 +28,9 @@ import { showAlert } from '@core/utils';
 import { cardStyle, Eyebrow, GradientHeader, PrimaryButton, SecHead } from '../components';
 import { ADP, OBJ } from '../data/assessments';
 import { objErrorMessage, useObjectiveDetails } from '../hooks/useObjectiveTest';
+import { useAdaptiveInit } from '../hooks/useAdaptiveRunner';
 import { Icon, type IconName } from '../Icons';
+import type { AdaptiveInit, AdaptiveQ } from '../services/adaptiveApi';
 import type { AssessmentsStackParamList, ObjTestVM } from '../types';
 import { FONTS, inkOn, ST, T, toneOf } from '../theme';
 
@@ -61,6 +63,17 @@ const OBJ_INSTRUCTIONS = [
 ];
 const OBJ_MONITORED_INSTRUCTION =
   'Do not switch apps or tabs — it is logged and may auto-submit your test.';
+
+// Adaptive has no instructions from the API either — keep these duration-agnostic (the real
+// duration + marking are shown in the detail grid, so don't hard-code "20 minutes" / "no
+// negative marking" like the mock does).
+const ADP_INSTRUCTIONS = [
+  'This is an adaptive test: the difficulty of each question adjusts to your performance.',
+  'The total time is fixed, but the number of questions is not predetermined — they keep coming until time runs out.',
+  'You cannot go back to a previous question. Submit each question to receive the next one.',
+  'The timer runs continuously and the test auto-submits when it ends.',
+  'Do not switch apps or tabs — it is logged and may auto-submit your test.',
+];
 
 // READ_PHONE_STATE — a standard Android runtime permission powering incoming-call detection.
 // Not something the exam-guard library grants; the app checks/requests it directly.
@@ -145,6 +158,32 @@ const viewFromObjective = (vm: ObjTestVM): IntroView => {
   };
 };
 
+// Per-question marking from the first served question (adaptive marks are per question).
+const adpMarking = (q: AdaptiveQ | null): string => {
+  if (!q) return '—';
+  return `+${q.marks}${q.negativeMarks ? ` / −${Math.abs(q.negativeMarks)}` : ''}`;
+};
+
+// Real adaptive (init/getTest). Question count is "Adaptive" (not predetermined); duration +
+// marking come from the API. The API carries no `code`/instructions, so those stay generic.
+const viewFromAdaptive = (init: AdaptiveInit): IntroView => ({
+  kindLabel: 'Adaptive Test',
+  course: init.subjectName,
+  code: '',
+  title: init.name || 'Adaptive assessment',
+  details: [
+    { i: 'docs', v: 'Adaptive', l: 'question count' },
+    { i: 'clock', v: `${Math.round(init.durationSec / 60)} min`, l: 'duration' },
+    { i: 'zap', v: adpMarking(init.first), l: 'marking' },
+  ],
+  sections: null,
+  adaptiveNote: true,
+  instructions: ADP_INSTRUCTIONS,
+  startEnabled: true,
+  startLabel: 'Start assessment',
+  gate: null,
+});
+
 // Fake adaptive (or objective-without-testId) — mirrors the original prototype data.
 const viewFromFake = (kind: 'obj' | 'adp'): IntroView => {
   const A = kind === 'obj' ? OBJ : ADP;
@@ -181,8 +220,12 @@ export const IntroScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'AssessmentsIntro'>>();
   const isRealObjective = params.kind === 'obj' && params.testId != null;
+  const isRealAdaptive = params.kind === 'adp' && params.testId != null;
   const testId = params.testId ?? 0;
   const detailsQ = useObjectiveDetails(isRealObjective ? testId : 0);
+  const initQ = useAdaptiveInit(isRealAdaptive ? testId : 0);
+  // The real fetch in play for this screen (objective details or adaptive init), or null.
+  const realQ = isRealObjective ? detailsQ : isRealAdaptive ? initQ : null;
   const tone = toneOf(params.kind);
   const [agreed, setAgreed] = useState(false);
   const [preflightChecking, setPreflightChecking] = useState(false);
@@ -190,7 +233,11 @@ export const IntroScreen = (): JSX.Element => {
 
   // Real title only — while it loads the hero shows a shimmer instead of a placeholder word,
   // so the student never reads a generic "Assessment" that then swaps to the real name.
-  const heroTitle = isRealObjective ? detailsQ.data?.title : undefined;
+  const heroTitle = isRealObjective
+    ? detailsQ.data?.title
+    : isRealAdaptive
+      ? initQ.data?.name
+      : undefined;
   // OPEN BOOK when the backend turned tab-switch monitoring off — don't claim the attempt is
   // monitored (nothing is logged) and don't gate Start on Device Admin. Defaults to monitored
   // for the fake/adaptive flow and until details load, so we never under-promise supervision.
@@ -202,10 +249,10 @@ export const IntroScreen = (): JSX.Element => {
   // Guarded so it fires once.
   const alertedRef = useRef(false);
   useEffect(() => {
-    if (!isRealObjective || !detailsQ.isError || alertedRef.current) return;
+    if (!realQ?.isError || alertedRef.current) return;
     alertedRef.current = true;
-    showAlert(objErrorMessage(detailsQ.error), () => navigation.goBack());
-  }, [isRealObjective, detailsQ.isError, detailsQ.error, navigation]);
+    showAlert(objErrorMessage(realQ.error), () => navigation.goBack());
+  }, [realQ, navigation]);
 
   const hero = (
     <GradientHeader
@@ -222,9 +269,11 @@ export const IntroScreen = (): JSX.Element => {
           <Icon.chevronLeft size={17} color="#fff" />
         </Touchable>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={styles.heroKind}>{isRealObjective ? 'Objective Test' : ''}</Text>
+          <Text style={styles.heroKind}>
+            {isRealObjective ? 'Objective Test' : isRealAdaptive ? 'Adaptive Test' : ''}
+          </Text>
           {/* subject · faculty still loading — shimmer rather than an empty gap */}
-          {isRealObjective ? (
+          {isRealObjective || isRealAdaptive ? (
             <View style={styles.heroCodeSkeleton}>
               <Skeleton width="55%" height={8} radius={3} {...HERO_SKELETON} />
             </View>
@@ -234,7 +283,7 @@ export const IntroScreen = (): JSX.Element => {
       <Text style={styles.heroEyebrow}>ASSESSMENT</Text>
       {heroTitle ? (
         <Text style={styles.heroTitle}>{heroTitle}</Text>
-      ) : isRealObjective ? (
+      ) : isRealObjective || isRealAdaptive ? (
         // Title still loading — shimmer in its place (sized to the real heroTitle line) rather
         // than a placeholder word. Light tint: this sits on the dark gradient hero.
         <View style={styles.heroTitleSkeleton}>
@@ -244,9 +293,9 @@ export const IntroScreen = (): JSX.Element => {
     </GradientHeader>
   );
 
-  // Loading / error only apply to the real-objective fetch. Both just show the loader —
-  // on error the alert above closes the page, so there's no inline error state.
-  if (isRealObjective && (detailsQ.isPending || detailsQ.isError)) {
+  // Loading / error only apply to a real fetch (objective details or adaptive init). Both just
+  // show the loader — on error the alert above closes the page, so there's no inline error state.
+  if (realQ && (realQ.isPending || realQ.isError)) {
     return (
       <View style={styles.screen}>
         {hero}
@@ -256,12 +305,17 @@ export const IntroScreen = (): JSX.Element => {
   }
 
   const v: IntroView =
-    isRealObjective && detailsQ.data ? viewFromObjective(detailsQ.data) : viewFromFake(params.kind);
+    isRealObjective && detailsQ.data
+      ? viewFromObjective(detailsQ.data)
+      : isRealAdaptive && initQ.data
+        ? viewFromAdaptive(initQ.data)
+        : viewFromFake(params.kind);
 
   // Actual navigation into the exam (runs once entry is allowed).
   const enterExam = (): void => {
     if (params.kind === 'adp') {
-      navigation.navigate('AdaptiveExam', { origin: params.origin });
+      // REPLACE so the Intro is dropped from the stack — returning from the test skips it.
+      navigation.replace('AdaptiveExam', { testId, origin: params.origin });
       return;
     }
     // REPLACE (not navigate) so the instructions screen is removed from the stack — coming

@@ -380,16 +380,19 @@ const styles = StyleSheet.create({
     borderTopColor: T.line,
     backgroundColor: T.surface,
   },
+  // SC-047: give "End" a clear, filled secondary-button treatment so it reads as tappable
+  // (was low-contrast grey text on a hairline white pill — looked disabled next to the
+  // vibrant primary). Filled chip bg + stronger border + ink text = obviously a button.
   endBtn: {
     height: 48,
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
     borderRadius: 12,
-    borderWidth: 1,
-    borderColor: T.line,
-    backgroundColor: T.surface,
+    borderWidth: 1.5,
+    borderColor: '#D6CFC3',
+    backgroundColor: T.chip,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
-  endBtnText: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: T.muted },
+  endBtnText: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink },
 });

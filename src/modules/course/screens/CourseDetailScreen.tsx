@@ -874,6 +874,7 @@ export const CourseDetailScreen = (): JSX.Element => {
       {syllabusOpen ? (
         <SyllabusDrawer
           units={sylUnits}
+          subjectRef={ref}
           tone={tone}
           insets={insets}
           onClose={() => setSyllabusOpen(false)}
@@ -1346,10 +1347,17 @@ const StudyTab = ({
   const unitQuery = useUnitStudyContent(subjectRef, unitId);
   const content = unitQuery.data;
   const topics = useMemo(() => unitTopics(content), [content]);
-  // Unit completion comes from the SAME source as the Syllabus drawer (overview
-  // course_completion) so the two never disagree — not unit_progress, which is a
-  // separate card-level computation and drifts from the syllabus number.
-  const unitPct = unitId != null ? (unitPctById[unitId] ?? 0) : 0;
+  // SC-049: the unit header bar shows the unit's ACTUAL progress from the loaded unit
+  // content (`unit_progress.progress_percentage`) — the overview `course_completion`
+  // number stays 0 for a read unit (backend gap, see below), which rendered an empty bar.
+  // Fall back to the overview number only until the per-unit content has streamed in.
+  const unitContentPct = content?.unit_progress?.progress_percentage;
+  const unitPct =
+    unitContentPct != null
+      ? Math.round(unitContentPct)
+      : unitId != null
+        ? (unitPctById[unitId] ?? 0)
+        : 0;
   const lastDeckId = content?.unit_progress?.last_opened_deck_id ?? null;
 
   const unitMats = useMemo(
@@ -1674,8 +1682,20 @@ const StudyTab = ({
 // student_phase/results drive the chip, button_phase drives the action (routing
 // mirrors the Activity Wall so both surfaces behave identically).
 const taskChip = (a: FacultyItem): TaskChipKey => {
-  // Results are out → GRADED + View Results, even if the student never attempted (matches web —
-  // a released case study/test shows "View Results", not "Completed"/"Not Attempted").
+  // SC-037/SC-051: the web app shows "Not Attempted" (red, no result to view) EXACTLY when the
+  // backend's student_phase is 'not_attempted' — verified against the getActivityWall payload.
+  // Key off that, NOT `!attempted`: a released-but-unattempted test whose student_phase is
+  // 'view_results' still legitimately shows "View Results" (score 0%) on web, so it must stay
+  // 'graded'. Guarded on a closed window (completed/awaiting_results) so an actionable
+  // pending/ongoing item that hasn't been attempted yet keeps its Start/Resume CTA.
+  // This must win over resultsReleased below (otherwise it would fall to 'graded').
+  if (
+    a.studentPhase === 'not_attempted' &&
+    (a.status === 'completed' || a.status === 'awaiting_results')
+  ) {
+    return 'missed';
+  }
+  // Results are out → GRADED + View Results (the student has a result to view; matches web).
   if (a.buttonPhase === 'view_results' || a.resultsReleased) return 'graded';
   // A submitted (not-yet-graded) attempt shows the "Submitted" chip — even in awaiting_results —
   // matching web, which never shows "Awaiting results" for a student who already submitted.
@@ -1822,7 +1842,9 @@ const TasksTab = ({
                     chip === 'graded') &&
                   // SC-14: a submitted item awaiting evaluation has no action — never
                   // show "Resume"/an action button on an "Awaiting results" card.
-                  chip !== 'awaiting';
+                  chip !== 'awaiting' &&
+                  // SC-051: a not-attempted item has no result to view — no button (matches web).
+                  chip !== 'missed';
                 // SC-01: match the web exactly. The web renders a graded task as the
                 // PERCENTAGE ("scored N%"), never a score/marks fraction — because the
                 // activity-wall `marks` total is often 0 (which is what produced "5/0").
@@ -1836,7 +1858,9 @@ const TasksTab = ({
                     : a.marks != null && a.marks > 0 && a.score != null
                       ? (a.score / a.marks) * 100
                       : null;
-                const showScore = a.resultsReleased && scorePct != null;
+                // SC-051: never show a score for a not-attempted item (matches web — it shows
+                // "Not Attempted", not "0%"), even if results were released for the cohort.
+                const showScore = a.resultsReleased && scorePct != null && chip !== 'missed';
                 const scoreText = showScore ? `${Math.round(scorePct)}%` : '';
                 // Announcements render like web: title + "Published <when>" + a Read button
                 // (opens the body popup and marks it seen) — no status chip / plan / score.
@@ -2008,7 +2032,14 @@ const TasksTab = ({
                             chip === 'missed' ? { color: ST.danger } : null,
                           ]}
                         >
-                          {isUpcoming ? 'Not open yet' : a.action}
+                          {/* SC-037: a not-attempted (missed) item shows the student phase label
+                              ("Not Attempted") in red — NOT the raw `a.action` (which can be empty
+                              or a stale "View Results"). Matches web. */}
+                          {isUpcoming
+                            ? 'Not open yet'
+                            : chip === 'missed'
+                              ? a.studentPhaseLabel || 'Not Attempted'
+                              : a.action}
                         </Text>
                       )}
                     </View>
