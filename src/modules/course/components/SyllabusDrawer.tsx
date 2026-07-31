@@ -6,19 +6,22 @@ import type { EdgeInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
 
+import { useUnitStudyContent } from '../hooks/useCourseOverview';
 import { Icon } from '../Icons';
 import { FONTS, serifBold, ST, T, type Tone } from '../theme';
-import type { SylUnitVM } from '../types';
+import type { SubjectRef, SylUnitVM } from '../types';
 import { GradientBg, SolidButton } from './atoms';
 
 export const SyllabusDrawer = ({
   units,
+  subjectRef,
   tone,
   insets,
   onJump,
   onClose,
 }: {
   units: SylUnitVM[];
+  subjectRef: SubjectRef;
   tone: Tone;
   // Real device insets, passed from the parent (a Modal is a separate native root
   // where reading insets returns 0).
@@ -28,6 +31,15 @@ export const SyllabusDrawer = ({
 }): JSX.Element => {
   // All units start collapsed — no unit is expanded by default (the student taps to open one).
   const [openU, setOpenU] = useState(-1);
+  // SC-022 (reopened): gate "Study this unit" on the unit's ACTUAL study-deck count, not the
+  // syllabus topic-name count — a unit can list syllabus topics yet have 0 study decks
+  // ("No decks yet"), which made the button a dead-end. Fetch ONLY the expanded unit's content
+  // (the button only shows inside the open unit), read its deck count, and gate on it.
+  const openUnitId = openU >= 0 ? (units[openU]?.unitId ?? null) : null;
+  const openUnitContent = useUnitStudyContent(subjectRef, openUnitId);
+  const openDeckCount = openUnitContent.data
+    ? (openUnitContent.data.syllabuses ?? []).flatMap((s) => s.topics ?? []).length
+    : null;
   const [hw, setHw] = useState(0);
   const nTopics = units.reduce((a, u) => a + u.topics.length, 0);
   const sylPct = units.length ? Math.round(units.reduce((a, u) => a + u.pct, 0) / units.length) : 0;
@@ -157,7 +169,10 @@ export const SyllabusDrawer = ({
                           </View>
                         ))}
                       </View>
-                      {u.topics.length > 0 ? (
+                      {/* SC-022: show the button only when the unit has real study decks. */}
+                      {openDeckCount == null ? (
+                        <Text style={styles.deckNote}>Checking study decks…</Text>
+                      ) : openDeckCount > 0 ? (
                         <SolidButton
                           label="Study this unit"
                           tone={tone.solid}
@@ -166,7 +181,9 @@ export const SyllabusDrawer = ({
                           fontSize={12.5}
                           onPress={() => onJump(u.unitId)}
                         />
-                      ) : null}
+                      ) : (
+                        <Text style={styles.deckNote}>No study decks in this unit yet</Text>
+                      )}
                     </View>
                   ) : null}
                 </View>
@@ -237,6 +254,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   unitNumText: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: T.mutedSoft },
+  // SC-022: note shown in place of "Study this unit" when the unit has no study decks.
+  deckNote: {
+    fontSize: 11.5,
+    fontFamily: FONTS.mono,
+    color: T.mutedSoft,
+    paddingVertical: 8,
+    textAlign: 'center',
+  },
   unitName: { flex: 1, fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink },
   nowPill: {
     fontSize: 8,

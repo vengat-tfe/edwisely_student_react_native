@@ -189,6 +189,8 @@ export const CatchupScreen = (): JSX.Element => {
   const [pMode, setPMode] = useState<'weak' | 'all'>('weak');
 
   // My catch-up tracks (GET /getTracks) — only fetched while the Tracks tab is active.
+  // SC-046 note: the runner's finalize path already invalidates this key (TrackRunnerScreen
+  // finishStep/completeTrack), so returning to this tab refetches and the card progress updates.
   const tracksQ = useTracks(sub === 'tracks');
   const activeTracks = tracksQ.data?.active ?? [];
   const completedTracks = tracksQ.data?.completed ?? [];
