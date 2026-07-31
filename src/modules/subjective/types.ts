@@ -238,8 +238,40 @@ export interface SubjectiveConflict {
   conflict_indexes?: number[];
 }
 
-/** recordProctorAction `action` values. */
-export type ProctorAction = 'tab_switch' | 'full_screen';
+/** The canonical proctoring_events catalog codes (getSubjectiveTest.proctoring_events). The
+ *  backend takes recordProctorAction's `action` as a FREE STRING and resolves the REQUIRED
+ *  proctor_event_id from the catalog BY THIS CODE at runtime (ids differ per environment — never
+ *  hardcode). Which detected action maps onto which code lives in PROCTOR_EVENT_CODE /
+ *  VIOLATION_EVENT (data/exam.ts). */
+export type ProctorEventCode =
+  | 'fullscreenEntered'
+  | 'fullscreenExited'
+  | 'tabHidden'
+  | 'tabVisible'
+  | 'windowFocused'
+  | 'windowBlurred'
+  | 'navigationAttempted'
+  | 'copyAttempted'
+  | 'pasteAttempted'
+  | 'cutAttempted'
+  | 'rightClickAttempted'
+  | 'networkDisconnected'
+  | 'networkReconnected'
+  | 'sessionExpired'
+  | 'keyboardShortcutBlocked'
+  | 'screenCaptureAttempted'
+  | 'multiMonitorDetected'
+  | 'autoSubmitTriggered'
+  | 'warningIssued'
+  | 'monitoringStarted'
+  | 'windowResized'
+  | 'guidedAccessExited';
+
+/** `action` sent to recordProctorAction. `tab_switch` / `full_screen` are the legacy semantic
+ *  actions (kept so the backend's tab-switch / full-screen-exit bookkeeping — and the returned
+ *  counts that drive the threshold — keep working); every other event is reported under its
+ *  catalog code. */
+export type ProctorAction = 'tab_switch' | 'full_screen' | ProctorEventCode;
 
 /** recordProctorAction response payload — cumulative counts for this attempt. */
 export interface ProctorActionResult {

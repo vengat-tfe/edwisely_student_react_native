@@ -1,22 +1,65 @@
 // FAKE subjective-exam dataset — transcribed 1:1 from the prototype, now ALSO the
 // fallback/overlay base for live API data (see mapApiToExam at the bottom).
+import type { ViolationType } from 'react-native-exam-guard';
+
 import type {
   AnswerMode,
   ApiSubjectiveTest,
   Exam,
   ExamSection,
-  ProctorAction,
+  ProctorEventCode,
   Question,
   SubjectiveConfig,
 } from '../types';
 
-/** Maps each recordProctorAction `action` value to the proctoring_events `event_code`
- *  used to resolve its (now REQUIRED) proctor_event_id. Only these two events currently
- *  map to the backend `action` column — the ~20-code catalog can't be reported via
- *  recordProctorAction until the backend widens the `action` enum. */
-export const PROCTOR_EVENT_CODE: Record<ProctorAction, string> = {
+/** Maps the two LEGACY semantic actions to their proctoring_events `event_code`, used to resolve
+ *  the REQUIRED proctor_event_id. These two keep their own `action` string (tab_switch /
+ *  full_screen) so the backend's cumulative-count bookkeeping (which drives the tab-switch
+ *  threshold) is unchanged. Every OTHER event is reported under its catalog code directly (see
+ *  VIOLATION_EVENT + the lifecycle reports in SubjectiveScreen). */
+export const PROCTOR_EVENT_CODE: Record<'tab_switch' | 'full_screen', ProctorEventCode> = {
   tab_switch: 'tabHidden',
   full_screen: 'fullscreenExited',
+};
+
+/** exam-guard SDK violation → proctoring_events catalog code for recordProctorAction. Mirrors the
+ *  objective module's VIOLATION_PROCTOR so nothing the SDK detects is silently dropped. The
+ *  "left the exam" family (APP_BACKGROUNDED) and SPLIT_SCREEN_DETECTED are handled specially in
+ *  the screen (tab_switch / full_screen) and so are intentionally ABSENT here. Detections with no
+ *  dedicated catalog code fall back to `warningIssued` (faculty still sees them in the log). A
+ *  code the test's catalog doesn't contain is skipped by the reporter (an unknown id would 400). */
+export const VIOLATION_EVENT: Partial<Record<ViolationType, ProctorEventCode>> = {
+  // navigation / capture / display — dedicated catalog codes
+  BACK_BUTTON_PRESSED: 'navigationAttempted',
+  SCREENSHOT_TAKEN: 'screenCaptureAttempted',
+  SCREEN_RECORD_STARTED: 'screenCaptureAttempted',
+  SCREEN_MIRROR_DETECTED: 'screenCaptureAttempted',
+  SCREEN_SHARING_DETECTED: 'screenCaptureAttempted',
+  EXTERNAL_DISPLAY_DETECTED: 'multiMonitorDetected',
+  WIFI_DISABLED_DURING_EXAM: 'networkDisconnected',
+  // device integrity / environment — no dedicated code → warningIssued
+  SUSPICIOUS_APP_FOREGROUND: 'warningIssued',
+  AI_APP_DETECTED: 'warningIssued',
+  AI_API_CALL_DETECTED: 'warningIssued',
+  AI_CLIPBOARD_CONTENT: 'warningIssued',
+  AI_ACCESSIBILITY_SERVICE: 'warningIssued',
+  USB_DEBUG_ENABLED: 'warningIssued',
+  ADB_CONNECTION_DETECTED: 'warningIssued',
+  DEVELOPER_OPTIONS_ENABLED: 'warningIssued',
+  MULTI_TOUCH_SUSPICIOUS: 'warningIssued',
+  DEVICE_NOT_SECURE: 'warningIssued',
+  VOICE_ASSISTANT_TRIGGERED: 'warningIssued',
+  PHONE_CALL_DETECTED: 'warningIssued',
+  OVERLAY_APP_DETECTED: 'warningIssued',
+  VPN_DETECTED: 'warningIssued',
+  BLUETOOTH_DEVICE_CONNECTED: 'warningIssued',
+  PHYSICAL_KEYBOARD_DETECTED: 'warningIssued',
+  MOCK_LOCATION_DETECTED: 'warningIssued',
+  APP_CLONER_DETECTED: 'warningIssued',
+  HOTSPOT_SHARING_DETECTED: 'warningIssued',
+  EMULATOR_DETECTED: 'warningIssued',
+  APP_INTEGRITY_COMPROMISED: 'warningIssued',
+  VOIP_CALL_DETECTED: 'warningIssued',
 };
 
 type BaseQuestion = Omit<Question, 'score'>;

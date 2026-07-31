@@ -582,8 +582,13 @@ export function FacultyActivity({
   const displayAction = csSel?.open ? 'Open' : a.action;
   // Tappable only when the backend gave a button_phase (Start/Resume/View Results), or the
   // case-study selection window is open. An unattempted student gets no CTA (no "View Results"
-  // to view) — the card is just the "Unattempted" pill.
-  const actionable = csSel ? csSel.open : a.buttonPhase != null && !notAttempted;
+  // to view) — the card is just the "Unattempted" pill. `awaiting_results` is ALSO never
+  // actionable: results aren't released, so there's nothing to view — the card shows only the
+  // "Awaiting Results" status pill (a submitted student's backend button_phase/label here reads
+  // as a status like "Awaiting Results", not a real action, so it must not render as a button).
+  const actionable = csSel
+    ? csSel.open
+    : a.buttonPhase != null && !notAttempted && a.status !== 'awaiting_results';
   const actionTone = actionable ? PRIMARY : T.surfaceAlt;
   const actionColor = actionable ? inkOn(PRIMARY) : T.muted;
 
