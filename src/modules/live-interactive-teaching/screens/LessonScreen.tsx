@@ -223,7 +223,7 @@ const ReviewCard = ({ q, index }: { q: LiveResultQuestion; index: number }): JSX
 
 /* ── REST results — score hero + Overview / Questions tabs (1:1 with the prototype layout,
    adapted to the data the getLiveAssessmentResult endpoint returns). ── */
-const ResultsView = ({ data, tone }: { data: LiveResultData; tone: Tone }): JSX.Element => {
+export const ResultsView = ({ data, tone }: { data: LiveResultData; tone: Tone }): JSX.Element => {
   const s = data.student_data;
   const [tab, setTab] = useState('overview');
   const acc = Math.round(s.percentage_scored);

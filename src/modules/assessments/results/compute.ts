@@ -377,7 +377,7 @@ export const abilityModel = (
   // Per topic: theta movement plus the count behind it.
   const tm: Record<string, { th: number[]; c: number; n: number }> = {};
   path.forEach((p) => {
-    const k = p.h.topic || 'General';
+    const k = p.h?.topic || 'General';
     tm[k] = tm[k] || { th: [], c: 0, n: 0 };
     tm[k]!.th.push(p.thetaValue);
     tm[k]!.n += 1;

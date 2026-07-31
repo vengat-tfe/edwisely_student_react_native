@@ -144,7 +144,7 @@ export interface AbilityPathEntry {
   state: 'correct' | 'wrong';
   timeSec: number;
   classSec: number; // class-average seconds for that difficulty
-  h: AdaResultEntry;
+  h?: AdaResultEntry; // full question — only present in the mock model, not the real API
 }
 export interface AbilityBoardEntry {
   id: string;
@@ -153,6 +153,7 @@ export interface AbilityBoardEntry {
   served: number;
   you: boolean;
   rank: number;
+  rollNumber?: string; // real leaderboard only
 }
 export interface AbilityTopic {
   topic: string;
@@ -195,17 +196,12 @@ export type AssessmentsStackParamList = {
   // re-fetch details. `doe` caps the timer: effective time = min(remaining_test_duration,
   // time-until-doe).
   ObjectiveExam: { testId: number; title?: string; doe?: string; origin?: string };
-  // `testId` present ⇒ take a REAL adaptive assessment (feature_id 32, from a course task):
-  // the screen loads adaptiveGetTest and submits via adaptiveMcqQuestionSubmission. Absent ⇒
-  // the internal prototype/demo runs off static mock data. `title` shows immediately.
-  AdaptiveExam: { testId?: number; title?: string; origin?: string } | undefined;
+  AdaptiveExam: { testId: number; origin?: string };
   // `title` = the real assessment name (from the exam), so the receipt shows THIS test's name
   // rather than the fake OBJ/ADP prototype title. Optional — the fake/demo flow omits it.
   AssessmentsSubmitted: { kind: AssessKind; answered: number; origin?: string; title?: string };
   ObjectiveResults: { testId: number };
-  // `testId` present for a REAL adaptive assessment (from a course task, MOB_012) → the screen
-  // fetches adaptiveGetTest; absent for the internal prototype/demo → static mock data.
-  AdaptiveResults: { testId?: number; origin?: string } | undefined;
+  AdaptiveResults: { testId?: number } | undefined;
 };
 
 // ───────────────────────────────────────────────────────────────────────────

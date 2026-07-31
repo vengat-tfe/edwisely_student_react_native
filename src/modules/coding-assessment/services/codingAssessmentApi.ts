@@ -7,6 +7,7 @@ import type {
   Language,
   Problem,
   ProblemResult,
+  ProctoringConfig,
 } from '../types';
 
 // ─── Sphere Engine compiler IDs for endpoint 241fe65b ────────────────────────
@@ -17,6 +18,18 @@ export const COMPILER_IDS: Record<Language, number> = {
   'C++': 44,
   C: 11,
 };
+
+const ALL_LANGUAGES: Language[] = ['JavaScript', 'Python', 'Java', 'C++', 'C'];
+
+// getTestDetails' `allowed_language_ids` restricts a specific test to a subset of
+// compilers — filters ALL_LANGUAGES down to just those (in our canonical order),
+// rather than trusting the API's own array order or its `allowed_languages[].name`
+// labels (which don't match our Language strings exactly, e.g. "Python 3.x").
+function languagesFromAllowedIds(allowedIds: number[] | undefined): Language[] {
+  if (!allowedIds || allowedIds.length === 0) return ALL_LANGUAGES;
+  const allowed = new Set(allowedIds);
+  return ALL_LANGUAGES.filter((lang) => allowed.has(COMPILER_IDS[lang]));
+}
 
 function difficultyFromLevel(level: number): Difficulty {
   if (level === 1) return 'Easy';
@@ -45,6 +58,33 @@ interface TestDetailsData {
   server_time: string;
   already_started?: boolean;
   remaining_time_seconds?: number;
+  // Sphere Engine compiler ids this specific test allows (see COMPILER_IDS below) —
+  // absent/empty means no restriction, so every language stays available.
+  allowed_language_ids?: number[];
+  proctoring_config?: {
+    mode: string;
+    disable_copy_paste: number | boolean;
+    disable_tab_switch: number | boolean;
+    force_fullscreen: number | boolean;
+    lock_tab: number | boolean;
+    tab_switch_threshold: number;
+    webcam_snapshots: number | boolean;
+  };
+}
+
+function parseProctoringConfig(
+  raw: TestDetailsData['proctoring_config'],
+): ProctoringConfig | undefined {
+  if (!raw) return undefined;
+  return {
+    mode: raw.mode,
+    disableCopyPaste: !!raw.disable_copy_paste,
+    disableTabSwitch: !!raw.disable_tab_switch,
+    forceFullscreen: !!raw.force_fullscreen,
+    lockTab: !!raw.lock_tab,
+    tabSwitchThreshold: raw.tab_switch_threshold,
+    webcamSnapshots: !!raw.webcam_snapshots,
+  };
 }
 
 // timeLimit is seconds-as-string from the API; convert to whole minutes for CodingTest.durationMin.
@@ -202,13 +242,15 @@ const STARTER_TEMPLATES: Record<Language, string> = {
 
 // ─── API calls ────────────────────────────────────────────────────────────────
 
-const DEFAULT_INSTRUCTIONS = [
+const CORE_INSTRUCTIONS = [
   'This coding test has problems to be solved in the in-app editor.',
   'Run your code against the sample tests as often as you like; Submit to run the full test suite.',
   'Each problem is auto-graded on correctness and shows how many test cases passed.',
   'You may switch languages per problem. Your code is auto-saved as you type.',
-  'The editor is timed and monitored — tab switches are flagged.',
 ];
+// Only applies when the test is actually proctored — an open-book test isn't
+// monitored/flagged, so stating that it is would be misleading.
+const MONITORED_INSTRUCTION = 'The editor is timed and monitored — tab switches are flagged.';
 
 export const codingAssessmentApi = {
   list: async (): Promise<CodingTestItem[]> => {
@@ -226,7 +268,7 @@ export const codingAssessmentApi = {
         durationMin: durationMinFromTimeLimit(d?.timeLimit),
         totalMarks: d?.total_marks ?? 0,
         totalProblems: d?.no_of_questions ?? 0,
-        languages: ['JavaScript', 'Python', 'Java', 'C++', 'C'],
+        languages: languagesFromAllowedIds(d?.allowed_language_ids),
       },
     ];
   },
@@ -239,8 +281,15 @@ export const codingAssessmentApi = {
     ]);
 
     // When the student has already started, getTestDetails returns the full
-    // TestDetailsData with already_started: true (data is never emptied).
+    // TestDetailsData with already_started: true (data is never emptied). A response
+    // with NO usable `id` means something actually went wrong (e.g. max attempts
+    // exceeded, which comes back with no `data` at all) — surface that as a real
+    // error instead of silently falling through every `??` below into a fake
+    // "0 problems / 0 marks" screen.
     const rawData = detailsEnv.data as (TestDetailsData & { message?: string }) | undefined;
+    if (rawData?.id == null) {
+      throw new Error(detailsEnv.message || 'Unable to load this test.');
+    }
     const alreadyStarted =
       rawData?.already_started === true ||
       rawData?.message === 'Student has already started this test!';
@@ -252,7 +301,8 @@ export const codingAssessmentApi = {
     }
     const problems = problemsData?.problems ?? [];
 
-    const languages: Language[] = ['JavaScript', 'Python', 'Java', 'C++', 'C'];
+    const languages = languagesFromAllowedIds(details?.allowed_language_ids);
+    const proctoringConfig = parseProctoringConfig(details?.proctoring_config);
 
     const testId = details?.id != null ? String(details.id) : id;
     const durationMin = durationMinFromTimeLimit(details?.timeLimit);
@@ -270,7 +320,11 @@ export const codingAssessmentApi = {
       collegeSubjectMappingId: details?.college_subject_mapping_id,
       alreadyStarted,
       remainingTimeSecs: details?.remaining_time_seconds,
-      instructions: DEFAULT_INSTRUCTIONS,
+      proctoringConfig,
+      instructions:
+        proctoringConfig?.mode === 'open_book'
+          ? CORE_INSTRUCTIONS
+          : [...CORE_INSTRUCTIONS, MONITORED_INSTRUCTION],
       problems: parseProblems(problems),
     };
   },
