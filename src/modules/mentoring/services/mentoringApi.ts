@@ -24,7 +24,7 @@ import type {
 } from '../types';
 
 interface Envelope<T> {
-  status: string;
+  status: number;
   message?: string;
   data: T;
 }
@@ -317,14 +317,14 @@ export const mentoringApi = {
 
   getMentorHistory: (): Promise<MentorHistoryEntry[]> =>
     api
-      .get<Envelope<MentorHistoryEntryDTO[]>>('/studentMentoring/mentorHistory')
+      .get<Envelope<MentorHistoryEntryDTO[]>>('/studentMentoring/mentor/history')
       .then((res) => mapHistory(res.data ?? [])),
 
   // Real availability, set by the mentor (see MobileMonitoring's "Manage
   // availability" sheet) - only their still-open, upcoming slots come back.
   getMentorSlots: (): Promise<MentorSlotDay[]> =>
     api
-      .get<Envelope<MentorSlotDay[]>>('/studentMentoring/mentorSlots')
+      .get<Envelope<MentorSlotDay[]>>('/studentMentoring/meetings/slots')
       .then((res) => res.data ?? []),
 
   // Real per-student semesters (student_stats_subject_section_faculty.semester_id) —
@@ -378,7 +378,7 @@ export const mentoringApi = {
     }),
 
   markTaskDone: async (id: string): Promise<MentoringTask> => {
-    await api.post(`/studentMentoring/tasks/${Number(id)}/done`);
+    await api.patch(`/studentMentoring/tasks/${Number(id)}/me`, { status: 'done' });
     return api
       .get<Envelope<TaskDetailDTO>>(`/studentMentoring/tasks/${Number(id)}`)
       .then((res) => mapTaskDetail(res.data));
@@ -401,7 +401,7 @@ export const mentoringApi = {
     } as any);
     // Content-Type undefined → RN sets multipart + boundary; identity transform stops
     // axios from JSON-serialising the FormData (same pattern as attendanceApi.ts).
-    await api.post(`/studentMentoring/tasks/${Number(id)}/submit`, fd, {
+    await api.post(`/studentMentoring/tasks/${Number(id)}/attachments`, fd, {
       headers: { 'Content-Type': undefined },
       transformRequest: (d) => d,
     });
@@ -415,9 +415,13 @@ export const mentoringApi = {
     return { id: String(res.data.id), who: 'you', text, when: nowLabel };
   },
 
-  requestMeeting: async ({ reason, sel }: RequestMeetingInput): Promise<Meeting> => {
+  // /meetings/<id> GET was removed backend-side (a strict-superset duplicate of
+  // /meetings) - the mutation's own onSuccess already invalidates the meetings
+  // list, which is where the new/updated meeting actually gets rendered from, so
+  // there's nothing here that needs the freshly-created/updated row back.
+  requestMeeting: async ({ reason, sel }: RequestMeetingInput): Promise<void> => {
     const label = slotLabel(sel);
-    const res = await api.post<Envelope<{ id: number }>>('/studentMentoring/meetings/request', {
+    await api.post<Envelope<{ id: number }>>('/studentMentoring/meetings/request', {
       reason,
       slot_label: label,
       // A real slot the mentor made available - the backend derives the
@@ -425,20 +429,14 @@ export const mentoringApi = {
       // slot_label. Free-text "preferred window" requests have no slot_id.
       slot_id: sel.mode === 'slot' ? Number(sel.slotId) : undefined,
     });
-    return api
-      .get<Envelope<MeetingDTO>>(`/studentMentoring/meetings/${res.data.id}`)
-      .then((r) => mapMeeting(r.data));
   },
 
-  rescheduleMeeting: async (id: string, sel: SlotSelection, note?: string): Promise<Meeting> => {
+  rescheduleMeeting: async (id: string, sel: SlotSelection, note?: string): Promise<void> => {
     const label = slotLabel(sel);
     await api.post(`/studentMentoring/meetings/${Number(id)}/reschedule`, {
       slot_label: label,
       note,
     });
-    return api
-      .get<Envelope<MeetingDTO>>(`/studentMentoring/meetings/${Number(id)}`)
-      .then((res) => mapMeeting(res.data));
   },
 
   ackNudge: async (id: string): Promise<FeedItem> => {
