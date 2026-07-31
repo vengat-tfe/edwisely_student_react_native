@@ -85,6 +85,16 @@ export interface SubmissionRecord {
   code: string;
 }
 
+export interface ProctoringConfig {
+  mode: string; // e.g. 'standard' | 'open_book'
+  disableCopyPaste: boolean;
+  disableTabSwitch: boolean;
+  forceFullscreen: boolean;
+  lockTab: boolean;
+  tabSwitchThreshold: number;
+  webcamSnapshots: boolean;
+}
+
 export interface CodingTestItem {
   id: string;
   title: string;
@@ -102,6 +112,7 @@ export interface CodingTest extends CodingTestItem {
   problems: Problem[];
   alreadyStarted?: boolean; // true when getTestDetails returns "Student has already started this test!"
   remainingTimeSecs?: number; // from getTestDetails `remaining_time_seconds` — actual time left when resuming
+  proctoringConfig?: ProctoringConfig;
 }
 
 export type CodingAssessmentStackParamList = {

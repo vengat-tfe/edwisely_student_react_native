@@ -20,6 +20,11 @@ config.resolver.extraNodeModules = {
   'react-native': path.resolve(__dirname, 'node_modules/react-native'),
 };
 
+// The Froala editor engine ships INSIDE the app bundle as `.txt` assets (offline,
+// no CDN) behind @core/components RichTextEditor. Register `.txt` as an asset
+// extension so `require('./assets/*.txt')` resolves to a bundled asset.
+config.resolver.assetExts.push('txt');
+
 // SDK 53 / RN 0.79 enable Metro "package.json exports" resolution by default, which breaks deep
 // subpath imports whose package `exports` map doesn't list them — e.g. @react-native-firebase
 // requiring `promise/setimmediate/rejection-tracking` (the file exists on disk; only the exports

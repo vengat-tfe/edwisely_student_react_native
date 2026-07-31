@@ -129,4 +129,8 @@ export type LiveInteractiveTeachingStackParamList = {
   // Lesson (assessment): wait (lobby) → live questions → results.
   LessonLobby: LiveJoinParams;
   LessonLive: LiveJoinParams;
+  // Completed-session results, deep-linked from the Activity Wall "View Results" (feature 2).
+  // Standalone — fetches getLiveAssessmentResult by test_id (= the wall's activity_id); no live
+  // code / lobby / Firestore needed since the session is already over.
+  LessonResult: { testId: number; title: string };
 };

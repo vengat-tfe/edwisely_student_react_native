@@ -136,7 +136,13 @@ export const ExamPhase = ({
             {/* Keyed by question: RichText is an auto-height WebView holding its measured height
                 in state, so a reused instance would keep the PREVIOUS question's (taller) height
                 until the new content re-measures. Remounting resets it. */}
-            <RichText key={q.question_id} value={q.question_text} color={T.ink} fontSize={17} />
+            <RichText
+              key={q.question_id}
+              value={q.question_text}
+              color={T.ink}
+              fontSize={17}
+              showLoadingPlaceholder
+            />
           </View>
         ) : (
           <Text style={styles.questionText}>{q.question_text}</Text>

@@ -18,10 +18,12 @@
 // ⚠️ WebView-based: verify rendering on device (and note equations need network for the
 //    KaTeX CDN; they fall back to the raw `$…$` text offline).
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Platform, StyleSheet, View } from 'react-native';
+import { Animated, Platform } from 'react-native';
 import { WebView } from 'react-native-webview';
 
-import { RichTextPreview } from './RichTextPreview';
+import { RichHtml, type RichHtmlColors, type RichHtmlFonts } from '@core/components';
+
+import { FONTS, PRIMARY, T } from './theme';
 
 // Does the response actually contain math? The web wraps equations as
 // `<span class="pr-eq pr-eq-katex" data-latex="…">$…$</span>`; plain `$…$` also counts.
@@ -73,29 +75,41 @@ ${katexHead}
 </script></body></html>`;
 };
 
-export const RichTextView = ({ html }: { html: string }): JSX.Element => {
-  // Responses WITHOUT math render fully natively — no WebView at all. Our TenTap editor
-  // can't produce equations (its own docs confirm no equation node), so an app-authored
-  // response never needs KaTeX; only a web-authored one might. Going native here removes
-  // the read-only WebView entirely for the common case, which fixes the iOS jump/expand:
-  // the WebView reported a document.body.scrollHeight larger than the content, so the
-  // container resized bigger the moment it swapped in over the (correctly-sized) native
-  // preview (#018-followup). Native has one exact height, so nothing jumps.
-  if (!hasMath(html)) {
-    return <RichTextPreview html={html} padded={false} />;
-  }
-  return <RichTextViewWeb html={html} />;
+// Projects (plum) tokens + base text style for the native @core RichHtml renderer.
+const PROJ_FONTS: RichHtmlFonts = {
+  sans: FONTS.sans,
+  bold: FONTS.sansBold,
+  italic: FONTS.serifItalic,
+  mono: FONTS.mono,
+  monoBold: FONTS.monoBold,
 };
+const PROJ_COLORS: RichHtmlColors = {
+  ink: T.ink,
+  muted: T.muted,
+  primary: PRIMARY,
+  line: T.line,
+  surfaceAlt: T.surfaceAlt,
+};
+const RICH_TEXT_STYLE = {
+  color: T.ink,
+  fontSize: 14,
+  lineHeight: 22,
+  fontFamily: FONTS.sans,
+} as const;
 
-/** WebView path — kept ONLY for responses that contain `$…$` math (KaTeX). */
-const RichTextViewWeb = ({ html }: { html: string }): JSX.Element => {
+// A saved Written Response is HTML. Math responses keep the WebView + KaTeX path
+// (RichHtml can't typeset LaTeX); everything else renders natively via @core RichHtml —
+// instant, offline, no WebView. Newly-authored (Froala) responses never contain KaTeX
+// markup, so they always take the fast native path.
+export const RichTextView = ({ html }: { html: string }): JSX.Element =>
+  hasMath(html) ? (
+    <MathWebView html={html} />
+  ) : (
+    <RichHtml html={html} fonts={PROJ_FONTS} colors={PROJ_COLORS} textStyle={RICH_TEXT_STYLE} />
+  );
+
+const MathWebView = ({ html }: { html: string }): JSX.Element => {
   const [height, setHeight] = useState(0);
-  // Painted immediately, in the same pass as the rest of the screen, so the written
-  // response never lags the other submission details (#017). The WebView mounts alongside
-  // it — positioned absolutely so it contributes no layout — and takes over once it has
-  // rendered. RichTextPreview mirrors the WebView document's metrics AND its formatting,
-  // so the swap is not a visible restyle.
-  const [webviewShown, setWebviewShown] = useState(false);
   const doc = useMemo(() => buildDoc(html), [html]);
   // Memoize the source object so per-render state changes (height) don't hand the WebView a
   // new `source` identity — on iOS a fresh source object triggers a reload (a blink); a
@@ -110,7 +124,6 @@ const RichTextViewWeb = ({ html }: { html: string }): JSX.Element => {
   const reveal = (): void => {
     if (shownRef.current) return;
     shownRef.current = true;
-    setWebviewShown(true);
     Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true }).start();
   };
 
@@ -118,7 +131,6 @@ const RichTextViewWeb = ({ html }: { html: string }): JSX.Element => {
     // Reset if the rendered response changes (defensive — the same instance is normally
     // mounted per screen with a stable `html`).
     shownRef.current = false;
-    setWebviewShown(false);
     opacity.setValue(0);
     setHeight(0);
     // Safety: reveal even if the height message never arrives, so content can't get stuck
@@ -144,31 +156,17 @@ const RichTextViewWeb = ({ html }: { html: string }): JSX.Element => {
   };
 
   return (
-    <View>
-      {/* Native first paint — instant, no WebView involved, and FORMATTED so the WebView
-          swapping in doesn't visibly restyle the text. Unmounted once the real render is
-          visible, so content isn't shown twice. */}
-      {webviewShown ? null : <RichTextPreview html={html} padded={false} />}
-      <Animated.View
-        style={[
-          // Out of flow until it has painted: the native text above owns the layout, so the
-          // card is never 1px tall waiting on the WebView to report its height.
-          webviewShown ? { height: height || 1 } : StyleSheet.absoluteFill,
-          { opacity },
-        ]}
-        pointerEvents={webviewShown ? 'auto' : 'none'}
-      >
-        <WebView
-          originWhitelist={['*']}
-          source={source}
-          style={{ height: height || 1, backgroundColor: 'transparent' }}
-          // Transparent background so WKWebView's opaque white first paint never flashes.
-          opaque={false}
-          scrollEnabled={false}
-          showsVerticalScrollIndicator={false}
-          onMessage={(e) => onMessage(Number(e.nativeEvent.data))}
-        />
-      </Animated.View>
-    </View>
+    <Animated.View style={{ height: height || 1, opacity }}>
+      <WebView
+        originWhitelist={['*']}
+        source={source}
+        style={{ height: height || 1, backgroundColor: 'transparent' }}
+        // Transparent background so WKWebView's opaque white first paint never flashes.
+        opaque={false}
+        scrollEnabled={false}
+        showsVerticalScrollIndicator={false}
+        onMessage={(e) => onMessage(Number(e.nativeEvent.data))}
+      />
+    </Animated.View>
   );
 };

@@ -36,16 +36,25 @@ import { useQueryClient } from '@tanstack/react-query';
 
 import { ApiError, isOfflineError } from '@core/api';
 import { ErrorState, Loader, Touchable } from '@core/components';
-import { useExamPermissionWatch, useKeepScreenAwake } from '@core/hooks';
+import { useExamPermissionWatch, useKeepScreenAwake, useNetwork } from '@core/hooks';
 import { useRealtimeSubscription } from '@core/realtime';
 import { storage } from '@core/storage';
-import { hideLoader, logger, showAlert, showLoader, showToast } from '@core/utils';
+import {
+  hideLoader,
+  isOnline,
+  logger,
+  showAlert,
+  showLoader,
+  showOfflineAlert,
+  showToast,
+} from '@core/utils';
 
 import { QuestionBody } from '../components';
 import { FileViewer } from '../FileViewer';
 import {
   subjectiveKeys,
   useRecordProctorAction,
+  useSubjectiveResults,
   useSubjectiveTest,
   useSubmitQuestion,
   useSubmitTest,
@@ -55,18 +64,24 @@ import {
 } from '../hooks/useSubjective';
 import { useProctoring } from '../hooks/useProctoring';
 import { useTimeSpentLedger } from '../hooks/useTimeSpentLedger';
-import { PERQ_FORMATS, PERQ_MAX_FILES, PERQ_MAX_SIZE_MB, PROCTOR_EVENT_CODE } from '../data/exam';
+import {
+  PERQ_FORMATS,
+  PERQ_MAX_FILES,
+  PERQ_MAX_SIZE_MB,
+  PROCTOR_EVENT_CODE,
+  VIOLATION_EVENT,
+} from '../data/exam';
 import { pickAttachment, type AttachSource, type PickedFile } from '../pickers';
 import { SubjectiveResultsScreen } from './SubjectiveResultsScreen';
 import { Icon } from '../Icons';
-import { FONTS, HERO_GRADIENT, PRIMARY, ST, T, sevColor } from '../theme';
+import { FONTS, HERO_GRADIENT, PRIMARY, ST, T } from '../theme';
 import {
   SubmissionType,
   type AnswerMode,
   type Exam,
-  type IntegrityEvent,
   type ProctorAction,
   type ProctorActionResult,
+  type ProctorEventCode,
   type SubjectiveScreenName,
   type SubjectiveStackParamList,
   type SubmissionTypeValue,
@@ -80,6 +95,11 @@ const TEST_QUESTIONNAIRE_ID = 1851;
 // more than this many characters is treated as a paste even if the clipboard cache is stale. Set
 // above a gesture-typed/autocorrected word (~15) so normal input is never blocked.
 const PASTE_CHAR_THRESHOLD = 20;
+// Min gap between two recordProctorAction reports for the SAME event_code, so a chatty signal
+// (rapid network flaps, repeated screenshot attempts…) can't flood the API. Matches the
+// objective exam's PROCTOR_THROTTLE_MS. Does NOT apply to the counted tab_switch / full_screen
+// path (those go through sendProctorAction, which the threshold logic depends on).
+const PROCTOR_THROTTLE_MS = 10_000;
 // Strip emoji from answer text — emoji are not valid answer content and must not be entered
 // (there's no RN prop to hide the keyboard's emoji key, so we filter on input). Covers
 // supplementary-plane emoji (surrogate pairs U+1F000–U+1FFFF via high surrogates \uD83C–\uD83E)
@@ -218,6 +238,11 @@ const SubjectiveFlow = ({
 }): JSX.Element => {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  // Reactive connectivity for the pre-test (instructions) screen — the proctoring NetInfo
+  // listener only runs while screen === 'test', so it can't drive the Start/Resume button.
+  // This shared app-wide subscription can, so we can block entering the exam while offline
+  // (entering offline would fail session/save/submit and, in kiosk mode, try to pin offline).
+  const netConnected = useNetwork().isConnected;
 
   // Local wall-clock deadline for THIS attempt, so resuming continues from the time
   // that's actually left instead of restarting the timer. The backend's
@@ -263,6 +288,13 @@ const SubjectiveFlow = ({
   // return below) covers everything — so the test / "Resume assessment" instructions don't
   // sit dimmed behind the loader during auto-submit.
   const [finalizing, setFinalizing] = useState(false);
+  // A REQUIRED final submit (timer expired / system auto-submit) that couldn't run because the
+  // device is offline. We must NOT show the "Submitting…" screen while offline: it drops the
+  // <ExamSessionGuard> from the tree, which UNPINS the app (that's how a student could escape the
+  // lock by hammering submit with no network). Instead we hold here — guard still mounted, student
+  // still pinned — and the reconnect effect fires the submit the instant the network returns.
+  // null = nothing pending.
+  const [pendingSubmit, setPendingSubmit] = useState<SubmissionTypeValue | null>(null);
   // Dim global blocking loader (<LoaderHost/>) — for the quick per-question answer save only.
   // The final submit is NOT here; it's covered by the opaque "Submitting…" screen. Reads keep
   // their own <Loader>. The time-spent push is deliberately NOT included: it's a background
@@ -277,6 +309,12 @@ const SubjectiveFlow = ({
   }, [busy]);
 
   const [screen, setScreen] = useState<SubjectiveScreenName>('instructions');
+  // Server-sourced proctoring log for the RECEIPT — from getStudentSubjectiveTestResults
+  // (proctor_actions), the SAME log the results screen shows. Replaces the old in-memory
+  // proctor.events, which weren't retained across a resume (the reported bug). Fetched only once
+  // the student reaches the receipt; when the server reports no events the section is hidden.
+  const receiptResults = useSubjectiveResults(questionnaireId, screen === 'receipt');
+  const receiptProctorLog = receiptResults.data?.proctorActions ?? [];
   const [agreed, setAgreed] = useState(false);
   const [mode, setMode] = useState<AnswerMode>('perq');
   const [qi, setQi] = useState(0);
@@ -404,6 +442,10 @@ const SubjectiveFlow = ({
     startedRef.current = true;
     seen.mutate(questionnaireId);
     session.mutate(questionnaireId);
+    // Exam monitoring has begun → log it to the proctoring record (monitoringStarted). No-op for
+    // open book (reportProctorEvent gates on exam.monitored). Via the ref — reportProctorEvent is
+    // defined further down, and this effect must not depend on it.
+    reportProctorEventRef.current('monitoringStarted');
     // Re-push any time-spent left queued by a previous session (failed pushes survive a kill),
     // so the server's record — and therefore its remaining — heals as early as possible.
     void ledger.flush();
@@ -422,11 +464,12 @@ const SubjectiveFlow = ({
     screen === 'test',
     startEpoch.current,
     (action) => {
+      // The hook only reports tab switches (full-screen goes through reportFullScreenRef); the
+      // guard also narrows `action` to 'tab_switch' for sendProctorAction.
+      if (action !== 'tab_switch') return;
       // Enforce the threshold off the local counter first — don't wait for the network.
-      if (action === 'tab_switch') {
-        tabAwayRef.current += 1;
-        enforceTabAway(tabAwayRef.current);
-      }
+      tabAwayRef.current += 1;
+      enforceTabAway(tabAwayRef.current);
       sendProctorAction(action);
     },
     // Suppress tab-switch reporting/logging whenever the test isn't monitored — which now
@@ -444,6 +487,10 @@ const SubjectiveFlow = ({
   const pendingModeRef = useRef<AnswerMode | null>(null);
   const reportTabRef = useRef(proctor.reportTabSwitch);
   reportTabRef.current = proctor.reportTabSwitch;
+  // Latest telemetry-event reporter (reportProctorEvent, defined below) behind a ref, so the
+  // STABLE guard callbacks (handleViolation / handleLockdownLost, captured once on mount) can
+  // report catalog events without being re-created.
+  const reportProctorEventRef = useRef<(code: ProctorEventCode) => void>(() => {});
   // ── Lockdown lost mid-exam (unpinned / Device Admin revoked / Guided Access ended) ──
   // `UNPINNED` self-heals (the guard re-pins immediately) → logged, never blocks. The other
   // two need the STUDENT to act, so the exam is blocked until it's restored.
@@ -453,6 +500,11 @@ const SubjectiveFlow = ({
   const handleLockdownLost = useCallback((reason: LockdownLostReason) => {
     logger.info(
       `[SEB][subjective] lockdown lost: ${reason}${reason === 'UNPINNED' ? ' (self-heals)' : ' → blocking'}`,
+    );
+    // Record it to the proctoring log: iOS Guided-Access exit has its own catalog code; the
+    // Android unpin / Device-Admin-revoked cases have none → warningIssued.
+    reportProctorEventRef.current(
+      reason === 'GUIDED_ACCESS_OFF' ? 'guidedAccessExited' : 'warningIssued',
     );
     if (reason !== 'UNPINNED') setLockdownLost(reason);
   }, []);
@@ -475,9 +527,13 @@ const SubjectiveFlow = ({
   // Mid-test permission watchdog — block the exam if the student revokes call detection /
   // ringer-silencing permission after the pre-flight passed. (Subjective's recordProctorAction
   // has no catalog code for this, so it's logged locally; the blocking overlay is the enforcement.)
-  const permWatch = useExamPermissionWatch(screen === 'test', (perm) =>
-    logger.info(`[SEB][subjective] permission revoked mid-exam: ${perm} → blocking`),
-  );
+  const permWatch = useExamPermissionWatch(screen === 'test', (perm) => {
+    // No dedicated catalog code for a revoked permission → warningIssued (faculty still sees it).
+    reportProctorEventRef.current('warningIssued');
+    logger.info(
+      `[SEB][subjective] permission revoked mid-exam: ${perm} → blocking + warningIssued`,
+    );
+  });
   // Same rule as the objective exam: no pin prompt while the test is finishing, or the student
   // could confirm it after we've moved to the receipt and get pinned there. `finalizing` covers
   // every submit path (manual / timer / faculty-ended); mirroring it into a ref keeps this
@@ -504,10 +560,16 @@ const SubjectiveFlow = ({
 
   const handleViolation = useCallback((v: Violation) => {
     logger.info(`[SEB][subjective] violation: ${v.type}`);
-    if (v.type === 'APP_BACKGROUNDED') reportTabRef.current();
-    if (v.type === 'SPLIT_SCREEN_DETECTED' && forceFullscreenRef.current) {
+    if (v.type === 'APP_BACKGROUNDED') {
+      reportTabRef.current();
+    } else if (v.type === 'SPLIT_SCREEN_DETECTED' && forceFullscreenRef.current) {
       setSplitScreen(true);
       reportFullScreenRef.current();
+    } else {
+      // Every OTHER SDK violation → its proctoring_events catalog code (or warningIssued), so
+      // nothing detected on device is silently dropped from the proctoring log.
+      const code = VIOLATION_EVENT[v.type];
+      if (code) reportProctorEventRef.current(code);
     }
   }, []);
 
@@ -732,6 +794,16 @@ const SubjectiveFlow = ({
     return opts;
   };
 
+  // Whether the chooser for this kind offers camera/gallery (i.e. an image format is allowed).
+  // Drives the dropzone label + icon so a PDF-only combined (bulk) upload reads "Browse files"
+  // instead of "Take a photo or browse files" — the chooser won't even offer a camera there.
+  const kindAllowsImages = (kind: 'perq' | 'bulk'): boolean =>
+    ['png', 'jpg', 'jpeg'].some((x) =>
+      rulesFor(kind)
+        .formats.map((f) => f.toLowerCase())
+        .includes(x),
+    );
+
   // Open an attached file in the in-app viewer so the student can verify it —
   // stays inside the app (no OS share sheet, no tab-switch flag), image/PDF/etc.
   const openAttachment = (file: PickedFile): void =>
@@ -858,34 +930,42 @@ const SubjectiveFlow = ({
       return;
     }
     const savedIdx = qi;
-    submitQuestion.mutate(
-      {
-        questionnaireId,
-        questionId: q.id,
-        answer: answers[qi] ?? '',
-        files: attachments[qi] ?? [],
-      },
-      {
-        onError: alertSubmitFailure,
-        onSuccess: (res) => {
-          if (res.expired) {
-            goReceipt();
-            return;
-          }
-          // Mark "answered" from what was ACTUALLY saved: text / attachment / previously-
-          // uploaded file → answered; all cleared → un-mark. So erasing an answer and saving
-          // removes the palette/progress "answered" state instead of leaving it stuck.
-          const answered =
-            (answers[savedIdx] ?? '').trim().length > 0 ||
-            (attachments[savedIdx]?.length ?? 0) > 0 ||
-            (exam.questions[savedIdx]?.savedFileUrls?.length ?? 0) > 0;
-          setSaved((s) =>
-            s[savedIdx] === answered ? s : s.map((v, i) => (i === savedIdx ? answered : v)),
-          );
-          after?.();
-        },
-      },
-    );
+    // Snapshot exactly what we submit, so the "answered" mark is computed from the SAVED payload
+    // (not whatever the fields hold when the request settles).
+    const answer = answers[qi] ?? '';
+    const files = attachments[qi] ?? [];
+    // Use mutateAsync (promise bound to THIS request), NOT mutate(vars, { onSuccess }). The
+    // per-call onSuccess/onError are tied to the shared submitQuestion observer's CURRENT
+    // mutation, so a second per-Q save fired before the first settles (rapid Save & next /
+    // palette jumps) supersedes it and DROPS the first call's onSuccess — leaving `saved`
+    // (→ the progress bar / "N submitted") stuck at the old count and skipping navigation.
+    // That was the intermittent "0 submitted after a successful save". The awaited promise
+    // always resolves for its own request, so the update is reliable.
+    void submitQuestion
+      .mutateAsync({ questionnaireId, questionId: q.id, answer, files })
+      .then((res) => {
+        if (res.expired) {
+          goReceipt();
+          return;
+        }
+        // Mark "answered" from what was ACTUALLY saved: text / attachment / previously-uploaded
+        // file → answered; all cleared → un-mark. So erasing an answer and saving removes the
+        // palette/progress "answered" state instead of leaving it stuck.
+        const answered =
+          answer.trim().length > 0 ||
+          files.length > 0 ||
+          (exam.questions[savedIdx]?.savedFileUrls?.length ?? 0) > 0;
+        setSaved((s) =>
+          s[savedIdx] === answered ? s : s.map((v, i) => (i === savedIdx ? answered : v)),
+        );
+        after?.();
+      })
+      .catch((e) => {
+        // Genuine failure (e.g. the 400 similar-answer / conflict check): alert and DON'T run
+        // `after`, so the student stays on this question to fix it. Offline is already alerted
+        // by the api layer (alertSubmitFailure no-ops it).
+        alertSubmitFailure(e);
+      });
   };
 
   // Leaving the current question — Save & next, Previous, AND palette jump all go through
@@ -916,9 +996,37 @@ const SubjectiveFlow = ({
   const goPrevQuestion = (): void => leaveCurrentQuestion(() => setQi((i) => Math.max(0, i - 1)));
   const goToQuestion = (i: number): void => leaveCurrentQuestion(() => setQi(i));
 
+  // Gate a final submit on connectivity BEFORE anything tears the exam guard down. Showing the
+  // "Submitting…" screen (finalizing) unmounts <ExamSessionGuard> → forceExit() → the app is
+  // UNPINNED; offline the submit then fails and the guard remounts → a fresh screen-pin consent
+  // prompt. Hammering submit offline repeated that loop until the student was left unpinned and
+  // free to leave — issues (1)/(3). So we never enter that state for a submit we can't complete:
+  //  • Online → true (safe to proceed now).
+  //  • Offline + MANUAL → offline alert + abort; the student retries once back online.
+  //  • Offline + AUTO (timer expired / system) → the exam is over and MUST submit, so stash the
+  //    type for the reconnect effect to fire — WITHOUT unpinning. Banks the current question's
+  //    elapsed time first so the offline wait isn't billed to it, and clears `finalizing` so a
+  //    mid-flight drop (online at start, offline by the final submit) falls back to the pinned,
+  //    guard-mounted wait instead of stranding on the unpinned "Submitting…" screen.
+  const canSubmitNow = (type: SubmissionTypeValue): boolean => {
+    if (isOnline()) return true;
+    if (type === SubmissionType.manual) {
+      showOfflineAlert();
+      return false;
+    }
+    const q = exam.questions[qi];
+    const spent = currentQuestionSecs();
+    qShownAt.current = Date.now();
+    if (mode === 'perq' && q?.id && spent > 0) void ledger.report(q.id, spent);
+    setFinalizing(false);
+    setPendingSubmit(type);
+    return false;
+  };
+
   // Final submission (type: 1 timer / 2 system / 3 manual). Success and `expired`
   // (in-body 204, already submitted) both end at the receipt; other errors alert.
   const finalizeTest = (type: SubmissionTypeValue): void => {
+    if (!canSubmitNow(type)) return;
     setFinalizing(true);
     submitTestM.mutate(
       { questionnaireId, submissionType: type },
@@ -927,6 +1035,14 @@ const SubjectiveFlow = ({
         onError: (err) => {
           // Back to the test so the student can retry; drop the "Submitting…" screen.
           setFinalizing(false);
+          // Lost the connection mid-submit → don't strand on a generic error. Manual: alert and
+          // let them retry; auto: hold and resubmit on reconnect (same as an offline start), so
+          // the guard stays mounted and the student stays pinned while we wait.
+          if (isOfflineError(err)) {
+            if (type === SubmissionType.manual) showOfflineAlert();
+            else setPendingSubmit(type);
+            return;
+          }
           const msg =
             err instanceof ApiError && typeof err.details === 'string'
               ? err.details
@@ -943,6 +1059,10 @@ const SubjectiveFlow = ({
   // only when the student typed/attached something — otherwise just finalize. This
   // also fixes the last question never being saved (it has no "Save & next").
   const finalizePerQ = async (type: SubmissionTypeValue): Promise<void> => {
+    // Offline gate FIRST — never open the "Submitting…" screen (which unpins the app) for a
+    // submit that can't complete. Offline manual aborts with an alert; offline auto is deferred
+    // to the reconnect effect. Only proceed when we can actually finish.
+    if (!canSubmitNow(type)) return;
     // Cover the whole sequence (time-spent + per-Q save + final submit) with the opaque
     // "Submitting…" screen, not just the final submit.
     setFinalizing(true);
@@ -1008,11 +1128,27 @@ const SubjectiveFlow = ({
     goReceipt();
   };
 
+  // A required submit was deferred because the device was offline (see canSubmitNow). The moment
+  // the network is back, run it — now canSubmitNow passes and the normal finalize proceeds
+  // (opens the "Submitting…" screen, submits, → receipt). `proctor.online` is the existing
+  // NetInfo subscription (active only while screen === 'test'), so we don't add a second one.
+  useEffect(() => {
+    // `proctor.online` (NetInfo events) is the trigger; `isOnline()` (the same snapshot
+    // canSubmitNow reads) is the authoritative gate — requiring both agree prevents a re-defer
+    // loop if the two momentarily disagree (e.g. a stale reading right after mount).
+    if (pendingSubmit == null || !proctor.online || !isOnline()) return;
+    const type = pendingSubmit;
+    setPendingSubmit(null);
+    if (mode === 'perq') void finalizePerQ(type);
+    else finalizeTest(type);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingSubmit, proctor.online]);
+
   // Record a proctoring action (tab switch / full-screen exit) to the backend, resolving its
   // proctor_event_id from the getSubjectiveTest catalog (exam.proctorEventIds) by event_code.
   // If the backend didn't send a matching event, skip the report (the call would 422) rather
   // than send an invalid id. On success, reconcile the tab-switch count with the server.
-  const sendProctorAction = (action: ProctorAction): void => {
+  const sendProctorAction = (action: 'tab_switch' | 'full_screen'): void => {
     const proctorEventId = exam.proctorEventIds[PROCTOR_EVENT_CODE[action]];
     if (proctorEventId == null) {
       logger.warn(`[subjective] no proctor_event_id for "${action}" — skipping report`);
@@ -1023,6 +1159,40 @@ const SubjectiveFlow = ({
       { onSuccess: (res) => enforceProctorLimit(action, res.data) },
     );
   };
+
+  // Report a TELEMETRY proctoring event (everything except the counted tab_switch / full_screen,
+  // which go through sendProctorAction): network drop/restore, auto-submit, Guided-Access exit,
+  // monitoring start, and the SDK violations mapped in VIOLATION_EVENT. The backend takes `action`
+  // as a free string, so we send the catalog code itself as the action and resolve its REQUIRED
+  // proctor_event_id from this test's catalog by the same code — skipping if the catalog lacks it
+  // (an unknown id would 400). Suppressed entirely for unmonitored (open-book) tests, and
+  // throttled per code so a chatty signal can't flood the API.
+  const lastProctorAtRef = useRef<Map<string, number>>(new Map());
+  const reportProctorEvent = (eventCode: ProctorEventCode): void => {
+    if (!exam.monitored) return;
+    const proctorEventId = exam.proctorEventIds[eventCode];
+    if (proctorEventId == null) {
+      logger.warn(`[subjective] no proctor_event_id for "${eventCode}" — skipping report`);
+      return;
+    }
+    const now = Date.now();
+    if (now - (lastProctorAtRef.current.get(eventCode) ?? 0) < PROCTOR_THROTTLE_MS) return;
+    lastProctorAtRef.current.set(eventCode, now);
+    recordProctor.mutate({ questionnaireId, action: eventCode, proctorEventId });
+  };
+  reportProctorEventRef.current = reportProctorEvent;
+
+  // Internet drop / restore → proctoring log (networkDisconnected / networkReconnected), driven
+  // off the proctoring hook's NetInfo state. Only while answering; reportProctorEvent already
+  // no-ops for open book. The first render seeds prevOnline WITHOUT a report (no transition yet),
+  // so we only report an actual online↔offline change.
+  const prevOnlineRef = useRef(proctor.online);
+  useEffect(() => {
+    if (screen !== 'test' || prevOnlineRef.current === proctor.online) return;
+    prevOnlineRef.current = proctor.online;
+    reportProctorEvent(proctor.online ? 'networkReconnected' : 'networkDisconnected');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, proctor.online]);
 
   // Report a full-screen exit (split-screen) once per episode — reset when the student returns
   // to full screen (the overlay's dismiss), so a later split-screen is recorded again.
@@ -1036,9 +1206,16 @@ const SubjectiveFlow = ({
   // foreground (student copied in another app), and via the OS clipboard-change listener — NOT
   // on every keystroke, so we don't fire Android 12's "pasted from clipboard" toast while the
   // student types. Only maintained for non-open-book tests (open book allows paste).
+  //
+  // ⚠️ PLATFORM: ANDROID-ONLY. On iOS 16+, READING the clipboard (getStringAsync / the change
+  // listener) triggers the system "Allow Paste" prompt every single time — and it would fire
+  // during the exam even though paste is already blocked here, which is confusing (nothing can
+  // actually be pasted). So on iOS we never read the clipboard: paste is blocked by
+  // `contextMenuHidden` (hides the edit/paste menu) with the PASTE_CHAR_THRESHOLD length check in
+  // onAnswerChange as the backstop (e.g. an iPad hardware ⌘V) — neither needs a clipboard read.
   const clipboardRef = useRef('');
   useEffect(() => {
-    if (screen !== 'test' || exam.openBook) return undefined;
+    if (screen !== 'test' || exam.openBook || Platform.OS !== 'android') return undefined;
     let alive = true;
     const refresh = (): void => {
       Clipboard.getStringAsync()
@@ -1073,6 +1250,9 @@ const SubjectiveFlow = ({
   // single change event, so if this change added a run equal to the cached clipboard text, drop
   // it. Typing (incl. gesture/autocorrect) never matches the clipboard, so it's untouched. The
   // length fallback catches a large paste even if the clipboard cache is momentarily stale.
+  // NOTE: the clipboard-content match (`pastedClip`) is ANDROID-ONLY — on iOS `clipboardRef`
+  // stays empty (we never read the clipboard, to avoid the "Allow Paste" prompt), so iOS relies
+  // on `contextMenuHidden` + the `pastedBlock` length check alone.
   const onAnswerChange = (next: string): void => {
     const prev = answers[qi] ?? '';
     if (!exam.openBook && next.length > prev.length) {
@@ -1101,6 +1281,8 @@ const SubjectiveFlow = ({
     if (count >= threshold) {
       logger.info('[SEB][subjective] tab-switch limit reached → auto-submit');
       enforcedRef.current = true;
+      // Log the policy-driven automatic submission to the proctoring record.
+      reportProctorEvent('autoSubmitTriggered');
       showAlert(
         `You've left the test ${count} times, exceeding the allowed limit of ${threshold}. Your test has been submitted automatically.`,
         undefined,
@@ -1140,6 +1322,10 @@ const SubjectiveFlow = ({
       showAlert('Please upload your answer file before submitting.');
       return;
     }
+    // Offline gate before the uploads — bulk is always a MANUAL submit, so offline just alerts
+    // and aborts (no guard teardown / unpin). Prevents the offline upload+finalize from tearing
+    // the guard down and stranding the app unpinned.
+    if (!canSubmitNow(SubmissionType.manual)) return;
     setFinalizing(true);
     try {
       for (const file of bulkAttachments) {
@@ -1186,9 +1372,7 @@ const SubjectiveFlow = ({
           <Icon.wifiOff size={14} color={ST.danger} />
         )}
         <Text style={[styles.netText, { color: proctor.online ? ST.successInk : ST.danger }]}>
-          {proctor.online
-            ? 'Back online'
-            : 'No internet connection — your answers are saved locally'}
+          {proctor.online ? 'Back online' : 'No internet — reconnect to save & submit your answers'}
         </Text>
       </View>
     ) : null;
@@ -1304,6 +1488,24 @@ const SubjectiveFlow = ({
       </View>
     </View>
   ) : null;
+
+  // PENDING SUBMIT — the timer ended (or an auto-submit fired) while the device was offline, so
+  // we're holding here until the network returns to submit (see canSubmitNow + the reconnect
+  // effect). Rendered INSIDE <ExamSessionGuard> below, so the app stays pinned while we wait.
+  // Blocking, no dismiss; suppressed once `finalizing` takes over (the submit is actually running).
+  const reconnectOverlay =
+    pendingSubmit != null && !finalizing ? (
+      <View style={styles.blur}>
+        <View style={styles.blurCard}>
+          <ActivityIndicator size="large" color={PRIMARY.solid} style={{ marginBottom: 14 }} />
+          <Text style={styles.blurTitle}>Time&apos;s up</Text>
+          <Text style={styles.blurBody}>
+            You&apos;re offline. Your assessment will be submitted automatically as soon as the
+            connection is back — please stay on this screen.
+          </Text>
+        </View>
+      </View>
+    ) : null;
 
   const examTop = (sub: string, withPalette: boolean): JSX.Element => {
     const low = secs <= redAtSecs;
@@ -1499,26 +1701,38 @@ const SubjectiveFlow = ({
         <View style={[styles.stickyCta, { paddingBottom: insets.bottom + 13 }]}>
           <Touchable
             accessibilityLabel={exam.resume ? 'Resume assessment' : 'Start assessment'}
-            disabled={!agreed || preflightChecking}
-            // Skip the mode picker — submission_mode decides the answer mode.
-            onPress={() => agreed && startTest(exam.mode)}
-            style={[styles.startBtn, { opacity: agreed && !preflightChecking ? 1 : 0.4 }]}
+            disabled={!agreed || preflightChecking || !netConnected}
+            // Skip the mode picker — submission_mode decides the answer mode. Blocked offline:
+            // entering the exam needs the network (session/save/submit) and, in kiosk mode,
+            // shouldn't pin the device while offline.
+            onPress={() => agreed && netConnected && startTest(exam.mode)}
+            style={[
+              styles.startBtn,
+              { opacity: agreed && !preflightChecking && netConnected ? 1 : 0.4 },
+            ]}
           >
             <Icon.play size={15} color="#fff" />
             <Text style={styles.startText}>
               {preflightChecking
                 ? 'Checking device…'
-                : exam.resume
-                  ? 'Resume assessment'
-                  : 'Start assessment'}
+                : !netConnected
+                  ? 'No internet connection'
+                  : exam.resume
+                    ? 'Resume assessment'
+                    : 'Start assessment'}
             </Text>
           </Touchable>
         </View>
 
         {/* Exam-guard pre-flight failures — resolve device requirements before entry. */}
+        {/* ⚠️ PLATFORM: statusBarTranslucent (Android-only, no-op on iOS) makes the modal draw
+          UNDER the status bar so its dim scrim covers the WHOLE screen. Without it, under
+          edge-to-edge the Android modal starts below the status bar, leaving the top strip (the
+          sections list) undimmed behind the popup. */}
         <Modal
           visible={preflightFailures.length > 0}
           transparent
+          statusBarTranslucent
           animationType="fade"
           onRequestClose={() => setPreflightFailures([])}
         >
@@ -1572,6 +1786,12 @@ const SubjectiveFlow = ({
   if (screen === 'test') {
     const q = exam.questions[qi];
     const last = qi === exam.qCount - 1;
+    // Offline → disable everything that hits the network: submit AND question navigation
+    // (Save & next / Previous / palette jump all persist the answer via the API). Typing in the
+    // current answer stays enabled (local — see the issue-2 decision); the banner explains why.
+    // This also stops the offline-submit taps that unpinned the exam (canSubmitNow is the
+    // safety net; disabling the buttons is the visible, first-line block).
+    const offline = !proctor.online;
     return (
       // Exam-guard: engages screenshot-block + kiosk for the duration of the test; its
       // APP_BACKGROUNDED violation drives the tab-switch report (proctor.reportTabSwitch).
@@ -1707,24 +1927,26 @@ const SubjectiveFlow = ({
               <View style={[styles.examFoot, { paddingBottom: insets.bottom + 11 }]}>
                 <Touchable
                   accessibilityLabel="Submit"
+                  disabled={offline}
                   onPress={() => setSubmitOpen(true)}
-                  style={styles.footGhostSm}
+                  style={[styles.footGhostSm, offline ? { opacity: 0.4 } : null]}
                 >
                   <Text style={styles.footGhostText}>Submit</Text>
                 </Touchable>
                 <Touchable
                   accessibilityLabel="Previous"
-                  disabled={qi === 0}
+                  disabled={qi === 0 || offline}
                   onPress={goPrevQuestion}
-                  style={[styles.footArrow, { opacity: qi === 0 ? 0.4 : 1 }]}
+                  style={[styles.footArrow, { opacity: qi === 0 || offline ? 0.4 : 1 }]}
                 >
                   <Icon.chevL size={16} color={T.ink} />
                 </Touchable>
                 {last ? (
                   <Touchable
                     accessibilityLabel="Review and submit"
+                    disabled={offline}
                     onPress={() => setSubmitOpen(true)}
-                    style={styles.footPrimary}
+                    style={[styles.footPrimary, offline ? { opacity: 0.4 } : null]}
                   >
                     <Text style={styles.footPrimaryText}>Review &amp; submit</Text>
                     <Icon.check size={14} color="#fff" />
@@ -1732,9 +1954,12 @@ const SubjectiveFlow = ({
                 ) : (
                   <Touchable
                     accessibilityLabel="Save and next"
-                    disabled={saving}
+                    disabled={saving || offline}
                     onPress={saveAndNext}
-                    style={[styles.footPrimary, saving ? { opacity: 0.9 } : null]}
+                    style={[
+                      styles.footPrimary,
+                      saving ? { opacity: 0.9 } : offline ? { opacity: 0.4 } : null,
+                    ]}
                   >
                     <Text style={styles.footPrimaryText}>{saving ? 'Saving…' : 'Save & next'}</Text>
                     {saving ? (
@@ -1804,8 +2029,14 @@ const SubjectiveFlow = ({
                       onPress={() => openAttach('bulk')}
                       style={styles.dropzone}
                     >
-                      <Icon.camera size={22} color={T.mutedSoft} />
-                      <Text style={styles.dzText}>Take a photo or browse files</Text>
+                      {kindAllowsImages('bulk') ? (
+                        <Icon.camera size={22} color={T.mutedSoft} />
+                      ) : (
+                        <Icon.upload size={22} color={T.mutedSoft} />
+                      )}
+                      <Text style={styles.dzText}>
+                        {kindAllowsImages('bulk') ? 'Take a photo or browse files' : 'Browse files'}
+                      </Text>
                       <Text style={styles.dzSub}>
                         {exam.upload.formats.join(', ')} · max {exam.upload.maxSizeMB} MB
                       </Text>
@@ -1822,6 +2053,7 @@ const SubjectiveFlow = ({
               <View style={[styles.examFoot, { paddingBottom: insets.bottom + 11 }]}>
                 <Touchable
                   accessibilityLabel="Submit assignment"
+                  disabled={offline}
                   onPress={() =>
                     bulkAttachments.length === 0
                       ? showAlert('Please upload your answer file before submitting.')
@@ -1829,7 +2061,7 @@ const SubjectiveFlow = ({
                   }
                   style={[
                     styles.footPrimary,
-                    { flex: 1, opacity: bulkAttachments.length === 0 ? 0.5 : 1 },
+                    { flex: 1, opacity: offline || bulkAttachments.length === 0 ? 0.5 : 1 },
                   ]}
                 >
                   <Icon.check size={15} color="#fff" />
@@ -1852,8 +2084,12 @@ const SubjectiveFlow = ({
               <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
                 <View style={styles.grab} />
                 <Text style={styles.sheetTitle}>Question palette</Text>
-                <Text style={styles.sheetSub}>Tap any question to jump to it.</Text>
-                <View style={styles.palGrid}>
+                <Text style={styles.sheetSub}>
+                  {offline
+                    ? 'You’re offline — reconnect to switch questions.'
+                    : 'Tap any question to jump to it.'}
+                </Text>
+                <View style={[styles.palGrid, offline ? { opacity: 0.4 } : null]}>
                   {exam.questions.map((_, i) => {
                     const done = saved[i] ?? false;
                     const cur = i === qi;
@@ -1862,6 +2098,7 @@ const SubjectiveFlow = ({
                       <Touchable
                         key={i}
                         accessibilityLabel={`Question ${i + 1}`}
+                        disabled={offline}
                         onPress={() => {
                           goToQuestion(i);
                           setPaletteOpen(false);
@@ -1924,11 +2161,16 @@ const SubjectiveFlow = ({
                 </View>
                 <Touchable
                   accessibilityLabel="Submit test"
+                  disabled={offline}
                   onPress={() => {
                     setPaletteOpen(false);
                     setSubmitOpen(true);
                   }}
-                  style={[styles.sheetPrimary, { marginTop: 15 }]}
+                  style={[
+                    styles.sheetPrimary,
+                    { marginTop: 15 },
+                    offline ? { opacity: 0.4 } : null,
+                  ]}
                 >
                   <Icon.check size={14} color="#fff" />
                   <Text style={styles.sheetPrimaryText}>Submit test</Text>
@@ -1997,6 +2239,7 @@ const SubjectiveFlow = ({
                   </Touchable>
                   <Touchable
                     accessibilityLabel="Submit now"
+                    disabled={offline}
                     onPress={() => {
                       setSubmitOpen(false);
                       // Bulk: upload the added files, then finalize. Per-Q: record time
@@ -2004,9 +2247,11 @@ const SubjectiveFlow = ({
                       if (mode === 'bulk') void submitBulk();
                       else void finalizePerQ(SubmissionType.manual);
                     }}
-                    style={[styles.sheetPrimary, { flex: 1 }]}
+                    style={[styles.sheetPrimary, { flex: 1 }, offline ? { opacity: 0.4 } : null]}
                   >
-                    <Text style={styles.sheetPrimaryText}>Submit now</Text>
+                    <Text style={styles.sheetPrimaryText}>
+                      {offline ? 'No connection' : 'Submit now'}
+                    </Text>
                   </Touchable>
                 </View>
               </View>
@@ -2054,6 +2299,7 @@ const SubjectiveFlow = ({
           {lockdownOverlay}
           {callOverlay}
           {permOverlay}
+          {reconnectOverlay}
           <FileViewer
             uri={viewTarget?.uri ?? null}
             name={viewTarget?.name}
@@ -2075,9 +2321,6 @@ const SubjectiveFlow = ({
           `${completedCount} of ${exam.qCount} submitted${
             fileCount > 0 ? ` · ${fileCount} file${fileCount !== 1 ? 's' : ''} attached` : ''
           }`;
-    // Show EVERY recorded integrity event (the card scrolls with the receipt) so the list
-    // matches the "N events" count — was sliced to the last 4, so 10 events showed only 4.
-    const log: IntegrityEvent[] = proctor.events;
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <View style={styles.head}>
@@ -2119,9 +2362,9 @@ const SubjectiveFlow = ({
             </View>
           ) : null}
         </View>
-        {/* Only the proctoring log scrolls. It's shown ONLY for a monitored test — an open-book
-            / unmonitored assessment records no integrity events, so there's no proctoring log to
-            show (was rendering an empty "PROCTORING LOG · 0 events" card for open book). */}
+        {/* Proctoring log — server-sourced (getStudentSubjectiveTestResults.proctor_actions), the
+            SAME record the results screen shows, so it's retained across a resume. Hidden entirely
+            when the server reports no events (open book / a clean attempt) — no empty card. */}
         <ScrollView
           style={{ flex: 1 }}
           contentContainerStyle={{
@@ -2131,24 +2374,24 @@ const SubjectiveFlow = ({
             gap: 15,
           }}
         >
-          {exam.monitored ? (
+          {receiptProctorLog.length > 0 ? (
             <View style={[styles.card, { padding: 0, overflow: 'hidden' }]}>
               <View style={styles.logHead}>
                 <Icon.shield size={15} color={T.muted} />
                 <Text style={styles.label}>PROCTORING LOG</Text>
-                <Text style={styles.logCount}>{proctor.events.length} events</Text>
+                <Text style={styles.logCount}>
+                  {receiptProctorLog.length} event{receiptProctorLog.length !== 1 ? 's' : ''}
+                </Text>
               </View>
-              {log.length === 0 ? (
-                <Text style={styles.logEmpty}>No integrity events were recorded.</Text>
-              ) : (
-                log.map((e, i) => (
-                  <View key={i} style={styles.integRow}>
-                    <View style={[styles.sevDot, { backgroundColor: sevColor(e.sev) }]} />
-                    <Text style={styles.integMsg}>{e.msg}</Text>
-                    <Text style={styles.integAt}>{e.at}</Text>
-                  </View>
-                ))
-              )}
+              {receiptProctorLog.map((e, i) => (
+                <View key={i} style={styles.integRow}>
+                  <View style={[styles.sevDot, { backgroundColor: T.mutedSoft }]} />
+                  <Text style={styles.integMsg} numberOfLines={1}>
+                    {e.label}
+                  </Text>
+                  <Text style={styles.integAt}>{e.at}</Text>
+                </View>
+              ))}
             </View>
           ) : null}
         </ScrollView>

@@ -86,13 +86,18 @@ const UPRIGHT_SYNTAX_STYLE = Object.fromEntries(
 
 // ─── sub-components (defined outside to avoid remounting on parent re-render) ─
 
-const WATCHED_VIOLATIONS = new Set([
+// Split by what each test's own proctoring_config can turn off — matches getTestDetails'
+// disable_tab_switch / disable_copy_paste flags (see ExamBanner below). Violations with
+// no corresponding config flag (back button, screenshot, screen record) are always watched.
+const TAB_SWITCH_VIOLATIONS = new Set([
   'APP_BACKGROUNDED',
-  'BACK_BUTTON_PRESSED',
   'HOME_BUTTON_PRESSED',
   'RECENT_APPS_PRESSED',
-  'AI_CLIPBOARD_CONTENT',
   'SPLIT_SCREEN_DETECTED',
+]);
+const COPY_PASTE_VIOLATIONS = new Set(['AI_CLIPBOARD_CONTENT']);
+const ALWAYS_WATCHED_VIOLATIONS = new Set([
+  'BACK_BUTTON_PRESSED',
   'SCREENSHOT_TAKEN',
   'SCREEN_RECORD_STARTED',
 ]);
@@ -112,9 +117,19 @@ interface ExamBannerProps {
   testId: number;
   problemId: number;
   getTimeSpent: () => number;
+  // From getTestDetails' proctoring_config — a test can turn either of these off
+  // (e.g. an open-book test disables tab-switch detection entirely).
+  disableTabSwitch?: boolean;
+  disableCopyPaste?: boolean;
 }
 
-const ExamBanner = ({ testId, problemId, getTimeSpent }: ExamBannerProps) => {
+const ExamBanner = ({
+  testId,
+  problemId,
+  getTimeSpent,
+  disableTabSwitch,
+  disableCopyPaste,
+}: ExamBannerProps) => {
   const { violations } = useExamSession();
   const [message, setMessage] = useState('');
   const slideY = useRef(new Animated.Value(-80)).current;
@@ -126,7 +141,11 @@ const ExamBanner = ({ testId, problemId, getTimeSpent }: ExamBannerProps) => {
     const latest = violations[violations.length - 1];
     if (!latest) return;
     if (latest.id === lastViolId.current) return;
-    if (!WATCHED_VIOLATIONS.has(latest.type)) return;
+    const isTabSwitch = TAB_SWITCH_VIOLATIONS.has(latest.type);
+    const isCopyPaste = COPY_PASTE_VIOLATIONS.has(latest.type);
+    if (!isTabSwitch && !isCopyPaste && !ALWAYS_WATCHED_VIOLATIONS.has(latest.type)) return;
+    if (isTabSwitch && disableTabSwitch) return;
+    if (isCopyPaste && disableCopyPaste) return;
 
     lastViolId.current = latest.id;
     setMessage(VIOLATION_MESSAGES[latest.type] ?? 'Warning: Violation detected.');
@@ -152,7 +171,7 @@ const ExamBanner = ({ testId, problemId, getTimeSpent }: ExamBannerProps) => {
         useNativeDriver: true,
       }).start();
     }, 4000);
-  }, [violations, slideY, testId, problemId, getTimeSpent]);
+  }, [violations, slideY, testId, problemId, getTimeSpent, disableTabSwitch, disableCopyPaste]);
 
   return (
     <Animated.View
@@ -311,6 +330,9 @@ interface CodePaneProps {
   onReset: () => void;
   onRun: () => void;
   onSubmit: () => void;
+  // From getTestDetails' proctoring_config.disable_copy_paste — an open-book test
+  // genuinely allows pasting in reference material, not just stops flagging it.
+  allowCopyPaste?: boolean;
 }
 
 // Wrapped in memo() so the parent's per-second countdown re-render (and any other
@@ -329,6 +351,7 @@ const CodePane = memo(function CodePane({
   onReset,
   onRun,
   onSubmit,
+  allowCopyPaste,
 }: CodePaneProps) {
   const [showResetTip, setShowResetTip] = useState(false);
   const [resetKey, setResetKey] = useState(0);
@@ -362,11 +385,14 @@ const CodePane = memo(function CodePane({
           showLineNumbers
           initialValue={code}
           onChange={onChangeCode}
-          // Anti-cheating: no copy/cut/paste/select-all bubble during a timed test.
-          contextMenuHidden
+          // Anti-cheating: no copy/cut/paste/select-all bubble during a timed test —
+          // unless this specific test's proctoring_config allows it (open-book).
+          contextMenuHidden={!allowCopyPaste}
           // Catches paste routes contextMenuHidden can't reach (e.g. the keyboard's
           // own clipboard-suggestion strip).
-          onPasteBlocked={() => showToast('Pasting is disabled during the test')}
+          onPasteBlocked={
+            allowCopyPaste ? undefined : () => showToast('Pasting is disabled during the test')
+          }
           style={{
             fontSize: 13,
             backgroundColor: T.editorBg,
@@ -1332,6 +1358,8 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
           testId={session.numericTestId}
           problemId={parseInt(prob.id, 10)}
           getTimeSpent={getTimeSpent}
+          disableTabSwitch={test.proctoringConfig?.disableTabSwitch}
+          disableCopyPaste={test.proctoringConfig?.disableCopyPaste}
         />
         {/* Exam top bar */}
         <View style={testStyles.examTop}>
@@ -1429,6 +1457,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
               onReset={onResetStable}
               onRun={onRunStable}
               onSubmit={onSubmitStable}
+              allowCopyPaste={test.proctoringConfig?.disableCopyPaste}
             />
           )}
           {tab === 'result' && (
