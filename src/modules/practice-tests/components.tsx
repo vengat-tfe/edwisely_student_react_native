@@ -129,7 +129,9 @@ export const PageHeader = ({
         {title}
       </Text>
       {subtitle ? (
-        <Text style={styles.pageSub} numberOfLines={1}>
+        // Two lines: the column is narrow (back button + the right-hand CTA both eat into it), so
+        // a one-liner clipped the subtitle mid-sentence on every phone width.
+        <Text style={styles.pageSub} numberOfLines={2}>
           {subtitle}
         </Text>
       ) : null}

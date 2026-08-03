@@ -83,6 +83,8 @@ export interface TestCountData {
 
 export interface QuizRow {
   practice_id: number;
+  /** Server-built label = the quiz's topic combination (e.g. "Mutex locks + 2 more"). */
+  name: string;
   semester_id: number;
   college_subject_mapping_id: number;
   topics: TopicObj[];

@@ -35,8 +35,75 @@ import { rewriteHtmlImageUrls } from '../utils/media';
 // image questions load slowly on iOS and can hang on Android. This renders a plain RN <Image>
 // and derives the aspect ratio from onLoad (which the display load already provides) — no
 // getSize, no extra request, no blocking.
+// Aspect ratios already learned from a completed load, keyed by URI and kept for the app's
+// lifetime. The height an <img> needs is only knowable AFTER the bytes arrive, so the first
+// paint has to guess (0.6) and then correct — a visible jump, and a big one for a phone
+// screenshot (720×1558 ⇒ ratio 0.46 ⇒ 2.2× the content width). Remembering the ratio means
+// every LATER mount of that image — re-expanding a result card, a re-render, the same image on
+// another screen — lays out at the true height on the FIRST frame, so it never jumps again.
+// A plain Map (not state): it's a cache, and a miss only costs the old behaviour.
+const imgRatioCache = new Map<string, number>();
+// URIs with a getSize already in flight — stops prefetchHtmlImageRatios firing twice for the
+// same image when a list re-renders.
+const imgRatioPending = new Set<string>();
+
+const IMG_SRC_RE = /<img[^>]+src\s*=\s*["']([^"']+)["']/gi;
+// Enough for a question list; a hard cap so a pathological body can't fan out to 100 requests.
+const MAX_PREFETCH = 24;
+
+// URIs whose PIXELS we've already asked the loader to cache — so we prefetch each image's bytes
+// at most once per session.
+const imgPixelPending = new Set<string>();
+
+/** Warm one image URL ahead of render: cache its BYTES (`Image.prefetch`, so it paints instantly
+ *  when it mounts — this is what removes the ~1s blank-then-appear on expand) AND its aspect ratio
+ *  (`getSize`, so it lays out at the right height on the first frame). Both are independent and
+ *  either can be already-done; call it as many times as you like. */
+export const prefetchImageUrl = (uri: string | null | undefined): void => {
+  if (!uri) return;
+  if (!imgPixelPending.has(uri)) {
+    imgPixelPending.add(uri);
+    // Fire-and-forget; a rejection just means the display load will fetch it normally.
+    void Image.prefetch(uri).catch(() => imgPixelPending.delete(uri));
+  }
+  if (!imgRatioCache.has(uri) && !imgRatioPending.has(uri)) {
+    imgRatioPending.add(uri);
+    Image.getSize(
+      uri,
+      (w, h) => {
+        imgRatioPending.delete(uri);
+        if (w > 0 && h > 0) imgRatioCache.set(uri, w / h);
+      },
+      () => imgRatioPending.delete(uri),
+    );
+  }
+};
+
+/** Warm every `<img>` inside an HTML body BEFORE it is rendered — call it for content that is
+ *  about to become visible (e.g. the questions in a result list the user can expand). Each image's
+ *  bytes and aspect ratio land in the cache, so when the body finally mounts the image paints
+ *  immediately at the right height instead of downloading + resizing under the user.
+ *
+ *  Fire-and-forget and safe to call repeatedly. Deliberately NOT called from the render path — a
+ *  getSize/prefetch burst during layout is the exact thing HtmlImage exists to avoid. */
+export const prefetchHtmlImageRatios = (html: string | null | undefined): void => {
+  if (!html) return;
+  const safe = rewriteHtmlImageUrls(html);
+  IMG_SRC_RE.lastIndex = 0;
+  let n = 0;
+  let m = IMG_SRC_RE.exec(safe);
+  while (m && n < MAX_PREFETCH) {
+    if (m[1]) {
+      prefetchImageUrl(m[1]);
+      n++;
+    }
+    m = IMG_SRC_RE.exec(safe);
+  }
+};
+
 const HtmlImage = ({ uri, maxWidth }: { uri: string; maxWidth: number }): JSX.Element => {
-  const [ratio, setRatio] = useState<number | null>(null);
+  // Lazy initialiser — a cached ratio is applied during the FIRST render, not after an effect.
+  const [ratio, setRatio] = useState<number | null>(() => imgRatioCache.get(uri) ?? null);
   const width = maxWidth;
   const height = ratio ? Math.round(width / ratio) : Math.round(width * 0.6);
   return (
@@ -46,7 +113,11 @@ const HtmlImage = ({ uri, maxWidth }: { uri: string; maxWidth: number }): JSX.El
       resizeMode="contain"
       onLoad={(e) => {
         const s = e.nativeEvent?.source;
-        if (s?.width && s?.height) setRatio(s.width / s.height);
+        if (s?.width && s?.height) {
+          const r = s.width / s.height;
+          imgRatioCache.set(uri, r);
+          setRatio(r);
+        }
       }}
     />
   );
