@@ -192,6 +192,10 @@ export function DeadlineChooser({
 }): JSX.Element {
   const [date, setDate] = useState<Date | null>(null);
   const [showPicker, setShowPicker] = useState(false);
+  // The native inline iOS calendar doesn't shrink to its parent's width on its own — it renders
+  // at its own intrinsic size, which overflows a narrower card (e.g. an Insights & actions item).
+  // Measure the card and force the picker to that exact width.
+  const [cardWidth, setCardWidth] = useState<number | null>(null);
   const today = new Date();
 
   // ⚠️ Native date picker — cross-platform: Android shows a dialog (dismisses
@@ -210,7 +214,7 @@ export function DeadlineChooser({
   return (
     <View style={styles.dc}>
       <Text style={styles.dcLabel}>Set your target deadline</Text>
-      <View style={styles.dcRow}>
+      <View style={styles.dcRow} onLayout={(e) => setCardWidth(e.nativeEvent.layout.width)}>
         <Quick label="Today" />
         <Quick label="Tomorrow" />
         <Quick label="This weekend" />
@@ -235,6 +239,7 @@ export function DeadlineChooser({
           minimumDate={today}
           onChange={onChange}
           accentColor={PRIMARY}
+          style={cardWidth ? { width: cardWidth } : undefined}
         />
       ) : null}
       {showPicker && Platform.OS === 'ios' ? (

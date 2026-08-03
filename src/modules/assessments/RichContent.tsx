@@ -9,7 +9,7 @@
 // ⚠️ PLATFORM: identical on iOS + Android (react-native-webview). KaTeX loads from a CDN,
 // so math needs network — the question/option images are remote too, so the test screen
 // already assumes connectivity.
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Dimensions, Image, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
@@ -35,15 +35,38 @@ const CODE_BORDER = '#E7E3DB';
 // A crisp dark ink for code — higher contrast than body prose so the monospace reads cleanly.
 const CODE_FG = '#241E33';
 
-/** True when the string carries HTML tags or LaTeX — needs a rich renderer. */
+// Tag names faculty HTML actually uses. The list exists so a REAL tag is told apart from code
+// that merely looks like one — see HTML_RE.
+const HTML_TAGS =
+  'p|br|b|i|u|em|strong|span|div|pre|code|img|a|ul|ol|li|dl|dt|dd|table|thead|tbody|tfoot|tr|td|th|' +
+  'caption|colgroup|col|h[1-6]|hr|sub|sup|small|big|font|center|blockquote|q|cite|abbr|kbd|samp|var|' +
+  'tt|mark|del|ins|s|strike|figure|figcaption|section|article|header|footer|nav|aside|main|label|' +
+  'details|summary|picture|source|video|audio|iframe|svg|math';
+/** Real HTML: any CLOSING tag, an opening tag with a known HTML name, or an HTML comment.
+ *  Deliberately NOT a loose `<…>` match: Java generics (`List<Integer>`, `ArrayList<>`) and
+ *  comparisons (`a < b`) would pass that, and a false positive here is destructive — the content
+ *  gets routed to the HTML renderer, which parses `<Integer>` as an unclosed element and SWALLOWS
+ *  the rest of the string. Generics have no `</…>` and no HTML tag name, so they now read as
+ *  plain text. */
+const HTML_RE = new RegExp(`</[a-z][a-z0-9]*\\s*>|<(?:${HTML_TAGS})(?:\\s[^<>]*)?/?>|<!--`, 'i');
+const ENTITY_RE = /&(?:nbsp|amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);/i;
+
+/** True when the string carries HTML tags, HTML entities, or LaTeX — needs a rich renderer. */
 export const isRichContent = (s: string | null | undefined): boolean =>
-  !!s && (/<[a-z!/][\s\S]*?>/i.test(s) || /\$[^$]+\$/.test(s) || /\\\(|\\\[/.test(s));
+  !!s && (HTML_RE.test(s) || ENTITY_RE.test(s) || /\$[^$]+\$/.test(s) || /\\\(|\\\[/.test(s));
 
 /** True when the string carries LaTeX math — must use the WebView+KaTeX path (RichHtml,
  *  the native renderer, can't typeset math). HTML-without-math renders natively instead.
  *  Errs toward the WebView (a false positive only keeps the safe math path). */
 const hasMath = (s: string): boolean =>
   /data-latex|pr-eq|katex/i.test(s) || /\$[^$\n]+\$/.test(s) || /\\\(|\\\[/.test(s);
+
+/** True when the string carries a code block (`<pre>` / `<code>`). Code MUST take the WebView
+ *  path: buildHtml preserves indentation + newlines (white-space:pre-wrap) and rescues code
+ *  jammed onto one line (splitStatements). The native RichHtml renderer styles code with
+ *  whiteSpace:'normal', which collapses all that into a single wrapped blob — so a program
+ *  loses its line breaks and reads as run-together text. Errs toward the WebView. */
+const hasCode = (s: string): boolean => /<pre[\s>]|<code[\s>]/i.test(s);
 
 // Tokens for the native @core RichHtml renderer (non-math content). `italic` uses the
 // bundled Instrument Serif italic (Inter ships no italic face).
@@ -76,50 +99,177 @@ const escapeCodeInner = (s: string): string =>
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 
-/** Put each top-level statement on its own line: insert a break after a `;` that TERMINATES a
- *  statement — but only one that is NOT inside `(…)`/`[…]` (so `for(i=0;i<n;i++)` headers and calls
- *  are untouched) and NOT inside a `"…"` string. Never breaks on braces (that would explode array
- *  initializers like `{ {1},{2} }`) and never touches a `;` a newline already follows — so
- *  well-formatted code is left exactly as authored; this only rescues code jammed onto one line. */
-const splitStatements = (code: string): string => {
-  let out = '';
-  let paren = 0;
-  let inStr = false;
-  for (let i = 0; i < code.length; i++) {
-    const ch = code[i];
-    if (inStr) {
-      out += ch;
-      if (ch === '"' && code[i - 1] !== '\\') inStr = false;
+type BraceKind = 'block' | 'init';
+interface ScanState {
+  paren: number;
+  /** Open string delimiter, '' when not in a string. */
+  str: string;
+  /** Inside a block comment (it spans lines, hence on the shared state). */
+  comment: boolean;
+  /** Kind of every currently-open `{`, so its `}` is treated the same way. */
+  braces: BraceKind[];
+  /** Last significant (non-space) char seen — classifies the next `{`. */
+  prev: string;
+}
+
+/** A `{` opens a BLOCK (class/method/if/for/try/else/lambda body) when the previous significant
+ *  char is `)` — `main(String[] args) {`, `for(…) {` — or a word char / `>` — `class Output {`,
+ *  `try {`, `else {`, `x -> {`. Anything else (`=`, `,`, `[`, `]`, `{`, `:`) means an ARRAY /
+ *  OBJECT INITIALIZER: `int[][] a = { {1,2}, {null} }`, `new int[]{1,2}`. Defaulting the unknown
+ *  case to "initializer" is the safe side — an initializer is never broken up, which is exactly
+ *  the old behaviour. */
+const BLOCK_BEFORE = /[)>\w$]/;
+
+/** `buf` ends with an HTML entity (`&lt;`, `&amp;`, `&#39;`) — its `;` is part of the entity, not a
+ *  statement terminator. Mirrors the entity test in escapeCodeInner. */
+const ENTITY_END_RE = /&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);$/i;
+
+/** Reformat ONE physical line that was authored with several statements/blocks jammed onto it.
+ *  Returns the replacement lines. A line holding a single statement comes back unchanged, so
+ *  already-well-formatted code survives byte-for-byte. Indentation is emitted relative to the
+ *  line's OWN leading whitespace, so re-flowing `  void f() { a(); b(); }` nested inside a class
+ *  keeps sitting at the class's indent level. */
+const unjamLine = (line: string, st: ScanState): string[] => {
+  const base = /^[ \t]*/.exec(line)?.[0] ?? '';
+  const src = line.slice(base.length);
+  const out: string[] = [];
+  let buf = '';
+  let depth = 0;
+  const flush = (): void => {
+    const t = buf.trim();
+    if (t !== '') out.push(base + '  '.repeat(depth) + t);
+    buf = '';
+  };
+
+  for (let i = 0; i < src.length; i++) {
+    // charAt (not src[i]) so the type is string, and an out-of-range look-behind/ahead is '' —
+    // which compares the same as undefined in every check below.
+    const ch = src.charAt(i);
+
+    // Strings, char literals and comments are copied verbatim — a `;` or `{` inside one is text,
+    // not a break point (`println("a;b")`, `char c = ';'`, `// set a; then b`).
+    if (st.comment) {
+      buf += ch;
+      if (ch === '/' && src.charAt(i - 1) === '*') st.comment = false;
+      st.prev = '/';
       continue;
     }
-    if (ch === '"') {
-      inStr = true;
-      out += ch;
+    if (st.str !== '') {
+      buf += ch;
+      if (ch === st.str && src.charAt(i - 1) !== '\\') st.str = '';
+      st.prev = st.str !== '' ? 'x' : ch;
       continue;
     }
-    if (ch === '(' || ch === '[') paren++;
-    else if (ch === ')' || ch === ']') paren = Math.max(0, paren - 1);
-    out += ch;
-    if (ch === ';' && paren === 0) {
-      const rest = code.slice(i + 1);
-      if (rest.trim() !== '' && rest[0] !== '\n' && rest[0] !== '\r') {
-        out += '\n';
-        while (code[i + 1] === ' ' || code[i + 1] === '\t') i++; // drop the now-leading inline space
+    if (ch === '/' && src.charAt(i + 1) === '*') {
+      st.comment = true;
+      buf += '/*';
+      i++;
+      continue;
+    }
+    if (ch === '/' && src.charAt(i + 1) === '/') {
+      buf += src.slice(i); // line comment runs to EOL
+      break;
+    }
+    if (ch === '"' || ch === '`') {
+      st.str = ch;
+      buf += ch;
+      st.prev = 'x';
+      continue;
+    }
+    // Only a real char literal ('x' / '\n') — so an apostrophe in prose can't open a "string".
+    const charLit = ch === "'" ? /^'(?:\\.|[^'\\])'/.exec(src.slice(i)) : null;
+    if (charLit) {
+      buf += charLit[0];
+      i += charLit[0].length - 1;
+      st.prev = "'";
+      continue;
+    }
+    if (ch === '(' || ch === '[') {
+      st.paren++;
+      buf += ch;
+      st.prev = ch;
+      continue;
+    }
+    if (ch === ')' || ch === ']') {
+      st.paren = Math.max(0, st.paren - 1);
+      buf += ch;
+      st.prev = ch;
+      continue;
+    }
+    if (ch === '{') {
+      const isBlock =
+        st.paren === 0 &&
+        st.braces[st.braces.length - 1] !== 'init' && // a brace inside an initializer is one too
+        BLOCK_BEFORE.test(st.prev);
+      st.braces.push(isBlock ? 'block' : 'init');
+      st.prev = ch;
+      buf += ch;
+      if (isBlock) {
+        flush();
+        depth++;
       }
+      continue;
     }
+    if (ch === '}') {
+      const kind = st.braces.pop() ?? 'init';
+      st.prev = ch;
+      if (kind !== 'block') {
+        buf += ch;
+        continue;
+      }
+      flush(); // whatever preceded the `}` ends here
+      depth = Math.max(0, depth - 1);
+      buf = ch;
+      // Keep `} else {`, `} catch (…) {`, `} while (…);`, `};`, `},`, `})` on one line; otherwise
+      // close here so the next statement starts fresh.
+      if (!/^\s*(?:else\b|catch\b|finally\b|while\b|[;,)\]}])/.test(src.slice(i + 1))) flush();
+      continue;
+    }
+    buf += ch;
+    if (!/\s/.test(ch)) st.prev = ch;
+    // A statement terminator — but NOT a `for(;;)` header (paren>0) and NOT the `;` that closes an
+    // HTML entity. Faculty often paste code ALREADY escaped, so `List&lt;String&gt; l = …` reaches
+    // us with two entities; breaking on their `;` tore it into `List&lt;` / `String&gt;` / `l = …`.
+    if (ch === ';' && st.paren === 0 && !ENTITY_END_RE.test(buf)) flush();
   }
+  flush();
   return out;
 };
+
+/** Rescue code that was authored jammed onto one line: put each top-level statement and each
+ *  block boundary (`{` / `}`) on its own line, indented by nesting depth. Runs line by line and
+ *  only rewrites a line that actually holds more than one statement/block — so code the faculty
+ *  already formatted (the common case) comes back EXACTLY as authored, including its own
+ *  indentation. Array/object initializers (`{ {1,2,3}, {null} }`) are detected and never split,
+ *  and `for(i=0;i<n;i++)` headers, strings, char literals and comments are left alone. */
+export const splitStatements = (code: string): string => {
+  const st: ScanState = { paren: 0, str: '', comment: false, braces: [], prev: '' };
+  const out: string[] = [];
+  for (const line of code.split('\n')) {
+    const expanded = unjamLine(line, st);
+    if (expanded.length === 0)
+      out.push(line); // blank / whitespace-only — keep verbatim
+    else out.push(...expanded);
+  }
+  return out.join('\n');
+};
+
+/** True when a code block's inner is ALREADY syntax-highlighted HTML — a Prism/highlight.js
+ *  `<span class="token …">` / `<span class="hljs-…">` wrapping. That markup is real HTML around
+ *  already-escaped text, so it must be kept VERBATIM: escaping it would turn every wrapper into
+ *  literal `<span…>` text (the code then shows as tag soup), and splitStatements would corrupt the
+ *  markup. Raw (un-highlighted) code has no such spans and still gets escaped + one-line-split. */
+const isHighlighted = (s: string): boolean => /<span[^>]*\sclass=/i.test(s);
 
 const escapeCodeBlocks = (html: string): string =>
   html
     .replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi, (_m, inner: string) => {
       const codeInner = inner.replace(/^\s*<code\b[^>]*>([\s\S]*?)<\/code>\s*$/i, '$1');
+      if (isHighlighted(codeInner)) return `<pre>${codeInner}</pre>`;
       return `<pre>${escapeCodeInner(splitStatements(codeInner))}</pre>`;
     })
-    .replace(
-      /<code\b[^>]*>([\s\S]*?)<\/code>/gi,
-      (_m, inner: string) => `<code>${escapeCodeInner(inner)}</code>`,
+    .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_m, inner: string) =>
+      isHighlighted(inner) ? `<code>${inner}</code>` : `<code>${escapeCodeInner(inner)}</code>`,
     );
 
 /** Escape code blocks (above), then drop scripts/styles/links from faculty HTML before we inject it
@@ -169,9 +319,14 @@ const buildHtml = (
      snippets read as code — not run together with the prose. Code blocks default to
      white-space:pre, which NEVER wraps — long lines then overflow the fixed-width WebView
      (scrollEnabled={false}) and get clipped off the right edge. pre-wrap keeps the indentation but
-     lets lines wrap; overflow-wrap/word-break catch unbroken tokens. */
+     lets lines wrap.
+     overflow-wrap is break-word, NOT the 'anywhere' the prose uses (which #c would otherwise pass
+     down — it's inherited). 'anywhere' fills the line greedily and then snaps mid-token, so
+     '… + ints[1][1].intValue());' came out as '… + ints[1]' / '[1].intValue());' — an identifier
+     torn in half reads as a different expression. break-word moves the whole token to the next
+     line first and only splits it if it can't fit on a line of its own, so nothing is clipped. */
   #c pre,#c code{font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-     white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;}
+     white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;}
   /* Code runs SMALLER than the prose (0.78em, not 0.9) and with a compact tab-size so more chars
      fit per line — deeply-indented code (nested try/catch) then wraps far less, and doesn't spill
      a lone token onto the next line where it reads as a stray statement. */
@@ -182,6 +337,15 @@ const buildHtml = (
   #c code{background:${CODE_BG};border:1px solid ${CODE_BORDER};border-radius:4px;
      padding:1px 4px;font-size:0.9em;}
   #c pre code{background:transparent;border:0;padding:0;font-size:1em;}
+  /* Syntax-highlight token colours (Prism/highlight.js class names) — faculty paste
+     already-highlighted code; without these the spans render but monochrome. Tuned for the
+     warm cream code panel (dark, saturated enough to read). Untouched tokens inherit CODE_FG. */
+  #c .token.comment,#c .token.prolog,#c .token.doctype,#c .token.cdata,#c .hljs-comment{color:#9A9486;font-style:italic;}
+  #c .token.punctuation,#c .token.operator{color:#6B6478;}
+  #c .token.keyword,#c .token.boolean,#c .hljs-keyword,#c .hljs-built_in{color:#8B34C4;}
+  #c .token.string,#c .token.char,#c .hljs-string{color:#0A7A52;}
+  #c .token.function,#c .hljs-title{color:#1F6FB2;}
+  #c .token.class-name,#c .token.number,#c .hljs-number,#c .hljs-type{color:#B0560A;}
   /* Belt-and-braces for the same phantom-line problem sanitize() trims: an empty block or a
      trailing <br> still reserves a line box, inflating the measured height. */
   #c p:empty,#c div:empty,#c br:last-child{display:none;}
@@ -220,15 +384,22 @@ export interface RichTextProps {
 // HTML-without-math renders natively via @core RichHtml — no WebView, so it's faster,
 // offline-capable, and avoids mounting a WebView per option on exam screens. Plain content
 // renders fine through RichHtml too.
-export const RichText = ({
+// memo: a question screen re-renders on EVERY unrelated state change — most of all on each
+// option tap (setSelIds). Without this the whole rich body re-renders per tap, which on the
+// WebView path re-sent `source` and re-ran the page (CDN + image reload) — the visible freeze
+// when picking an option. Every prop here is a primitive, so the default shallow compare is
+// exactly right.
+export const RichText = memo(function RichText({
   value,
   color = T.ink,
   fontSize = 14.5,
   pointerless = true,
   selectable = true,
   showLoadingPlaceholder = false,
-}: RichTextProps): JSX.Element => {
-  if (!hasMath(value)) {
+}: RichTextProps): JSX.Element {
+  // Math OR code → WebView path (KaTeX / faithful code formatting). Everything else renders
+  // natively via RichHtml (faster, offline-capable, no WebView per option).
+  if (!hasMath(value) && !hasCode(value)) {
     // pointerEvents mirrors the WebView path so a parent Touchable still wins the tap.
     return (
       <View pointerEvents={pointerless ? 'none' : 'auto'}>
@@ -252,16 +423,16 @@ export const RichText = ({
       showLoadingPlaceholder={showLoadingPlaceholder}
     />
   );
-};
+});
 
-const MathWebView = ({
+const MathWebView = memo(function MathWebView({
   value,
   color = T.ink,
   fontSize = 14.5,
   pointerless = true,
   selectable = true,
   showLoadingPlaceholder = false,
-}: RichTextProps): JSX.Element => {
+}: RichTextProps): JSX.Element {
   const minH = Math.round(fontSize * 1.6);
   const [height, setHeight] = useState(minH);
   // Flips true on the WebView's first height post — i.e. once the content has actually rendered.
@@ -270,6 +441,12 @@ const MathWebView = ({
     () => buildHtml(value, color, fontSize, selectable),
     [value, color, fontSize, selectable],
   );
+  // `source` MUST be a stable object. An inline `source={{ html }}` is a new object on every
+  // render, so react-native-webview sees a changed source and re-loads the page — refetching
+  // KaTeX and every remote image. That turned an unrelated parent re-render (an option tap,
+  // the 1s timer tick) into a full reload of the question. Keyed on `html`, which is memoised
+  // above, so the page only ever reloads when the CONTENT actually changes.
+  const source = useMemo(() => ({ html }), [html]);
 
   const onMessage = (e: WebViewMessageEvent): void => {
     const h = Number(e.nativeEvent.data);
@@ -291,7 +468,7 @@ const MathWebView = ({
     >
       <WebView
         originWhitelist={['*']}
-        source={{ html }}
+        source={source}
         onMessage={onMessage}
         scrollEnabled={false}
         showsVerticalScrollIndicator={false}
@@ -309,7 +486,7 @@ const MathWebView = ({
       ) : null}
     </View>
   );
-};
+});
 
 /** Full-screen image viewer — an absolute-fill overlay (NOT a native <Modal>, per the app
  *  rule). Shows the image contain-fit on a dim backdrop. Closes ONLY via the ✕ button —

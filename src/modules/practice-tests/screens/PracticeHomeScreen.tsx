@@ -147,13 +147,9 @@ export const PracticeHomeScreen = (): JSX.Element => {
   const activeSem = sem ?? semesters[0] ?? null;
 
   const ql = q.trim().toLowerCase();
+  // Search matches on the subject name only (not the quiz name / topics).
   const matchQ = (row: QuizRow): boolean =>
-    !ql ||
-    `${subjectName(row.college_subject_mapping_id)} ${row.topics
-      .map((t) => t.topic_name)
-      .join(' ')}`
-      .toLowerCase()
-      .includes(ql);
+    !ql || subjectName(row.college_subject_mapping_id).toLowerCase().includes(ql);
 
   const inSem = useMemo(
     () => rows.filter((r) => activeSem == null || r.semester_id === activeSem),
@@ -220,9 +216,10 @@ export const PracticeHomeScreen = (): JSX.Element => {
             <Text style={[styles.statusPillText, { color: status.fg }]}>{status.label}</Text>
           </View>
         </View>
-        {/* Title = the subject name for this row's college_subject_mapping_id (from getCourses). */}
+        {/* Title = the quiz's server-built name (topic combination); the subject name already
+            shows in the chip above. Fall back to the subject name if a row lacks a name. */}
         <Text style={styles.cardTitle} numberOfLines={2}>
-          {subjectName(row.college_subject_mapping_id)}
+          {row.name || subjectName(row.college_subject_mapping_id)}
         </Text>
         {/* Time period / status line: completed → relative date · in-progress → answered/total
             · active → question count. */}
@@ -367,7 +364,7 @@ export const PracticeHomeScreen = (): JSX.Element => {
                 })}
               </View>
             </ScrollView>
-            <SearchBox value={q} onChange={setQ} placeholder="Search quizzes, subjects, topics" />
+            <SearchBox value={q} onChange={setQ} placeholder="Search by subject..." />
             {subjectChips.length > 0 ? (
               <ScrollView ref={subjScrollRef} horizontal showsHorizontalScrollIndicator={false}>
                 <View style={styles.chipRow}>

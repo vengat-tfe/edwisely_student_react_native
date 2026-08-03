@@ -30,5 +30,5 @@ export type {
   RichTextFieldProps,
   BridgeMessage,
 } from './RichTextEditor';
-export { RichHtml } from './RichHtml';
+export { RichHtml, prefetchHtmlImageRatios, prefetchImageUrl } from './RichHtml';
 export type { RichHtmlProps, RichHtmlFonts, RichHtmlColors } from './RichHtml';
