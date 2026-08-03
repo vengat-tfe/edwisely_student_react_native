@@ -4,7 +4,7 @@
 // sections). Data comes from the live Student Dashboard V2 API via useHome(), with a
 // per-section fake fallback. As the root screen it owns the Android double-back-to-exit.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -249,6 +249,43 @@ export const HomeScreen = (): JSX.Element => {
     (facPlan.has(a.activityId) ||
       (a.featureId != null && facPlannedKeys.has(`${a.featureId}:${a.activityId}`)));
 
+  // Drag-to-refresh — re-fetch the layout (order can change) plus every currently-enabled
+  // section, same "one gesture, everything current" behaviour as the Activity Wall's
+  // RefreshControl. Sections gated off by the layout (has(k) === false) are cheap no-ops.
+  const [refreshing, setRefreshing] = useState(false);
+  const onRefresh = useCallback(() => {
+    setRefreshing(true);
+    void Promise.allSettled([
+      layoutQ.refetch(),
+      statsQ.refetch(),
+      liveQ.refetch(),
+      timetableQ.refetch(),
+      facultyQ.refetch(),
+      challengeQ.refetch(),
+      plannerQ.refetch(),
+      coursesQ.refetch(),
+      insightsQ.refetch(),
+      gamesQ.refetch(),
+      knowledgeQ.refetch(),
+      peersQ.refetch(),
+      facPlannedQuery.refetch(),
+    ]).finally(() => setRefreshing(false));
+  }, [
+    layoutQ,
+    statsQ,
+    liveQ,
+    timetableQ,
+    facultyQ,
+    challengeQ,
+    plannerQ,
+    coursesQ,
+    insightsQ,
+    gamesQ,
+    knowledgeQ,
+    peersQ,
+    facPlannedQuery,
+  ]);
+
   // Returning to Home → silently refetch ONLY the section(s) for wherever the student just
   // went (marked in `pendingRef` when navigating away — see `go`/`openActivity`). So opening
   // the Planner refetches only `my_planner`; the Activity Wall / an activity refetches only
@@ -475,6 +512,16 @@ export const HomeScreen = (): JSX.Element => {
       parent?.navigate('projects', {
         screen: 'ProjectsDetail',
         params: { projectId: String(activityId) },
+      });
+      return;
+    }
+    if (activityId && featureId === 44) {
+      // Curiosity assessment — was missing here, so it fell through to `go('wall')` below
+      // (unlike the Activity Wall / Course Detail cards, which already deep-link). Mirrors
+      // those: View Result → Results, else Intro (which reads the real assessment id).
+      parent?.navigate('stu-curiosity-assessment', {
+        screen: wantsResult ? 'Results' : 'Intro',
+        params: { assessmentId: String(activityId) },
       });
       return;
     }
@@ -869,6 +916,14 @@ export const HomeScreen = (): JSX.Element => {
         style={{ flex: 1 }}
         contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={C.orange.solid}
+            colors={[C.orange.solid]}
+          />
+        }
       >
         {/* ── Hero greeting ── */}
         <View style={styles.hero}>

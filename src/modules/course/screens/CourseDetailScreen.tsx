@@ -588,6 +588,11 @@ export const CourseDetailScreen = (): JSX.Element => {
       .then((res) => {
         setPlan((p) => new Set(p).add(a.activityId));
         void qc.invalidateQueries({ queryKey: courseKeys.planned });
+        // The Home `tasks_due` KPI (Quick stats' "Due this week") counts this task too — silently
+        // refresh it here rather than relying on ROUTE_SECTION's return-to-Home refetch, which
+        // only covers going back to Home immediately (else the count stays stale until restart).
+        void qc.invalidateQueries({ queryKey: ['dashboard', 'section', 'stats'] });
+        void qc.invalidateQueries({ queryKey: ['dashboard', 'section', 'my_planner'] });
         showToast(res.message || 'Added to your plan');
       })
       .catch((e: unknown) => {

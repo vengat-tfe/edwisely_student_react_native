@@ -1,13 +1,19 @@
 // Results phase of the runner — prototype ExamResults: gradient hero (score ring),
 // 5 tabs (Overview · Topics · Bloom's · Time · Review) powered entirely by
 // GET /adaptive/getQuizAnalysis, plus the catch-up hint from GET /getWeakTopics.
-import { useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { Image, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Line, Polyline } from 'react-native-svg';
 
 import { isRichContent, RichText } from '@modules/assessments';
-import { ErrorState, Loader, Touchable } from '@core/components';
+import {
+  ErrorState,
+  Loader,
+  prefetchHtmlImageRatios,
+  prefetchImageUrl,
+  Touchable,
+} from '@core/components';
 
 import {
   Bar,
@@ -18,6 +24,7 @@ import {
   SecHead,
   StatCells,
 } from '../components';
+import { QuestionContent } from '../components/QuestionContent';
 import { StartConfirmSheet } from '../components/StartConfirmSheet';
 import { Icon } from '../Icons';
 import { useQuizAnalysis, useWeakTopics } from '../hooks/usePracticeTests';
@@ -30,6 +37,7 @@ import {
   inkOn,
   ST,
   T,
+  TONE,
   TONE2,
   type Tone,
 } from '../theme';
@@ -420,16 +428,46 @@ const TimeTab = ({ a, tone }: { a: QuizAnalysis; tone: Tone }): JSX.Element => {
 };
 
 // ── Review ────────────────────────────────────────────────────────────────────
-const ReviewCard = ({ r, tone }: { r: ReviewQuestion; tone: Tone }): JSX.Element => {
+// memo: `open` lives per-card, but any parent re-render (tab switch, refetch) would otherwise
+// re-render all 15 cards — re-parsing every expanded question's HTML and remounting its images.
+// `r` is a stable object off the query cache and `tone` is a module constant, so a shallow
+// compare is enough.
+const ReviewCard = memo(function ReviewCard({
+  r,
+  tone,
+  prewarmDelay,
+}: {
+  r: ReviewQuestion;
+  tone: Tone;
+  prewarmDelay: number;
+}) {
   const [open, setOpen] = useState(false);
+  // Keep-alive: once a card's body has mounted it STAYS mounted and is only hidden on collapse
+  // (display:'none' drops it from layout, so the collapsed card is still just the header). The
+  // expensive work — HTML parse, image decode, the code editor's syntax-highlight mount — happens
+  // once; every later open of the same question is instant with no re-cost.
+  const [everOpen, setEverOpen] = useState(false);
+  // Pre-warm: mount the body (hidden) a staggered beat after the Review tab appears, so the parse
+  // is already done before the user taps — this is what removes the FIRST-open delay (the images'
+  // bytes are separately prefetched in ReviewTab, so they decode fast once revealed). Staggered by
+  // card index so 15 bodies never mount in one frame. Runs off the interaction, on a results
+  // screen the user is reading, so it's invisible.
+  useEffect(() => {
+    const t = setTimeout(() => setEverOpen(true), prewarmDelay);
+    return () => clearTimeout(t);
+  }, [prewarmDelay]);
   const picked = selectedIdsOf(r.selected_option_id).map((v) => String(v));
   const ok = r.answer_status === 1;
   const skipped = r.answer_status === -1;
+  const toggle = (): void => {
+    setEverOpen(true);
+    setOpen((o) => !o);
+  };
   return (
     <View style={[styles.reviewCard, { borderColor: open ? `${tone.solid}55` : T.line }]}>
       <Touchable
         accessibilityLabel={`Question ${r.question_number}`}
-        onPress={() => setOpen((o) => !o)}
+        onPress={toggle}
         style={styles.reviewHead}
       >
         <View
@@ -460,11 +498,17 @@ const ReviewCard = ({ r, tone }: { r: ReviewQuestion; tone: Tone }): JSX.Element
           style={{ transform: [{ rotate: open ? '180deg' : '0deg' }], flexShrink: 0 }}
         />
       </Touchable>
-      {open ? (
-        <View style={styles.reviewBody}>
-          {isRichContent(r.question_text) ? (
-            <RichText value={r.question_text} color={T.ink} fontSize={13} />
-          ) : null}
+      {everOpen ? (
+        <View style={[styles.reviewBody, open ? null : styles.hiddenBody]}>
+          {/* QuestionContent covers all three cases — code block, rich HTML, and plain text. The
+              plain-text fallback matters: without it a question with no HTML/LaTeX rendered as
+              NOTHING here, leaving only the 1-line collapsed title. */}
+          <QuestionContent
+            value={r.question_text}
+            color={T.ink}
+            fontSize={13}
+            textStyle={styles.reviewQuestionText}
+          />
           {r.question_img ? (
             <Image source={{ uri: r.question_img }} style={styles.reviewImg} resizeMode="contain" />
           ) : null}
@@ -546,11 +590,19 @@ const ReviewCard = ({ r, tone }: { r: ReviewQuestion; tone: Tone }): JSX.Element
           )}
           {r.solution ? (
             <View style={styles.solutionBox}>
-              {isRichContent(r.solution) ? (
-                <RichText value={r.solution} color={T.muted} fontSize={12} />
-              ) : (
-                <Text style={styles.solutionText}>{r.solution}</Text>
-              )}
+              {/* Labelled like the web result page (💡 SOLUTION). Without it the block reads as
+                  more question body — especially now a code solution renders its own dark panel,
+                  which visually swallows the tinted box that used to be the only cue. */}
+              <View style={styles.solutionHead}>
+                <Icon.bulb size={12} color={TONE.solid} />
+                <Text style={styles.solutionLabel}>SOLUTION</Text>
+              </View>
+              <QuestionContent
+                value={r.solution}
+                color={T.muted}
+                fontSize={12}
+                textStyle={styles.solutionText}
+              />
             </View>
           ) : null}
           {r.solution_image ? (
@@ -562,6 +614,37 @@ const ReviewCard = ({ r, tone }: { r: ReviewQuestion; tone: Tone }): JSX.Element
           ) : null}
         </View>
       ) : null}
+    </View>
+  );
+});
+
+/** The Review list. Warms every question's image aspect ratios as soon as the tab is shown, so a
+ *  card that the user later expands already knows how tall its images are and opens at the right
+ *  height instead of settling once the bytes arrive. Runs in an effect (never during layout) and
+ *  is a no-op for questions with no images. */
+const ReviewTab = ({ review, tone }: { review: ReviewQuestion[]; tone: Tone }): JSX.Element => {
+  useEffect(() => {
+    for (const r of review) {
+      prefetchHtmlImageRatios(r.question_text);
+      prefetchHtmlImageRatios(r.solution);
+      // The standalone image fields aren't inside the HTML, so warm them directly.
+      prefetchImageUrl(r.question_img);
+      prefetchImageUrl(r.solution_image);
+      for (const o of r.options ?? []) prefetchImageUrl(o.option_img);
+    }
+  }, [review]);
+  return (
+    <View style={{ gap: 9 }}>
+      {review.map((r, i) => (
+        // Stagger the pre-warm by index (120ms apart) so the bodies mount over time, not in one
+        // frame. Capped so a long quiz doesn't push the last card's warm-up minutes out.
+        <ReviewCard
+          key={r.question_id}
+          r={r}
+          tone={tone}
+          prewarmDelay={200 + Math.min(i, 12) * 120}
+        />
+      ))}
     </View>
   );
 };
@@ -685,11 +768,7 @@ export const ResultsPhase = ({
               a.review.length === 0 ? (
                 <Text style={styles.emptyNote}>No questions to review.</Text>
               ) : (
-                <View style={{ gap: 9 }}>
-                  {a.review.map((r) => (
-                    <ReviewCard key={r.question_id} r={r} tone={tone} />
-                  ))}
-                </View>
+                <ReviewTab review={a.review} tone={tone} />
               )
             ) : null}
           </ScrollView>
@@ -901,6 +980,10 @@ const styles = StyleSheet.create({
   reviewTitle: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: T.ink },
   reviewMeta: { fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 2 },
   reviewBody: { paddingHorizontal: 14, paddingBottom: 13, gap: 6 },
+  // Kept mounted (keep-alive) but removed from layout while collapsed.
+  hiddenBody: { display: 'none' },
+  // Matches the fontSize the <RichText> branch renders the same question at (13).
+  reviewQuestionText: { fontSize: 13, color: T.ink, lineHeight: 20 },
   reviewImg: { width: '100%', height: 140, borderRadius: 9, backgroundColor: T.surfaceAlt },
   reviewOpt: {
     flexDirection: 'row',
@@ -920,6 +1003,13 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     paddingHorizontal: 11,
     marginTop: 2,
+  },
+  solutionHead: { flexDirection: 'row', alignItems: 'center', gap: 5, marginBottom: 6 },
+  solutionLabel: {
+    fontSize: 9.5,
+    fontFamily: FONTS.monoBold,
+    color: TONE.solid,
+    letterSpacing: 0.6,
   },
   solutionText: { fontSize: 12, color: T.muted, lineHeight: 19 },
   errorWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },

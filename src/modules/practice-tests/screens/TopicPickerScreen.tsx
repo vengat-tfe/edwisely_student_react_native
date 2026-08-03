@@ -239,7 +239,6 @@ export const TopicPickerScreen = (): JSX.Element => {
             const all = unitTopics(u);
             const exp = isOpen(ui);
             const selInUnit = all.filter((t) => sel.has(t.topic_id)).length;
-            const shownSelected = shown.filter((t) => sel.has(t.topic_id)).length;
             const allShownOn = shown.length > 0 && shown.every((t) => sel.has(t.topic_id));
             const someOn = selInUnit > 0;
             const big = all.length >= 12;
@@ -323,21 +322,6 @@ export const TopicPickerScreen = (): JSX.Element => {
                       <Text style={styles.emptyUnitText}>No topics available in this unit.</Text>
                     ) : (
                       <>
-                        <View style={styles.unitActions}>
-                          <Touchable
-                            accessibilityLabel={allShownOn ? 'Deselect all' : 'Select all'}
-                            onPress={() => setMany(shown, !allShownOn)}
-                            style={[styles.actionBtn, { backgroundColor: tone.soft }]}
-                          >
-                            <Text style={[styles.actionText, { color: tone.ink }]}>
-                              {allShownOn ? 'Deselect All' : 'Select All'}
-                              {ql ? ` ${shown.length}` : ''}
-                            </Text>
-                          </Touchable>
-                          <Text style={styles.actionCount}>
-                            {shownSelected}/{shown.length}
-                          </Text>
-                        </View>
                         <View style={{ gap: 7 }}>
                           {shown.map((t) => {
                             const on = sel.has(t.topic_id);
@@ -562,17 +546,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingBottom: 12,
   },
-  unitActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingTop: 2,
-    paddingHorizontal: 2,
-    paddingBottom: 9,
-  },
-  actionBtn: { borderRadius: 7, paddingVertical: 5, paddingHorizontal: 11 },
-  actionText: { fontSize: 11, fontFamily: FONTS.sansSemibold },
-  actionCount: { marginLeft: 'auto', fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft },
   emptyUnitText: {
     fontSize: 12.5,
     fontFamily: FONTS.sansMedium,
