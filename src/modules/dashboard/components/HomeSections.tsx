@@ -137,21 +137,17 @@ export const ChallengeSection = ({
         </View>
         {q.hasQuestion ? (
           <View style={styles.chCardBody}>
-            {q.badge || q.xp > 0 ? (
-              <View style={styles.chChipRow}>
-                {q.badge ? (
-                  <View style={styles.chDiffChip}>
-                    <Text style={styles.chDiffText}>{q.badge}</Text>
-                  </View>
-                ) : null}
-                {q.xp > 0 ? (
-                  <View style={styles.chXpChip}>
-                    <Icon.zap size={12} color={C.orange.solid} />
-                    <Text style={styles.chXpText}>+{q.xp} XP</Text>
-                  </View>
-                ) : null}
+            <View style={styles.chChipRow}>
+              {q.badge ? (
+                <View style={styles.chDiffChip}>
+                  <Text style={styles.chDiffText}>{q.badge}</Text>
+                </View>
+              ) : null}
+              <View style={styles.chXpChip}>
+                <Icon.zap size={12} color={C.orange.solid} />
+                <Text style={styles.chXpText}>+{q.xp} XP</Text>
               </View>
-            ) : null}
+            </View>
             <Text style={styles.chQuestion}>{q.title}</Text>
             <Touchable
               accessibilityLabel={q.answered ? 'Solved' : 'Solve now'}
