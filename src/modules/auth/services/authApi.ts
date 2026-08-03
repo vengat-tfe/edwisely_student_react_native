@@ -9,6 +9,7 @@
 // "decryption failed". A fixed boundary is safe: our values are alphanumeric or
 // base64 and never contain it.
 import { api } from '@core/api';
+import { env } from '@core/config/env';
 import { encryptRSA } from '@core/security';
 
 import type {
@@ -22,6 +23,9 @@ import type {
 
 const BOUNDARY = '----EdwiselyFormBoundary7MA4YWxkTrZu0gW';
 const FORM_HEADERS = { 'Content-Type': `multipart/form-data; boundary=${BOUNDARY}` };
+// Scopes the backend's login lookup to this brand's college(s) — required since
+// the backend started rejecting studentLogin/sendOtp/resetPassword without it.
+const collegeIdField = (): string => env.collegeIds.join(',');
 
 const form = (fields: Record<string, string>): string =>
   `${Object.entries(fields)
@@ -43,6 +47,7 @@ export const authApi = {
         user_name_type: userNameType,
         op_type: String(opType),
         device_type: deviceType,
+        college_id: collegeIdField(),
       }),
       { headers: FORM_HEADERS },
     ),
@@ -59,6 +64,7 @@ export const authApi = {
       user_name: userName,
       user_name_type: userNameType,
       login_type: String(loginType),
+      college_id: collegeIdField(),
     };
     if (otp) fields.otp = encryptRSA(otp);
     if (password) fields.password = encryptRSA(password);
@@ -77,6 +83,7 @@ export const authApi = {
         user_name: userName,
         user_name_type: userNameType,
         password: encryptRSA(password),
+        college_id: collegeIdField(),
       }),
       { headers: FORM_HEADERS },
     ),

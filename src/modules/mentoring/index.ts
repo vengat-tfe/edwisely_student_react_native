@@ -13,4 +13,7 @@ const mentoringModule = defineModule({
 export default mentoringModule;
 
 // Public types other layers are allowed to use:
-export type { MentoringStackParamList } from './types';
+export type { MentoringStackParamList, MentoringCalendarEvent } from './types';
+
+// Used by the Timetable module to merge mentor meetings into its weekly view.
+export { useMentoringCalendarEvents } from './hooks/useMentoring';

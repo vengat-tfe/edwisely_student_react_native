@@ -263,7 +263,7 @@ export const MeetingCard = ({
           ) : null}
           {!requested ? (
             <Touchable
-              accessibilityLabel="Calendar"
+              accessibilityLabel={meeting.addedToCalendar ? 'Remove from calendar' : 'Calendar'}
               onPress={() => onCalendar?.(meeting)}
               style={[
                 styles.footerBtn,
@@ -271,8 +271,19 @@ export const MeetingCard = ({
                 online ? { flex: undefined } : { flex: 1 },
               ]}
             >
-              <Icon.calendar size={13} color={T.ink} />
-              <Text style={[styles.footerBtnText, { color: T.ink }]}>Calendar</Text>
+              {meeting.addedToCalendar ? (
+                <Icon.check size={13} color={ST.success} />
+              ) : (
+                <Icon.calendar size={13} color={T.ink} />
+              )}
+              <Text
+                style={[
+                  styles.footerBtnText,
+                  { color: meeting.addedToCalendar ? ST.success : T.ink },
+                ]}
+              >
+                {meeting.addedToCalendar ? 'Added' : 'Calendar'}
+              </Text>
             </Touchable>
           ) : null}
           {!requested && onReschedule ? (

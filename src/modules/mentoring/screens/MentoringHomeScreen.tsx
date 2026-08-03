@@ -1,6 +1,6 @@
 // Mentoring hub — 1:1 with the prototype's MentoringHub() (+ its App() sheet wiring).
 import { useState } from 'react';
-import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -16,6 +16,7 @@ import {
   Chip,
   Header,
   Icon,
+  inputStyle,
   MentorCard,
   MentorHistorySheet,
   MeetingCard,
@@ -28,6 +29,7 @@ import {
 } from '../components';
 import {
   useAckNudge,
+  useAddMeetingToCalendar,
   useAddTaskUpdate,
   useGrowth,
   useMarkTaskDone,
@@ -37,6 +39,7 @@ import {
   useMentoringFeed,
   useMentoringMeetings,
   useMentoringTasks,
+  useRemoveMeetingFromCalendar,
   useRequestMeeting,
   useRescheduleMeeting,
   useSubmitTask,
@@ -45,6 +48,7 @@ import {
 import { C, FONTS, ST, T, feedMeta } from '../theme';
 import type {
   FeedItem,
+  FeedKind,
   GrowthSummary,
   Meeting,
   MentorProfile,
@@ -86,6 +90,8 @@ export const MentoringHomeScreen = (): JSX.Element => {
   const requestMeeting = useRequestMeeting();
   const rescheduleMeeting = useRescheduleMeeting();
   const ackNudge = useAckNudge();
+  const addToCalendar = useAddMeetingToCalendar();
+  const removeFromCalendar = useRemoveMeetingFromCalendar();
 
   const [tab, setTab] = useState<TabKey>('overview');
   const [histOpen, setHistOpen] = useState(false);
@@ -96,14 +102,16 @@ export const MentoringHomeScreen = (): JSX.Element => {
   const [requestOpen, setRequestOpen] = useState(false);
   const [rescheduleMt, setRescheduleMt] = useState<Meeting | null>(null);
 
+  // `!== undefined` (not truthy) because growth legitimately resolves to `null`
+  // once loaded (no insight generated yet) — that's a loaded state, not pending.
   const ready =
-    mentorQ.data &&
-    historyQ.data &&
-    slotsQ.data &&
-    tasksQ.data &&
-    meetingsQ.data &&
-    feedQ.data &&
-    growthQ.data;
+    mentorQ.data !== undefined &&
+    historyQ.data !== undefined &&
+    slotsQ.data !== undefined &&
+    tasksQ.data !== undefined &&
+    meetingsQ.data !== undefined &&
+    feedQ.data !== undefined &&
+    growthQ.data !== undefined;
 
   // Not having a mentor assigned yet is a normal state for some students, not a
   // crash — give it its own friendly screen instead of the generic error state.
@@ -177,14 +185,20 @@ export const MentoringHomeScreen = (): JSX.Element => {
     (t: MentoringTask) => taskTerm === 'all' || t.term === taskTerm,
   );
   const inTerm = (m: Meeting): boolean => term === 'all' || m.term === term;
+  // 'ongoing' (mentor started the meeting) counts as upcoming, not history — it's
+  // still in progress, not done/cancelled.
   const upcoming = meetings.filter(
-    (m: Meeting) => m.status === 'scheduled' || m.status === 'requested',
+    (m: Meeting) => m.status === 'scheduled' || m.status === 'requested' || m.status === 'ongoing',
   );
   const pastAll = meetings.filter(
     (m: Meeting) => (m.status === 'done' || m.status === 'cancelled') && inTerm(m),
   );
   const historyMeetings = pastAll.filter((m: Meeting) => mtype === 'all' || m.mode === mtype);
-  const nextMeeting = meetings.find((m: Meeting) => m.status === 'scheduled');
+  // An ongoing meeting is the most urgent "up next" card, so it wins over a merely
+  // scheduled one.
+  const nextMeeting =
+    meetings.find((m: Meeting) => m.status === 'ongoing') ??
+    meetings.find((m: Meeting) => m.status === 'scheduled');
   const unreadFeed = feed.filter((f: FeedItem) => f.kind === 'nudge' && !f.ack).length;
   const lastChange = history[0];
   const openTask = openTaskId
@@ -249,17 +263,32 @@ export const MentoringHomeScreen = (): JSX.Element => {
     Linking.openURL(m.joinLink).catch(() => showToast('Could not open the meeting link'));
   };
   const handleCalendar = (m: Meeting): void => {
+    if (m.addedToCalendar) {
+      removeFromCalendar.mutate(m.id, {
+        onSuccess: () => showToast('Removed from calendar'),
+        onError: () => showToast('Could not remove from calendar'),
+      });
+      return;
+    }
     if (!m.startsAt) {
       showToast('No exact time set yet — ask your mentor to confirm a time first');
       return;
     }
-    addToDeviceCalendar({
-      title: m.title,
-      start: new Date(m.startsAt),
-      durationMinutes: 30,
-      location: m.where,
-      description: m.agenda,
-    }).catch(() => showToast('Could not add to calendar'));
+    addToCalendar.mutate(m.id, {
+      onSuccess: () => {
+        showToast('Added to calendar');
+        // Best-effort native export (share sheet) — the in-app flag above is
+        // what actually drives the Timetable view, so a failure here is silent.
+        addToDeviceCalendar({
+          title: m.title,
+          start: new Date(m.startsAt!),
+          durationMinutes: 30,
+          location: m.where,
+          description: m.agenda,
+        }).catch(() => undefined);
+      },
+      onError: () => showToast('Could not add to calendar'),
+    });
   };
   return (
     <View style={styles.root}>
@@ -299,6 +328,7 @@ export const MentoringHomeScreen = (): JSX.Element => {
             mentor={mentor}
             open={open}
             nextMeeting={nextMeeting}
+            growth={growth}
             feed={feed}
             unreadFeed={unreadFeed}
             lastChangeWhen={lastChange?.when}
@@ -386,6 +416,7 @@ const OverviewTab = ({
   mentor,
   open,
   nextMeeting,
+  growth,
   feed,
   unreadFeed,
   lastChangeWhen,
@@ -403,6 +434,7 @@ const OverviewTab = ({
   mentor: MentorProfile;
   open: MentoringTask[];
   nextMeeting?: Meeting;
+  growth: GrowthSummary | null;
   feed: FeedItem[];
   unreadFeed: number;
   lastChangeWhen?: string;
@@ -417,6 +449,9 @@ const OverviewTab = ({
   onOpenHistory: () => void;
   onAck: (id: string) => void;
 }): JSX.Element => {
+  const [feedQuery, setFeedQuery] = useState('');
+  const [feedKind, setFeedKind] = useState<'all' | FeedKind>('all');
+
   const stats = [
     { v: open.length, l: 'open to-dos', Ic: Icon.flag, tone: C.plum },
     {
@@ -426,7 +461,16 @@ const OverviewTab = ({
       tone: C.lilac,
     },
     { v: unreadFeed, l: 'new nudges', Ic: Icon.bell, tone: C.plum },
+    { v: growth?.readinessLabel ?? '—', l: 'mentoring health', Ic: Icon.trend, tone: C.lilac },
   ];
+
+  const feedKinds = Array.from(new Set(feed.map((f) => f.kind)));
+  const filteredFeed = feed.filter((f) => {
+    const matchesKind = feedKind === 'all' || f.kind === feedKind;
+    const q = feedQuery.trim().toLowerCase();
+    const matchesQuery = !q || f.text.toLowerCase().includes(q);
+    return matchesKind && matchesQuery;
+  });
 
   return (
     <View style={{ gap: 18 }}>
@@ -489,58 +533,109 @@ const OverviewTab = ({
 
       <View>
         <SubHead label={`From Dr. ${mentor.last}`} />
-        <View style={{ gap: 9 }}>
-          {feed.map((f) => {
-            const meta = feedMeta(f.kind);
-            const FI = Icon[meta.icon];
-            const isNudge = f.kind === 'nudge';
-            const clickable = f.kind === 'mentor';
-            return (
-              <Card
-                key={f.id}
-                onPress={clickable ? onOpenHistory : undefined}
-                style={[
-                  styles.feedCard,
-                  { borderColor: isNudge && !f.ack ? `${meta.tone.solid}40` : T.line },
-                ]}
-              >
-                <View style={styles.feedIcon}>
-                  <FI size={15} color="#fff" />
-                </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.feedText}>{f.text}</Text>
-                  <Text style={styles.feedWhen}>{f.when}</Text>
-                  {isNudge && !f.ack ? (
-                    <View style={styles.feedActions}>
-                      <Touchable
-                        accessibilityLabel="Got it"
-                        onPress={() => onAck(f.id)}
-                        style={styles.feedAckBtn}
-                      >
-                        <Icon.check size={12} color="#fff" />
-                        <Text style={styles.feedAckBtnText}>Got it</Text>
-                      </Touchable>
-                      <Touchable
-                        accessibilityLabel="Reply"
-                        onPress={onMessage}
-                        style={styles.feedReplyBtn}
-                      >
-                        <Text style={styles.feedReplyBtnText}>Reply</Text>
-                      </Touchable>
-                    </View>
-                  ) : null}
-                  {isNudge && f.ack ? (
-                    <View style={styles.feedAcked}>
-                      <Icon.check size={12} color={ST.success} />
-                      <Text style={styles.feedAckedText}>Acknowledged</Text>
-                    </View>
-                  ) : null}
-                </View>
-                {clickable ? <Icon.chevronRight size={15} color={T.mutedSoft} /> : null}
-              </Card>
-            );
-          })}
-        </View>
+        <TextInput
+          value={feedQuery}
+          onChangeText={setFeedQuery}
+          placeholder="Search activity…"
+          placeholderTextColor={T.mutedSoft}
+          style={[inputStyle, { marginBottom: 9 }]}
+        />
+        {feedKinds.length > 1 ? (
+          <View style={styles.chipsRow}>
+            {(['all', ...feedKinds] as const).map((k) => {
+              const on = feedKind === k;
+              return (
+                <Touchable
+                  key={k}
+                  accessibilityLabel={k}
+                  onPress={() => setFeedKind(k)}
+                  style={[
+                    styles.termChip,
+                    {
+                      borderColor: on ? C.plum.solid : T.line,
+                      backgroundColor: on ? C.plum.soft : T.surface,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.termChipText,
+                      {
+                        color: on ? C.plum.ink : T.muted,
+                        fontFamily: on ? FONTS.sansBold : FONTS.sansMedium,
+                        textTransform: 'capitalize',
+                      },
+                    ]}
+                  >
+                    {k}
+                  </Text>
+                </Touchable>
+              );
+            })}
+          </View>
+        ) : null}
+        {filteredFeed.length === 0 ? (
+          <Card style={styles.emptyCard}>
+            <Text style={styles.emptyText}>
+              {feed.length === 0
+                ? 'No activity recorded yet.'
+                : 'No activity matches your search or filter.'}
+            </Text>
+          </Card>
+        ) : (
+          <View style={{ gap: 9 }}>
+            {filteredFeed.map((f) => {
+              const meta = feedMeta(f.kind);
+              const FI = Icon[meta.icon];
+              const isNudge = f.kind === 'nudge';
+              const clickable = f.kind === 'mentor';
+              return (
+                <Card
+                  key={f.id}
+                  onPress={clickable ? onOpenHistory : undefined}
+                  style={[
+                    styles.feedCard,
+                    { borderColor: isNudge && !f.ack ? `${meta.tone.solid}40` : T.line },
+                  ]}
+                >
+                  <View style={styles.feedIcon}>
+                    <FI size={15} color="#fff" />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.feedText}>{f.text}</Text>
+                    <Text style={styles.feedWhen}>{f.when}</Text>
+                    {isNudge && !f.ack ? (
+                      <View style={styles.feedActions}>
+                        <Touchable
+                          accessibilityLabel="Got it"
+                          onPress={() => onAck(f.id)}
+                          style={styles.feedAckBtn}
+                        >
+                          <Icon.check size={12} color="#fff" />
+                          <Text style={styles.feedAckBtnText}>Got it</Text>
+                        </Touchable>
+                        <Touchable
+                          accessibilityLabel="Reply"
+                          onPress={onMessage}
+                          style={styles.feedReplyBtn}
+                        >
+                          <Text style={styles.feedReplyBtnText}>Reply</Text>
+                        </Touchable>
+                      </View>
+                    ) : null}
+                    {isNudge && f.ack ? (
+                      <View style={styles.feedAcked}>
+                        <Icon.check size={12} color={ST.success} />
+                        <Text style={styles.feedAckedText}>Acknowledged</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  {clickable ? <Icon.chevronRight size={15} color={T.mutedSoft} /> : null}
+                </Card>
+              );
+            })}
+          </View>
+        )}
       </View>
     </View>
   );
@@ -796,101 +891,130 @@ const MeetingsTab = ({
 );
 
 // ── Growth tab ──────────────────────────────────────────────────────
-const GrowthTab = ({ growth }: { growth: GrowthSummary }): JSX.Element => (
-  <View style={{ gap: 18 }}>
-    <Text style={styles.introText}>
-      A supportive read from your mentor — to guide your next steps, never to rank you.
-    </Text>
-
-    {growth.narrative || growth.readinessLabel ? (
-      <Card style={styles.focusRow}>
-        <View style={{ flex: 1, gap: 4 }}>
-          {growth.readinessLabel ? (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Chip
-                bg={
-                  growth.state === 'at_risk'
-                    ? ST.dangerSoft
-                    : growth.state === 'thriving'
-                      ? ST.successSoft
-                      : ST.infoSoft
-                }
-                color={
-                  growth.state === 'at_risk'
-                    ? ST.danger
-                    : growth.state === 'thriving'
-                      ? ST.success
-                      : ST.info
-                }
-              >
-                {growth.readinessLabel}
-              </Chip>
-              {growth.health != null ? (
-                <Text style={{ fontSize: 11, color: T.muted }}>{growth.health}/10</Text>
-              ) : null}
-            </View>
-          ) : null}
-          {growth.narrative ? <Text style={styles.focusText}>{growth.narrative}</Text> : null}
-        </View>
-      </Card>
-    ) : null}
-
-    {[
-      {
-        label: 'Your strengths',
-        items: growth.strengths,
-        tone: ST.success,
-        soft: ST.successSoft,
-        Ic: Icon.star,
-        emptyLabel: 'No strengths recorded yet — check back after your next assessment.',
-      },
-      {
-        label: 'Areas to grow',
-        items: growth.grow,
-        tone: ST.warning,
-        soft: ST.warningSoft,
-        Ic: Icon.trend,
-        emptyLabel: 'Nothing flagged to work on right now.',
-      },
-      {
-        label: 'Opportunities for you',
-        items: growth.opportunities,
-        tone: ST.info,
-        soft: ST.infoSoft,
-        Ic: Icon.sparkles,
-        emptyLabel: 'No opportunities surfaced yet.',
-      },
-      {
-        label: 'Challenges to watch',
-        items: growth.challenges,
-        tone: ST.danger,
-        soft: ST.dangerSoft,
-        Ic: Icon.shield,
-        emptyLabel: 'No challenges flagged right now.',
-      },
-    ].map((sec, i) => (
-      <View key={i}>
-        <SubHead label={sec.label} />
-        <Card style={styles.listCard}>
-          {sec.items.length === 0 ? (
-            <Text style={styles.emptyGrowthText}>{sec.emptyLabel}</Text>
-          ) : (
-            <View style={{ gap: 9 }}>
-              {sec.items.map((x, j) => (
-                <View key={j} style={styles.listRow}>
-                  <View style={[styles.listIcon, { backgroundColor: sec.soft }]}>
-                    <sec.Ic size={12} color={sec.tone} />
-                  </View>
-                  <Text style={styles.listText}>{x}</Text>
-                </View>
-              ))}
-            </View>
-          )}
+const GrowthTab = ({ growth }: { growth: GrowthSummary | null }): JSX.Element => {
+  if (!growth) {
+    return (
+      <View style={{ gap: 18 }}>
+        <Text style={styles.introText}>
+          A supportive read from your mentor — to guide your next steps, never to rank you.
+        </Text>
+        <Card style={styles.emptyCard}>
+          <Text style={styles.emptyText}>
+            No growth insight generated yet. Check back after your mentor&apos;s next review.
+          </Text>
         </Card>
       </View>
-    ))}
-  </View>
-);
+    );
+  }
+
+  return (
+    <View style={{ gap: 18 }}>
+      <Text style={styles.introText}>
+        A supportive read from your mentor — to guide your next steps, never to rank you.
+      </Text>
+
+      {growth.narrative || growth.readinessLabel ? (
+        <Card style={styles.focusRow}>
+          <View style={{ flex: 1, gap: 4 }}>
+            {growth.readinessLabel ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Chip
+                  bg={
+                    growth.state === 'at_risk'
+                      ? ST.dangerSoft
+                      : growth.state === 'thriving'
+                        ? ST.successSoft
+                        : ST.infoSoft
+                  }
+                  color={
+                    growth.state === 'at_risk'
+                      ? ST.danger
+                      : growth.state === 'thriving'
+                        ? ST.success
+                        : ST.info
+                  }
+                >
+                  {growth.readinessLabel}
+                </Chip>
+                {growth.health != null ? (
+                  <Text style={{ fontSize: 11, color: T.muted }}>{growth.health}/10</Text>
+                ) : null}
+                {growth.healthDelta != null ? (
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontFamily: FONTS.sansBold,
+                      color: growth.healthDelta >= 0 ? ST.success : ST.danger,
+                    }}
+                  >
+                    {growth.healthDelta >= 0 ? `+${growth.healthDelta}` : growth.healthDelta}{' '}
+                    recently
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+            {growth.narrative ? <Text style={styles.focusText}>{growth.narrative}</Text> : null}
+          </View>
+        </Card>
+      ) : null}
+
+      {[
+        {
+          label: 'Your strengths',
+          items: growth.strengths,
+          tone: ST.success,
+          soft: ST.successSoft,
+          Ic: Icon.star,
+          emptyLabel: 'No strengths recorded yet — check back after your next assessment.',
+        },
+        {
+          label: 'Areas to grow',
+          items: growth.grow,
+          tone: ST.warning,
+          soft: ST.warningSoft,
+          Ic: Icon.trend,
+          emptyLabel: 'Nothing flagged to work on right now.',
+        },
+        {
+          label: 'Opportunities for you',
+          items: growth.opportunities,
+          tone: ST.info,
+          soft: ST.infoSoft,
+          Ic: Icon.sparkles,
+          emptyLabel: 'No opportunities surfaced yet.',
+        },
+        {
+          label: 'Challenges to watch',
+          items: growth.challenges,
+          tone: ST.danger,
+          soft: ST.dangerSoft,
+          Ic: Icon.shield,
+          emptyLabel: 'No challenges flagged right now.',
+        },
+      ].map((sec, i) => (
+        <View key={i}>
+          <SubHead label={sec.label} />
+          <Card style={styles.listCard}>
+            {sec.items.length === 0 ? (
+              <Text style={styles.emptyGrowthText}>{sec.emptyLabel}</Text>
+            ) : (
+              <View style={{ gap: 9 }}>
+                {sec.items.map((x, j) => (
+                  <View key={j} style={styles.listRow}>
+                    <View style={[styles.listIcon, { backgroundColor: sec.soft }]}>
+                      <sec.Ic size={12} color={sec.tone} />
+                    </View>
+                    <Text style={styles.listText}>{x}</Text>
+                  </View>
+                ))}
+              </View>
+            )}
+          </Card>
+        </View>
+      ))}
+    </View>
+  );
+};
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: T.bg },

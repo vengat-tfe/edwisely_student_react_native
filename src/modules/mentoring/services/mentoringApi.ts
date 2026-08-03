@@ -2,10 +2,6 @@
 // host as auth, default `api` client). Keep every exported function's name/return
 // type identical to the fake API this replaced, so hooks/screens never change (see
 // ADDING_A_FEATURE.md → "No API yet?").
-//
-// GROWTH's placement-specific fields (readiness/target/applications/offer/focus)
-// stay static — the backend only supplies the SWOC-based strengths/weaknesses/
-// opportunities.
 import { api } from '@core/api';
 
 import type { PickedFile } from '../pickers';
@@ -14,6 +10,7 @@ import type {
   FeedItem,
   Meeting,
   MentorHistoryEntry,
+  MentoringCalendarEvent,
   MentorProfile,
   MentorSlotDay,
   MentoringTask,
@@ -139,8 +136,19 @@ interface MeetingDTO {
   notes: string | null;
   outcome: string | null;
   starts_at: string | null;
+  added_to_calendar: boolean;
   action_item_count: number;
   action_items?: { id: number; text: string }[];
+}
+interface CalendarEventDTO {
+  // Backend sends this as a string (`str(r.id)`), unlike every other id field here.
+  id: string;
+  title: string;
+  date: string;
+  start_time: string;
+  end_time: string;
+  location: string | null;
+  join_link: string | null;
 }
 interface FeedItemDTO {
   id: number;
@@ -266,6 +274,7 @@ const mapMeeting = (m: MeetingDTO): Meeting => ({
   joinLink: m.join_link ?? undefined,
   platform: (m.platform as Meeting['platform']) ?? undefined,
   startsAt: m.starts_at ?? undefined,
+  addedToCalendar: Boolean(m.added_to_calendar),
   status: m.status as Meeting['status'],
   term: m.academic_year_id != null ? String(m.academic_year_id) : undefined,
   rescheduledFrom: m.rescheduled_from ?? undefined,
@@ -294,12 +303,15 @@ const mapChatMessage = (m: ChatMessageDTO): ChatMessage => ({
   when: timeAgo(m.created_at),
 });
 
-const STATIC_GROWTH: GrowthSummary = {
-  strengths: ['Strong DSA fundamentals', 'Consistent academic record', 'Active in coding clubs'],
-  grow: ['Speaking up in group discussions', 'More system-design practice'],
-  opportunities: ['Eligible for GSoC this cycle', 'Eligible for tier-1 placement drives'],
-  challenges: [],
-};
+const mapCalendarEvent = (e: CalendarEventDTO): MentoringCalendarEvent => ({
+  id: String(e.id),
+  title: e.title,
+  date: e.date,
+  startTime: e.start_time,
+  endTime: e.end_time,
+  location: e.location ?? undefined,
+  joinLink: e.join_link ?? undefined,
+});
 
 export const TERMS: Term[] = [
   { id: 'all', label: 'All terms' },
@@ -310,7 +322,6 @@ export const TERMS: Term[] = [
 export const slotLabel = (sel: SlotSelection | null): string =>
   !sel ? '' : sel.mode === 'slot' ? `${sel.day} · ${sel.time}` : sel.window;
 
-// In-memory store backing the still-fake submitTask (see header comment).
 export const mentoringApi = {
   getMentor: (): Promise<MentorProfile> =>
     api.get<Envelope<MentorDTO>>('/studentMentoring/mentor').then((res) => mapMentor(res.data)),
@@ -356,14 +367,13 @@ export const mentoringApi = {
       .get<Envelope<FeedItemDTO[]>>('/studentMentoring/feed')
       .then((res) => (res.data ?? []).map(mapFeedItem)),
 
-  getGrowth: (): Promise<GrowthSummary> =>
+  // Returns null when no insight has been generated yet for this student —
+  // callers must render an honest empty state rather than papering over it
+  // with placeholder copy that would look like a real mentor assessment.
+  getGrowth: (): Promise<GrowthSummary | null> =>
     api.get<Envelope<GrowthDTO | null>>('/studentMentoring/growth').then((res) => {
       const dto = res.data;
-      // No insight generated yet for this student — only THEN fall back to
-      // placeholder copy. Once a real insight exists, always show it as-is
-      // (including genuinely-empty quadrants) rather than papering over it
-      // with static text that would look like a real mentor assessment.
-      if (!dto) return STATIC_GROWTH;
+      if (!dto) return null;
       return {
         strengths: dto.strengths,
         grow: dto.weaknesses,
@@ -443,4 +453,21 @@ export const mentoringApi = {
     await api.post(`/studentMentoring/feed/${Number(id)}/ack`);
     return { id, kind: 'nudge', when: nowLabel, text: '', ack: true };
   },
+
+  addMeetingToCalendar: async (id: string): Promise<void> => {
+    await api.post(`/studentMentoring/meetings/${Number(id)}/calendar`);
+  },
+
+  removeMeetingFromCalendar: async (id: string): Promise<void> => {
+    await api.delete(`/studentMentoring/meetings/${Number(id)}/calendar`);
+  },
+
+  // Meetings this student has added to their calendar, in range — powers the
+  // Timetable module's merged weekly view (capped at 90 days by the backend).
+  getCalendarEvents: (startDate: string, endDate: string): Promise<MentoringCalendarEvent[]> =>
+    api
+      .get<Envelope<CalendarEventDTO[]>>('/studentMentoring/meetings/calendar', {
+        params: { start_date: startDate, end_date: endDate },
+      })
+      .then((res) => (res.data ?? []).map(mapCalendarEvent)),
 };

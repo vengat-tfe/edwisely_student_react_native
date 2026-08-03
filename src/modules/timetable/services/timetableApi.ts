@@ -33,8 +33,9 @@ const addDays = (d: Date, n: number): Date => {
 /** Monday=0 … Sunday=6 */
 const monDow = (d: Date): number => (d.getDay() + 6) % 7;
 
-/** Monday + Saturday (YYYY-MM-DD) for a week offset (0 = this week, −1 = prev). */
-const weekRange = (week: number): { start_date: string; end_date: string } => {
+/** Monday + Saturday (YYYY-MM-DD) for a week offset (0 = this week, −1 = prev).
+ * Exported so useTimetable can request the same range for mentoring events. */
+export const weekRange = (week: number): { start_date: string; end_date: string } => {
   const today = startOfDay(new Date());
   const monday = addDays(today, -monDow(today) + week * 7);
   return { start_date: iso(monday), end_date: iso(addDays(monday, 5)) };
@@ -108,6 +109,7 @@ const mapDay = (d: TimetableDayDTO): DayVM => {
     displayText: d?.display_text ?? '',
     classCount: (d?.lecture_hours ?? []).length,
     slots: toSlots(d?.lecture_hours ?? []),
+    meetings: [],
   };
 };
 

@@ -109,3 +109,37 @@ export const useAckNudge = () => {
     onSuccess: () => qc.invalidateQueries({ queryKey: mentoringKeys.feed() }),
   });
 };
+
+// Meetings the student has added to their calendar, in a date range — powers
+// the Timetable module's merged weekly view (via the public barrel).
+export const useMentoringCalendarEvents = (startDate: string, endDate: string) =>
+  useQuery({
+    queryKey: [...mentoringKeys.all, 'calendarEvents', startDate, endDate] as const,
+    queryFn: () => mentoringApi.getCalendarEvents(startDate, endDate),
+    enabled: Boolean(startDate) && Boolean(endDate),
+  });
+
+// Both invalidate the whole mentoring cache (meetings + calendarEvents) plus
+// the Timetable module's cache, since toggling this flag changes what shows
+// up in both the Meetings tab and the merged weekly Timetable view.
+export const useAddMeetingToCalendar = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => mentoringApi.addMeetingToCalendar(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: mentoringKeys.all });
+      qc.invalidateQueries({ queryKey: ['timetable'] });
+    },
+  });
+};
+
+export const useRemoveMeetingFromCalendar = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => mentoringApi.removeMeetingFromCalendar(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: mentoringKeys.all });
+      qc.invalidateQueries({ queryKey: ['timetable'] });
+    },
+  });
+};

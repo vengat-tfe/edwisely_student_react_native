@@ -124,6 +124,20 @@ export interface Meeting {
   cancelReason?: string;
   withWhom?: string;
   summary?: string;
+  /** Whether this student has opted this meeting into their in-app calendar. */
+  addedToCalendar?: boolean;
+}
+
+/** A meeting the student added to their calendar — used to merge mentoring
+ * meetings into the Timetable module's weekly view. */
+export interface MentoringCalendarEvent {
+  id: string;
+  title: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  location?: string;
+  joinLink?: string;
 }
 
 export type FeedKind =

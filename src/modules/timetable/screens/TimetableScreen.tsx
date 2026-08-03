@@ -4,7 +4,15 @@
 // time form ONE step-indicator dot with stacked cards. Live lecture (is_active) →
 // green "Live" pill + darker dot. Skeleton on first load; keepPreviousData on switch.
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Animated,
+  Linking,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -283,6 +291,36 @@ export const TimetableScreen = (): JSX.Element => {
                     ))}
                   </View>
                 )}
+
+                {curDay.meetings.length > 0 ? (
+                  <View style={styles.meetingsSection}>
+                    <Text style={styles.meetingsHeading}>Mentor meetings</Text>
+                    {curDay.meetings.map((mt) => (
+                      <Touchable
+                        key={mt.id}
+                        accessibilityLabel={mt.title}
+                        onPress={() => {
+                          if (mt.joinLink) void Linking.openURL(mt.joinLink).catch(() => undefined);
+                        }}
+                        style={styles.meetingRow}
+                      >
+                        <View style={styles.meetingTile}>
+                          <Icon.calendar size={14} color={PRIMARY} />
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={styles.meetingTitle} numberOfLines={1}>
+                            {mt.title}
+                          </Text>
+                          <Text style={styles.meetingMeta}>
+                            {mt.startTime}–{mt.endTime}
+                            {mt.location ? ` · ${mt.location}` : ''}
+                          </Text>
+                        </View>
+                        {mt.joinLink ? <Icon.chevronRight size={14} color={T.mutedSoft} /> : null}
+                      </Touchable>
+                    ))}
+                  </View>
+                ) : null}
               </>
             ) : null}
           </ScrollView>
@@ -452,4 +490,35 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.4,
   },
+  meetingsSection: { marginTop: 20 },
+  meetingsHeading: {
+    fontFamily: FONTS.monoBold,
+    fontSize: 10.5,
+    color: T.mutedSoft,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 10,
+  },
+  meetingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    marginBottom: 9,
+  },
+  meetingTile: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    backgroundColor: `${PRIMARY}18`,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  meetingTitle: { fontFamily: FONTS.sansSemibold, fontSize: 13, color: T.ink },
+  meetingMeta: { fontFamily: FONTS.mono, fontSize: 10.5, color: T.muted, marginTop: 2 },
 });
