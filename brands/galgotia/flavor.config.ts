@@ -42,6 +42,7 @@ export const flavorConfig = defineFlavor({
     'activitywall',
     'live-interactive-teaching',
     'help',
+    'discussions',
     'practice-tests',
     'discussions',
     'stu-curiosity-assessment',
