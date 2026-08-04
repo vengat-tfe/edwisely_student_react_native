@@ -5,7 +5,7 @@
 import { apiFor } from '@core/api';
 import { env } from '@core/config/env';
 
-import type { ApiEnvelope, ImproveLogData, LogTab } from '../types';
+import type { ApiEnvelope, ImproveLogData, LogTab, TrackDetail } from '../types';
 
 // STUDENT remediation Lambda. The trailing stage (test/prod) is the single source in
 // environments.ts (env.environment.appEnvironment).
@@ -26,4 +26,12 @@ export const outcomesApi = {
         ApiEnvelope<ImproveLogData>
       >('/getImproveLog', tab === 'all' ? undefined : { params: { tab } })
       .then(unwrap),
+
+  /**
+   * GET /getTrack?track_id= — the linked track's step list for the log drawer
+   * ("TRACK PROGRESS" + the ticked steps, as on web). Same Lambda as the log, so
+   * it stays here rather than reaching into the catch-up module.
+   */
+  getTrack: (trackId: number): Promise<TrackDetail> =>
+    sc.get<ApiEnvelope<TrackDetail>>('/getTrack', { params: { track_id: trackId } }).then(unwrap),
 };

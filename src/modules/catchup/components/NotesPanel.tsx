@@ -49,9 +49,8 @@ export const NotesPanel = ({
       <View style={[styles.header, { paddingTop: 12 + insets.top }]}>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={[styles.eyebrow, { color: tone.ink }]}>My notes</Text>
-          <Text style={styles.sub} numberOfLines={1}>
-            {trackTitle}
-          </Text>
+          {/* Uncapped — same long track titles as the runner header. */}
+          <Text style={styles.sub}>{trackTitle}</Text>
         </View>
         <Touchable accessibilityLabel="Close notes" onPress={onClose} style={styles.iconBtn}>
           <Icon.x size={16} color={T.muted} />

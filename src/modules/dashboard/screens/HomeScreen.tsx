@@ -343,18 +343,32 @@ export const HomeScreen = (): JSX.Element => {
     });
   };
 
-  // Insight "Start catch-up" (dest 'improve') → build a catch-up track from the card's topics
-  // and open the runner (the catch-up screen runs POST /buildTrack then refreshes getTracks).
+  // Insight "Start catch-up" (dest 'improve') → open the catch-up topic picker PRE-SELECTED
+  // with the card's topics. Per the close-the-loop contract this is NOT an auto-build: the
+  // student confirms/edits, then the picker calls POST /buildTrack with `source_card_id` =
+  // this card, which links the card to the track it produced. The card then leaves the deck,
+  // so mark the section for the silent refetch on return.
   const openInsightImprove = (
     csm: number,
     topics: { code: string; name: string; type?: string }[],
+    cardId: number,
   ): void => {
+    pendingRef.current.add('insights_actions');
     (
       navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
     )?.navigate('catchup', {
       screen: 'CatchupHome',
-      params: { buildCsm: csm, buildTopics: topics },
+      params: { buildCsm: csm, buildTopics: topics, buildCardId: cardId },
     });
+  };
+
+  // Insight with mode:'resume' → a live catch-up track already covers this card's topics.
+  // Open that track directly instead of routing to a build (close-the-loop dedup).
+  const openInsightResume = (trackId: number): void => {
+    pendingRef.current.add('insights_actions');
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('catchup', { screen: 'TrackRunner', params: { trackId } });
   };
 
   // Insight "Start practice" (dest 'practice') → the Quizzes & tests hub with that subject
@@ -888,6 +902,7 @@ export const HomeScreen = (): JSX.Element => {
             deck={insightsQ.data}
             go={go}
             onImprove={openInsightImprove}
+            onResumeTrack={openInsightResume}
             onPractice={openInsightPractice}
             onInsights={openInsightInsights}
           />

@@ -40,7 +40,18 @@ interface RawInsightCard {
   csm?: number;
   evidence?: { label: string; value: string }[];
   action?: {
-    primary?: { label?: string; dest?: string; payload?: Record<string, unknown> } | null;
+    primary?: {
+      label?: string;
+      dest?: string;
+      payload?: Record<string, unknown>;
+      /**
+       * 'resume' + remediation_id when a live track already covers these topics.
+       * The id is typed loosely because some producers send it as a string — see
+       * `readResume`, which coerces it.
+       */
+      mode?: string;
+      remediation_id?: number | string;
+    } | null;
     alternates?: unknown[];
   } | null;
   acted?: boolean;
@@ -141,6 +152,34 @@ const INSIGHT_KIND: Record<string, InsightKind> = {
   opportunity: 'opportunity',
   good: 'good',
 };
+/**
+ * Resume tag on an insight action (close-the-loop): `mode:'resume'` + the id of the
+ * live track that already covers this card's topics.
+ *
+ * Read defensively. The contract documents these on `action.primary`, but the card
+ * producer also nests action data inside `primary.payload` (that's where `csm` and
+ * `topics` live), and ids come back as strings from some producers. Accepting every
+ * shape here means the resume flip can't be lost to a shape mismatch — a miss is
+ * only ever "the field wasn't sent", never "we looked in the wrong place".
+ */
+const readResume = (
+  p: NonNullable<NonNullable<RawInsightCard['action']>['primary']>,
+): { mode?: string; remediationId?: number } => {
+  const payload = (p.payload ?? {}) as Record<string, unknown>;
+  const mode = p.mode ?? (typeof payload.mode === 'string' ? payload.mode : undefined);
+  const rawId = p.remediation_id ?? payload.remediation_id ?? payload.remediationId;
+  const id =
+    typeof rawId === 'number'
+      ? rawId
+      : typeof rawId === 'string' && rawId.trim() !== ''
+        ? Number(rawId)
+        : NaN;
+  return {
+    ...(mode ? { mode } : null),
+    ...(Number.isFinite(id) ? { remediationId: id } : null),
+  };
+};
+
 const mapInsightCard = (r: RawInsightCard): Insight => {
   const p = r.action?.primary;
   return {
@@ -152,7 +191,14 @@ const mapInsightCard = (r: RawInsightCard): Insight => {
     isUrgent: r.is_urgent ?? false,
     isFresh: r.is_fresh ?? false,
     // label '' → no button (recognition card). Route by dest, not category.
-    action: p?.label ? { label: p.label, dest: p.dest ?? 'none', payload: p.payload ?? {} } : null,
+    action: p?.label
+      ? {
+          label: p.label,
+          dest: p.dest ?? 'none',
+          payload: p.payload ?? {},
+          ...readResume(p),
+        }
+      : null,
     evidence: r.evidence ?? [],
     acted: r.acted ?? false,
     planned: r.planned ?? false,

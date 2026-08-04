@@ -149,6 +149,11 @@ export const MiniQuiz = ({
     if (qi < total - 1) setQi(qi + 1);
     else setFinished(true);
   };
+  // Step back to re-read an earlier question (web parity). Committed answers stay
+  // locked and pre-revealed, so this is a read-back — it can never re-submit one.
+  const prev = (): void => {
+    if (qi > 0 && !committing) setQi(qi - 1);
+  };
   const complete = (): void => onComplete(score, total);
 
   // ── RESULT ──
@@ -327,22 +332,37 @@ export const MiniQuiz = ({
           </View>
         ) : null}
       </View>
-      {!isRevealed ? (
-        <PrimaryButton
-          label={committing ? 'Saving…' : 'Check answer'}
-          tone={tone}
-          onPress={check}
-          loading={committing}
-          disabled={chosen == null || readOnly}
-        />
-      ) : (
-        <PrimaryButton
-          label={qi < total - 1 ? 'Next question' : 'See results'}
-          rightIcon="arrowRight"
-          tone={tone}
-          onPress={next}
-        />
-      )}
+      <View style={styles.navRow}>
+        {qi > 0 ? (
+          <Touchable
+            accessibilityLabel="Previous question"
+            disabled={committing}
+            onPress={prev}
+            style={[styles.prevBtn, committing ? { opacity: 0.5 } : null]}
+          >
+            <Icon.chevronLeft size={14} color={T.muted} />
+            <Text style={styles.prevText}>Previous</Text>
+          </Touchable>
+        ) : null}
+        <View style={{ flex: 1 }}>
+          {!isRevealed ? (
+            <PrimaryButton
+              label={committing ? 'Saving…' : 'Check answer'}
+              tone={tone}
+              onPress={check}
+              loading={committing}
+              disabled={chosen == null || readOnly}
+            />
+          ) : (
+            <PrimaryButton
+              label={qi < total - 1 ? 'Next question' : 'See results'}
+              rightIcon="arrowRight"
+              tone={tone}
+              onPress={next}
+            />
+          )}
+        </View>
+      </View>
     </View>
   );
 };
@@ -381,6 +401,19 @@ const styles = StyleSheet.create({
   reviewQ: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: T.ink, lineHeight: 17 },
   reviewWrong: { fontSize: 11.5, color: ST.danger, lineHeight: 16 },
   reviewCorrect: { fontSize: 11.5, color: ST.success, lineHeight: 16 },
+  navRow: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  prevBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 46,
+    paddingHorizontal: 14,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  prevText: { fontSize: 13.5, fontFamily: FONTS.sansSemibold, color: T.muted },
   progRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   progLabel: { fontSize: 11, fontFamily: FONTS.monoBold },
   qCard: {

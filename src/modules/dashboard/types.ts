@@ -162,6 +162,13 @@ export interface InsightAction {
   label: string;
   dest: string;
   payload: Record<string, unknown>;
+  /**
+   * Resume-awareness (close-the-loop contract): `mode:'resume'` + `remediationId`
+   * mean a live catch-up track already covers this card's topics — open THAT track
+   * instead of building another. Absent on a normal card.
+   */
+  mode?: string;
+  remediationId?: number;
 }
 export interface InsightEvidence {
   label: string;
