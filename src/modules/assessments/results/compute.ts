@@ -30,8 +30,19 @@ export interface ObjComputed {
   median: number;
   slowestI: number;
   fastestI: number;
+  // Fastest / slowest question straight from the API `time` block (authoritative). `*Sec` is the
+  // time in seconds; `*Order` is the 1-based question number (0 when the API sent nothing). The
+  // `*I` indices above are kept for the chart / pace-note; the Time tiles read these instead, since
+  // perQ can be misaligned with the API's `order` (which caused the "undefineds" bug).
+  fastestSec: number;
+  fastestOrder: number;
+  slowestSec: number;
+  slowestOrder: number;
   maxPerQ: number;
   perQ: number[];
+  /** Question NUMBER (backend `order`) per bar, aligned with `perQ`/`status` — the Time chart's
+   *  x-axis label (was a plain 1-based index). */
+  orders: number[];
   ans: (number | null)[];
   penalty: number; // total negative marks (authoritative from the API results)
   status: number[]; // per-question answer_status: 1 correct · 0 wrong · -1 skipped
@@ -130,8 +141,15 @@ export const objComputed = (): ObjComputed => {
     median,
     slowestI,
     fastestI,
+    // Mock/demo path has no API `time` block → derive from perQ/index.
+    fastestSec: fastestI >= 0 ? (perQ[fastestI] ?? 0) : 0,
+    fastestOrder: fastestI >= 0 ? fastestI + 1 : 0,
+    slowestSec: slowestI >= 0 ? (perQ[slowestI] ?? 0) : 0,
+    slowestOrder: slowestI >= 0 ? slowestI + 1 : 0,
     maxPerQ,
     perQ,
+    // Mock/demo path has no server `order` → a simple 1-based sequence.
+    orders: A.questions.map((_, i) => i + 1),
     ans,
     penalty,
     status,

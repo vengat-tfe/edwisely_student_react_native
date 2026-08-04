@@ -63,6 +63,21 @@ export const useProctoring = (
   // True while a TRUSTED in-app interaction (camera / file picker) is running, so
   // the AppState background it causes isn't flagged as a tab switch.
   const trusted = useRef(false);
+  // Kiosk-prompt grace (Android): the exam-guard kiosk raises the system "Screen pinning → Got it"
+  // prompt on entry AND on each return after the student unpinned to leave — each briefly
+  // backgrounds the app → a self-inflicted APP_BACKGROUNDED. Ignore tab-switch reporting for a
+  // short window so that prompt isn't counted (and can't auto-submit at a low threshold). Genuine
+  // switches outside the window still count. iOS has no prompt → armed from the start.
+  const armed = useRef(Platform.OS !== 'android');
+  const graceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const disarmGrace = useCallback((ms: number): void => {
+    if (Platform.OS !== 'android') return;
+    armed.current = false;
+    if (graceTimer.current) clearTimeout(graceTimer.current);
+    graceTimer.current = setTimeout(() => {
+      armed.current = true;
+    }, ms);
+  }, []);
 
   const stamp = (): string => {
     const t = Math.max(0, Math.floor((Date.now() - startEpoch) / 1000));
@@ -80,12 +95,14 @@ export const useProctoring = (
   // with no touches, e.g. auto-submit) makes Android re-check the idle timer and lock the
   // screen immediately (which also breaks a manual screen-pin).
   useEffect(() => {
-    if (!active) return;
+    if (!active) return undefined;
     enterImmersive();
+    disarmGrace(3000); // initial kiosk-engage "Screen pinning" prompt on entry
     return () => {
       if (Platform.OS === 'android') SystemBars.setHidden({ navigationBar: false });
+      if (graceTimer.current) clearTimeout(graceTimer.current);
     };
-  }, [active]);
+  }, [active, disarmGrace]);
 
   // Foreground return → clear the away flag + re-assert immersive (Android nav bar). The
   // tab-switch REPORTING itself is now driven by the exam-guard SDK (reportTabSwitch below),
@@ -95,11 +112,15 @@ export const useProctoring = (
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         away.current = false;
+        // Returning re-engages the kiosk → the pin prompt appears again → a self-inflicted
+        // APP_BACKGROUNDED. Disarm the grace so THAT isn't counted (the real leave was already
+        // counted). A genuine re-leave after the window still counts.
+        disarmGrace(2500);
         enterImmersive();
       }
     });
     return () => sub.remove();
-  }, [active]);
+  }, [active, disarmGrace]);
 
   // Called from the exam-guard SDK's APP_BACKGROUNDED violation (the "left the exam" signal).
   // Same effect the old AppState path had: blur + integrity log + record the proctoring event
@@ -108,6 +129,7 @@ export const useProctoring = (
   // report per away period.
   const reportTabSwitch = useCallback((): void => {
     if (trusted.current) return;
+    if (!armed.current) return; // kiosk pin-prompt grace (Android) — see `armed`
     if (disableTabSwitchRef.current) return;
     if (away.current) return;
     away.current = true;

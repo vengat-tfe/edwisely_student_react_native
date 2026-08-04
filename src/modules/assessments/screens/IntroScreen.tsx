@@ -28,6 +28,7 @@ import { showAlert } from '@core/utils';
 import { cardStyle, Eyebrow, GradientHeader, PrimaryButton, SecHead } from '../components';
 import { ADP, OBJ } from '../data/assessments';
 import { objErrorMessage, useObjectiveDetails } from '../hooks/useObjectiveTest';
+import { clearObjProctorLog } from '../proctorLog';
 import { useAdaptiveInit } from '../hooks/useAdaptiveRunner';
 import { Icon, type IconName } from '../Icons';
 import type { AdaptiveInit, AdaptiveQ } from '../services/adaptiveApi';
@@ -318,6 +319,10 @@ export const IntroScreen = (): JSX.Element => {
       navigation.replace('AdaptiveExam', { testId, origin: params.origin });
       return;
     }
+    // Fresh start (not a resume) → wipe any proctoring log left by a prior abandoned attempt of
+    // this same test, so the Submitted screen shows only THIS attempt's events. A resume keeps the
+    // existing log (it accumulated across the app being killed).
+    if (!detailsQ.data?.resume) clearObjProctorLog(testId);
     // REPLACE (not navigate) so the instructions screen is removed from the stack — coming
     // back from the test (submit / exit / a "closed" error) skips the Intro entirely.
     navigation.replace('ObjectiveExam', {
@@ -325,6 +330,9 @@ export const IntroScreen = (): JSX.Element => {
       title: detailsQ.data?.title,
       doe: detailsQ.data?.doe,
       origin: params.origin,
+      // Hand the already-fetched details to the exam so it doesn't re-hit getObjectiveTestDetails
+      // (attempt-counting session open → occasional 409). undefined for the fake/no-testId flow.
+      details: detailsQ.data,
     });
   };
 

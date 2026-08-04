@@ -34,7 +34,8 @@ import { selectAuthProfile } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 
 import { Bar, PrimaryButton } from '../components';
-import { objErrorMessage, useObjectiveDetails, useObjectiveExam } from '../hooks/useObjectiveTest';
+import { objErrorMessage, useObjectiveExam } from '../hooks/useObjectiveTest';
+import { appendObjProctorLog, labelForViolation } from '../proctorLog';
 import {
   PROCTOR_AUTO_SUBMIT,
   PROCTOR_MONITORING_STARTED,
@@ -92,9 +93,11 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'ObjectiveExam'>>();
   const testId = params.testId;
   const exam = useObjectiveExam(testId);
-  // Details are already cached by the Intro (same query key) → this is a cache hit, not a
-  // second fetch. Needed here ONLY for the proctoring_events catalog (proctor_event_id).
-  const detailsQ = useObjectiveDetails(testId);
+  // Test config (proctoring flags + proctor-event catalog + attempts) handed forward from the Intro
+  // via route params — so we do NOT re-hit getObjectiveTestDetails here. That endpoint is an
+  // attempt-counting "session open", and a 2nd call sometimes 409s ("Multiple attempts to open
+  // test"). The Intro already fetched + gated on it, so it's guaranteed present for a real test.
+  const details = params.details;
   const tone = ORANGE;
 
   // Screen stays ON for the whole exam — a student reading a long question must never have
@@ -109,7 +112,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   // Normally passed from the Intro (already fetched, so it paints instantly). If it wasn't,
   // fall back to the details query rather than sitting on a placeholder word forever — and
   // shimmer until one of them has a real title.
-  const title = params.title ?? detailsQ.data?.title ?? '';
+  const title = params.title ?? details?.title ?? '';
 
   const [idx, setIdx] = useState(0);
   const [answers, setAnswers] = useState<(number | null)[]>([]);
@@ -234,6 +237,12 @@ export const ObjectiveExamScreen = (): JSX.Element => {
       if (doneRef.current) return;
       if (!ensureOnline()) return; // offline → alert; answers stay safe locally
       doneRef.current = true;
+      // Diagnostic: which use-case triggered this submit (type 1 timer · 2 interruption · 3 manual ·
+      // 4 tab-switch · 5 faculty). Grep "[SEB][objective] SUBMIT" to confirm the reopen auto-submit.
+      logger.info(
+        `[SEB][objective] SUBMIT type=${type} reason="${reason ?? ''}" ` +
+          `tabCount=${tabCountRef.current} doe=${doeRef.current ?? ''}`,
+      );
       setLive(false); // release the realtime channels — the test is finishing
       const built: ObjAnswerPayload[] = [];
       questions.forEach((q, i) => {
@@ -255,6 +264,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
           answered: res?.submitted_questions_count ?? built.length,
           origin: params.origin,
           title,
+          testId,
         });
       } catch (e) {
         // Faculty already closed this attempt server-side → the exam is over either way.
@@ -264,6 +274,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
             answered: built.length,
             origin: params.origin,
             title,
+            testId,
           });
           return;
         }
@@ -274,7 +285,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         hideLoader();
       }
     },
-    [questions, exam, navigation, params.origin, title],
+    [questions, exam, navigation, params.origin, title, testId],
   );
   submitRef.current = doSubmit; // keep the timer/tab-switch handlers on the latest closure
 
@@ -302,7 +313,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const lastReportRef = useRef<Map<string, number>>(new Map());
   reportRef.current = (rep) => {
     if (doneRef.current) return;
-    const eventId = detailsQ.data?.proctorEventIds[rep.eventCode];
+    const eventId = details?.proctorEventIds[rep.eventCode];
     if (eventId == null) return; // not in this test's catalog → not reportable
     // Throttle per event_code so a chatty detector can't flood the API.
     const now = Date.now();
@@ -325,9 +336,27 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   // recordProctorAction ever returns `tab_switch_count` (as the SUBJECTIVE version does).
   const awayRef = useRef(false);
   const tabCountRef = useRef(0);
+  // Kiosk-prompt grace (Android only): tab-switch counting is disarmed for a short window whenever
+  // the kiosk-engage "Screen pinning → Got it" prompt can appear — on mount AND every time the app
+  // returns after the student unpinned to leave (returning re-engages the pin → a fresh prompt).
+  // Each prompt raises a self-inflicted APP_BACKGROUNDED; with e.g. threshold 2 the RETURN prompt
+  // double-counted a single real switch → auto-submit on re-entry. Genuine tab-switches OUTSIDE the
+  // window still count. iOS has no such prompt → armed from the start.
+  const tabArmedRef = useRef(Platform.OS !== 'android');
+  const graceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Disarm tab-switch counting for `ms`, then re-arm. No-op on iOS. Clears any pending re-arm so
+  // repeated calls (mount, each return) don't leave a stale timer arming it early.
+  const disarmTabGrace = useCallback((ms: number): void => {
+    if (Platform.OS !== 'android') return;
+    tabArmedRef.current = false;
+    if (graceTimerRef.current) clearTimeout(graceTimerRef.current);
+    graceTimerRef.current = setTimeout(() => {
+      tabArmedRef.current = true;
+    }, ms);
+  }, []);
   // Latest tabMonitored for the stable `onViolation` (passed to the guard on mount).
   const monitoredRef = useRef(true);
-  monitoredRef.current = detailsQ.data?.proctoring.tabMonitored ?? true;
+  monitoredRef.current = details?.proctoring.tabMonitored ?? true;
   /** Can the student leave and come back? `attempts` is the total opens allowed and
    *  `opened_count` how many are used. The CURRENT session is one open — but details are
    *  usually fetched on the Intro, BEFORE the open is recorded, so `opened_count` can still
@@ -335,40 +364,57 @@ export const ObjectiveExamScreen = (): JSX.Element => {
    *    attempts 1, opened 0 or 1 → 0 left → leaving ends the attempt
    *    attempts 2, opened 1      → 1 left → they can return
    *  Defaults to NOT re-enterable while details load, so we never over-promise. */
-  const canReenter =
-    detailsQ.data != null && detailsQ.data.attempts - Math.max(detailsQ.data.openedCount, 1) > 0;
+  const canReenter = details != null && details.attempts - Math.max(details.openedCount, 1) > 0;
   const tabRef = useRef<(v: ViolationType) => void>(() => {});
   tabRef.current = (type) => {
     if (doneRef.current || awayRef.current) return;
+    // Grace window (Android): the kiosk-engage "Screen pinning" prompt briefly backgrounds the app
+    // → a self-inflicted APP_BACKGROUNDED. Ignore it (on mount AND on each return, when the re-pin
+    // prompt appears) so it can't burn a tab-switch and auto-submit. A GENUINE tab-switch outside
+    // the window still counts (logged below).
+    if (!tabArmedRef.current) {
+      logger.info(`[SEB][objective] away ignored — kiosk pin-prompt grace [${type}]`);
+      return;
+    }
     awayRef.current = true;
     reportRef.current(VIOLATION_PROCTOR[type]);
-    const threshold = detailsQ.data?.proctoring.tabSwitchThreshold ?? 0;
+    const threshold = details?.proctoring.tabSwitchThreshold ?? 0;
     tabCountRef.current += 1;
+    appendObjProctorLog(testId, `Left the app #${tabCountRef.current}`); // proctoring log
     logger.info(
       `[SEB][objective] tab-away #${tabCountRef.current}` +
         (threshold > 0 ? ` / ${threshold}` : ' (unlimited)') +
         ` [${type}]`,
     );
-    if (threshold > 0 && tabCountRef.current >= threshold) {
-      logger.info('[SEB][objective] tab-switch limit reached → auto-submit');
+    // `tab_switch_threshold` = the number of switches ALLOWED (matches the web app). So the student
+    // gets `threshold` free switches and the auto-submit fires on the NEXT one (count > threshold),
+    // i.e. threshold 2 → allow 2, submit on the 3rd.
+    if (threshold > 0 && tabCountRef.current > threshold) {
+      logger.info('[SEB][objective] tab-switch limit exceeded → auto-submit');
       reportRef.current(PROCTOR_AUTO_SUBMIT);
       submitRef.current(ObjSubmissionType.tabSwitch, 'Tab-switch limit exceeded');
     }
   };
-  const onViolation = useCallback((v: Violation) => {
-    logger.info(
-      `[SEB][objective] violation: ${v.type}${monitoredRef.current ? '' : ' (open-book → ignored)'}`,
-    );
-    // OPEN BOOK (proctoring.tabMonitored false) → detect nothing: no proctoring log, no
-    // threshold, no auto-submit. The guard itself stays mounted so SCREENSHOT-BLOCKING still
-    // applies (it needs no permission and isn't one of the mode controls).
-    if (!monitoredRef.current) return;
-    // The away family goes through the per-away-period dedupe + local threshold; every OTHER
-    // violation the SDK raises (screenshot, screen-record, VPN, external display, AI apps,
-    // USB debug…) is reported straight to the proctoring log via its catalog code.
-    if (AWAY_VIOLATIONS.has(v.type)) tabRef.current(v.type);
-    else reportRef.current(VIOLATION_PROCTOR[v.type]);
-  }, []);
+  const onViolation = useCallback(
+    (v: Violation) => {
+      logger.info(
+        `[SEB][objective] violation: ${v.type}${monitoredRef.current ? '' : ' (open-book → ignored)'}`,
+      );
+      // OPEN BOOK (proctoring.tabMonitored false) → detect nothing: no proctoring log, no
+      // threshold, no auto-submit. The guard itself stays mounted so SCREENSHOT-BLOCKING still
+      // applies (it needs no permission and isn't one of the mode controls).
+      if (!monitoredRef.current) return;
+      // The away family goes through the per-away-period dedupe + local threshold; every OTHER
+      // violation the SDK raises (screenshot, screen-record, VPN, external display, AI apps,
+      // USB debug…) is reported straight to the proctoring log via its catalog code.
+      if (AWAY_VIOLATIONS.has(v.type)) tabRef.current(v.type);
+      else {
+        appendObjProctorLog(testId, labelForViolation(v.type)); // proctoring log (Submitted screen)
+        reportRef.current(VIOLATION_PROCTOR[v.type]);
+      }
+    },
+    [testId],
+  );
 
   // ── Lockdown lost mid-exam (unpinned / Device Admin revoked / Guided Access ended) ──
   // `UNPINNED` self-heals (the guard re-pins immediately) so it's logged but never blocks.
@@ -376,12 +422,25 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   // Android → the system Device-Admin grant dialog; iOS → Guided Access instructions (the OS
   // gives apps no way to restart it). `onLockdownRestored` clears the block.
   const [lockdownLost, setLockdownLost] = useState<LockdownLostReason | null>(null);
-  const onLockdownLost = useCallback((reason: LockdownLostReason) => {
-    logger.info(
-      `[SEB][objective] lockdown lost: ${reason}${reason === 'UNPINNED' ? ' (self-heals)' : ' → blocking'}`,
-    );
-    if (reason !== 'UNPINNED') setLockdownLost(reason);
-  }, []);
+  const onLockdownLost = useCallback(
+    (reason: LockdownLostReason) => {
+      logger.info(
+        `[SEB][objective] lockdown lost: ${reason}${reason === 'UNPINNED' ? ' (self-heals)' : ' → blocking'}`,
+      );
+      if (reason !== 'UNPINNED') {
+        setLockdownLost(reason);
+        appendObjProctorLog(
+          testId,
+          reason === 'DEVICE_ADMIN_OFF'
+            ? 'Device Admin revoked'
+            : reason === 'GUIDED_ACCESS_OFF'
+              ? 'Guided Access ended'
+              : 'Exam lockdown lost',
+        );
+      }
+    },
+    [testId],
+  );
   const onLockdownRestored = useCallback(() => {
     logger.info('[SEB][objective] lockdown restored');
     setLockdownLost(null);
@@ -400,45 +459,85 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   // Mid-test permission watchdog — a student mustn't be able to disable call detection / ringer
   // silencing after the pre-flight passed. On revocation → BLOCK the exam (overlay + re-grant)
   // AND log it, like the kiosk lockdown-lost flow. Clears automatically once re-granted.
-  const onPermLost = useCallback((perm: ExamPermission) => {
-    // No dedicated catalog code → warningIssued (faculty still sees it; metadata carries which).
-    reportRef.current({ action: 'warningIssued', eventCode: 'warningIssued' });
-    logger.info(`[SEB][objective] permission revoked mid-exam: ${perm} → blocking + warningIssued`);
-  }, []);
+  const onPermLost = useCallback(
+    (perm: ExamPermission) => {
+      // No dedicated catalog code → warningIssued (faculty still sees it; metadata carries which).
+      reportRef.current({ action: 'warningIssued', eventCode: 'warningIssued' });
+      appendObjProctorLog(
+        testId,
+        perm === 'DND' ? 'Do Not Disturb access revoked' : 'Phone permission revoked',
+      );
+      logger.info(
+        `[SEB][objective] permission revoked mid-exam: ${perm} → blocking + warningIssued`,
+      );
+    },
+    [testId],
+  );
   const permWatch = useExamPermissionWatch(true, onPermLost);
 
   // [SEB] One-time trace of the resolved proctoring config for this exam (prints to the Metro
   // terminal). Grep the device log for "[SEB]" to follow the whole exam-guard lifecycle.
   useEffect(() => {
-    const p = detailsQ.data?.proctoring;
+    const p = details?.proctoring;
     if (!p) return;
     logger.info(
       `[SEB][objective] guard config → monitored=${p.tabMonitored} disableKiosk=${!p.tabMonitored} ` +
         `tabThreshold=${p.tabSwitchThreshold} disableCopyPaste=${p.disableCopyPaste} mode=${p.mode}`,
     );
-  }, [detailsQ.data?.proctoring]);
+  }, [details?.proctoring]);
   // Don't raise a pin prompt once the test is submitting/navigating away: on a non-Device-Owner
   // device startLockTask() shows the system "Screen pinning → Got it" prompt, and a prompt
   // confirmed AFTER we navigate would pin the student on the Submitted screen. `doneRef` is set
   // the moment doSubmit starts, and reading it through a ref keeps this callback stable.
   const isExamEnding = useCallback(() => doneRef.current, []);
 
-  // Clear the away-period dedup once the student is back, so the NEXT switch reports again.
+  // Clear the away-period dedup once the student is back, so the NEXT switch reports again — AND
+  // correct the countdown for time spent in the background. The timer is a JS setInterval, which
+  // the OS suspends while the app sits in recent-apps/background; left alone it would freeze there
+  // and the student would gain all that away-time. So we stamp when the app leaves `active` and, on
+  // return, subtract the elapsed wall-seconds (through capToDoe, so it never exceeds the real `doe`
+  // deadline) and auto-submit if the clock ran out while away. A faculty PAUSE must NOT be charged,
+  // so the correction is skipped while paused.
   useEffect(() => {
+    let bgAt: number | null = null;
     const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'active') awayRef.current = false;
+      if (s !== 'active') {
+        // Leaving foreground (background / inactive / recent-apps). Stamp only the FIRST transition
+        // (iOS fires inactive→background) so we measure the whole away period, not the last hop.
+        if (bgAt == null) bgAt = Date.now();
+        return;
+      }
+      awayRef.current = false;
+      // Returning re-engages the kiosk → the "Screen pinning" prompt appears again → a self-
+      // inflicted APP_BACKGROUNDED. Disarm the tab-switch grace so THAT one isn't counted (the
+      // student's actual leave was already counted when they left). A real re-leave after the
+      // window still counts.
+      disarmTabGrace(2500);
+      const away = bgAt != null ? Math.floor((Date.now() - bgAt) / 1000) : 0;
+      bgAt = null;
+      if (away <= 0 || doneRef.current || pausedRef.current) return;
+      setSecs((cur) => {
+        if (cur == null) return cur;
+        const next = capToDoe(Math.max(0, cur - away));
+        if (next <= 0 && !doneRef.current) {
+          if (timerIdRef.current) clearInterval(timerIdRef.current);
+          reportRef.current(PROCTOR_AUTO_SUBMIT);
+          submitRef.current(ObjSubmissionType.timerExpired, 'Timer expired'); // auto-submit
+        }
+        return next;
+      });
     });
     return () => sub.remove();
-  }, []);
+  }, [capToDoe, disarmTabGrace]);
 
   // Monitoring started — one report per session, once the catalog is available (the guard is
   // engaged by <ExamSessionGuard> as soon as the exam UI mounts).
   const monitorRef = useRef(false);
   useEffect(() => {
-    if (monitorRef.current || !detailsQ.data || secs == null) return;
+    if (monitorRef.current || !details || secs == null) return;
     monitorRef.current = true;
     reportRef.current(PROCTOR_MONITORING_STARTED);
-  }, [detailsQ.data, secs]);
+  }, [details, secs]);
 
   // ── Realtime: live faculty control of this test (REALTIME.md) ────────────────
   // Both channels are subscribed only while the exam is live (`live`) and the screen is
@@ -601,6 +700,26 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     return () => sub.remove();
   }, [sheet]);
 
+  // ⚠️ PLATFORM: iOS swipe-back. The assessments MODULE is a screen on the ROOT stack (swipe-back
+  // enabled), so an edge-swipe during the exam pops the WHOLE module back to the dashboard — the
+  // route-level gestureEnabled:false (routes.tsx) only blocks swiping WITHIN the assessments stack,
+  // not the root screen that hosts it. Disable the PARENT (root) screen's gesture while the exam is
+  // mounted, and restore it on unmount (submit → Submitted / exit). No-op on Android.
+  useEffect(() => {
+    const parent = navigation.getParent();
+    parent?.setOptions({ gestureEnabled: false });
+    return () => parent?.setOptions({ gestureEnabled: true });
+  }, [navigation]);
+
+  // Disarm the tab-switch grace for the initial kiosk-engage pin prompt on mount (Android). The
+  // return-time re-pin prompt is handled in the AppState effect below. iOS is a no-op.
+  useEffect(() => {
+    disarmTabGrace(3000);
+    return () => {
+      if (graceTimerRef.current) clearTimeout(graceTimerRef.current);
+    };
+  }, [disarmTabGrace]);
+
   // ANY open-session error (closed / no access / attempts / offline) is terminal → show
   // the backend/offline message and close the page on OK. No inline "something went wrong".
   const qErr = exam.questionsQ.isError;
@@ -681,7 +800,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         onCallStateChange,
         isExamEnding,
         // OPEN BOOK → no kiosk/screen-pinning at all (screenshot-block still applies).
-        disableKiosk: !(detailsQ.data?.proctoring.tabMonitored ?? true),
+        disableKiosk: !(details?.proctoring.tabMonitored ?? true),
       }}
     >
       <View style={styles.screen}>

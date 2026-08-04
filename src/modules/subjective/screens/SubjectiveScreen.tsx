@@ -1271,15 +1271,17 @@ const SubjectiveFlow = ({
   };
 
   // Tab-switch threshold enforcement: warn as the student nears the limit, and auto-submit
-  // (system) once the cumulative count reaches it. `count` is how many times the student has
-  // left the test. tab_switch_threshold of 0 disables enforcement; the auto-submit is guarded
-  // by enforcedRef so it fires exactly ONCE. full_screen events don't count toward this limit.
+  // (system) once the cumulative count EXCEEDS it. `tab_switch_threshold` = the number of switches
+  // ALLOWED (matches the web app) → the student gets `threshold` free switches and auto-submit fires
+  // on the NEXT one (count > threshold): threshold 2 → allow 2, submit on the 3rd. `count` is how
+  // many times the student has left the test. tab_switch_threshold of 0 disables enforcement; the
+  // auto-submit is guarded by enforcedRef so it fires exactly ONCE. full_screen events don't count.
   const enforceTabAway = (count: number): void => {
     const threshold = exam.tabSwitchThreshold;
     if (threshold <= 0 || enforcedRef.current) return;
     logger.info(`[SEB][subjective] tab-away ${count} / ${threshold}`);
-    if (count >= threshold) {
-      logger.info('[SEB][subjective] tab-switch limit reached → auto-submit');
+    if (count > threshold) {
+      logger.info('[SEB][subjective] tab-switch limit exceeded → auto-submit');
       enforcedRef.current = true;
       // Log the policy-driven automatic submission to the proctoring record.
       reportProctorEvent('autoSubmitTriggered');
@@ -1291,7 +1293,8 @@ const SubjectiveFlow = ({
       if (mode === 'perq') void finalizePerQ(SubmissionType.systemAuto);
       else finalizeTest(SubmissionType.systemAuto);
     } else {
-      const left = threshold - count;
+      // Switches remaining before the auto-submit (which fires on switch number threshold + 1).
+      const left = threshold + 1 - count;
       showToast(
         `Warning ${count}/${threshold}: leaving the test is monitored — ${left} more will auto-submit your test.`,
       );
