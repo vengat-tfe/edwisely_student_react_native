@@ -1191,6 +1191,13 @@ var KioskGuard = class {
     this.stopped = false;
     /** Last reason reported, so a persistent loss doesn't spam the callback every tick. */
     this.reported = null;
+    /** True once the pin has actually been established at least once (isInKioskMode returned true).
+     *  Until then, isInKioskMode being false is the EXPECTED "waiting for the student to confirm the
+     *  system 'Screen pinning → Got it' prompt" state — NOT the student unpinning. Reporting UNPINNED
+     *  in that window is a self-inflicted CRITICAL violation on every entry (Android, non-Device-
+     *  Owner), so we gate the UNPINNED report on this. A real unpin (everPinned already true) still
+     *  reports. */
+    this.everPinned = false;
     /** Timestamp (ms) of the last enterKioskMode ATTEMPT — throttles re-engagement so a
      *  non-Device-Owner consent prompt isn't re-fired every tick (see ENGAGE_COOLDOWN_MS). */
     this.lastEngageAt = 0;
@@ -1263,13 +1270,14 @@ var KioskGuard = class {
       const pinned = await ((_d = ExamGuardNative10.isInKioskMode) == null ? void 0 : _d.call(ExamGuardNative10));
       if (this.stopped) return;
       if (pinned) {
+        this.everPinned = true;
         this.clearReport();
         return;
       }
       const adminActive = await ((_e = ExamGuardNative10.isDeviceAdminActive) == null ? void 0 : _e.call(ExamGuardNative10));
       if (this.stopped) return;
       if (adminActive) {
-        this.report("UNPINNED");
+        if (this.everPinned) this.report("UNPINNED");
         this.engage();
       } else {
         this.report("DEVICE_ADMIN_OFF");

@@ -50,6 +50,9 @@ export interface ImproveLogRow {
   improved: boolean;
   /** 'YYYY-MM-DD HH:MM:SS' */
   when: string;
+  /** Steps finished / total on the linked track — drives the drawer progress bar. */
+  done?: number | null;
+  total?: number | null;
   // track rows
   shape?: string;
   // insight rows
@@ -57,6 +60,22 @@ export interface ImproveLogRow {
   type?: string;
   category?: string;
   remediation_id?: number | null;
+}
+
+// ── GET /getTrack?track_id= — the drawer's step list ────────────────
+// Only the fields the drawer renders; the full runner lives in the catch-up module
+// (module boundaries: each module owns its own service calls).
+export interface TrackStep {
+  id: number;
+  order: number;
+  kind: 'read' | 'practice' | 'checkpoint' | (string & {});
+  title: string;
+  state: 'locked' | 'current' | 'done' | 'stuck' | (string & {});
+}
+export interface TrackDetail {
+  id: number;
+  title: string;
+  steps: TrackStep[];
 }
 
 export interface ImproveLogStats {

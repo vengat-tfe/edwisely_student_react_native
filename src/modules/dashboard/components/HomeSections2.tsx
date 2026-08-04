@@ -265,13 +265,18 @@ export const InsightsSection = ({
   deck,
   go,
   onImprove,
+  onResumeTrack,
   onPractice,
   onInsights,
 }: {
   deck: InsightsDeck;
   go: Go;
-  // dest 'improve' → build a catch-up track from the card's topics, open the runner.
-  onImprove?: (csm: number, topics: CardTopic[]) => void;
+  // dest 'improve' → open the catch-up topic picker PRE-SELECTED with the card's
+  // topics (close-the-loop: confirm, don't auto-build). `cardId` rides along as
+  // `source_card_id` so the created track links back to this card.
+  onImprove?: (csm: number, topics: CardTopic[], cardId: number) => void;
+  // dest 'improve' with mode:'resume' → open the live track that already covers it.
+  onResumeTrack?: (trackId: number) => void;
   // dest 'practice' → the Quizzes & tests hub with that subject pre-selected.
   onPractice?: (csm: number) => void;
   // dest 'course_insights' / 'course_study' → the catch-up Course-insights tab.
@@ -301,8 +306,15 @@ export const InsightsSection = ({
   // checkbox (below), so navigating to an insight doesn't mark it acted.
   const openCard = (ins: Insight): void => {
     if (!ins.action) return;
-    const { dest, payload } = ins.action;
+    const { dest, payload, mode, remediationId } = ins.action;
     const csm = Number(payload?.csm) || 0;
+    // Resume flip (close-the-loop): a live track already covers this card's topics →
+    // open it instead of routing to a build. Checked before the csm branch because a
+    // resume needs only the track id.
+    if (mode === 'resume' && typeof remediationId === 'number' && onResumeTrack) {
+      onResumeTrack(remediationId);
+      return;
+    }
     if (csm) {
       if (dest === 'practice' && onPractice) {
         onPractice(csm);
@@ -310,9 +322,9 @@ export const InsightsSection = ({
       }
       if (dest === 'improve') {
         const topics = cardTopics(payload);
-        // buildTrack needs topics; without them, fall back to the Course-insights tab.
+        // The picker needs topics; without them, fall back to the Course-insights tab.
         if (topics.length && onImprove) {
-          onImprove(csm, topics);
+          onImprove(csm, topics, ins.id);
           return;
         }
         if (onInsights) {

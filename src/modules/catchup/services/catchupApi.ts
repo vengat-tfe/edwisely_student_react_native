@@ -8,11 +8,13 @@ import { env } from '@core/config/env';
 import type {
   ApiEnvelope,
   BuildTrackBody,
+  CatchupSubject,
   CompleteResult,
   CourseInsightsData,
   CsmUnits,
   MyTracks,
   QuestionResponse,
+  RawCatchupSubject,
   StepProgress,
   Subject,
   SubmitAnswerBody,
@@ -70,6 +72,45 @@ export const catchupApi = {
         return acc;
       }, []);
     }),
+
+  /**
+   * GET /getCatchupSubjects — the "Start a catch-up" subject list, one row per
+   * subject with its weak-topic count (web shows "160 weak topics observed" /
+   * "on track"). Server-deduped + elective-aware, so no client-side dedupe here.
+   *
+   * Falls back to the /getCourses list (without counts) if this endpoint isn't
+   * available on the current stage — the picker must never be left empty.
+   */
+  getCatchupSubjects: (): Promise<CatchupSubject[]> =>
+    sc
+      .get<ApiEnvelope<{ subjects?: RawCatchupSubject[] }>>('/getCatchupSubjects')
+      .then(unwrap)
+      .then((d) =>
+        (d.subjects ?? []).map((s) => {
+          const weakCount = typeof s.weak_count === 'number' ? s.weak_count : 0;
+          return {
+            csm: s.csm,
+            name: s.subject_name,
+            code: s.subject_code ?? null,
+            weakCount,
+            // Trust the server flag when sent; otherwise derive it from the count.
+            onTrack: typeof s.on_track === 'boolean' ? s.on_track : weakCount === 0,
+          };
+        }),
+      )
+      .catch(() =>
+        catchupApi.getSubjects().then((subs) =>
+          // weakCount/onTrack null → the picker shows its generic subtitle, never a
+          // wrong "On track" for a subject we have no weak data for.
+          subs.map((s) => ({
+            csm: s.csm,
+            name: s.name,
+            code: null,
+            weakCount: null,
+            onTrack: null,
+          })),
+        ),
+      ),
 
   /** GET /getCourseInsights?csm= — the Course insights tab for one subject. */
   getCourseInsights: (csm: number): Promise<CourseInsightsData> =>

@@ -289,25 +289,31 @@ export const IntegrityTab = ({ proctor }: { proctor: Proctor }): JSX.Element => 
           </View>
         </View>
       </View>
-      <View style={cardStyle}>
-        <Text style={[styles.label, { marginBottom: 4 }]}>event log · {proctor.events.length}</Text>
+      <View style={[cardStyle, { padding: 0, overflow: 'hidden' }]}>
+        <View style={styles.logHead}>
+          <Icon.shield size={15} color={T.muted} />
+          <Text style={styles.logTitle}>Proctoring log</Text>
+          <Text style={styles.logCount}>
+            {proctor.events.length} event{proctor.events.length === 1 ? '' : 's'}
+          </Text>
+        </View>
         {proctor.events.length === 0 ? (
-          <Text style={styles.cleanText}>
+          <Text style={[styles.cleanText, { paddingHorizontal: 14, paddingVertical: 13 }]}>
             No proctoring events were recorded — a clean attempt.
           </Text>
         ) : (
           proctor.events.map((e, i) => (
-            <View key={i} style={styles.eventRow}>
+            <View key={i} style={styles.logRow}>
               <View
                 style={[
-                  styles.eventDot,
+                  styles.logDot,
                   { backgroundColor: e.sev === 'warn' ? ST.warning : T.mutedSoft },
                 ]}
               />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.eventTxt}>{e.txt}</Text>
-                <Text style={styles.eventWhen}>at {e.when}</Text>
-              </View>
+              <Text style={styles.logMsg} numberOfLines={1}>
+                {e.txt}
+              </Text>
+              {e.when ? <Text style={styles.logAt}>{e.when}</Text> : null}
             </View>
           ))
         )}
@@ -592,6 +598,29 @@ const styles = StyleSheet.create({
   intTitle: { fontSize: 14, fontFamily: FONTS.sansBold },
   intDesc: { fontSize: 12, color: T.muted, marginTop: 2, lineHeight: 17 },
   cleanText: { fontSize: 12.5, color: T.muted, lineHeight: 19 },
+  // Proctoring-log card (matches the Submitted screen + subjective receipt).
+  logHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: T.lineSoft,
+  },
+  logTitle: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink },
+  logCount: { marginLeft: 'auto', fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft },
+  logRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 15,
+    borderTopWidth: 1,
+    borderTopColor: T.lineSoft,
+  },
+  logDot: { width: 7, height: 7, borderRadius: 4 },
+  logMsg: { flex: 1, fontSize: 12, color: T.muted },
+  logAt: { fontFamily: FONTS.mono, fontSize: 10.5, color: T.mutedSoft },
   eventRow: {
     flexDirection: 'row',
     gap: 10,

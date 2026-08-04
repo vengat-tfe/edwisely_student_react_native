@@ -1,7 +1,7 @@
 // Objective results — 1:1 with the prototype. Tabs: Overview · Topics · Bloom's ·
 // Time · Integrity · Review.
 import { useEffect, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -44,6 +44,10 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
   const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'ObjectiveResults'>>();
   const tone = ORANGE;
   const [tab, setTab] = useState('overview');
+  // Time-chart tooltip: which bar is selected (null = none) + measured widths for centering it.
+  const [tipIdx, setTipIdx] = useState<number | null>(null);
+  const [chartW, setChartW] = useState(0);
+  const [tipW, setTipW] = useState(0);
   const resultsQ = useObjectiveResults(params.testId);
 
   // A terminal error (403 results-not-released / not-enrolled / 404 / …) → show the backend
@@ -97,6 +101,12 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
         ? `${A.negativeMark}–${A.negativeMarkMax}`
         : `${A.negativeMark}`
       : null;
+  // With multiple parts each part can carry its OWN marking, so a single "+X per correct / −Y per
+  // wrong" is misleading — drop that clause and show only the net score + pass mark.
+  const markingNote =
+    d.bySection.length > 1
+      ? ''
+      : `Marking: +${posLabel} per correct${negLabel ? `, −${negLabel} per wrong` : ''}. `;
 
   // Time-tab pacing note. If the slowest question (server-identified via d.slowestI) ran clearly
   // longer than the average (≥1.5×), call it out by number; otherwise keep the neutral "even pace".
@@ -214,7 +224,7 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
                 ))}
               </View>
               <Text style={styles.breakNote}>
-                Marking: +{posLabel} per correct{negLabel ? `, −${negLabel} per wrong` : ''}. Net{' '}
+                {markingNote}Net{' '}
                 <Text style={styles.bold}>
                   {d.marks}/{A.totalMarks}
                 </Text>
@@ -297,7 +307,9 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
                 color={accColor(r.pct)}
               />
             ))}
-            {d.weakTopic && d.byTopic[0] ? (
+            {/* Strongest/Weakest only makes sense with 3+ topics — with 1 or 2 it's redundant
+                (1 topic → the same topic is both; 2 → it just restates the two rows). */}
+            {d.byTopic.length > 2 && d.weakTopic && d.byTopic[0] ? (
               <View style={styles.noteBox}>
                 <Text style={styles.noteText}>
                   Strongest: <Text style={styles.bold}>{d.byTopic[0].k}</Text> ({d.byTopic[0].pct}%)
@@ -336,18 +348,18 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
               <StatCard style={styles.statHalf} v={`${d.avgT.toFixed(1)}s`} l="Avg / question" />
               <StatCard
                 style={styles.statHalf}
-                v={d.fastestI >= 0 ? `${d.perQ[d.fastestI]}s` : '—'}
-                l={`Fastest (Q${d.fastestI + 1})`}
+                v={d.fastestOrder > 0 ? `${d.fastestSec}s` : '—'}
+                l={d.fastestOrder > 0 ? `Fastest (Q${d.fastestOrder})` : 'Fastest'}
               />
               <StatCard
                 style={styles.statHalf}
-                v={d.slowestI >= 0 ? `${d.perQ[d.slowestI]}s` : '—'}
-                l={`Slowest (Q${d.slowestI + 1})`}
+                v={d.slowestOrder > 0 ? `${d.slowestSec}s` : '—'}
+                l={d.slowestOrder > 0 ? `Slowest (Q${d.slowestOrder})` : 'Slowest'}
               />
             </View>
-            <View style={cardStyle}>
+            <View style={[cardStyle, styles.chartCardRel]}>
               <SecLabel label="seconds per question" title="Time distribution" />
-              <View style={styles.chart}>
+              <View style={styles.chart} onLayout={(e) => setChartW(e.nativeEvent.layout.width)}>
                 {/* Reference line = the AVG time per question (from the API), not the median. */}
                 {d.avgT > 0 ? (
                   <View
@@ -368,9 +380,18 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
                     const st = d.status[i] ?? -1; // 1 correct · 0 wrong · -1 skipped
                     const cc = st === -1 ? T.line : st === 1 ? ST.success : ST.danger;
                     const above = s > d.avgT && d.avgT > 0;
+                    // x-axis label = the real question NUMBER (backend `order`), not a plain index.
+                    const qno = d.orders[i] ?? i + 1;
+                    const on = tipIdx === i;
                     return (
-                      <View key={i} style={styles.chartCol}>
-                        <View
+                      // The COLUMN closes the tooltip (the empty space above a short bar is not an
+                      // "open" target — tapping there just dismisses).
+                      <Pressable key={i} style={styles.chartCol} onPress={() => setTipIdx(null)}>
+                        <Pressable
+                          // Only the BAR (plus a small hitSlop so a 2s bar is still tappable) opens/
+                          // toggles the tooltip.
+                          onPress={() => setTipIdx((t) => (t === i ? null : i))}
+                          hitSlop={{ top: 14, bottom: 16, left: 6, right: 6 }}
                           style={[
                             styles.chartBar,
                             {
@@ -378,13 +399,46 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
                               backgroundColor: cc,
                             },
                             above ? { borderWidth: 1.5, borderColor: tone.solid } : null,
+                            on ? { opacity: 0.7 } : null,
                           ]}
                         />
-                        <Text style={styles.chartNum}>{i + 1}</Text>
-                      </View>
+                        <Text
+                          style={[
+                            styles.chartNum,
+                            on ? { color: tone.ink, fontFamily: FONTS.monoBold } : null,
+                          ]}
+                        >
+                          {qno}
+                        </Text>
+                      </Pressable>
                     );
                   })}
                 </View>
+                {/* Tooltip anchored above the selected bar (centred via measured widths). */}
+                {tipIdx != null && d.perQ[tipIdx] != null ? (
+                  <View
+                    onLayout={(e) => setTipW(e.nativeEvent.layout.width)}
+                    style={[
+                      styles.chartTip,
+                      {
+                        left: chartW
+                          ? Math.max(
+                              2,
+                              Math.min(
+                                ((tipIdx + 0.5) / Math.max(1, d.perQ.length)) * chartW - tipW / 2,
+                                Math.max(2, chartW - tipW - 2),
+                              ),
+                            )
+                          : 2,
+                        bottom: `${Math.min(84, Math.max(8, (d.perQ[tipIdx] / d.maxPerQ) * 100))}%`,
+                      },
+                    ]}
+                  >
+                    <Text style={styles.chartTipText}>
+                      Q{d.orders[tipIdx] ?? tipIdx + 1}: {d.perQ[tipIdx]}s
+                    </Text>
+                  </View>
+                ) : null}
               </View>
               <View style={styles.chartLegend}>
                 {(
@@ -404,6 +458,15 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
                   <Text style={styles.legendText}>Avg</Text>
                 </View>
               </View>
+              {/* Tap-outside-to-close: covers the card BELOW the chart (zIndex), so tapping the
+                  title / legend / padding closes the tooltip, while a bar tap toggles/switches it. */}
+              {tipIdx != null ? (
+                <Pressable
+                  accessibilityLabel="Close"
+                  onPress={() => setTipIdx(null)}
+                  style={styles.chartBackdrop}
+                />
+              ) : null}
             </View>
             <Callout
               bg={T.surfaceAlt}
@@ -516,7 +579,20 @@ const styles = StyleSheet.create({
   },
   noteText: { fontSize: 12, color: T.muted, lineHeight: 18 },
   bloomNote: { fontSize: 12, color: T.muted, marginTop: 6, lineHeight: 18 },
-  chart: { height: 120, position: 'relative' },
+  chartCardRel: { position: 'relative' },
+  // zIndex 2 keeps the chart (and its tappable bars) ABOVE the close-backdrop (zIndex 1); the
+  // title/legend sit below it so a tap there closes the tooltip.
+  chart: { height: 120, position: 'relative', zIndex: 2 },
+  chartBackdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 1 },
+  chartTip: {
+    position: 'absolute',
+    zIndex: 3,
+    backgroundColor: 'rgba(20,18,24,0.92)',
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    borderRadius: 7,
+  },
+  chartTipText: { fontSize: 11, fontFamily: FONTS.monoBold, color: '#fff' },
   medianLine: {
     position: 'absolute',
     left: 0,

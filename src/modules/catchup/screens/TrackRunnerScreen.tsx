@@ -233,9 +233,11 @@ export const TrackRunnerScreen = (): JSX.Element => {
         </Touchable>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.hTitle}>Catch-up track</Text>
-          <Text style={styles.hSub} numberOfLines={1}>
-            {runner ? runner.title : `Track #${trackId}`}
-          </Text>
+          {/* Uncapped: track titles run long ("Catch up: Accessing a Collection via
+              an Iterator +7 more") and the middle column is narrow beside the
+              progress bar + Notes, so any cap cut the title. The header grows
+              instead. */}
+          <Text style={styles.hSub}>{runner ? runner.title : `Track #${trackId}`}</Text>
         </View>
         {/* Track progress bar — like the web runner's top bar beside "Notes" (QA BUG_005). */}
         {runner && steps.length > 0 ? (
@@ -611,9 +613,8 @@ const StepDetail = ({
           <Text style={[styles.detailEyebrow, { color: k.tone.ink }]}>
             {k.label} · step {index + 1} of {total}
           </Text>
-          <Text style={styles.detailTitle} numberOfLines={1}>
-            {step.title}
-          </Text>
+          {/* Uncapped — step titles carry the full topic name. */}
+          <Text style={styles.detailTitle}>{step.title}</Text>
           {/* The topic's gap/standing line, below the title — like the web runner
               (QA BUG_005). The backend fills `blurb` with the per-topic context. */}
           {step.blurb ? (
@@ -891,7 +892,14 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     paddingHorizontal: 14,
   },
-  stepBadgeRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 3 },
+  // Wraps so kind + duration + DONE never push past the step card's border.
+  stepBadgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 7,
+    marginBottom: 3,
+  },
   stepKind: {
     fontSize: 9.5,
     fontFamily: FONTS.monoBold,

@@ -195,11 +195,27 @@ export type AssessmentsStackParamList = {
   // `title` + `doe` (deadline) passed from the Intro (already fetched) so the exam doesn't
   // re-fetch details. `doe` caps the timer: effective time = min(remaining_test_duration,
   // time-until-doe).
-  ObjectiveExam: { testId: number; title?: string; doe?: string; origin?: string };
+  // `details` is the ObjTestVM the Intro already fetched (proctoring config + proctor-event catalog
+  // + attempts). Passed forward so the exam screen does NOT re-hit getObjectiveTestDetails — that
+  // endpoint is an attempt-counting "session open", and a 2nd call sometimes 409s.
+  ObjectiveExam: {
+    testId: number;
+    title?: string;
+    doe?: string;
+    origin?: string;
+    details?: ObjTestVM;
+  };
   AdaptiveExam: { testId: number; origin?: string };
   // `title` = the real assessment name (from the exam), so the receipt shows THIS test's name
   // rather than the fake OBJ/ADP prototype title. Optional — the fake/demo flow omits it.
-  AssessmentsSubmitted: { kind: AssessKind; answered: number; origin?: string; title?: string };
+  AssessmentsSubmitted: {
+    kind: AssessKind;
+    answered: number;
+    origin?: string;
+    title?: string;
+    /** Objective only — read this attempt's device proctoring log (stored by test_id). */
+    testId?: number;
+  };
   ObjectiveResults: { testId: number };
   AdaptiveResults: { testId?: number } | undefined;
 };
@@ -545,7 +561,14 @@ export interface ObjResultsDTO {
     unanswered: number;
     pct: number;
   }[];
-  blooms: { level: number; label: string; correct: number; total: number; pct: number }[];
+  // Blooms come as MARKS (marks_scored / total_marks), NOT a correct/total question count.
+  blooms: {
+    level: number;
+    label: string;
+    marks_scored: number;
+    total_marks: number;
+    pct: number;
+  }[];
   questions: ObjResultQuestionDTO[];
   time: {
     total: number;
@@ -553,4 +576,8 @@ export interface ObjResultsDTO {
     fastest: { order: number; time: number; question_id: number };
     slowest: { order: number; time: number; question_id: number };
   };
+  /** Proctoring events recorded during the attempt (getObjectiveTestResults) → the Integrity event
+   *  log. `kind` = event code, `msg` = display label, `at` = "YYYY-MM-DD HH:mm:ss",
+   *  `severity` = LOW | MEDIUM | HIGH. */
+  proctor_events?: { kind?: string; msg?: string; at?: string; severity?: string }[];
 }
