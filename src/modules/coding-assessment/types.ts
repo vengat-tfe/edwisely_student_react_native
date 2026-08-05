@@ -1,4 +1,5 @@
 // Domain types for the coding-assessment module + its navigation param list.
+import type { FacultyEndedVariant } from '@core/components';
 
 export type Difficulty = 'Easy' | 'Medium' | 'Hard';
 export type Language = 'JavaScript' | 'Python' | 'Java' | 'C++' | 'C';
@@ -122,8 +123,14 @@ export type CodingAssessmentStackParamList = {
    *  out of sync with it (see CodingAssessmentInstructionsScreen). */
   CodingAssessmentInstructions: { id: string; attempted?: boolean };
   CodingAssessmentTest: { id: string };
-  /** Acknowledgement shown right after submitting the whole test. */
-  CodingAssessmentSubmitted: { id: string; submittedCount: number; totalCount: number };
+  /** Acknowledgement shown right after submitting the whole test.
+   *  `endedByFaculty` is set only when a faculty realtime event ended/removed us → banner. */
+  CodingAssessmentSubmitted: {
+    id: string;
+    submittedCount: number;
+    totalCount: number;
+    endedByFaculty?: FacultyEndedVariant;
+  };
   CodingAssessmentResult: { id: string };
   CodingAssessmentResultProblem: {
     id: string;

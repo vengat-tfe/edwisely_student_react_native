@@ -25,6 +25,14 @@ export const useAdaptiveInit = (testId: number): ReturnType<typeof useQuery<Adap
     queryKey: adaptiveKeys.init(testId),
     queryFn: () => adaptiveApi.getTest(testId),
     enabled: testId > 0,
+    // getTest is a session open — a hard failure (attempts exceeded / not started / 409) must NOT be
+    // retried. The global policy retries 'unknown'/transient errors twice → the Intro was hitting
+    // adaptiveGetTest 3× on any error. `retry: false` = one call, error surfaces once (same as the
+    // objective details hook). The Intro's `isError` handler shows the message + closes the page.
+    retry: false,
+    // The screen surfaces the API message itself (alert → close), so skip the GLOBAL error popup —
+    // otherwise both fire ("something went wrong" + the screen's alert = two popups for one error).
+    meta: { silent: true },
   });
 
 /** Final-submission triggers (map to the API's test_submission_type + reason). */
@@ -33,6 +41,10 @@ export const AdaptiveSubmitReason = {
   back: { type: 2, reason: 'back_navigation' },
   manual: { type: 3, reason: 'user_submit' },
   tabSwitch: { type: 4, reason: 'tabSwitchLimitExceeded' },
+  // Faculty ended / force-submitted / removed the student over realtime (type 5 = faculty, like
+  // objective). The backend has already finalised the attempt — this is best-effort.
+  faculty: { type: 5, reason: 'facultyEnded' },
+  removed: { type: 5, reason: 'removedByFaculty' },
 } as const;
 export type AdaptiveSubmitReasonKey = keyof typeof AdaptiveSubmitReason;
 

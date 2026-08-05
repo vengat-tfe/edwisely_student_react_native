@@ -1,4 +1,6 @@
 // Assessments data model (fake — no API yet). Mirrors the prototype's OBJ/ADP.
+import type { FacultyEndedVariant } from '@core/components';
+
 import type { ToneKey } from './theme';
 
 export type AssessKind = ToneKey; // 'obj' | 'adp'
@@ -215,6 +217,9 @@ export type AssessmentsStackParamList = {
     title?: string;
     /** Objective only — read this attempt's device proctoring log (stored by test_id). */
     testId?: number;
+    /** Set when a faculty realtime event brought us here → shows the FacultyEndedNotice banner.
+     *  'removed' = only this student; 'ended' = the whole session. Absent on a normal submit. */
+    endedByFaculty?: FacultyEndedVariant;
   };
   ObjectiveResults: { testId: number };
   AdaptiveResults: { testId?: number } | undefined;

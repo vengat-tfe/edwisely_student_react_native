@@ -26,7 +26,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { isOfflineError } from '@core/api';
-import { Loader, Skeleton, Touchable } from '@core/components';
+import { Loader, Skeleton, Touchable, type FacultyEndedVariant } from '@core/components';
 import { useExamPermissionWatch, useKeepScreenAwake, type ExamPermission } from '@core/hooks';
 import { useRealtimeSubscription } from '@core/realtime';
 import { ensureOnline, hideLoader, logger, showAlert, showLoader, showToast } from '@core/utils';
@@ -232,7 +232,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     async (
       type: ObjSubmissionTypeValue,
       reason?: string,
-      opts?: { facultyEnded?: boolean },
+      opts?: { facultyEnded?: boolean; endedVariant?: FacultyEndedVariant },
     ): Promise<void> => {
       if (doneRef.current) return;
       if (!ensureOnline()) return; // offline → alert; answers stay safe locally
@@ -265,6 +265,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
           origin: params.origin,
           title,
           testId,
+          endedByFaculty: opts?.endedVariant,
         });
       } catch (e) {
         // Faculty already closed this attempt server-side → the exam is over either way.
@@ -275,6 +276,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
             origin: params.origin,
             title,
             testId,
+            endedByFaculty: opts?.endedVariant,
           });
           return;
         }
@@ -565,13 +567,13 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   // alert. Fires ONCE.
   const facultyEndRef = useRef(false);
   const forceFacultyEnd = useCallback(
-    (note: string, type: ObjSubmissionTypeValue): void => {
+    (note: string, type: ObjSubmissionTypeValue, variant: FacultyEndedVariant): void => {
       if (facultyEndRef.current || doneRef.current) return;
       facultyEndRef.current = true;
       setPaused(false); // never leave the pause overlay up over a submitting test
       showToast(note);
       reportRef.current(PROCTOR_AUTO_SUBMIT);
-      void doSubmit(type, note, { facultyEnded: true }).then(() => {
+      void doSubmit(type, note, { facultyEnded: true, endedVariant: variant }).then(() => {
         // Only an OFFLINE abort leaves us in the test (doSubmit returns before starting) →
         // re-arm so a redelivery of the same event can try again.
         if (!doneRef.current) facultyEndRef.current = false;
@@ -630,6 +632,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
             forceFacultyEnd(
               'Your faculty ended this test. Submitting your answers…',
               ObjSubmissionType.facultySubmitted,
+              'ended',
             );
             break;
           case 'exam.student_removed': {
@@ -640,6 +643,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
               forceFacultyEnd(
                 'Your faculty removed you from this test.',
                 ObjSubmissionType.interruption,
+                'removed',
               );
             break;
           }
@@ -672,6 +676,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
             forceFacultyEnd(
               'Your faculty removed you from this test.',
               ObjSubmissionType.interruption,
+              'removed',
             );
             break;
           default:

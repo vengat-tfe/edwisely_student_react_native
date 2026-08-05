@@ -28,7 +28,7 @@ import { showAlert } from '@core/utils';
 import { cardStyle, Eyebrow, GradientHeader, PrimaryButton, SecHead } from '../components';
 import { ADP, OBJ } from '../data/assessments';
 import { objErrorMessage, useObjectiveDetails } from '../hooks/useObjectiveTest';
-import { clearObjProctorLog } from '../proctorLog';
+import { clearAdpProctorLog, clearObjProctorLog } from '../proctorLog';
 import { useAdaptiveInit } from '../hooks/useAdaptiveRunner';
 import { Icon, type IconName } from '../Icons';
 import type { AdaptiveInit, AdaptiveQ } from '../services/adaptiveApi';
@@ -315,6 +315,9 @@ export const IntroScreen = (): JSX.Element => {
   // Actual navigation into the exam (runs once entry is allowed).
   const enterExam = (): void => {
     if (params.kind === 'adp') {
+      // Adaptive is forward-only (no resume) → always a fresh attempt: wipe any prior proctoring log
+      // so the Submitted screen shows only THIS attempt's events.
+      clearAdpProctorLog(testId);
       // REPLACE so the Intro is dropped from the stack — returning from the test skips it.
       navigation.replace('AdaptiveExam', { testId, origin: params.origin });
       return;

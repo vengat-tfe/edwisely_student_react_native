@@ -17,6 +17,8 @@ export { ToastHost } from './ToastHost';
 export { DialogHost } from './DialogHost';
 export { LoaderHost } from './LoaderHost';
 export { NotificationBanner } from './NotificationBanner';
+export { FacultyEndedNotice } from './FacultyEndedNotice';
+export type { FacultyEndedVariant } from './FacultyEndedNotice';
 export { WebViewScreen } from './WebViewScreen';
 export { DateTimeModal } from './DateTimeModal';
 

@@ -35,7 +35,13 @@ import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg
 import { useQueryClient } from '@tanstack/react-query';
 
 import { ApiError, isOfflineError } from '@core/api';
-import { ErrorState, Loader, Touchable } from '@core/components';
+import {
+  ErrorState,
+  FacultyEndedNotice,
+  Loader,
+  Touchable,
+  type FacultyEndedVariant,
+} from '@core/components';
 import { useExamPermissionWatch, useKeepScreenAwake, useNetwork } from '@core/hooks';
 import { useRealtimeSubscription } from '@core/realtime';
 import { storage } from '@core/storage';
@@ -141,8 +147,15 @@ const savedFileLabel = (url: string, index: number): string => {
   const base = decodeURIComponent((url.split('?')[0] ?? '').split('/').pop() ?? '');
   return base || `Answer file ${index + 1}`;
 };
-const fmt = (s: number): string =>
-  `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+// Countdown clock: mm:ss under an hour, hh:mm:ss once the remaining time reaches 60 min.
+const fmt = (s: number): string => {
+  const total = Math.max(0, Math.floor(s));
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const hh = Math.floor(total / 3600);
+  const mm = Math.floor((total % 3600) / 60);
+  const ss = total % 60;
+  return hh > 0 ? `${pad(hh)}:${pad(mm)}:${pad(ss)}` : `${pad(mm)}:${pad(ss)}`;
+};
 const hexPoints = (bx: number, by: number, w: number, h: number): string =>
   [
     [bx + 0.25 * w, by + 0.04 * h],
@@ -353,8 +366,9 @@ const SubjectiveFlow = ({
   const startEpoch = useRef(Date.now());
   // Fires the one-time "5 minutes remaining" heads-up (before the final red-timer urgency).
   const warned5 = useRef(false);
-  // Set when faculty ends/removes over realtime — shown on the receipt; guards a single force-submit.
-  const [endedNote, setEndedNote] = useState<string | null>(null);
+  // Set when faculty ends/removes over realtime — drives the receipt's FacultyEndedNotice banner
+  // ('ended' = whole session, 'removed' = just this student); guards a single force-submit.
+  const [endedVariant, setEndedVariant] = useState<FacultyEndedVariant | null>(null);
   const facultyEndedRef = useRef(false);
 
   // ── Faculty "extend exam duration" over realtime (Centrifugo) ──
@@ -391,7 +405,7 @@ const SubjectiveFlow = ({
     {
       onEvent: (e) => {
         if (e.type === 'exam.ended') {
-          forceFacultyEnd('Your faculty ended this assessment for everyone.');
+          forceFacultyEnd('Your faculty ended this assessment for everyone.', 'ended');
         }
       },
       onGap: reconcile,
@@ -423,7 +437,7 @@ const SubjectiveFlow = ({
           }
           case 'exam.student_removed':
             // This channel is ours → receiving it means WE were removed.
-            forceFacultyEnd('Your faculty removed you from this assessment.');
+            forceFacultyEnd('Your faculty removed you from this assessment.', 'removed');
             break;
           default:
             break; // student.detail_update etc. → ignore
@@ -1120,10 +1134,10 @@ const SubjectiveFlow = ({
   // so we DON'T re-submit — no submitSubjectiveTest / updateSubjectiveTimespent from here
   // (that would be redundant and would error on an already-ended test). Just surface the
   // reason and move straight to the receipt. Fires ONCE.
-  const forceFacultyEnd = (note: string): void => {
+  const forceFacultyEnd = (note: string, variant: FacultyEndedVariant): void => {
     if (facultyEndedRef.current || finalizing) return;
     facultyEndedRef.current = true;
-    setEndedNote(note);
+    setEndedVariant(variant);
     showToast(note);
     goReceipt();
   };
@@ -2349,19 +2363,9 @@ const SubjectiveFlow = ({
             </View>
           </View>
           {/* Faculty ended / removed via realtime — the reason the test was submitted for you. */}
-          {endedNote ? (
-            <View
-              style={[
-                styles.card,
-                {
-                  borderColor: '#C2810C55',
-                  backgroundColor: '#FBF0DC',
-                  padding: 14,
-                  marginTop: 12,
-                },
-              ]}
-            >
-              <Text style={[styles.receiptSub, { color: '#8A5A08' }]}>{endedNote}</Text>
+          {endedVariant ? (
+            <View style={{ marginTop: 12 }}>
+              <FacultyEndedNotice variant={endedVariant} />
             </View>
           ) : null}
         </View>

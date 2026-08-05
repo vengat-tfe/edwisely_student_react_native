@@ -65,12 +65,23 @@ interface AdaInitDTO {
   test_id: number;
   name?: string;
   description?: string;
-  timelimit?: number; // minutes
+  timelimit?: number; // SECONDS (same as objective/activity-wall time_limit — NOT minutes)
   subject_name?: string;
   start_time?: string;
   expiry_date?: string;
+  doe?: string | null; // end-time cap ("YYYY-MM-DD HH:mm:ss"), like objective
   questions?: AdaQuestionDTO[]; // exactly one — the first question
   default_questions?: Record<string, AdaQuestionDTO[]>;
+  // Proctoring config — same shape as objective's getObjectiveTestDetails.proctoring. Optional
+  // (the adaptive backend is adding it); until then everything defaults to monitored/unlimited.
+  proctoring?: {
+    disable_tab_switch?: number | boolean;
+    tab_switch_threshold?: number;
+    force_fullscreen?: number;
+    disable_copy_paste?: number;
+    mode?: string;
+  };
+  proctoring_events?: { event_code: string; id: number }[];
 }
 interface AdaSubmitQDTO {
   status?: number;
@@ -109,9 +120,20 @@ export interface AdaptiveInit {
   testId: number;
   name: string;
   subjectName: string;
-  durationSec: number; // timelimit × 60
+  durationSec: number; // whole-test time limit, SECONDS
+  doe: string | null; // end-time cap (min(remaining, time-until-doe)); null → no cap
   first: AdaptiveQ | null;
   bank: Record<string, AdaptiveQ[]>; // default_questions, keyed by topic_code
+  /** Resolved proctoring controls (mirrors objective). Drives the exam-guard + tab-switch. */
+  proctoring: {
+    tabMonitored: boolean; // !disable_tab_switch
+    tabSwitchThreshold: number; // allowed switches (auto-submit on N+1); 0 = unlimited
+    forceFullscreen: boolean;
+    disableCopyPaste: boolean;
+    mode: string;
+  };
+  /** proctoring_events catalog mapped event_code → id (for a future recordProctorAction). */
+  proctorEventIds: Record<string, number>;
 }
 /** Result of a submit-and-advance: the next question, or null when the engine has none. */
 export interface AdaptiveAdvance {
@@ -154,11 +176,24 @@ const mapInit = (d: AdaInitDTO): AdaptiveInit => ({
   testId: d.test_id,
   name: d.name ?? '',
   subjectName: d.subject_name ?? '',
-  durationSec: (d.timelimit ?? 0) * 60,
+  durationSec: d.timelimit ?? 0, // already SECONDS from the API (was wrongly ×60 as if minutes)
+  doe: d.doe ?? null,
   first: (d.questions ?? []).map(mapQuestion)[0] ?? null,
   bank: Object.fromEntries(
     Object.entries(d.default_questions ?? {}).map(([k, arr]) => [k, (arr ?? []).map(mapQuestion)]),
   ),
+  proctoring: {
+    // Defaults to MONITORED / unlimited until the backend sends the config (mirrors objective).
+    tabMonitored: !d.proctoring?.disable_tab_switch,
+    tabSwitchThreshold: d.proctoring?.tab_switch_threshold ?? 0,
+    forceFullscreen: d.proctoring?.force_fullscreen === 1,
+    disableCopyPaste: d.proctoring?.disable_copy_paste === 1,
+    mode: d.proctoring?.mode ?? '',
+  },
+  proctorEventIds: (d.proctoring_events ?? []).reduce<Record<string, number>>((acc, e) => {
+    if (e?.event_code) acc[e.event_code] = e.id;
+    return acc;
+  }, {}),
 });
 
 // question_answers[0] wire row — shared by advance (next:1) and final (next:0).
