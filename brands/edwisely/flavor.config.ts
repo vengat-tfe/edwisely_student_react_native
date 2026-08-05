@@ -43,9 +43,9 @@ export const flavorConfig = defineFlavor({
     'live-interactive-teaching',
     'help',
     'practice-tests',
-    'mentoring',
     'discussions',
     'stu-curiosity-assessment',
+    'mentoring',
   ],
   // NOTE: base URL is environment-driven (see @core/config/environments), not here.
   featureFlags: { biometricLogin: true, offlineBanner: true, needAttendance: true },
