@@ -14,6 +14,8 @@ import {
 } from 'react-native';
 
 import { Touchable } from '@core/components';
+import { useFeature } from '@core/hooks';
+import { DeadlineChooser, planDeadline } from '@modules/activitywall';
 
 import { Avatar, GradientFill, HexIcon, SubHead } from './primitives';
 import { useInsightActions } from '../hooks/useDashboard';
@@ -38,13 +40,27 @@ const INSIGHT_DOT: Record<InsightKind, string> = {
   opportunity: C.orange.solid,
   good: ST.success,
 };
+// Type eyebrow shown on each card (SP_021). The `good` type reads "GOOD" (not "WIN"), using the
+// same kind colours as the accent bar.
+const INSIGHT_LABEL: Record<InsightKind, string> = {
+  urgent: 'URGENT',
+  attention: 'ATTENTION',
+  opportunity: 'OPPORTUNITY',
+  good: 'GOOD',
+};
+const INSIGHT_SOFT: Record<InsightKind, string> = {
+  urgent: ST.dangerSoft,
+  attention: ST.warningSoft,
+  opportunity: C.orange.soft,
+  good: ST.successSoft,
+};
 
 // ── Wellbeing (How are you doing) ──
 const MOODS = [
-  { key: 'great', label: 'On top of it', emoji: '😄', tone: C.teal, score: 4 },
+  { key: 'great', label: 'On Top of It', emoji: '😊', tone: C.teal, score: 4 },
   { key: 'ok', label: 'Managing', emoji: '🙂', tone: C.teal, score: 3 },
-  { key: 'meh', label: 'A bit much', emoji: '😕', tone: C.orange, score: 2 },
-  { key: 'stressed', label: 'Overwhelmed', emoji: '😣', tone: C.orange, score: 1 },
+  { key: 'meh', label: 'A Bit Much', emoji: '😐', tone: C.orange, score: 2 },
+  { key: 'stressed', label: 'Overwhelmed', emoji: '😰', tone: C.orange, score: 1 },
 ] as const;
 const MOOD_HISTORY = [
   { day: 'Mon', key: 'ok' },
@@ -55,6 +71,24 @@ const MOOD_HISTORY = [
 ];
 const scoreOf = (k: string): number => MOODS.find((x) => x.key === k)?.score ?? 0;
 const toneOf = (k: string): Tone => MOODS.find((x) => x.key === k)?.tone ?? C.teal;
+
+// Per-mood pulse status + response — matched 1:1 with the web app so each mood reads distinctly
+// (mobile previously collapsed to 2 labels / 2 messages). Status: Lifting ↑ (green), Steady ↓
+// (grey), Dipping ↓ (amber). The response is the single line shown inside the pulse card.
+const PULSE_STATUS: Record<string, { label: string; up: boolean; color: string }> = {
+  great: { label: 'Lifting', up: true, color: ST.success },
+  ok: { label: 'Steady', up: false, color: T.muted },
+  meh: { label: 'Dipping', up: false, color: ST.warning },
+  stressed: { label: 'Dipping', up: false, color: ST.warning },
+};
+const PULSE_MSG: Record<string, string> = {
+  great:
+    "Love that energy — you're on a roll. Maybe take on today's coding challenge while you're in the zone?",
+  ok: "Solid day. You've got pending activities — knocking one out now could feel great.",
+  meh: "That's okay. Take it one step at a time. A short review session might help clear your head.",
+  stressed:
+    "Rough days happen. It's okay to slow down. Consider reaching out to a classmate or your faculty.",
+};
 
 export const WellbeingSection = ({ first, go }: { first: string; go: Go }): JSX.Element => {
   const [open, setOpen] = useState(false);
@@ -123,12 +157,7 @@ export const WellbeingSection = ({ first, go }: { first: string; go: Go }): JSX.
         ) : (
           (() => {
             const series = [...MOOD_HISTORY, { day: 'Today', key: mood }];
-            const avg = (a: number[]): number => a.reduce((s, x) => s + x, 0) / a.length;
-            const trendUp =
-              avg(series.slice(-3).map((d) => scoreOf(d.key))) >
-              avg(series.slice(0, -3).map((d) => scoreOf(d.key)));
-            const stressDays = series.filter((d) => scoreOf(d.key) <= 2).length;
-            const stressed = mood === 'meh' || mood === 'stressed';
+            const status = PULSE_STATUS[mood] ?? { label: 'Steady', up: false, color: T.muted };
             return (
               <View style={{ gap: 12 }}>
                 <View style={styles.wbThanksRow}>
@@ -140,18 +169,13 @@ export const WellbeingSection = ({ first, go }: { first: string; go: Go }): JSX.
                   <View style={styles.pulseHead}>
                     <Text style={styles.pulseLabel}>Your week&apos;s pulse</Text>
                     <View style={styles.pulseTrend}>
-                      {trendUp ? (
-                        <Icon.arrowUp size={11} color={ST.success} />
+                      {status.up ? (
+                        <Icon.arrowUp size={11} color={status.color} />
                       ) : (
-                        <Icon.arrowDown size={11} color={ST.warning} />
+                        <Icon.arrowDown size={11} color={status.color} />
                       )}
-                      <Text
-                        style={[
-                          styles.pulseTrendText,
-                          { color: trendUp ? ST.success : ST.warning },
-                        ]}
-                      >
-                        {trendUp ? 'Lifting' : 'Dipping'}
+                      <Text style={[styles.pulseTrendText, { color: status.color }]}>
+                        {status.label}
                       </Text>
                     </View>
                   </View>
@@ -188,28 +212,7 @@ export const WellbeingSection = ({ first, go }: { first: string; go: Go }): JSX.
                       );
                     })}
                   </View>
-                  <Text style={styles.pulseMsg}>
-                    {stressDays >= 3
-                      ? `This has been a heavier week — ${stressDays} tougher days. ${trendUp ? 'Today’s a step up, though.' : 'Be gentle with your workload.'}`
-                      : `Overall a steady week. ${trendUp ? 'You’re trending up — nice momentum.' : 'A small dip today; rest counts too.'}`}
-                  </Text>
-                </View>
-                <View
-                  style={[
-                    styles.wbAdvice,
-                    stressed
-                      ? {
-                          backgroundColor: `${C.orange.solid}0A`,
-                          borderColor: `${C.orange.solid}33`,
-                        }
-                      : null,
-                  ]}
-                >
-                  <Text style={styles.wbAdviceText}>
-                    {stressed
-                      ? 'Consider trimming your plan to the 2 most important tasks today. Your mentor and the student wellness desk are a tap away in Help.'
-                      : 'Love that energy — your daily-challenge streak is at 12 days. Maybe take on this week’s coding challenge while you’re in the zone?'}
-                  </Text>
+                  <Text style={styles.pulseMsg}>{PULSE_MSG[mood] ?? ''}</Text>
                 </View>
                 <Touchable
                   accessibilityLabel="Change answer"
@@ -228,8 +231,22 @@ export const WellbeingSection = ({ first, go }: { first: string; go: Go }): JSX.
 };
 
 // ── Insights & actions ──
+// Subject-scoped dests → open catch-up for that subject (payload.csm) directly, like web's
+// /improve?csm=… — NOT the course list (which would fire getCourses). All four carry a csm.
+// Subject-scoped dests carry `payload.csm` and are handled before DEST_ROUTE, matching web:
+//   improve         → build a catch-up track from the card's topics, open the runner
+//   practice        → the Quizzes & tests hub, that subject pre-selected (/practice/quizzes?csm=)
+//   course_insights / course_study → the catch-up Course-insights tab for that subject
+const INSIGHTS_DESTS = new Set(['course_study', 'course_insights']);
+type CardTopic = { type?: string; code: string; name: string };
+// Pull the buildTrack topic trio out of the card's (loosely-typed) payload.
+const cardTopics = (payload: Record<string, unknown>): CardTopic[] =>
+  Array.isArray(payload.topics)
+    ? (payload.topics as CardTopic[]).filter((t) => t && !!t.code && !!t.name)
+    : [];
 // `action.primary.dest` → a dashboard route key (undefined → toast "coming soon"). Route by
-// dest, NOT category (the same category can point to different dests per student).
+// dest, NOT category (the same category can point to different dests per student). The
+// subject-scoped dests above are handled before this map.
 const DEST_ROUTE: Record<string, string | undefined> = {
   course_study: 'course',
   practice: 'course',
@@ -244,38 +261,85 @@ const shortDate = (iso: string): string => {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
   return m ? `${MONTHS[Number(m[2]) - 1]} ${Number(m[3])}` : iso;
 };
-const ymd = (d: Date): string =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-// +Plan quick chips → concrete YYYY-MM-DD.
-const planChips = (): { label: string; date: string }[] => {
-  const today = new Date();
-  const tomorrow = new Date(today);
-  tomorrow.setDate(today.getDate() + 1);
-  const weekend = new Date(today);
-  weekend.setDate(today.getDate() + ((6 - today.getDay() + 7) % 7 || 6));
-  return [
-    { label: 'Today', date: ymd(today) },
-    { label: 'Tomorrow', date: ymd(tomorrow) },
-    { label: 'Weekend', date: ymd(weekend) },
-  ];
-};
-
-export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): JSX.Element => {
-  const { act, plan, dismiss } = useInsightActions();
+export const InsightsSection = ({
+  deck,
+  go,
+  onImprove,
+  onResumeTrack,
+  onPractice,
+  onInsights,
+}: {
+  deck: InsightsDeck;
+  go: Go;
+  // dest 'improve' → open the catch-up topic picker PRE-SELECTED with the card's
+  // topics (close-the-loop: confirm, don't auto-build). `cardId` rides along as
+  // `source_card_id` so the created track links back to this card.
+  onImprove?: (csm: number, topics: CardTopic[], cardId: number) => void;
+  // dest 'improve' with mode:'resume' → open the live track that already covers it.
+  onResumeTrack?: (trackId: number) => void;
+  // dest 'practice' → the Quizzes & tests hub with that subject pre-selected.
+  onPractice?: (csm: number) => void;
+  // dest 'course_insights' / 'course_study' → the catch-up Course-insights tab.
+  onInsights?: (csm: number) => void;
+}): JSX.Element => {
+  const { act, plan } = useInsightActions();
+  const attendanceOn = useFeature('attendance');
   const [expanded, setExpanded] = useState(false);
   const [planningId, setPlanningId] = useState<number | null>(null);
+  // Card id whose checkbox was just ticked — shows the coloured tick briefly before act() marks
+  // it acted and the card drops off the list.
+  const [checkedId, setCheckedId] = useState<number | null>(null);
+  const markActed = (id: number): void => {
+    if (checkedId === id) return;
+    setCheckedId(id);
+    setTimeout(() => act(id), 380);
+  };
 
-  // Completed (acted) insights are removed from the deck, not shown greyed-out/struck.
+  // Ticking the top-right checkbox marks the insight acted (POST /actCard) and drops it from the
+  // list — an acted card disappears, it isn't shown "Done".
   const cards = deck.cards.filter((c) => !c.acted);
   const pending = cards.length;
   const VISIBLE = 3;
   const list = expanded ? cards : cards.slice(0, VISIBLE);
 
-  // Act = POST /actCard (optimistic acted:true) then route by dest.
+  // Route by dest only. actCard is NO LONGER fired here — it's fired solely by the per-card
+  // checkbox (below), so navigating to an insight doesn't mark it acted.
   const openCard = (ins: Insight): void => {
     if (!ins.action) return;
-    act(ins.id);
-    const route = DEST_ROUTE[ins.action.dest];
+    const { dest, payload, mode, remediationId } = ins.action;
+    const csm = Number(payload?.csm) || 0;
+    // Resume flip (close-the-loop): a live track already covers this card's topics →
+    // open it instead of routing to a build. Checked before the csm branch because a
+    // resume needs only the track id.
+    if (mode === 'resume' && typeof remediationId === 'number' && onResumeTrack) {
+      onResumeTrack(remediationId);
+      return;
+    }
+    if (csm) {
+      if (dest === 'practice' && onPractice) {
+        onPractice(csm);
+        return;
+      }
+      if (dest === 'improve') {
+        const topics = cardTopics(payload);
+        // The picker needs topics; without them, fall back to the Course-insights tab.
+        if (topics.length && onImprove) {
+          onImprove(csm, topics, ins.id);
+          return;
+        }
+        if (onInsights) {
+          onInsights(csm);
+          return;
+        }
+      }
+      if (INSIGHTS_DESTS.has(dest) && onInsights) {
+        onInsights(csm);
+        return;
+      }
+    }
+    // Attendance is runtime-gated — never route into it when off (defensive; the API shouldn't
+    // send attendance insights for a disabled brand, but don't navigate there if one slips through).
+    const route = dest === 'attendance' && !attendanceOn ? undefined : DEST_ROUTE[dest];
     if (route) go(route);
     else go('', `${ins.action.label} — coming soon`);
   };
@@ -288,6 +352,9 @@ export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): J
         </View>
         <Text style={styles.insTitle}>Insights &amp; actions</Text>
         <Text style={styles.insCount}>{pending}</Text>
+        {deck.counts.urgent > 0 ? (
+          <Text style={styles.insUrgentTag}>{deck.counts.urgent} urgent</Text>
+        ) : null}
       </View>
 
       {deck.doneForDay ? (
@@ -314,6 +381,14 @@ export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): J
                   overlaid View works identically on both platforms. */}
               <View style={[styles.insAccent, { backgroundColor: INSIGHT_DOT[ins.kind] }]} />
               <View style={{ flex: 1 }}>
+                <Text
+                  style={[
+                    styles.insEyebrow,
+                    { color: INSIGHT_DOT[ins.kind], backgroundColor: INSIGHT_SOFT[ins.kind] },
+                  ]}
+                >
+                  {INSIGHT_LABEL[ins.kind]}
+                </Text>
                 <View style={styles.insItemHead}>
                   {ins.isFresh && !ins.acted ? <View style={styles.insFresh} /> : null}
                   <Text
@@ -338,21 +413,19 @@ export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): J
                 ) : null}
 
                 {isPlanning ? (
-                  <View style={styles.insPlanRow}>
-                    {planChips().map((c) => (
-                      <Touchable
-                        key={c.label}
-                        accessibilityLabel={`Plan ${c.label}`}
-                        onPress={() => {
-                          plan(ins, c.date);
-                          setPlanningId(null);
-                          go('', `Planned for ${c.label.toLowerCase()}`);
-                        }}
-                        style={styles.insDateChip}
-                      >
-                        <Text style={styles.insDateChipText}>{c.label}</Text>
-                      </Touchable>
-                    ))}
+                  <View style={{ marginTop: 8 }}>
+                    <DeadlineChooser
+                      onPick={(label) => {
+                        const { dueISO } = planDeadline(label);
+                        setPlanningId(null);
+                        if (dueISO) {
+                          const date = dueISO.slice(0, 10);
+                          plan(ins, date);
+                          go('', `Planned for ${shortDate(date)}`);
+                        }
+                      }}
+                      onCancel={() => setPlanningId(null)}
+                    />
                   </View>
                 ) : null}
 
@@ -403,16 +476,20 @@ export const InsightsSection = ({ deck, go }: { deck: InsightsDeck; go: Go }): J
                       )}
                     </>
                   )}
-                  <View style={{ flex: 1 }} />
-                  <Touchable
-                    accessibilityLabel="Dismiss"
-                    onPress={() => dismiss(ins.id)}
-                    style={styles.insDismiss}
-                  >
-                    <Icon.x size={13} color={T.mutedSoft} />
-                  </Touchable>
                 </View>
               </View>
+              {/* Checkbox pinned to the card's top-right corner — the ONLY control that marks the
+                  insight acted (POST /actCard); the card then drops off the list. The CTA below
+                  only navigates. */}
+              <Touchable
+                accessibilityLabel="Mark as acted"
+                onPress={() => markActed(ins.id)}
+                style={styles.insCheckWrap}
+              >
+                <View style={[styles.insCheck, checkedId === ins.id ? styles.insCheckOn : null]}>
+                  {checkedId === ins.id ? <Icon.check size={13} color={PRIMARY} /> : null}
+                </View>
+              </Touchable>
             </View>
           );
         })}
@@ -513,9 +590,9 @@ export const KnowledgeSection = ({
             <View style={styles.kbBody}>
               <Text style={[styles.kbTag, { color: tn.ink }]}>{b.tag.toUpperCase()}</Text>
               <Text style={styles.kbTitle}>{b.title}</Text>
-              <Text style={styles.kbExcerpt}>{b.excerpt}</Text>
+              {/* Excerpt + source URL hidden to match web (only tag · title · Read); also removes
+                  the long-URL-overlapping-Read overlap. Data kept in the mapping. */}
               <View style={styles.kbFooter}>
-                <Text style={styles.kbSource}>{b.source}</Text>
                 <View style={styles.kbRead}>
                   <Text style={[styles.kbReadText, { color: tn.ink }]}>Read</Text>
                   <Icon.arrowRight size={11} color={tn.solid} />
@@ -759,6 +836,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     overflow: 'hidden',
   },
+  insUrgentTag: { fontSize: 11.5, fontFamily: FONTS.sansBold, color: ST.danger },
   insItem: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -766,7 +844,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: T.line,
     borderRadius: 10,
-    paddingVertical: 10,
+    paddingTop: 10,
+    paddingBottom: 15,
     paddingHorizontal: 12,
     // clip the absolute accent bar to the rounded corners
     overflow: 'hidden',
@@ -774,16 +853,28 @@ const styles = StyleSheet.create({
   // Left urgency accent (replaces borderLeftColor for Android). paddingLeft on insItem (12)
   // already leaves room so the 3px bar doesn't overlap the content.
   insAccent: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 3 },
+  insEyebrow: {
+    alignSelf: 'flex-start',
+    fontSize: 9.5,
+    fontFamily: FONTS.monoBold,
+    letterSpacing: 0.5,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderRadius: 5,
+    marginBottom: 6,
+    overflow: 'hidden',
+  },
+  insCheckWrap: { position: 'absolute', top: 8, right: 8, padding: 4 },
   insCheck: {
-    width: 18,
-    height: 18,
+    width: 20,
+    height: 20,
     borderRadius: 5,
     borderWidth: 1.5,
     borderColor: T.line,
-    marginTop: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  insCheckOn: { borderColor: PRIMARY },
   insItemTitle: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: T.ink, lineHeight: 18 },
   strike: { textDecorationLine: 'line-through', color: T.muted },
   insItemMeta: { fontSize: 11.5, color: T.muted, lineHeight: 16, marginTop: 3 },
@@ -868,17 +959,6 @@ const styles = StyleSheet.create({
     borderColor: T.line,
   },
   insChipText: { fontSize: 10.5, fontFamily: FONTS.sansSemibold, color: T.muted },
-  insPlanRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
-  insDateChip: {
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: PRIMARY,
-    backgroundColor: T.surface,
-  },
-  insDateChipText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: PRIMARY },
-  insDismiss: { width: 26, height: 26, alignItems: 'center', justifyContent: 'center' },
   // games
   gameCard: {
     flexDirection: 'row',
@@ -925,7 +1005,7 @@ const styles = StyleSheet.create({
   kbFooter: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'flex-end',
     marginTop: 9,
   },
   kbSource: { fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft },

@@ -1,14 +1,9 @@
-// Fake Personality (Big Five / BFI-44) data — transcribed 1:1 from the prototype.
+// Static, NON-user educational content for the Personality flow: the five-trait explainer
+// (overview "What it measures"), the Likert scale, and the archetype descriptions. All USER
+// data (scores, report text, facets, history, peers) now comes from the API — see
+// services/personalityApi.ts. Neuroticism is shown RAW (high = more reactive).
 import { ORANGE, TEAL } from '../theme';
-import type {
-  BfiItem,
-  BigFiveTrait,
-  HistoryEntry,
-  PersonalityType,
-  Scores,
-  SimilarPeer,
-  TraitKey,
-} from '../types';
+import type { BigFiveTrait, PersonalityType, TraitKey } from '../types';
 
 export const BIG_FIVE: BigFiveTrait[] = [
   {
@@ -49,83 +44,22 @@ export const BIG_FIVE: BigFiveTrait[] = [
   },
   {
     key: 'N',
-    name: 'Emotional stability',
+    name: 'Neuroticism',
     tone: TEAL,
-    blurb: 'How calm and resilient you stay under stress.',
-    high: 'You stay calm under pressure and recover quickly.',
-    low: 'You feel stress more intensely, which can sharpen awareness but tire you.',
-    facets: ['Calmness', 'Resilience', 'Composure', 'Steadiness'],
+    blurb: 'Sensitivity to stress and how strongly you feel negative emotions.',
+    high: 'You feel stress and emotion intensely — sharpening awareness but tiring you.',
+    low: 'You stay calm under pressure and recover quickly.',
+    facets: ['Anxiety', 'Emotional reactivity', 'Self-consciousness', 'Vulnerability'],
   },
 ];
 
-export const BFI_ITEMS: BfiItem[] = [
-  { t: 'E', r: false, q: 'is talkative' },
-  { t: 'A', r: true, q: 'tends to find fault with others' },
-  { t: 'C', r: false, q: 'does a thorough job' },
-  { t: 'N', r: false, q: 'is depressed, blue' },
-  { t: 'O', r: false, q: 'is original, comes up with new ideas' },
-  { t: 'E', r: true, q: 'is reserved' },
-  { t: 'A', r: false, q: 'is helpful and unselfish with others' },
-  { t: 'C', r: true, q: 'can be somewhat careless' },
-  { t: 'N', r: true, q: 'is relaxed, handles stress well' },
-  { t: 'O', r: false, q: 'is curious about many different things' },
-  { t: 'E', r: false, q: 'is full of energy' },
-  { t: 'A', r: true, q: 'starts quarrels with others' },
-  { t: 'C', r: false, q: 'is a reliable worker' },
-  { t: 'N', r: false, q: 'can be tense' },
-  { t: 'O', r: false, q: 'is ingenious, a deep thinker' },
-  { t: 'E', r: false, q: 'generates a lot of enthusiasm' },
-  { t: 'A', r: false, q: 'has a forgiving nature' },
-  { t: 'C', r: true, q: 'tends to be disorganised' },
-  { t: 'N', r: false, q: 'worries a lot' },
-  { t: 'O', r: false, q: 'has an active imagination' },
-  { t: 'E', r: true, q: 'tends to be quiet' },
-  { t: 'A', r: false, q: 'is generally trusting' },
-  { t: 'C', r: true, q: 'tends to be lazy' },
-  { t: 'N', r: true, q: 'is emotionally stable, not easily upset' },
-  { t: 'O', r: false, q: 'is inventive' },
-  { t: 'E', r: false, q: 'has an assertive personality' },
-  { t: 'A', r: true, q: 'can be cold and aloof' },
-  { t: 'C', r: false, q: 'perseveres until the task is finished' },
-  { t: 'N', r: false, q: 'can be moody' },
-  { t: 'O', r: false, q: 'values artistic, aesthetic experiences' },
-  { t: 'E', r: true, q: 'is sometimes shy, inhibited' },
-  { t: 'A', r: false, q: 'is considerate and kind to almost everyone' },
-  { t: 'C', r: false, q: 'does things efficiently' },
-  { t: 'N', r: true, q: 'remains calm in tense situations' },
-  { t: 'O', r: true, q: 'prefers work that is routine' },
-  { t: 'E', r: false, q: 'is outgoing, sociable' },
-  { t: 'A', r: true, q: 'is sometimes rude to others' },
-  { t: 'C', r: false, q: 'makes plans and follows through with them' },
-  { t: 'N', r: false, q: 'gets nervous easily' },
-  { t: 'O', r: false, q: 'likes to reflect, play with ideas' },
-  { t: 'O', r: true, q: 'has few artistic interests' },
-  { t: 'A', r: false, q: 'likes to cooperate with others' },
-  { t: 'C', r: true, q: 'is easily distracted' },
-  { t: 'O', r: false, q: 'is sophisticated in art, music, or literature' },
-];
-
+// Likert scale — labels aligned to the handoff (option_id 1–5).
 export const SCALE: { v: number; l: string }[] = [
   { v: 1, l: 'Disagree strongly' },
-  { v: 2, l: 'Disagree' },
-  { v: 3, l: 'Neutral' },
-  { v: 4, l: 'Agree' },
+  { v: 2, l: 'Disagree a little' },
+  { v: 3, l: 'Neither agree nor disagree' },
+  { v: 4, l: 'Agree a little' },
   { v: 5, l: 'Agree strongly' },
-];
-
-export const PERSONALITY_HISTORY: HistoryEntry[] = [
-  {
-    sem: 'Sem 3',
-    when: 'Aug 2024',
-    scores: { O: 72, C: 58, E: 64, A: 70, N: 55 },
-    type: 'The Explorer',
-  },
-  {
-    sem: 'Sem 4',
-    when: 'Jan 2025',
-    scores: { O: 75, C: 66, E: 61, A: 73, N: 62 },
-    type: 'The Collaborator',
-  },
 ];
 
 export const PERSONALITY_TYPES: Record<string, PersonalityType> = {
@@ -139,53 +73,4 @@ export const PERSONALITY_TYPES: Record<string, PersonalityType> = {
   Anchor: { name: 'The Anchor', desc: 'Calm, steady and dependable under pressure.', tone: TEAL },
 };
 
-export const SIMILAR_PEERS: SimilarPeer[] = [
-  { name: 'Diya R.', av: 'DR', match: 92, type: 'The Explorer', tone: TEAL },
-  { name: 'Karan M.', av: 'KM', match: 87, type: 'The Collaborator', tone: ORANGE },
-  { name: 'Sneha P.', av: 'SP', match: 81, type: 'The Explorer', tone: TEAL },
-];
-
-const TRAIT_KEYS: TraitKey[] = ['O', 'C', 'E', 'A', 'N'];
-
-export const scoreBigFive = (answers: (number | null)[]): Scores => {
-  const sums: Record<TraitKey, number[]> = { O: [], C: [], E: [], A: [], N: [] };
-  BFI_ITEMS.forEach((it, i) => {
-    const a = answers[i];
-    if (a == null) return;
-    const v = it.r ? 6 - a : a;
-    sums[it.t].push(v);
-  });
-  const out = { O: 0, C: 0, E: 0, A: 0, N: 0 } as Scores;
-  TRAIT_KEYS.forEach((k) => {
-    const arr = sums[k];
-    out[k] = arr.length
-      ? Math.round(((arr.reduce((s, x) => s + x, 0) / arr.length - 1) / 4) * 100)
-      : 0;
-  });
-  return out;
-};
-
-export const bandLabel = (v: number): 'High' | 'Moderate' | 'Low' =>
-  v >= 67 ? 'High' : v >= 34 ? 'Moderate' : 'Low';
-
-export const deriveType = (scores: Scores): PersonalityType => {
-  const entries: [TraitKey, string][] = [
-    ['O', 'Explorer'],
-    ['A', 'Collaborator'],
-    ['C', 'Driver'],
-    ['N', 'Anchor'],
-  ];
-  let bestKey = 'Explorer';
-  let bestV = -1;
-  entries.forEach(([k, t]) => {
-    if (scores[k] > bestV) {
-      bestV = scores[k];
-      bestKey = t;
-    }
-  });
-  return PERSONALITY_TYPES[bestKey] ?? PERSONALITY_TYPES.Explorer!;
-};
-
-/** Default partially-filled answers (prototype seeds all but the last 5). */
-export const seedAnswers = (): (number | null)[] =>
-  BFI_ITEMS.map((_, i) => (i < BFI_ITEMS.length - 5 ? ((i * 7) % 5) + 1 : null));
+export const TRAIT_KEYS: TraitKey[] = ['O', 'C', 'E', 'A', 'N'];

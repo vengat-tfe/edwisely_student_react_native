@@ -143,6 +143,8 @@ export interface DocumentRow {
   name: string;
   kind: string;
   verified: boolean;
+  /** File URL — drives the view (preview) + download actions. */
+  file: string | null;
 }
 
 /** A freshly-picked local file (from the picker) staged for upload on save. */
@@ -156,6 +158,8 @@ export interface Certification {
   /** Backend row id (present once loaded) — drives update vs add vs delete on save. */
   id?: number;
   name: string;
+  /** Issuing organisation (backend `issuing_organization`). */
+  issuer: string;
   when: string;
   score: string;
   file: string | null;
@@ -307,6 +311,7 @@ export interface StudentProfile {
 
 // Saved résumé selection (resume_data) — which sections/items were included.
 export interface ResumeSelection {
+  include_contact?: boolean;
   include_summary?: boolean;
   include_skills?: boolean;
   skill_ids?: number[];

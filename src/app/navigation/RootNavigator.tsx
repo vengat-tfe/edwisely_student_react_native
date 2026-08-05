@@ -6,6 +6,7 @@ import {
   type Theme as NavTheme,
 } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { useFonts } from 'expo-font';
 import { SystemBars } from 'react-native-edge-to-edge';
 
 import { setUnauthorizedHandler } from '@core/api';
@@ -13,7 +14,8 @@ import { WebViewScreen } from '@core/components';
 import { env } from '@core/config/env';
 import { firebase } from '@core/firebase';
 import { resolveEnabledModules } from '@core/module';
-import { useTheme } from '@core/theme';
+import { useRealtimeLifecycle } from '@core/realtime';
+import { FONT_MAP, useTheme } from '@core/theme';
 import { ALL_MODULES } from '@modules';
 import {
   authLoggedOut,
@@ -38,11 +40,18 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 // 'subjective' is NOT here: its flow is white-topped (list / test / receipt /
 // results); only the instructions hero wants light icons, which SubjectiveFlow sets
 // itself based on its internal screen state.
-const PLUM_ROUTES = new Set(['auth', 'dashboard', 'assignment', 'profile', 'projects']);
-// Some modules MIX plum-hero screens (light icons) with white screens (dark icons), so a
-// single route-level value is wrong — we drill into the nested route and mark only the
-// plum sub-screens. assessments: dark heroes vs white exam runners. gocode: only the home
-// is a plum hero; every other gocode screen is a white PageHeader.
+const PLUM_ROUTES = new Set([
+  'auth',
+  'dashboard',
+  'assignment',
+  'profile',
+  'projects',
+  // Every Live Interactive Teaching screen (join / survey / lesson, all phases)
+  // draws a purple/teal PageHeader at the very top → white-icon plum bar.
+  'live-interactive-teaching',
+]);
+// The assessments module mixes dark-hero screens (plum bar) with white exam runners
+// (white bar), so we drill into its nested route — these sub-routes keep the plum bar.
 const ASSESSMENTS_PLUM = new Set(['AssessmentsHome', 'AssessmentsIntro', 'AssessmentsSubmitted']);
 const GOCODE_PLUM = new Set(['GoCodeHome']);
 const NESTED_PLUM: Record<string, Set<string>> = {
@@ -72,6 +81,11 @@ const syncStatusBar = (): void => {
  */
 export const RootNavigator = (): JSX.Element => {
   const { isRestoring } = useSessionBootstrap();
+  // Runtime font fallback: the .ttf families are ALSO embedded natively via the expo-font config
+  // plugin, but if a build ships without them (stale native project / prebuild not re-run) every
+  // screen silently falls back to the system font. Loading FONT_MAP from assets here guarantees
+  // the prototype fonts regardless of the native binary. Same family names → nothing else changes.
+  const [fontsLoaded, fontError] = useFonts(FONT_MAP);
   const isAuthed = useAppSelector(selectIsAuthenticated);
   const userId = useAppSelector(selectAuthProfile)?.user_id;
   const dispatch = useAppDispatch();
@@ -84,6 +98,10 @@ export const RootNavigator = (): JSX.Element => {
   useEffect(() => {
     firebase.crashlytics.setUserId(isAuthed && userId ? String(userId) : null);
   }, [isAuthed, userId]);
+
+  // Realtime (Centrifugo) socket: driven by "authenticated session + app foreground",
+  // so it (re)connects on every launch with a valid session and disconnects on logout.
+  useRealtimeLifecycle(isAuthed);
 
   const modules = useMemo(() => resolveEnabledModules(ALL_MODULES, env.flavor.enabledModules), []);
   const visible = modules.filter((m) => (isAuthed ? m.navEntry.protected : !m.navEntry.protected));
@@ -110,7 +128,9 @@ export const RootNavigator = (): JSX.Element => {
     };
   }, [theme]);
 
-  if (isRestoring) {
+  // Hold the splash until fonts are ready; on a load error, proceed anyway (system-font fallback)
+  // rather than hang forever.
+  if (isRestoring || (!fontsLoaded && !fontError)) {
     return <SplashScreen />;
   }
 
@@ -130,6 +150,7 @@ export const RootNavigator = (): JSX.Element => {
             key={mod.navEntry.name}
             name={mod.navEntry.name as never}
             component={mod.navEntry.navigator}
+            options={mod.navEntry.options}
           />
         ))}
         {/* Shared root route — reachable from any stack (login Terms/Privacy, etc.). */}

@@ -9,9 +9,10 @@ import { useAppSelector } from '@store/hooks';
 
 import { Icon } from '../components/icons';
 import { useCodingAssessmentDetail, useCodingAssessmentResult } from '../hooks/useCodingAssessment';
+import type { AssessmentTopicAnalysis } from '../services/codingAssessmentApi';
 import { selectCodingAssessmentState } from '../store/slice';
 import { T, FONTS } from '../theme';
-import type { CodingAssessmentStackParamList } from '../types';
+import type { CodingAssessmentStackParamList, Problem } from '../types';
 
 type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentResult'>;
 
@@ -140,13 +141,14 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
   // test.problems order may differ from result.problems sorted order — match by string ID.
   const sortedTestIndices = problems.map((p, idx) => {
     if (!test) return idx;
-    const ti = test.problems.findIndex((tp) => tp.id === String(p.id));
+    const ti = test.problems.findIndex((tp: Problem) => tp.id === String(p.id));
     return ti >= 0 ? ti : idx;
   });
 
   const weakest = result.topicAnalysis.length
     ? result.topicAnalysis.reduce(
-        (min, tp) => (tp.percentage < min.percentage ? tp : min),
+        (min: AssessmentTopicAnalysis, tp: AssessmentTopicAnalysis) =>
+          tp.percentage < min.percentage ? tp : min,
         result.topicAnalysis[0]!,
       )
     : null;
@@ -184,7 +186,8 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
               <Text style={styles.scoreTotal}>/{result.totalMarks}</Text>
             </Text>
             <Text style={styles.scoreSub}>
-              {result.acceptedCount} of {result.totalProblems} problems accepted
+              {result.acceptedCount} of {result.totalProblems} problem
+              {result.totalProblems === 1 ? '' : 's'} accepted
             </Text>
           </View>
         </View>
@@ -193,9 +196,10 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
         {result.topicAnalysis.length > 0 && (
           <View style={styles.card}>
             <Text style={styles.cardLabel}>
-              {result.topicAnalysis.length} TOPICS COVERED · ACCURACY BY TOPIC
+              {result.topicAnalysis.length} TOPIC{result.topicAnalysis.length === 1 ? '' : 'S'}{' '}
+              COVERED · ACCURACY BY TOPIC
             </Text>
-            {result.topicAnalysis.map(({ topic, percentage: tPct }) => (
+            {result.topicAnalysis.map(({ topic, percentage: tPct }: AssessmentTopicAnalysis) => (
               <TopicBar key={topic} topic={topic} pct={tPct} />
             ))}
             {weakest && weakest.percentage < 100 && (
@@ -267,15 +271,17 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
           );
         })}
 
-        {/* Footer */}
-        <View style={styles.monitorNote}>
-          <Icon name="shield" size={16} color={T.success} />
-          <Text style={styles.monitorTx}>
-            {'Session monitored — '}
-            <Text style={{ fontFamily: FONTS.sansBold }}>no malpractice flags</Text>
-            {' were raised during this attempt.'}
-          </Text>
-        </View>
+        {/* Footer — an open-book attempt isn't proctored, so this note doesn't apply. */}
+        {test?.proctoringConfig?.mode !== 'open_book' && (
+          <View style={styles.monitorNote}>
+            <Icon name="shield" size={16} color={T.success} />
+            <Text style={styles.monitorTx}>
+              {'Session monitored — '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>no malpractice flags</Text>
+              {' were raised during this attempt.'}
+            </Text>
+          </View>
+        )}
         {/* Exit the whole coding-assessment stack back to the caller (the Tasks page),
             NOT popToTop() which lands on this stack's own first screen (SGC-19). */}
         <Touchable onPress={() => navigation.getParent()?.goBack()} style={styles.dashBtn}>

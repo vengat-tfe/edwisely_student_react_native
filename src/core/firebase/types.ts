@@ -47,6 +47,13 @@ export interface FirestoreWrapper {
     listener: (data: T[]) => void,
     constraints?: FirestoreQueryConstraint[],
   ): () => void;
+  /**
+   * Opaque server-timestamp sentinel to embed in a `setDoc` data object (e.g.
+   * `{ answered_at: firebase.firestore.serverTimestamp() }`). The server stamps the real
+   * write time — use this instead of a client `Date` for ordering-sensitive fields. The
+   * returned value is intentionally opaque (a Firestore FieldValue); callers never inspect it.
+   */
+  serverTimestamp(): unknown;
 }
 
 export interface MessagingWrapper {

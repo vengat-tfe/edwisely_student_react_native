@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { flavorConfig } from '@brand';
 import { Touchable } from '@core/components';
+import { useFeature } from '@core/hooks';
 
 import { GradientFill } from './primitives';
 import { Icon, type IconProps } from '../Icons';
@@ -68,14 +69,11 @@ const GROUPS: NavGroup[] = [
     icon: Icon.play,
     items: [
       { label: 'Discussions', icon: Icon.chat, k: 'discussions', m: soon('Discussions') },
-      {
-        label: 'Live interactive learning',
-        icon: Icon.layers,
-        k: 'live-interactive',
-        m: soon('Live interactive learning'),
-      },
-      { label: 'Live survey', icon: Icon.barChart, k: 'live-survey', m: soon('Live survey') },
-      { label: 'Live class', icon: Icon.video, k: 'live-class', m: soon('Live class') },
+      // All three open Live Interactive Teaching at JoinSession (code/QR entry) — see the ROUTE
+      // note in HomeScreen; the entered code decides survey vs. class, not the menu item.
+      { label: 'Live interactive learning', icon: Icon.layers, k: 'live-interactive' },
+      { label: 'Live survey', icon: Icon.barChart, k: 'live-survey' },
+      { label: 'Live class', icon: Icon.video, k: 'live-class' },
       { label: 'Projects', icon: Icon.grid, k: 'projects' },
       { label: 'Play & Learn', icon: Icon.play, k: 'play', m: soon('Play & Learn') },
       { label: 'Mentoring', icon: Icon.users, k: 'mentoring' },
@@ -143,6 +141,7 @@ export const NavDrawer = ({
   onLogout?: () => void;
 }): JSX.Element | null => {
   const insets = useSafeAreaInsets();
+  const attendanceOn = useFeature('attendance');
   const [mounted, setMounted] = useState(open);
   const [expanded, setExpanded] = useState<string | null>('learn');
   const anim = useRef(new Animated.Value(0)).current;
@@ -224,20 +223,22 @@ export const NavDrawer = ({
                 </Touchable>
                 {isOpen ? (
                   <View style={styles.groupItems}>
-                    {g.items.map((it) => {
-                      const II = it.icon;
-                      return (
-                        <Touchable
-                          key={it.k + it.label}
-                          accessibilityLabel={it.label}
-                          onPress={() => pick(it.k, it.m)}
-                          style={styles.subItem}
-                        >
-                          <II size={15} color={T.mutedSoft} />
-                          <Text style={styles.subItemText}>{it.label}</Text>
-                        </Touchable>
-                      );
-                    })}
+                    {g.items
+                      .filter((it) => attendanceOn || it.k !== 'attendance')
+                      .map((it) => {
+                        const II = it.icon;
+                        return (
+                          <Touchable
+                            key={it.k + it.label}
+                            accessibilityLabel={it.label}
+                            onPress={() => pick(it.k, it.m)}
+                            style={styles.subItem}
+                          >
+                            <II size={15} color={T.mutedSoft} />
+                            <Text style={styles.subItemText}>{it.label}</Text>
+                          </Touchable>
+                        );
+                      })}
                   </View>
                 ) : null}
               </View>

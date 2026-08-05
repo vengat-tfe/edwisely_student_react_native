@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Skeleton, Touchable } from '@core/components';
 
 import { Bar, GradientBg } from '../components';
-import { prDerive, prFmtDate, prRelDue, prStatusMeta, STUDENT } from '../data/projects';
+import { prCardFooter, prDerive, prStatusMeta, STUDENT, type FooterTone } from '../data/projects';
 import { Icon } from '../Icons';
 import { FONTS, ORANGE, PT, ST, T } from '../theme';
 import type { Project } from '../types';
@@ -16,20 +16,28 @@ type Bucket = 'all' | 'active' | 'completed';
 const bucketOf = (p: Project): 'active' | 'completed' =>
   prDerive(p) === 'closed' ? 'completed' : 'active';
 
+const FOOTER_COLOR: Record<FooterTone, string> = {
+  muted: T.muted,
+  primary: PT.ink,
+  warn: ST.warning,
+  danger: ST.danger,
+  success: ST.success,
+};
+
 const ProjectCard = ({ p, onOpen }: { p: Project; onOpen: (id: string) => void }): JSX.Element => {
   const st = prDerive(p);
   const meta = prStatusMeta(st);
   const total = p.steps.length;
-  const submitted = p.steps.filter(
-    (s) => s.sub?.state === 'submitted' || s.sub?.state === 'graded',
-  ).length;
-  const graded = p.steps.filter((s) => s.sub?.state === 'graded').length;
+  const submitted =
+    p.stepsCompleted ??
+    p.steps.filter((s) => s.sub?.state === 'submitted' || s.sub?.state === 'graded').length;
   const pct = total ? Math.round((submitted / total) * 100) : 0;
-  // Mirror the prototype's card footer: surface the next unsubmitted step (its title
-  // and its own due date), or "All steps submitted" once none remain.
-  const next = p.steps.find((s) => s.sub?.state !== 'submitted' && s.sub?.state !== 'graded');
-  const nextRel = next ? prRelDue(next.dueISO) : '';
-  const nextOverdue = nextRel.includes('ago');
+  // Single deadline line, resolved centrally (see prCardFooter): a pending checkpoint's
+  // own deadline while one exists, the project's closing date only once none remain.
+  const foot = prCardFooter(p);
+  const footColor = FOOTER_COLOR[foot.tone];
+  const FootIcon =
+    foot.icon === 'check' ? Icon.check : foot.icon === 'alert' ? Icon.alert : Icon.clock;
   const isGroup = p.mode.kind === 'group';
 
   return (
@@ -47,7 +55,7 @@ const ProjectCard = ({ p, onOpen }: { p: Project; onOpen: (id: string) => void }
             <Text style={[styles.statusPillText, { color: meta.c }]}>{meta.label}</Text>
           </View>
         </View>
-        {/* Line 2: project type + step count. */}
+        {/* Line 2: project type + checkpoint count. */}
         <View style={styles.row1}>
           {isGroup ? (
             <Icon.users size={12} color={T.mutedSoft} />
@@ -55,7 +63,7 @@ const ProjectCard = ({ p, onOpen }: { p: Project; onOpen: (id: string) => void }
             <Icon.user size={12} color={T.mutedSoft} />
           )}
           <Text style={styles.metaMono}>
-            {isGroup ? 'Group' : 'Individual'} · {total} step{total === 1 ? '' : 's'}
+            {isGroup ? 'Group' : 'Individual'} · {total} checkpoint{total === 1 ? '' : 's'}
           </Text>
         </View>
       </View>
@@ -74,39 +82,15 @@ const ProjectCard = ({ p, onOpen }: { p: Project; onOpen: (id: string) => void }
         </Text>
       </View>
       <View style={styles.footRow}>
-        {st === 'closed' ? (
-          <View style={styles.row1}>
-            <Icon.check size={13} color={ST.success} />
-            <Text style={[styles.footText, { color: ST.success }]}>
-              Graded · {graded}/{total} steps
-            </Text>
-          </View>
-        ) : st === 'scheduled' ? (
-          <View style={styles.row1}>
-            <Icon.clock size={13} color={T.muted} />
-            <Text style={[styles.footText, { color: T.muted }]}>
-              Starts {prFmtDate(p.timeline.startISO)}
-            </Text>
-          </View>
-        ) : next ? (
-          <View style={[styles.row1, { flex: 1 }]}>
-            <Icon.clock size={13} color={nextOverdue ? ST.danger : PT.solid} />
-            <Text
-              style={[styles.footText, { color: nextOverdue ? ST.danger : PT.ink, flex: 1 }]}
-              numberOfLines={1}
-            >
-              Next: {next.title} · {nextRel}
-            </Text>
-          </View>
-        ) : (
-          <View style={[styles.row1, { flex: 1 }]}>
-            <Icon.check size={13} color={T.muted} />
-            <Text style={[styles.footText, { color: T.muted, flex: 1 }]} numberOfLines={1}>
-              All steps submitted
-            </Text>
-          </View>
-        )}
-        <View style={[styles.row1, { marginLeft: 'auto' }]}>
+        {/* Up to 2 lines — the status sentence ("All checkpoints submitted · closes in
+            3 days") is longer than one line on narrow devices and must not be clipped. */}
+        <View style={styles.footStatus}>
+          <FootIcon size={13} color={footColor} style={styles.footIcon} />
+          <Text style={[styles.footText, { color: footColor, flex: 1 }]} numberOfLines={2}>
+            {foot.text}
+          </Text>
+        </View>
+        <View style={[styles.row1, styles.footOpen]}>
           <Text style={styles.openText}>Open</Text>
           <Icon.arrowRight size={13} color={PT.solid} />
         </View>
@@ -454,7 +438,12 @@ const styles = StyleSheet.create({
   cardDesc: { fontSize: 12.5, color: T.muted, marginTop: 6, lineHeight: 19 },
   progRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 13 },
   progText: { fontSize: 11, fontFamily: FONTS.monoBold, color: T.muted },
-  footRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 11, flexWrap: 'wrap' },
-  footText: { fontSize: 12, fontFamily: FONTS.sansSemibold },
+  footRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 11 },
+  footStatus: { flexDirection: 'row', alignItems: 'flex-start', gap: 5, flex: 1, minWidth: 0 },
+  // Keeps the icon on the first text line when the status wraps to two.
+  footIcon: { marginTop: 2 },
+  // Natural width, never squeezed by a long status, and centred against 1 or 2 lines.
+  footOpen: { flexShrink: 0 },
+  footText: { fontSize: 12, lineHeight: 17, fontFamily: FONTS.sansSemibold },
   openText: { fontSize: 12.5, fontFamily: FONTS.sansBold, color: PT.ink },
 });

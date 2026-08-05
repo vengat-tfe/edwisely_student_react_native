@@ -1,4 +1,5 @@
 // Domain types for the coding-assessment module + its navigation param list.
+import type { FacultyEndedVariant } from '@core/components';
 
 export type Difficulty = 'Easy' | 'Medium' | 'Hard';
 export type Language = 'JavaScript' | 'Python' | 'Java' | 'C++' | 'C';
@@ -85,6 +86,16 @@ export interface SubmissionRecord {
   code: string;
 }
 
+export interface ProctoringConfig {
+  mode: string; // e.g. 'standard' | 'open_book'
+  disableCopyPaste: boolean;
+  disableTabSwitch: boolean;
+  forceFullscreen: boolean;
+  lockTab: boolean;
+  tabSwitchThreshold: number;
+  webcamSnapshots: boolean;
+}
+
 export interface CodingTestItem {
   id: string;
   title: string;
@@ -101,12 +112,25 @@ export interface CodingTest extends CodingTestItem {
   instructions: string[];
   problems: Problem[];
   alreadyStarted?: boolean; // true when getTestDetails returns "Student has already started this test!"
+  remainingTimeSecs?: number; // from getTestDetails `remaining_time_seconds` — actual time left when resuming
+  proctoringConfig?: ProctoringConfig;
 }
 
 export type CodingAssessmentStackParamList = {
   CodingAssessmentList: undefined;
-  CodingAssessmentInstructions: { id: string };
+  /** `attempted` mirrors Activity Wall's own `attempted`/`button_phase` flag — handed
+   *  over directly because getTestDetails' own `already_started` field has shown up
+   *  out of sync with it (see CodingAssessmentInstructionsScreen). */
+  CodingAssessmentInstructions: { id: string; attempted?: boolean };
   CodingAssessmentTest: { id: string };
+  /** Acknowledgement shown right after submitting the whole test.
+   *  `endedByFaculty` is set only when a faculty realtime event ended/removed us → banner. */
+  CodingAssessmentSubmitted: {
+    id: string;
+    submittedCount: number;
+    totalCount: number;
+    endedByFaculty?: FacultyEndedVariant;
+  };
   CodingAssessmentResult: { id: string };
   CodingAssessmentResultProblem: {
     id: string;

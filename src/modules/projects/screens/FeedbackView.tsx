@@ -34,7 +34,10 @@ export const FeedbackView = ({
       <View style={{ paddingTop: insets.top, backgroundColor: T.surface }}>
         <SubHeader
           title={`Feedback · ${step.title}`}
-          sub={`Step ${stepNo} of ${stepTotal} · graded by ${p.evaluators[0] ?? ''}${sub.late ? ' · late' : ''}`}
+          // The ACTUAL grader (grade.graded_by), not evaluators[0] — with several
+          // evaluators assigned, the first in the list is usually not who marked this
+          // checkpoint. Falls back to the assigned list only when the grade omits it.
+          sub={`Step ${stepNo} of ${stepTotal} · graded by ${sub.gradedBy ?? p.evaluators[0] ?? '—'}${sub.late ? ' · late' : ''}`}
           stepNo={stepNo}
           stepTotal={stepTotal}
           onBack={onBack}
@@ -58,10 +61,18 @@ export const FeedbackView = ({
           </View>
         </View>
 
-        {/* evaluator comments */}
+        {/* evaluator comments — fall back to "NA" when the grade carries no comment */}
         <View style={[styles.card, { backgroundColor: PT.soft, borderColor: `${PT.solid}33` }]}>
-          <Eyebrow color={PT.ink}>Evaluator comments</Eyebrow>
-          <Text style={styles.comments}>{sub.feedback}</Text>
+          {/* Name the grader on the comments card too — that's where a student looks when
+              asking "who said this", and with multiple evaluators it isn't obvious. */}
+          <Eyebrow color={PT.ink}>
+            Evaluator comments{sub.gradedBy ? ` · ${sub.gradedBy}` : ''}
+          </Eyebrow>
+          {sub.feedback?.trim() ? (
+            <Text style={styles.comments}>{sub.feedback}</Text>
+          ) : (
+            <Text style={[styles.comments, styles.commentsEmpty]}>NA</Text>
+          )}
         </View>
 
         {/* rubric breakdown */}
@@ -122,7 +133,9 @@ export const FeedbackView = ({
         {sub.text ? (
           <View>
             <Eyebrow style={{ marginBottom: 9 }}>Your written submission</Eyebrow>
-            <View style={[styles.card, { padding: 16 }]}>
+            {/* Snug vertical padding — the WebView content now hugs its box (see
+                RichTextView), so a smaller top/bottom inset reads clean, not empty. */}
+            <View style={[styles.card, { paddingVertical: 13, paddingHorizontal: 16 }]}>
               {/* Response is stored as HTML (rich text) — render it (plain text renders too). */}
               <RichTextView html={sub.text} />
             </View>
@@ -158,6 +171,9 @@ const styles = StyleSheet.create({
   marksMax: { fontSize: 15, color: T.mutedSoft },
   marksLabel: { fontSize: 12, color: T.muted },
   comments: { fontSize: 13.5, color: T.ink, lineHeight: 22, marginTop: 7 },
+  // "NA" placeholder when there's no evaluator comment — muted + italic so it reads as
+  // "nothing here", not an actual one-word remark.
+  commentsEmpty: { color: T.muted, fontStyle: 'italic' },
   rubricHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 9 },
   rubricCriterion: { flex: 1, fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   rubricWeight: { fontSize: 11, fontFamily: FONTS.monoBold, color: T.mutedSoft },

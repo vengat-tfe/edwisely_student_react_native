@@ -3,8 +3,8 @@
 // actions, and the layout-driven sections (pinned Quick stats + the getDashboardLayout
 // sections). Data comes from the live Student Dashboard V2 API via useHome(), with a
 // per-section fake fallback. As the root screen it owns the Android double-back-to-exit.
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -13,7 +13,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { flavorConfig } from '@brand';
 import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
-import { useDoubleBackExit } from '@core/hooks';
+import { mirrorFeature, useDoubleBackExit, useFeature } from '@core/hooks';
+import { ensurePushDeviceSynced } from '@core/push';
 import { ensureOnline, showAlert, showConfirm, showToast, withLoader } from '@core/utils';
 import { DeadlineChooser, planDeadline } from '@modules/activitywall';
 import { selectAuthProfile, useLogout } from '@modules/auth';
@@ -64,6 +65,7 @@ const ROUTE: Record<string, string> = {
   timetable: 'timetable',
   planner: 'planner',
   challenges: 'challenges',
+  discussions: 'discussions',
   wall: 'activitywall',
   around: 'around',
   personality: 'personality',
@@ -76,6 +78,14 @@ const ROUTE: Record<string, string> = {
   profile: 'profile',
   help: 'help',
   mentoring: 'mentoring',
+  // "Join code" quick action + the Engage "Live …" drawer items all open Live Interactive
+  // Teaching at its JoinSession (code/QR entry). There's no direct-to-lobby deep link: the
+  // lobby/live screens need a validated session (LiveJoinParams from validateCode), so the
+  // entered code — not the menu item — decides survey vs. class (via test_type).
+  join: 'live-interactive-teaching',
+  'live-interactive': 'live-interactive-teaching',
+  'live-survey': 'live-interactive-teaching',
+  'live-class': 'live-interactive-teaching',
 };
 
 // Which Home section(s) a visit to a given target can change → refetched (silently) ONLY
@@ -93,12 +103,29 @@ const ROUTE_SECTION: Record<string, string[]> = {
   around: ['around_you'],
 };
 
+// Feature flags for not-yet-built modules — HIDDEN (not deleted) until the endpoint/module lands.
+// Flip to true to bring them back.
+const SHOW_POINTS: boolean = false; // header points/XP pill (gamification module — future)
+const SHOW_COMING_SOON_ACTIONS: boolean = false; // quick actions marked `m` (Ask AI, Discussions)
+// Home sections HIDDEN (not deleted). Their render code stays in renderSection; remove a key
+// here to bring the section back. play_learn/around_you: mobile-only, not on web.
+// wellness_checkin ("How are you doing?") + personality: hidden per request.
+const HIDDEN_SECTIONS = new Set([
+  'play_learn',
+  'around_you',
+  'wellness_checkin',
+  'personality',
+  'live_activity',
+]);
+
+// Quick actions. Items marked `m` are placeholders for future modules — hidden while
+// SHOW_COMING_SOON_ACTIONS is false; when the real module exists, drop `m` and it links via go(k).
 const QUICK: { label: string; icon: IconCmp; k: string; m?: string }[] = [
   { label: 'Ask AI', icon: Icon.sparkles, k: 'ai', m: 'Ask AI tutor — coming soon' },
-  { label: 'Join code', icon: Icon.chat, k: 'join', m: 'Join a live session — coming soon' },
+  { label: 'Join code', icon: Icon.chat, k: 'join' },
   { label: 'Timetable', icon: Icon.calendar, k: 'timetable' },
   { label: 'Planner', icon: Icon.list, k: 'planner' },
-  { label: 'Discussions', icon: Icon.chat, k: 'discussions', m: 'Discussions — coming soon' },
+  { label: 'Discussions', icon: Icon.chat, k: 'discussions' },
   { label: 'Challenges', icon: Icon.flame, k: 'challenges' },
 ];
 
@@ -166,6 +193,15 @@ export const HomeScreen = (): JSX.Element => {
   // Student identity comes from the auth session (already fetched via getProfile at login /
   // bootstrap and stored in Redux) — no extra getProfile call. Only gamification is faked.
   const authProfile = useSelector(selectAuthProfile);
+  // Register this device's FCM token with the backend (addPushDevice). The dashboard is the single
+  // sync point; the helper hits the API only when there's something new (first sync / rotated token
+  // / different user) and is a silent no-op otherwise. Runs on every focus so a token that arrives
+  // or rotates later gets picked up.
+  useFocusEffect(
+    useCallback(() => {
+      void ensurePushDeviceSynced(authProfile?.user_id ?? 0);
+    }, [authProfile?.user_id]),
+  );
   // Root/landing screen → Android "press back again to exit" (no-op on iOS).
   useDoubleBackExit();
   const [drawer, setDrawer] = useState(false);
@@ -181,6 +217,13 @@ export const HomeScreen = (): JSX.Element => {
   const defaultOrder: string[] = layoutQ.data?.defaultOrder ?? [];
   const has = (k: string): boolean => order.includes(k);
   const statsQ = useStats();
+  // Attendance runtime gate. The stats query owns the flag (attendance_enabled → attendanceEnabled);
+  // mirror it to storage on every success so it's readable app-wide + offline, and read the
+  // resolved value (mirror ?? brand default) via useFeature everywhere attendance UI is gated.
+  useEffect(() => {
+    if (statsQ.data) mirrorFeature('attendance', statsQ.data.attendanceEnabled);
+  }, [statsQ.data]);
+  const attendanceOn = useFeature('attendance');
   const liveQ = useLive(has('live_activity'));
   const timetableQ = useTimetable(has('today_timetable'));
   const facultyQ = useFaculty(has('faculty_feed'));
@@ -206,6 +249,43 @@ export const HomeScreen = (): JSX.Element => {
     a.activityId != null &&
     (facPlan.has(a.activityId) ||
       (a.featureId != null && facPlannedKeys.has(`${a.featureId}:${a.activityId}`)));
+
+  // Drag-to-refresh — re-fetch the layout (order can change) plus every currently-enabled
+  // section, same "one gesture, everything current" behaviour as the Activity Wall's
+  // RefreshControl. Sections gated off by the layout (has(k) === false) are cheap no-ops.
+  const [refreshing, setRefreshing] = useState(false);
+  const onRefresh = useCallback(() => {
+    setRefreshing(true);
+    void Promise.allSettled([
+      layoutQ.refetch(),
+      statsQ.refetch(),
+      liveQ.refetch(),
+      timetableQ.refetch(),
+      facultyQ.refetch(),
+      challengeQ.refetch(),
+      plannerQ.refetch(),
+      coursesQ.refetch(),
+      insightsQ.refetch(),
+      gamesQ.refetch(),
+      knowledgeQ.refetch(),
+      peersQ.refetch(),
+      facPlannedQuery.refetch(),
+    ]).finally(() => setRefreshing(false));
+  }, [
+    layoutQ,
+    statsQ,
+    liveQ,
+    timetableQ,
+    facultyQ,
+    challengeQ,
+    plannerQ,
+    coursesQ,
+    insightsQ,
+    gamesQ,
+    knowledgeQ,
+    peersQ,
+    facPlannedQuery,
+  ]);
 
   // Returning to Home → silently refetch ONLY the section(s) for wherever the student just
   // went (marked in `pendingRef` when navigating away — see `go`/`openActivity`). So opening
@@ -242,6 +322,87 @@ export const HomeScreen = (): JSX.Element => {
       (ROUTE_SECTION[target] ?? []).forEach((k) => pendingRef.current.add(k));
       (navigation.getParent() as { navigate: (n: string) => void } | undefined)?.navigate(route);
     } else showToast(msg ?? 'Coming soon');
+  };
+
+  // Tapping a course card → open THAT course's detail screen directly (not the course list).
+  // Pass college_account_id when the course has one, omit it otherwise — the detail endpoints
+  // accept both (getStudyContent is gated on the account, so accountless courses don't error).
+  const openCourse = (c: Course): void => {
+    pendingRef.current.add('my_courses');
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('course', {
+      screen: 'CourseDetail',
+      params: {
+        csmId: c.csmId,
+        sectionId: c.sectionId,
+        accountId: c.accountId || undefined,
+        name: c.name,
+        faculty: c.faculty || undefined,
+        completionPct: c.progress,
+      },
+    });
+  };
+
+  // Insight "Start catch-up" (dest 'improve') → open the catch-up topic picker PRE-SELECTED
+  // with the card's topics. Per the close-the-loop contract this is NOT an auto-build: the
+  // student confirms/edits, then the picker calls POST /buildTrack with `source_card_id` =
+  // this card, which links the card to the track it produced. The card then leaves the deck,
+  // so mark the section for the silent refetch on return.
+  const openInsightImprove = (
+    csm: number,
+    topics: { code: string; name: string; type?: string }[],
+    cardId: number,
+  ): void => {
+    pendingRef.current.add('insights_actions');
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('catchup', {
+      screen: 'CatchupHome',
+      params: { buildCsm: csm, buildTopics: topics, buildCardId: cardId },
+    });
+  };
+
+  // Insight with mode:'resume' → a live catch-up track already covers this card's topics.
+  // Open that track directly instead of routing to a build (close-the-loop dedup).
+  const openInsightResume = (trackId: number): void => {
+    pendingRef.current.add('insights_actions');
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('catchup', { screen: 'TrackRunner', params: { trackId } });
+  };
+
+  // Insight "Start practice" (dest 'practice') → the Quizzes & tests hub with that subject
+  // pre-selected (like web's /practice/quizzes?csm=…).
+  const openInsightPractice = (csm: number): void => {
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('practice-tests', { screen: 'PracticeHome', params: { csm } });
+  };
+
+  // Insight dest 'course_insights' / 'course_study' → the catch-up Course-insights tab for
+  // that subject (passes only the csm — no getCourses/course-list call).
+  const openInsightInsights = (csm: number): void => {
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('catchup', { screen: 'CatchupHome', params: { insightsCsm: csm } });
+  };
+
+  // "Solve now" on the daily challenge → open the aptitude question directly (not the hub).
+  const openDailyChallenge = (): void => {
+    pendingRef.current.add('challenges');
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('challenges', { screen: 'AptitudeSolve' });
+  };
+
+  // Weekly-goal edit (pencil) → open the Planner on its Weekly-goals tab. Editing a goal changes
+  // the planner section + stats, so mark them for the silent refetch on return.
+  const openPlannerGoals = (): void => {
+    (ROUTE_SECTION.planner ?? []).forEach((k) => pendingRef.current.add(k));
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('planner', { screen: 'PlannerHome', params: { tab: 'goals' } });
   };
 
   // Add a faculty-feed activity to My Planner (same flow as the wall's + button): create a real
@@ -326,6 +487,21 @@ export const HomeScreen = (): JSX.Element => {
       });
       return;
     }
+    if (activityId && featureId === 32) {
+      // Adaptive (IRT) test. View Result → the adaptive results; else the Intro → runner.
+      if (wantsResult) {
+        parent?.navigate('assessments', {
+          screen: 'AdaptiveResults',
+          params: { testId: activityId },
+        });
+        return;
+      }
+      parent?.navigate('assessments', {
+        screen: 'AssessmentsIntro',
+        params: { kind: 'adp', testId: activityId, origin: 'dashboard' },
+      });
+      return;
+    }
     if (activityId && featureId === 4) {
       // Coding assessment. Result on View/Review, else the instructions/test flow.
       parent?.navigate('coding-assessment', {
@@ -351,6 +527,16 @@ export const HomeScreen = (): JSX.Element => {
       parent?.navigate('projects', {
         screen: 'ProjectsDetail',
         params: { projectId: String(activityId) },
+      });
+      return;
+    }
+    if (activityId && featureId === 44) {
+      // Curiosity assessment — was missing here, so it fell through to `go('wall')` below
+      // (unlike the Activity Wall / Course Detail cards, which already deep-link). Mirrors
+      // those: View Result → Results, else Intro (which reads the real assessment id).
+      parent?.navigate('stu-curiosity-assessment', {
+        screen: wantsResult ? 'Results' : 'Intro',
+        params: { assessmentId: String(activityId) },
       });
       return;
     }
@@ -429,7 +615,9 @@ export const HomeScreen = (): JSX.Element => {
 
   // ── Customize: order is server-driven; edits persist via updateDashboardLayout ──
   const effectiveOrder = localOrder ?? order;
-  const hiddenSections = ADDABLE.filter((k) => !effectiveOrder.includes(k));
+  const hiddenSections = ADDABLE.filter(
+    (k) => !effectiveOrder.includes(k) && !HIDDEN_SECTIONS.has(k),
+  );
   // Only the API-backed (ADDABLE) sections go to the backend — app-only keys (personality /
   // resume) aren't registered server-side, so sending them would 404.
   const persistReorder = (arr: string[]): void => {
@@ -525,7 +713,7 @@ export const HomeScreen = (): JSX.Element => {
     switch (key) {
       case 'stats':
         if (statsQ.isPending) return <SectionSkeleton sectionKey="stats" />;
-        if (!statsQ.data?.length) return null;
+        if (!statsQ.data?.kpis.length) return null;
         return (
           <View>
             <SubHead label="Quick stats" />
@@ -534,7 +722,7 @@ export const HomeScreen = (): JSX.Element => {
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.kpiRow}
             >
-              {statsQ.data.map((k, i) => (
+              {statsQ.data.kpis.map((k, i) => (
                 <KpiCard key={i} k={k} />
               ))}
             </ScrollView>
@@ -556,6 +744,10 @@ export const HomeScreen = (): JSX.Element => {
           />
         );
       case 'today_timetable': {
+        // Gated on the same attendance flag as the attendance stat — no attendance, no timetable.
+        // `attendanceOn` = resolved (mirror ?? brand default), so it holds a sensible value even
+        // before stats load.
+        if (!attendanceOn) return null;
         if (timetableQ.isPending || !timetableQ.data)
           return <SectionSkeleton sectionKey="today_timetable" />;
         const today = timetableQ.data;
@@ -563,7 +755,17 @@ export const HomeScreen = (): JSX.Element => {
           (c) => nowMin >= c.start && nowMin <= c.start + (c.mode === 'Lab' ? 100 : 50),
         );
         const focus = ongoing ?? today.find((c) => c.start > nowMin) ?? today[0];
-        if (!focus) return null;
+        // No confirmed class for today → show the empty card (matches web), not a blank gap.
+        if (!focus)
+          return (
+            <View>
+              <SubHead label="Up next" action="Timetable" onAction={() => go('timetable')} />
+              <View style={styles.emptyCard}>
+                <Icon.calendar size={22} color={T.mutedSoft} />
+                <Text style={styles.emptyText}>No classes scheduled for today</Text>
+              </View>
+            </View>
+          );
         const minsTo = focus.start - nowMin;
         const countdown = ongoing
           ? 'Happening now'
@@ -660,11 +862,13 @@ export const HomeScreen = (): JSX.Element => {
       case 'challenges':
         if (challengeQ.isPending) return <SectionSkeleton sectionKey="challenges" />;
         if (!challengeQ.data) return null;
-        return <ChallengeSection challenge={challengeQ.data} go={go} />;
+        return (
+          <ChallengeSection challenge={challengeQ.data} go={go} onSolve={openDailyChallenge} />
+        );
       case 'my_planner':
         if (plannerQ.isPending) return <SectionSkeleton sectionKey="my_planner" />;
         if (!plannerQ.data) return null;
-        return <PlanSection plan={plannerQ.data} go={go} />;
+        return <PlanSection plan={plannerQ.data} go={go} onEditGoal={openPlannerGoals} />;
       case 'my_courses': {
         if (coursesQ.isPending) return <SectionSkeleton sectionKey="my_courses" />;
         if (!coursesQ.data?.length) return null;
@@ -679,10 +883,12 @@ export const HomeScreen = (): JSX.Element => {
             >
               {courses.map((c, i) => (
                 <CourseCard
-                  key={c.code}
+                  // code can repeat across courses (backend returns dup codes) — combine with
+                  // the index so the React key stays unique. (fixes "duplicate key" warning)
+                  key={`${c.code}-${i}`}
                   c={c}
                   tone={i % 2 === 0 ? C.orange : C.teal}
-                  onPress={() => go('course')}
+                  onPress={() => openCourse(c)}
                 />
               ))}
             </ScrollView>
@@ -692,7 +898,16 @@ export const HomeScreen = (): JSX.Element => {
       case 'insights_actions':
         if (insightsQ.isPending || !insightsQ.data)
           return <SectionSkeleton sectionKey="insights_actions" />;
-        return <InsightsSection deck={insightsQ.data} go={go} />;
+        return (
+          <InsightsSection
+            deck={insightsQ.data}
+            go={go}
+            onImprove={openInsightImprove}
+            onResumeTrack={openInsightResume}
+            onPractice={openInsightPractice}
+            onInsights={openInsightInsights}
+          />
+        );
       case 'play_learn':
         if (gamesQ.isPending) return <SectionSkeleton sectionKey="play_learn" />;
         if (!gamesQ.data?.length) return null;
@@ -717,6 +932,14 @@ export const HomeScreen = (): JSX.Element => {
         style={{ flex: 1 }}
         contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={C.orange.solid}
+            colors={[C.orange.solid]}
+          />
+        }
       >
         {/* ── Hero greeting ── */}
         <View style={styles.hero}>
@@ -728,21 +951,24 @@ export const HomeScreen = (): JSX.Element => {
             {greeting}
             {student.first ? `, ${student.first}` : ''}.
           </Text>
-          {/* Points/XP pill — DUMMY data (no gamification endpoint yet). */}
-          <View style={styles.pointsRow}>
-            <Touchable
-              accessibilityLabel="Your points"
-              onPress={() => showToast('Points & progress — coming soon')}
-              style={styles.pointsPill}
-            >
-              <View style={styles.pointsZap}>
-                <Icon.zap size={14} color="#FFD27A" />
-              </View>
-              <Text style={styles.pointsValue}>{student.xp.toLocaleString()}</Text>
-              <Text style={styles.pointsLabel}>points</Text>
-              <Icon.chevronRight size={14} color="rgba(255,255,255,0.85)" />
-            </Touchable>
-          </View>
+          {/* Points/XP pill — DUMMY data, no gamification endpoint yet and web shows no points.
+              HIDDEN (kept in place) behind SHOW_POINTS; flip the flag to re-enable. */}
+          {SHOW_POINTS ? (
+            <View style={styles.pointsRow}>
+              <Touchable
+                accessibilityLabel="Your points"
+                onPress={() => showToast('Points & progress — coming soon')}
+                style={styles.pointsPill}
+              >
+                <View style={styles.pointsZap}>
+                  <Icon.zap size={14} color="#FFD27A" />
+                </View>
+                <Text style={styles.pointsValue}>{student.xp.toLocaleString()}</Text>
+                <Text style={styles.pointsLabel}>points</Text>
+                <Icon.chevronRight size={14} color="rgba(255,255,255,0.85)" />
+              </Touchable>
+            </View>
+          ) : null}
         </View>
 
         {/* ── Quick actions ── */}
@@ -751,7 +977,14 @@ export const HomeScreen = (): JSX.Element => {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.quickRow}
         >
-          {QUICK.map((q) => {
+          {/* Hide coming-soon placeholders (Ask AI, Discussions) — kept in QUICK, just not rendered
+              while SHOW_COMING_SOON_ACTIONS is false. Drop the `m` marker (or flip the flag) to show. */}
+          {QUICK.filter(
+            (q) =>
+              (SHOW_COMING_SOON_ACTIONS || !q.m) &&
+              // Timetable rides with attendance (same backend gate) — hide its chip when off.
+              (attendanceOn || q.k !== 'timetable'),
+          ).map((q) => {
             const QI = q.icon;
             return (
               <Touchable
@@ -809,7 +1042,7 @@ export const HomeScreen = (): JSX.Element => {
             </View>
           ) : null}
           {effectiveOrder
-            .filter((k) => k !== 'stats')
+            .filter((k) => k !== 'stats' && !HIDDEN_SECTIONS.has(k))
             .map((k, i, arr) => (
               <SectionSlot
                 key={k}
@@ -1059,14 +1292,24 @@ const FacultyCard = ({
             </Touchable>
           )
         ) : null}
-        <Touchable
-          accessibilityLabel={a.action}
-          onPress={onPress}
-          style={[styles.facAction, { backgroundColor: live ? ST.success : C.orange.solid }]}
-        >
-          {live ? <Icon.play size={11} color="#fff" /> : null}
-          <Text style={styles.facActionText}>{a.action}</Text>
-        </Touchable>
+        {a.action === 'Submitted' ? (
+          // A submitted activity is done — show a non-tappable status chip, NOT a solid button that
+          // only toasts on tap. Mirrors the Activity Wall, where non-actionable states read as a
+          // chip/pill rather than a fake CTA.
+          <View style={styles.facChip}>
+            <Icon.check size={11} color={ST.success} />
+            <Text style={styles.facChipText}>{a.action}</Text>
+          </View>
+        ) : (
+          <Touchable
+            accessibilityLabel={a.action}
+            onPress={onPress}
+            style={[styles.facAction, { backgroundColor: live ? ST.success : C.orange.solid }]}
+          >
+            {live ? <Icon.play size={11} color="#fff" /> : null}
+            <Text style={styles.facActionText}>{a.action}</Text>
+          </Touchable>
+        )}
       </View>
       {canPlan && picking && !added ? (
         <DeadlineChooser
@@ -1110,10 +1353,14 @@ const CourseCard = ({
         <Text style={styles.courseName} numberOfLines={2}>
           {c.name}
         </Text>
-        <View style={styles.courseNext}>
-          <Icon.arrowRight size={11} color={tone.solid} />
-          <Text style={styles.courseNextText}>{c.next}</Text>
-        </View>
+        {c.faculty ? (
+          <View style={styles.courseNext}>
+            <Icon.user size={11} color={tone.solid} />
+            <Text style={styles.courseNextText} numberOfLines={1}>
+              {c.faculty}
+            </Text>
+          </View>
+        ) : null}
       </View>
     </Touchable>
   );
@@ -1330,6 +1577,15 @@ const styles = StyleSheet.create({
   },
   addChipText: { fontFamily: FONTS.sansSemibold, fontSize: 12, color: C.orange.ink },
   card: { ...card, paddingVertical: 15, paddingHorizontal: 16 },
+  // Empty state for "Up next" when there are no confirmed classes today (matches web).
+  emptyCard: {
+    ...card,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 30,
+    gap: 8,
+  },
+  emptyText: { fontSize: 12.5, color: T.mutedSoft },
   // kpi
   kpiRow: { flexDirection: 'row', gap: 9, paddingHorizontal: 0, paddingBottom: 4 },
   // flexShrink:0 (matches the prototype) — the card grows to fit value+sub+trend on one line
@@ -1466,6 +1722,18 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
   },
   facActionText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: '#fff' },
+  // Non-tappable "inform" chip (e.g. Submitted) — muted, no button affordance.
+  facChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 30,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+    alignSelf: 'flex-start',
+    backgroundColor: T.surfaceAlt,
+  },
+  facChipText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: T.muted },
   facMoreBtn: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -52,11 +52,40 @@ export interface MyTracks {
   completed: TrackSummary[];
 }
 
-// ── Subject list (v2 dashboard GET /getCourses — the source the web app uses) ──
+// ── Subject list (v2 dashboard GET /getCourses — the source the Course-insights
+//    tab uses; it is the only source that carries sectionId/accountId, which the
+//    "Open subject" jump needs). The PICKER uses CatchupSubject below instead. ──
 export interface Subject {
   /** college_subject_mapping_id — what getWeakTopics / buildTrack need. */
   csm: number;
   name: string;
+  /** For the picker card subtitle (web shows "Semester N"). */
+  semesterId: number | null;
+  /** Needed to open the subject's course page ("Open subject" — BUG_008). */
+  sectionId: number | null;
+  /** college_account_id — the course page's overview/tasks endpoints require it. */
+  accountId: number | null;
+}
+
+// ── GET /getCatchupSubjects — the "Start a catch-up" subject list ────
+// One row per subject (server-deduped, elective-aware, current semester), each
+// carrying its weak-topic count so the picker can show "N weak topics observed"
+// / "On track" without a getWeakTopics call per subject (web parity).
+export interface RawCatchupSubject {
+  csm: number;
+  subject_name: string;
+  subject_code?: string | null;
+  weak_count?: number | null;
+  on_track?: boolean | null;
+}
+export interface CatchupSubject {
+  csm: number;
+  name: string;
+  /** e.g. 'CSE105' — the picker badge. Null when the endpoint doesn't send one. */
+  code: string | null;
+  /** null = unknown (the /getCourses fallback has no weak data) → generic subtitle. */
+  weakCount: number | null;
+  onTrack: boolean | null;
 }
 
 // ── getCourseInsights?csm= — the Course insights tab (verified from the web app) ──
@@ -64,6 +93,14 @@ export interface InsightAction {
   dest: 'remediation' | (string & {});
   label: string;
   params: BuildTrackBody;
+  /**
+   * Resume-awareness (close-the-loop contract): the server sets `mode:'resume'` +
+   * `remediation_id` when the topic is ALREADY on a live (started, not completed)
+   * track. Then open that track instead of calling buildTrack — the label also
+   * arrives as "Resume catch-up". Absent → a normal build.
+   */
+  mode?: 'resume' | (string & {});
+  remediation_id?: number;
 }
 export interface FocusArea {
   unit: string | null;
@@ -104,6 +141,30 @@ export interface WeakTopic extends TopicRef {
 }
 export interface WeakTopicsData {
   topics: WeakTopic[];
+}
+
+// ── All-topics picker (GET /common/vr1/getUnitsBasedOnCsmIds — same source the
+//    web "All topics" tab uses; lives on the DEFAULT app host, not the remediation
+//    Lambda). Topics carry no mastery here — only the id/code/name/type quad. ──
+export interface AllTopic {
+  topic_id: number;
+  topic_code: string;
+  topic_name: string;
+  /** 'GGrandTopic' | 'GTopic' | 'GSubTopic' — echo into buildTrack's TopicRef.type. */
+  topic_type: string;
+}
+export interface AllTopicsGroup {
+  topics?: AllTopic[];
+}
+export interface AllTopicsUnit {
+  unit_id: number;
+  unit_name: string;
+  syllabus_groups?: AllTopicsGroup[];
+}
+/** One entry per csm; an entry WITHOUT `units` has no mapped questions. */
+export interface CsmUnits {
+  csm_id: number;
+  units?: AllTopicsUnit[];
 }
 
 // ── S2 buildTrack / S4 getTrack — the runner ────────────────────────
@@ -167,6 +228,13 @@ export interface TrackRunner {
 export interface BuildTrackBody {
   csm: number;
   topics: TopicRef[];
+  /**
+   * Close-the-loop tag: the id of the Insights & actions card the student started
+   * from. Passing it links the card to the created track, so the card leaves the
+   * "needs you" deck and its Logs row later reports the track's real lift instead
+   * of "not acted on". Omit for a plain self-started build (picker / focus area).
+   */
+  source_card_id?: number;
 }
 
 // ── S5 progress a step ──────────────────────────────────────────────

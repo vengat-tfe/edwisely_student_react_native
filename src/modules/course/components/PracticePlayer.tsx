@@ -8,6 +8,9 @@ import type { EdgeInsets } from 'react-native-safe-area-context';
 import { isOfflineError } from '@core/api';
 import { DialogHost, Touchable } from '@core/components';
 import { ensureOnline, showAlert } from '@core/utils';
+// SC-054/SC-055: reuse the shared rich renderer (HTML + LaTeX + embedded <img>) that the
+// Quizzes-&-tests runner uses, so Practice questions/options render markup instead of raw tags.
+import { isRichContent, RichText } from '@modules/assessments';
 
 import { Icon } from '../Icons';
 import { adaptiveApi } from '../services/adaptivePracticeApi';
@@ -59,6 +62,12 @@ export const PracticePlayer = ({
   const fail = useCallback(
     (e: unknown): void => {
       if (isOfflineError(e)) {
+        // SC-18: the network dropped mid-test. Previously we exited silently, so the
+        // student saw the test vanish with no explanation. Tell them clearly. Answers
+        // already submitted this set are logged server-side; the adaptive engine has no
+        // resume endpoint, so re-entry starts a fresh set (full progress-resume needs
+        // backend support — see API dependency).
+        showAlert('Connection lost — check your internet and try again.');
         onClose(startedRef.current);
         return;
       }
@@ -251,7 +260,18 @@ export const PracticePlayer = ({
                   {next?.progress?.correct_count ?? 0} correct so far
                 </Text>
               </View>
-              <Text style={styles.qText}>{q.question_text}</Text>
+              {/* SC-054/SC-055: render HTML / LaTeX / embedded images, not raw tags. */}
+              {isRichContent(q.question_text) ? (
+                <RichText
+                  key={q.question_id}
+                  value={q.question_text}
+                  color={T.ink}
+                  fontSize={16}
+                  showLoadingPlaceholder
+                />
+              ) : (
+                <Text style={styles.qText}>{q.question_text}</Text>
+              )}
               {q.question_img ? (
                 <Image source={{ uri: q.question_img }} style={styles.qImg} resizeMode="contain" />
               ) : null}
@@ -282,7 +302,14 @@ export const PracticePlayer = ({
                         </Text>
                       </View>
                       {opt.option_text ? (
-                        <Text style={styles.optText}>{opt.option_text}</Text>
+                        isRichContent(opt.option_text) ? (
+                          // SC-054/SC-055: option HTML / LaTeX / images render, not raw tags.
+                          <View style={styles.optRich}>
+                            <RichText value={opt.option_text} color={T.ink} fontSize={14} />
+                          </View>
+                        ) : (
+                          <Text style={styles.optText}>{opt.option_text}</Text>
+                        )
                       ) : null}
                       {opt.option_img ? (
                         <Image
@@ -404,6 +431,8 @@ const styles = StyleSheet.create({
   },
   optBadgeText: { fontSize: 11.5, fontFamily: FONTS.monoBold },
   optText: { flex: 1, fontSize: 14, color: T.ink, lineHeight: 20 },
+  // SC-054/SC-055: wrapper so the rich (HTML/LaTeX) option fills the row like optText.
+  optRich: { flex: 1, minWidth: 0 },
   optImg: { flex: 1, height: 60 },
   // footer
   footer: {

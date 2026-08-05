@@ -68,6 +68,15 @@ export interface Exam {
   disableTabSwitch: boolean;
   /** True → copy/paste is blocked in the answer field (proctoring_config.disable_copy_paste). */
   disableCopyPaste: boolean;
+  /** True → the test must stay full screen: split-screen / multi-window is a violation
+   *  (proctoring_config.force_fullscreen). Prevention is also enforced natively
+   *  (resizeableActivity=false / UIRequiresFullScreen); this drives the in-app response. */
+  forceFullscreen: boolean;
+  /** True → the app is locked to the test (kiosk / screen-pin) (proctoring_config.lock_tab). */
+  lockTab: boolean;
+  /** True for an open-book assessment (proctoring_config.mode === 'open_book'): NO kiosk,
+   *  NO tab-switch logging, regardless of the individual flags. Forces monitored=false. */
+  openBook: boolean;
   /** True when the app actually monitors/logs behaviour (tab switch, focus loss).
    *  False for open-book assessments (proctoring off) — drives the instructions note
    *  so we don't claim "monitored / tab switches logged" when nothing is monitored. */
@@ -76,6 +85,10 @@ export interface Exam {
   resume: boolean;
   /** Seconds left on the whole-test timer (== full duration on a fresh start). */
   remainingSec: number;
+  /** proctoring_events catalog mapped event_code → id (from getSubjectiveTest). Used to
+   *  resolve the now-REQUIRED proctor_event_id when reporting a violation. Empty {} when
+   *  the backend didn't send the catalog. */
+  proctorEventIds: Record<string, number>;
 }
 
 /** Lab toggles (in the prototype these are dev controls; here they're config). */
@@ -129,7 +142,7 @@ export interface SubjectiveActivity {
 // in data/exam.ts — so any future shape drift is a one-function fix.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Some endpoints (e.g. the Lambda token) wrap payloads as { status, message, data }. */
+/** Some endpoints (e.g. the graded-results Lambda) wrap payloads as { status, message, data }. */
 export interface SubjectiveEnvelope<T> {
   status: number;
   message: string;
@@ -179,6 +192,16 @@ export interface ApiProctoringConfig {
   disable_tab_switch?: number | boolean;
 }
 
+/** One row of the canonical proctoring event catalog (getSubjectiveTest.proctoring_events).
+ *  The client resolves `proctor_event_id` from this by `event_code` at RUNTIME — never
+ *  hardcode the id (seed values differ per environment). */
+export interface ApiProctoringEvent {
+  id: number;
+  event_code: string;
+  severity?: string;
+  description?: string;
+}
+
 /** getSubjectiveTest payload (flat — no envelope). */
 export interface ApiSubjectiveTest {
   status?: number;
@@ -204,13 +227,10 @@ export interface ApiSubjectiveTest {
   one_go_formats?: string[];
   one_go_max_size_mb?: number;
   proctoring_config?: ApiProctoringConfig;
+  /** Canonical proctoring event catalog — resolve proctor_event_id by event_code. */
+  proctoring_events?: ApiProctoringEvent[];
   sections?: ApiSection[];
   questions?: ApiQuestion[];
-}
-
-/** getSubjectiveTestToken (Lambda) payload — short-lived WebSocket token. */
-export interface SubjectiveTokenData {
-  token?: string;
 }
 
 /** submitSubjectiveTestQuestion 400 body — questions that already have an answer. */
@@ -218,12 +238,46 @@ export interface SubjectiveConflict {
   conflict_indexes?: number[];
 }
 
-/** recordProctorAction `action` values. */
-export type ProctorAction = 'tab_switch' | 'full_screen';
+/** The canonical proctoring_events catalog codes (getSubjectiveTest.proctoring_events). The
+ *  backend takes recordProctorAction's `action` as a FREE STRING and resolves the REQUIRED
+ *  proctor_event_id from the catalog BY THIS CODE at runtime (ids differ per environment — never
+ *  hardcode). Which detected action maps onto which code lives in PROCTOR_EVENT_CODE /
+ *  VIOLATION_EVENT (data/exam.ts). */
+export type ProctorEventCode =
+  | 'fullscreenEntered'
+  | 'fullscreenExited'
+  | 'tabHidden'
+  | 'tabVisible'
+  | 'windowFocused'
+  | 'windowBlurred'
+  | 'navigationAttempted'
+  | 'copyAttempted'
+  | 'pasteAttempted'
+  | 'cutAttempted'
+  | 'rightClickAttempted'
+  | 'networkDisconnected'
+  | 'networkReconnected'
+  | 'sessionExpired'
+  | 'keyboardShortcutBlocked'
+  | 'screenCaptureAttempted'
+  | 'multiMonitorDetected'
+  | 'autoSubmitTriggered'
+  | 'warningIssued'
+  | 'monitoringStarted'
+  | 'windowResized'
+  | 'guidedAccessExited';
+
+/** `action` sent to recordProctorAction. `tab_switch` / `full_screen` are the legacy semantic
+ *  actions (kept so the backend's tab-switch / full-screen-exit bookkeeping — and the returned
+ *  counts that drive the threshold — keep working); every other event is reported under its
+ *  catalog code. */
+export type ProctorAction = 'tab_switch' | 'full_screen' | ProctorEventCode;
 
 /** recordProctorAction response payload — cumulative counts for this attempt. */
 export interface ProctorActionResult {
   action?: string;
+  /** The proctoring_events.id this action was recorded against (echoed back). */
+  proctor_event_id?: number;
   timestamp_ist?: string;
   tab_switch_count?: number;
   full_screen_exit_count?: number;
@@ -234,6 +288,7 @@ export const SubmissionType = {
   timerExpired: 1,
   systemAuto: 2,
   manual: 3,
+  facultySubmitted: 5, // faculty ended the assessment / removed the student over realtime
 } as const;
 export type SubmissionTypeValue = (typeof SubmissionType)[keyof typeof SubmissionType];
 

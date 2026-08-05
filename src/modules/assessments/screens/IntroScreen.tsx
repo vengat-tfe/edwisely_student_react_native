@@ -3,32 +3,90 @@
 // Objective tests with a `testId` load real metadata (getObjectiveTestDetails) and
 // gate Start on test/student status; the adaptive flow stays on fake data.
 import { useEffect, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Modal,
+  PermissionsAndroid,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  requestDndAccess,
+  requestExamAdmin,
+  runPreFlightCheck,
+  type PreFlightFailure,
+} from 'react-native-exam-guard';
 
-import { Loader, Touchable } from '@core/components';
+import { Loader, Skeleton, Touchable } from '@core/components';
 import { showAlert } from '@core/utils';
 
 import { cardStyle, Eyebrow, GradientHeader, PrimaryButton, SecHead } from '../components';
 import { ADP, OBJ } from '../data/assessments';
 import { objErrorMessage, useObjectiveDetails } from '../hooks/useObjectiveTest';
+import { clearAdpProctorLog, clearObjProctorLog } from '../proctorLog';
+import { useAdaptiveInit } from '../hooks/useAdaptiveRunner';
 import { Icon, type IconName } from '../Icons';
+import type { AdaptiveInit, AdaptiveQ } from '../services/adaptiveApi';
 import type { AssessmentsStackParamList, ObjTestVM } from '../types';
 import { FONTS, inkOn, ST, T, toneOf } from '../theme';
+
+/** Shimmer tint for the DARK gradient hero — deliberately faint so it reads as a placeholder
+ *  rather than a UI element. The default Skeleton colours are for light surfaces. */
+const HERO_SKELETON = {
+  color: 'rgba(255,255,255,0.14)',
+  highlight: 'rgba(255,255,255,0.28)',
+} as const;
+
+/** Hero meta line: "Subject · Faculty", dropping whichever the API didn't send so there's
+ *  never a dangling separator. Subject missing ⇒ the faculty name shows on its own. */
+const heroMeta = (...parts: (string | undefined)[]): string =>
+  parts
+    .map((p) => p?.trim())
+    .filter((p): p is string => !!p)
+    .join(' · ');
 
 type Detail = { i: IconName; v: string; l: string };
 type SectionRow = { name: string; range: string };
 
-// The API has no instructions list — show a generic monitored-test set for objective.
+// The API has no instructions list — show a generic set for objective. The last line only
+// applies when tab-switch monitoring is actually ON (see proctoring.tabMonitored); an open
+// book test appends nothing, so we never warn about logging that doesn't happen.
 const OBJ_INSTRUCTIONS = [
   'Read each question carefully before selecting your answer.',
   'Use the palette and Prev / Next to move between questions.',
   'Mark questions for review and revisit them before you submit.',
   'The timer runs continuously and the test auto-submits when it ends.',
+];
+const OBJ_MONITORED_INSTRUCTION =
+  'Do not switch apps or tabs — it is logged and may auto-submit your test.';
+
+// Adaptive has no instructions from the API either — keep these duration-agnostic (the real
+// duration + marking are shown in the detail grid, so don't hard-code "20 minutes" / "no
+// negative marking" like the mock does).
+const ADP_INSTRUCTIONS = [
+  'This is an adaptive test: the difficulty of each question adjusts to your performance.',
+  'The total time is fixed, but the number of questions is not predetermined — they keep coming until time runs out.',
+  'You cannot go back to a previous question. Submit each question to receive the next one.',
+  'The timer runs continuously and the test auto-submits when it ends.',
   'Do not switch apps or tabs — it is logged and may auto-submit your test.',
 ];
+
+// READ_PHONE_STATE — a standard Android runtime permission powering incoming-call detection.
+// Not something the exam-guard library grants; the app checks/requests it directly.
+const READ_PHONE_STATE = PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE;
+const hasReadPhoneState = async (): Promise<boolean> => {
+  if (Platform.OS !== 'android' || !READ_PHONE_STATE) return true;
+  return PermissionsAndroid.check(READ_PHONE_STATE);
+};
+const requestReadPhoneState = (): void => {
+  if (Platform.OS !== 'android' || !READ_PHONE_STATE) return;
+  void PermissionsAndroid.request(READ_PHONE_STATE);
+};
 
 interface IntroView {
   kindLabel: string;
@@ -92,12 +150,40 @@ const viewFromObjective = (vm: ObjTestVM): IntroView => {
     ],
     sections: objSections(vm),
     adaptiveNote: false,
-    instructions: OBJ_INSTRUCTIONS,
+    instructions: vm.proctoring.tabMonitored
+      ? [...OBJ_INSTRUCTIONS, OBJ_MONITORED_INSTRUCTION]
+      : OBJ_INSTRUCTIONS,
     startEnabled: gate == null,
     startLabel,
     gate,
   };
 };
+
+// Per-question marking from the first served question (adaptive marks are per question).
+const adpMarking = (q: AdaptiveQ | null): string => {
+  if (!q) return '—';
+  return `+${q.marks}${q.negativeMarks ? ` / −${Math.abs(q.negativeMarks)}` : ''}`;
+};
+
+// Real adaptive (init/getTest). Question count is "Adaptive" (not predetermined); duration +
+// marking come from the API. The API carries no `code`/instructions, so those stay generic.
+const viewFromAdaptive = (init: AdaptiveInit): IntroView => ({
+  kindLabel: 'Adaptive Test',
+  course: init.subjectName,
+  code: '',
+  title: init.name || 'Adaptive assessment',
+  details: [
+    { i: 'docs', v: 'Adaptive', l: 'question count' },
+    { i: 'clock', v: `${Math.round(init.durationSec / 60)} min`, l: 'duration' },
+    { i: 'zap', v: adpMarking(init.first), l: 'marking' },
+  ],
+  sections: null,
+  adaptiveNote: true,
+  instructions: ADP_INSTRUCTIONS,
+  startEnabled: true,
+  startLabel: 'Start assessment',
+  gate: null,
+});
 
 // Fake adaptive (or objective-without-testId) — mirrors the original prototype data.
 const viewFromFake = (kind: 'obj' | 'adp'): IntroView => {
@@ -135,12 +221,28 @@ export const IntroScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const { params } = useRoute<RouteProp<AssessmentsStackParamList, 'AssessmentsIntro'>>();
   const isRealObjective = params.kind === 'obj' && params.testId != null;
+  const isRealAdaptive = params.kind === 'adp' && params.testId != null;
   const testId = params.testId ?? 0;
   const detailsQ = useObjectiveDetails(isRealObjective ? testId : 0);
+  const initQ = useAdaptiveInit(isRealAdaptive ? testId : 0);
+  // The real fetch in play for this screen (objective details or adaptive init), or null.
+  const realQ = isRealObjective ? detailsQ : isRealAdaptive ? initQ : null;
   const tone = toneOf(params.kind);
   const [agreed, setAgreed] = useState(false);
+  const [preflightChecking, setPreflightChecking] = useState(false);
+  const [preflightFailures, setPreflightFailures] = useState<PreFlightFailure[]>([]);
 
-  const heroTitle = isRealObjective ? (detailsQ.data?.title ?? 'Assessment') : undefined;
+  // Real title only — while it loads the hero shows a shimmer instead of a placeholder word,
+  // so the student never reads a generic "Assessment" that then swaps to the real name.
+  const heroTitle = isRealObjective
+    ? detailsQ.data?.title
+    : isRealAdaptive
+      ? initQ.data?.name
+      : undefined;
+  // OPEN BOOK when the backend turned tab-switch monitoring off — don't claim the attempt is
+  // monitored (nothing is logged) and don't gate Start on Device Admin. Defaults to monitored
+  // for the fake/adaptive flow and until details load, so we never under-promise supervision.
+  const monitored = detailsQ.data?.proctoring.tabMonitored ?? true;
 
   // ANY error opening the test (403/404/409/422 — attempts exceeded, closed, not found,
   // …, or offline) is terminal: the student can't proceed. Show the backend/offline
@@ -148,10 +250,10 @@ export const IntroScreen = (): JSX.Element => {
   // Guarded so it fires once.
   const alertedRef = useRef(false);
   useEffect(() => {
-    if (!isRealObjective || !detailsQ.isError || alertedRef.current) return;
+    if (!realQ?.isError || alertedRef.current) return;
     alertedRef.current = true;
-    showAlert(objErrorMessage(detailsQ.error), () => navigation.goBack());
-  }, [isRealObjective, detailsQ.isError, detailsQ.error, navigation]);
+    showAlert(objErrorMessage(realQ.error), () => navigation.goBack());
+  }, [realQ, navigation]);
 
   const hero = (
     <GradientHeader
@@ -168,17 +270,33 @@ export const IntroScreen = (): JSX.Element => {
           <Icon.chevronLeft size={17} color="#fff" />
         </Touchable>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={styles.heroKind}>{isRealObjective ? 'Objective Test' : ''}</Text>
+          <Text style={styles.heroKind}>
+            {isRealObjective ? 'Objective Test' : isRealAdaptive ? 'Adaptive Test' : ''}
+          </Text>
+          {/* subject · faculty still loading — shimmer rather than an empty gap */}
+          {isRealObjective || isRealAdaptive ? (
+            <View style={styles.heroCodeSkeleton}>
+              <Skeleton width="55%" height={8} radius={3} {...HERO_SKELETON} />
+            </View>
+          ) : null}
         </View>
       </View>
       <Text style={styles.heroEyebrow}>ASSESSMENT</Text>
-      {heroTitle ? <Text style={styles.heroTitle}>{heroTitle}</Text> : null}
+      {heroTitle ? (
+        <Text style={styles.heroTitle}>{heroTitle}</Text>
+      ) : isRealObjective || isRealAdaptive ? (
+        // Title still loading — shimmer in its place (sized to the real heroTitle line) rather
+        // than a placeholder word. Light tint: this sits on the dark gradient hero.
+        <View style={styles.heroTitleSkeleton}>
+          <Skeleton width="70%" height={22} radius={6} {...HERO_SKELETON} />
+        </View>
+      ) : null}
     </GradientHeader>
   );
 
-  // Loading / error only apply to the real-objective fetch. Both just show the loader —
-  // on error the alert above closes the page, so there's no inline error state.
-  if (isRealObjective && (detailsQ.isPending || detailsQ.isError)) {
+  // Loading / error only apply to a real fetch (objective details or adaptive init). Both just
+  // show the loader — on error the alert above closes the page, so there's no inline error state.
+  if (realQ && (realQ.isPending || realQ.isError)) {
     return (
       <View style={styles.screen}>
         {hero}
@@ -188,20 +306,90 @@ export const IntroScreen = (): JSX.Element => {
   }
 
   const v: IntroView =
-    isRealObjective && detailsQ.data ? viewFromObjective(detailsQ.data) : viewFromFake(params.kind);
+    isRealObjective && detailsQ.data
+      ? viewFromObjective(detailsQ.data)
+      : isRealAdaptive && initQ.data
+        ? viewFromAdaptive(initQ.data)
+        : viewFromFake(params.kind);
 
-  const start = (): void => {
-    if (!v.startEnabled || (v.gate == null && !agreed)) return;
-    if (params.kind === 'adp') navigation.navigate('AdaptiveExam', { origin: params.origin });
+  // Actual navigation into the exam (runs once entry is allowed).
+  const enterExam = (): void => {
+    if (params.kind === 'adp') {
+      // Adaptive is forward-only (no resume) → always a fresh attempt: wipe any prior proctoring log
+      // so the Submitted screen shows only THIS attempt's events.
+      clearAdpProctorLog(testId);
+      // REPLACE so the Intro is dropped from the stack — returning from the test skips it.
+      navigation.replace('AdaptiveExam', { testId, origin: params.origin });
+      return;
+    }
+    // Fresh start (not a resume) → wipe any proctoring log left by a prior abandoned attempt of
+    // this same test, so the Submitted screen shows only THIS attempt's events. A resume keeps the
+    // existing log (it accumulated across the app being killed).
+    if (!detailsQ.data?.resume) clearObjProctorLog(testId);
     // REPLACE (not navigate) so the instructions screen is removed from the stack — coming
     // back from the test (submit / exit / a "closed" error) skips the Intro entirely.
-    else
-      navigation.replace('ObjectiveExam', {
-        testId,
-        title: detailsQ.data?.title,
-        doe: detailsQ.data?.doe,
-        origin: params.origin,
-      });
+    navigation.replace('ObjectiveExam', {
+      testId,
+      title: detailsQ.data?.title,
+      doe: detailsQ.data?.doe,
+      origin: params.origin,
+      // Hand the already-fetched details to the exam so it doesn't re-hit getObjectiveTestDetails
+      // (attempt-counting session open → occasional 409). undefined for the fake/no-testId flow.
+      details: detailsQ.data,
+    });
+  };
+
+  const start = (): void => {
+    if (!v.startEnabled || (v.gate == null && !agreed) || preflightChecking) return;
+    // Adaptive is a fake/internal flow → no device lockdown gate. For a REAL objective test,
+    // run the exam-guard pre-flight so device requirements + Device Admin are satisfied BEFORE
+    // entering (same pattern as the coding assessment). The library relaxes only the
+    // USB/dev-options/ADB checks in __DEV__; every real check still runs.
+    // Adaptive is a fake/internal flow, and an OPEN BOOK test (proctoring.tabMonitored false)
+    // needs no lockdown — skipping the pre-flight means the student is never asked to grant
+    // Device Admin, so kiosk never engages. Screenshot-blocking is unaffected: it needs no
+    // permission and applies whenever the exam guard is mounted.
+    if (params.kind === 'adp' || !isRealObjective || !monitored) {
+      enterExam();
+      return;
+    }
+    setPreflightChecking(true);
+    void runPreFlightCheck()
+      .then(async (result) => {
+        // READ_PHONE_STATE is a standard runtime permission (not one the library grants), so
+        // check it app-side and fold it into the same device-check gate. It powers incoming-call
+        // detection during the exam (blur + log). Android-only.
+        const failures = [...result.failures];
+        if (Platform.OS === 'android' && !(await hasReadPhoneState())) {
+          failures.push({
+            code: 'PHONE_STATE_MISSING',
+            message: 'Phone permission is not granted',
+            instruction:
+              'Needed to detect incoming calls during the exam so they can be flagged. Tap Allow.',
+          });
+        }
+        if (failures.length === 0) enterExam();
+        else setPreflightFailures(failures);
+      })
+      .catch(() => enterExam())
+      .finally(() => setPreflightChecking(false));
+  };
+
+  // Pre-flight failures the app can resolve in-place by opening the right OS prompt/settings
+  // (all Android; the library no-ops them on iOS, and iOS never raises these codes anyway).
+  // The student grants, returns, and taps "Retry check". Everything else stays instruction-only.
+  // NOTE: CALL_SCREENING_ROLE_MISSING is intentionally NOT handled — the call-screening role
+  // (default "Caller ID & spam" app) is disabled for Play/regular-use reasons, so pre-flight
+  // never raises it. See PreFlightCheck + the commented CallScreeningService in the manifest.
+  const grantActions: Partial<Record<string, () => void>> = {
+    DEVICE_ADMIN_OFF: requestExamAdmin, // Device Admin activation dialog
+    DND_ACCESS_MISSING: requestDndAccess, // DND / notification-policy access settings
+    PHONE_STATE_MISSING: requestReadPhoneState, // runtime phone-state permission dialog
+  };
+  const grantLabel: Record<string, string> = {
+    DEVICE_ADMIN_OFF: 'Grant Device Admin',
+    DND_ACCESS_MISSING: 'Allow Do Not Disturb access',
+    PHONE_STATE_MISSING: 'Allow phone access',
   };
 
   return (
@@ -221,10 +409,11 @@ export const IntroScreen = (): JSX.Element => {
           </Touchable>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.heroKind}>{v.kindLabel}</Text>
-            <Text style={styles.heroCode}>
-              {v.course}
-              {v.code ? ` · ${v.code}` : ''}
-            </Text>
+            {heroMeta(v.course, v.code) ? (
+              <Text style={styles.heroCode} numberOfLines={1}>
+                {heroMeta(v.course, v.code)}
+              </Text>
+            ) : null}
           </View>
         </View>
         <Text style={styles.heroEyebrow}>ASSESSMENT</Text>
@@ -294,12 +483,23 @@ export const IntroScreen = (): JSX.Element => {
           </View>
         </View>
 
+        {/* Copy follows the ACTUAL proctoring config — never claim the attempt is monitored
+            when tab-switch logging is off (open book), or nothing would back the warning. */}
         <View style={styles.monitorBox}>
           <Icon.shield size={17} color={ST.warning} style={{ marginTop: 1 }} />
           <Text style={styles.monitorText}>
-            This is a <Text style={styles.bold}>monitored</Text> assessment. Leaving the app,
-            switching tabs, or losing network is logged. Repeated violations flag your attempt and
-            auto-submit it.
+            {monitored ? (
+              <>
+                This is a <Text style={styles.bold}>monitored</Text> assessment. Leaving the app,
+                switching tabs, or losing network is logged. Repeated violations flag your attempt
+                and auto-submit it.
+              </>
+            ) : (
+              <>
+                This is an <Text style={styles.bold}>open book</Text> assessment — switching apps is
+                not restricted or logged. Just submit before the timer ends.
+              </>
+            )}
           </Text>
         </View>
 
@@ -325,7 +525,9 @@ export const IntroScreen = (): JSX.Element => {
               {agreed ? <Icon.check size={13} color={inkOn(tone.solid)} /> : null}
             </View>
             <Text style={styles.agreeText}>
-              I&apos;ve read the instructions and agree to take this assessment in monitored mode.
+              {monitored
+                ? "I've read the instructions and agree to take this assessment in monitored mode."
+                : "I've read the instructions and am ready to start this assessment."}
             </Text>
           </Touchable>
         )}
@@ -333,22 +535,122 @@ export const IntroScreen = (): JSX.Element => {
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <PrimaryButton
-          label={v.startLabel}
+          label={preflightChecking ? 'Checking device…' : v.startLabel}
           bg={tone.solid}
           height={50}
           fontSize={15}
           full
-          disabled={!v.startEnabled || (v.gate == null && !agreed)}
+          disabled={!v.startEnabled || (v.gate == null && !agreed) || preflightChecking}
           leading={<Icon.play size={15} color={inkOn(tone.solid)} />}
           onPress={start}
         />
       </View>
+
+      {/* Exam-guard pre-flight failures — resolve device requirements before entry. */}
+      <Modal
+        visible={preflightFailures.length > 0}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreflightFailures([])}
+      >
+        <View style={styles.pfOverlay}>
+          <View style={styles.pfSheet}>
+            <View style={styles.pfHeader}>
+              <Icon.shield size={18} color={ST.danger} />
+              <Text style={styles.pfTitle}>Device check failed</Text>
+            </View>
+            <Text style={styles.pfSub}>Resolve the issues below before starting the test.</Text>
+            <ScrollView style={styles.pfList} showsVerticalScrollIndicator={false}>
+              {preflightFailures.map((f) => (
+                <View key={f.code} style={styles.pfItem}>
+                  <View style={styles.pfDot} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.pfMsg}>{f.message}</Text>
+                    <Text style={styles.pfInstruction}>{f.instruction}</Text>
+                    {(() => {
+                      const grant = grantActions[f.code];
+                      return grant ? (
+                        <Touchable onPress={grant} style={styles.pfGrantBtn}>
+                          <Icon.shield size={13} color="#fff" />
+                          <Text style={styles.pfGrantTx}>
+                            {grantLabel[f.code] ?? 'Open settings'}
+                          </Text>
+                        </Touchable>
+                      ) : null;
+                    })()}
+                  </View>
+                </View>
+              ))}
+            </ScrollView>
+            <View style={styles.pfActions}>
+              <Touchable onPress={() => setPreflightFailures([])} style={styles.pfDismiss}>
+                <Text style={styles.pfDismissTx}>Dismiss</Text>
+              </Touchable>
+              <Touchable
+                onPress={() => {
+                  setPreflightFailures([]);
+                  start();
+                }}
+                style={styles.pfRetry}
+              >
+                <Text style={styles.pfRetryTx}>Retry check</Text>
+              </Touchable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: T.bg },
+  // Exam-guard pre-flight failure sheet.
+  pfOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  pfSheet: { backgroundColor: T.surface, borderRadius: 18, padding: 18, maxHeight: '80%' },
+  pfHeader: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 6 },
+  pfTitle: { fontFamily: FONTS.serif, fontSize: 18, color: T.ink },
+  pfSub: { fontSize: 13, color: T.muted, lineHeight: 19, marginBottom: 12 },
+  pfList: { flexGrow: 0 },
+  pfItem: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  pfDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: ST.danger, marginTop: 6 },
+  pfMsg: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
+  pfInstruction: { fontSize: 12.5, color: T.muted, lineHeight: 18, marginTop: 2 },
+  pfGrantBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    backgroundColor: ST.danger,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+  },
+  pfGrantTx: { color: '#fff', fontFamily: FONTS.sansSemibold, fontSize: 12.5 },
+  pfActions: { flexDirection: 'row', gap: 10, marginTop: 6 },
+  pfDismiss: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: T.line,
+  },
+  pfDismissTx: { fontFamily: FONTS.sansSemibold, fontSize: 13.5, color: T.muted },
+  pfRetry: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderRadius: 11,
+    backgroundColor: T.ink,
+  },
+  pfRetryTx: { fontFamily: FONTS.sansSemibold, fontSize: 13.5, color: T.surface },
   heroRow: { flexDirection: 'row', alignItems: 'center', gap: 11, marginBottom: 14 },
   heroBack: {
     width: 34,
@@ -368,6 +670,10 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
     color: 'rgba(255,255,255,0.85)',
   },
+  // Occupies the same vertical space as heroTitle so the hero doesn't jump when the real
+  // title arrives (lineHeight 28.5 + marginTop 6).
+  heroCodeSkeleton: { height: 13, justifyContent: 'center', marginTop: 2 },
+  heroTitleSkeleton: { height: 28.5, marginTop: 6, justifyContent: 'center' },
   heroTitle: {
     fontFamily: FONTS.serif,
     fontSize: 25,

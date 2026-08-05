@@ -83,6 +83,8 @@ export interface TestCountData {
 
 export interface QuizRow {
   practice_id: number;
+  /** Server-built label = the quiz's topic combination (e.g. "Mutex locks + 2 more"). */
+  name: string;
   semester_id: number;
   college_subject_mapping_id: number;
   topics: TopicObj[];
@@ -305,7 +307,9 @@ export interface WeakTopic {
 
 // ── navigation ───────────────────────────────────────────────────────────────
 export type PracticeTestsStackParamList = {
-  PracticeHome: undefined;
+  /** `csm` (optional) pre-selects that subject's chip (+ its semester) — from a home
+   *  Insight "Start practice" deep-link (web's /practice/quizzes?csm=…). */
+  PracticeHome: { csm?: number } | undefined;
   SubjectPicker: undefined;
   TopicPicker: { csm: number; subjectName: string };
   /** startTest always runs BEFORE the push, so practiceId is always present

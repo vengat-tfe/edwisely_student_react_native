@@ -2,16 +2,19 @@
 // the auth/app host). Same axios instance ⇒ the student JWT is attached and the
 // {status,message,data} envelope + global error handling still apply.
 // (FRONTEND_HANDOFF — student side §S1–S7.)
-import { apiFor } from '@core/api';
+import { api, apiFor } from '@core/api';
 import { env } from '@core/config/env';
 
 import type {
   ApiEnvelope,
   BuildTrackBody,
+  CatchupSubject,
   CompleteResult,
   CourseInsightsData,
+  CsmUnits,
   MyTracks,
   QuestionResponse,
+  RawCatchupSubject,
   StepProgress,
   Subject,
   SubmitAnswerBody,
@@ -31,7 +34,15 @@ const DASH_BASE_URL = `https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/$
 const dash = apiFor(DASH_BASE_URL);
 
 interface CoursesEnvelope {
-  data: { courses?: { college_subject_mapping_id: number; subject_name: string }[] };
+  data: {
+    courses?: {
+      college_subject_mapping_id: number;
+      subject_name: string;
+      semester_id?: number;
+      section_id?: number;
+      college_account_details?: { college_account_id?: number }[];
+    }[];
+  };
 }
 
 const unwrap = <T>(envelope: ApiEnvelope<T>): T => envelope.data;
@@ -39,12 +50,67 @@ const unwrap = <T>(envelope: ApiEnvelope<T>): T => envelope.data;
 export const catchupApi = {
   /** The student's subjects (with csm) — GET /getCourses (v2 host), as on web. */
   getSubjects: (): Promise<Subject[]> =>
-    dash.get<CoursesEnvelope>('/getCourses').then((r) =>
-      (r.data.courses ?? []).map((c) => ({
-        csm: c.college_subject_mapping_id,
-        name: c.subject_name,
-      })),
-    ),
+    dash.get<CoursesEnvelope>('/getCourses').then((r) => {
+      // SC-045: /getCourses can return the SAME college_subject_mapping_id more than once,
+      // which rendered two identical subject chips in Course Insights (the index-in-key at
+      // the call site only silenced the React key warning — it didn't stop the dupe chip).
+      // Dedupe by csm, keeping the first occurrence. (Distinct csm sharing a subject name
+      // are genuinely different course mappings and are kept — as on web.)
+      const seen = new Set<number>();
+      return (r.data.courses ?? []).reduce<Subject[]>((acc, c) => {
+        const csm = c.college_subject_mapping_id;
+        if (seen.has(csm)) return acc;
+        seen.add(csm);
+        const accountId = c.college_account_details?.[0]?.college_account_id;
+        acc.push({
+          csm,
+          name: c.subject_name,
+          semesterId: typeof c.semester_id === 'number' ? c.semester_id : null,
+          sectionId: typeof c.section_id === 'number' ? c.section_id : null,
+          accountId: typeof accountId === 'number' ? accountId : null,
+        });
+        return acc;
+      }, []);
+    }),
+
+  /**
+   * GET /getCatchupSubjects — the "Start a catch-up" subject list, one row per
+   * subject with its weak-topic count (web shows "160 weak topics observed" /
+   * "on track"). Server-deduped + elective-aware, so no client-side dedupe here.
+   *
+   * Falls back to the /getCourses list (without counts) if this endpoint isn't
+   * available on the current stage — the picker must never be left empty.
+   */
+  getCatchupSubjects: (): Promise<CatchupSubject[]> =>
+    sc
+      .get<ApiEnvelope<{ subjects?: RawCatchupSubject[] }>>('/getCatchupSubjects')
+      .then(unwrap)
+      .then((d) =>
+        (d.subjects ?? []).map((s) => {
+          const weakCount = typeof s.weak_count === 'number' ? s.weak_count : 0;
+          return {
+            csm: s.csm,
+            name: s.subject_name,
+            code: s.subject_code ?? null,
+            weakCount,
+            // Trust the server flag when sent; otherwise derive it from the count.
+            onTrack: typeof s.on_track === 'boolean' ? s.on_track : weakCount === 0,
+          };
+        }),
+      )
+      .catch(() =>
+        catchupApi.getSubjects().then((subs) =>
+          // weakCount/onTrack null → the picker shows its generic subtitle, never a
+          // wrong "On track" for a subject we have no weak data for.
+          subs.map((s) => ({
+            csm: s.csm,
+            name: s.name,
+            code: null,
+            weakCount: null,
+            onTrack: null,
+          })),
+        ),
+      ),
 
   /** GET /getCourseInsights?csm= — the Course insights tab for one subject. */
   getCourseInsights: (csm: number): Promise<CourseInsightsData> =>
@@ -56,6 +122,19 @@ export const catchupApi = {
   /** S1 · GET /getWeakTopics?csm= — the weak-topic picker for one subject. */
   getWeakTopics: (csm: number): Promise<WeakTopicsData> =>
     sc.get<ApiEnvelope<WeakTopicsData>>('/getWeakTopics', { params: { csm } }).then(unwrap),
+
+  /**
+   * GET /common/vr1/getUnitsBasedOnCsmIds?csm_ids= — the "All topics" picker source
+   * (units → syllabus_groups → topics), same as the web app's All-topics tab. Lives
+   * on the DEFAULT app host (env.apiBaseUrl), not the remediation Lambda.
+   * ⚠️ Response is a BARE ARRAY (no envelope) per the practice-test handoff — normalize.
+   */
+  getAllTopics: (csm: number): Promise<CsmUnits[]> =>
+    api
+      .get<CsmUnits[] | ApiEnvelope<CsmUnits[]>>('/common/vr1/getUnitsBasedOnCsmIds', {
+        params: { csm_ids: String(csm) },
+      })
+      .then((r) => (Array.isArray(r) ? r : (r.data ?? []))),
 
   /** S2 · POST /buildTrack — build + return the runner. */
   buildTrack: (body: BuildTrackBody): Promise<TrackRunner> =>

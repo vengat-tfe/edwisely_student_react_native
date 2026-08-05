@@ -24,6 +24,11 @@ interface Props {
   onExit: () => void;
 }
 
+// Format a score / marks value with AT MOST 2 decimals and no trailing zeros
+// (10 → "10", 7.5 → "7.5", 7.33333 → "7.33"). The backend can send long fractions.
+const fmtNum = (n: number | null | undefined): string =>
+  n == null ? '' : String(Math.round(n * 100) / 100);
+
 const ResultRing = ({ pct }: { pct: number }): JSX.Element => {
   const size = 64;
   const r = 22;
@@ -136,19 +141,20 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
           <View style={{ flex: 1 }}>
             <Text style={s.headTitle}>Question {sel + 1}</Text>
             <Text style={s.headSub}>
-              {q.topic} · {graded ? `${q.score} / ${q.marks}` : `${q.marks}`} marks
+              {q.topic} ·{' '}
+              {graded ? `${fmtNum(q.score)} / ${fmtNum(q.marks)}` : `${fmtNum(q.marks)}`} marks
             </Text>
           </View>
         </View>
         <ScrollView contentContainerStyle={{ padding: 16, gap: 13 }}>
           <View style={[s.scoreBand, { backgroundColor: bg }]}>
             <View style={[s.scoreBox, { backgroundColor: col }]}>
-              <Text style={s.scoreBoxText}>{graded ? q.score : '—'}</Text>
+              <Text style={s.scoreBoxText}>{graded ? fmtNum(q.score) : '—'}</Text>
             </View>
             <View>
               <Text style={s.scoreTitle}>
                 {graded
-                  ? `Score: ${q.score} of ${q.marks}`
+                  ? `Score: ${fmtNum(q.score)} of ${fmtNum(q.marks)}`
                   : notAttempted
                     ? 'Not attempted'
                     : 'Awaiting grading'}
@@ -300,8 +306,8 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
             <ResultRing pct={pct} />
             <View>
               <Text style={s.heroScore}>
-                {result.scored}
-                <Text style={s.heroScoreSmall}>/{result.totalMarks}</Text>
+                {fmtNum(result.scored)}
+                <Text style={s.heroScoreSmall}>/{fmtNum(result.totalMarks)}</Text>
               </Text>
               {result.grade ? (
                 <View style={s.gradePill}>
@@ -379,7 +385,7 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
                     >
                       <Text style={s.qCellN}>{flatIdx + 1}</Text>
                       <Text style={[s.qCellS, { color: graded ? col : T.mutedSoft }]}>
-                        {graded ? `${q.score}/${q.marks}` : '—'}
+                        {graded ? `${fmtNum(q.score)}/${fmtNum(q.marks)}` : '—'}
                       </Text>
                     </Touchable>
                   );

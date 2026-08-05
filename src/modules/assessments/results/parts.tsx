@@ -2,17 +2,34 @@
 // stat cards, bar rows, tabs, integrity panel and expandable review list.
 import type { ReactNode } from 'react';
 import { useState } from 'react';
-import type { StyleProp, TextStyle } from 'react-native';
+import type { StyleProp, TextStyle, ViewStyle } from 'react-native';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 
 import { Touchable } from '@core/components';
 
 import { cardStyle } from '../components';
+import { isRichContent, RichText } from '../RichContent';
 import { Icon } from '../Icons';
 import type { Difficulty, Proctor } from '../types';
 import { FONTS, ORANGE, ST, T, type Tone } from '../theme';
-import { fmtT } from './compute';
+import { fmtMMSS, fmtT, fmtTheta } from './compute';
+
+// Plain-text preview for the collapsed review row (1-line title). The question body is HTML,
+// so without stripping, the row shows literal `<pre style=…>` markup. Drop tags, decode the
+// few entities that matter, and collapse whitespace so the title reads as clean text.
+export const plainPreview = (s: string): string =>
+  (s ?? '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\*\*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 // ── inline **bold** / `code` renderer ──
 const tokenize = (s: string): { t: 'b' | 'c' | 'p'; s: string }[] => {
@@ -110,12 +127,15 @@ export const StatCard = ({
   v,
   l,
   c,
+  style,
 }: {
   v: string | number;
   l: string;
   c?: string;
+  /** Width/layout override (e.g. a 2-column grid needs a ~48% flex-basis). */
+  style?: StyleProp<ViewStyle>;
 }): JSX.Element => (
-  <View style={styles.stat}>
+  <View style={[styles.stat, style]}>
     <Text style={[styles.statV, c ? { color: c } : null]}>{v}</Text>
     <Text style={styles.statL}>{l}</Text>
   </View>
@@ -269,25 +289,31 @@ export const IntegrityTab = ({ proctor }: { proctor: Proctor }): JSX.Element => 
           </View>
         </View>
       </View>
-      <View style={cardStyle}>
-        <Text style={[styles.label, { marginBottom: 4 }]}>event log · {proctor.events.length}</Text>
+      <View style={[cardStyle, { padding: 0, overflow: 'hidden' }]}>
+        <View style={styles.logHead}>
+          <Icon.shield size={15} color={T.muted} />
+          <Text style={styles.logTitle}>Proctoring log</Text>
+          <Text style={styles.logCount}>
+            {proctor.events.length} event{proctor.events.length === 1 ? '' : 's'}
+          </Text>
+        </View>
         {proctor.events.length === 0 ? (
-          <Text style={styles.cleanText}>
+          <Text style={[styles.cleanText, { paddingHorizontal: 14, paddingVertical: 13 }]}>
             No proctoring events were recorded — a clean attempt.
           </Text>
         ) : (
           proctor.events.map((e, i) => (
-            <View key={i} style={styles.eventRow}>
+            <View key={i} style={styles.logRow}>
               <View
                 style={[
-                  styles.eventDot,
+                  styles.logDot,
                   { backgroundColor: e.sev === 'warn' ? ST.warning : T.mutedSoft },
                 ]}
               />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.eventTxt}>{e.txt}</Text>
-                <Text style={styles.eventWhen}>at {e.when}</Text>
-              </View>
+              <Text style={styles.logMsg} numberOfLines={1}>
+                {e.txt}
+              </Text>
+              {e.when ? <Text style={styles.logAt}>{e.when}</Text> : null}
             </View>
           ))
         )}
@@ -307,17 +333,34 @@ export interface ReviewItem {
   picked: number | null;
   time: number;
   diff?: Difficulty;
+  // Adaptive-path extras (present only for the adaptive review):
+  aimedAt?: number; // theta the test aimed at for this question
+  timeSec?: number; // your time (s) — shown against the class average
+  classSec?: number; // class-average time (s) for this difficulty
 }
 const diffBg = (d: Difficulty): string =>
   d === 'Hard' ? ST.dangerSoft : d === 'Easy' ? ST.successSoft : ST.warningSoft;
 const diffFg = (d: Difficulty): string =>
   d === 'Hard' ? ST.danger : d === 'Easy' ? ST.success : '#8A5A08';
+// Time vs class average: slower (>1.25×) → warning ↑, faster (<0.75×) → tone ↓.
+const vsArrow = (t: number, c: number): string => (t > c * 1.25 ? ' ↑' : t < c * 0.75 ? ' ↓' : '');
+const vsColor = (t: number, c: number, tone: Tone): string =>
+  t > c * 1.25 ? ST.warning : t < c * 0.75 ? tone.solid : T.mutedSoft;
 
-export const ReviewTab = ({ items, tone }: { items: ReviewItem[]; tone: Tone }): JSX.Element => {
+export const ReviewTab = ({
+  items,
+  tone,
+  intro,
+}: {
+  items: ReviewItem[];
+  tone: Tone;
+  intro?: string;
+}): JSX.Element => {
   const [open, setOpen] = useState<number | null>(null);
   return (
     <View style={{ gap: 9 }}>
       <Text style={[styles.label, { marginBottom: 1 }]}>every question, your answer & the key</Text>
+      {intro ? <Text style={styles.revIntro}>{intro}</Text> : null}
       {items.map((q, i) => {
         const ua = q.picked;
         const ok = ua === q.answer;
@@ -348,13 +391,24 @@ export const ReviewTab = ({ items, tone }: { items: ReviewItem[]; tone: Tone }):
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.revQ} numberOfLines={isOpen ? undefined : 1}>
                   <Text style={styles.revNum}>{i + 1}. </Text>
-                  {isOpen ? '' : q.q.replace(/\*\*/g, '')}
+                  {isOpen ? '' : plainPreview(q.q)}
                 </Text>
                 <View style={styles.revMeta}>
                   {q.diff ? (
                     <View style={[styles.pill, { backgroundColor: diffBg(q.diff) }]}>
                       <Text style={[styles.pillText, { color: diffFg(q.diff) }]}>{q.diff}</Text>
                     </View>
+                  ) : null}
+                  {q.aimedAt != null ? (
+                    <Text style={styles.revAimed}>aimed at {fmtTheta(q.aimedAt)}</Text>
+                  ) : null}
+                  {q.timeSec != null && q.classSec != null ? (
+                    <Text
+                      style={[styles.revAimed, { color: vsColor(q.timeSec, q.classSec, tone) }]}
+                    >
+                      {fmtMMSS(q.timeSec)}
+                      {vsArrow(q.timeSec, q.classSec)} vs class {fmtMMSS(q.classSec)}
+                    </Text>
                   ) : null}
                   <Text style={styles.revTopic}>{q.topic}</Text>
                   {q.bloom ? (
@@ -369,7 +423,15 @@ export const ReviewTab = ({ items, tone }: { items: ReviewItem[]; tone: Tone }):
             </Touchable>
             {isOpen ? (
               <View style={styles.revBody}>
-                <MdText value={q.q} style={styles.revBodyQ} />
+                {/* Rich (HTML/LaTeX) question bodies render faithfully via RichText; plain
+                    markdown strings keep the lightweight MdText path. */}
+                {isRichContent(q.q) ? (
+                  <View style={styles.revBodyQRich}>
+                    <RichText value={q.q} fontSize={13.5} />
+                  </View>
+                ) : (
+                  <MdText value={q.q} style={styles.revBodyQ} />
+                )}
                 <View style={{ gap: 6 }}>
                   {q.options.map((opt, k) => {
                     const isAns = k === q.answer;
@@ -381,7 +443,13 @@ export const ReviewTab = ({ items, tone }: { items: ReviewItem[]; tone: Tone }):
                         key={k}
                         style={[styles.revOpt, { backgroundColor: bg, borderColor: bd }]}
                       >
-                        <MdText value={opt} style={styles.revOptText} />
+                        {isRichContent(opt) ? (
+                          <View style={styles.revOptTextRich}>
+                            <RichText value={opt} fontSize={12.5} />
+                          </View>
+                        ) : (
+                          <MdText value={opt} style={styles.revOptText} />
+                        )}
                         {isAns ? (
                           <Text style={[styles.revTag, { color: ST.success }]}>CORRECT</Text>
                         ) : isYours ? (
@@ -405,7 +473,11 @@ export const ReviewTab = ({ items, tone }: { items: ReviewItem[]; tone: Tone }):
                       <Icon.bulb size={14} color={tone.solid} />
                       <Text style={[styles.solHeadText, { color: tone.ink }]}>Solution</Text>
                     </View>
-                    <MdText value={q.sol} style={styles.solText} />
+                    {isRichContent(q.sol) ? (
+                      <RichText value={q.sol} fontSize={12.5} />
+                    ) : (
+                      <MdText value={q.sol} style={styles.solText} />
+                    )}
                   </View>
                 ) : null}
               </View>
@@ -526,6 +598,29 @@ const styles = StyleSheet.create({
   intTitle: { fontSize: 14, fontFamily: FONTS.sansBold },
   intDesc: { fontSize: 12, color: T.muted, marginTop: 2, lineHeight: 17 },
   cleanText: { fontSize: 12.5, color: T.muted, lineHeight: 19 },
+  // Proctoring-log card (matches the Submitted screen + subjective receipt).
+  logHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: T.lineSoft,
+  },
+  logTitle: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink },
+  logCount: { marginLeft: 'auto', fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft },
+  logRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 15,
+    borderTopWidth: 1,
+    borderTopColor: T.lineSoft,
+  },
+  logDot: { width: 7, height: 7, borderRadius: 4 },
+  logMsg: { flex: 1, fontSize: 12, color: T.muted },
+  logAt: { fontFamily: FONTS.mono, fontSize: 10.5, color: T.mutedSoft },
   eventRow: {
     flexDirection: 'row',
     gap: 10,
@@ -567,6 +662,8 @@ const styles = StyleSheet.create({
   bloomPill: { paddingVertical: 1, paddingHorizontal: 6, borderRadius: 4 },
   bloomPillText: { fontSize: 9, fontFamily: FONTS.monoBold },
   revTime: { fontSize: 9.5, fontFamily: FONTS.mono, color: T.mutedSoft },
+  revAimed: { fontSize: 9.5, fontFamily: FONTS.mono, color: T.mutedSoft },
+  revIntro: { fontSize: 11.5, color: T.muted, lineHeight: 18, marginBottom: 2 },
   revBody: {
     borderTopWidth: 1,
     borderTopColor: T.lineSoft,
@@ -574,6 +671,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   revBodyQ: { fontSize: 13.5, color: T.ink, lineHeight: 21, marginBottom: 10 },
+  // Rich (RichText) variants keep the same layout box as the plain-text styles above:
+  // the question keeps its bottom gap; the option cell keeps flex:1 so the CORRECT / YOUR
+  // PICK tag still sits beside it.
+  revBodyQRich: { marginBottom: 10 },
+  revOptTextRich: { flex: 1 },
   revOpt: {
     flexDirection: 'row',
     alignItems: 'center',

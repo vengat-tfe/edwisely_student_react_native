@@ -34,6 +34,9 @@ White-label Expo + TypeScript (strict) React Native foundation. See:
 - `LOCAL_BUILD.md` — local Android build & release runbook
 - `CONVENTIONS.md` — the rules every feature module follows
 - `MODULE_PROMPT.md` — paste-in prompt for generating a module
+- `FIREBASE.md` — Firebase console setup + the `@core/firebase` seam usage
+- `EXAM_GUARD.md` — the exam-lockdown library (`react-native-exam-guard`): what it does,
+  how it's vendored + autolinked, and how to use `runPreFlightCheck` / `<ExamSessionGuard>`
 
 Architecture in one line: `core/` (shared toolbox, owner-reviewed) + `modules/`
 (one folder per feature, single-owner); server state via TanStack Query, client
@@ -231,6 +234,47 @@ one implementation of each Firebase concern; **no duplication, no second call pa
   Adding/removing a Firebase native dep or brand config is a native change → rebuild
   (`prebuild --clean` + run).
 
+## Realtime — one seam, `@core/realtime`, NEVER the `centrifuge` SDK
+
+All Centrifugo/WebSocket realtime is defined ONCE in `src/core/realtime` behind a typed
+seam. Screens call **`useRealtimeSubscription(intent, handlers)`** from `@core/realtime`
+(subscribe while focused, auto-unsubscribe on blur/unmount); they NEVER import `centrifuge`
+(ESLint bans it inside `src/modules`). The single client's connect/disconnect is wired ONCE
+in `RootNavigator` (`useRealtimeLifecycle`) off "authenticated + foreground" — don't re-wire it.
+
+- **Channels are built by the BACKEND from intent** (`{ featureId, scope, activityId? }`) — you
+  never format channel strings.
+- **Apply-then-reconcile:** in `onEvent`, apply the payload directly (nudge); only on a
+  `version`/`epoch` gap does the seam call `onGap` → do a **silent** `invalidateQueries` (REST is
+  truth; cache-first keeps the UI stable). The seam already dedupes on `event_id`.
+- **`casestudy` stays on `socket.io-client`** (different backend) — only `centrifuge` is banned.
+- Missing a client method? EXTEND the seam (`types.ts` interface → `client.ts`), don't reach around it.
+- Pure-JS dep (no native) → JS-only change, no rebuild. Full contract + usage: **`REALTIME.md`**.
+
+## Exam Guard — go through the `react-native-exam-guard` library, READ `EXAM_GUARD.md` first
+
+Exam lockdown / proctoring (screenshot block, kiosk, pre-flight device checks, violation
+monitoring) is ONE vendored native library at `library/react-native-exam-guard`, consumed via
+its **public API** (`import { … } from 'react-native-exam-guard'`). **Before doing ANY
+exam-guard work — using it in a screen, changing the library, debugging the native module,
+touching the pre-flight/kiosk/Device-Admin flow — you MUST read `EXAM_GUARD.md`.** It is the
+single source of truth for what it does per-platform, how it's wired, and how to use/compile it.
+
+Non-negotiables (full detail + code in `EXAM_GUARD.md`):
+
+- **Use the public API only** — `runPreFlightCheck()` to gate entry, `<ExamSessionGuard examId
+candidateId config>` around the exam UI, `useExamSession()` for violations, `requestExamAdmin()`
+  to grant the lockdown permission. **NEVER reach into `NativeModules.ExamGuardNative` from a
+  screen** — if a native method isn't exposed, add it to the library's public API + rebuild `dist`.
+- **Autolinking only** — the library autolinks (Android `ExamGuardPackage` + its own
+  `AndroidManifest.xml` merge; iOS podspec). ⛔ **Never enable `plugins/withExamGuard.js`** (manual
+  linker → double-registration build failure).
+- **Cross-platform is asymmetric** — Android kiosk/grant is programmatic (Device Admin); iOS
+  lockdown is **Guided Access**, user-enabled (instruction + check only). Handle both.
+- **`dist/` is what ships**, not `src/`. Editing the library `src/` → rebuild `dist/index.js`
+  (esbuild) AND hand-update `dist/index.d.ts`. Native/manifest/gradle changes → `prebuild --clean`
+  - rebuild. Keep the vendored copy in sync with its reference/canonical copies.
+
 ## Loading states — `<Loader>` by default, `Skeleton` for known layouts
 
 Use the shared `@core/components` loaders — never a bare `ActivityIndicator` or a
@@ -265,6 +309,35 @@ cases by where the delay is:
   `!switching && deferredTab === …` so the loader replaces (not overlaps) the old panel.
   Don't fake it with a fixed `setTimeout` — a constant delay is either still janky or
   needlessly long.
+
+## Rich question content (HTML / images / LaTeX) — the three perf rules
+
+Question, option and solution bodies are faculty-authored HTML. They are the heaviest thing the
+app renders, and every "the test lags / the result card takes a second to open" bug so far has
+been one of these three mistakes. When you touch **any** renderer (`@core/components` `RichHtml`,
+a module `RichContent`/`MathText`, or a screen that shows a question), keep all three:
+
+1. **Only LaTeX may reach a WebView.** Plain HTML — bold, lists, tables, `<img>` — renders on the
+   NATIVE `RichHtml` (`react-native-render-html`) path. A WebView costs a process, a page load and
+   an async height round-trip; on a question list that's the whole lag. Gate on a `hasMath()`-style
+   test, never on "does it have tags".
+2. **A WebView's `source` MUST be a stable object.** `source={{ html }}` is a NEW object every
+   render, so an unrelated parent re-render (an option tap, a 1-second timer tick) makes
+   react-native-webview reload the page — refetching remote images and any CDN asset. Always
+   `const source = useMemo(() => ({ html }), [html])`. Same for `injectedJavaScript`/`style`.
+3. **`memo` every question/option/card component.** Exam and result screens re-render constantly
+   (selection state, countdown, refetch). Without `memo` each tick re-renders — and re-parses —
+   every question body and remounts its images. `RichText`, `QuestionContent` and `ReviewCard` are
+   memoized for exactly this reason; keep new ones that way.
+
+Images inside HTML: their real height is only known once the bytes arrive, so a first paint has to
+guess and then correct — a visible jump (a 720×1558 screenshot lands at ~2.2× the content width).
+`RichHtml` keeps a module-level `imgRatioCache` keyed by URI so every LATER mount is jump-free.
+Don't remove it, and give a standalone `question_img`/`solution_image` a FIXED height box (they
+already have one) so a load never reflows the page.
+
+⚠️ Known remaining offenders (same bug 2, not yet fixed): `src/modules/live-interactive-teaching/RichContent.tsx`
+and `src/modules/challenges/MathText.tsx` still pass an inline `source={{ html }}`.
 
 ## Build & repo gotchas (apply on every machine)
 

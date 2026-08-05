@@ -70,7 +70,7 @@ export const TopicPickerScreen = (): JSX.Element => {
   const [trayOpen, setTrayOpen] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
 
-  const opened = openUnits ?? units.map((_, i) => i === 0); // first unit open by default
+  const opened = openUnits ?? units.map(() => false); // all units collapsed by default
   const ql = q.trim().toLowerCase();
   const shownOf = (u: SyllabusUnit): TopicObj[] => {
     const all = unitTopics(u);
@@ -147,11 +147,6 @@ export const TopicPickerScreen = (): JSX.Element => {
 
       <View style={styles.stickyBar}>
         <SearchBox value={q} onChange={setQ} placeholder="Search topics" tone={tone} large />
-        {ql ? (
-          <Text style={styles.matchText}>
-            {totalMatches} topic{totalMatches !== 1 ? 's' : ''} match “{q.trim()}”
-          </Text>
-        ) : null}
         {count > 0 ? (
           <View
             style={[styles.tray, { backgroundColor: tone.soft, borderColor: `${tone.solid}33` }]}
@@ -181,21 +176,35 @@ export const TopicPickerScreen = (): JSX.Element => {
               />
             </Touchable>
             {trayOpen ? (
-              <View style={styles.trayChips}>
+              // Bounded + internally scrollable: the tray sits in the NON-scrolling sticky bar, so
+              // an unbounded chip list (100+ topics) grows past the screen and pushes the units
+              // list out of reach with no way to scroll to it.
+              <ScrollView
+                style={styles.trayScroll}
+                contentContainerStyle={styles.trayChips}
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+              >
                 {[...sel.values()].map((t) => (
-                  <Touchable
+                  <View
                     key={t.topic_id}
-                    accessibilityLabel={`Remove ${t.topic_name}`}
-                    onPress={() => toggleTopic(t)}
                     style={[styles.trayChip, { borderColor: `${tone.solid}55` }]}
                   >
                     <Text style={styles.trayChipText} numberOfLines={1}>
                       {t.topic_name}
                     </Text>
-                    <Icon.x size={12} color={tone.solid} />
-                  </Touchable>
+                    {/* Only the X deselects — the chip body is inert, so brushing the label
+                        can't drop a topic. hitSlop keeps the 12px icon comfortably tappable. */}
+                    <Touchable
+                      accessibilityLabel={`Remove ${t.topic_name}`}
+                      onPress={() => toggleTopic(t)}
+                      hitSlop={10}
+                    >
+                      <Icon.x size={12} color={tone.solid} />
+                    </Touchable>
+                  </View>
                 ))}
-              </View>
+              </ScrollView>
             ) : null}
           </View>
         ) : null}
@@ -207,6 +216,7 @@ export const TopicPickerScreen = (): JSX.Element => {
         <ScrollView
           contentContainerStyle={[styles.content, { paddingBottom: 120 + insets.bottom }]}
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
         >
           {!ql ? (
             <View style={styles.infoBanner}>
@@ -229,10 +239,10 @@ export const TopicPickerScreen = (): JSX.Element => {
             const all = unitTopics(u);
             const exp = isOpen(ui);
             const selInUnit = all.filter((t) => sel.has(t.topic_id)).length;
-            const shownSelected = shown.filter((t) => sel.has(t.topic_id)).length;
             const allShownOn = shown.length > 0 && shown.every((t) => sel.has(t.topic_id));
             const someOn = selInUnit > 0;
             const big = all.length >= 12;
+            const emptyUnit = all.length === 0; // nothing to pick → the whole tile is inert
             return (
               <View
                 key={u.unit_id}
@@ -241,6 +251,7 @@ export const TopicPickerScreen = (): JSX.Element => {
                 <View style={styles.unitHead}>
                   <Touchable
                     accessibilityLabel="Select all in unit"
+                    disabled={emptyUnit}
                     onPress={() => setMany(shown, !allShownOn)}
                     style={[
                       styles.unitCheck,
@@ -249,6 +260,8 @@ export const TopicPickerScreen = (): JSX.Element => {
                         : someOn
                           ? { backgroundColor: tone.soft }
                           : { borderWidth: 1.5, borderColor: T.line },
+                      // Last in the array so it overrides the empty-state borderColor above.
+                      emptyUnit && styles.unitCheckDisabled,
                     ]}
                   >
                     {allShownOn ? (
@@ -305,60 +318,43 @@ export const TopicPickerScreen = (): JSX.Element => {
                 </View>
                 {exp ? (
                   <View style={styles.unitBody}>
-                    <View style={styles.unitActions}>
-                      <Touchable
-                        accessibilityLabel="Select all"
-                        onPress={() => setMany(shown, true)}
-                        style={[styles.actionBtn, { backgroundColor: tone.soft }]}
-                      >
-                        <Text style={[styles.actionText, { color: tone.ink }]}>
-                          Select all{ql ? ` ${shown.length}` : ''}
-                        </Text>
-                      </Touchable>
-                      {shownSelected > 0 ? (
-                        <Touchable
-                          accessibilityLabel="Clear"
-                          onPress={() => setMany(shown, false)}
-                          style={[styles.actionBtn, { backgroundColor: T.surfaceAlt }]}
-                        >
-                          <Text style={[styles.actionText, { color: T.muted }]}>Clear</Text>
-                        </Touchable>
-                      ) : null}
-                      <Text style={styles.actionCount}>
-                        {shownSelected}/{shown.length}
-                      </Text>
-                    </View>
-                    <View style={{ gap: 7 }}>
-                      {shown.map((t) => {
-                        const on = sel.has(t.topic_id);
-                        return (
-                          <Touchable
-                            key={t.topic_id}
-                            accessibilityLabel={t.topic_name}
-                            onPress={() => toggleTopic(t)}
-                            style={[
-                              styles.topicRow,
-                              {
-                                borderColor: on ? tone.solid : T.line,
-                                backgroundColor: on ? tone.soft : T.surface,
-                              },
-                            ]}
-                          >
-                            <View
-                              style={[
-                                styles.topicCheck,
-                                on
-                                  ? { backgroundColor: tone.solid }
-                                  : { borderWidth: 1.5, borderColor: T.line },
-                              ]}
-                            >
-                              {on ? <Icon.check size={12} color={inkOn(tone.solid)} /> : null}
-                            </View>
-                            <Text style={styles.topicText}>{t.topic_name}</Text>
-                          </Touchable>
-                        );
-                      })}
-                    </View>
+                    {emptyUnit ? (
+                      <Text style={styles.emptyUnitText}>No topics available in this unit.</Text>
+                    ) : (
+                      <>
+                        <View style={{ gap: 7 }}>
+                          {shown.map((t) => {
+                            const on = sel.has(t.topic_id);
+                            return (
+                              <Touchable
+                                key={t.topic_id}
+                                accessibilityLabel={t.topic_name}
+                                onPress={() => toggleTopic(t)}
+                                style={[
+                                  styles.topicRow,
+                                  {
+                                    borderColor: on ? tone.solid : T.line,
+                                    backgroundColor: on ? tone.soft : T.surface,
+                                  },
+                                ]}
+                              >
+                                <View
+                                  style={[
+                                    styles.topicCheck,
+                                    on
+                                      ? { backgroundColor: tone.solid }
+                                      : { borderWidth: 1.5, borderColor: T.line },
+                                  ]}
+                                >
+                                  {on ? <Icon.check size={12} color={inkOn(tone.solid)} /> : null}
+                                </View>
+                                <Text style={styles.topicText}>{t.topic_name}</Text>
+                              </Touchable>
+                            );
+                          })}
+                        </View>
+                      </>
+                    )}
                     {!ql ? (
                       <PrimaryButton
                         label={`Test whole unit · ${all.length} topics`}
@@ -368,6 +364,7 @@ export const TopicPickerScreen = (): JSX.Element => {
                             label: u.unit_name.split(' · ')[0] ?? u.unit_name,
                           })
                         }
+                        disabled={emptyUnit}
                         tone={tone}
                         lead={Icon.play}
                         height={44}
@@ -450,7 +447,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     gap: 9,
   },
-  matchText: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
   tray: { borderWidth: 1, borderRadius: 11, paddingVertical: 8, paddingHorizontal: 11 },
   trayHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   trayCount: {
@@ -464,7 +460,10 @@ const styles = StyleSheet.create({
   trayCountText: { fontSize: 11, fontFamily: FONTS.monoExtraBold },
   trayLabel: { flex: 1, textAlign: 'left', fontSize: 12.5, fontFamily: FONTS.sansBold },
   trayClear: { fontSize: 11.5, fontFamily: FONTS.sansSemibold },
-  trayChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 9 },
+  // Caps how tall the sticky bar can get when the tray is open, so the units list below always
+  // stays on screen; the chips scroll inside this box instead.
+  trayScroll: { maxHeight: 190, marginTop: 9 },
+  trayChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   trayChip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -518,6 +517,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // Empty unit → the SAME outlined box, just faded. The enabled style sets no background, so
+  // opacity dims only the border and the interior stays transparent (no colour fill).
+  unitCheckDisabled: { opacity: 0.4 },
   unitTitleWrap: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   unitTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 18 },
   unitMetaRow: {
@@ -544,17 +546,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingBottom: 12,
   },
-  unitActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingTop: 2,
+  emptyUnitText: {
+    fontSize: 12.5,
+    fontFamily: FONTS.sansMedium,
+    color: T.muted,
+    paddingVertical: 4,
     paddingHorizontal: 2,
-    paddingBottom: 9,
   },
-  actionBtn: { borderRadius: 7, paddingVertical: 5, paddingHorizontal: 11 },
-  actionText: { fontSize: 11, fontFamily: FONTS.sansSemibold },
-  actionCount: { marginLeft: 'auto', fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft },
   topicRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',

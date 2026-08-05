@@ -4,7 +4,9 @@ import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 
 import { catchupApi } from '../services/catchupApi';
 import type {
+  CatchupSubject,
   CourseInsightsData,
+  CsmUnits,
   MyTracks,
   Subject,
   TrackRunner,
@@ -16,7 +18,9 @@ export const catchupKeys = {
   tracks: () => [...catchupKeys.all, 'tracks'] as const,
   track: (id: number) => [...catchupKeys.all, 'track', id] as const,
   subjects: () => [...catchupKeys.all, 'subjects'] as const,
+  catchupSubjects: () => [...catchupKeys.all, 'catchupSubjects'] as const,
   weakTopics: (csm: number) => [...catchupKeys.all, 'weakTopics', csm] as const,
+  allTopics: (csm: number) => [...catchupKeys.all, 'allTopics', csm] as const,
   insights: (csm: number) => [...catchupKeys.all, 'insights', csm] as const,
 };
 
@@ -28,6 +32,19 @@ export const useTracks = (enabled = true): UseQueryResult<MyTracks, Error> =>
 export const useSubjects = (enabled = true): UseQueryResult<Subject[], Error> =>
   useQuery({ queryKey: catchupKeys.subjects(), queryFn: catchupApi.getSubjects, enabled });
 
+/**
+ * GET /getCatchupSubjects — the picker's subject list WITH weak-topic counts.
+ * Separate from `useSubjects` (/getCourses), which the Course-insights tab needs
+ * for its sectionId/accountId ("Open subject"); this one is picker-only.
+ */
+export const useCatchupSubjects = (enabled = true): UseQueryResult<CatchupSubject[], Error> =>
+  useQuery({
+    queryKey: catchupKeys.catchupSubjects(),
+    queryFn: catchupApi.getCatchupSubjects,
+    enabled,
+    staleTime: 60_000, // weak counts move slowly; don't refetch on every sheet open
+  });
+
 /** GET /getWeakTopics?csm= — weak topics for the chosen subject. */
 export const useWeakTopics = (csm: number | null): UseQueryResult<WeakTopicsData, Error> =>
   useQuery({
@@ -36,9 +53,18 @@ export const useWeakTopics = (csm: number | null): UseQueryResult<WeakTopicsData
     enabled: csm != null,
   });
 
+/** GET /getUnitsBasedOnCsmIds?csm_ids= — the "All topics" picker for the chosen subject. */
+export const useAllTopics = (csm: number | null): UseQueryResult<CsmUnits[], Error> =>
+  useQuery({
+    queryKey: catchupKeys.allTopics(csm ?? 0),
+    queryFn: () => catchupApi.getAllTopics(csm as number),
+    enabled: csm != null,
+    staleTime: 10 * 60_000, // syllabus is static within a session
+  });
+
 /**
- * GET /getTrack?track_id= — the runner. buildTrack callers seed this cache with the
- * runner they got back, so opening a just-built track renders instantly.
+ * GET /getTrack?track_id= — the runner. Every open (a just-built track OR one tapped in the
+ * tracks list) fetches this fresh, matching the web (buildTrack → getTrack loads the page).
  */
 export const useTrack = (trackId: number): UseQueryResult<TrackRunner, Error> =>
   useQuery({

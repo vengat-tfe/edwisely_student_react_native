@@ -94,9 +94,15 @@ export const downloadToDevice = async ({
     return;
   }
 
-  // iOS: download to the TEMP cache dir, then present the share sheet ONCE.
+  // iOS: download to a UNIQUE temp path, then present the share sheet ONCE. A per-
+  // download subfolder keeps the real filename (so the share sheet shows it) while
+  // ensuring two files with the same name never overwrite/collide; the name is also
+  // sanitized so a "/" in it can't corrupt the path (S18).
   const { dirs } = ReactNativeBlobUtil.fs;
-  const tmpPath = `${dirs.CacheDir}/${filename}`;
+  const safeName = filename.replace(/[/\\]+/g, '_') || 'download';
+  const dir = `${dirs.CacheDir}/dl-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+  await ReactNativeBlobUtil.fs.mkdir(dir).catch(() => undefined);
+  const tmpPath = `${dir}/${safeName}`;
   const res = await ReactNativeBlobUtil.config({ fileCache: true, path: tmpPath }).fetch(
     'GET',
     url,

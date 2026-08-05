@@ -1,0 +1,60 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+        Permissions required by react-native-exam-guard.
+        Declared here (in the library module) so Android's manifest merger pulls them into any
+        consuming app automatically — no per-app copy or config plugin needed on Android.
+        (The reference package keeps these in AndroidManifest.additions.xml for a manual-copy
+        install; this vendored copy AUTO-MERGES instead, so both our device-admin receiver and
+        the upstream call-screening entries live here.)
+    -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
+    <!-- CallDetectionGuard (upstream): READ_PHONE_STATE = call detection; ACCESS_NOTIFICATION_POLICY
+         = full ringer silencing (DND). Both need a runtime/settings grant — see requestDndAccess. -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+
+    <application>
+        <!--
+            Device-Admin receiver backing kiosk lockdown. Merges into the app's <application>.
+            The @xml/device_admin resource ships in this module's res/xml/ and merges alongside.
+            REQUIRED for the kiosk / isDeviceAdminActive flow — do NOT drop it when syncing the
+            upstream manifest (the reference package omits it as it doesn't do device-admin kiosk).
+        -->
+        <receiver
+            android:name="com.examguard.ExamGuardAdminReceiver"
+            android:permission="android.permission.BIND_DEVICE_ADMIN"
+            android:exported="true">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+            🚫 DISABLED FOR PLAY / REGULAR USE — do NOT ship this uncommented.
+            CallDetectionGuard's auto-reject-incoming-calls service. Declaring it (with
+            BIND_SCREENING_SERVICE + the CallScreeningService intent-filter) makes the app look
+            like a default "Caller ID & spam" app to Google Play's review — high rejection risk —
+            and would make the app the system-wide call screener, not exam-scoped. Call DETECTION
+            and ringer SILENCING work WITHOUT this; only auto-REJECT needs it. Kept (commented)
+            per decision to remove fully later.
+        -->
+        <!--
+        <service
+            android:name="com.examguard.ExamGuardCallScreeningService"
+            android:permission="android.permission.BIND_SCREENING_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.telecom.CallScreeningService" />
+            </intent-filter>
+        </service>
+        -->
+    </application>
+</manifest>

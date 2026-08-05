@@ -19,7 +19,9 @@ import catchupModule from '@modules/catchup';
 import challengesModule from '@modules/challenges';
 import courseModule from '@modules/course';
 import dashboardModule from '@modules/dashboard';
+import discussionsModule from '@modules/discussions';
 import gocodeModule from '@modules/gocode';
+import liveInteractiveTeachingModule from '@modules/live-interactive-teaching';
 import helpModule from '@modules/help';
 import mentoringModule from '@modules/mentoring';
 import outcomesModule from '@modules/outcomes';
@@ -57,9 +59,11 @@ export const ALL_MODULES: ModuleDefinition[] = [
   assessmentsModule,
   codingAssessmentModule,
   activitywallModule,
+  liveInteractiveTeachingModule,
   helpModule,
   practiceTestsModule,
   mentoringModule,
+  discussionsModule,
   stuCuriosityAssessmentModule,
   sampleModule,
 ];

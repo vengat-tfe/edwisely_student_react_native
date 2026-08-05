@@ -109,6 +109,39 @@ export const fmtElapsed = (secs: number): string => {
 export const fmtT = (secs: number): string =>
   secs >= 60 ? `${Math.floor(secs / 60)}m ${Math.round(secs % 60)}s` : `${secs.toFixed(1)}s`;
 
-/** Prototype gradeColor — score → status color. */
+/** seconds → whole d/hr/m/s parts. Long tests roll past an hour (and, when a session is left
+ *  open, past a day), so "1510:23" style m:ss stops being readable — these split it properly. */
+const durationParts = (secs: number): [number, string][] => {
+  const t = Math.max(0, Math.round(secs));
+  return [
+    [Math.floor(t / 86400), 'd'],
+    [Math.floor((t % 86400) / 3600), 'hr'],
+    [Math.floor((t % 3600) / 60), 'm'],
+    [t % 60, 's'],
+  ];
+};
+
+/** seconds → EVERY non-zero unit, colon-separated: "1d : 2hr : 36m : 58s" · "10m : 3s" · "30s".
+ *  Header/top-bar ONLY — it has the width for the separators; the tiles use the space-joined
+ *  `fmtDurationShort` instead. */
+export const fmtDuration = (secs: number): string => {
+  const parts = durationParts(secs).filter(([v]) => v > 0);
+  return parts.length > 0 ? parts.map(([v, u]) => `${v}${u}`).join(' : ') : '0s';
+};
+
+/** seconds → the TWO most-significant units: "2d 3hr" · "1hr 5m" · "10m 3s" · "30s".
+ *  For stat tiles / inline meta, which are too narrow for the full breakdown. */
+export const fmtDurationShort = (secs: number): string => {
+  const all = durationParts(secs);
+  const from = all.findIndex(([v]) => v > 0);
+  if (from < 0) return '0s';
+  return all
+    .slice(from, from + 2)
+    .filter(([v], i) => i === 0 || v > 0) // drop a trailing zero unit ("5m", not "5m 0s")
+    .map(([v, u]) => `${v}${u}`)
+    .join(' ');
+};
+
+/** Prototype gradeColor — score → status color. ≥80 green · 50–79 amber · <50 red. */
 export const gradeColor = (v: number): string =>
-  v >= 80 ? ST.success : v >= 60 ? ST.warning : ST.danger;
+  v >= 80 ? ST.success : v >= 50 ? ST.warning : ST.danger;

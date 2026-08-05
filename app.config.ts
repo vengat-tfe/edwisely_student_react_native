@@ -10,11 +10,20 @@ import type { NativeBrandConfig } from './src/core/config/native';
  */
 export default ({ config }: ConfigContext): ExpoConfig => {
   const brand = process.env.APP_BRAND ?? 'edwisely';
+  const appEnv = process.env.APP_ENV ?? 'staging'; // 'staging' | 'production'
   const brandRoot = `./brands/${brand}`;
 
   // Require the JSON (Node-safe). The sibling native.ts type-checks this shape.
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const native = require(`${brandRoot}/native.json`) as NativeBrandConfig;
+
+  // Suffix the INSTALLED app name per build environment (Android app_name / iOS
+  // CFBundleDisplayName). native.json keeps the clean source name; only the build-time
+  // APP_ENV decides the visible suffix — a production build shows "… Prod". NOTE: this
+  // is display-name only; staging & prod still share one bundle/package id, so they
+  // can't coexist on one device (that would need distinct ids + matching google-services).
+  const NAME_SUFFIX: Record<string, string> = { staging: ' Debug', production: '' };
+  const appName = `${native.appName}${NAME_SUFFIX[appEnv] ?? ''}`;
 
   // Brand assets store paths relative to the brand folder ('./assets/...').
   const asset = (p: string): string => `${brandRoot}${p.slice(1)}`;
@@ -44,7 +53,13 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         '@react-native-firebase/crashlytics',
         // @react-native-firebase/firestore has no config plugin — the base `app` plugin + the
         // installed native pod cover it (nothing to list here).
-        ['expo-build-properties', { ios: { useFrameworks: 'static' } }],
+        [
+          'expo-build-properties',
+          // targetSdk 35 (Android 15) for Play Store's target-API requirement. compileSdk stays
+          // at the Expo SDK 52 default (35). The app is already edge-to-edge, so the main API-35
+          // behaviour change is handled. (Bumping to 36 needs an Expo SDK upgrade — not forced here.)
+          { android: { targetSdkVersion: 35 }, ios: { useFrameworks: 'static' } },
+        ],
       ]
     : [];
 
@@ -61,7 +76,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   return {
     ...config,
     newArchEnabled: true, // RN New Architecture (required by react-native-mmkv v3; all our libs support it)
-    name: native.appName, // -> strings.xml app_name + CFBundleDisplayName
+    name: appName, // native.appName + env suffix -> strings.xml app_name + CFBundleDisplayName
     slug: native.slug,
     scheme: native.scheme,
     version: native.version,
@@ -95,6 +110,16 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         // even though it's referenced via that SDK. Declared here so it survives prebuild.
         NSBluetoothAlwaysUsageDescription:
           'Edwisely Student uses Bluetooth to connect with nearby devices.',
+        // Face ID purpose string — react-native-exam-guard's iOS pre-flight checks the device
+        // has a secure lock screen (biometry) before an exam. iOS-only; Android's exam-guard
+        // config comes from the library's own AndroidManifest merge.
+        NSFaceIDUsageDescription:
+          'Used to confirm your device has a secure lock screen before starting an exam.',
+        // Force full screen: disable iPad Slide Over / Split View so a "Force Full Screen"
+        // proctored test can't run alongside another app. App-wide (there's no per-screen lever);
+        // the in-app SPLIT_SCREEN_DETECTED handler is the backstop. Android equivalent is the
+        // withForceFullscreen plugin (android:resizeableActivity=false).
+        UIRequiresFullScreen: true,
         // Let FCM deliver data pushes while backgrounded.
         ...(fb ? { UIBackgroundModes: ['remote-notification'] } : {}),
       },
@@ -165,12 +190,25 @@ export default ({ config }: ConfigContext): ExpoConfig => {
             'Allow $(PRODUCT_NAME) to use the camera to photograph handwritten answers.',
         },
       ],
+      [
+        // Live QR join-code scanning (Live Interactive Teaching). iOS camera usage string;
+        // Android CAMERA permission is already declared above.
+        'expo-camera',
+        {
+          cameraPermission: 'Allow $(PRODUCT_NAME) to use the camera to scan a live session QR.',
+        },
+      ],
       // Pins Android ABIs to arm64-v8a on every prebuild (smaller/faster builds;
       // no need to pass -PreactNativeArchitectures by hand). See plugins/withAbiFilter.js.
       './plugins/withAbiFilter',
       // Re-applies Android release signing on every prebuild (creds come from
       // Gradle properties; safe/no-op for debug builds). See LOCAL_BUILD.md.
       './plugins/withReleaseSigning',
+      // Blocks Android split-screen / multi-window (android:resizeableActivity=false) so a
+      // "Force Full Screen" proctored test can't run alongside another app. App-wide + permanent
+      // for the binary; the in-app SPLIT_SCREEN_DETECTED handler is the backstop. iOS equivalent
+      // is UIRequiresFullScreen below. See plugins/withForceFullscreen.js.
+      './plugins/withForceFullscreen',
       // Adds exam-guard Android permissions, Device Admin receiver, and
       // copies device_admin.xml — survives every expo prebuild.
       // ⛔ TEMPORARILY DISABLED: the react-native-exam-guard package ships NO android/

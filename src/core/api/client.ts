@@ -20,8 +20,27 @@ import { logger } from '@core/utils/logger';
 
 import { ApiError, apiErrorFromStatus, bodyErrorStatus } from './errors';
 
+// Opt-out flag for BEST-EFFORT calls (background telemetry: proctoring logs, time-spent
+// pushes…). A 401 there still refreshes + retries, but if it STILL fails the call just
+// errors — it must never run the global logout seam. Rationale: one flaky endpoint rejecting
+// a valid token was destroying a live exam session mid-test (first observed on the objective
+// /logTabSwitch, which 401'd even with a freshly refreshed token; that endpoint has since been
+// removed, but the same risk applies to every background call made DURING an exam — the
+// proctoring logs and the subjective time-spent push, which all set this flag).
+declare module 'axios' {
+  // eslint-disable-next-line @typescript-eslint/consistent-type-definitions
+  export interface AxiosRequestConfig {
+    /** true = a persistent 401 fails this request only; it never logs the user out. */
+    skipAuthLogout?: boolean;
+  }
+}
+
 type TimedConfig = InternalAxiosRequestConfig & { metadata?: { startTime: number } };
 type RetriableConfig = TimedConfig & { _retry?: boolean };
+
+/** Does this request opt out of the global logout-on-401 seam? */
+const skipsLogout = (config?: { skipAuthLogout?: boolean }): boolean =>
+  config?.skipAuthLogout === true;
 
 // --- Dev request/response logging helpers ---------------------------------
 // All of this is gated behind logger.api (a no-op outside __DEV__), so there is
@@ -191,23 +210,18 @@ apiClient.interceptors.response.use(
         (serverMessage !== undefined &&
           /invalid token|log ?in again|token is missing/i.test(serverMessage));
       if (isAuthError) {
-        const original = response.config as RetriableConfig;
-        // Some module APIs are scoped to a DIFFERENT host via apiFor (e.g. the
-        // dashboard Lambda gateways) and can 401/403 for reasons unrelated to this
-        // app's own session (wrong authorizer, etc). Only the main backend's 401
-        // means "this session is invalid" — a foreign host's 401 must not refresh
-        // or log out a perfectly valid session.
-        const isMainBackend = (original.baseURL ?? apiClient.defaults.baseURL) === env.apiBaseUrl;
-        if (!isMainBackend) {
-          logger.api(
-            `⚠ AUTH 401 (in-body, foreign host) ${method} ${fullUrl(config)} → not a session failure`,
-          );
-          throw apiErrorFromStatus(401, serverMessage);
-        }
         // On 401, try a token refresh + retry the original request ONCE; only log
         // the user out if the refresh fails.
+        const original = response.config as RetriableConfig;
+        const bestEffort = skipsLogout(original);
         logger.api(
-          `⚠ AUTH 401 (in-body) ${method} ${fullUrl(config)} → ${original._retry ? 'already retried, logging out' : 'triggering refresh'}`,
+          `⚠ AUTH 401 (in-body) ${method} ${fullUrl(config)} → ${
+            original._retry
+              ? bestEffort
+                ? 'already retried, failing this call only (best-effort)'
+                : 'already retried, logging out'
+              : 'triggering refresh'
+          }`,
         );
         if (!original._retry) {
           original._retry = true;
@@ -218,7 +232,7 @@ apiClient.interceptors.response.use(
             return apiClient(original);
           }
         }
-        onUnauthorized?.();
+        if (!bestEffort) onUnauthorized?.();
         throw apiErrorFromStatus(401, serverMessage);
       }
       throw apiErrorFromStatus(status, serverMessage);
@@ -240,28 +254,28 @@ apiClient.interceptors.response.use(
       message: error.message,
       responseBody: error.response?.data,
     });
-    const isMainBackend = (original?.baseURL ?? apiClient.defaults.baseURL) === env.apiBaseUrl;
+    const bestEffort = skipsLogout(original);
     if (error.response?.status === 401) {
       logger.api(
-        `⚠ AUTH 401 (http${isMainBackend ? '' : ', foreign host'}) ${method} ${url} → ${
-          !isMainBackend
-            ? 'not a session failure'
-            : original?._retry
-              ? 'already retried, logging out'
-              : original
-                ? 'triggering refresh'
-                : 'no config, cannot retry'
+        `⚠ AUTH 401 (http) ${method} ${url} → ${
+          original?._retry
+            ? bestEffort
+              ? 'already retried, failing this call only (best-effort)'
+              : 'already retried, logging out'
+            : original
+              ? 'triggering refresh'
+              : 'no config, cannot retry'
         }`,
       );
     }
-    if (error.response?.status === 401 && isMainBackend && original && !original._retry) {
+    if (error.response?.status === 401 && original && !original._retry) {
       original._retry = true;
       const tokens = await refreshTokens();
       if (tokens) {
         original.headers.Authorization = `Bearer ${tokens.accessToken}`;
         return apiClient(original);
       }
-      onUnauthorized?.();
+      if (!bestEffort) onUnauthorized?.();
     }
     return Promise.reject(error);
   },

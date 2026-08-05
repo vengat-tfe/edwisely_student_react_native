@@ -1,13 +1,23 @@
 // Submitted — 1:1 with the prototype's Submitted (the flow ends here; no results
 // screen). Dark tone hero, success state, evaluation-in-progress card.
+import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { FacultyEndedNotice } from '@core/components';
+
 import { cardStyle, GradientHeader, PrimaryButton } from '../components';
 import { ADP, OBJ } from '../data/assessments';
 import { Icon } from '../Icons';
+import {
+  clearAdpProctorLog,
+  clearObjProctorLog,
+  readAdpProctorLog,
+  readObjProctorLog,
+  type ObjProctorLogEntry,
+} from '../proctorLog';
 import type { AssessmentsStackParamList } from '../types';
 import { FONTS, inkOn, ST, T, toneOf } from '../theme';
 
@@ -18,6 +28,20 @@ export const SubmittedScreen = (): JSX.Element => {
   const A = params.kind === 'obj' ? OBJ : ADP;
   const tone = toneOf(A.kind);
   const n = params.answered;
+  // Real assessment name from the exam; the fake/demo flow (no title) falls back to the mock.
+  const heroTitle = params.title ?? A.title;
+
+  // Objective/Adaptive proctoring log (device events tracked during the attempt). Read ONCE into
+  // state on mount so it survives the storage clear below; then clear the store so a later attempt
+  // of the same test starts clean. (Subjective shows its own server-sourced log on the receipt.)
+  const [proctorLog] = useState<ObjProctorLogEntry[]>(() => {
+    if (params.testId == null) return [];
+    const read = params.kind === 'adp' ? readAdpProctorLog : readObjProctorLog;
+    const clear = params.kind === 'adp' ? clearAdpProctorLog : clearObjProctorLog;
+    const log = read(params.testId);
+    clear(params.testId);
+    return log;
+  });
 
   return (
     <View style={styles.screen}>
@@ -27,7 +51,7 @@ export const SubmittedScreen = (): JSX.Element => {
         style={{ paddingTop: insets.top + 22, paddingHorizontal: 20, paddingBottom: 26 }}
       >
         <Text style={styles.heroEyebrow}>{A.kindLabel.toUpperCase()}</Text>
-        <Text style={styles.heroTitle}>{A.title}</Text>
+        <Text style={styles.heroTitle}>{heroTitle}</Text>
       </GradientHeader>
 
       <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
@@ -50,6 +74,36 @@ export const SubmittedScreen = (): JSX.Element => {
             </Text>
           </View>
         </View>
+
+        {/* Faculty ended / removed the student over realtime — shown above the proctoring log. */}
+        {params.endedByFaculty ? (
+          <View style={{ width: '100%', marginTop: 14 }}>
+            <FacultyEndedNotice variant={params.endedByFaculty} />
+          </View>
+        ) : null}
+
+        {/* Proctoring log — device events tracked during the attempt (monitored tests only).
+            Hidden entirely on a clean / open-book attempt, so there's never an empty card. */}
+        {proctorLog.length > 0 ? (
+          <View style={[cardStyle, styles.logCard]}>
+            <View style={styles.logHead}>
+              <Icon.shield size={15} color={T.muted} />
+              <Text style={styles.logLabel}>PROCTORING LOG</Text>
+              <Text style={styles.logCount}>
+                {proctorLog.length} event{proctorLog.length !== 1 ? 's' : ''}
+              </Text>
+            </View>
+            {proctorLog.map((e, i) => (
+              <View key={i} style={styles.logRow}>
+                <View style={styles.logDot} />
+                <Text style={styles.logMsg} numberOfLines={1}>
+                  {e.label}
+                </Text>
+                <Text style={styles.logAt}>{e.at}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
       </ScrollView>
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
@@ -134,6 +188,31 @@ const styles = StyleSheet.create({
   },
   evalTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   evalSub: { fontSize: 11.5, color: T.muted, marginTop: 1, lineHeight: 16 },
+
+  // Proctoring-log card (mirrors the subjective receipt's log styling).
+  logCard: { marginTop: 14, width: '100%', padding: 0, overflow: 'hidden' },
+  logHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: T.lineSoft,
+  },
+  logLabel: { fontFamily: FONTS.monoBold, fontSize: 10.5, color: T.muted, letterSpacing: 0.4 },
+  logCount: { marginLeft: 'auto', fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft },
+  logRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 15,
+    borderTopWidth: 1,
+    borderTopColor: T.lineSoft,
+  },
+  logDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: T.mutedSoft },
+  logMsg: { flex: 1, fontSize: 12, color: T.muted },
+  logAt: { fontFamily: FONTS.mono, fontSize: 10.5, color: T.mutedSoft },
   footer: {
     paddingTop: 12,
     paddingHorizontal: 16,

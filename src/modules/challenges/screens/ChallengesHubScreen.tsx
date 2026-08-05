@@ -540,8 +540,8 @@ const PastRow = ({
   p: PastQuestionVM;
   open: boolean;
   onToggle: () => void;
-  scrollRef: React.RefObject<KeyboardAwareScrollViewRef>;
-  contentRef: React.RefObject<View>;
+  scrollRef: React.RefObject<KeyboardAwareScrollViewRef | null>;
+  contentRef: React.RefObject<View | null>;
 }): JSX.Element => {
   const got = p.solved ? true : p.isCorrect;
   const tone = p.kind === 'coding' ? TEAL : ORANGE;
