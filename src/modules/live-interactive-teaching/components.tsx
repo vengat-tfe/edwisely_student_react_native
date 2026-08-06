@@ -639,7 +639,7 @@ export const JoinPanel = ({
         />
       </View>
       <Text style={styles.codeHint}>
-        Codes look like <Text style={{ fontFamily: FONTS.mono }}>XX-0000</Text>
+        Codes look like <Text style={{ fontFamily: FONTS.mono }}>xxxx0000</Text>
       </Text>
 
       <PrimaryButton

@@ -163,6 +163,9 @@ export const LessonLobbyScreen = (): JSX.Element => {
   // the screen never reads like the pre-start lobby while the assessment is already running.
   const isLive = waitReason !== 'start';
   const autoPaced = params.pacingMode.trim().toLowerCase() === 'auto-paced';
+  // The "N joined" count is only meaningful for a fixed enrolled roster → show it in roster/hybrid
+  // only; hide it in open mode (LIT-M-S-02).
+  const showJoined = ['roster', 'hybrid'].includes(params.audienceMode.trim().toLowerCase());
 
   return (
     <View style={styles.flex}>
@@ -204,10 +207,12 @@ export const LessonLobbyScreen = (): JSX.Element => {
                 {bank.length} {bank.length === 1 ? 'question' : 'questions'}
               </Text>
             </View>
-            <View style={styles.metaItem}>
-              <Icon.users size={13} color={T.mutedSoft} />
-              <Text style={styles.metaText}>{joined} joined</Text>
-            </View>
+            {showJoined ? (
+              <View style={styles.metaItem}>
+                <Icon.users size={13} color={T.mutedSoft} />
+                <Text style={styles.metaText}>{joined} joined</Text>
+              </View>
+            ) : null}
           </View>
         ) : null}
         <View style={styles.waitRow}>

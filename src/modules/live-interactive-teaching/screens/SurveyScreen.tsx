@@ -12,7 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
 import { useKeepScreenAwake } from '@core/hooks';
-import { showConfirm } from '@core/utils';
+import { ensureOnline, showConfirm } from '@core/utils';
 
 import {
   LiveProgressBar,
@@ -184,7 +184,7 @@ const PollReveal = ({
     ? 'Time’s up — no answer submitted'
     : answeredCorrect
       ? 'Correct'
-      : 'Not quite';
+      : 'Wrong Answer';
   return (
     <View style={{ marginTop: 14 }}>
       <View
@@ -448,7 +448,11 @@ export const SurveyScreen = (): JSX.Element => {
                 label="Submit"
                 tone={tone}
                 disabled={!canSubmit}
-                onPress={live.submit}
+                // Block submission when offline (S-05): ensureOnline() shows the standard offline
+                // alert and returns false, so the response is never locked in without connectivity.
+                onPress={() => {
+                  if (ensureOnline()) live.submit();
+                }}
                 height={46}
               />
             </View>
