@@ -239,23 +239,27 @@ export const PersonalityScreen = (): JSX.Element => {
           </GradientHero>
 
           <View style={styles.progressCard}>
-            <Ring
-              value={total ? Math.round((answered / total) * 100) : 0}
-              size={56}
-              stroke={6}
-              color={TEAL.solid}
-            >
-              <Text style={styles.ringText}>
-                {answered}/{total || 44}
-              </Text>
-            </Ring>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.progTitle}>
-                {allDone ? 'Complete' : `${(total || 44) - answered} questions left`}
-              </Text>
-              <Text style={styles.progSub}>
-                {allDone ? 'You can still revise any answer' : 'Take it in one go or across days'}
-              </Text>
+            {/* Completed state gets a semester-progress header (matches the report card look). */}
+            {allDone ? <Text style={styles.cardEyebrow}>{"THIS SEMESTER'S PROGRESS"}</Text> : null}
+            <View style={styles.progRow}>
+              <Ring
+                value={total ? Math.round((answered / total) * 100) : 0}
+                size={56}
+                stroke={6}
+                color={TEAL.solid}
+              >
+                <Text style={styles.ringText}>
+                  {answered}/{total || 44}
+                </Text>
+              </Ring>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.progTitle}>
+                  {allDone ? 'Complete' : `${(total || 44) - answered} questions left`}
+                </Text>
+                <Text style={styles.progSub}>
+                  {allDone ? 'Assessment complete' : 'Take it in one go or across days'}
+                </Text>
+              </View>
             </View>
           </View>
 
@@ -861,9 +865,7 @@ const styles = StyleSheet.create({
   heroCtaText: { fontFamily: FONTS.sansSemibold, fontSize: 14 },
   // progress
   progressCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
+    flexDirection: 'column',
     backgroundColor: T.surface,
     borderWidth: 1,
     borderColor: T.line,
@@ -871,6 +873,7 @@ const styles = StyleSheet.create({
     paddingVertical: 15,
     paddingHorizontal: 16,
   },
+  progRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   ringText: { fontFamily: FONTS.monoBold, fontSize: 11.5, color: T.ink },
   progTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   progSub: { fontFamily: FONTS.sans, fontSize: 11.5, color: T.muted, marginTop: 2 },

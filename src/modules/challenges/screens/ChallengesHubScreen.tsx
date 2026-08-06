@@ -4,7 +4,17 @@
 // topic, leaderboard (preview + paginated full board) and searchable past
 // questions. Coding solve still uses the existing screen (coding API deferred).
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Keyboard,
+  LayoutAnimation,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  UIManager,
+  View,
+} from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import {
   KeyboardAwareScrollView,
@@ -29,6 +39,21 @@ import { MathText, SolutionWebView, stripMath } from '../MathText';
 import { FONTS, gradeColor, ORANGE, PRIMARY, ST, T, TEAL, type Tone } from '../theme';
 import type { ChallengeKind, LeaderRowVM, PastQuestionVM } from '../types';
 import type { ComponentType } from 'react';
+
+// Smooth expand/collapse for the past-question cards — animates the height change BOTH ways so a
+// close is as smooth as an open (the body is conditionally mounted; without this it snaps shut).
+// Mirrors PlannerScreen's helper; the Android guard is a no-op on the New Arch but kept for safety.
+if (Platform.OS === 'android') {
+  UIManager.setLayoutAnimationEnabledExperimental?.(true);
+}
+const animateNext = (): void =>
+  LayoutAnimation.configureNext(
+    LayoutAnimation.create(
+      180,
+      LayoutAnimation.Types.easeInEaseOut,
+      LayoutAnimation.Properties.opacity,
+    ),
+  );
 
 const TOPIC_CAP = 5;
 const HEAT_WEEKS = 4;
@@ -438,6 +463,9 @@ export const ChallengesHubScreen = (): JSX.Element => {
                       // Close the keypad (the past-search input may be focused) so the picker
                       // isn't covered and the KeyboardAwareScrollView doesn't fight the scroll.
                       Keyboard.dismiss();
+                      // Animate the height change so the card collapses smoothly (not an abrupt
+                      // unmount) — and opens consistently.
+                      animateNext();
                       setOpenReview(openReview === p.id ? null : p.id);
                     }}
                     scrollRef={scrollRef}
