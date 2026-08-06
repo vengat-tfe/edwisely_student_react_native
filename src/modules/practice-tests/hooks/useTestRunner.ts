@@ -58,6 +58,9 @@ export interface TestRunner {
   /** Submit the current question. undefined = skip (not offered in the UI, but the
    *  contract matches the API). Chains logResponse → getNextQuestion. */
   advance: (selectedOptionId?: string | number) => void;
+  /** Report the current (unsubmitted) selection so a manual End / auto-submit can log the
+   *  live question before endTest. undefined = nothing selected (logs as an unanswered skip). */
+  setPendingSelection: (selectedOptionId?: string | number) => void;
   /** Re-run only the getNextQuestion half after nextFailed. */
   retryNext: () => void;
   /** End the test now (manual = 3; the malpractice auto-submit path calls it with 4). */
@@ -93,40 +96,80 @@ export const useTestRunner = (params: {
   const advancingRef = useRef(false); // answer chain in flight (double-tap guard)
   const doneRef = useRef(false); // endTest already dispatched
   const questionShownAtRef = useRef(Date.now());
+  // Current live question + whether it's already been logged (by advance or a prior finish),
+  // so the pre-endTest log never double-submits an answered/finished question.
+  const questionRef = useRef<Question | null>(question);
+  questionRef.current = question;
+  const currentLoggedRef = useRef(false);
+  // The student's current (unsubmitted) selection, mirrored from the exam view so a manual
+  // End / auto-submit can log the live question before finalizing.
+  const pendingSelectionRef = useRef<string | number | undefined>(undefined);
   // Elapsed stopwatch: base = server's elapsed_seconds at (re)start; live = base + wall-clock
   // since the anchor, so it stays correct across app backgrounding.
   const elapsedBaseRef = useRef(0);
   const elapsedAnchorRef = useRef(Date.now());
 
+  // Mirror the exam view's current (unsubmitted) selection so the pre-endTest log can carry it.
+  const setPendingSelection = useCallback((selectedOptionId?: string | number): void => {
+    pendingSelectionRef.current = selectedOptionId;
+  }, []);
+
+  // Log the currently-viewed question before finalizing, so its time_spent (and any selected-
+  // but-unsubmitted option) isn't lost. Best-effort: a failed/duplicate log must never block
+  // endTest. No-op when there's no live question, it's already logged, or an answer chain is
+  // mid-flight (advance is logging it) — which also covers the test_complete finish paths.
+  const logCurrentQuestion = useCallback(async (): Promise<void> => {
+    const q = questionRef.current;
+    if (!q || currentLoggedRef.current || advancingRef.current) return;
+    currentLoggedRef.current = true;
+    const timeSpent = Math.max(0, Math.round((Date.now() - questionShownAtRef.current) / 1000));
+    try {
+      await practiceTestsApi.logResponse({
+        practiceId: practiceIdRef.current,
+        questionId: q.question_id,
+        // undefined → toForm omits it → backend records an unanswered (skipped) response.
+        selectedOptionId: pendingSelectionRef.current,
+        timeSpent,
+      });
+    } catch {
+      // Swallow: offline is already alerted globally, "already answered" is fine, and any
+      // other failure must still let endTest finalize the attempt.
+    }
+  }, []);
+
   // ── finish ──────────────────────────────────────────────────────────────────
   // No feed/analysis invalidation here: the feed refetches on the landing screen's focus
   // and the results phase fetches analysis/weak-topics fresh on mount — so nothing is
   // refetched in the background while the student is still in the runner.
-  const finishTest = useCallback((type: SubmissionType): void => {
-    if (doneRef.current) return;
-    doneRef.current = true;
-    setSubmissionType(type);
-    setPhase('submitting');
-    setProctorWarningVisible(false);
-    showLoader('Submitting test…');
-    practiceTestsApi
-      .endTest(practiceIdRef.current, type)
-      .then(() => {
-        clearPersistedSwitches(practiceIdRef.current); // test done → drop the persisted count
-        setPhase('results');
-      })
-      .catch((error: unknown) => {
-        if (isValidationError(error)) {
-          // "already completed" — a previous submit landed; results are there.
-          clearPersistedSwitches(practiceIdRef.current);
+  const finishTest = useCallback(
+    (type: SubmissionType): void => {
+      if (doneRef.current) return;
+      doneRef.current = true;
+      setSubmissionType(type);
+      setPhase('submitting');
+      setProctorWarningVisible(false);
+      showLoader('Submitting test…');
+      // Log the live question first (best-effort) so its time + selection is captured, THEN end.
+      logCurrentQuestion()
+        .then(() => practiceTestsApi.endTest(practiceIdRef.current, type))
+        .then(() => {
+          clearPersistedSwitches(practiceIdRef.current); // test done → drop the persisted count
           setPhase('results');
-          return;
-        }
-        doneRef.current = false; // allow Retry
-        setPhase('submitError');
-      })
-      .finally(hideLoader);
-  }, []);
+        })
+        .catch((error: unknown) => {
+          if (isValidationError(error)) {
+            // "already completed" — a previous submit landed; results are there.
+            clearPersistedSwitches(practiceIdRef.current);
+            setPhase('results');
+            return;
+          }
+          doneRef.current = false; // allow Retry
+          setPhase('submitError');
+        })
+        .finally(hideLoader);
+    },
+    [logCurrentQuestion],
+  );
   const finishRef = useRef(finishTest);
   finishRef.current = finishTest;
 
@@ -185,6 +228,10 @@ export const useTestRunner = (params: {
         elapsedBaseRef.current = data.elapsed_seconds ?? 0;
         elapsedAnchorRef.current = Date.now();
         setElapsedSecs(elapsedBaseRef.current);
+        // Fresh live question → it hasn't been logged yet and carries no selection.
+        currentLoggedRef.current = false;
+        pendingSelectionRef.current = undefined;
+        questionRef.current = data.question;
         setQuestion(data.question);
         setQuestionNumber(data.question_number ?? 1);
         questionShownAtRef.current = Date.now();
@@ -229,6 +276,10 @@ export const useTestRunner = (params: {
       return;
     }
     const next = data.question;
+    // Fresh live question → reset the pre-endTest log guard + any carried selection.
+    currentLoggedRef.current = false;
+    pendingSelectionRef.current = undefined;
+    questionRef.current = next;
     setQuestion(next);
     setQuestionNumber((n) => data.question_number ?? n + 1);
     setTotalQuestions(data.total_questions);
@@ -252,7 +303,6 @@ export const useTestRunner = (params: {
       .finally(() => {
         advancingRef.current = false;
         setBusy(false);
-        hideLoader();
       });
   }, [applyNext]);
 
@@ -261,8 +311,10 @@ export const useTestRunner = (params: {
       const q = question;
       if (advancingRef.current || doneRef.current || !q) return;
       advancingRef.current = true;
+      // `busy` drives the in-place question shimmer (ExamPhase) — no global blocking loader on
+      // the answer chain, so the transition to the next question feels like the screen refreshing
+      // in place rather than a modal overlay. endTest still uses the global loader (finishTest).
       setBusy(true);
-      showLoader('Submitting…');
       const timeSpent = Math.max(0, Math.round((Date.now() - questionShownAtRef.current) / 1000));
       practiceTestsApi
         .logResponse({
@@ -271,7 +323,11 @@ export const useTestRunner = (params: {
           selectedOptionId,
           timeSpent,
         })
-        .then(() => fetchNext())
+        .then(() => {
+          // This question is now logged server-side — don't let the pre-endTest log re-send it.
+          currentLoggedRef.current = true;
+          fetchNext();
+        })
         .catch((error: unknown) => {
           if (isValidationError(error)) {
             // "question already answered" (a lost response landed) or "already
@@ -285,7 +341,6 @@ export const useTestRunner = (params: {
           }
           advancingRef.current = false;
           setBusy(false);
-          hideLoader();
         });
     },
     [fetchNext, question],
@@ -294,8 +349,7 @@ export const useTestRunner = (params: {
   const retryNext = useCallback((): void => {
     if (advancingRef.current || doneRef.current) return;
     advancingRef.current = true;
-    setBusy(true);
-    showLoader('Loading question…');
+    setBusy(true); // shimmer (not a loader) while the retried fetch is in flight
     fetchNext();
   }, [fetchNext]);
 
@@ -338,6 +392,7 @@ export const useTestRunner = (params: {
     dismissProctorWarning: () => setProctorWarningVisible(false),
     boot,
     advance,
+    setPendingSelection,
     retryNext,
     finishTest,
     retake,

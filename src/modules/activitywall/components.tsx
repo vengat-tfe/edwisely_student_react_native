@@ -22,7 +22,7 @@ import { Touchable } from '@core/components';
 import { ensureOnline } from '@core/utils';
 
 import { Icon, type IconName } from './Icons';
-import type { FacultyItem } from './types';
+import type { FacultyItem, StatusPillKey } from './types';
 import { FONTS, inkOn, ORANGE, PRIMARY, ST, T, TEAL, toneOf, type ToneKey } from './theme';
 
 const lh = (size: number, ratio: number): number => Math.round(size * ratio);
@@ -192,6 +192,10 @@ export function DeadlineChooser({
 }): JSX.Element {
   const [date, setDate] = useState<Date | null>(null);
   const [showPicker, setShowPicker] = useState(false);
+  // The native inline iOS calendar doesn't shrink to its parent's width on its own — it renders
+  // at its own intrinsic size, which overflows a narrower card (e.g. an Insights & actions item).
+  // Measure the card and force the picker to that exact width.
+  const [cardWidth, setCardWidth] = useState<number | null>(null);
   const today = new Date();
 
   // ⚠️ Native date picker — cross-platform: Android shows a dialog (dismisses
@@ -210,7 +214,7 @@ export function DeadlineChooser({
   return (
     <View style={styles.dc}>
       <Text style={styles.dcLabel}>Set your target deadline</Text>
-      <View style={styles.dcRow}>
+      <View style={styles.dcRow} onLayout={(e) => setCardWidth(e.nativeEvent.layout.width)}>
         <Quick label="Today" />
         <Quick label="Tomorrow" />
         <Quick label="This weekend" />
@@ -235,6 +239,7 @@ export function DeadlineChooser({
           minimumDate={today}
           onChange={onChange}
           accentColor={PRIMARY}
+          style={cardWidth ? { width: cardWidth } : undefined}
         />
       ) : null}
       {showPicker && Platform.OS === 'ios' ? (
@@ -316,33 +321,35 @@ const FEATURE_META: Record<number, FeatureMeta> = {
 const featureMeta = (id: number): FeatureMeta =>
   FEATURE_META[id] ?? { tone: 'orange', icon: 'docs' };
 
-interface PhaseStyle {
+interface PillStyle {
   fg: string;
   bg: string;
+  /** solid fill (white text) — only `not_started`, the one state still needing action. */
+  solid?: boolean;
+  /** pulsing dot instead of a static dot. */
   pulse?: boolean;
+  /** check icon instead of a dot (submitted / results_out). */
+  check?: boolean;
 }
-// phase → pill colour. The pill TEXT is the API's `phase_label`.
-const PHASE: Record<string, PhaseStyle> = {
-  ongoing: { fg: ST.warning, bg: ST.warningSoft, pulse: true },
+// student_status_pill key → pill colour/affordance (API doc §1). The pill TEXT is the API's
+// `student_status_pill_display`, rendered verbatim.
+const STATUS_PILL: Record<StatusPillKey, PillStyle> = {
   upcoming: { fg: TEAL.ink, bg: TEAL.soft },
-  awaiting_results: { fg: T.muted, bg: T.surfaceAlt },
-  completed: { fg: T.muted, bg: T.surfaceAlt },
-  // Window passed and the student never attempted — an amber "UNATTEMPTED" pill (matching
-  // web), shown instead of the misleading "Completed" activity-lifecycle label.
-  not_attempted: { fg: ST.warning, bg: ST.warningSoft },
-  // Results are out and graded (backend `graded: true`) — a green "GRADED" pill, matching web.
-  graded: { fg: ST.success, bg: ST.successSoft },
-  // Student has submitted but results aren't out yet — a neutral grey "SUBMITTED" pill, shown
-  // even while the activity is still open (matches web).
-  submitted: { fg: T.muted, bg: T.surfaceAlt },
+  not_started: { fg: '#fff', bg: ST.warning, solid: true, pulse: true },
+  in_progress: { fg: ST.warning, bg: ST.warningSoft, pulse: true },
+  submitted: { fg: ST.success, bg: ST.successSoft, check: true },
+  missed: { fg: T.muted, bg: T.surfaceAlt },
+  results_out: { fg: ST.success, bg: ST.successSoft, check: true },
 };
 
-function StatusPill({ phase, label }: { phase: string; label: string }): JSX.Element {
-  const s = PHASE[phase] ?? { fg: T.muted, bg: T.surfaceAlt };
+function StatusPill({ pill, label }: { pill: StatusPillKey; label: string }): JSX.Element {
+  const s = STATUS_PILL[pill] ?? { fg: T.muted, bg: T.surfaceAlt };
   return (
     <View style={[styles.pill, { backgroundColor: s.bg }]}>
       {s.pulse ? (
         <PulseDot size={6} color={s.fg} />
+      ) : s.check ? (
+        <Icon.check size={11} color={s.fg} />
       ) : (
         <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: s.fg }} />
       )}
@@ -350,6 +357,13 @@ function StatusPill({ phase, label }: { phase: string; label: string }): JSX.Ele
     </View>
   );
 }
+/** Left-rail colour off the pill (API doc §6). Returns null → fall back to the activity accent. */
+const railFor = (pill: StatusPillKey | null): { color: string; dashed: boolean } | null => {
+  if (pill === 'not_started' || pill === 'in_progress') return { color: ST.warning, dashed: false };
+  if (pill === 'submitted' || pill === 'results_out') return { color: ST.success, dashed: false };
+  if (pill === 'missed') return { color: T.mutedSoft, dashed: true };
+  return null;
+};
 
 // Parse the backend's "YYYY-MM-DD HH:MM:SS" (local, no timezone) into a Date.
 const MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -485,40 +499,21 @@ export function FacultyActivity({
   const tone = toneOf(fm.tone);
   const Ic = Icon[fm.icon];
   // The pill follows the ACTIVITY phase, EXCEPT student-derived states. Priority: Unattempted →
-  // Graded → Submitted → activity phase. Details:
-  //  • "Graded" needs results ACTUALLY released — a backend `graded:true` while results are still
-  //    unreleased (results_released:0) isn't visible to the student, so it's NOT "Graded" yet.
-  //  • "Submitted" is a WHILE-OPEN reassurance ("your work is in"), so it shows only while the
-  //    activity is 'ongoing'. Once the window ends the pill falls through to the activity phase
-  //    ("Awaiting Results" / "Completed") until results release flips it to "Graded".
-  // Projects (27) run through this SAME path — backend status pill + backend button only.
-  const gradedState = a.graded && a.resultsReleased;
-  const submittedState = a.submitted && !gradedState && a.status === 'ongoing';
-  // Window closed (completed OR awaiting_results) and the student never attempted → "Unattempted",
-  // and NO action button. This wins over the activity's own "Completed"/"Graded" state and over a
-  // stray backend `view_results` button (an unattempted student has no result to view). A student
-  // who DID attempt/submit, or one the activity was reopened for, is excluded (they keep their
-  // real state + button).
-  const notAttempted =
-    !a.attempted &&
-    !a.submitted &&
-    !a.reopened &&
-    (a.buttonPhase == null || a.buttonPhase === 'view_results') &&
-    (a.status === 'completed' || a.status === 'awaiting_results');
-  // No "add to planner" (+) once the student has submitted — planning a done activity is
-  // pointless. Uses the raw `submitted` flag so the + drops even if a CTA (e.g. View
-  // Results) is present.
+  // ── Status pill (API doc §1): the SERVER field is the source of truth — do NOT re-derive from
+  // activity_phase/student_phase (they leak "view_results" to the whole roster). Null → Announcements
+  // (which use their own IMPORTANT badge instead). ──
+  const pill = a.statusPill;
+  const pillLabel = a.statusPillDisplay ?? '';
+  const missed = pill === 'missed';
+  const rail = railFor(pill);
+  // No "add to planner" (+) once submitted, or for a done/closed activity.
   const canPlan = !a.submitted && (a.status === 'ongoing' || a.status === 'upcoming');
   const time = timeInfo(a, tone);
-  const ring = a.status === 'ongoing' ? ST.warning : null;
-  // Ongoing activities normally show no status pill (their state lives in the time pill), but a
-  // submitted one shows the "SUBMITTED" pill even while still open — matches web.
-  const showStatus = a.status !== 'ongoing' || submittedState;
+  const ring = pill === 'not_started' || pill === 'in_progress' ? ST.warning : null;
+  const showStatus = pill != null;
 
-  // ── Case Study selection-window override ──
-  // For a case study with a non-null selection window, the card text / button / status
-  // follow the SELECTION timing (not the backend phase). Ticks every second so it flips
-  // live at the window boundaries.
+  // ── Case Study (34) selection-window TIME countdown (display only). Per API doc §3 the SERVER
+  // now drives the pill + button during the selection window; we only format the countdown text. ──
   const csWindow = a.featureId === 34 && !!a.selectionStart && !!a.selectionEnd;
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -526,66 +521,29 @@ export function FacultyActivity({
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, [csWindow]);
-  const csSel = ((): {
-    open: boolean;
-    timeText: string;
-    statusPhase: string;
-    statusLabel: string;
-    show: boolean;
-  } | null => {
+  const csTime = ((): string | null => {
     if (!csWindow) return null;
     const ss = parseDT(a.selectionStart);
     const se = parseDT(a.selectionEnd);
     const st = parseDT(a.start);
     if (!ss || !se) return null;
-    // Before the window opens → Upcoming, "Selection opens …".
-    if (nowMs < ss.getTime()) {
-      return {
-        open: false,
-        timeText: `Selection opens ${schedDay(ss)} · ${time24(ss)}`,
-        statusPhase: 'upcoming',
-        statusLabel: 'Upcoming',
-        show: true,
-      };
-    }
-    // Window open → actionable picker, "Selection ends …" (no status pill).
-    if (nowMs < se.getTime()) {
-      return {
-        open: true,
-        timeText: `Selection ends ${schedDay(se)} · ${time24(se)}`,
-        statusPhase: 'ongoing',
-        statusLabel: '',
-        show: false,
-      };
-    }
-    // Window closed but the case study hasn't STARTED yet → still Upcoming, show the start time.
-    // (The backend can report "completed" here — it isn't, it just hasn't begun.)
-    if (st && nowMs < st.getTime()) {
-      return {
-        open: false,
-        timeText: `Starts ${schedDay(st)} · ${time24(st)}`,
-        statusPhase: 'upcoming',
-        statusLabel: 'Upcoming',
-        show: true,
-      };
-    }
-    // Started → the backend phase drives the card.
+    if (nowMs < ss.getTime()) return `Selection opens ${schedDay(ss)} · ${time24(ss)}`;
+    if (nowMs < se.getTime()) return `Selection ends ${schedDay(se)} · ${time24(se)}`;
+    if (st && nowMs < st.getTime()) return `Starts ${schedDay(st)} · ${time24(st)}`;
     return null;
   })();
-  const displayTime = csSel
-    ? { text: csSel.timeText, label: 'Scheduled', fg: tone.ink, bg: tone.soft, pulse: false }
+  const displayTime = csTime
+    ? { text: csTime, label: 'Scheduled', fg: tone.ink, bg: tone.soft, pulse: false }
     : time;
-  const displayShowStatus = csSel ? csSel.show : showStatus;
 
-  // In the open selection window the button is "Open" (actionable → navigate to the picker);
-  // otherwise the button carries the backend CTA (Start Test / Resume Test / View Results).
-  const displayAction = csSel?.open ? 'Open' : a.action;
-  // Tappable only when the backend gave a button_phase (Start/Resume/View Results), or the
-  // case-study selection window is open. An unattempted student gets no CTA (no "View Results"
-  // to view) — the card is just the "Unattempted" pill.
-  const actionable = csSel ? csSel.open : a.buttonPhase != null && !notAttempted;
-  const actionTone = actionable ? PRIMARY : T.surfaceAlt;
-  const actionColor = actionable ? inkOn(PRIMARY) : T.muted;
+  // ── Button (API doc §2). Live (2/10) relabels Start/Resume → "Join" client-side. ──
+  const bp = a.buttonPhase;
+  const isLive = a.featureId === 2 || a.featureId === 10;
+  // A real, tappable navigation button (Start / Resume / View Results). view_test_disabled renders
+  // a disabled button; awaiting_results renders as plain text — neither is "actionable".
+  const actionable = bp === 'start_test' || bp === 'resume_test' || bp === 'view_results';
+  const displayAction = isLive && (bp === 'start_test' || bp === 'resume_test') ? 'Join' : a.action;
+  const actionColor = inkOn(PRIMARY);
 
   return (
     <View
@@ -593,8 +551,10 @@ export function FacultyActivity({
         styles.card,
         {
           backgroundColor: T.surface,
-          borderColor: a.status === 'ongoing' ? '#C2810C55' : T.line,
-          borderLeftColor: tone.solid,
+          borderColor: T.line,
+          // Left rail off the status pill (API doc §6); missed → muted + dashed (disabled look).
+          borderLeftColor: rail ? rail.color : tone.solid,
+          borderStyle: rail?.dashed ? 'dashed' : 'solid',
         },
       ]}
     >
@@ -604,11 +564,11 @@ export function FacultyActivity({
           <View
             style={[
               styles.typeBadge,
-              { backgroundColor: tone.soft },
+              { backgroundColor: missed ? T.surfaceAlt : tone.soft },
               ring ? { borderWidth: 1.5, borderColor: ring } : null,
             ]}
           >
-            <Ic size={17} color={tone.solid} />
+            <Ic size={17} color={missed ? T.mutedSoft : tone.solid} />
           </View>
           {ring ? (
             <PulseDot size={10} color={ring} style={[styles.ringDot, { borderColor: T.surface }]} />
@@ -616,7 +576,7 @@ export function FacultyActivity({
         </View>
         <View style={styles.headText}>
           <View style={styles.typeRow}>
-            <Text style={[styles.typeText, { color: tone.ink }]}>{a.type}</Text>
+            <Text style={[styles.typeText, { color: missed ? T.muted : tone.ink }]}>{a.type}</Text>
             {/* Only show the separator + subject when there IS a subject — announcements often have
                 none, which otherwise left a dangling "·" after the type. */}
             {a.course ? (
@@ -625,7 +585,7 @@ export function FacultyActivity({
               </Text>
             ) : null}
           </View>
-          <Text style={styles.title}>{a.title}</Text>
+          <Text style={[styles.title, missed ? { color: T.muted } : null]}>{a.title}</Text>
           {/* Announcement body under the title, when the backend sends one. */}
           {a.featureId === 26 && a.description ? (
             <Text style={styles.announceBody} numberOfLines={3}>
@@ -662,34 +622,9 @@ export function FacultyActivity({
               <Text style={styles.importantText}>IMPORTANT</Text>
             </View>
           ) : null
-        ) : displayShowStatus ? (
-          // Every activity phase (Upcoming / Awaiting Results / Completed …) shows as the top-right
-          // pill. For a case study in its selection window, the selection-derived status wins over
-          // the backend phase (which can wrongly say "completed" before it starts).
-          <StatusPill
-            phase={
-              csSel
-                ? csSel.statusPhase
-                : notAttempted
-                  ? 'not_attempted'
-                  : gradedState
-                    ? 'graded'
-                    : submittedState
-                      ? 'submitted'
-                      : a.status
-            }
-            label={
-              csSel
-                ? csSel.statusLabel
-                : notAttempted
-                  ? 'Unattempted'
-                  : gradedState
-                    ? 'Graded'
-                    : submittedState
-                      ? a.studentPhaseLabel || 'Submitted'
-                      : a.phaseLabel
-            }
-          />
+        ) : showStatus && pill ? (
+          // Top-right pill — driven entirely by the server's student_status_pill (API doc §1).
+          <StatusPill pill={pill} label={pillLabel} />
         ) : null}
       </View>
 
@@ -754,15 +689,21 @@ export function FacultyActivity({
               </Touchable>
             )
           ) : actionable ? (
-            // Show a button ONLY when there's a real action (Start/Resume/View Results/Open).
-            // Non-actionable cards (Upcoming/Awaiting Results/Completed/Submitted) show only the
-            // top pill — the button itself never carries the student phase.
+            // Real CTA (Start / Resume / View Results; Live → "Join") — the only tappable button.
             <Touchable
-              onPress={() => onAction(csSel?.open ? { ...a, action: 'Open' } : a)}
-              style={[styles.actionBtn, { backgroundColor: actionTone }]}
+              onPress={() => onAction(a)}
+              style={[styles.actionBtn, { backgroundColor: PRIMARY }]}
             >
               <Text style={[styles.actionText, { color: actionColor }]}>{displayAction}</Text>
             </Touchable>
+          ) : bp === 'view_test_disabled' ? (
+            // Completed + never attempted → a DISABLED "View Test" button (renders, no-op on tap).
+            <View style={[styles.actionBtn, { backgroundColor: T.surfaceAlt }]}>
+              <Text style={[styles.actionText, { color: T.mutedSoft }]}>{a.action}</Text>
+            </View>
+          ) : bp === 'awaiting_results' ? (
+            // awaiting_results → plain TEXT in the button slot, not a button.
+            <Text style={[styles.actionText, { color: T.muted }]}>{a.action}</Text>
           ) : null}
         </View>
       </View>

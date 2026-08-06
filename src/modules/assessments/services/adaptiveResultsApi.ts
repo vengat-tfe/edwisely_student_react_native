@@ -1,0 +1,317 @@
+// Adaptive (IRT) RESULTS endpoints — Adaptive_Result_FRONTEND_HANDOFF. A SEPARATE Lambda
+// host (…/student), env-driven stage. Endpoint 1 = the main results page (ability model +
+// per-tab aggregates); Endpoint 2 = full question review for the Adaptive-Path tab. All keys
+// are mapped here to the SAME VMs the redesigned AdaptiveResultsScreen already consumes, so
+// the real data drops into the existing ability-model UI (no synthetic cohort).
+import { apiFor } from '@core/api';
+import { env } from '@core/config/env';
+import { logger } from '@core/utils';
+
+import { ST, T } from '../theme';
+import type {
+  AbilityBoardEntry,
+  AbilityMastery,
+  AbilityModel,
+  AbilityPathEntry,
+  AbilityTopic,
+} from '../types';
+
+const results = apiFor(
+  `https://vtsj0orq5a.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}/student`,
+);
+
+const safeMap = <U>(label: string, fn: () => U): U => {
+  try {
+    return fn();
+  } catch (err) {
+    logger.error(err, { label: `adaptiveResults:${label}` });
+    throw err;
+  }
+};
+
+// ── envelope + DTOs ──
+interface Envelope<D> {
+  status?: number;
+  message?: string;
+  data?: D;
+}
+interface TimeQDTO {
+  question_id?: number;
+  timetaken?: number; // class MEAN seconds for that question
+  time_spent_per_question?: number; // this student's seconds
+  is_correct?: number; // 1 correct · 0 wrong · -1 unattempted
+  theta_value?: number; // difficulty aimed at
+  difficulty_level?: number;
+}
+interface DiffBreakdownDTO {
+  level?: number;
+  label?: string;
+  attempted?: number;
+  correct?: number;
+  percentage?: number;
+}
+interface TopicDTO {
+  name?: string;
+  code?: string;
+  total_questions_count?: number;
+  correct_questions_count?: number;
+  performance?: number;
+  initial_theta?: number;
+  final_theta?: number;
+  theta_improvement?: number;
+  mastery_band?: string;
+}
+interface BloomDTO {
+  name?: string;
+  total?: number;
+  correct?: number;
+}
+interface LeaderDTO {
+  id?: number;
+  name?: string;
+  roll_number?: string;
+  questions_count?: number;
+  percentage?: number;
+  rank?: number;
+  is_self?: number;
+}
+interface ResultsDTO {
+  name?: string;
+  theta_trend?: number[];
+  overall_theta?: number;
+  overall_theta_improvement?: number;
+  percentile?: number;
+  rank?: string; // "1 / 66"
+  total_time?: number;
+  percentage?: number; // ability score (NOT %-correct)
+  mastery_band?: string;
+  class_average_ability?: number;
+  total_questions_count?: number;
+  correct_answered_count?: number;
+  wrong_answered_count?: number;
+  unanswered_count?: number;
+  peak_difficulty?: string;
+  cumulative_accuracy?: number[];
+  difficulty_breakdown?: DiffBreakdownDTO[];
+  integrity?: { status?: string } | null;
+  topicWise_data?: TopicDTO[];
+  bloom_analytics?: BloomDTO[];
+  time_per_question?: TimeQDTO[];
+  leaderboard?: LeaderDTO[];
+}
+interface ReviewOptionDTO {
+  id?: number;
+  name?: string;
+  is_answer?: number; // 1 = correct key
+  selected_option_id?: number | null; // the student's pick (id), when present
+}
+interface ReviewQDTO {
+  question_id?: number;
+  id?: number;
+  name?: string;
+  solution?: string;
+  solution_image?: string;
+  selected_option_id?: number | null;
+  test_questions_options?: ReviewOptionDTO[];
+}
+
+// ── VMs (Endpoint 1 → these; the screen consumes `ab` + `d`) ──
+export interface AdaResultsComputed {
+  total: number;
+  correct: number;
+  wrong: number;
+  unanswered: number;
+  pct: number; // accuracy % (correct / total) — shown SEPARATELY from ability
+  peakLabel: string;
+  times: number[]; // per-Q seconds spent
+  totalT: number;
+  avgT: number;
+  fastest: number;
+  slowest: number;
+  byDiff: { d: string; c: string; n: number; cc: number; acc: number }[];
+  byTopic: { topic: string; c: number; n: number; acc: number }[];
+  byBloom: { bloom: string; n: number; c: number; acc: number }[];
+  cumTrend: number[]; // cumulative accuracy in answered order
+  perQ: { correct: boolean; diff: string }[]; // for pattern dots / path chips / time bars
+  integrityAvailable: boolean;
+}
+export interface AdaptiveResultsVM {
+  title: string;
+  ab: AbilityModel;
+  d: AdaResultsComputed;
+}
+/** One reviewable question (Endpoint 2), merged with its per-Q meta on the screen. */
+export interface AdaptiveReviewQ {
+  questionId: number;
+  q: string;
+  options: string[];
+  answer: number; // index of the correct option (-1 if hidden)
+  picked: number | null; // index the student selected
+  sol: string;
+}
+
+const DIFF_COLOR: Record<string, string> = {
+  Easy: ST.success,
+  Medium: ST.warning,
+  Hard: ST.danger,
+};
+const DIFF_LABEL: Record<number, string> = { 1: 'Easy', 2: 'Medium', 3: 'Hard' };
+
+// mastery_band (design labels) → theme tone, matching the mock masteryOf.
+const masteryToneOf = (band?: string): AbilityMastery => {
+  const label = (band as AbilityMastery['label']) || 'Unknown';
+  const tone =
+    label === 'Advanced' || label === 'Proficient'
+      ? ST.success
+      : label === 'Developing'
+        ? ST.warning
+        : label === 'Beginning'
+          ? ST.danger
+          : T.mutedSoft;
+  return { label, tone };
+};
+
+const rankNumber = (rank?: string): number => {
+  const n = Number((rank ?? '').split('/')[0]?.trim());
+  return Number.isFinite(n) ? n : 0;
+};
+
+const mapAbility = (d: ResultsDTO): AbilityModel => {
+  const trend = d.theta_trend ?? [];
+  const tpq = d.time_per_question ?? [];
+  const path: AbilityPathEntry[] = tpq.map((t, i) => ({
+    order: i + 1,
+    thetaValue: t.theta_value ?? 0,
+    isCorrect: t.is_correct === 1,
+    state: t.is_correct === 1 ? 'correct' : 'wrong',
+    timeSec: t.time_spent_per_question ?? 0,
+    classSec: t.timetaken ?? 0,
+  }));
+  const board: AbilityBoardEntry[] = (d.leaderboard ?? []).map((l) => ({
+    id: String(l.id ?? ''),
+    name: l.name ?? '',
+    abilityScore: l.percentage ?? 0,
+    served: l.questions_count ?? 0,
+    you: l.is_self === 1,
+    rank: l.rank ?? 0,
+    rollNumber: l.roll_number,
+  }));
+  const topics: AbilityTopic[] = (d.topicWise_data ?? []).map((tp) => ({
+    topic: tp.name ?? '',
+    served: tp.total_questions_count ?? 0,
+    correct: tp.correct_questions_count ?? 0,
+    initialTheta: tp.initial_theta ?? 0,
+    finalTheta: tp.final_theta ?? 0,
+    delta: +(tp.theta_improvement ?? 0).toFixed(2),
+    mastery: masteryToneOf(tp.mastery_band),
+    acc: Math.round(tp.performance ?? 0),
+  }));
+  return {
+    trend,
+    path,
+    initialTheta: trend[0] ?? 0,
+    finalTheta: d.overall_theta ?? trend[trend.length - 1] ?? 0,
+    growth: +(d.overall_theta_improvement ?? 0).toFixed(2),
+    abilityScore: +(d.percentage ?? 0).toFixed(2),
+    mastery: masteryToneOf(d.mastery_band),
+    correctCount: d.correct_answered_count ?? 0,
+    wrongCount: d.wrong_answered_count ?? 0,
+    servedCount: d.total_questions_count ?? 0,
+    totalTimeSec: d.total_time ?? 0,
+    rank: rankNumber(d.rank),
+    percentile: Math.round(d.percentile ?? 0),
+    board,
+    classAvgAbility: +(d.class_average_ability ?? 0).toFixed(2),
+    topics,
+  };
+};
+
+const mapComputed = (d: ResultsDTO): AdaResultsComputed => {
+  const tpq = d.time_per_question ?? [];
+  const times = tpq.map((t) => t.time_spent_per_question ?? 0);
+  const total = d.total_questions_count ?? tpq.length;
+  const correct = d.correct_answered_count ?? 0;
+  const totalT = d.total_time ?? times.reduce((a, b) => a + b, 0);
+  const byDiff = (d.difficulty_breakdown ?? []).map((x) => ({
+    d: x.label ?? DIFF_LABEL[x.level ?? 0] ?? '—',
+    c: DIFF_COLOR[x.label ?? ''] ?? ST.warning,
+    n: x.attempted ?? 0,
+    cc: x.correct ?? 0,
+    acc: Math.round(x.percentage ?? 0),
+  }));
+  const byTopic = (d.topicWise_data ?? [])
+    .map((tp) => ({
+      topic: tp.name ?? '',
+      c: tp.correct_questions_count ?? 0,
+      n: tp.total_questions_count ?? 0,
+      acc: Math.round(tp.performance ?? 0),
+    }))
+    .sort((a, b) => b.acc - a.acc);
+  const byBloom = (d.bloom_analytics ?? [])
+    .filter((b) => (b.total ?? 0) > 0)
+    .map((b) => ({
+      bloom: b.name ?? '',
+      n: b.total ?? 0,
+      c: b.correct ?? 0,
+      acc: b.total ? Math.round(((b.correct ?? 0) / b.total) * 100) : 0,
+    }));
+  return {
+    total,
+    correct,
+    wrong: d.wrong_answered_count ?? 0,
+    unanswered: d.unanswered_count ?? 0,
+    pct: total ? Math.round((correct / total) * 100) : 0,
+    peakLabel: d.peak_difficulty ?? '—',
+    times,
+    totalT,
+    avgT: total ? totalT / total : 0,
+    fastest: times.length ? Math.min(...times) : 0,
+    slowest: times.length ? Math.max(...times) : 1,
+    byDiff,
+    byTopic,
+    byBloom,
+    cumTrend: d.cumulative_accuracy ?? [],
+    perQ: tpq.map((t) => ({
+      correct: t.is_correct === 1,
+      diff: DIFF_LABEL[t.difficulty_level ?? 0] ?? '—',
+    })),
+    integrityAvailable: !!d.integrity && d.integrity.status !== 'not_available',
+  };
+};
+
+export const adaptiveResultsApi = {
+  /** Endpoint 1 — the main adaptive results page (ability model + per-tab aggregates). */
+  getResults: (testId: number): Promise<AdaptiveResultsVM> =>
+    results
+      .get<Envelope<ResultsDTO>>('/getStudentAdaptiveTestResults', { params: { test_id: testId } })
+      .then((res) =>
+        safeMap('results', () => {
+          const d = res.data ?? {};
+          return { title: d.name ?? 'Adaptive assessment', ab: mapAbility(d), d: mapComputed(d) };
+        }),
+      ),
+
+  /** Endpoint 2 — full question review for the Adaptive-Path tab. */
+  getReviewQuestions: (testId: number): Promise<AdaptiveReviewQ[]> =>
+    results
+      .get<Envelope<ReviewQDTO[]>>('/getAdaptiveTestQuestions', { params: { test_id: testId } })
+      .then((res) =>
+        safeMap('review', () =>
+          (res.data ?? []).map((q) => {
+            const opts = q.test_questions_options ?? [];
+            const pickedId =
+              q.selected_option_id ??
+              opts.find((o) => o.selected_option_id != null)?.selected_option_id ??
+              null;
+            return {
+              questionId: q.question_id ?? q.id ?? 0,
+              q: q.name ?? '',
+              options: opts.map((o) => o.name ?? ''),
+              answer: opts.findIndex((o) => o.is_answer === 1),
+              picked: pickedId != null ? opts.findIndex((o) => o.id === pickedId) : null,
+              sol: q.solution ?? '',
+            };
+          }),
+        ),
+      ),
+};

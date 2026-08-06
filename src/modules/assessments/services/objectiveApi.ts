@@ -10,6 +10,7 @@ import type { ViolationType } from 'react-native-exam-guard';
 
 import { apiFor } from '@core/api';
 import { env } from '@core/config/env';
+import { toDirectImageUrl } from '@core/utils';
 
 import type { ObjComputed } from '../results/compute';
 import type {
@@ -28,6 +29,7 @@ import type {
   ObjSubmitResponseDTO,
   ObjTestVM,
   ObjResultData,
+  ProctorEvent,
   ResultObjQuestion,
 } from '../types';
 
@@ -197,14 +199,14 @@ const mapQuestion = (q: ObjQuestionDTO): ObjQuestionsVM['questions'][number] => 
   const options = (q?.test_questions_options ?? []).map((o) => ({
     id: o?.id ?? 0,
     text: o?.name ?? '',
-    image: o?.option_img || null,
+    image: toDirectImageUrl(o?.option_img),
   }));
   // Restore prior selection (resume): first option flagged selected_option === 1.
   const selIdx = (q?.test_questions_options ?? []).findIndex((o) => o?.selected_option === 1);
   return {
     id: q?.id ?? 0,
     text: q?.name ?? '',
-    image: q?.question_img || null,
+    image: toDirectImageUrl(q?.question_img),
     fieldType: q?.field_type ?? 1,
     sectionId: q?.section_id ?? 0,
     sectionName: q?.section_name ?? '',
@@ -236,6 +238,58 @@ const median = (nums: number[]): number => {
   return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
 };
 
+// getObjectiveTestResults `proctor_events` → the Integrity event log (ProctorEvent[]). Server shape:
+// { kind (code), msg (label), at (timestamp), severity: LOW|MEDIUM|HIGH }. We show the server's
+// `msg` verbatim (falling back to a code→label map / humanized `kind` if it's ever empty), keep the
+// `at` timestamp, and colour the dot amber for MEDIUM/HIGH (grey for LOW).
+const OBJ_EVENT_LABEL: Record<string, string> = {
+  monitoringStarted: 'Monitoring started',
+  fullscreenEntered: 'Entered full-screen',
+  fullscreenExited: 'Exited full-screen',
+  windowFocused: 'Window focused',
+  windowBlurred: 'Window lost focus',
+  tabVisible: 'Returned to the app',
+  tabHidden: 'Left the app',
+  tab_switch: 'Left the app',
+  full_screen: 'Full-screen change',
+  navigationAttempted: 'Navigation attempt',
+  networkDisconnected: 'Network lost',
+  networkReconnected: 'Network restored',
+  screenCaptureAttempted: 'Screen capture attempt',
+  multiMonitorDetected: 'External display detected',
+  sessionExpired: 'Session expired',
+  warningIssued: 'Security warning',
+  autoSubmitTriggered: 'Auto-submitted',
+};
+const WARN_EVENTS = new Set([
+  'tabHidden',
+  'tab_switch',
+  'navigationAttempted',
+  'screenCaptureAttempted',
+  'multiMonitorDetected',
+  'networkDisconnected',
+  'warningIssued',
+  'autoSubmitTriggered',
+  'sessionExpired',
+]);
+const humanizeEvent = (s: string): string =>
+  s.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+const mapProctorEvents = (raw?: ObjResultsDTO['proctor_events']): ProctorEvent[] =>
+  (raw ?? []).map((p) => {
+    const kind = (p.kind ?? '').trim();
+    const txt =
+      (p.msg ?? '').trim() ||
+      OBJ_EVENT_LABEL[kind] ||
+      (kind ? humanizeEvent(kind) : 'Proctoring event');
+    const when = (p.at ?? '').trim();
+    const sevRaw = (p.severity ?? '').toUpperCase();
+    const sev: 'warn' | 'info' =
+      sevRaw === 'HIGH' || sevRaw === 'MEDIUM' || sevRaw === 'CRITICAL' || WARN_EVENTS.has(kind)
+        ? 'warn'
+        : 'info';
+    return { txt, when, sev };
+  });
+
 const mapResults = (d: ObjResultsDTO): ObjResultVM => {
   const qs = [...(d?.questions ?? [])].sort((a, b) => (a?.order ?? 0) - (b?.order ?? 0));
   const summary = d?.summary;
@@ -255,6 +309,9 @@ const mapResults = (d: ObjResultsDTO): ObjResultVM => {
   });
   const perQ = qs.map((q) => q?.time_spent ?? 0);
   const status = qs.map((q) => q?.answer_status ?? -1);
+  // Question NUMBER per bar, from the backend `order` (the Time chart's x-axis label). Falls back
+  // to the 1-based position when the API omits it.
+  const orders = qs.map((q, i) => q?.order ?? i + 1);
   // Per-question marking for the "+X / −Y" note. The results API returns NO marking scheme, so we
   // OBSERVE it from what was actually scored: a CORRECT question's marks_scored IS its positive
   // value; a WRONG question's negative marks_scored IS its penalty. Show the exact value, or a
@@ -294,7 +351,11 @@ const mapResults = (d: ObjResultsDTO): ObjResultVM => {
     questions,
     answers,
     perQ,
-    proctor: { flagged: (summary?.flags ?? 0) > 0, warnings: summary?.flags ?? 0, events: [] },
+    proctor: {
+      flagged: (summary?.flags ?? 0) > 0,
+      warnings: summary?.flags ?? 0,
+      events: mapProctorEvents(d?.proctor_events),
+    },
   };
 
   const byTopic = (d?.topics ?? [])
@@ -334,8 +395,11 @@ const mapResults = (d: ObjResultsDTO): ObjResultVM => {
       .sort((a, b) => (a?.level ?? 0) - (b?.level ?? 0))
       .map((b) => ({
         k: b?.label ?? '',
-        total: b?.total ?? 0,
-        correct: b?.correct ?? 0,
+        // Blooms report MARKS, not a correct/total question count — map marks_scored/total_marks
+        // into the row's correct/total so the "1/2" sub shows real data (was "0/0" reading fields
+        // the API doesn't send). pct already comes from the API.
+        total: b?.total_marks ?? 0,
+        correct: b?.marks_scored ?? 0,
         pct: Math.round(b?.pct ?? 0),
       })),
     weakTopic: byTopic.length ? [...byTopic].sort((a, b) => a.pct - b.pct)[0] : undefined,
@@ -343,8 +407,15 @@ const mapResults = (d: ObjResultsDTO): ObjResultVM => {
     median: median(answeredTimes),
     slowestI: slowestI >= 0 ? slowestI : -1,
     fastestI: fastestI >= 0 ? fastestI : -1,
+    // Fastest / slowest from the API `time` block verbatim — the time (seconds) + question order.
+    // The Time tiles show these directly (perQ[order-1] was misaligned → "undefineds").
+    fastestSec: d?.time?.fastest?.time ?? 0,
+    fastestOrder: d?.time?.fastest?.order ?? 0,
+    slowestSec: d?.time?.slowest?.time ?? 0,
+    slowestOrder: d?.time?.slowest?.order ?? 0,
     maxPerQ: Math.max(1, ...perQ),
     perQ,
+    orders,
     ans: answers,
     penalty: Math.abs(summary?.penalty ?? 0),
     status,

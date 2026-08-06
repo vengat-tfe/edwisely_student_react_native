@@ -105,6 +105,21 @@ const persistAnswer = (
 const clearSavedAnswers = (trackId: number, stepId: number): void =>
   storage.remove(answersKey(trackId, stepId));
 
+// SC-030 (reopened): resume from the next checkpoint on a LATER re-entry. Which steps are
+// "done" is otherwise driven ENTIRELY by getTrack's `step.state==='done'`; if the backend
+// doesn't persist/return that for a finalized checkpoint, `firstOpenIdx` snaps back to 0 and
+// the track reads as "restarted from the beginning". Mirror finalized step IDs to MMKV (like
+// the per-question answer cache above) and fold them into `isDone`, so completion survives a
+// cold re-entry regardless of the server `state`. Cleared when the whole track completes.
+const doneStepsKey = (trackId: number): string => `catchup.doneSteps.${trackId}`;
+const loadDoneSteps = (trackId: number): number[] =>
+  storage.getObject<number[]>(doneStepsKey(trackId)) ?? [];
+const persistDoneStep = (trackId: number, stepId: number): void => {
+  const cur = loadDoneSteps(trackId);
+  if (!cur.includes(stepId)) storage.setObject(doneStepsKey(trackId), [...cur, stepId]);
+};
+const clearDoneSteps = (trackId: number): void => storage.remove(doneStepsKey(trackId));
+
 /** True when a server error is the "already answered" 409 (a locked ref re-submitted). */
 const isAlreadyAnswered = (e: unknown): boolean => {
   const d = (e as { details?: unknown })?.details;
@@ -126,8 +141,10 @@ export const TrackRunnerScreen = (): JSX.Element => {
     [runner],
   );
 
-  // Steps completed THIS session (server `state` catches up on the next refetch).
-  const [doneLocal, setDoneLocal] = useState<number[]>([]);
+  // Steps completed — seeded from the persisted mirror (SC-030) so a cold re-entry resumes at
+  // the next checkpoint even before/without getTrack reporting `state:'done'`. Server `state`
+  // still adds to this on refetch; the two are OR'd in `isDone`.
+  const [doneLocal, setDoneLocal] = useState<number[]>(() => loadDoneSteps(trackId));
   const isDone = (st: RunnerStep): boolean => st.state === 'done' || doneLocal.includes(st.id);
   const firstOpenIdx = steps.findIndex((st) => !isDone(st));
   const completed = steps.filter(isDone).length;
@@ -145,6 +162,8 @@ export const TrackRunnerScreen = (): JSX.Element => {
   // background, auto-open the next step (matching the web's auto-advance).
   const finishStep = (stepId: number, progress?: StepProgress): void => {
     setDoneLocal((d) => (d.includes(stepId) ? d : [...d, stepId]));
+    // SC-030: persist the finalized step so resume survives a cold re-entry (see doneStepsKey).
+    persistDoneStep(trackId, stepId);
     // Step is finalized — the server now owns its answers; drop the local resume cache.
     clearSavedAnswers(trackId, stepId);
     if (progress?.summary) setRecheckSummary(progress.summary);
@@ -161,6 +180,8 @@ export const TrackRunnerScreen = (): JSX.Element => {
     catchupApi
       .completeTrack({ track_id: trackId })
       .then((r) => {
+        // Track finished — the persisted resume mirror is no longer needed (SC-030).
+        clearDoneSteps(trackId);
         void qc.invalidateQueries({ queryKey: catchupKeys.tracks() });
         void qc.invalidateQueries({ queryKey: ['outcomes'] });
         setCelebrate(r);
@@ -212,9 +233,11 @@ export const TrackRunnerScreen = (): JSX.Element => {
         </Touchable>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.hTitle}>Catch-up track</Text>
-          <Text style={styles.hSub} numberOfLines={1}>
-            {runner ? runner.title : `Track #${trackId}`}
-          </Text>
+          {/* Uncapped: track titles run long ("Catch up: Accessing a Collection via
+              an Iterator +7 more") and the middle column is narrow beside the
+              progress bar + Notes, so any cap cut the title. The header grows
+              instead. */}
+          <Text style={styles.hSub}>{runner ? runner.title : `Track #${trackId}`}</Text>
         </View>
         {/* Track progress bar — like the web runner's top bar beside "Notes" (QA BUG_005). */}
         {runner && steps.length > 0 ? (
@@ -590,9 +613,8 @@ const StepDetail = ({
           <Text style={[styles.detailEyebrow, { color: k.tone.ink }]}>
             {k.label} · step {index + 1} of {total}
           </Text>
-          <Text style={styles.detailTitle} numberOfLines={1}>
-            {step.title}
-          </Text>
+          {/* Uncapped — step titles carry the full topic name. */}
+          <Text style={styles.detailTitle}>{step.title}</Text>
           {/* The topic's gap/standing line, below the title — like the web runner
               (QA BUG_005). The backend fills `blurb` with the per-topic context. */}
           {step.blurb ? (
@@ -870,7 +892,14 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     paddingHorizontal: 14,
   },
-  stepBadgeRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 3 },
+  // Wraps so kind + duration + DONE never push past the step card's border.
+  stepBadgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 7,
+    marginBottom: 3,
+  },
   stepKind: {
     fontSize: 9.5,
     fontFamily: FONTS.monoBold,

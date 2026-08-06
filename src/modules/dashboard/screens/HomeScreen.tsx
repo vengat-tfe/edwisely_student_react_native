@@ -4,7 +4,7 @@
 // sections). Data comes from the live Student Dashboard V2 API via useHome(), with a
 // per-section fake fallback. As the root screen it owns the Android double-back-to-exit.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
@@ -249,6 +249,43 @@ export const HomeScreen = (): JSX.Element => {
     (facPlan.has(a.activityId) ||
       (a.featureId != null && facPlannedKeys.has(`${a.featureId}:${a.activityId}`)));
 
+  // Drag-to-refresh — re-fetch the layout (order can change) plus every currently-enabled
+  // section, same "one gesture, everything current" behaviour as the Activity Wall's
+  // RefreshControl. Sections gated off by the layout (has(k) === false) are cheap no-ops.
+  const [refreshing, setRefreshing] = useState(false);
+  const onRefresh = useCallback(() => {
+    setRefreshing(true);
+    void Promise.allSettled([
+      layoutQ.refetch(),
+      statsQ.refetch(),
+      liveQ.refetch(),
+      timetableQ.refetch(),
+      facultyQ.refetch(),
+      challengeQ.refetch(),
+      plannerQ.refetch(),
+      coursesQ.refetch(),
+      insightsQ.refetch(),
+      gamesQ.refetch(),
+      knowledgeQ.refetch(),
+      peersQ.refetch(),
+      facPlannedQuery.refetch(),
+    ]).finally(() => setRefreshing(false));
+  }, [
+    layoutQ,
+    statsQ,
+    liveQ,
+    timetableQ,
+    facultyQ,
+    challengeQ,
+    plannerQ,
+    coursesQ,
+    insightsQ,
+    gamesQ,
+    knowledgeQ,
+    peersQ,
+    facPlannedQuery,
+  ]);
+
   // Returning to Home → silently refetch ONLY the section(s) for wherever the student just
   // went (marked in `pendingRef` when navigating away — see `go`/`openActivity`). So opening
   // the Planner refetches only `my_planner`; the Activity Wall / an activity refetches only
@@ -306,18 +343,32 @@ export const HomeScreen = (): JSX.Element => {
     });
   };
 
-  // Insight "Start catch-up" (dest 'improve') → build a catch-up track from the card's topics
-  // and open the runner (the catch-up screen runs POST /buildTrack then refreshes getTracks).
+  // Insight "Start catch-up" (dest 'improve') → open the catch-up topic picker PRE-SELECTED
+  // with the card's topics. Per the close-the-loop contract this is NOT an auto-build: the
+  // student confirms/edits, then the picker calls POST /buildTrack with `source_card_id` =
+  // this card, which links the card to the track it produced. The card then leaves the deck,
+  // so mark the section for the silent refetch on return.
   const openInsightImprove = (
     csm: number,
     topics: { code: string; name: string; type?: string }[],
+    cardId: number,
   ): void => {
+    pendingRef.current.add('insights_actions');
     (
       navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
     )?.navigate('catchup', {
       screen: 'CatchupHome',
-      params: { buildCsm: csm, buildTopics: topics },
+      params: { buildCsm: csm, buildTopics: topics, buildCardId: cardId },
     });
+  };
+
+  // Insight with mode:'resume' → a live catch-up track already covers this card's topics.
+  // Open that track directly instead of routing to a build (close-the-loop dedup).
+  const openInsightResume = (trackId: number): void => {
+    pendingRef.current.add('insights_actions');
+    (
+      navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
+    )?.navigate('catchup', { screen: 'TrackRunner', params: { trackId } });
   };
 
   // Insight "Start practice" (dest 'practice') → the Quizzes & tests hub with that subject
@@ -435,6 +486,21 @@ export const HomeScreen = (): JSX.Element => {
       });
       return;
     }
+    if (activityId && featureId === 32) {
+      // Adaptive (IRT) test. View Result → the adaptive results; else the Intro → runner.
+      if (wantsResult) {
+        parent?.navigate('assessments', {
+          screen: 'AdaptiveResults',
+          params: { testId: activityId },
+        });
+        return;
+      }
+      parent?.navigate('assessments', {
+        screen: 'AssessmentsIntro',
+        params: { kind: 'adp', testId: activityId, origin: 'dashboard' },
+      });
+      return;
+    }
     if (activityId && featureId === 4) {
       // Coding assessment. Result on View/Review, else the instructions/test flow.
       parent?.navigate('coding-assessment', {
@@ -460,6 +526,16 @@ export const HomeScreen = (): JSX.Element => {
       parent?.navigate('projects', {
         screen: 'ProjectsDetail',
         params: { projectId: String(activityId) },
+      });
+      return;
+    }
+    if (activityId && featureId === 44) {
+      // Curiosity assessment — was missing here, so it fell through to `go('wall')` below
+      // (unlike the Activity Wall / Course Detail cards, which already deep-link). Mirrors
+      // those: View Result → Results, else Intro (which reads the real assessment id).
+      parent?.navigate('stu-curiosity-assessment', {
+        screen: wantsResult ? 'Results' : 'Intro',
+        params: { assessmentId: String(activityId) },
       });
       return;
     }
@@ -826,6 +902,7 @@ export const HomeScreen = (): JSX.Element => {
             deck={insightsQ.data}
             go={go}
             onImprove={openInsightImprove}
+            onResumeTrack={openInsightResume}
             onPractice={openInsightPractice}
             onInsights={openInsightInsights}
           />
@@ -854,6 +931,14 @@ export const HomeScreen = (): JSX.Element => {
         style={{ flex: 1 }}
         contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={C.orange.solid}
+            colors={[C.orange.solid]}
+          />
+        }
       >
         {/* ── Hero greeting ── */}
         <View style={styles.hero}>
@@ -1206,14 +1291,24 @@ const FacultyCard = ({
             </Touchable>
           )
         ) : null}
-        <Touchable
-          accessibilityLabel={a.action}
-          onPress={onPress}
-          style={[styles.facAction, { backgroundColor: live ? ST.success : C.orange.solid }]}
-        >
-          {live ? <Icon.play size={11} color="#fff" /> : null}
-          <Text style={styles.facActionText}>{a.action}</Text>
-        </Touchable>
+        {a.action === 'Submitted' ? (
+          // A submitted activity is done — show a non-tappable status chip, NOT a solid button that
+          // only toasts on tap. Mirrors the Activity Wall, where non-actionable states read as a
+          // chip/pill rather than a fake CTA.
+          <View style={styles.facChip}>
+            <Icon.check size={11} color={ST.success} />
+            <Text style={styles.facChipText}>{a.action}</Text>
+          </View>
+        ) : (
+          <Touchable
+            accessibilityLabel={a.action}
+            onPress={onPress}
+            style={[styles.facAction, { backgroundColor: live ? ST.success : C.orange.solid }]}
+          >
+            {live ? <Icon.play size={11} color="#fff" /> : null}
+            <Text style={styles.facActionText}>{a.action}</Text>
+          </Touchable>
+        )}
       </View>
       {canPlan && picking && !added ? (
         <DeadlineChooser
@@ -1626,6 +1721,18 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
   },
   facActionText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: '#fff' },
+  // Non-tappable "inform" chip (e.g. Submitted) — muted, no button affordance.
+  facChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 30,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+    alignSelf: 'flex-start',
+    backgroundColor: T.surfaceAlt,
+  },
+  facChipText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: T.muted },
   facMoreBtn: {
     flexDirection: 'row',
     alignItems: 'center',

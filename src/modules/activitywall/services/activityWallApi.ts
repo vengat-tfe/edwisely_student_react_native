@@ -5,7 +5,7 @@
 import { apiFor } from '@core/api';
 import { env } from '@core/config/env';
 
-import type { ActivityStatus, ButtonPhase, FacultyItem } from '../types';
+import type { ActivityStatus, ButtonPhase, FacultyItem, StatusPillKey } from '../types';
 
 // student_base from the "Edwisely — v2 Dashboard APIs" Postman collection. The env stage
 // (test/prod) is the single source in environments.ts (env.environment.appEnvironment).
@@ -44,6 +44,9 @@ interface RawActivity {
   activity_phase_label?: string;
   student_phase?: string | null;
   student_phase_label?: string | null;
+  // Server-computed status pill — the source of truth for the pill (see §1 of the API doc).
+  student_status_pill?: string | null;
+  student_status_pill_display?: string | null;
   button_phase?: ButtonPhase | null;
   button_phase_label?: string | null;
   attempted?: boolean;
@@ -51,6 +54,7 @@ interface RawActivity {
   graded?: boolean;
   reopened?: boolean;
   results_released?: boolean;
+  seen_results?: boolean;
   faculty_name?: string | null;
   // Announcement (feature 26) fields.
   description?: string | null;
@@ -104,16 +108,16 @@ const mapCounts = (c?: RawCounts): WallCounts => ({
 
 // Fallback CTA label if the backend omits button_phase_label for a known button_phase.
 const BTN_FALLBACK: Record<ButtonPhase, string> = {
-  start_test: 'Start Test',
-  resume_test: 'Resume Test',
+  start_test: 'Start',
+  resume_test: 'Resume',
   view_results: 'View Results',
+  view_test_disabled: 'View Test',
+  awaiting_results: 'Awaiting Results',
 };
 
 const map = (a: RawActivity): FacultyItem => {
   const status = (a.activity_phase ?? 'completed') as ActivityStatus;
-  // Pill = the ACTIVITY lifecycle label. Button text = the CTA when there's a button_phase; for a
-  // non-actionable card the pill carries the state, so the button (when shown) never uses the
-  // student phase — 'upcoming' reads better as the lifecycle label than "Not Attempted".
+  // Button text = the backend CTA label when there's a button_phase; else the student's state.
   const activityLabel = a.activity_phase_label ?? '';
   const buttonPhase: ButtonPhase | null = a.button_phase ?? null;
   const action = buttonPhase
@@ -138,6 +142,8 @@ const map = (a: RawActivity): FacultyItem => {
     mins: a.time_limit ? Math.round(a.time_limit / 60) : null,
     questions: a.questions_count ?? null,
     status,
+    statusPill: (a.student_status_pill ?? null) as StatusPillKey | null,
+    statusPillDisplay: a.student_status_pill_display ?? null,
     phaseLabel: activityLabel,
     studentPhase: a.student_phase ?? null,
     studentPhaseLabel: a.student_phase_label ?? '',
@@ -146,6 +152,7 @@ const map = (a: RawActivity): FacultyItem => {
     graded: !!a.graded,
     reopened: !!a.reopened,
     resultsReleased: !!a.results_released,
+    seenResults: !!a.seen_results,
     score: a.score ?? null,
     scorePercentage: a.score_percentage ?? null,
     marks: a.marks ?? null,

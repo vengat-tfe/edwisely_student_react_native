@@ -2,10 +2,11 @@
 // tracks) and a "Start a new track" picker sheet. 1:1 with the prototype
 // InsightsScreen (view≠log); data + flow match the web app:
 //   tracks   → GET /getTracks (tap a card to resume via GET /getTrack)
-//   picker   → GET /getCourses → GET /getWeakTopics?csm= → POST /buildTrack → runner
-//   insights → GET /getCourseInsights?csm= per subject ("Start a catch-up" builds
-//              a track from that focus area's action params)
-import { useEffect, useRef, useState } from 'react';
+//   picker   → GET /getCatchupSubjects → GET /getWeakTopics?csm= → POST /buildTrack
+//   insights → GET /getCourseInsights?csm= per subject (a focus area's action either
+//              builds a track or, when the server flags mode:'resume', opens the
+//              live track that already covers it)
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -23,6 +24,7 @@ import { catchupApi } from '../services/catchupApi';
 import {
   catchupKeys,
   useAllTopics,
+  useCatchupSubjects,
   useCourseInsights,
   useSubjects,
   useTracks,
@@ -30,7 +32,9 @@ import {
 } from '../hooks/useCatchup';
 import type {
   BuildTrackBody,
+  CatchupSubject,
   FocusArea,
+  InsightAction,
   InsightHighlight,
   Subject,
   TopicRef,
@@ -68,6 +72,21 @@ const REASON_LABEL: Record<string, string> = {
 };
 const reasonLabel = (r: string): string => REASON_LABEL[r] ?? r.replace(/_/g, ' ');
 
+/** How many topic chips a track card shows before collapsing to "+N more". */
+const TRACK_TOPIC_CHIPS = 2;
+
+/**
+ * Close-the-loop resume flip: the server marks an insight action `mode:'resume'`
+ * with the `remediation_id` of a live track that already covers the topic. Then the
+ * CTA must OPEN that track, not build a second one. (The server also guards this —
+ * buildTrack returns the existing track — but honouring the flag keeps the button
+ * label honest and skips a wasted round-trip.)
+ */
+const resumeTrackId = (action?: InsightAction | null): number | null =>
+  action?.mode === 'resume' && typeof action.remediation_id === 'number'
+    ? action.remediation_id
+    : null;
+
 // One "my tracks" card (GET /getTracks). Tapping resumes the runner (GET /getTrack).
 const TrackCard = ({
   track,
@@ -77,7 +96,7 @@ const TrackCard = ({
   onPress: () => void;
 }): JSX.Element => {
   const done = track.status === 'completed';
-  const topics = track.topics.map((t) => t.name).join(' · ');
+  const topics = track.topics;
   const flag = track.flag ? INSIGHT_KIND[track.flag] : undefined;
   return (
     <Touchable accessibilityLabel={track.title} onPress={onPress} style={styles.trackCard}>
@@ -124,7 +143,22 @@ const TrackCard = ({
         )}
       </View>
       <Text style={styles.trackTitle}>{track.title}</Text>
-      {topics ? <Text style={styles.trackTopics}>{topics}</Text> : null}
+      {/* Web parity: the first few topics as chips, then "+N more" — not one
+          truncated line, so the student can read at least two topic names. The chips
+          carry no numberOfLines, so a long name wraps inside its chip (capped at the
+          card width) rather than being cut off mid-word. */}
+      {topics.length > 0 ? (
+        <View style={styles.trackTopicRow}>
+          {topics.slice(0, TRACK_TOPIC_CHIPS).map((t, ti) => (
+            <Text key={`${t.code}-${ti}`} style={styles.trackTopicChip}>
+              {t.name}
+            </Text>
+          ))}
+          {topics.length > TRACK_TOPIC_CHIPS ? (
+            <Text style={styles.trackTopicMore}>+{topics.length - TRACK_TOPIC_CHIPS} more</Text>
+          ) : null}
+        </View>
+      ) : null}
       <View style={{ marginTop: 10 }}>
         <Bar value={track.pct} color={done ? ST.success : C.orange.solid} height={6} />
         <Text style={styles.trackSteps}>
@@ -135,9 +169,9 @@ const TrackCard = ({
   );
 };
 
-// Strengths / Opportunities / Watch-outs list inside a course card. The web shows
-// these as full columns; on mobile the prototype's compact check-rows are kept, with
-// long lists capped and summarised (+N more).
+// Strengths / Opportunities list inside a course card. The web shows these as full
+// columns with a count in the header and "Nothing here right now." when empty; on
+// mobile the compact check-rows are kept, with long lists capped ("+N more").
 const HighlightSection = ({
   label,
   color,
@@ -146,19 +180,22 @@ const HighlightSection = ({
 }: {
   label: string;
   color: string;
-  icon: 'check' | 'sparkles' | 'flag';
+  icon: 'check' | 'sparkles';
   items: InsightHighlight[];
-}): JSX.Element | null => {
-  if (items.length === 0) return null;
+}): JSX.Element => {
   const RowIcon = Icon[icon];
   const shown = items.slice(0, 6);
   return (
     <View style={styles.strengthsWrap}>
-      <Text style={[styles.strengthsLabel, { color }]}>{label}</Text>
+      <View style={styles.strengthsHead}>
+        <Text style={[styles.strengthsLabel, { color }]}>{label}</Text>
+        <Text style={styles.sectionCount}>{items.length}</Text>
+      </View>
+      {items.length === 0 ? <Text style={styles.sectionEmpty}>Nothing here right now.</Text> : null}
       {shown.map((h, hi) => (
         <View key={`${h.topic.code}-${hi}`} style={styles.strengthRow}>
           <RowIcon size={12} color={color} />
-          <Text style={styles.strengthText} numberOfLines={2}>
+          <Text style={styles.strengthText}>
             {h.topic.name} — {h.headline}
             {h.mastery != null ? ` · ${Math.round(h.mastery)}%` : ''}
           </Text>
@@ -183,21 +220,43 @@ export const CatchupScreen = (): JSX.Element => {
   // start-a-new-track picker
   const [picker, setPicker] = useState(false);
   const [pStep, setPStep] = useState<'subject' | 'topics'>('subject');
-  const [pSubject, setPSubject] = useState<Subject | null>(null);
+  const [pSubject, setPSubject] = useState<CatchupSubject | null>(null);
   const [pSel, setPSel] = useState<string[]>([]); // selected topic codes
   // Weak-topics vs. All-topics tab in the topic step (web parity — BUG_003/004).
   const [pMode, setPMode] = useState<'weak' | 'all'>('weak');
+  /**
+   * Topics carried in from an Insights & actions card (dest 'improve'). They are
+   * pre-selected in the picker, and kept here so `startFromPicker` can still resolve
+   * one that isn't in the weak/all list — a card topic need not be in either.
+   */
+  const [pSeed, setPSeed] = useState<TopicRef[]>([]);
+  /** The source card's id → sent as `source_card_id` on the build (close-the-loop). */
+  const [pCardId, setPCardId] = useState<number | null>(null);
 
   // My catch-up tracks (GET /getTracks) — only fetched while the Tracks tab is active.
+  // SC-046 note: the runner's finalize path already invalidates this key (TrackRunnerScreen
+  // finishStep/completeTrack), so returning to this tab refetches and the card progress updates.
   const tracksQ = useTracks(sub === 'tracks');
   const activeTracks = tracksQ.data?.active ?? [];
   const completedTracks = tracksQ.data?.completed ?? [];
 
-  // Subjects (GET /getCourses) — feed both the picker and the insights tab.
-  const subjectsQ = useSubjects(picker || sub === 'insights');
+  // Subjects (GET /getCourses) — the Course-insights tab only. It is the sole source
+  // of sectionId/accountId, which "Open subject" needs; the picker uses the list below.
+  const subjectsQ = useSubjects(sub === 'insights');
   const subjects = subjectsQ.data ?? [];
+
+  // Picker subjects (GET /getCatchupSubjects) — carries each subject's weak-topic
+  // count so the rows read "3 weak topics observed" / "On track" (web parity).
+  const pickerSubjectsQ = useCatchupSubjects(picker);
+  // Memoised: an effect below depends on this list, and a fresh [] each render
+  // would re-run it every time.
+  const pickerSubjectsData = pickerSubjectsQ.data;
+  const pickerSubjects = useMemo(() => pickerSubjectsData ?? [], [pickerSubjectsData]);
   const weakQ = useWeakTopics(pStep === 'topics' ? (pSubject?.csm ?? null) : null);
-  const weakTopics = weakQ.data?.topics ?? [];
+  // Memoised: the weak-code set below derives from this, and a fresh [] each render
+  // would rebuild it every time.
+  const weakTopicsData = weakQ.data?.topics;
+  const weakTopics = useMemo(() => weakTopicsData ?? [], [weakTopicsData]);
 
   // "All topics" tab (BUG_003/004) — units → groups → topics for the chosen subject.
   // Fetched lazily only when the All-topics tab is active (like the web app).
@@ -290,60 +349,127 @@ export const CatchupScreen = (): JSX.Element => {
       .finally(hideLoader);
   };
 
-  // Build-a-track intent from a home Insight (dest 'improve'): buildTrack {csm, topics}
-  // → seed cache → refresh getTracks → open the runner. Fires once per intent, then the
-  // params are cleared so returning to this screen doesn't rebuild.
+  /**
+   * "Start a catch-up" intent from a home Insights & actions card (dest 'improve').
+   * Per the close-the-loop contract this is NOT an auto-build: it opens the picker
+   * on the topic step with the card's topics PRE-SELECTED, so the student confirms
+   * (or edits) before a track is created. Fires once per intent; the params are
+   * cleared immediately so returning here doesn't re-open the sheet.
+   */
   const buildCsm = route.params?.buildCsm;
   const buildTopics = route.params?.buildTopics;
-  const builtRef = useRef<number | null>(null);
+  const buildCardId = route.params?.buildCardId;
+  const seededRef = useRef<number | null>(null);
   useEffect(() => {
-    if (buildCsm == null || !buildTopics?.length) return;
-    if (builtRef.current === buildCsm) return;
-    builtRef.current = buildCsm;
-    navigation.setParams({ buildCsm: undefined, buildTopics: undefined });
-    buildAndStart({ csm: buildCsm, topics: buildTopics });
+    if (buildCsm == null || !buildTopics?.length) {
+      // Params cleared (below) → arm for the NEXT intent, so tapping the same card
+      // again after cancelling the sheet re-opens it.
+      seededRef.current = null;
+      return;
+    }
+    if (seededRef.current === buildCsm) return;
+    seededRef.current = buildCsm;
+    navigation.setParams({ buildCsm: undefined, buildTopics: undefined, buildCardId: undefined });
+    // The card carries only a csm; the picker header needs a name, which arrives with
+    // getCatchupSubjects. Seed a minimal subject now and let the effect below fill in
+    // the real name once that list resolves.
+    setPSubject({ csm: buildCsm, name: '', code: null, weakCount: null, onTrack: null });
+    setPSeed(buildTopics);
+    setPCardId(typeof buildCardId === 'number' ? buildCardId : null);
+    setPSel(buildTopics.map((t) => t.code));
+    setPMode('weak');
+    setPStep('topics');
+    setPicker(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [buildCsm, buildTopics]);
+  }, [buildCsm, buildTopics, buildCardId]);
+
+  // Fill in the seeded subject's real name once getCatchupSubjects resolves.
+  useEffect(() => {
+    if (!picker || pSubject == null || pSubject.name !== '') return;
+    const match = pickerSubjects.find((s) => s.csm === pSubject.csm);
+    if (match) setPSubject(match);
+  }, [picker, pSubject, pickerSubjects]);
 
   const openPicker = (): void => {
     setPStep('subject');
     setPSubject(null);
     setPSel([]);
+    setPSeed([]);
+    setPCardId(null);
     setPMode('weak');
     setPicker(true);
   };
-  const chooseSubject = (s: Subject): void => {
+  const chooseSubject = (s: CatchupSubject): void => {
     setPSubject(s);
     setPSel([]);
+    setPSeed([]);
+    setPCardId(null);
     setPMode('weak');
     setPStep('topics'); // triggers useWeakTopics(csm)
   };
-  // Switching the Weak/All tab clears the selection (the two tabs list different topics).
+  /**
+   * Course insights → "Choose topics to practice": the SAME picker sheet, opened
+   * straight on the topic step for the subject already being viewed (web parity —
+   * the insights card offers this next to "Open subject"). The subject step is
+   * skipped, so weakCount/onTrack aren't needed here.
+   */
+  const openPickerForSubject = (csm: number, name: string): void => {
+    setPSubject({ csm, name, code: null, weakCount: null, onTrack: null });
+    setPSel([]);
+    setPSeed([]);
+    setPCardId(null);
+    setPMode('weak');
+    setPStep('topics');
+    setPicker(true);
+  };
+  // Switching the Weak/All tab clears the selection (the two tabs list different
+  // topics) — except the seeded card topics, which stay checked in both tabs.
   const changeMode = (m: 'weak' | 'all'): void => {
     if (m === pMode) return;
     setPMode(m);
-    setPSel([]);
+    setPSel(pSeed.map((t) => t.code));
   };
   const toggleSel = (code: string): void =>
     setPSel((sm) => (sm.includes(code) ? sm.filter((x) => x !== code) : [...sm, code]));
   const startFromPicker = (): void => {
     if (!pSubject || pSel.length === 0) return;
     // Pass the topic trio back verbatim ({type, code, name}) — exactly what web sends.
-    // Weak tab → the weak-topic list; All tab → the syllabus topic map (BUG_003/004).
-    const topics: TopicRef[] =
+    // Resolve each selected code against the active tab's list, falling back to the
+    // seeded card topics so a card topic that isn't in weak/all still builds.
+    const seedByCode = new Map(pSeed.map((t) => [t.code, t]));
+    const listByCode =
       pMode === 'weak'
-        ? weakTopics
-            .filter((t) => pSel.includes(t.code))
-            .map((t) => ({ type: t.type, code: t.code, name: t.name }))
-        : pSel.map((code) => allTopicByCode.get(code)).filter((t): t is TopicRef => t != null);
+        ? new Map(weakTopics.map((t) => [t.code, { type: t.type, code: t.code, name: t.name }]))
+        : allTopicByCode;
+    const topics = pSel
+      .map((code) => listByCode.get(code) ?? seedByCode.get(code))
+      .filter((t): t is TopicRef => t != null);
     if (topics.length === 0) return;
-    buildAndStart({ csm: pSubject.csm, topics });
+    buildAndStart({
+      csm: pSubject.csm,
+      topics,
+      ...(pCardId != null ? { source_card_id: pCardId } : null),
+    });
+  };
+
+  /** Resume the linked track when the server flagged one, else build (focus area / all). */
+  const startFromAction = (action: InsightAction | undefined, fallback: BuildTrackBody): void => {
+    const resumeId = resumeTrackId(action);
+    if (resumeId != null) {
+      showToast('Resuming your catch-up');
+      openTrack(resumeId);
+      return;
+    }
+    buildAndStart(action?.params ?? fallback);
   };
   const startFromFocus = (csm: number, f: FocusArea): void =>
-    buildAndStart(f.action?.params ?? { csm, topics: [f.topic] });
+    startFromAction(f.action, { csm, topics: [f.topic] });
+
+  /** Codes the server reports as weak — badges the matching All-topics rows. */
+  const weakCodes = useMemo(() => new Set(weakTopics.map((t) => t.code)), [weakTopics]);
 
   // One selectable topic checkbox row — shared by the Weak and All-topics tabs.
-  const topicRow = (code: string, name: string, sub: string | null): JSX.Element => {
+  const topicRow = (code: string, name: string, sub: string | null, weak = false): JSX.Element => {
     const on = pSel.includes(code);
     return (
       <Touchable
@@ -369,22 +495,35 @@ export const CatchupScreen = (): JSX.Element => {
           {on ? <Icon.check size={12} color={inkOn(C.orange.solid)} /> : null}
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text
-            style={[styles.topicText, { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium }]}
-          >
-            {name}
-          </Text>
+          <View style={styles.topicTextRow}>
+            <Text
+              style={[styles.topicText, { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium }]}
+            >
+              {name}
+            </Text>
+            {/* Web parity: an "All topics" row the server also reports as weak carries
+                a small weak badge, so the two tabs stay cross-referenced. */}
+            {weak ? <Text style={styles.weakBadge}>weak</Text> : null}
+          </View>
           {sub ? <Text style={styles.topicSub}>{sub}</Text> : null}
         </View>
       </Touchable>
     );
   };
 
-  // The active tab has a usable topic list (drives the pinned CTA visibility).
+  // Seeded card topics the active tab doesn't list — rendered as their own group so a
+  // pre-selected topic is always visible and uncheckable, never a hidden selection.
+  const seedOnly = pSeed.filter((t) =>
+    pMode === 'weak' ? !weakTopics.some((w) => w.code === t.code) : !allTopicByCode.has(t.code),
+  );
+
+  // The active tab has a usable topic list (drives the pinned CTA visibility). Seeded
+  // topics alone are enough to build, so they also enable the CTA.
   const topicsReady =
-    pMode === 'weak'
+    seedOnly.length > 0 ||
+    (pMode === 'weak'
       ? !weakQ.isPending && !weakQ.error && weakTopics.length > 0
-      : !allQ.isPending && !allQ.error && allTopicsCount > 0;
+      : !allQ.isPending && !allQ.error && allTopicsCount > 0);
 
   return (
     <View style={styles.root}>
@@ -490,6 +629,7 @@ export const CatchupScreen = (): JSX.Element => {
                     const data = insightsQ.data!;
                     const { code, name } = splitSubjectName(selSubject.name);
                     const onTrack = data.focus_areas.length === 0;
+                    const headline = data.headline?.trim();
                     return (
                       <View style={styles.focusCard}>
                         <View style={styles.focusHead}>
@@ -497,16 +637,31 @@ export const CatchupScreen = (): JSX.Element => {
                           <Text style={styles.focusCourse}>{name}</Text>
                           {!onTrack ? <Text style={styles.attnBadge}>Attention</Text> : null}
                         </View>
-                        <Text style={styles.focusHeadline}>{data.headline}</Text>
+                        {/* An on-track subject comes back with an empty headline; an
+                            empty <Text> still takes a line + margin, which read as a
+                            stray gap above "Open subject". Render it only when set. */}
+                        {headline ? <Text style={styles.focusHeadline}>{headline}</Text> : null}
                         {/* Web parity: open the subject's course page (BUG_008). */}
                         <Touchable
                           accessibilityLabel="Open subject"
                           onPress={() => openSubject(selSubject)}
-                          style={styles.openSubjectBtn}
+                          // Without a headline the title sits right on the button —
+                          // restore a little breathing room.
+                          style={[styles.openSubjectBtn, headline ? null : { marginTop: 8 }]}
                         >
                           <Icon.book size={13} color={C.orange.ink} />
                           <Text style={styles.openSubjectText}>Open subject</Text>
                           <Icon.arrowRight size={12} color={C.orange.ink} />
+                        </Touchable>
+                        {/* Web parity: pick your own topics for this subject — the same
+                            picker sheet as "Start a catch-up", opened on the topic step. */}
+                        <Touchable
+                          accessibilityLabel="Choose topics to practice"
+                          onPress={() => openPickerForSubject(selSubject.csm, name)}
+                          style={styles.openSubjectBtn}
+                        >
+                          <Icon.plus size={13} color={C.orange.ink} />
+                          <Text style={styles.openSubjectText}>Choose topics to practice</Text>
                         </Touchable>
                         {onTrack ? (
                           <View style={styles.noteRow}>
@@ -517,18 +672,18 @@ export const CatchupScreen = (): JSX.Element => {
                           </View>
                         ) : (
                           <>
-                            {/* Web-app action: one track over every focus area (action_all). */}
+                            {/* Web-app action: one track over every focus area (action_all).
+                                Resume-aware — the label arrives as "Resume catch-up" when
+                                a live track already covers these topics. */}
                             <PrimaryButton
                               label={data.action_all?.label ?? 'Start practice on all focus areas'}
                               leftIcon="zap"
                               tone={C.orange}
                               onPress={() =>
-                                buildAndStart(
-                                  data.action_all?.params ?? {
-                                    csm: selSubject.csm,
-                                    topics: data.focus_areas.map((f) => f.topic),
-                                  },
-                                )
+                                startFromAction(data.action_all, {
+                                  csm: selSubject.csm,
+                                  topics: data.focus_areas.map((f) => f.topic),
+                                })
                               }
                               height={34}
                               fontSize={12}
@@ -538,7 +693,10 @@ export const CatchupScreen = (): JSX.Element => {
                                 paddingHorizontal: 13,
                               }}
                             />
-                            <Text style={styles.focusLabel}>Focus areas</Text>
+                            <View style={styles.focusLabelRow}>
+                              <Text style={styles.focusLabel}>Focus areas</Text>
+                              <Text style={styles.sectionCount}>{data.focus_areas.length}</Text>
+                            </View>
                             <View style={{ gap: 9 }}>
                               {data.focus_areas.map((f, fi) => {
                                 const sev = Math.round(f.evidence?.mastery ?? 0);
@@ -552,13 +710,20 @@ export const CatchupScreen = (): JSX.Element => {
                                           <Text style={styles.focusUnit}>{f.unit}</Text>
                                         ) : null}
                                       </View>
+                                      {/* Web parity: the mastery reads as a "N% MASTERY"
+                                          pill, tinted by severity. */}
                                       <Text
                                         style={[
-                                          styles.focusSev,
-                                          { color: sev < 50 ? ST.danger : ST.warning },
+                                          styles.masteryPill,
+                                          sev < 50
+                                            ? { color: ST.danger, backgroundColor: ST.dangerSoft }
+                                            : {
+                                                color: ST.warning,
+                                                backgroundColor: ST.warningSoft,
+                                              },
                                         ]}
                                       >
-                                        {sev}%
+                                        {sev}% MASTERY
                                       </Text>
                                     </View>
                                     <View style={styles.reasonChip}>
@@ -567,8 +732,10 @@ export const CatchupScreen = (): JSX.Element => {
                                     </View>
                                     <Text style={styles.signalText}>{f.headline}</Text>
                                     <PrimaryButton
-                                      label="Start a catch-up"
-                                      leftIcon="zap"
+                                      // "Resume catch-up" when the server flagged a live
+                                      // track for this topic, else "Start a catch-up".
+                                      label={f.action?.label ?? 'Start a catch-up'}
+                                      leftIcon={resumeTrackId(f.action) != null ? 'play' : 'zap'}
                                       tone={C.orange}
                                       onPress={() => startFromFocus(selSubject.csm, f)}
                                       height={32}
@@ -597,12 +764,8 @@ export const CatchupScreen = (): JSX.Element => {
                           icon="sparkles"
                           items={data.opportunities}
                         />
-                        <HighlightSection
-                          label="Watch outs"
-                          color={ST.warning}
-                          icon="flag"
-                          items={data.watch_outs}
-                        />
+                        {/* No "Watch outs" section — the backend has deferred that signal
+                            (`watch_outs` is always []) and the web app doesn't render it. */}
                       </View>
                     );
                   })()
@@ -699,7 +862,9 @@ export const CatchupScreen = (): JSX.Element => {
                 <Text style={styles.sheetSub}>
                   {pStep === 'subject'
                     ? 'Pick a subject to catch up on.'
-                    : `${pSubject?.name} · we'll auto-build a short track.`}
+                    : pSubject?.name
+                      ? `${pSubject.name} · we'll auto-build a short track.`
+                      : "We'll auto-build a short track for what you pick."}
                 </Text>
               </View>
               <Touchable
@@ -721,44 +886,74 @@ export const CatchupScreen = (): JSX.Element => {
               showsVerticalScrollIndicator={false}
             >
               {pStep === 'subject' ? (
-                subjectsQ.isPending ? (
+                pickerSubjectsQ.isPending ? (
                   <View style={styles.sheetLoading}>
                     <Loader label="Loading subjects…" />
                   </View>
-                ) : subjectsQ.error ? (
-                  <ErrorState error={subjectsQ.error} onRetry={() => void subjectsQ.refetch()} />
-                ) : subjects.length === 0 ? (
+                ) : pickerSubjectsQ.error ? (
+                  <ErrorState
+                    error={pickerSubjectsQ.error}
+                    onRetry={() => void pickerSubjectsQ.refetch()}
+                  />
+                ) : pickerSubjects.length === 0 ? (
                   <Text style={styles.sheetEmpty}>No subjects found.</Text>
                 ) : (
                   <View style={{ gap: 9 }}>
-                    {subjects.map((s) => (
-                      <Touchable
-                        key={s.csm}
-                        accessibilityLabel={s.name}
-                        onPress={() => chooseSubject(s)}
-                        style={styles.subjectRow}
-                      >
-                        <View style={styles.subjectBadge}>
-                          <Text style={styles.subjectBadgeText}>
-                            {s.name.trim().slice(0, 2).toUpperCase()}
-                          </Text>
-                        </View>
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text style={styles.subjectName}>{s.name}</Text>
-                          <Text style={styles.subjectSub}>
-                            {s.semesterId != null
-                              ? `Semester ${s.semesterId} · pick topics to catch up on`
-                              : 'Pick topics to catch up on'}
-                          </Text>
-                        </View>
-                        <Icon.chevronRight size={16} color={T.muted} />
-                      </Touchable>
-                    ))}
+                    {pickerSubjects.map((s, si) => {
+                      // Web parity: "N weak topics observed" / "on track". weakCount is
+                      // null only on the /getCourses fallback — then stay generic.
+                      const subtitle =
+                        s.weakCount == null
+                          ? 'Pick topics to catch up on'
+                          : s.weakCount > 0
+                            ? `${s.weakCount} weak ${s.weakCount === 1 ? 'topic' : 'topics'} observed`
+                            : 'On track';
+                      const weak = s.weakCount != null && s.weakCount > 0;
+                      return (
+                        <Touchable
+                          // csm can repeat across sections → combine with index for a key.
+                          key={`${s.csm}-${si}`}
+                          accessibilityLabel={s.name}
+                          onPress={() => chooseSubject(s)}
+                          style={styles.subjectRow}
+                        >
+                          <View style={styles.subjectBadge}>
+                            <Text style={styles.subjectBadgeText}>
+                              {s.name.trim().slice(0, 2).toUpperCase()}
+                            </Text>
+                          </View>
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={styles.subjectName}>{s.name}</Text>
+                            <Text
+                              style={[
+                                styles.subjectSub,
+                                weak ? { color: ST.warning } : null,
+                                s.weakCount === 0 ? { color: ST.success } : null,
+                              ]}
+                            >
+                              {subtitle}
+                            </Text>
+                          </View>
+                          <Icon.chevronRight size={16} color={T.muted} />
+                        </Touchable>
+                      );
+                    })}
                   </View>
                 )
               ) : (
                 // ── Topic step: Weak-topics vs All-topics tabs (BUG_003/004) ──
                 <>
+                  {/* Topics carried in from an insight card that AREN'T in the active
+                      tab's list — shown here, pre-checked, so nothing silently drops. */}
+                  {seedOnly.length > 0 ? (
+                    <View style={{ marginBottom: 14 }}>
+                      <Text style={styles.topicsLabel}>From your insight</Text>
+                      <View style={{ gap: 8 }}>
+                        {seedOnly.map((t) => topicRow(t.code, t.name, null, weakCodes.has(t.code)))}
+                      </View>
+                    </View>
+                  ) : null}
+
                   <View style={styles.modeToggle}>
                     {(['weak', 'all'] as const).map((m) => {
                       const on = pMode === m;
@@ -794,9 +989,9 @@ export const CatchupScreen = (): JSX.Element => {
                       <>
                         <Text style={styles.topicsLabel}>Topics to practice</Text>
                         <View style={{ gap: 8 }}>
-                          {weakTopics.map((t) =>
-                            topicRow(t.code, t.name, `${Math.round(t.mastery)}% mastery`),
-                          )}
+                          {/* Topic name only — the tab is already "Weak topics", so the
+                              per-row mastery reads as noise (and is often 0%). */}
+                          {weakTopics.map((t) => topicRow(t.code, t.name, null))}
                         </View>
                       </>
                     )
@@ -816,7 +1011,14 @@ export const CatchupScreen = (): JSX.Element => {
                         <View key={u.unit_id}>
                           <Text style={styles.unitLabel}>{u.unit_name}</Text>
                           <View style={{ gap: 8, marginBottom: 12 }}>
-                            {topics.map((t) => topicRow(t.topic_code, t.topic_name, null))}
+                            {topics.map((t) =>
+                              topicRow(
+                                t.topic_code,
+                                t.topic_name,
+                                null,
+                                weakCodes.has(t.topic_code),
+                              ),
+                            )}
                           </View>
                         </View>
                       );
@@ -866,7 +1068,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 7,
     height: 34,
-    maxWidth: 260,
+    // No maxWidth: the chip sizes to its subject name so nothing truncates — the
+    // row scrolls horizontally, so a long name just makes the strip longer.
     paddingHorizontal: 13,
     borderRadius: 999,
     borderWidth: 1,
@@ -954,21 +1157,36 @@ const styles = StyleSheet.create({
   focusItemHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   focusTopic: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink },
   focusUnit: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 1 },
-  focusSev: { fontSize: 13, fontFamily: FONTS.monoBold },
+  masteryPill: {
+    fontSize: 9.5,
+    fontFamily: FONTS.monoBold,
+    letterSpacing: 0.3,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderRadius: 5,
+    overflow: 'hidden',
+  },
+  focusLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  sectionCount: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: T.mutedSoft, marginBottom: 7 },
+  sectionEmpty: { fontSize: 12, color: T.mutedSoft, marginBottom: 3 },
   reasonChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     alignSelf: 'flex-start',
+    // An unknown reason is rendered verbatim, so cap the chip at the card width and
+    // let the label wrap inside it rather than run past the border.
+    maxWidth: '100%',
     marginTop: 8,
     backgroundColor: `${ST.warning}14`,
     paddingVertical: 2,
     paddingHorizontal: 8,
     borderRadius: 999,
   },
-  reasonText: { fontSize: 10.5, color: ST.warning },
+  reasonText: { flexShrink: 1, fontSize: 10.5, color: ST.warning },
   signalText: { fontSize: 11, color: T.muted, fontFamily: FONTS.mono, marginTop: 6 },
   strengthsWrap: { marginTop: 11, paddingTop: 11, borderTopWidth: 1, borderTopColor: T.lineSoft },
+  strengthsHead: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   strengthsLabel: {
     fontSize: 10,
     fontFamily: FONTS.monoBold,
@@ -977,8 +1195,10 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
     marginBottom: 6,
   },
-  strengthRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 3 },
-  strengthText: { flex: 1, fontSize: 12, color: T.muted },
+  // flex-start (not center): the label now wraps freely, so the tick must stay on
+  // the first line rather than float to the middle of a multi-line row.
+  strengthRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, marginBottom: 4 },
+  strengthText: { flex: 1, fontSize: 12, lineHeight: 17, color: T.muted },
   moreText: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 3 },
   noteRow: {
     flexDirection: 'row',
@@ -999,7 +1219,8 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.5,
     marginBottom: 11,
-    marginTop: 18,
+    // No marginTop: the scroll body's `gap` already spaces this header from the
+    // button above (and from the previous section) — having both doubled it.
   },
   tabLoading: { alignItems: 'center', justifyContent: 'center', paddingVertical: 60 },
   emptyWrap: { paddingVertical: 40, paddingHorizontal: 16, alignItems: 'center' },
@@ -1014,7 +1235,16 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
     paddingHorizontal: 14,
   },
-  trackTop: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 7 },
+  // Wraps: shape + source + flag + the lift/percent can exceed one line on a narrow
+  // screen (e.g. "QUICK REFRESH · FACULTY · NEEDS ATTENTION · 100%"). Wrapping keeps
+  // every badge inside the card instead of pushing the last one past the border.
+  trackTop: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 7,
+  },
   trackShape: {
     fontSize: 9,
     fontFamily: FONTS.monoBold,
@@ -1056,7 +1286,25 @@ const styles = StyleSheet.create({
   },
   trackPct: { marginLeft: 'auto', fontSize: 12, fontFamily: FONTS.monoBold, color: C.orange.ink },
   trackTitle: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 19 },
-  trackTopics: { fontSize: 12, color: T.muted, lineHeight: 17, marginTop: 3 },
+  trackTopicRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 6,
+  },
+  trackTopicChip: {
+    maxWidth: '100%',
+    fontSize: 10.5,
+    fontFamily: FONTS.mono,
+    color: T.muted,
+    backgroundColor: T.surfaceAlt,
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+    borderRadius: 5,
+    overflow: 'hidden',
+  },
+  trackTopicMore: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft },
   trackSteps: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 6 },
 
   // Picker sheet
@@ -1170,7 +1418,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  topicText: { fontSize: 13.5, color: T.ink },
+  topicTextRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  topicText: { flexShrink: 1, fontSize: 13.5, color: T.ink },
+  weakBadge: {
+    fontSize: 9.5,
+    fontFamily: FONTS.monoBold,
+    letterSpacing: 0.3,
+    color: ST.danger,
+    backgroundColor: ST.dangerSoft,
+    paddingVertical: 2,
+    paddingHorizontal: 6,
+    borderRadius: 5,
+    overflow: 'hidden',
+  },
   topicSub: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 2 },
   sheetLoading: { alignItems: 'center', justifyContent: 'center', paddingVertical: 40 },
   sheetEmpty: { fontSize: 13, color: T.muted, textAlign: 'center', paddingVertical: 30 },

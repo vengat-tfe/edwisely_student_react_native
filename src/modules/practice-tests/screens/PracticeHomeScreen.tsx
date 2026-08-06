@@ -66,6 +66,10 @@ export const PracticeHomeScreen = (): JSX.Element => {
   const [q, setQ] = useState('');
   const [tab, setTab] = useState<Tab>('all');
   const listRef = useRef<FlatList<QuizRow>>(null);
+  // Horizontal chip bars keep their own scroll offset — reset them on focus so a returning
+  // student always sees them scrolled back to the start (SEM / All), not their last position.
+  const semScrollRef = useRef<ScrollView>(null);
+  const subjScrollRef = useRef<ScrollView>(null);
 
   // Every time the hub gains focus (initial open + returning from a test/picker): reset ALL
   // filters back to their defaults AND pull fresh data — never reuse the previous view's
@@ -79,6 +83,11 @@ export const PracticeHomeScreen = (): JSX.Element => {
       setSubjFilter('all');
       setQ('');
       setTab('all');
+      // Restore scroll to the initial state too — the vertical feed AND both horizontal chip
+      // bars — so revisiting the hub is a clean reset, not the previous view's offsets.
+      listRef.current?.scrollToOffset({ offset: 0, animated: false });
+      semScrollRef.current?.scrollTo({ x: 0, animated: false });
+      subjScrollRef.current?.scrollTo({ x: 0, animated: false });
       void refetchQuizzes();
       void refetchCourses();
       // Leaving the hub (to a test/result, or back) → drop the search keyboard so it isn't
@@ -87,11 +96,11 @@ export const PracticeHomeScreen = (): JSX.Element => {
     }, [refetchQuizzes, refetchCourses]),
   );
 
-  // Switching tabs shows a different set of rows — jump back to the top rather than
-  // keeping the previous tab's scroll offset.
+  // Any filter change (tab, subject chip, or semester) shows a different set of rows — jump
+  // back to the top rather than keeping the previous view's scroll offset.
   useEffect(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [tab]);
+  }, [tab, subjFilter, sem]);
 
   // Accumulated rows across all fetched pages (the feed filters these client-side).
   const rows = useMemo(() => quizzesQ.data?.pages.flatMap((p) => p.quizzes) ?? [], [quizzesQ.data]);
@@ -138,13 +147,9 @@ export const PracticeHomeScreen = (): JSX.Element => {
   const activeSem = sem ?? semesters[0] ?? null;
 
   const ql = q.trim().toLowerCase();
+  // Search matches on the subject name only (not the quiz name / topics).
   const matchQ = (row: QuizRow): boolean =>
-    !ql ||
-    `${subjectName(row.college_subject_mapping_id)} ${row.topics
-      .map((t) => t.topic_name)
-      .join(' ')}`
-      .toLowerCase()
-      .includes(ql);
+    !ql || subjectName(row.college_subject_mapping_id).toLowerCase().includes(ql);
 
   const inSem = useMemo(
     () => rows.filter((r) => activeSem == null || r.semester_id === activeSem),
@@ -211,9 +216,10 @@ export const PracticeHomeScreen = (): JSX.Element => {
             <Text style={[styles.statusPillText, { color: status.fg }]}>{status.label}</Text>
           </View>
         </View>
-        {/* Title = the subject name for this row's college_subject_mapping_id (from getCourses). */}
+        {/* Title = the quiz's server-built name (topic combination); the subject name already
+            shows in the chip above. Fall back to the subject name if a row lacks a name. */}
         <Text style={styles.cardTitle} numberOfLines={2}>
-          {subjectName(row.college_subject_mapping_id)}
+          {row.name || subjectName(row.college_subject_mapping_id)}
         </Text>
         {/* Time period / status line: completed → relative date · in-progress → answered/total
             · active → question count. */}
@@ -330,7 +336,7 @@ export const PracticeHomeScreen = (): JSX.Element => {
       ) : (
         <>
           <View style={styles.filters}>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <ScrollView ref={semScrollRef} horizontal showsHorizontalScrollIndicator={false}>
               <View style={styles.chipRow}>
                 <Text style={styles.semLabel}>SEM</Text>
                 {semesters.map((s) => {
@@ -358,9 +364,9 @@ export const PracticeHomeScreen = (): JSX.Element => {
                 })}
               </View>
             </ScrollView>
-            <SearchBox value={q} onChange={setQ} placeholder="Search quizzes, subjects, topics" />
+            <SearchBox value={q} onChange={setQ} placeholder="Search by subject..." />
             {subjectChips.length > 0 ? (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <ScrollView ref={subjScrollRef} horizontal showsHorizontalScrollIndicator={false}>
                 <View style={styles.chipRow}>
                   {[{ csm: 'all' as const, count: inSem.length }, ...subjectChips].map((s) => {
                     const on = subjFilter === s.csm;

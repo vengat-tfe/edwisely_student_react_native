@@ -208,14 +208,8 @@ export async function runPreFlightCheck(options: PreFlightOptions = {}): Promise
       });
     } catch {}
 
-    // iOS: Check Siri
-    try {
-      failures.push({
-        code: 'SIRI_CHECK',
-        message: 'Please ensure Siri is disabled during the exam',
-        instruction: 'Settings > Siri & Search > turn off Listen for Hey Siri and Press Side Button for Siri',
-      });
-    } catch {}
+    // iOS: Siri check removed for now — it was unconditionally flagging a failure (no actual
+    // detection), so disabling Siri could never clear it. Re-add with a real state check later.
 
     // iOS: Check screen recording
     try {

@@ -15,6 +15,7 @@ import {
 
 import { Touchable } from '@core/components';
 import { useFeature } from '@core/hooks';
+import { DeadlineChooser, planDeadline } from '@modules/activitywall';
 
 import { Avatar, GradientFill, HexIcon, SubHead } from './primitives';
 import { useInsightActions } from '../hooks/useDashboard';
@@ -260,33 +261,22 @@ const shortDate = (iso: string): string => {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
   return m ? `${MONTHS[Number(m[2]) - 1]} ${Number(m[3])}` : iso;
 };
-const ymd = (d: Date): string =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-// +Plan quick chips → concrete YYYY-MM-DD.
-const planChips = (): { label: string; date: string }[] => {
-  const today = new Date();
-  const tomorrow = new Date(today);
-  tomorrow.setDate(today.getDate() + 1);
-  const weekend = new Date(today);
-  weekend.setDate(today.getDate() + ((6 - today.getDay() + 7) % 7 || 6));
-  return [
-    { label: 'Today', date: ymd(today) },
-    { label: 'Tomorrow', date: ymd(tomorrow) },
-    { label: 'Weekend', date: ymd(weekend) },
-  ];
-};
-
 export const InsightsSection = ({
   deck,
   go,
   onImprove,
+  onResumeTrack,
   onPractice,
   onInsights,
 }: {
   deck: InsightsDeck;
   go: Go;
-  // dest 'improve' → build a catch-up track from the card's topics, open the runner.
-  onImprove?: (csm: number, topics: CardTopic[]) => void;
+  // dest 'improve' → open the catch-up topic picker PRE-SELECTED with the card's
+  // topics (close-the-loop: confirm, don't auto-build). `cardId` rides along as
+  // `source_card_id` so the created track links back to this card.
+  onImprove?: (csm: number, topics: CardTopic[], cardId: number) => void;
+  // dest 'improve' with mode:'resume' → open the live track that already covers it.
+  onResumeTrack?: (trackId: number) => void;
   // dest 'practice' → the Quizzes & tests hub with that subject pre-selected.
   onPractice?: (csm: number) => void;
   // dest 'course_insights' / 'course_study' → the catch-up Course-insights tab.
@@ -316,8 +306,15 @@ export const InsightsSection = ({
   // checkbox (below), so navigating to an insight doesn't mark it acted.
   const openCard = (ins: Insight): void => {
     if (!ins.action) return;
-    const { dest, payload } = ins.action;
+    const { dest, payload, mode, remediationId } = ins.action;
     const csm = Number(payload?.csm) || 0;
+    // Resume flip (close-the-loop): a live track already covers this card's topics →
+    // open it instead of routing to a build. Checked before the csm branch because a
+    // resume needs only the track id.
+    if (mode === 'resume' && typeof remediationId === 'number' && onResumeTrack) {
+      onResumeTrack(remediationId);
+      return;
+    }
     if (csm) {
       if (dest === 'practice' && onPractice) {
         onPractice(csm);
@@ -325,9 +322,9 @@ export const InsightsSection = ({
       }
       if (dest === 'improve') {
         const topics = cardTopics(payload);
-        // buildTrack needs topics; without them, fall back to the Course-insights tab.
+        // The picker needs topics; without them, fall back to the Course-insights tab.
         if (topics.length && onImprove) {
-          onImprove(csm, topics);
+          onImprove(csm, topics, ins.id);
           return;
         }
         if (onInsights) {
@@ -355,6 +352,9 @@ export const InsightsSection = ({
         </View>
         <Text style={styles.insTitle}>Insights &amp; actions</Text>
         <Text style={styles.insCount}>{pending}</Text>
+        {deck.counts.urgent > 0 ? (
+          <Text style={styles.insUrgentTag}>{deck.counts.urgent} urgent</Text>
+        ) : null}
       </View>
 
       {deck.doneForDay ? (
@@ -413,21 +413,19 @@ export const InsightsSection = ({
                 ) : null}
 
                 {isPlanning ? (
-                  <View style={styles.insPlanRow}>
-                    {planChips().map((c) => (
-                      <Touchable
-                        key={c.label}
-                        accessibilityLabel={`Plan ${c.label}`}
-                        onPress={() => {
-                          plan(ins, c.date);
-                          setPlanningId(null);
-                          go('', `Planned for ${c.label.toLowerCase()}`);
-                        }}
-                        style={styles.insDateChip}
-                      >
-                        <Text style={styles.insDateChipText}>{c.label}</Text>
-                      </Touchable>
-                    ))}
+                  <View style={{ marginTop: 8 }}>
+                    <DeadlineChooser
+                      onPick={(label) => {
+                        const { dueISO } = planDeadline(label);
+                        setPlanningId(null);
+                        if (dueISO) {
+                          const date = dueISO.slice(0, 10);
+                          plan(ins, date);
+                          go('', `Planned for ${shortDate(date)}`);
+                        }
+                      }}
+                      onCancel={() => setPlanningId(null)}
+                    />
                   </View>
                 ) : null}
 
@@ -838,6 +836,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     overflow: 'hidden',
   },
+  insUrgentTag: { fontSize: 11.5, fontFamily: FONTS.sansBold, color: ST.danger },
   insItem: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -960,16 +959,6 @@ const styles = StyleSheet.create({
     borderColor: T.line,
   },
   insChipText: { fontSize: 10.5, fontFamily: FONTS.sansSemibold, color: T.muted },
-  insPlanRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
-  insDateChip: {
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: PRIMARY,
-    backgroundColor: T.surface,
-  },
-  insDateChipText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: PRIMARY },
   // games
   gameCard: {
     flexDirection: 'row',

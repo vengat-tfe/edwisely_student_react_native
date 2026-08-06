@@ -44,6 +44,13 @@ export class KioskGuard {
   private stopped = false;
   /** Last reason reported, so a persistent loss doesn't spam the callback every tick. */
   private reported: LockdownLostReason | null = null;
+  /** True once the pin has actually been established at least once (isInKioskMode returned true).
+   *  Until then, isInKioskMode being false is the EXPECTED "waiting for the student to confirm the
+   *  system 'Screen pinning → Got it' prompt" state — NOT the student unpinning. Reporting UNPINNED
+   *  in that window is a self-inflicted CRITICAL violation on every entry (Android, non-Device-
+   *  Owner), so we gate the UNPINNED report on this. A real unpin (everPinned already true) still
+   *  reports. */
+  private everPinned = false;
   /** Timestamp (ms) of the last enterKioskMode ATTEMPT — throttles re-engagement so a
    *  non-Device-Owner consent prompt isn't re-fired every tick (see ENGAGE_COOLDOWN_MS). */
   private lastEngageAt = 0;
@@ -136,6 +143,7 @@ export class KioskGuard {
       const pinned = await ExamGuardNative.isInKioskMode?.();
       if (this.stopped) return;
       if (pinned) {
+        this.everPinned = true;
         this.clearReport();
         return;
       }
@@ -144,9 +152,14 @@ export class KioskGuard {
       const adminActive = await ExamGuardNative.isDeviceAdminActive?.();
       if (this.stopped) return;
       if (adminActive) {
-        this.report('UNPINNED');
+        // Only report a REAL unpin — one that follows a pin we actually established. Before the
+        // first successful pin, isInKioskMode is legitimately false while the system "Screen
+        // pinning → Got it" consent prompt is pending (non-Device-Owner); reporting UNPINNED there
+        // is a spurious CRITICAL violation. Either way, keep (re-)engaging until it takes.
+        if (this.everPinned) this.report('UNPINNED');
         this.engage();
       } else {
+        // No Device Admin → we genuinely can't pin, even before a first pin → always report.
         this.report('DEVICE_ADMIN_OFF');
       }
     } catch {

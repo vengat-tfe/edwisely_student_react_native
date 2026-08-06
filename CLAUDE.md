@@ -310,6 +310,35 @@ cases by where the delay is:
   Don't fake it with a fixed `setTimeout` — a constant delay is either still janky or
   needlessly long.
 
+## Rich question content (HTML / images / LaTeX) — the three perf rules
+
+Question, option and solution bodies are faculty-authored HTML. They are the heaviest thing the
+app renders, and every "the test lags / the result card takes a second to open" bug so far has
+been one of these three mistakes. When you touch **any** renderer (`@core/components` `RichHtml`,
+a module `RichContent`/`MathText`, or a screen that shows a question), keep all three:
+
+1. **Only LaTeX may reach a WebView.** Plain HTML — bold, lists, tables, `<img>` — renders on the
+   NATIVE `RichHtml` (`react-native-render-html`) path. A WebView costs a process, a page load and
+   an async height round-trip; on a question list that's the whole lag. Gate on a `hasMath()`-style
+   test, never on "does it have tags".
+2. **A WebView's `source` MUST be a stable object.** `source={{ html }}` is a NEW object every
+   render, so an unrelated parent re-render (an option tap, a 1-second timer tick) makes
+   react-native-webview reload the page — refetching remote images and any CDN asset. Always
+   `const source = useMemo(() => ({ html }), [html])`. Same for `injectedJavaScript`/`style`.
+3. **`memo` every question/option/card component.** Exam and result screens re-render constantly
+   (selection state, countdown, refetch). Without `memo` each tick re-renders — and re-parses —
+   every question body and remounts its images. `RichText`, `QuestionContent` and `ReviewCard` are
+   memoized for exactly this reason; keep new ones that way.
+
+Images inside HTML: their real height is only known once the bytes arrive, so a first paint has to
+guess and then correct — a visible jump (a 720×1558 screenshot lands at ~2.2× the content width).
+`RichHtml` keeps a module-level `imgRatioCache` keyed by URI so every LATER mount is jump-free.
+Don't remove it, and give a standalone `question_img`/`solution_image` a FIXED height box (they
+already have one) so a load never reflows the page.
+
+⚠️ Known remaining offenders (same bug 2, not yet fixed): `src/modules/live-interactive-teaching/RichContent.tsx`
+and `src/modules/challenges/MathText.tsx` still pass an inline `source={{ html }}`.
+
 ## Build & repo gotchas (apply on every machine)
 
 - **Brand config is a gitignored copy.** `@brand` → `current-brand/`. After a fresh

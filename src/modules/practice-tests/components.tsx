@@ -129,7 +129,9 @@ export const PageHeader = ({
         {title}
       </Text>
       {subtitle ? (
-        <Text style={styles.pageSub} numberOfLines={1}>
+        // Two lines: the column is narrow (back button + the right-hand CTA both eat into it), so
+        // a one-liner clipped the subtitle mid-sentence on every phone width.
+        <Text style={styles.pageSub} numberOfLines={2}>
           {subtitle}
         </Text>
       ) : null}
@@ -140,8 +142,16 @@ export const PageHeader = ({
 
 export const SecHead = ({ label, eyebrow }: { label: string; eyebrow?: string }): JSX.Element => (
   <View style={styles.secHead}>
-    <Text style={styles.secLabel}>{label}</Text>
-    {eyebrow ? <Text style={styles.secEyebrow}>· {eyebrow.toUpperCase()}</Text> : null}
+    <Text style={styles.secLabel} numberOfLines={1}>
+      {label}
+    </Text>
+    {eyebrow ? (
+      // Shrinks + ellipsizes so a long eyebrow (e.g. "CUMULATIVE ACCURACY") never runs past the
+      // card's right edge — the label keeps its width, the eyebrow gives.
+      <Text style={styles.secEyebrow} numberOfLines={1}>
+        · {eyebrow.toUpperCase()}
+      </Text>
+    ) : null}
   </View>
 );
 
@@ -490,8 +500,21 @@ const styles = StyleSheet.create({
     marginTop: 2,
     marginBottom: 10,
   },
-  secLabel: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink, letterSpacing: -0.1 },
-  secEyebrow: { fontSize: 10.5, color: T.mutedSoft, fontFamily: FONTS.mono, letterSpacing: 0.4 },
+  secLabel: {
+    fontSize: 14,
+    fontFamily: FONTS.sansBold,
+    color: T.ink,
+    letterSpacing: -0.1,
+    flexShrink: 0,
+  },
+  secEyebrow: {
+    fontSize: 10.5,
+    color: T.mutedSoft,
+    fontFamily: FONTS.mono,
+    letterSpacing: 0.4,
+    flexShrink: 1,
+    minWidth: 0,
+  },
   primaryBtn: {
     flexDirection: 'row',
     alignItems: 'center',

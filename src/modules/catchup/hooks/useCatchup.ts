@@ -4,6 +4,7 @@ import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 
 import { catchupApi } from '../services/catchupApi';
 import type {
+  CatchupSubject,
   CourseInsightsData,
   CsmUnits,
   MyTracks,
@@ -17,6 +18,7 @@ export const catchupKeys = {
   tracks: () => [...catchupKeys.all, 'tracks'] as const,
   track: (id: number) => [...catchupKeys.all, 'track', id] as const,
   subjects: () => [...catchupKeys.all, 'subjects'] as const,
+  catchupSubjects: () => [...catchupKeys.all, 'catchupSubjects'] as const,
   weakTopics: (csm: number) => [...catchupKeys.all, 'weakTopics', csm] as const,
   allTopics: (csm: number) => [...catchupKeys.all, 'allTopics', csm] as const,
   insights: (csm: number) => [...catchupKeys.all, 'insights', csm] as const,
@@ -29,6 +31,19 @@ export const useTracks = (enabled = true): UseQueryResult<MyTracks, Error> =>
 /** The subjects list (GET /getCourses) for the picker + course insights. */
 export const useSubjects = (enabled = true): UseQueryResult<Subject[], Error> =>
   useQuery({ queryKey: catchupKeys.subjects(), queryFn: catchupApi.getSubjects, enabled });
+
+/**
+ * GET /getCatchupSubjects — the picker's subject list WITH weak-topic counts.
+ * Separate from `useSubjects` (/getCourses), which the Course-insights tab needs
+ * for its sectionId/accountId ("Open subject"); this one is picker-only.
+ */
+export const useCatchupSubjects = (enabled = true): UseQueryResult<CatchupSubject[], Error> =>
+  useQuery({
+    queryKey: catchupKeys.catchupSubjects(),
+    queryFn: catchupApi.getCatchupSubjects,
+    enabled,
+    staleTime: 60_000, // weak counts move slowly; don't refetch on every sheet open
+  });
 
 /** GET /getWeakTopics?csm= — weak topics for the chosen subject. */
 export const useWeakTopics = (csm: number | null): UseQueryResult<WeakTopicsData, Error> =>

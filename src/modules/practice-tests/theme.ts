@@ -142,6 +142,6 @@ export const fmtDurationShort = (secs: number): string => {
     .join(' ');
 };
 
-/** Prototype gradeColor — score → status color. */
+/** Prototype gradeColor — score → status color. ≥80 green · 50–79 amber · <50 red. */
 export const gradeColor = (v: number): string =>
-  v >= 80 ? ST.success : v >= 60 ? ST.warning : ST.danger;
+  v >= 80 ? ST.success : v >= 50 ? ST.warning : ST.danger;

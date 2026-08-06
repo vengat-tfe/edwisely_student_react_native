@@ -5,6 +5,7 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  AppState,
   Keyboard,
   LayoutAnimation,
   Modal,
@@ -136,6 +137,33 @@ const ExamBanner = ({
   const lastViolId = useRef('');
   const dismissTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Kiosk-prompt grace (Android): the exam-guard kiosk raises the system "Screen pinning → Got it"
+  // prompt on entry AND on each return after the student unpinned to leave — each briefly
+  // backgrounds the app → a self-inflicted APP_BACKGROUNDED. Ignore tab-switch violations during a
+  // short window so that prompt isn't tracked (trackActivity → backend counts it toward the
+  // tab-switch threshold → auto-submit). Genuine switches outside the window still count. iOS has
+  // no prompt → armed from the start.
+  const armed = useRef(Platform.OS !== 'android');
+  const graceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const disarmGrace = useCallback((ms: number) => {
+    if (Platform.OS !== 'android') return;
+    armed.current = false;
+    if (graceTimer.current) clearTimeout(graceTimer.current);
+    graceTimer.current = setTimeout(() => {
+      armed.current = true;
+    }, ms);
+  }, []);
+  useEffect(() => {
+    disarmGrace(3000); // initial kiosk-engage pin prompt
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') disarmGrace(2500); // return re-pin prompt
+    });
+    return () => {
+      sub.remove();
+      if (graceTimer.current) clearTimeout(graceTimer.current);
+    };
+  }, [disarmGrace]);
+
   useEffect(() => {
     if (!violations.length) return;
     const latest = violations[violations.length - 1];
@@ -146,6 +174,11 @@ const ExamBanner = ({
     if (!isTabSwitch && !isCopyPaste && !ALWAYS_WATCHED_VIOLATIONS.has(latest.type)) return;
     if (isTabSwitch && disableTabSwitch) return;
     if (isCopyPaste && disableCopyPaste) return;
+    // Kiosk pin-prompt grace: don't track the self-inflicted APP_BACKGROUNDED as a tab switch.
+    if (isTabSwitch && !armed.current) {
+      lastViolId.current = latest.id;
+      return;
+    }
 
     lastViolId.current = latest.id;
     setMessage(VIOLATION_MESSAGES[latest.type] ?? 'Warning: Violation detected.');
