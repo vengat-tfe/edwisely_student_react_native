@@ -336,7 +336,13 @@ export const PracticeHomeScreen = (): JSX.Element => {
       ) : (
         <>
           <View style={styles.filters}>
-            <ScrollView ref={semScrollRef} horizontal showsHorizontalScrollIndicator={false}>
+            <ScrollView
+              ref={semScrollRef}
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              // Same as the subject chips below: don't let a chip tap dismiss the keyboard.
+              keyboardShouldPersistTaps="handled"
+            >
               <View style={styles.chipRow}>
                 <Text style={styles.semLabel}>SEM</Text>
                 {semesters.map((s) => {
@@ -366,7 +372,17 @@ export const PracticeHomeScreen = (): JSX.Element => {
             </ScrollView>
             <SearchBox value={q} onChange={setQ} placeholder="Search by subject..." />
             {subjectChips.length > 0 ? (
-              <ScrollView ref={subjScrollRef} horizontal showsHorizontalScrollIndicator={false}>
+              <ScrollView
+                ref={subjScrollRef}
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                // Keep the keyboard open when a chip is tapped mid-search — without this the
+                // ScrollView's default ('never') dismisses it on the first tap, so switching
+                // subjects closed the keyboard (the All/Active/Completed control is a plain View,
+                // which is why it never had the problem). 'handled' lets the chip's onPress win
+                // while a tap on empty scroll space still dismisses.
+                keyboardShouldPersistTaps="handled"
+              >
                 <View style={styles.chipRow}>
                   {[{ csm: 'all' as const, count: inSem.length }, ...subjectChips].map((s) => {
                     const on = subjFilter === s.csm;
