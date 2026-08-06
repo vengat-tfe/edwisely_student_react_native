@@ -255,9 +255,12 @@ export function WallScreen(): JSX.Element {
     const parent = navigation.getParent() as
       | { navigate: (n: string, p?: unknown) => void }
       | undefined;
-    // API doc §7: mark seen on ANY tap of an activity whose results haven't been seen yet
-    // (best-effort; not just View Results). Announcements have their own read flow.
-    if (!a.seenResults) void markSeenResults(a.activityId, a.featureId).catch(() => {});
+    // Mark results seen ONLY when the student is actually in the view_results phase (they have
+    // results to see) and hasn't seen them yet — NOT on a fresh Start/Resume tap, where there are
+    // no results to mark. (Was firing on any tap of an unseen activity, e.g. entering the adaptive
+    // Intro to start the test.)
+    if (a.studentPhase === 'view_results' && !a.seenResults)
+      void markSeenResults(a.activityId, a.featureId).catch(() => {});
     if (a.featureId === 1) {
       // Objective test. view_results → the results scorecard (gated server-side by the
       // results-release check). Otherwise the answering flow — `buttonPhase` already limited this

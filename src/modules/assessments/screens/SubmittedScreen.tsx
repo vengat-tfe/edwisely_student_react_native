@@ -6,10 +6,18 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { FacultyEndedNotice } from '@core/components';
+
 import { cardStyle, GradientHeader, PrimaryButton } from '../components';
 import { ADP, OBJ } from '../data/assessments';
 import { Icon } from '../Icons';
-import { clearObjProctorLog, readObjProctorLog, type ObjProctorLogEntry } from '../proctorLog';
+import {
+  clearAdpProctorLog,
+  clearObjProctorLog,
+  readAdpProctorLog,
+  readObjProctorLog,
+  type ObjProctorLogEntry,
+} from '../proctorLog';
 import type { AssessmentsStackParamList } from '../types';
 import { FONTS, inkOn, ST, T, toneOf } from '../theme';
 
@@ -23,13 +31,15 @@ export const SubmittedScreen = (): JSX.Element => {
   // Real assessment name from the exam; the fake/demo flow (no title) falls back to the mock.
   const heroTitle = params.title ?? A.title;
 
-  // Objective proctoring log (device events tracked during the attempt). Read ONCE into state on
-  // mount so it survives the storage clear below; then clear the store so a later attempt of the
-  // same test starts clean. (Subjective shows its own server-sourced log on the receipt screen.)
+  // Objective/Adaptive proctoring log (device events tracked during the attempt). Read ONCE into
+  // state on mount so it survives the storage clear below; then clear the store so a later attempt
+  // of the same test starts clean. (Subjective shows its own server-sourced log on the receipt.)
   const [proctorLog] = useState<ObjProctorLogEntry[]>(() => {
-    if (params.kind !== 'obj' || params.testId == null) return [];
-    const log = readObjProctorLog(params.testId);
-    clearObjProctorLog(params.testId);
+    if (params.testId == null) return [];
+    const read = params.kind === 'adp' ? readAdpProctorLog : readObjProctorLog;
+    const clear = params.kind === 'adp' ? clearAdpProctorLog : clearObjProctorLog;
+    const log = read(params.testId);
+    clear(params.testId);
     return log;
   });
 
@@ -64,6 +74,13 @@ export const SubmittedScreen = (): JSX.Element => {
             </Text>
           </View>
         </View>
+
+        {/* Faculty ended / removed the student over realtime — shown above the proctoring log. */}
+        {params.endedByFaculty ? (
+          <View style={{ width: '100%', marginTop: 14 }}>
+            <FacultyEndedNotice variant={params.endedByFaculty} />
+          </View>
+        ) : null}
 
         {/* Proctoring log — device events tracked during the attempt (monitored tests only).
             Hidden entirely on a clean / open-book attempt, so there's never an empty card. */}

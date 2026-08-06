@@ -18,7 +18,8 @@ export interface ObjProctorLogEntry {
   at: string;
 }
 
-const key = (testId: number): string => `proctor:log:obj:${testId}`;
+type ProctorScope = 'obj' | 'adp';
+const key = (scope: ProctorScope, testId: number): string => `proctor:log:${scope}:${testId}`;
 // Bound MMKV growth. We keep every raw occurrence (a chatty detector included) up to this many;
 // beyond it the oldest are dropped so a runaway signal can't grow the store without limit.
 const MAX = 300;
@@ -76,19 +77,29 @@ const nowLabel = (): string => {
   return `${pad2(h12)}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())} ${ap}`;
 };
 
-/** Append one proctoring event to this attempt's log (stamped with the current time). */
-export const appendObjProctorLog = (testId: number, label: string): void => {
+const appendLog = (scope: ProctorScope, testId: number, label: string): void => {
   if (!testId || !label) return;
-  const k = key(testId);
+  const k = key(scope, testId);
   const list = storage.getObject<ObjProctorLogEntry[]>(k) ?? [];
   list.push({ label, at: nowLabel() });
   if (list.length > MAX) list.splice(0, list.length - MAX);
   storage.setObject<ObjProctorLogEntry[]>(k, list);
 };
+const readLog = (scope: ProctorScope, testId: number): ObjProctorLogEntry[] =>
+  storage.getObject<ObjProctorLogEntry[]>(key(scope, testId)) ?? [];
+const clearLog = (scope: ProctorScope, testId: number): void => storage.remove(key(scope, testId));
 
-/** Read this attempt's proctoring log (empty when none / open-book / cleared). */
-export const readObjProctorLog = (testId: number): ObjProctorLogEntry[] =>
-  storage.getObject<ObjProctorLogEntry[]>(key(testId)) ?? [];
+// ── Objective ──
+/** Append one proctoring event to this OBJECTIVE attempt's log (stamped with the current time). */
+export const appendObjProctorLog = (testId: number, label: string): void =>
+  appendLog('obj', testId, label);
+/** Read this OBJECTIVE attempt's proctoring log (empty when none / open-book / cleared). */
+export const readObjProctorLog = (testId: number): ObjProctorLogEntry[] => readLog('obj', testId);
+/** Clear the OBJECTIVE log — at the start of a FRESH attempt (not on resume). */
+export const clearObjProctorLog = (testId: number): void => clearLog('obj', testId);
 
-/** Clear the log — called at the start of a FRESH attempt (not on resume). */
-export const clearObjProctorLog = (testId: number): void => storage.remove(key(testId));
+// ── Adaptive (same storage/format, separate key so ids can't collide with objective) ──
+export const appendAdpProctorLog = (testId: number, label: string): void =>
+  appendLog('adp', testId, label);
+export const readAdpProctorLog = (testId: number): ObjProctorLogEntry[] => readLog('adp', testId);
+export const clearAdpProctorLog = (testId: number): void => clearLog('adp', testId);

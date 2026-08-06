@@ -5,7 +5,7 @@
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 
-import { Screen, Touchable } from '@core/components';
+import { FacultyEndedNotice, Screen, Touchable } from '@core/components';
 
 import { Icon } from '../components/icons';
 import { FONTS, T } from '../theme';
@@ -14,7 +14,7 @@ import type { CodingAssessmentStackParamList } from '../types';
 type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentSubmitted'>;
 
 export const CodingAssessmentSubmittedScreen = ({ route, navigation }: Props): JSX.Element => {
-  const { submittedCount, totalCount } = route.params;
+  const { submittedCount, totalCount, endedByFaculty } = route.params;
 
   return (
     <Screen scroll={false} padded={false} style={styles.screen}>
@@ -48,6 +48,13 @@ export const CodingAssessmentSubmittedScreen = ({ route, navigation }: Props): J
             </Text>
           </View>
         </View>
+
+        {/* Faculty ended / removed the student over realtime. */}
+        {endedByFaculty ? (
+          <View style={{ width: '100%', marginTop: 14 }}>
+            <FacultyEndedNotice variant={endedByFaculty} />
+          </View>
+        ) : null}
       </ScrollView>
 
       <View style={styles.footer}>

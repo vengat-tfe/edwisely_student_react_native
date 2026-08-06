@@ -29,7 +29,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 
-import { EmptyState, Loader, Screen, Touchable } from '@core/components';
+import { EmptyState, Loader, Screen, Touchable, type FacultyEndedVariant } from '@core/components';
 import { useTranslation } from '@core/i18n';
 import { useRealtimeSubscription } from '@core/realtime';
 import { showToast } from '@core/utils';
@@ -1007,7 +1007,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   // literally); `student_removed` isn't given a type in the doc, so `interrupted_submission`
   // is used there as the closest fit (same reasoning as "Leave without submitting").
   const forceFacultyEnd = useCallback(
-    (message: string, submissionType: TestSubmissionType) => {
+    (message: string, submissionType: TestSubmissionType, variant: FacultyEndedVariant) => {
       if (timerRef.current) clearInterval(timerRef.current);
       showToast(message);
       codingAssessmentApi
@@ -1017,6 +1017,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         id,
         submittedCount: session?.results.filter((r) => r?.submitted).length ?? 0,
         totalCount: session?.results.length ?? 0,
+        endedByFaculty: variant,
       });
     },
     [session?.numericTestId, session?.results, navigation, id],
@@ -1041,13 +1042,18 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     {
       onEvent: (e) => {
         if (e.type === 'exam.ended' || e.type === 'exam.force_submit') {
-          forceFacultyEnd('Your faculty ended this assessment for everyone.', 'timeout_submission');
+          forceFacultyEnd(
+            'Your faculty ended this assessment for everyone.',
+            'timeout_submission',
+            'ended',
+          );
         } else if (e.type === 'exam.student_removed') {
           const ids = e.payload?.student_ids ?? [];
           if (myUserId != null && ids.includes(myUserId)) {
             forceFacultyEnd(
               'Your faculty removed you from this assessment.',
               'interrupted_submission',
+              'removed',
             );
           }
         }
@@ -1098,6 +1104,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
             forceFacultyEnd(
               'Your faculty removed you from this assessment.',
               'interrupted_submission',
+              'removed',
             );
             break;
           default:
