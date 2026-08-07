@@ -60,6 +60,11 @@ export const inkOn = (hex: string): string => {
 export const gradeColor = (pct: number): string =>
   pct >= 75 ? ST.success : pct >= 50 ? ORANGE.solid : ST.danger;
 
+// Percent → display string with ONE decimal, matching web's floating-point precision
+// (e.g. 73.3, not a rounded 73) — but a whole number stays whole (100, not 100.0).
+export const fmtPct = (pct: number): string =>
+  Number.isInteger(pct) ? String(pct) : pct.toFixed(1);
+
 // Faux-bold for Instrument Serif headings: the family ships only a 400 weight, and
 // iOS can't synthesize bold for a custom font — so we thicken the strokes with a
 // same-color text shadow (how the browser renders the prototype's font-weight:700).
