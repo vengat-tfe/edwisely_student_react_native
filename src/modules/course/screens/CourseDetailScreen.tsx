@@ -1724,27 +1724,38 @@ const TasksTab = ({
     (a.buttonPhase === 'resume_test' ||
       a.buttonPhase === 'start_test' ||
       (a.status === 'ongoing' && !a.attempted));
+  const pendingItems = items.filter(isPendingItem);
+  const upcomingItems = items.filter((a) => a.status === 'upcoming');
+  const completedItems = items.filter((a) => a.status !== 'upcoming' && !isPendingItem(a));
+  // counts.phase totals span every page (even ones not fetched yet), so the badge is correct
+  // on first load instead of only counting whatever's loaded so far. A search narrows to what's
+  // actually loaded/matched though — the backend has no search-aware total, so fall back to the
+  // local count then. No backend equivalent exists for "upcoming", so that one stays local.
+  const phase = tasks?.counts.phase;
   const groups = [
     {
       key: 'pending' as const,
       label: 'Pending',
       hint: 'open & ticking',
       col: ORANGE,
-      items: items.filter(isPendingItem),
+      items: pendingItems,
+      count: !q && phase ? phase.to_do : pendingItems.length,
     },
     {
       key: 'upcoming' as const,
       label: 'Upcoming',
       hint: 'not open yet',
       col: tone,
-      items: items.filter((a) => a.status === 'upcoming'),
+      items: upcomingItems,
+      count: upcomingItems.length,
     },
     {
       key: 'completed' as const,
       label: 'Completed',
       hint: 'submitted or graded',
       col: { ink: ST.success, soft: ST.successSoft },
-      items: items.filter((a) => a.status !== 'upcoming' && !isPendingItem(a)),
+      items: completedItems,
+      count: !q && phase ? phase.graded : completedItems.length,
     },
   ];
 
@@ -1795,7 +1806,7 @@ const TasksTab = ({
             <View style={[styles.row, { marginBottom: 11 }]}>
               <Text style={styles.groupLabel}>{g.label}</Text>
               <Text style={[styles.groupCount, { color: g.col.ink, backgroundColor: g.col.soft }]}>
-                {g.items.length}
+                {g.count}
               </Text>
               <Text style={[styles.smallMutedSoft, { marginLeft: 'auto' }]}>{g.hint}</Text>
             </View>
