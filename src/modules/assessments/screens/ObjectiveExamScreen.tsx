@@ -29,7 +29,15 @@ import { isOfflineError } from '@core/api';
 import { Loader, Skeleton, Touchable, type FacultyEndedVariant } from '@core/components';
 import { useExamPermissionWatch, useKeepScreenAwake, type ExamPermission } from '@core/hooks';
 import { useRealtimeSubscription } from '@core/realtime';
-import { ensureOnline, hideLoader, logger, showAlert, showLoader, showToast } from '@core/utils';
+import {
+  ensureOnline,
+  hideLoader,
+  isOnline,
+  logger,
+  showAlert,
+  showLoader,
+  showToast,
+} from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 
@@ -76,6 +84,9 @@ const AWAY_VIOLATIONS: ReadonlySet<ViolationType> = new Set<ViolationType>([
 /** Activity-type id for objective/MCQ — the backend maps it to the Centrifugo namespace and
  *  builds the channel (we never format channel strings). See REALTIME.md. */
 const OBJECTIVE_FEATURE_ID = 1;
+// When true, confirming "Leave test" fires a background submitObjectiveTest (interruption, type 2)
+// before going back. Currently DISABLED for testing.
+const SUBMIT_ON_LEAVE = false;
 /** One proctor report per event_code per this window, so a chatty detector (screen-record,
  *  VPN, overlay…) can't flood the API. The away-family has its own per-away-period dedupe. */
 const PROCTOR_THROTTLE_MS = 10_000;
@@ -141,6 +152,10 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   ansRef.current = answers;
   const markRef = useRef(marked);
   markRef.current = marked;
+  // Current question index via ref — lets doSubmit persist the question you submit FROM (last
+  // question / wherever a timer/faculty submit lands) without a stale closure.
+  const idxRef = useRef(idx);
+  idxRef.current = idx;
   // Question indices whose answer is currently SAVED to the server (non-empty). Lets Clear
   // decide whether to also clear it server-side (only if it had been submitted).
   const savedRef = useRef<Set<number>>(new Set());
@@ -244,6 +259,12 @@ export const ObjectiveExamScreen = (): JSX.Element => {
           `tabCount=${tabCountRef.current} doe=${doeRef.current ?? ''}`,
       );
       setLive(false); // release the realtime channels — the test is finishing
+      // Persist the CURRENT question before finalising — mirrors what nav (goq) does on every move,
+      // so the question you submit FROM (the last question, or wherever a timer/faculty submit lands)
+      // still gets its per-question status write (submitObjectiveQuestionAnswer). Without this, an
+      // unanswered last question is never reported: it never triggers a nav-away save, and the final
+      // payload below drops null answers.
+      saveOne(idxRef.current, ansRef.current[idxRef.current] ?? null, 3);
       const built: ObjAnswerPayload[] = [];
       questions.forEach((q, i) => {
         if (ansRef.current[i] != null)
@@ -287,7 +308,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         hideLoader();
       }
     },
-    [questions, exam, navigation, params.origin, title, testId],
+    [questions, exam, navigation, params.origin, title, testId, saveOne],
   );
   submitRef.current = doSubmit; // keep the timer/tab-switch handlers on the latest closure
 
@@ -782,6 +803,32 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     setSheet(null);
   };
 
+  // Leave the test (exit sheet "Leave test"): fire the final submit (submitObjectiveTest, MANUAL)
+  // in the BACKGROUND as a best-effort status write, then just go back — NO receipt screen (same
+  // navigation as before). Skipped while offline so there's no offline alert on the way out (the
+  // server-side timer / faculty finalisation covers that case). `mutate` (not awaited) fires the
+  // POST; it completes on the server even though we navigate away immediately.
+  const leaveTest = (): void => {
+    // TEMP: background submit-on-leave is DISABLED for testing — leaving only goes back for now.
+    // Flip SUBMIT_ON_LEAVE back to true to re-enable the submitObjectiveTest (manual) call.
+    if (SUBMIT_ON_LEAVE && !doneRef.current && isOnline()) {
+      doneRef.current = true;
+      setLive(false);
+      saveOne(idxRef.current, ansRef.current[idxRef.current] ?? null, 3);
+      const built: ObjAnswerPayload[] = [];
+      questions.forEach((qq, i) => {
+        if (ansRef.current[i] != null)
+          built.push(exam.buildAnswer(qq, ansRef.current[i]!, 2, markRef.current[i] ?? false));
+      });
+      const payload =
+        built.length > 0
+          ? built
+          : [exam.buildAnswer(questions[0]!, null, ObjSubmissionType.interruption, false)];
+      exam.submitMut.mutate({ submissionType: ObjSubmissionType.interruption, answers: payload });
+    }
+    navigation.goBack();
+  };
+
   const q = questions[idx]!;
   const sec = sections.find((s) => idx >= s.from && idx <= s.to);
   const palState = (i: number): PalKey => {
@@ -870,7 +917,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
             </View>
             <Text style={styles.qMeta}>
               {q.sectionName} · +{q.marks}
-              {q.negativeMarks ? ` / −${Math.abs(q.negativeMarks)}` : ''}
+              {q.negativeMarks ? (
+                <Text style={{ color: ST.danger }}> / −{Math.abs(q.negativeMarks)}</Text>
+              ) : null}
             </Text>
             {marked[idx] ? (
               <View style={styles.markedPill}>
@@ -1247,7 +1296,12 @@ export const ObjectiveExamScreen = (): JSX.Element => {
               <View style={{ gap: 9, marginTop: 18 }}>
                 <Touchable
                   accessibilityLabel="Leave test"
-                  onPress={() => navigation.goBack()}
+                  // Same as before — go back — plus a background submitObjectiveTest (manual). No
+                  // receipt screen; see leaveTest.
+                  onPress={() => {
+                    setSheet(null);
+                    leaveTest();
+                  }}
                   style={styles.leaveBtn}
                 >
                   <Text style={styles.leaveText}>Leave test</Text>

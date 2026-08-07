@@ -87,26 +87,8 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
     sol: q.sol,
     picked: A.answers[i] ?? null,
     time: A.perQ[i] ?? 0,
+    marksScored: q.marksScored,
   }));
-
-  // Marking-note labels: a single value, or a "min–max" range when per-question marks vary.
-  // negLabel is null when there's no negative marking (0) so the "−Y per wrong" clause is hidden.
-  const posLabel =
-    A.marksPerQMax && A.marksPerQMax > A.marksPerQ
-      ? `${A.marksPerQ}–${A.marksPerQMax}`
-      : `${A.marksPerQ}`;
-  const negLabel =
-    A.negativeMark > 0
-      ? A.negativeMarkMax && A.negativeMarkMax > A.negativeMark
-        ? `${A.negativeMark}–${A.negativeMarkMax}`
-        : `${A.negativeMark}`
-      : null;
-  // With multiple parts each part can carry its OWN marking, so a single "+X per correct / −Y per
-  // wrong" is misleading — drop that clause and show only the net score + pass mark.
-  const markingNote =
-    d.bySection.length > 1
-      ? ''
-      : `Marking: +${posLabel} per correct${negLabel ? `, −${negLabel} per wrong` : ''}. `;
 
   // Time-tab pacing note. If the slowest question (server-identified via d.slowestI) ran clearly
   // longer than the average (≥1.5×), call it out by number; otherwise keep the neutral "even pace".
@@ -224,11 +206,10 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
                 ))}
               </View>
               <Text style={styles.breakNote}>
-                {markingNote}Net{' '}
+                Net{' '}
                 <Text style={styles.bold}>
                   {d.marks}/{A.totalMarks}
                 </Text>
-                , pass mark {A.passPct}%.
               </Text>
             </View>
 

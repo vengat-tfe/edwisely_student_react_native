@@ -332,6 +332,8 @@ export interface ReviewItem {
   sol: string;
   picked: number | null;
   time: number;
+  /** Actual mark awarded (correct → +ve, wrong → −ve/0). Null → no per-question mark to show. */
+  marksScored?: number | null;
   diff?: Difficulty;
   // Adaptive-path extras (present only for the adaptive review):
   aimedAt?: number; // theta the test aimed at for this question
@@ -346,6 +348,9 @@ const diffFg = (d: Difficulty): string =>
 const vsArrow = (t: number, c: number): string => (t > c * 1.25 ? ' ↑' : t < c * 0.75 ? ' ↓' : '');
 const vsColor = (t: number, c: number, tone: Tone): string =>
   t > c * 1.25 ? ST.warning : t < c * 0.75 ? tone.solid : T.mutedSoft;
+// Awarded-mark label: trim trailing zeros (1 → "1", 0.5 → "0.5", −0.5 → "−0.5"). The caller adds
+// the "+" for a correct answer; a wrong answer's value already carries its own sign.
+const fmtMark = (n: number): string => String(+n.toFixed(2));
 
 export const ReviewTab = ({
   items,
@@ -417,6 +422,14 @@ export const ReviewTab = ({
                     </View>
                   ) : null}
                   {q.time > 0 ? <Text style={styles.revTime}>{fmtT(q.time)}</Text> : null}
+                  {/* Awarded mark: +X (green) correct · −Y (red) wrong · "Skipped" unanswered. */}
+                  {skipped ? (
+                    <Text style={styles.revSkip}>Skipped</Text>
+                  ) : q.marksScored != null ? (
+                    <Text style={[styles.revMark, { color: ok ? ST.success : ST.danger }]}>
+                      {ok ? `+${fmtMark(q.marksScored)}` : fmtMark(q.marksScored)}
+                    </Text>
+                  ) : null}
                 </View>
               </View>
               <Icon.chevronDown size={15} color={T.muted} />
@@ -662,6 +675,8 @@ const styles = StyleSheet.create({
   bloomPill: { paddingVertical: 1, paddingHorizontal: 6, borderRadius: 4 },
   bloomPillText: { fontSize: 9, fontFamily: FONTS.monoBold },
   revTime: { fontSize: 9.5, fontFamily: FONTS.mono, color: T.mutedSoft },
+  revMark: { fontSize: 10, fontFamily: FONTS.monoBold },
+  revSkip: { fontSize: 9.5, fontFamily: FONTS.mono, color: T.mutedSoft },
   revAimed: { fontSize: 9.5, fontFamily: FONTS.mono, color: T.mutedSoft },
   revIntro: { fontSize: 11.5, color: T.muted, lineHeight: 18, marginBottom: 2 },
   revBody: {
