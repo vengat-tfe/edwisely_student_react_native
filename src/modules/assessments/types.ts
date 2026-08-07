@@ -90,6 +90,10 @@ export interface ResultObjQuestion {
   topic: string;
   bloom: string;
   sol: string;
+  /** Actual mark awarded for this question (correct → +ve, wrong → −ve/0, skipped → 0). Null when
+   *  the source doesn't provide per-question marks (e.g. the demo flow). Drives the review row's
+   *  +X / −Y / Skipped tag. */
+  marksScored?: number | null;
 }
 export interface ObjResultData {
   title: string;
@@ -283,7 +287,7 @@ export interface ObjDetailsDTO {
   timelimit: number;
   effective_timelimit: number;
   total_marks: number;
-  /** Total opens allowed for this test (sent as a string, e.g. "1"). */
+  /** Total opens allowed for this test — a numeric string (e.g. "1") OR the literal "unlimited". */
   attempts: string;
   /** How many times the student has already OPENED the test. Together with `attempts` this
    *  tells us whether leaving mid-test still permits re-entry. */
@@ -416,9 +420,11 @@ export interface ObjTestVM {
   remainingSec: number; // remaining_test_duration
   totalMarks: number;
   totalQuestions: number;
+  /** Total opens allowed — `Infinity` when the test allows unlimited attempts. */
   attempts: number;
   /** Opens already used. `attempts - max(openedCount, 1) > 0` ⇒ the student can leave and
-   *  re-enter; otherwise leaving ends their only remaining open (see the exit sheet copy). */
+   *  re-enter; otherwise leaving ends their only remaining open (see the exit sheet copy).
+   *  Unlimited attempts ⇒ `attempts` is Infinity ⇒ always re-enterable. */
   openedCount: number;
   testStatus: string;
   studentStatus: string;
