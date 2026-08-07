@@ -1,4 +1,4 @@
-// Per-problem result: rubric scores, strengths/improvements, code viewer, submissions.
+// Per-problem result: score + feedback, code viewer, submissions.
 //
 // EVERYTHING here comes from ONE call:
 //   GET /codingAssessment/getCodingAssessmentProblemDetail?test_id=&problem_id=
@@ -16,10 +16,7 @@ import { useTranslation } from '@core/i18n';
 
 import { Icon } from '../components/icons';
 import { useCodingAssessmentProblemResult } from '../hooks/useCodingAssessment';
-import type {
-  AssessmentRubricCategory,
-  AssessmentSubmission,
-} from '../services/codingAssessmentApi';
+import type { AssessmentSubmission } from '../services/codingAssessmentApi';
 import { T, FONTS, diffColor } from '../theme';
 import type { CodingAssessmentStackParamList, ResultProblemTab } from '../types';
 
@@ -118,7 +115,7 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
     );
   }
 
-  const { problem, result, body, examples, bestSubmission, allSubmissions, rubrics } = data;
+  const { problem, result, body, examples, bestSubmission, allSubmissions } = data;
 
   const testsPassed = result.testsPassed;
   const testsTotal = result.testsTotal;
@@ -135,9 +132,6 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
   const lang = bestSubmission?.language ?? '—';
   const code = bestSubmission?.sourceCode ?? '';
   const codeLines = code ? code.split('\n') : [];
-
-  const strengths = rubrics?.strengths ?? [];
-  const improve = rubrics?.areasToImprove ?? [];
 
   // Feedback (only ever shown when `submitted`) is derived from the TEST COUNTS, not
   // result.status: the API can return "Accepted" while testsPassed < testsTotal, and trusting
@@ -249,59 +243,12 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
               </View>
             </View>
 
-            {/* Rubric — nothing to mark on an unsubmitted problem, so the whole feedback
-                section below (rubric, feedback note, strengths, improvements) is skipped. */}
-            {submitted && rubrics && (
-              <>
-                <View style={styles.rubricHeader}>
-                  <Icon name="target" size={14} color={T.mutedSoft} />
-                  <Text style={styles.rubricHeaderTx}>MARKING RUBRIC</Text>
-                </View>
-                {rubrics.categories.map((cat: AssessmentRubricCategory, ci: number) => {
-                  const pct = cat.total > 0 ? cat.scored / cat.total : 0;
-                  const barColor = pct >= 1 ? T.success : pct > 0 ? T.warning : T.danger;
-                  return (
-                    <View key={ci} style={styles.rubricCard}>
-                      <View style={styles.rubricTop}>
-                        <Text style={styles.rubricCrit}>{cat.name}</Text>
-                        <Text style={styles.rubricScore}>
-                          {cat.scored}
-                          <Text style={styles.rubricScoreDen}>/{cat.total}</Text>
-                        </Text>
-                      </View>
-                      <View style={styles.rubricBar}>
-                        <View
-                          style={[
-                            styles.rubricBarFill,
-                            {
-                              // A zero-score row still shows a full-width red track so the miss
-                              // reads as "scored nothing", not "no data".
-                              width: `${Math.round(Math.max(pct, pct === 0 ? 1 : 0) * 100)}%`,
-                              backgroundColor: barColor,
-                            },
-                          ]}
-                        />
-                      </View>
-                      <Text style={styles.levelTx}>
-                        <Text style={styles.levelLabel}>LEVEL: </Text>
-                        {cat.level}
-                      </Text>
-                    </View>
-                  );
-                })}
-                <Text style={styles.rubricTotal}>
-                  Rubric total:{' '}
-                  <Text style={{ fontFamily: FONTS.sansBold }}>
-                    {rubrics.marking.scored} / {rubrics.marking.total}
-                  </Text>
-                  {' — auto-marked from the test outcome.'}
-                </Text>
-              </>
-            )}
-
+            {/* MARKING RUBRIC / STRENGTHS / AREAS FOR IMPROVEMENT are deliberately NOT shown —
+                the rubric API sends a canned/generic set (same categories regardless of the
+                actual problem), and that feature isn't implemented yet. Feedback below is real
+                (derived from the actual test counts), so it's kept. */}
             {submitted && (
               <>
-                {/* Feedback */}
                 <View style={styles.feedbackHeader}>
                   <Icon name="bulb" size={15} color={T.warning} />
                   <Text style={styles.feedbackTitle}>Feedback</Text>
@@ -309,40 +256,6 @@ export const CodingAssessmentResultProblemScreen = ({ route, navigation }: Props
                 <View style={styles.feedbackCard}>
                   <Text style={styles.feedbackTx}>{feedbackText}</Text>
                 </View>
-
-                {/* Strengths */}
-                {strengths.length > 0 && (
-                  <View style={styles.strengthsCard}>
-                    <View style={styles.colorCardHeader}>
-                      <Icon name="check" size={12} color={T.success} strokeWidth={2.5} />
-                      <Text style={[styles.colorCardTitle, { color: T.success }]}>STRENGTHS</Text>
-                    </View>
-                    {strengths.map((s: string, i: number) => (
-                      <View key={i} style={styles.bulletRow}>
-                        <Text style={[styles.bullet, { color: T.success }]}>•</Text>
-                        <Text style={[styles.bulletTx, { color: T.success }]}>{s}</Text>
-                      </View>
-                    ))}
-                  </View>
-                )}
-
-                {/* Improvements */}
-                {improve.length > 0 && (
-                  <View style={styles.improveCard}>
-                    <View style={styles.colorCardHeader}>
-                      <Icon name="target" size={12} color={T.warning} />
-                      <Text style={[styles.colorCardTitle, { color: T.warning }]}>
-                        AREAS FOR IMPROVEMENT
-                      </Text>
-                    </View>
-                    {improve.map((s: string, i: number) => (
-                      <View key={i} style={styles.bulletRow}>
-                        <Text style={[styles.bullet, { color: T.warning }]}>•</Text>
-                        <Text style={[styles.bulletTx, { color: T.warning }]}>{s}</Text>
-                      </View>
-                    ))}
-                  </View>
-                )}
               </>
             )}
           </>
@@ -592,59 +505,6 @@ const styles = StyleSheet.create({
   metricsRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6 },
   metricTx: { fontSize: 11.5, fontFamily: FONTS.mono, color: T.mutedSoft },
 
-  rubricHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginBottom: 10,
-  },
-  rubricHeaderTx: {
-    fontSize: 10.5,
-    fontFamily: FONTS.monoBold,
-    color: T.mutedSoft,
-    letterSpacing: 0.5,
-  },
-  rubricCard: {
-    backgroundColor: T.surface,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: T.line,
-    padding: 13,
-    marginBottom: 8,
-  },
-  rubricTop: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    marginBottom: 10,
-  },
-  rubricCrit: {
-    flex: 1,
-    fontSize: 13,
-    fontFamily: FONTS.sansSemiBold,
-    color: T.ink,
-    marginRight: 10,
-  },
-  rubricScore: { fontSize: 13, fontFamily: FONTS.monoBold, color: T.ink },
-  rubricScoreDen: { fontSize: 13, fontFamily: FONTS.mono, color: T.mutedSoft },
-  rubricBar: {
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: T.lineSoft,
-    overflow: 'hidden',
-    marginBottom: 8,
-  },
-  rubricBarFill: { height: 7, borderRadius: 4 },
-  levelTx: { fontSize: 11, fontFamily: FONTS.mono, color: T.muted },
-  levelLabel: { fontFamily: FONTS.monoBold, color: T.mutedSoft },
-  rubricTotal: {
-    fontSize: 11.5,
-    fontFamily: FONTS.sans,
-    color: T.mutedSoft,
-    marginBottom: 16,
-    lineHeight: 17,
-  },
-
   feedbackHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -661,24 +521,6 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   feedbackTx: { fontSize: 13, fontFamily: FONTS.sans, color: T.ink, lineHeight: 20 },
-
-  strengthsCard: {
-    backgroundColor: T.successSoft,
-    borderRadius: 12,
-    padding: 14,
-    marginBottom: 10,
-  },
-  improveCard: {
-    backgroundColor: T.warningSoft,
-    borderRadius: 12,
-    padding: 14,
-    marginBottom: 10,
-  },
-  colorCardHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 10 },
-  colorCardTitle: { fontSize: 10.5, fontFamily: FONTS.monoBold, letterSpacing: 0.5 },
-  bulletRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginBottom: 6 },
-  bullet: { fontSize: 14, lineHeight: 20, fontFamily: FONTS.sansBold },
-  bulletTx: { flex: 1, fontSize: 12.5, lineHeight: 19 },
 
   codeMeta: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 9 },
   langChip: {
