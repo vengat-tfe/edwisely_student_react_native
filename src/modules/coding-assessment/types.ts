@@ -133,9 +133,11 @@ export type CodingAssessmentStackParamList = {
   };
   CodingAssessmentResult: { id: string };
   CodingAssessmentResultProblem: {
-    id: string;
-    problemIndex: number; // index in test.problems — used for data/session lookup only
-    sortedIndex: number; // position in sorted display order — used for numbering and prev/next
-    sortedTestIndices: number[]; // sortedTestIndices[sortedIdx] = test.problems index
+    id: string; // test id
+    /** Real problem id — everything this screen shows comes from
+     *  getCodingAssessmentProblemDetail(test_id, problem_id), so it needs no test detail. */
+    problemId: number;
+    sortedIndex: number; // position in sorted display order — numbering + prev/next
+    problemIds: number[]; // every problem id in display order — drives prev/next
   };
 };
