@@ -109,10 +109,17 @@ export const MentionPickerSheet = ({
             placeholder={t('discussions.searchMembers')}
             placeholderTextColor={T.mutedSoft}
             style={styles.searchInput}
-            autoFocus
+            // DISC_019: no autoFocus — the composer dismisses the keyboard as this sheet
+            // opens; auto-focusing here would immediately re-raise it and hide the member
+            // list behind it. The full list stays visible; tapping the search field is an
+            // explicit opt-in when the user wants to filter.
           />
         </View>
-        <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        <ScrollView
+          style={styles.list}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
           {!q ? (
             <Touchable
               accessibilityLabel={t('discussions.mentionEveryone')}
@@ -161,8 +168,13 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 22,
     paddingTop: 10,
     paddingHorizontal: 12,
-    maxHeight: '82%',
+    // DISC_019 follow-up: fixed height — the sheet always opens to the same size and the
+    // member list scrolls WITHIN it, instead of the sheet growing/shrinking with the
+    // number of matches (a jarring resize while filtering).
+    height: '82%',
   },
+  // Fill the fixed-height sheet so the list scrolls inside it (results stay top-aligned).
+  list: { flex: 1 },
   handle: {
     alignSelf: 'center',
     width: 38,

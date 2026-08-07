@@ -213,6 +213,8 @@ export const en = {
     loadErrorBody: 'Something went wrong. Please try again.',
     loadOlderFailed: 'Couldn’t load — tap to retry',
     removedBanner: 'You’re no longer a member of this channel.',
+    removedAlertTitle: 'Removed from Channel',
+    removedAlertBody: 'You are no longer a member.',
     fileTooLarge: 'Some files exceed 20 MB and were skipped.',
     tooManyFiles: 'You can attach up to {{count}} files.',
     loadOlder: 'Load earlier messages',

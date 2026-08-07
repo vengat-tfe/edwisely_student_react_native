@@ -175,7 +175,13 @@ export const MessageBubble = ({
       <GestureDetector gesture={swipe}>
         <Animated.View style={[styles.root, { flexDirection: rowDir }, rowStyle]}>
           <GradientAvatar
-            initials={message.authorName.slice(0, 2).toUpperCase()}
+            // DISC_023: own-message avatar reads as a truncated "Yo" when the profile
+            // name falls back to the "You" label — show the full "YOU" for clarity.
+            initials={
+              isSelf
+                ? t('discussions.roleYou').toUpperCase()
+                : message.authorName.slice(0, 2).toUpperCase()
+            }
             size={compact ? 28 : 36}
             tone={avatarTone(role === 'faculty')}
           />
@@ -444,7 +450,9 @@ const styles = StyleSheet.create({
   systemText: {
     fontFamily: FONTS.mono,
     fontSize: 10.5,
-    color: T.mutedSoft,
+    // DISC_026: was `mutedSoft` (#8C8C84) — too faint to read on the pill; use the
+    // darker `muted` so system notes ("X added Y") are legible.
+    color: T.muted,
     textAlign: 'center',
     backgroundColor: T.surfaceAlt,
     paddingVertical: 4,

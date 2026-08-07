@@ -100,6 +100,9 @@ export const useChannelDetail = (channelId: number): UseQueryResult<ChannelDetai
     queryKey: discussionsKeys.detail(channelId),
     queryFn: () => discussionsApi.getChannelDetail(channelId),
     enabled: channelId > 0,
+    // DISC_027: once you're removed, this (and messages/files) 403/404 — the thread
+    // screen shows ONE "Removed from Channel" alert, so suppress the generic popups.
+    meta: { silentKinds: ['forbidden', 'notFound'] },
   });
 
 export const useChannelFiles = (
@@ -110,6 +113,8 @@ export const useChannelFiles = (
     queryKey: discussionsKeys.files(channelId),
     queryFn: () => discussionsApi.getChannelFiles(channelId),
     enabled: enabled && channelId > 0,
+    // DISC_027: see useChannelDetail — removal 403/404s are owned by the thread screen.
+    meta: { silentKinds: ['forbidden', 'notFound'] },
   });
 
 export const useInitialMessages = (channelId: number): UseQueryResult<MessagesPage> =>
@@ -121,6 +126,8 @@ export const useInitialMessages = (channelId: number): UseQueryResult<MessagesPa
     // Infinity), but DO fetch a fresh latest page each time the channel is (re)opened.
     staleTime: Infinity,
     refetchOnMount: 'always',
+    // DISC_027: see useChannelDetail — removal 403/404s are owned by the thread screen.
+    meta: { silentKinds: ['forbidden', 'notFound'] },
   });
 
 /** Read receipts for an own message — lazy (only while the receipts sheet is open). */

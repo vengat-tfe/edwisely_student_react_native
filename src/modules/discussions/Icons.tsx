@@ -100,7 +100,7 @@ export const Icon = {
   ),
   download: make('M12 3v12', 'M7 11l5 5 5-5', 'M5 21h14'),
   play: make('M8 5v14l11-7z'),
-  send: make('M4 12l16-8-6 16-3-7-7-1z'),
+  send: make('M22 2L11 13', 'M22 2l-7 20-4-9-9-4 20-7z'),
   checkCheck: make('M2 12.5l4 4 7-7', 'M11 16.5l1.5 1.5 8-8'),
   image: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
