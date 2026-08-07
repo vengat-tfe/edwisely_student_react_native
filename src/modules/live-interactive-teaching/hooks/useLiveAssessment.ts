@@ -252,6 +252,15 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
       curIdxRef.current = data.current_question ?? 0;
 
       if (data.status === 'completed') {
+        // Flush a picked-but-not-submitted answer on the CURRENT question before ending. If the
+        // student selected an option on the last question but never tapped Submit and the faculty
+        // ends the assessment, that selection would otherwise be lost / counted as unattempted on the
+        // Results page (LIT-M-S-09). Same auto-submit the advance path does, but gated on a real
+        // selection — nothing picked stays the natural "unattempted" state. doSubmit writes to
+        // Firestore + REST and no-ops if already submitted.
+        if (liveQRef.current && !submittedRef.current && selectedRef.current != null) {
+          submitRef.current(true);
+        }
         setCompleted(true);
         return;
       }
