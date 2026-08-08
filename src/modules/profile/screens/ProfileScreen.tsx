@@ -1,6 +1,6 @@
 // Student profile — 1:1 with the prototype's ProfileScreen. Orange/plum hero,
 // 6 tabs (Basic/Education/Work/Skills/Achievements/Admin), view↔edit with live
-// validation, OTP re-verify, document preview and the résumé builder.
+// validation, OTP re-verify, document preview and the resume builder.
 //
 // Full-bleed layout (own safe-area handling + scroll body) to match the sibling
 // prototype modules (dashboard/challenges), which do not use <Screen> for their
@@ -129,7 +129,7 @@ const isReal = (v?: string): boolean => {
 // so the view never shows "· —" or "— – —".
 const joinReal = (parts: (string | undefined)[], sep: string): string =>
   parts.filter(isReal).join(sep);
-// "2026-06-25 07:00:19" → "25 Jun 2026 · 7:00 AM" for the résumé list (BG_047).
+// "2026-06-25 07:00:19" → "25 Jun 2026 · 7:00 AM" for the resume list (BG_047).
 const MONTHS_SHORT = [
   'Jan',
   'Feb',
@@ -420,7 +420,7 @@ export const ProfileScreen = (): JSX.Element => {
   const [resume, setResume] = useState(false);
   const [doc, setDoc] = useState<string | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
-  // Video résumé uploads IMMEDIATELY on pick (the picker's cache URI is only valid right
+  // Video resume uploads IMMEDIATELY on pick (the picker's cache URI is only valid right
   // after picking — deferring the upload to Save made the backend reject it). Save is
   // disabled while it uploads; backing out without Save deletes the just-added video.
   const [videoUploading, setVideoUploading] = useState(false);
@@ -437,7 +437,7 @@ export const ProfileScreen = (): JSX.Element => {
     channel: 'sms' | 'email';
     target: string;
   } | null>(null);
-  // Résumés + templates come from the backend; the builder writes back via callbacks.
+  // Resumes + templates come from the backend; the builder writes back via callbacks.
   const resumeTemplates = useMemo<
     { id: number; name: string; category?: string; template_key?: string }[]
   >(
@@ -456,7 +456,7 @@ export const ProfileScreen = (): JSX.Element => {
         id: String(r.id),
         resumeId: r.id,
         templateId: r.template_id,
-        name: r.title || 'Untitled résumé',
+        name: r.title || 'Untitled resume',
         template: resumeTemplates.find((t) => t.id === r.template_id)?.name ?? 'Classic',
         status: r.status === 'draft' ? 'draft' : 'saved',
         updated: fmtWhen(r.updated_at ?? r.created_at) || 'just now',
@@ -740,7 +740,7 @@ export const ProfileScreen = (): JSX.Element => {
     // Per-section list writes hit their own endpoints (add/update/delete by diff).
     // 'basic' carries Languages; 'work' carries Experience + Projects; etc.
     if (tab !== 'admin') sectionsMut.mutate({ tab, orig: orig ?? P, next: np });
-    // Video résumé already uploaded/removed immediately on pick — keep it (don't discard
+    // Video resume already uploaded/removed immediately on pick — keep it (don't discard
     // on the next Cancel/back).
     setVideoAddedThisSession(false);
     // a newly picked photo was only previewed in the draft — upload it now, on Save.
@@ -863,7 +863,7 @@ export const ProfileScreen = (): JSX.Element => {
     if (!a) return;
     // enforce the 25 MB limit (the picker reports the file size in bytes).
     if (a.size != null && a.size > 25 * 1024 * 1024) {
-      showAlert('Video résumé must be 25 MB or smaller. Please choose a smaller file.');
+      showAlert('Video resume must be 25 MB or smaller. Please choose a smaller file.');
       return;
     }
     set('personal.videoResume', a.name); // optimistic preview
@@ -917,7 +917,7 @@ export const ProfileScreen = (): JSX.Element => {
     APPROVAL.has(path) &&
     JSON.stringify(getPath(P, path)) !== JSON.stringify(getPath(orig, path));
 
-  // INITIAL load: keep the REAL static chrome (back, "Your profile", Résumé/Edit)
+  // INITIAL load: keep the REAL static chrome (back, "Your profile", Resume/Edit)
   // and the session-known identity (name + roll) visible; skeleton ONLY the
   // data-dependent bits (hero pills/stats + body cards). No layout jump when the
   // profile lands. Error/retry is owned by useProfile.
@@ -953,7 +953,7 @@ export const ProfileScreen = (): JSX.Element => {
             <View style={styles.heroActions}>
               <View style={[styles.heroBtnSolid, { opacity: 0.55 }]}>
                 <Icon.arrowDown size={13} color={ORANGE.ink} />
-                <Text style={styles.heroBtnSolidText}>Résumé</Text>
+                <Text style={styles.heroBtnSolidText}>Resume</Text>
               </View>
               <View style={[styles.heroBtnGhost, { opacity: 0.55 }]}>
                 <Icon.edit size={15} color="#fff" />
@@ -1091,12 +1091,12 @@ export const ProfileScreen = (): JSX.Element => {
           ) : (
             <View style={styles.heroActions}>
               <Touchable
-                accessibilityLabel="Build résumé"
+                accessibilityLabel="Build resume"
                 onPress={() => setResume(true)}
                 style={styles.heroBtnSolid}
               >
                 <Icon.arrowDown size={13} color={ORANGE.ink} />
-                <Text style={styles.heroBtnSolidText}>Résumé</Text>
+                <Text style={styles.heroBtnSolidText}>Resume</Text>
               </Touchable>
               <Touchable
                 accessibilityLabel="Edit profile"
@@ -1520,7 +1520,7 @@ const BasicTab = ({
       </View>
     </PCard>
 
-    <PCard title="Video résumé" icon={Icon.play}>
+    <PCard title="Video resume" icon={Icon.play}>
       {editing ? (
         // Show the row only for a real uploaded video (https URL) or a just-picked one —
         // a stale non-URL value from the API falls through to the upload area.
@@ -1533,8 +1533,8 @@ const BasicTab = ({
               {videoUploading
                 ? 'Uploading…'
                 : D.personal.videoResume && /^https?:\/\//.test(D.personal.videoResume)
-                  ? (D.personal.videoResume.split('/').pop()?.split('?')[0] ?? 'Video résumé')
-                  : (D.personal.videoResume ?? 'Video résumé')}
+                  ? (D.personal.videoResume.split('/').pop()?.split('?')[0] ?? 'Video resume')
+                  : (D.personal.videoResume ?? 'Video resume')}
             </Text>
             {videoUploading ? null : (
               <Touchable accessibilityLabel="Remove video" onPress={onRemoveVideo}>
@@ -1546,12 +1546,12 @@ const BasicTab = ({
           // Editing, no video yet → the whole card is the upload trigger (tap → picker
           // opens directly, no intermediate "Add" step).
           <Touchable
-            accessibilityLabel="Add video résumé"
+            accessibilityLabel="Add video resume"
             onPress={onAddVideo}
             style={styles.videoEmpty}
           >
             <Icon.play size={20} color={T.mutedSoft} />
-            <Text style={styles.videoEmptyText}>Upload a video résumé (max 3 min, 25 MB)</Text>
+            <Text style={styles.videoEmptyText}>Upload a video resume (max 3 min, 25 MB)</Text>
             <View style={styles.videoAddBtn}>
               <Icon.plus size={12} color={inkOn(ORANGE.solid)} />
               <Text style={styles.videoAddText}>Add video</Text>
@@ -1561,7 +1561,7 @@ const BasicTab = ({
       ) : P.personal.videoResume && /^https?:\/\//.test(P.personal.videoResume) ? (
         // View mode: only a REAL uploaded video is playable.
         <Touchable
-          accessibilityLabel="Play video résumé"
+          accessibilityLabel="Play video resume"
           onPress={() => {
             if (P.personal.videoResume) onPlayVideo(P.personal.videoResume);
           }}
@@ -1571,7 +1571,7 @@ const BasicTab = ({
             <Icon.play size={16} color={ORANGE.solid} />
           </View>
           <Text style={styles.videoName} numberOfLines={1}>
-            {P.personal.videoResume.split('/').pop()?.split('?')[0] ?? 'Video résumé'}
+            {P.personal.videoResume.split('/').pop()?.split('?')[0] ?? 'Video resume'}
           </Text>
           <View style={styles.videoPlay}>
             <Icon.play size={13} color={T.muted} />
@@ -1581,7 +1581,7 @@ const BasicTab = ({
         // View mode, no uploaded video → plain empty message (no player, no toast).
         <View style={styles.videoEmpty}>
           <Icon.play size={20} color={T.mutedSoft} />
-          <Text style={styles.videoEmptyText}>No video résumé added yet.</Text>
+          <Text style={styles.videoEmptyText}>No video resume added yet.</Text>
         </View>
       )}
     </PCard>

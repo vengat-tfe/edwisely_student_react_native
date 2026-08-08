@@ -11,12 +11,12 @@ import { EmptyState, Touchable } from '@core/components';
 import { useAppSelector } from '@store/hooks';
 
 import { Celebration } from '../Celebration';
-import { Bar, Chip, Diff, Eyebrow, PrimaryButton, SecHead, cardStyle } from '../components';
+import { Bar, Diff, Eyebrow, PrimaryButton, SecHead, cardStyle } from '../components';
 import { Icon } from '../Icons';
 import { STATUS_ACCEPTED } from '../constants';
 import { useCategoryQuestions } from '../hooks/useGoCode';
 import { selectSubmitResult } from '../store/slice';
-import { FONTS, ST, T, TONE } from '../theme';
+import { FONTS, ST, T } from '../theme';
 import type { GoCodeStackParamList } from '../types';
 import { verdictMeta } from '../utils';
 
@@ -164,25 +164,6 @@ export const SubmitSuccessScreen = (): JSX.Element => {
         {/* Per-case test list intentionally omitted to match the design (#27) — the
             accepted screen shows the pass count + performance, not each case. */}
 
-        {/* MOCK — no achievements endpoint. */}
-        <View style={cardStyle}>
-          <View style={styles.achHead}>
-            <Eyebrow>Achievement unlocked</Eyebrow>
-            <Chip bg={TONE.soft} color={TONE.ink} mono>
-              NEW
-            </Chip>
-          </View>
-          <View style={styles.achRow}>
-            <View style={styles.achIcon}>
-              <Text style={styles.achEmoji}>🏅</Text>
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.achTitle}>First Acceptance</Text>
-              <Text style={styles.achSub}>Solve a problem on your first submission.</Text>
-            </View>
-          </View>
-        </View>
-
         {upNext ? (
           <View>
             <SecHead label="Up next in this track" />
@@ -296,19 +277,6 @@ const styles = StyleSheet.create({
   perfHead: { flexDirection: 'row', justifyContent: 'space-between' },
   perfLabel: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft },
   perfValue: { fontSize: 11, fontFamily: FONTS.mono, color: T.ink },
-  achHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  achRow: { flexDirection: 'row', gap: 12, alignItems: 'center', marginTop: 10 },
-  achIcon: {
-    width: 52,
-    height: 52,
-    borderRadius: 16,
-    backgroundColor: ST.warning,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  achEmoji: { fontSize: 26 },
-  achTitle: { fontFamily: FONTS.serif, fontSize: 15.5, color: T.ink },
-  achSub: { fontSize: 12, color: T.muted, marginTop: 2 },
   upNext: { flexDirection: 'row', gap: 11, alignItems: 'center' },
   upIndex: { fontFamily: FONTS.monoBold, fontSize: 11, color: T.mutedSoft },
   upTitle: { fontFamily: FONTS.serif, fontSize: 15, color: T.ink },

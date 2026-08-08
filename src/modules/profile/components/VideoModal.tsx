@@ -1,6 +1,6 @@
 // In-app video player. Plays a remote video URL inside a full-screen modal using a
 // WebView (already in the native build) with an HTML5 <video> element — no extra
-// native dependency. Used for the video résumé.
+// native dependency. Used for the video resume.
 import { ActivityIndicator, BackHandler, Platform, StyleSheet, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { useEffect, useState } from 'react';
@@ -41,7 +41,7 @@ export const VideoModal = ({
       <View style={styles.backdrop}>
         <View style={styles.bar}>
           <Text style={styles.title} numberOfLines={1}>
-            Video résumé
+            Video resume
           </Text>
           <Touchable accessibilityLabel="Close video" onPress={onClose} style={styles.closeBtn}>
             <Icon.x size={16} color="#fff" />

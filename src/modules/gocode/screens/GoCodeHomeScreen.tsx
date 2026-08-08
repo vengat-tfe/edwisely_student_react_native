@@ -13,7 +13,6 @@ import {
   AiPill,
   Bar,
   Diff,
-  Eyebrow,
   HexIcon,
   HeroHeader,
   OutlineButton,
@@ -88,6 +87,9 @@ export const GoCodeHomeScreen = (): JSX.Element => {
 
   const stats = dashboard.data?.stats;
   const activities = recent.data?.recent_activities ?? [];
+  // "Continue coding" should resume UNFINISHED work — never a problem the student already
+  // completed. Pick the most recent not-yet-completed activity (null → hide the card).
+  const resumeActivity = activities.find((a) => !a.marked_completed) ?? null;
   const currentlyLearning = groupTracks(dashboard.data?.currently_learning ?? []);
   const languageStarters = groupTracks(dashboard.data?.language_tracks ?? []);
   const recommended = dashboard.data?.recommended_tracks ?? [];
@@ -378,7 +380,7 @@ export const GoCodeHomeScreen = (): JSX.Element => {
               </Touchable>
             </View>
 
-            {activities[0] ? (
+            {resumeActivity ? (
               <View>
                 <SecHead label="Continue" eyebrow="resume coding" />
                 <View style={[cardStyle, styles.continueCard]}>
@@ -387,13 +389,13 @@ export const GoCodeHomeScreen = (): JSX.Element => {
                   </View>
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={styles.continueTitle} numberOfLines={1}>
-                      {activities[0].title}
+                      {resumeActivity.title}
                     </Text>
                     <View style={styles.continueMetaRow}>
-                      <Diff d={diffFromLevel(activities[0].difficulty_level)} />
+                      <Diff d={diffFromLevel(resumeActivity.difficulty_level)} />
                       <Text style={styles.continueMeta}>
-                        {activities[0].category_name.toUpperCase()} ·{' '}
-                        {activities[0].time_ago.toUpperCase()}
+                        {resumeActivity.category_name.toUpperCase()} ·{' '}
+                        {resumeActivity.time_ago.toUpperCase()}
                       </Text>
                     </View>
                   </View>
@@ -401,10 +403,10 @@ export const GoCodeHomeScreen = (): JSX.Element => {
                     label="Resume"
                     onPress={() =>
                       navigation.navigate('ProblemDetail', {
-                        categoryLevelId: activities[0]!.category_level_id,
-                        questionId: activities[0]!.question_id,
-                        categoryName: activities[0]!.category_name,
-                        levelName: activities[0]!.level_name ?? undefined,
+                        categoryLevelId: resumeActivity.category_level_id,
+                        questionId: resumeActivity.question_id,
+                        categoryName: resumeActivity.category_name,
+                        levelName: resumeActivity.level_name ?? undefined,
                       })
                     }
                     height={32}
@@ -413,42 +415,6 @@ export const GoCodeHomeScreen = (): JSX.Element => {
                 </View>
               </View>
             ) : null}
-
-            <View>
-              <SecHead
-                label="Your adaptive track"
-                cta={
-                  <Touchable
-                    accessibilityLabel="Create track"
-                    onPress={() => navigation.navigate('WizardGoal')}
-                  >
-                    <View style={styles.createCta}>
-                      <Icon.plus size={13} color={TONE.solid} />
-                      <Text style={styles.createCtaText}>Create</Text>
-                    </View>
-                  </Touchable>
-                }
-              />
-              <Touchable
-                accessibilityLabel="Open adaptive track"
-                onPress={() => navigation.navigate('WizardGoal')}
-                style={[cardStyle, styles.adaptiveCard]}
-              >
-                <View style={styles.spaceBetween}>
-                  <Eyebrow color={TONE.ink}>Adaptive · Python</Eyebrow>
-                  <AiPill />
-                </View>
-                <Text style={styles.adaptiveTitle}>Learn a New Language</Text>
-                <Text style={styles.adaptiveSub}>
-                  Sorting &amp; searching · Intermediate · 8 problems
-                </Text>
-                <View style={[styles.spaceBetween, { marginTop: 13, marginBottom: 7 }]}>
-                  <Text style={styles.adaptiveStat}>3 / 8 SOLVED</Text>
-                  <Text style={[styles.adaptiveStat, { color: TONE.ink }]}>+150 PTS</Text>
-                </View>
-                <Bar value={37} color={TONE.solid} />
-              </Touchable>
-            </View>
 
             {languageSection('Currently learning', 'learning', currentlyLearning, 3)}
 
@@ -596,17 +562,4 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   continueMeta: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft },
-  createCta: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  createCtaText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: TONE.solid },
-  adaptiveCard: { backgroundColor: TONE.soft, borderColor: `${TONE.solid}33` },
-  spaceBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  adaptiveTitle: {
-    fontFamily: FONTS.serif,
-    fontSize: 19,
-    color: T.ink,
-    marginTop: 8,
-    letterSpacing: -0.3,
-  },
-  adaptiveSub: { fontSize: 12.5, color: T.muted, marginTop: 3 },
-  adaptiveStat: { fontSize: 11, fontFamily: FONTS.monoBold, color: T.muted },
 });

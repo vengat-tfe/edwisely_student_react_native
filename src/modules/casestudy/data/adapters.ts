@@ -33,7 +33,11 @@ const meaningful = (s?: string | null): string =>
 
 const sectionOf = (study: RawCaseStudy | null | undefined, keyword: string): RawContentMatch => {
   const sec = study?.content?.find((c) => c.section_title.toLowerCase().includes(keyword));
-  return { text: sec ? sec.content.join('\n\n') : '', items: sec?.content ?? [] };
+  // Drop blank / whitespace-only entries: the API sometimes returns an empty objective in the
+  // 'discussion' list, which otherwise renders as a bare bullet (target icon, no text) plus dead
+  // space in the Objectives card.
+  const items = (sec?.content ?? []).filter((s) => typeof s === 'string' && s.trim() !== '');
+  return { text: sec ? sec.content.join('\n\n') : '', items };
 };
 interface RawContentMatch {
   text: string;
