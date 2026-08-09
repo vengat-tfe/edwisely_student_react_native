@@ -20,17 +20,21 @@ import { COURSE_TONES, FONTS, inkOn, ST, T, type Tone } from '../theme';
 import {
   MAX_QUESTIONS,
   type PracticeTestsStackParamList,
+  type SyllabusItem,
   type SyllabusUnit,
   type TopicObj,
 } from '../types';
-import { unitTopics } from './SubjectPickerScreen';
+import { unitSyllabi } from './SubjectPickerScreen';
 
 type Nav = NativeStackNavigationProp<PracticeTestsStackParamList>;
 type Rt = RouteProp<PracticeTestsStackParamList, 'TopicPicker'>;
 
 interface ConfirmState {
+  /** Flattened leaf topics sent to the API. */
   topics: TopicObj[];
   label: string;
+  /** Number of SYLLABUS entries chosen — the count shown to the user. */
+  count: number;
 }
 
 export const TopicPickerScreen = (): JSX.Element => {
@@ -64,7 +68,9 @@ export const TopicPickerScreen = (): JSX.Element => {
     [unitsQ.data, params.csm],
   );
 
-  const [sel, setSel] = useState<Map<number, TopicObj>>(new Map());
+  // Selection is at the SYLLABUS level (keyed by SyllabusItem.key) — the pickable "topics"
+  // the student sees. The underlying leaf topics are flattened only when starting. (Bug #1)
+  const [sel, setSel] = useState<Map<string, SyllabusItem>>(new Map());
   const [openUnits, setOpenUnits] = useState<boolean[] | null>(null);
   const [q, setQ] = useState('');
   const [trayOpen, setTrayOpen] = useState(false);
@@ -72,26 +78,35 @@ export const TopicPickerScreen = (): JSX.Element => {
 
   const opened = openUnits ?? units.map(() => false); // all units collapsed by default
   const ql = q.trim().toLowerCase();
-  const shownOf = (u: SyllabusUnit): TopicObj[] => {
-    const all = unitTopics(u);
-    return ql ? all.filter((t) => t.topic_name.toLowerCase().includes(ql)) : all;
+  const shownOf = (u: SyllabusUnit): SyllabusItem[] => {
+    const all = unitSyllabi(u);
+    // Search matches the syllabus name OR any of its leaf topic names, so nothing becomes
+    // unfindable just because the finer topic wording differs from the syllabus label.
+    return ql
+      ? all.filter(
+          (s) =>
+            s.name.toLowerCase().includes(ql) ||
+            s.topics.some((t) => t.topic_name.toLowerCase().includes(ql)),
+        )
+      : all;
   };
   const totalMatches = ql ? units.reduce((a, u) => a + shownOf(u).length, 0) : null;
   const count = sel.size;
+  const flatten = (items: SyllabusItem[]): TopicObj[] => items.flatMap((s) => s.topics);
 
-  const toggleTopic = (t: TopicObj): void =>
-    setSel((s) => {
-      const n = new Map(s);
-      if (n.has(t.topic_id)) n.delete(t.topic_id);
-      else n.set(t.topic_id, t);
+  const toggleSyllabus = (s: SyllabusItem): void =>
+    setSel((prev) => {
+      const n = new Map(prev);
+      if (n.has(s.key)) n.delete(s.key);
+      else n.set(s.key, s);
       return n;
     });
-  const setMany = (list: TopicObj[], val: boolean): void =>
-    setSel((s) => {
-      const n = new Map(s);
-      list.forEach((t) => {
-        if (val) n.set(t.topic_id, t);
-        else n.delete(t.topic_id);
+  const setMany = (list: SyllabusItem[], val: boolean): void =>
+    setSel((prev) => {
+      const n = new Map(prev);
+      list.forEach((s) => {
+        if (val) n.set(s.key, s);
+        else n.delete(s.key);
       });
       return n;
     });
@@ -185,19 +200,16 @@ export const TopicPickerScreen = (): JSX.Element => {
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
               >
-                {[...sel.values()].map((t) => (
-                  <View
-                    key={t.topic_id}
-                    style={[styles.trayChip, { borderColor: `${tone.solid}55` }]}
-                  >
+                {[...sel.values()].map((s) => (
+                  <View key={s.key} style={[styles.trayChip, { borderColor: `${tone.solid}55` }]}>
                     <Text style={styles.trayChipText} numberOfLines={1}>
-                      {t.topic_name}
+                      {s.name}
                     </Text>
                     {/* Only the X deselects — the chip body is inert, so brushing the label
                         can't drop a topic. hitSlop keeps the 12px icon comfortably tappable. */}
                     <Touchable
-                      accessibilityLabel={`Remove ${t.topic_name}`}
-                      onPress={() => toggleTopic(t)}
+                      accessibilityLabel={`Remove ${s.name}`}
+                      onPress={() => toggleSyllabus(s)}
                       hitSlop={10}
                     >
                       <Icon.x size={12} color={tone.solid} />
@@ -236,10 +248,10 @@ export const TopicPickerScreen = (): JSX.Element => {
           {units.map((u, ui) => {
             const shown = shownOf(u);
             if (ql && shown.length === 0) return null;
-            const all = unitTopics(u);
+            const all = unitSyllabi(u);
             const exp = isOpen(ui);
-            const selInUnit = all.filter((t) => sel.has(t.topic_id)).length;
-            const allShownOn = shown.length > 0 && shown.every((t) => sel.has(t.topic_id));
+            const selInUnit = all.filter((s) => sel.has(s.key)).length;
+            const allShownOn = shown.length > 0 && shown.every((s) => sel.has(s.key));
             const someOn = selInUnit > 0;
             const big = all.length >= 12;
             const emptyUnit = all.length === 0; // nothing to pick → the whole tile is inert
@@ -323,13 +335,13 @@ export const TopicPickerScreen = (): JSX.Element => {
                     ) : (
                       <>
                         <View style={{ gap: 7 }}>
-                          {shown.map((t) => {
-                            const on = sel.has(t.topic_id);
+                          {shown.map((s) => {
+                            const on = sel.has(s.key);
                             return (
                               <Touchable
-                                key={t.topic_id}
-                                accessibilityLabel={t.topic_name}
-                                onPress={() => toggleTopic(t)}
+                                key={s.key}
+                                accessibilityLabel={s.name}
+                                onPress={() => toggleSyllabus(s)}
                                 style={[
                                   styles.topicRow,
                                   {
@@ -348,7 +360,7 @@ export const TopicPickerScreen = (): JSX.Element => {
                                 >
                                   {on ? <Icon.check size={12} color={inkOn(tone.solid)} /> : null}
                                 </View>
-                                <Text style={styles.topicText}>{t.topic_name}</Text>
+                                <Text style={styles.topicText}>{s.name}</Text>
                               </Touchable>
                             );
                           })}
@@ -360,8 +372,9 @@ export const TopicPickerScreen = (): JSX.Element => {
                         label={`Test whole unit · ${all.length} topics`}
                         onPress={() =>
                           setConfirm({
-                            topics: all,
+                            topics: flatten(all),
                             label: u.unit_name.split(' · ')[0] ?? u.unit_name,
+                            count: all.length,
                           })
                         }
                         disabled={emptyUnit}
@@ -389,8 +402,9 @@ export const TopicPickerScreen = (): JSX.Element => {
           }
           onPress={() =>
             setConfirm({
-              topics: [...sel.values()],
+              topics: flatten([...sel.values()]),
               label: `${count} topic${count > 1 ? 's' : ''}`,
+              count,
             })
           }
           disabled={count === 0}
@@ -406,7 +420,7 @@ export const TopicPickerScreen = (): JSX.Element => {
           mode="start"
           subjectName={params.subjectName}
           scopeLabel={confirm.label}
-          topicCount={confirm.topics.length}
+          topicCount={confirm.count}
           tone={tone}
           onCancel={() => setConfirm(null)}
           onStart={() => start(confirm.topics, confirm.label)}

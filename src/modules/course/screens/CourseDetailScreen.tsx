@@ -423,8 +423,15 @@ export const CourseDetailScreen = (): JSX.Element => {
   // both surfaces route identically (origin 'course' returns here after submit).
   const onTaskAction = (a: FacultyItem): void => {
     const isCaseStudyOpen = a.featureId === 34 && a.action === 'Open';
+    const chip = taskChip(a);
     // Graded tasks route to their results even when button_phase is absent (SGC-43).
-    const actionable = a.buttonPhase != null || isCaseStudyOpen || taskChip(a) === 'graded';
+    // A submitted/awaiting-evaluation item has NO valid action (results aren't out), so it
+    // must never navigate — even if button_phase is present — otherwise "Awaiting Results"
+    // re-opens the (already-ended) exam. Defensive: the button is hidden for these too.
+    const actionable =
+      (a.buttonPhase != null || isCaseStudyOpen || chip === 'graded') &&
+      chip !== 'submitted' &&
+      chip !== 'awaiting';
     if (!actionable) {
       showToast(a.phaseLabel || a.action);
       return;
@@ -1829,6 +1836,10 @@ const TasksTab = ({
                   // SC-14: a submitted item awaiting evaluation has no action — never
                   // show "Resume"/an action button on an "Awaiting results" card.
                   chip !== 'awaiting' &&
+                  // A submitted-but-not-yet-graded attempt has no valid action either: results
+                  // aren't out, so the button ("Awaiting Results") must NOT re-open the exam
+                  // flow. Show the "Awaiting grading" note instead (see the chip branch below).
+                  chip !== 'submitted' &&
                   // SC-051: a not-attempted item has no result to view — no button (matches web).
                   chip !== 'missed';
                 // SC-01: match the web exactly. The web renders a graded task as the

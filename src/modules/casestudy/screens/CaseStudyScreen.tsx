@@ -626,7 +626,10 @@ export const CaseStudyScreen = (): JSX.Element => {
       (!!me?.assignment_status && me.assignment_status !== 'pending') ||
       ['individual', 'ireport', 'group', 'greport', 'soloreport'].includes(phase);
     const closed = gd?.is_faculty_closed === true || headCase?.facultyClosed === true;
-    if (closed && !hasStarted) setFacultyClosedBlocked(true);
+    // A completed/graded case is closed BECAUSE faculty released results — never lock it.
+    // `alreadyEvaluated` (report/eval/rubric/completed) means a report is renderable, so the
+    // flow must resume to the report instead of the "Assessment closed" screen. (Bug #3)
+    if (closed && !hasStarted && !alreadyEvaluated) setFacultyClosedBlocked(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gd, me, headCase, phase]);
 

@@ -55,7 +55,7 @@ const TEMPLATES: Template[] = [
 ];
 
 // Join only the parts that hold a real value — drops '', whitespace and any dash-only
-// placeholder ('—', '-', '---', '– –') so the résumé preview / PDF never show blank
+// placeholder ('—', '-', '---', '– –') so the resume preview / PDF never show blank
 // lines, stray "·", "— – —", or a "---" timeline for a dateless entry.
 const joinR = (parts: (string | undefined)[], sep: string): string =>
   parts.filter((v): v is string => !!v && v.trim() !== '' && !/^[-–—\s]+$/u.test(v)).join(sep);
@@ -77,7 +77,7 @@ export const ResumeBuilder = ({
 }: {
   profile: StudentProfile;
   resumes: ResumeEntry[];
-  /** True while the résumé list is loading for the first time — show a skeleton list. */
+  /** True while the resume list is loading for the first time — show a skeleton list. */
   resumesLoading?: boolean;
   templates: { id: number; name: string; category?: string; template_key?: string }[];
   /** Save to backend (generate / draft / update); resolves the backend id + PDF url. */
@@ -134,15 +134,15 @@ export const ResumeBuilder = ({
   const [name, setName] = useState('');
   const [resumeId, setResumeId] = useState<number | null>(null);
   // The template the current `resumeId` was last saved under. If the user switches to a
-  // different template and saves, we fork a NEW résumé instead of overwriting the existing
+  // different template and saves, we fork a NEW resume instead of overwriting the existing
   // one — so each template keeps its own saved version. (BG_052)
   const [savedTpl, setSavedTpl] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  // New-résumé flow: on reaching preview we auto-generate the backend PDF (which also
+  // New-resume flow: on reaching preview we auto-generate the backend PDF (which also
   // creates the row as a DRAFT) and show it. `autoFlow` gates this so opening an EXISTING
-  // résumé keeps the in-app preview and never re-flips its saved/draft status.
-  // Init TRUE when the builder opens straight on the template step (no saved résumés yet) —
-  // that's the new-résumé flow, but startNew() (which sets autoFlow) is skipped in that case.
+  // resume keeps the in-app preview and never re-flips its saved/draft status.
+  // Init TRUE when the builder opens straight on the template step (no saved resumes yet) —
+  // that's the new-resume flow, but startNew() (which sets autoFlow) is skipped in that case.
   const [autoFlow, setAutoFlow] = useState(!resumes.length);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [pvLoading, setPvLoading] = useState(false);
@@ -150,13 +150,13 @@ export const ResumeBuilder = ({
   // Bumping this re-runs the preview generation (used by the manual Retry button).
   const [retryTick, setRetryTick] = useState(0);
   // The backend row created just to render the preview PDF. It is PROVISIONAL until the
-  // user explicitly taps Save draft / Save résumé — abandoning the preview deletes it, so
+  // user explicitly taps Save draft / Save resume — abandoning the preview deletes it, so
   // nothing is auto-saved to Drafts. A ref (not state) so back/close handlers read the
   // latest id without stale closures.
   const provisionalRef = useRef<number | null>(null);
-  // Whether the current preview is EDITING an existing résumé (vs creating a new one), and
-  // that résumé's original status. Editing regenerates the PDF but PRESERVES the status
-  // (a saved résumé stays saved) and is never provisional (never deleted on abandon).
+  // Whether the current preview is EDITING an existing resume (vs creating a new one), and
+  // that resume's original status. Editing regenerates the PDF but PRESERVES the status
+  // (a saved resume stays saved) and is never provisional (never deleted on abandon).
   const editRef = useRef<{ editing: boolean; status: 'saved' | 'draft' }>({
     editing: false,
     status: 'draft',
@@ -256,7 +256,7 @@ export const ResumeBuilder = ({
   const openExisting = (r: ResumeEntry): void => {
     setResumeId(r.resumeId ?? null);
     setName(r.name);
-    // editing an existing résumé: also load the backend template PDF at preview, but
+    // editing an existing resume: also load the backend template PDF at preview, but
     // preserve its saved/draft status and never treat it as provisional (don't delete it).
     editRef.current = { editing: true, status: r.status };
     setAutoFlow(true);
@@ -264,7 +264,7 @@ export const ResumeBuilder = ({
     setPvFailed(false);
     const t = TEMPLATES.find((x) => x.label === r.template);
     if (t) setTpl(t.k);
-    // Remember this résumé's template so re-saving with the same template updates it, but
+    // Remember this resume's template so re-saving with the same template updates it, but
     // switching templates forks a new version. (BG_052)
     setSavedTpl(t ? t.k : null);
     // Restore the saved selection (which sections + items were included).
@@ -305,7 +305,7 @@ export const ResumeBuilder = ({
     const id = r.resumeId;
     // Confirm before deleting — avoids accidental loss. (BG_056)
     showConfirm({
-      title: 'Delete résumé',
+      title: 'Delete resume',
       message: `Delete "${r.name}"? This can't be undone.`,
       confirmText: 'Delete',
       cancelText: 'Cancel',
@@ -366,18 +366,18 @@ export const ResumeBuilder = ({
     return m?.id ?? templates[0]?.id ?? 1;
   };
 
-  // Send the existing id to UPDATE the same résumé — UNLESS the template changed since it
+  // Send the existing id to UPDATE the same resume — UNLESS the template changed since it
   // was last saved, in which case omit the id so the backend creates a NEW version and the
-  // previous template's résumé is preserved. (BG_052)
+  // previous template's resume is preserved. (BG_052)
   const persistId = (): number | undefined => {
     const forkNew = resumeId != null && savedTpl != null && savedTpl !== tpl;
     return forkNew ? undefined : (resumeId ?? undefined);
   };
 
-  // New-résumé flow: reaching the preview auto-generates the backend PDF for the chosen
+  // New-resume flow: reaching the preview auto-generates the backend PDF for the chosen
   // template (Classic/Minimal). generateResume also creates the row as a DRAFT, so the
-  // résumé "goes to draft" automatically; Save then promotes it to Saved. Only regenerates
-  // when the template/selection changed. Existing résumés (autoFlow=false) keep the in-app
+  // resume "goes to draft" automatically; Save then promotes it to Saved. Only regenerates
+  // when the template/selection changed. Existing resumes (autoFlow=false) keep the in-app
   // preview and are never re-generated (so their saved/draft status is untouched).
   useEffect(() => {
     if (step !== 'preview' || !autoFlow) return;
@@ -397,9 +397,9 @@ export const ResumeBuilder = ({
           const res = await onPersist({
             resumeId: rid,
             templateId: resolveTemplateId(),
-            title: name.trim() || `${T2.label} résumé`,
+            title: name.trim() || `${T2.label} resume`,
             selection: buildSelection(),
-            // new → draft; editing → keep the résumé's original status (don't un-save it).
+            // new → draft; editing → keep the resume's original status (don't un-save it).
             draft: editRef.current.editing ? editRef.current.status === 'draft' : true,
           });
           rid = res?.resumeId ?? rid;
@@ -411,8 +411,8 @@ export const ResumeBuilder = ({
       }
       if (cancelled) return;
       if (rid != null) setResumeId(rid);
-      // Only a NEW résumé's preview row is provisional (deleted on abandon). An existing
-      // résumé being edited must never be deleted.
+      // Only a NEW resume's preview row is provisional (deleted on abandon). An existing
+      // resume being edited must never be deleted.
       if (!editRef.current.editing) provisionalRef.current = rid ?? provisionalRef.current;
       setSavedTpl(tpl);
       // Download the generated PDF to a LOCAL file and render that — react-native-pdf renders
@@ -450,9 +450,9 @@ export const ResumeBuilder = ({
 
   const persist = async (status: 'saved' | 'draft'): Promise<void> => {
     if (saving) return;
-    // a résumé must be named before it can be saved.
+    // a resume must be named before it can be saved.
     if (!name.trim()) {
-      showToast('Please name your résumé first');
+      showToast('Please name your resume first');
       return;
     }
     setSaving(true);
@@ -468,9 +468,9 @@ export const ResumeBuilder = ({
       setSavedTpl(tpl);
       // explicitly saved now (draft or final) — no longer provisional, so don't delete it.
       provisionalRef.current = null;
-      // after a successful save, return to the résumé list (toast carries the
+      // after a successful save, return to the resume list (toast carries the
       // confirmation since the inline preview message is left behind on navigation).
-      showToast(status === 'draft' ? 'Saved to drafts' : 'Résumé saved');
+      showToast(status === 'draft' ? 'Saved to drafts' : 'Resume saved');
       setStep('list');
     } catch {
       // failure already surfaced via the global error popup
@@ -530,7 +530,7 @@ export const ResumeBuilder = ({
     setStep(step === 'preview' ? 'sections' : step === 'sections' ? 'template' : 'template');
   const headSub =
     step === 'list'
-      ? 'Your résumés'
+      ? 'Your resumes'
       : step === 'template'
         ? 'Step 1 · pick a template'
         : step === 'sections'
@@ -572,7 +572,7 @@ export const ResumeBuilder = ({
               ) : null}
               <View style={{ flex: 1 }}>
                 <Text style={[styles.hTitle, serifBold(T.ink)]}>
-                  {step === 'list' ? 'My résumés' : 'Build résumé'}
+                  {step === 'list' ? 'My resumes' : 'Build resume'}
                 </Text>
                 <Text style={styles.hSub}>{headSub}</Text>
               </View>
@@ -604,12 +604,12 @@ export const ResumeBuilder = ({
               {step === 'list' ? (
                 <View style={{ gap: 12 }}>
                   <Touchable
-                    accessibilityLabel="Create a new résumé"
+                    accessibilityLabel="Create a new resume"
                     onPress={startNew}
                     style={styles.bigDashed}
                   >
                     <Icon.plus size={15} color={ORANGE.solid} />
-                    <Text style={styles.bigDashedText}>Create a new résumé</Text>
+                    <Text style={styles.bigDashedText}>Create a new resume</Text>
                   </Touchable>
                   {(['saved', 'draft'] as const).map((group) => {
                     const items = resumes.filter((r) => r.status === group);
@@ -617,7 +617,7 @@ export const ResumeBuilder = ({
                     return (
                       <View key={group}>
                         <Text style={styles.groupLabel}>
-                          {group === 'saved' ? 'Saved résumés' : 'Drafts'}
+                          {group === 'saved' ? 'Saved resumes' : 'Drafts'}
                         </Text>
                         <View style={{ gap: 9 }}>
                           {items.map((r) => (
@@ -666,7 +666,7 @@ export const ResumeBuilder = ({
                     <ResumeListSkeleton />
                   ) : resumes.length === 0 ? (
                     <Text style={styles.emptyText}>
-                      No résumés yet. Create your first one above.
+                      No resumes yet. Create your first one above.
                     </Text>
                   ) : null}
                 </View>
@@ -675,7 +675,7 @@ export const ResumeBuilder = ({
               {step === 'template' ? (
                 <>
                   <Text style={styles.help}>
-                    Swipe through templates — your résumé re-styles to match. You can change this
+                    Swipe through templates — your resume re-styles to match. You can change this
                     anytime.
                   </Text>
                   <ScrollView
@@ -844,11 +844,11 @@ export const ResumeBuilder = ({
 
               {step === 'preview' ? (
                 <>
-                  {/* New-résumé flow: show the backend-generated template PDF. */}
+                  {/* New-resume flow: show the backend-generated template PDF. */}
                   {autoFlow && pvLoading ? (
                     <View style={styles.pdfCenter}>
                       <ActivityIndicator color={AC.solid} />
-                      <Text style={styles.pdfMsg}>Generating your {T2.label} résumé…</Text>
+                      <Text style={styles.pdfMsg}>Generating your {T2.label} resume…</Text>
                     </View>
                   ) : null}
                   {autoFlow && !pvLoading && pdfUrl && !pvFailed ? (
@@ -860,7 +860,7 @@ export const ResumeBuilder = ({
                       />
                     </View>
                   ) : null}
-                  {/* Existing résumé, or a graceful fallback if the PDF couldn't load. */}
+                  {/* Existing resume, or a graceful fallback if the PDF couldn't load. */}
                   {!autoFlow || (!pvLoading && (!pdfUrl || pvFailed)) ? (
                     <>
                       {autoFlow && pvFailed ? (
@@ -997,7 +997,7 @@ export const ResumeBuilder = ({
               ) : null}
             </ScrollView>
 
-            {/* footer — hidden on the list step (the "Create a new résumé" card covers it) */}
+            {/* footer — hidden on the list step (the "Create a new resume" card covers it) */}
             {step !== 'list' ? (
               <View style={styles.footer}>
                 {step === 'template' ? (
@@ -1012,7 +1012,7 @@ export const ResumeBuilder = ({
                 ) : null}
                 {step === 'sections' ? (
                   <SolidButton
-                    label="Preview résumé"
+                    label="Preview resume"
                     tone={AC}
                     disabled={on.size === 0}
                     onPress={() => setStep('preview')}
@@ -1024,13 +1024,13 @@ export const ResumeBuilder = ({
                 {step === 'preview' ? (
                   <View style={{ gap: 9 }}>
                     {!name.trim() ? (
-                      <Text style={styles.nameReq}>Name your résumé to save (required)</Text>
+                      <Text style={styles.nameReq}>Name your resume to save (required)</Text>
                     ) : null}
                     <View style={styles.saveRowBox}>
                       <TextInput
                         value={name}
                         onChangeText={setName}
-                        placeholder="Name this résumé (e.g. SDE Internship)"
+                        placeholder="Name this resume (e.g. SDE Internship)"
                         placeholderTextColor={T.mutedSoft}
                         style={styles.nameInput}
                       />
@@ -1092,7 +1092,7 @@ const PvBlock = ({
   </View>
 );
 
-// Placeholder rows shaped like résumé list items, shown while the list loads.
+// Placeholder rows shaped like resume list items, shown while the list loads.
 const ResumeListSkeleton = (): JSX.Element => (
   <View style={{ gap: 9 }}>
     <Skeleton width={90} height={11} radius={4} color={T.surfaceAlt} style={{ marginBottom: 2 }} />
@@ -1108,7 +1108,7 @@ const ResumeListSkeleton = (): JSX.Element => (
   </View>
 );
 
-// Printed-PDF HTML, styled PER TEMPLATE so each downloaded résumé looks distinct
+// Printed-PDF HTML, styled PER TEMPLATE so each downloaded resume looks distinct
 // (the backend returns the same PDF for every template). Differences: font (serif/sans),
 // accent colour, header treatment, section-heading style, and a sidebar layout for
 // two-column. (BG_053 / BG_055)

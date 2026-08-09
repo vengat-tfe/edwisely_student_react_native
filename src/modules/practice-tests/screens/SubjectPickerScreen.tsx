@@ -19,17 +19,28 @@ import {
   MAX_QUESTIONS,
   type CsmUnits,
   type PracticeTestsStackParamList,
-  type TopicObj,
+  type SyllabusItem,
+  type SyllabusUnit,
 } from '../types';
 
 type Nav = NativeStackNavigationProp<PracticeTestsStackParamList>;
 
-export const unitTopics = (u: { syllabus_groups?: { topics?: TopicObj[] }[] }): TopicObj[] =>
-  (u.syllabus_groups ?? []).flatMap((g) => g.topics ?? []);
+/** The unit's SYLLABUS entries — one pickable row each (the UI "topics"), labelled by
+ *  `syllabus_name`, carrying their leaf topics. Groups with no topics are dropped (nothing
+ *  to practise). This is what the picker lists instead of the raw leaf topic names. (Bug #1) */
+export const unitSyllabi = (u: Pick<SyllabusUnit, 'unit_id' | 'syllabus_groups'>): SyllabusItem[] =>
+  (u.syllabus_groups ?? [])
+    .map((g, i) => ({
+      key: `${u.unit_id}:${i}`,
+      name: g.syllabus_name,
+      topics: g.topics ?? [],
+    }))
+    .filter((s) => s.topics.length > 0);
 
 const countsOf = (entry: CsmUnits | undefined): { units: number; topics: number } => {
   const units = entry?.units ?? [];
-  return { units: units.length, topics: units.reduce((a, u) => a + unitTopics(u).length, 0) };
+  // "topics" in the UI = the syllabus entries (web parity), not the raw leaf topics.
+  return { units: units.length, topics: units.reduce((a, u) => a + unitSyllabi(u).length, 0) };
 };
 
 export const SubjectPickerScreen = (): JSX.Element => {

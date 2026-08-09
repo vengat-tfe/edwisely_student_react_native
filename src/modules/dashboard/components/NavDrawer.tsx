@@ -277,7 +277,7 @@ export const NavDrawer = ({
           <View style={styles.footerLogo}>
             <Text style={styles.footerLogoText}>{BRAND_LETTER}</Text>
           </View>
-          <Text style={styles.footerText}>{APP_NAME} · v2.4</Text>
+          <Text style={styles.footerText}>{APP_NAME} · v2.0</Text>
         </View>
       </Animated.View>
     </View>
