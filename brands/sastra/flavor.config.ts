@@ -4,7 +4,7 @@ import { defineFlavor } from '@core/config/flavor';
 export const flavorConfig = defineFlavor({
   brandId: 'sastra', //College Ids of sastra : 69, 72
   collegeIds: [69, 72],
-  // collegeIds: [27, 29, 32, 36, 40, 41, 46, 64, 66, 67, 68, 69, 70, 71, 72, 73, 74, 83],
+  // collegeIds: [27, 29, 32, 36, 40, 41, 46, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 83],
   theme: {
     // Colors are SHARED from @core/theme (baseColors) — not repeated per brand.
     // This brand uses the shared palette as-is, so no overrides here.
@@ -48,7 +48,7 @@ export const flavorConfig = defineFlavor({
     'stu-curiosity-assessment',
   ],
   // NOTE: base URL is environment-driven (see @core/config/environments), not here.
-  featureFlags: { biometricLogin: true, offlineBanner: true, needAttendance: true },
+  featureFlags: { biometricLogin: true, offlineBanner: true, needAttendance: false },
   // Freshchat "Chat with us" widget id — pairs with the environment-level loader
   // src in @core/config/environments.
   freshchat: { widgetId: '43c81822-58f7-47cc-b08b-bb22a2f97e4c' },
