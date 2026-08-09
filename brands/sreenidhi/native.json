@@ -2,9 +2,16 @@
   "appName": "Sreenidhi.ai Student",
   "slug": "sreenidhi-student-v2",
   "scheme": "sreenidhistudent",
-  "version": "2.0",
-  "ios": { "bundleIdentifier": "com.edwisely.snist.collegestudent", "buildNumber": "1" },
-  "android": { "package": "snist.collegestudent.edwisely.com", "versionCode": 43 },
+  "ios": {
+    "bundleIdentifier": "com.edwisely.snist.collegestudent",
+    "buildNumber": "1",
+    "version": "2.0"
+  },
+  "android": {
+    "package": "snist.collegestudent.edwisely.com",
+    "versionCode": 43,
+    "version": "2.0"
+  },
   "assets": {
     "icon": "./assets/icon.png",
     "splashImage": "./assets/splash.png",

@@ -2,8 +2,9 @@
 import { defineFlavor } from '@core/config/flavor';
 
 export const flavorConfig = defineFlavor({
-  brandId: 'alliance', //65 extra added
-  collegeIds: [27, 29, 32, 36, 40, 41, 46, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 83],
+  brandId: 'alliance', //College Ids of alliance : 65
+  collegeIds: [65],
+  // collegeIds: [27, 29, 32, 36, 40, 41, 46, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 83],
   theme: {
     // Colors are SHARED from @core/theme (baseColors) — not repeated per brand.
     // This brand uses the shared palette as-is, so no overrides here.

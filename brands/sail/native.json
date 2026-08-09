@@ -2,9 +2,12 @@
   "appName": "SAIL Student",
   "slug": "sail-student-v2",
   "scheme": "sailstudent",
-  "version": "2.0",
-  "ios": { "bundleIdentifier": "com.edwisely.sairam.collegestudent", "buildNumber": "1" },
-  "android": { "package": "sail.collegestudent.edwisely.com", "versionCode": 41 },
+  "ios": {
+    "bundleIdentifier": "com.edwisely.sairam.collegestudent",
+    "buildNumber": "1",
+    "version": "2.0"
+  },
+  "android": { "package": "sail.collegestudent.edwisely.com", "versionCode": 41, "version": "2.0" },
   "assets": {
     "icon": "./assets/icon.png",
     "splashImage": "./assets/splash.png",
