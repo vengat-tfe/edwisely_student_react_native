@@ -4,7 +4,7 @@
   "scheme": "sastrastudent",
   "version": "2.0",
   "ios": { "bundleIdentifier": "com.sastra.collegestudent", "buildNumber": "1" },
-  "android": { "package": "sastra.collegestudent.edwisely.com", "versionCode": 12 },
+  "android": { "package": "sastra.collegestudent.edwisely.com", "versionCode": 13 },
   "assets": {
     "icon": "./assets/icon.png",
     "splashImage": "./assets/splash.png",

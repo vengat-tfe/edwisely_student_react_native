@@ -2,9 +2,9 @@
   "appName": "Alliance Student",
   "slug": "edwisely-student-v2",
   "scheme": "edwiselystudent",
-  "version": "1.0.0",
+  "version": "2.0",
   "ios": { "bundleIdentifier": "com.edwisely.alliance.collegestudent", "buildNumber": "1" },
-  "android": { "package": "stmary.collegestudent.edwisely.com", "versionCode": 1 },
+  "android": { "package": "stmary.collegestudent.edwisely.com", "versionCode": 23 },
   "assets": {
     "icon": "./assets/icon.png",
     "splashImage": "./assets/splash.png",

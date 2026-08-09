@@ -3,7 +3,8 @@ import { defineFlavor } from '@core/config/flavor';
 
 export const flavorConfig = defineFlavor({
   brandId: 'sastra', //College Ids of sastra : 69, 72
-  collegeIds: [27, 29, 32, 36, 40, 41, 46, 64, 66, 67, 68, 69, 70, 71, 72, 73, 74, 83],
+  collegeIds: [69, 72],
+  // collegeIds: [27, 29, 32, 36, 40, 41, 46, 64, 66, 67, 68, 69, 70, 71, 72, 73, 74, 83],
   theme: {
     // Colors are SHARED from @core/theme (baseColors) — not repeated per brand.
     // This brand uses the shared palette as-is, so no overrides here.

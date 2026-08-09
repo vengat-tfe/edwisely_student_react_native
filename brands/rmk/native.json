@@ -2,9 +2,9 @@
   "appName": "RMK Nextgen",
   "slug": "rmk-student-v2",
   "scheme": "rmkstudent",
-  "version": "8.8",
+  "version": "2.0",
   "ios": { "bundleIdentifier": "com.edwisely.rmk.collegestudent", "buildNumber": "1" },
-  "android": { "package": "rmk.collegestudent.edwisely.com", "versionCode": 47 },
+  "android": { "package": "rmk.collegestudent.edwisely.com", "versionCode": 48 },
   "assets": {
     "icon": "./assets/icon.png",
     "splashImage": "./assets/splash.png",
