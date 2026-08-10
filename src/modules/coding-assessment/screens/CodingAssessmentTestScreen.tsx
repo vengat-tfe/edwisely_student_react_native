@@ -32,7 +32,7 @@ import { useSelector } from 'react-redux';
 import { EmptyState, Loader, Screen, Touchable, type FacultyEndedVariant } from '@core/components';
 import { useTranslation } from '@core/i18n';
 import { useRealtimeSubscription } from '@core/realtime';
-import { showToast } from '@core/utils';
+import { logger, showToast } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
@@ -52,7 +52,6 @@ import {
   setCode,
   setCustomInput,
   setLang,
-  setRemainingSecs,
   setResult,
   setRunning,
   tick,
@@ -1037,81 +1036,88 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   // channel is a shared room, its `{student_ids}` payload must be checked against
   // our own user id before acting; unlike the student channel below, receiving it
   // here does NOT automatically mean it's about us.
-  useRealtimeSubscription<{ student_ids?: number[] }>(
+  // ACTIVITY channel (Channel 1 — the shared test room). Confirmed against
+  // HANDOFF_CODING_REALTIME.md §2/§3.2 AND live testing: `exam.duration_extended` and
+  // `exam.end_time_extended` are published HERE, not on the per-student channel below — the
+  // earlier "hedge both shapes" version listened for them on the wrong channel, so a faculty
+  // extend never reached the student without a manual refresh/reattempt.
+  useRealtimeSubscription<{
+    student_ids?: number[];
+    extra_seconds?: number;
+    new_doe?: string;
+  }>(
     { featureId: 4, scope: 'activity', activityId: Number(id) },
     {
       onEvent: (e) => {
-        if (e.type === 'exam.ended' || e.type === 'exam.force_submit') {
-          forceFacultyEnd(
-            'Your faculty ended this assessment for everyone.',
-            'timeout_submission',
-            'ended',
-          );
-        } else if (e.type === 'exam.student_removed') {
-          const ids = e.payload?.student_ids ?? [];
-          if (myUserId != null && ids.includes(myUserId)) {
-            forceFacultyEnd(
-              'Your faculty removed you from this assessment.',
-              'interrupted_submission',
-              'removed',
-            );
-          }
-        }
-      },
-      onGap: reconcile,
-    },
-  );
-
-  // PER-STUDENT channel (scope 'student' — the backend pins it to the authenticated
-  // student; no student_id needed, any event here is about us).
-  //
-  // NOTE — event-name hedge: the coding-specific doc documents `exam.duration_extended`
-  // `{extra_seconds}` and `exam.end_time_extended` `{new_doe}` as TWO separate events on
-  // the ACTIVITY channel, plus `exam.student_removed` there too. But `subjective`'s real
-  // mobile backend unified both duration changes into ONE `exam.time_updated`
-  // `{remaining_seconds}` event and moved `student_removed` to the STUDENT channel
-  // instead. Since coding's mobile contract hasn't been confirmed independently, both
-  // shapes are handled — whichever one the backend actually sends will work; the other
-  // branch is simply dead code until the real contract is confirmed. `student_removed`
-  // is handled on BOTH channels for the same reason (see the activity channel above) —
-  // here, no `student_ids` check is needed since this channel is already ours alone.
-  useRealtimeSubscription<{
-    extra_seconds?: number;
-    remaining_seconds?: number;
-    new_doe?: string;
-  }>(
-    { featureId: 4, scope: 'student', activityId: Number(id) },
-    {
-      onEvent: (e) => {
+        // [RT][coding] trace EVERY event this channel delivers — the previous bug (duration
+        // extend silently not applying) turned out to be a wrong-channel subscription, not a
+        // handler bug, and the only way to tell those apart on-device is seeing whether the
+        // event arrives at all. Grep the Metro log for "[RT][coding]" while faculty acts.
+        logger.info(`[RT][coding] activity event: ${e.type}`);
         switch (e.type) {
-          case 'exam.duration_extended': {
-            const extra = Number(e.payload?.extra_seconds);
-            if (Number.isFinite(extra) && extra > 0) dispatch(extendTimer(extra));
+          case 'exam.ended':
+          case 'exam.force_submit':
+            forceFacultyEnd(
+              'Your faculty ended this assessment for everyone.',
+              'timeout_submission',
+              'ended',
+            );
+            break;
+          case 'exam.student_removed': {
+            const ids = e.payload?.student_ids ?? [];
+            if (myUserId != null && ids.includes(myUserId)) {
+              forceFacultyEnd(
+                'Your faculty removed you from this assessment.',
+                'interrupted_submission',
+                'removed',
+              );
+            }
             break;
           }
-          case 'exam.time_updated': {
-            const rem = Number(e.payload?.remaining_seconds);
-            if (Number.isFinite(rem) && rem >= 0) dispatch(setRemainingSecs(rem));
+          case 'exam.duration_extended': {
+            const extra = Number(e.payload?.extra_seconds);
+            if (Number.isFinite(extra) && extra > 0) {
+              dispatch(extendTimer(extra));
+              // Same toast objective's ObjectiveExamScreen shows for the identical event —
+              // otherwise the countdown just silently jumps with no explanation.
+              showToast(`Your faculty extended the test by ${Math.round(extra / 60)} min.`);
+            }
             break;
           }
           case 'exam.end_time_extended':
-            // Only a `new_doe` timestamp, not a ready-to-use remaining-seconds
-            // value — simplest correct move is a silent REST resync.
+            // Only a `new_doe` timestamp, not a ready-to-use remaining-seconds value —
+            // simplest correct move is a silent REST resync.
             reconcile();
             break;
-          case 'exam.student_removed':
-            // This channel is ours → receiving it means WE were removed.
-            forceFacultyEnd(
-              'Your faculty removed you from this assessment.',
-              'interrupted_submission',
-              'removed',
-            );
-            break;
           default:
-            break; // student.detail_update etc. (faculty-monitor) → ignore
+            break; // monitor.student_update / monitor.activity (faculty-monitor) → ignore
         }
       },
-      onGap: reconcile,
+      onGap: () => {
+        logger.info('[RT][coding] activity channel gap → reconcile');
+        reconcile();
+      },
+      onError: (err) => logger.warn('[RT][coding] activity channel error', err),
+    },
+  );
+
+  // PER-STUDENT channel (Channel 2, scope 'student' — the backend pins it to the
+  // authenticated student; no student_id needed, any event here is about us). Per the doc,
+  // this channel currently only carries `exam.state_changed` (reopen) for coding — nothing
+  // else is expected here yet, so anything else is ignored rather than assumed.
+  useRealtimeSubscription<Record<string, unknown>>(
+    { featureId: 4, scope: 'student', activityId: Number(id) },
+    {
+      onEvent: (e) => {
+        logger.info(`[RT][coding] student event: ${e.type}`);
+        // No handled event types yet (see HANDOFF_CODING_REALTIME.md §3.2 Channel 2) —
+        // reconcile so an unrecognized event still can't leave us silently stale.
+        reconcile();
+      },
+      onGap: () => {
+        logger.info('[RT][coding] student channel gap → reconcile');
+        reconcile();
+      },
     },
   );
 
@@ -1392,7 +1398,18 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   })();
 
   return (
-    <ExamSessionGuard examId={id} candidateId={String(session.numericTestId)} config={{}}>
+    // Kiosk (app-pin / screen-pin) is what actually forces the app fullscreen and blocks
+    // leaving it — it must engage ONLY when this test LOCKS the app to itself
+    // (proctoring_config.lock_tab), same rule as subjective/objective. `config={{}}` here
+    // left `disableKiosk` unset (falsy), so kiosk engaged on EVERY test regardless of mode —
+    // which is why open_book still forced fullscreen. `parseProctoringConfig` already forces
+    // `lockTab` false whenever mode is open_book, so this alone fixes it for that mode; it also
+    // keeps working correctly for a standard/monitored test that legitimately sets lock_tab.
+    <ExamSessionGuard
+      examId={id}
+      candidateId={String(session.numericTestId)}
+      config={{ disableKiosk: !test.proctoringConfig?.lockTab }}
+    >
       <SafeAreaView style={testStyles.root} edges={['top', 'bottom']}>
         <ExamBanner
           testId={session.numericTestId}

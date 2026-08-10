@@ -76,12 +76,19 @@ function parseProctoringConfig(
   raw: TestDetailsData['proctoring_config'],
 ): ProctoringConfig | undefined {
   if (!raw) return undefined;
+  const openBook = (raw.mode ?? '').toLowerCase() === 'open_book';
+  // OPEN BOOK is unconditionally the most relaxed mode — no kiosk lock, no forced fullscreen —
+  // regardless of what force_fullscreen/lock_tab the backend sends (verified inconsistent: a
+  // real open_book response had disable_tab_switch=true but force_fullscreen/lock_tab left at
+  // their default 0, and the guard wasn't reading either anyway — see
+  // CodingAssessmentTestScreen's ExamSessionGuard config). Same override subjective's
+  // buildExam() applies for the identical reason.
   return {
     mode: raw.mode,
     disableCopyPaste: !!raw.disable_copy_paste,
     disableTabSwitch: !!raw.disable_tab_switch,
-    forceFullscreen: !!raw.force_fullscreen,
-    lockTab: !!raw.lock_tab,
+    forceFullscreen: !openBook && !!raw.force_fullscreen,
+    lockTab: !openBook && !!raw.lock_tab,
     tabSwitchThreshold: raw.tab_switch_threshold,
     webcamSnapshots: !!raw.webcam_snapshots,
   };

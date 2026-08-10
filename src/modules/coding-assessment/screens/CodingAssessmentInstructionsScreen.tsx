@@ -1,11 +1,12 @@
 // Test overview: stats, problem list, instructions, agree checkbox, start CTA.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
+import { env } from '@core/config/env';
 import { useTranslation } from '@core/i18n';
 import { showAlert, showToast } from '@core/utils';
 import { useAppDispatch } from '@store/hooks';
@@ -39,23 +40,23 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
   const [preflightFailures, setPreflightFailures] = useState<PreFlightFailure[]>([]);
   const [loadingProblems, setLoadingProblems] = useState(false);
 
-  // Re-fetch getTestDetails + getTestProblems every time this screen regains focus for
-  // an id it's ALREADY seen — e.g. tapping "Start Test"/"Resume Test" on Activity Wall
-  // again for the same activity — so a fresh real re-entry never shows a stale cached
-  // attempt. Tracked by id, NOT a one-time boolean: React Navigation reuses this same
-  // screen instance across different tests (new params, no remount), so a plain
-  // "first focus ever" flag would treat every OTHER test's genuine first visit as a
-  // re-entry and invalidate immediately — which, since getTestDetails itself registers
-  // a start server-side, flipped already_started to true before the student had even
-  // read the instructions. The Test/Result/ResultProblem screens never invalidate this
-  // key themselves, so going Instructions → Test doesn't re-trigger it either way.
-  const lastSeenId = useRef<string | null>(null);
+  // Re-fetch getTestDetails + getTestProblems every time this screen regains focus for an
+  // id it's ALREADY fetched before — e.g. tapping "Start Test"/"Resume Test" on Activity Wall
+  // again for the same activity after a faculty change (extended duration/end-time) — so a
+  // real re-entry never shows stale cached data (e.g. the OLD duration).
+  //
+  // "Already fetched before" is read off the QUERY CACHE, not a per-mount ref: React
+  // Navigation unmounts/remounts this screen on every Activity Wall → Instructions
+  // navigation, so a component-local ref can't tell "genuine first-ever visit" apart from
+  // "returning after leaving and coming back" — both look like a fresh mount. The cache,
+  // however, persists across that remount: no cached data yet ⇒ this id's getTestDetails
+  // has never actually been called ⇒ skip (the query's own initial fetch covers it, and
+  // getTestDetails counts toward the student's attempt limit server-side, so a genuine
+  // first-ever visit must NOT double-call it); cached data already present ⇒ some earlier
+  // visit already fetched it ⇒ invalidate so this focus gets current data.
   useFocusEffect(
     useCallback(() => {
-      if (lastSeenId.current !== id) {
-        lastSeenId.current = id;
-        return;
-      }
+      if (qc.getQueryData(codingAssessmentKeys.detail(id)) === undefined) return;
       void qc.invalidateQueries({ queryKey: codingAssessmentKeys.detail(id) });
     }, [qc, id]),
   );
@@ -116,6 +117,15 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
       return;
     }
     setLoadingProblems(false);
+    // ⚠️ ENV: pre-flight is skipped entirely on staging (APP_ENV=staging) so QA/testing can run
+    // this module on an emulator — the library's EMULATOR_DETECTED / no-secure-lock / Device
+    // Admin failures otherwise block entry outright on every emulator, staging or not. Real
+    // devices are unaffected either way. Production always runs the full check below — this
+    // branch must never widen to include it.
+    if (env.appEnv !== 'production') {
+      doStart(problems);
+      return;
+    }
     // Always run pre-flight so device requirements + permissions are satisfied BEFORE entering the
     // exam screen (entering first and discovering a missing permission is bad UX). The library
     // itself relaxes ONLY the USB-debugging / developer-options / ADB checks in dev builds

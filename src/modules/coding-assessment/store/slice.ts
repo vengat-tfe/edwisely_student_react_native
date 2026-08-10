@@ -73,11 +73,6 @@ const slice = createSlice({
     extendTimer: (state, action: PayloadAction<number>) => {
       if (state.session) state.session.secs = Math.max(0, state.session.secs + action.payload);
     },
-    // Faculty "set end time" over realtime, when the backend sends the student's
-    // new ABSOLUTE remaining seconds directly rather than a delta.
-    setRemainingSecs: (state, action: PayloadAction<number>) => {
-      if (state.session) state.session.secs = Math.max(0, action.payload);
-    },
     setRunning: (state, action: PayloadAction<'run' | 'submit' | 'custom' | null>) => {
       if (state.session) state.session.runningMode = action.payload;
     },
@@ -115,7 +110,6 @@ export const {
   clearSession,
   tick,
   extendTimer,
-  setRemainingSecs,
   setRunning,
   setLang,
   setCode,
