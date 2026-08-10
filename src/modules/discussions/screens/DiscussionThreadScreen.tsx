@@ -29,7 +29,7 @@ import { ApiError } from '@core/api';
 import { Loader, Touchable } from '@core/components';
 import { useTranslation } from '@core/i18n';
 import { useRealtimeSubscription } from '@core/realtime';
-import { showConfirm, showToast, withLoader } from '@core/utils';
+import { showAlert, showConfirm, showToast, withLoader } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 import { useQueryClient } from '@tanstack/react-query';
@@ -161,6 +161,8 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   // S19: @-mention picker. `mentioned` records members picked from the sheet so the
   // send can carry `mentions` (a typed "@" with no pick stays plain text).
   const [mentionOpen, setMentionOpen] = useState(false);
+  // DISC_024: keyboard visibility drives the composer's bottom padding (see effect below).
+  const [kbVisible, setKbVisible] = useState(false);
   const [mentioned, setMentioned] = useState<Member[]>([]);
   // Controlled ONLY for the frame that prefills an edit — a permanently controlled
   // selection would fight the user's own caret moves (mirrors Faculty's Composer).
@@ -188,6 +190,9 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   const [archived, setArchived] = useState(false);
   // S7: the signed-in student was removed from this channel while viewing it.
   const [removed, setRemoved] = useState(false);
+  // DISC_027: guard so the "Removed from Channel" alert shows exactly once, even though
+  // several queries (detail/messages/files) report the removal at nearly the same time.
+  const removalAlertedRef = useRef(false);
   // S10: the last "load earlier" request failed (offer a retry).
   const [olderError, setOlderError] = useState(false);
 
@@ -287,10 +292,20 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   useEffect(() => {
     nestLockRef.current.clear();
     setRemoved(false);
+    removalAlertedRef.current = false;
     setOlderError(false);
     setMentioned([]);
     setMentionOpen(false);
   }, [channelId]);
+
+  // DISC_027: removal is signalled by whichever comes first — the realtime `channel.removed`
+  // event or a detail/messages/files 403/404 (whose generic popups are now suppressed via
+  // `silentKinds`). Show ONE tailored alert the moment `removed` flips true.
+  useEffect(() => {
+    if (!removed || removalAlertedRef.current) return;
+    removalAlertedRef.current = true;
+    showAlert(t('discussions.removedAlertBody'), undefined, t('discussions.removedAlertTitle'));
+  }, [removed, t]);
 
   // S7: getChannelDetail 404s / forbids once you're no longer a member — treat that
   // as "removed" so the composer + per-message React/Reply are hidden and a banner
@@ -634,6 +649,13 @@ export const DiscussionThreadScreen = (): JSX.Element => {
 
     const clientMsgId = nextClientId();
     const tempId = nextTempId();
+    // DISC_020: show the delivery tick the moment the message is sent instead of only
+    // after leaving and reopening the chat. `totalRecipients` = every member but me;
+    // `readBy: 0` renders the grey double-tick + "0/N read" right away — it turns teal
+    // and counts up once reads land (thread refetch). Falls back to time-only if the
+    // channel detail hasn't loaded (the send guard above already waits for it, so in
+    // practice it's always present).
+    const recipientTotal = detailQ.data != null ? Math.max(0, detailQ.data.memberCount - 1) : null;
     const optimistic: Message = {
       id: tempId,
       clientMsgId,
@@ -664,8 +686,8 @@ export const DiscussionThreadScreen = (): JSX.Element => {
       attachments,
       reactions: [],
       isOwn: true,
-      readBy: null,
-      totalRecipients: null,
+      readBy: recipientTotal != null ? 0 : null,
+      totalRecipients: recipientTotal,
       pending: true,
     };
     setMessages((ms) => [...ms, optimistic]);
@@ -711,6 +733,7 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     pendingFiles,
     initialQ.isPending,
     detailQ.isPending,
+    detailQ.data,
     archived,
     editing,
     submitEdit,
@@ -887,6 +910,23 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     return () => sub.remove();
   }, []);
 
+  // DISC_024: the composer keeps a safe-area bottom inset so it clears the home
+  // indicator when the keyboard is DOWN. With the keyboard UP, KeyboardAvoidingView
+  // already lifts the bar to sit on the keyboard, so that inset only opens a big gap
+  // between the input and the keyboard — drop it then so the gap below the input
+  // matches the padding above it. iOS `will*` events animate in step with the keyboard
+  // (smooth); Android fires `did*` reliably.
+  useEffect(() => {
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = KeyboardEvents.addListener(showEvt, () => setKbVisible(true));
+    const hideSub = KeyboardEvents.addListener(hideEvt, () => setKbVisible(false));
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
+
   // Threaded view (prototype): a reply nests under its parent when that parent is a LOADED
   // TOP-LEVEL message (1 level deep); nested replies are pulled OUT of the main flow and
   // shown indented under the parent (expand/collapse). Anything else stays in the flow.
@@ -957,6 +997,13 @@ export const DiscussionThreadScreen = (): JSX.Element => {
 
   // ── derived header/display ────────────────────────────────────────────────────
   const detail = detailQ.data;
+  // DISC_027 follow-up: a "not a member" load failure (removed / forbidden / notFound)
+  // isn't retryable — retrying just 403/404s again. Hide Retry for it (the removed banner
+  // + one-time alert already explain the state); genuine load errors keep Retry.
+  const notAMember =
+    removed ||
+    (initialQ.error instanceof ApiError &&
+      (initialQ.error.kind === 'forbidden' || initialQ.error.kind === 'notFound'));
   // Roster names drive "@Name" highlighting in bubbles (getMessages returns no mentions).
   const mentionNames = useMemo(() => (detail?.members ?? []).map((mem) => mem.name), [detail]);
   const kind = detail?.kind ?? 'course';
@@ -1075,13 +1122,15 @@ export const DiscussionThreadScreen = (): JSX.Element => {
                 ? initialQ.error.details
                 : t('discussions.loadErrorBody')}
             </Text>
-            <Touchable
-              accessibilityLabel={t('discussions.retry')}
-              onPress={() => void initialQ.refetch()}
-              style={styles.retryBtn}
-            >
-              <Text style={styles.retryText}>{t('discussions.retry')}</Text>
-            </Touchable>
+            {!notAMember ? (
+              <Touchable
+                accessibilityLabel={t('discussions.retry')}
+                onPress={() => void initialQ.refetch()}
+                style={styles.retryBtn}
+              >
+                <Text style={styles.retryText}>{t('discussions.retry')}</Text>
+              </Touchable>
+            ) : null}
           </View>
         ) : (
           <ScrollView
@@ -1189,7 +1238,14 @@ export const DiscussionThreadScreen = (): JSX.Element => {
             <Text style={styles.readOnlyText}>{t('discussions.archivedBanner')}</Text>
           </View>
         ) : (
-          <View style={[styles.composerWrap, { paddingBottom: insets.bottom + 10 }]}>
+          <View
+            style={[
+              styles.composerWrap,
+              // DISC_024: keyboard up → match the 8px padding above the input; keyboard
+              // down → keep the safe-area inset so the bar clears the home indicator.
+              { paddingBottom: kbVisible ? 8 : insets.bottom + 10 },
+            ]}
+          >
             {/* reply / edit banner */}
             {replyTarget || editing ? (
               <View style={styles.contextBar}>
@@ -1344,7 +1400,12 @@ export const DiscussionThreadScreen = (): JSX.Element => {
         visible={mentionOpen}
         members={detail?.members ?? []}
         onPick={pickMention}
-        onClose={() => setMentionOpen(false)}
+        onClose={() => {
+          // DISC_019: cancelling returns control to the composer — refocus it so the
+          // keyboard rises as the sheet slides away (a smooth hand-off, no dead state).
+          setMentionOpen(false);
+          requestAnimationFrame(() => inputRef.current?.focus());
+        }}
       />
 
       <AttachmentPreview attachment={previewAtt} onClose={() => setPreviewAtt(null)} />

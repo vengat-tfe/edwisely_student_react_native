@@ -30,6 +30,7 @@ export const PracticePlayer = ({
   csmId,
   topics,
   title,
+  resumeId,
   tone,
   insets,
   onClose,
@@ -38,6 +39,9 @@ export const PracticePlayer = ({
   /** Topics to seed startTest (from a recommendation). */
   topics: AdaptiveTopic[];
   title: string;
+  /** Set → continue this exact in-progress test (skip startTest, go straight to
+   * getNextQuestion) instead of starting a new one over the same topics. */
+  resumeId?: number;
   tone: Tone;
   insets: EdgeInsets;
   /** completed = a test was started (parent should refetch practice tests). */
@@ -62,11 +66,13 @@ export const PracticePlayer = ({
   const fail = useCallback(
     (e: unknown): void => {
       if (isOfflineError(e)) {
-        // SC-18: the network dropped mid-test. Previously we exited silently, so the
-        // student saw the test vanish with no explanation. Tell them clearly. Answers
-        // already submitted this set are logged server-side; the adaptive engine has no
-        // resume endpoint, so re-entry starts a fresh set (full progress-resume needs
-        // backend support — see API dependency).
+        // The network dropped mid-test. Previously we exited silently, so the student
+        // saw the test vanish with no explanation. Tell them clearly. Answers already
+        // submitted this set are logged server-side against this practice_id, so the
+        // test now sits in "in progress" — reopening it from the Practice tab's Resume
+        // button continues from the next unanswered question (see the mount effect
+        // below); only an immediate in-app retry from this exact dropped session can't
+        // resume without leaving and re-entering.
         showAlert('Connection lost — check your internet and try again.');
         onClose(startedRef.current);
         return;
@@ -112,13 +118,21 @@ export const PracticePlayer = ({
       .catch(fail);
   }, [endTest, fail]);
 
-  // Start the test on mount.
+  // Start (or resume) the test on mount.
   useEffect(() => {
     if (!ensureOnline()) {
       onClose(false);
       return;
     }
     setPhase('starting');
+    if (resumeId != null) {
+      // Continue the existing in-progress test — getNextQuestion picks up wherever
+      // the student left off (question N+1), so skip startTest entirely.
+      practiceIdRef.current = resumeId;
+      startedRef.current = true;
+      loadNext();
+      return;
+    }
     adaptiveApi
       .start(csmId, topics)
       .then((s) => {

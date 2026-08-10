@@ -147,6 +147,16 @@ const safeMap = <T>(label: string, fn: () => T): T => {
   }
 };
 
+// `attempts` is a string that's either a positive integer ("1", "2", …) or the literal
+// "unlimited". Unlimited → Infinity so `canReenter` (attempts − opens > 0) is always true;
+// any other value coerces to a number, falling back to 1 (Number("unlimited") would be NaN).
+const parseAttempts = (raw: string | undefined): number =>
+  String(raw ?? '')
+    .trim()
+    .toLowerCase() === 'unlimited'
+    ? Infinity
+    : Number(raw ?? 1) || 1;
+
 // ── mappers (null-safe) ──────────────────────────────────────────────────────
 const mapDetails = (d: ObjDetailsDTO): ObjTestVM => ({
   testId: d?.test_id ?? 0,
@@ -158,7 +168,7 @@ const mapDetails = (d: ObjDetailsDTO): ObjTestVM => ({
   remainingSec: d?.remaining_test_duration ?? d?.effective_timelimit ?? 0,
   totalMarks: d?.total_marks ?? 0,
   totalQuestions: d?.total_questions ?? 0,
-  attempts: Number(d?.attempts ?? 1) || 1,
+  attempts: parseAttempts(d?.attempts),
   openedCount: d?.opened_count ?? 0,
   testStatus: d?.test_status ?? '',
   studentStatus: d?.student_status ?? '',
@@ -301,6 +311,9 @@ const mapResults = (d: ObjResultsDTO): ObjResultVM => {
     topic: q?.section_name ?? '',
     bloom: q?.blooms_label ?? '',
     sol: q?.solution ?? '',
+    // Actual awarded mark (server value) → the review row's +X / −Y tag. Skipped rows carry 0 but
+    // render "Skipped" instead (status is null there).
+    marksScored: q?.answer_status === -1 ? null : (q?.marks_scored ?? null),
   }));
   const answers: (number | null)[] = qs.map((q) => {
     if (q?.answer_status === -1) return null;
@@ -386,7 +399,9 @@ const mapResults = (d: ObjResultsDTO): ObjResultVM => {
       name: s?.name ?? '',
       total: s?.total ?? 0,
       correct: s?.correct ?? 0,
-      pct: Math.round(s?.pct ?? 0),
+      // Keep up to 2 decimals so a fractional section score shows its decimals (e.g. 2.5%) instead
+      // of rounding to a whole number; a whole result stays "50%" (no trailing 0).
+      pct: Math.round((s?.pct ?? 0) * 100) / 100,
     })),
     byTopic,
     // Sort by cognitive level (Remember→Create) so the tab reads in pedagogical order,

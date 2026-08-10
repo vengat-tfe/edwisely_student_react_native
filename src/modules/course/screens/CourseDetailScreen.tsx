@@ -15,24 +15,17 @@ import { isOfflineError } from '@core/api';
 import { EmptyState, Loader, Touchable } from '@core/components';
 import { useFeature } from '@core/hooks';
 import { storage } from '@core/storage';
-import {
-  ensureOnline,
-  hideLoader,
-  showAlert,
-  showLoader,
-  showToast,
-  withLoader,
-} from '@core/utils';
+import { ensureOnline, hideLoader, showAlert, showLoader, showToast } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
-import { markSeenResults, type FacultyItem, type WallPageResult } from '@modules/activitywall';
+import { markSeenResults, type FacultyItem } from '@modules/activitywall';
 import { catchupApi, catchupKeys } from '@modules/catchup';
-import { plannerApi, type BucketHint } from '@modules/planner';
 
 import {
   Avatar,
   Bar,
   CourseDetailSkeleton,
   DeckViewer,
+  GhostButton,
   GradientBg,
   Icon,
   LeaderboardSheet,
@@ -43,12 +36,12 @@ import {
   SolidButton,
   SubHead,
   SyllabusDrawer,
-  DeadlineChooser,
 } from '../components';
 import type { IconProps } from '../Icons';
 import { featureMeta, reasonMeta, spotlightIcon, TASK_STATUS, type TaskChipKey } from '../uiMaps';
 import {
   COURSE_TONES,
+  fmtPct,
   FONTS,
   gradeColor,
   inkOn,
@@ -62,10 +55,10 @@ import {
 import { courseApi } from '../services/courseApi';
 import {
   courseKeys,
+  type CourseTasksPage,
   useCourseAnalytics,
   useCourseOverview,
   useCourseTasks,
-  usePlannedKeys,
   usePracticeTests,
   useStudyContent,
   useTrackCardProgress,
@@ -202,7 +195,12 @@ interface DeckOpen {
   startCardId?: number | null;
 }
 
-type RootNav = { navigate: (name: string, params?: unknown) => void } | undefined;
+type RootNav =
+  | {
+      navigate: (name: string, params?: unknown) => void;
+      push: (name: string, params?: unknown) => void;
+    }
+  | undefined;
 
 export const CourseDetailScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
@@ -233,7 +231,6 @@ export const CourseDetailScreen = (): JSX.Element => {
   const { data: study, isLoading: studyLoading } = useStudyContent(ref, tab === 'study');
   const { data: practice, isLoading: practiceLoading } = usePracticeTests(ref, tab === 'practice');
   const tasksQuery = useCourseTasks(csmId, profile?.semester);
-  const plannedQuery = usePlannedKeys();
   const trackCard = useTrackCardProgress();
 
   const heroFaculty = params.faculty ?? overview?.faculty_details?.faculty_name ?? '';
@@ -241,15 +238,15 @@ export const CourseDetailScreen = (): JSX.Element => {
   const [material, setMaterial] = useState<CoMaterial | null>(null);
   const [lbOpen, setLbOpen] = useState(false);
   const [syllabusOpen, setSyllabusOpen] = useState(false);
-  const [practiceRun, setPracticeRun] = useState<{ topics: AdaptiveTopic[]; title: string } | null>(
-    null,
-  );
+  const [practiceRun, setPracticeRun] = useState<{
+    topics: AdaptiveTopic[];
+    title: string;
+    /** Set → continue this exact in-progress test instead of starting a new one. */
+    resumeId?: number;
+  } | null>(null);
   // Study selection is the unit_id ('materials' for the materials panel). null until
   // data arrives → resolved to the where-you-left unit, else the first unit.
   const [studySel, setStudySel] = useState<number | 'materials' | null>(null);
-  // Session-local "just planned" set (instant ✓); persistent ✓ comes from plannedKeys.
-  const [plan, setPlan] = useState<Set<number>>(new Set());
-  const [planPick, setPlanPick] = useState<string | null>(null);
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
   const scrollRef = useRef<ScrollView>(null);
   // Set when navigating INTO an activity — on refocus the tasks silently refresh.
@@ -284,10 +281,6 @@ export const CourseDetailScreen = (): JSX.Element => {
   const selUnitId: number | 'materials' | null = studySel ?? 'materials';
   // Prefetch the where-you-left unit so "Continue where you left off" opens instantly.
   useUnitStudyContent(ref, resumeUnitId);
-
-  const plannedKeys = useMemo(() => new Set(plannedQuery.data ?? []), [plannedQuery.data]);
-  const isPlanned = (a: FacultyItem): boolean =>
-    plan.has(a.activityId) || plannedKeys.has(`${a.featureId}:${a.activityId}`);
 
   useFocusEffect(
     useCallback(() => {
@@ -437,16 +430,33 @@ export const CourseDetailScreen = (): JSX.Element => {
       return;
     }
     openedActivityRef.current = true;
-    // Route to results when the task is graded — either the backend button_phase says
-    // so, or results are released (guards a stale resume button_phase on a graded task,
-    // matching the "View Results" CTA — SGC-43; released-but-unattempted still views results).
-    const viewResults = a.buttonPhase === 'view_results' || Boolean(a.resultsReleased);
+    // Route to results when the task is graded — either the backend button_phase says so, or
+    // results are released AND the student actually submitted (guards a stale resume
+    // button_phase on an already-submitted+graded attempt, matching the "View Results" CTA —
+    // see taskChip above for the full reasoning). resultsReleased alone is cohort-level, not
+    // proof of this student's own status, so on its own it must never win: it would otherwise
+    // route a still-in-progress "Resume" tap, or a genuinely unattempted item, into a results
+    // view instead of the real action (and wrongly mark results as seen for either case).
+    const viewResults =
+      a.statusPill !== 'missed' &&
+      (a.buttonPhase === 'view_results' || Boolean(a.resultsReleased && a.submitted));
     const parent = navigation.getParent() as RootNav;
     if (viewResults) void markSeenResults(a.activityId, a.featureId).catch(() => {});
     if (a.featureId === 2 || a.featureId === 10) {
-      // Live Interactive Teaching (2 = live lesson/assessment, 10 = live survey). The wall payload
-      // now carries the session `code`, so we deep-link straight into THAT session (JoinSession
-      // auto-joins with it); without a code it falls back to the manual code/QR entry.
+      // Live Interactive Teaching (2 = live lesson/assessment, 10 = live survey). A completed
+      // assessment (feature 2) with view_results deep-links straight to the standalone results
+      // screen — the session is over, so there's nothing to join. Survey (10) has no results
+      // view, so it always falls through to the join flow below (matches WallScreen.tsx).
+      if (viewResults && a.featureId === 2) {
+        parent?.navigate('live-interactive-teaching', {
+          screen: 'LessonResult',
+          params: { testId: a.activityId, title: a.title },
+        });
+        return;
+      }
+      // The wall payload now carries the session `code`, so we deep-link straight into THAT
+      // session (JoinSession auto-joins with it); without a code it falls back to the manual
+      // code/QR entry.
       parent?.navigate('live-interactive-teaching', {
         screen: 'JoinSession',
         params: a.code ? { code: a.code } : undefined,
@@ -536,71 +546,6 @@ export const CourseDetailScreen = (): JSX.Element => {
     showToast(`${a.type} isn't available in the app yet`);
   };
 
-  // DeadlineChooser → planner {dueDatetime, bucketHint} (IST-local, no Z, 23:59).
-  const planDeadline = (
-    label: string,
-    picked?: Date,
-  ): { dueISO: string | null; bucketHint: BucketHint } => {
-    const now = new Date();
-    const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const iso = (d: Date): string =>
-      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-        d.getDate(),
-      ).padStart(2, '0')}T23:59`;
-    const dow = today0.getDay();
-    const daysToSun = dow === 0 ? 0 : 7 - dow;
-    if (label === 'Today') return { dueISO: iso(today0), bucketHint: 'today' };
-    if (label === 'Tomorrow') {
-      const d = new Date(today0);
-      d.setDate(d.getDate() + 1);
-      return { dueISO: iso(d), bucketHint: 'tomorrow' };
-    }
-    if (label === 'This weekend') {
-      const d = new Date(today0);
-      d.setDate(d.getDate() + daysToSun);
-      return { dueISO: iso(d), bucketHint: 'this_week' };
-    }
-    if (picked) {
-      const d = new Date(picked.getFullYear(), picked.getMonth(), picked.getDate());
-      const diff = Math.round((d.getTime() - today0.getTime()) / 86400000);
-      const bucketHint: BucketHint =
-        diff <= 0 ? 'today' : diff === 1 ? 'tomorrow' : diff <= daysToSun ? 'this_week' : 'later';
-      return { dueISO: iso(d), bucketHint };
-    }
-    return { dueISO: null, bucketHint: 'today' };
-  };
-
-  // Persist the activity to My Planner (backend links it via activity_type/activity_id).
-  const addToPlan = (a: FacultyItem, label: string, picked?: Date): void => {
-    if (isPlanned(a)) return;
-    if (!ensureOnline()) return;
-    const { dueISO, bucketHint } = planDeadline(label, picked);
-    void withLoader('Adding…', () =>
-      plannerApi.insertTask({
-        title: a.title.slice(0, 250),
-        dueDatetime: dueISO,
-        timeOfDay: null,
-        bucketHint,
-        activityType: a.featureId,
-        activityId: a.activityId,
-      }),
-    )
-      .then((res) => {
-        setPlan((p) => new Set(p).add(a.activityId));
-        void qc.invalidateQueries({ queryKey: courseKeys.planned });
-        // The Home `tasks_due` KPI (Quick stats' "Due this week") counts this task too — silently
-        // refresh it here rather than relying on ROUTE_SECTION's return-to-Home refetch, which
-        // only covers going back to Home immediately (else the count stays stale until restart).
-        void qc.invalidateQueries({ queryKey: ['dashboard', 'section', 'stats'] });
-        void qc.invalidateQueries({ queryKey: ['dashboard', 'section', 'my_planner'] });
-        showToast(res.message || 'Added to your plan');
-      })
-      .catch((e: unknown) => {
-        if (isOfflineError(e)) return;
-        showAlert('Could not add to your plan. Please try again.');
-      });
-  };
-
   // Card telemetry (feeds where_u_left + reading progress). Best-effort, but we keep the
   // LAST card's POST promise so onDeckClose can refetch AFTER it lands, instead of the
   // refetch racing a fire-and-forget POST and missing the just-read card (MOB_014/022/025).
@@ -638,19 +583,42 @@ export const CourseDetailScreen = (): JSX.Element => {
 
   // Open the adaptive practice player for the given topics (from a recommendation /
   // a completed test's "practice again").
-  const startPractice = (topics: AdaptiveTopic[], title: string): void => {
+  const startPractice = (topics: AdaptiveTopic[], title: string, resumeId?: number): void => {
     if (!topics.length) {
       showToast('No topics available to practice yet.');
       return;
     }
     if (!ensureOnline()) return;
-    setPracticeRun({ topics, title });
+    setPracticeRun({ topics, title, resumeId });
+  };
+
+  // "View results" on a completed practice test — the practice-tests module already has the
+  // full results screen (TestRunner boots straight to its 'results' phase for a completed
+  // practiceId, backed by getQuizAnalysis), so deep-link there instead of building another one.
+  // push (not navigate): every top-level module shares ONE root stack, so if practice-tests is
+  // already in history (e.g. the Home "Quizzes" quick action), navigate() would pop back to
+  // THAT old entry instead of opening a new one — Back would then skip Course and land on
+  // whatever came before it (often Home). push always adds a fresh entry on top of Course.
+  const viewPracticeResults = (qz: PracticeVM): void => {
+    if (!ensureOnline()) return;
+    const parent = navigation.getParent() as RootNav;
+    parent?.push('practice-tests', {
+      screen: 'TestRunner',
+      params: {
+        practiceId: Number(qz.id),
+        csm: csmId,
+        subjectName: params.name,
+        scopeLabel: qz.scope,
+        topics: qz.topics,
+        totalQuestions: qz.total,
+      },
+    });
   };
 
   // Tasks badge = the backend's per-subject activity count (matches web). getActivityWall
   // returns `counts.subjects: [{ id: college_subject_mapping_id, count }]`; pick this course's
   // csmId. (The page is scoped to one subject, so only that row's count is shown.)
-  const taskCount = tasksQuery.data?.counts.subjects.find((s) => s.id === csmId)?.count ?? 0;
+  const taskCount = tasksQuery.tasks?.counts.subjects.find((s) => s.id === csmId)?.count ?? 0;
   const TABS: { k: TabKey; label: string; icon: ComponentType<IconProps>; badge?: number }[] = [
     { k: 'overview', label: 'Overview', icon: Icon.home },
     { k: 'study', label: 'Study', icon: Icon.book },
@@ -789,13 +757,12 @@ export const CourseDetailScreen = (): JSX.Element => {
           <TasksTab
             tone={tone}
             status={status}
-            tasks={tasksQuery.data}
+            tasks={tasksQuery.tasks}
             tasksLoading={tasksQuery.isPending}
-            isPlanned={isPlanned}
-            planPick={planPick}
-            setPlanPick={setPlanPick}
+            hasMoreTasks={tasksQuery.hasNextPage}
+            loadingMoreTasks={tasksQuery.isFetchingNextPage}
+            onLoadMoreTasks={tasksQuery.fetchNextPage}
             onAction={onTaskAction}
-            onPlan={addToPlan}
           />
         ) : null}
         {tab === 'practice' ? (
@@ -807,6 +774,7 @@ export const CourseDetailScreen = (): JSX.Element => {
             loading={practiceLoading}
             rank={analytics?.leaderboard?.you_rank ?? 0}
             onStartPractice={startPractice}
+            onViewResults={viewPracticeResults}
             openLb={() => setLbOpen(true)}
           />
         ) : null}
@@ -848,6 +816,7 @@ export const CourseDetailScreen = (): JSX.Element => {
           csmId={csmId}
           topics={practiceRun.topics}
           title={practiceRun.title}
+          resumeId={practiceRun.resumeId}
           tone={tone}
           insets={insets}
           onClose={(completed) => {
@@ -1687,7 +1656,12 @@ const StudyTab = ({
 // student_phase/results drive the chip, button_phase drives the action (routing
 // mirrors the Activity Wall so both surfaces behave identically).
 const taskChip = (a: FacultyItem): TaskChipKey => {
-  // SC-037/SC-051: the web app shows "Not Attempted" (red, no result to view) EXACTLY when the
+  // student_status_pill is the backend's own authoritative status (see FacultyItem.statusPill) —
+  // student_phase/button_phase can leak 'view_results'/'view_test_disabled' for an item the
+  // student genuinely never attempted (e.g. a Case Study they never selected), so trust the pill
+  // over those before anything else below.
+  if (a.statusPill === 'missed') return 'missed';
+  // the web app shows "Not Attempted" (red, no result to view) EXACTLY when the
   // backend's student_phase is 'not_attempted' — verified against the getActivityWall payload.
   // Key off that, NOT `!attempted`: a released-but-unattempted test whose student_phase is
   // 'view_results' still legitimately shows "View Results" (score 0%) on web, so it must stay
@@ -1701,7 +1675,12 @@ const taskChip = (a: FacultyItem): TaskChipKey => {
     return 'missed';
   }
   // Results are out → GRADED + View Results (the student has a result to view; matches web).
-  if (a.buttonPhase === 'view_results' || a.resultsReleased) return 'graded';
+  // resultsReleased alone is a COHORT-level flag (results are out for the class), not proof
+  // THIS student is done — trusting it alone wrongly promoted a still-in-progress "Resume"
+  // item, or a genuinely unattempted one, to "graded"/View Results. Only let it win when the
+  // student actually submitted (the case it exists for: a stale button_phase still saying
+  // 'resume_test' on an attempt that's already been submitted and graded).
+  if (a.buttonPhase === 'view_results' || (a.resultsReleased && a.submitted)) return 'graded';
   // A submitted (not-yet-graded) attempt shows the "Submitted" chip — even in awaiting_results —
   // matching web, which never shows "Awaiting results" for a student who already submitted.
   if (a.submitted) return 'submitted';
@@ -1715,21 +1694,20 @@ const TasksTab = ({
   status,
   tasks,
   tasksLoading,
-  isPlanned,
-  planPick,
-  setPlanPick,
+  hasMoreTasks,
+  loadingMoreTasks,
+  onLoadMoreTasks,
   onAction,
-  onPlan,
 }: {
   tone: Tone;
   status: ReturnType<typeof TASK_STATUS>;
-  tasks?: WallPageResult;
+  tasks?: CourseTasksPage;
   tasksLoading?: boolean;
-  isPlanned: (a: FacultyItem) => boolean;
-  planPick: string | null;
-  setPlanPick: (k: string | null) => void;
+  /** More pages exist on the server (the wall's own total > what's loaded so far). */
+  hasMoreTasks?: boolean;
+  loadingMoreTasks?: boolean;
+  onLoadMoreTasks?: () => void;
   onAction: (a: FacultyItem) => void;
-  onPlan: (a: FacultyItem, label: string, picked?: Date) => void;
 }): JSX.Element => {
   const allItems = tasks?.items ?? [];
   const [search, setSearch] = useState('');
@@ -1746,27 +1724,38 @@ const TasksTab = ({
     (a.buttonPhase === 'resume_test' ||
       a.buttonPhase === 'start_test' ||
       (a.status === 'ongoing' && !a.attempted));
+  const pendingItems = items.filter(isPendingItem);
+  const upcomingItems = items.filter((a) => a.status === 'upcoming');
+  const completedItems = items.filter((a) => a.status !== 'upcoming' && !isPendingItem(a));
+  // counts.phase totals span every page (even ones not fetched yet), so the badge is correct
+  // on first load instead of only counting whatever's loaded so far. A search narrows to what's
+  // actually loaded/matched though — the backend has no search-aware total, so fall back to the
+  // local count then. No backend equivalent exists for "upcoming", so that one stays local.
+  const phase = tasks?.counts.phase;
   const groups = [
     {
       key: 'pending' as const,
       label: 'Pending',
       hint: 'open & ticking',
       col: ORANGE,
-      items: items.filter(isPendingItem),
+      items: pendingItems,
+      count: !q && phase ? phase.to_do : pendingItems.length,
     },
     {
       key: 'upcoming' as const,
       label: 'Upcoming',
       hint: 'not open yet',
       col: tone,
-      items: items.filter((a) => a.status === 'upcoming'),
+      items: upcomingItems,
+      count: upcomingItems.length,
     },
     {
       key: 'completed' as const,
       label: 'Completed',
       hint: 'submitted or graded',
       col: { ink: ST.success, soft: ST.successSoft },
-      items: items.filter((a) => a.status !== 'upcoming' && !isPendingItem(a)),
+      items: completedItems,
+      count: !q && phase ? phase.graded : completedItems.length,
     },
   ];
 
@@ -1817,7 +1806,7 @@ const TasksTab = ({
             <View style={[styles.row, { marginBottom: 11 }]}>
               <Text style={styles.groupLabel}>{g.label}</Text>
               <Text style={[styles.groupCount, { color: g.col.ink, backgroundColor: g.col.soft }]}>
-                {g.items.length}
+                {g.count}
               </Text>
               <Text style={[styles.smallMutedSoft, { marginLeft: 'auto' }]}>{g.hint}</Text>
             </View>
@@ -1828,14 +1817,6 @@ const TasksTab = ({
                 const chip = taskChip(a);
                 const st = status[chip];
                 const key = a.id;
-                const isAdded = isPlanned(a);
-                // SGC-21: "Plan it" only makes sense for a task the student can still
-                // act on — hide it once submitted/attempted or the window is over
-                // (submitted items no longer belong on a to-do plan).
-                const canPlan =
-                  !a.submitted &&
-                  !a.attempted &&
-                  (a.status === 'ongoing' || a.status === 'upcoming');
                 const isPending = g.key === 'pending';
                 const isUpcoming = g.key === 'upcoming';
                 // A graded task is always actionable (view its results) — otherwise a
@@ -1928,9 +1909,12 @@ const TasksTab = ({
                           <Text
                             style={[styles.taskStatus, { color: st.fg, backgroundColor: st.bg }]}
                           >
-                            {/* A missed card shows the ACTIVITY phase ("Awaiting Results" /
-                                "Completed") in red — matching web — not the word "Missed". */}
-                            {chip === 'missed' ? a.phaseLabel || st.label : st.label}
+                            {/* A missed card's red tag = the backend's own status_pill_display
+                                ("Missed") — matching web exactly; phaseLabel/st.label are only a
+                                fallback for the rare item where the backend omits it. */}
+                            {chip === 'missed'
+                              ? a.statusPillDisplay || a.phaseLabel || st.label
+                              : st.label}
                           </Text>
                         </View>
                         <View style={[styles.rowWrap, { marginTop: 7 }]}>
@@ -1976,35 +1960,6 @@ const TasksTab = ({
                       ) : null}
                     </View>
                     <View style={[styles.row, { marginTop: 11 }]}>
-                      {canPlan ? (
-                        isAdded ? (
-                          <View style={styles.inPlanner}>
-                            <Icon.check size={12} color={ST.success} />
-                            <Text style={styles.inPlannerText}>In planner</Text>
-                          </View>
-                        ) : (
-                          <Touchable
-                            accessibilityLabel="Plan it"
-                            onPress={() => setPlanPick(planPick === key ? null : key)}
-                            style={[
-                              styles.planBtn,
-                              planPick === key
-                                ? { borderColor: tone.solid, backgroundColor: tone.soft }
-                                : null,
-                            ]}
-                          >
-                            <Icon.plus size={13} color={planPick === key ? tone.solid : T.muted} />
-                            <Text
-                              style={[
-                                styles.planBtnText,
-                                { color: planPick === key ? tone.ink : T.muted },
-                              ]}
-                            >
-                              Plan it
-                            </Text>
-                          </Touchable>
-                        )
-                      ) : null}
                       {actionable ? (
                         <View style={{ marginLeft: 'auto' }}>
                           <SolidButton
@@ -2037,26 +1992,18 @@ const TasksTab = ({
                             chip === 'missed' ? { color: ST.danger } : null,
                           ]}
                         >
-                          {/* SC-037: a not-attempted (missed) item shows the student phase label
-                              ("Not Attempted") in red — NOT the raw `a.action` (which can be empty
-                              or a stale "View Results"). Matches web. */}
+                          {/* A missed item shows the backend's own status_pill_display ("Missed")
+                              in red — NOT `a.action` or `a.studentPhaseLabel`, which can both leak
+                              a stale "View Results" for an item the student never attempted (same
+                              leak as student_phase/button_phase — see taskChip above). */}
                           {isUpcoming
                             ? 'Not open yet'
                             : chip === 'missed'
-                              ? a.studentPhaseLabel || 'Not Attempted'
+                              ? a.statusPillDisplay || a.studentPhaseLabel || 'Not Attempted'
                               : a.action}
                         </Text>
                       )}
                     </View>
-                    {planPick === key && !isAdded ? (
-                      <DeadlineChooser
-                        onPick={(label, picked) => {
-                          setPlanPick(null);
-                          onPlan(a, label, picked);
-                        }}
-                        onCancel={() => setPlanPick(null)}
-                      />
-                    ) : null}
                   </View>
                 );
               })}
@@ -2064,6 +2011,15 @@ const TasksTab = ({
           </View>
         );
       })}
+      {hasMoreTasks ? (
+        <SolidButton
+          label={loadingMoreTasks ? 'Loading…' : 'Load more tasks'}
+          tone={tone.solid}
+          loading={loadingMoreTasks}
+          onPress={() => onLoadMoreTasks?.()}
+          height={40}
+        />
+      ) : null}
     </View>
   );
 };
@@ -2194,7 +2150,9 @@ const practiceVMs = (
       scope,
       qCount: t.total_questions ?? 0,
       status: completed ? 'completed' : 'active',
-      score: completed && t.performance != null ? Math.round(t.performance) : undefined,
+      // Web shows the raw floating-point score (e.g. 73.3%), not a rounded whole number —
+      // keep the decimal here; fmtPct formats it for display.
+      score: completed && t.performance != null ? t.performance : undefined,
       correct: t.correct_questions ?? undefined,
       wrong: t.wrong_questions ?? undefined,
       skipped: t.unattempted_questions ?? undefined,
@@ -2219,6 +2177,7 @@ const PracticeTab = ({
   loading,
   rank,
   onStartPractice,
+  onViewResults,
   openLb,
 }: {
   tone: Tone;
@@ -2227,7 +2186,9 @@ const PracticeTab = ({
   subjectName?: string;
   loading?: boolean;
   rank: number;
-  onStartPractice: (topics: AdaptiveTopic[], title: string) => void;
+  /** resumeId set → continue that exact in-progress test instead of starting a new one. */
+  onStartPractice: (topics: AdaptiveTopic[], title: string, resumeId?: number) => void;
+  onViewResults: (qz: PracticeVM) => void;
   openLb: () => void;
 }): JSX.Element => {
   const quizzes = useMemo(() => practiceVMs(practice, overview), [practice, overview]);
@@ -2269,7 +2230,7 @@ const PracticeTab = ({
               },
             ]}
           >
-            {done ? 'Completed' : 'Active'}
+            {done ? 'Completed' : 'In Progress'}
           </Text>
         </View>
         <Text style={styles.qzTitle}>{qz.title}</Text>
@@ -2292,7 +2253,7 @@ const PracticeTab = ({
           <>
             <View style={[styles.row, { gap: 12 }]}>
               <Ring value={qz.score ?? 0} size={44} stroke={5} color={sc} track={T.surfaceAlt}>
-                <Text style={[styles.smallMonoBold, { color: sc }]}>{qz.score}%</Text>
+                <Text style={[styles.smallMonoBold, { color: sc }]}>{fmtPct(qz.score ?? 0)}%</Text>
               </Ring>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.qzCorrect}>
@@ -2311,23 +2272,36 @@ const PracticeTab = ({
                 </Text>
               </View>
             </View>
-            <SolidButton
-              label="Practice again"
-              tone={tone.solid}
-              leadingIcon={Icon.refresh}
-              height={36}
-              fontSize={12.5}
-              onPress={() => onStartPractice(qz.topics, qz.title)}
-            />
+            <View style={[styles.row, { gap: 8 }]}>
+              <View style={{ flex: 1 }}>
+                <SolidButton
+                  label="View results"
+                  tone={tone.solid}
+                  leadingIcon={Icon.trend}
+                  height={36}
+                  fontSize={12.5}
+                  onPress={() => onViewResults(qz)}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <GhostButton
+                  label="Practice again"
+                  tone={tone}
+                  leadingIcon={Icon.refresh}
+                  height={36}
+                  onPress={() => onStartPractice(qz.topics, qz.title)}
+                />
+              </View>
+            </View>
           </>
         ) : (
           <SolidButton
-            label="Start"
+            label="Resume"
             tone={tone.solid}
             leadingIcon={Icon.play}
             height={36}
             fontSize={12.5}
-            onPress={() => onStartPractice(qz.topics, qz.title)}
+            onPress={() => onStartPractice(qz.topics, qz.title, Number(qz.id))}
           />
         )}
       </View>

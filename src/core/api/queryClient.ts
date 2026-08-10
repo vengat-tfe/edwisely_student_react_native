@@ -17,6 +17,13 @@ import { ApiError, normalizeError } from './errors';
 
 const shouldPopup = (error: unknown, meta?: Record<string, unknown>): boolean => {
   if (meta?.silent === true) return false;
+  // `silentKinds`: suppress the global popup for specific ApiError kinds only, so a
+  // screen can own that case with a single tailored message (e.g. Discussions shows one
+  // "Removed from Channel" alert instead of three generic ones when its detail/messages/
+  // files calls all 403/404 at once). Other error kinds on the same query still popup.
+  if (error instanceof ApiError && Array.isArray(meta?.silentKinds)) {
+    if ((meta.silentKinds as string[]).includes(error.kind)) return false;
+  }
   // Offline is owned by the api request layer (it alerts on action calls; reads fall back
   // to the offline banner) — never double-popup it here. Auth → redirect, not a popup.
   if (error instanceof ApiError) return error.kind !== 'unauthorized' && error.kind !== 'offline';
