@@ -69,11 +69,11 @@ const GROUPS: NavGroup[] = [
     icon: Icon.play,
     items: [
       { label: 'Discussions', icon: Icon.chat, k: 'discussions', m: soon('Discussions') },
-      // All three open Live Interactive Teaching at JoinSession (code/QR entry) — see the ROUTE
-      // note in HomeScreen; the entered code decides survey vs. class, not the menu item.
+      // Live interactive learning opens Live Interactive Teaching at JoinSession (code/QR entry) —
+      // see the ROUTE note in HomeScreen. Live survey / Live class are not wired yet → coming soon.
       { label: 'Live interactive learning', icon: Icon.layers, k: 'live-interactive' },
-      { label: 'Live survey', icon: Icon.barChart, k: 'live-survey' },
-      { label: 'Live class', icon: Icon.video, k: 'live-class' },
+      { label: 'Live survey', icon: Icon.barChart, k: 'live-survey', m: soon('Live survey') },
+      { label: 'Live class', icon: Icon.video, k: 'live-class', m: soon('Live class') },
       { label: 'Projects', icon: Icon.grid, k: 'projects' },
       { label: 'Play & Learn', icon: Icon.play, k: 'play', m: soon('Play & Learn') },
       { label: 'Mentorship', icon: Icon.users, k: 'mentorship', m: soon('Mentorship') },
@@ -255,11 +255,12 @@ export const NavDrawer = ({
 
           <Text style={styles.secLbl}>Account</Text>
           <Flat label="Profile & documents" icon={Icon.user} onPress={() => pick('profile')} />
+          {/* HIDDEN for now — re-enable when the "What's new" feature ships.
           <Flat
             label="What's new"
             icon={Icon.sparkles}
             onPress={() => pick('whatsnew', soon("What's new"))}
-          />
+          /> */}
           <Flat label="Help center" icon={Icon.info} onPress={() => pick('help')} />
           <Flat
             label="Log out"
@@ -276,7 +277,7 @@ export const NavDrawer = ({
           <View style={styles.footerLogo}>
             <Text style={styles.footerLogoText}>{BRAND_LETTER}</Text>
           </View>
-          <Text style={styles.footerText}>{APP_NAME} · v2.4</Text>
+          <Text style={styles.footerText}>{APP_NAME} · v2.0</Text>
         </View>
       </Animated.View>
     </View>

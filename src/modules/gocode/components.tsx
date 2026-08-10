@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, Defs, G, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
+import { flavorConfig } from '@brand';
 import { Touchable } from '@core/components';
 
 import { Icon } from './Icons';
@@ -20,6 +21,10 @@ import {
   type Tone,
 } from './theme';
 import type { TestResult } from './types';
+
+// App name from the active brand (e.g. "Edwisely.ai") — never hardcode a brand here.
+// ".ai" is the shared suffix, matching the nav drawer (dashboard/components/NavDrawer).
+const APP_NAME = `${flavorConfig.login.displayName}.ai`;
 
 // ── card style helper ───────────────────────────────────────────────
 export const cardStyle = {
@@ -477,7 +482,7 @@ export const HeroHeader = ({
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.heroBrand}>GoCode</Text>
-          <Text style={styles.heroBrandSub}>SASTRA.ai · Practice</Text>
+          <Text style={styles.heroBrandSub}>{APP_NAME} · Practice</Text>
         </View>
       </View>
       {eyebrow ? <Text style={styles.heroEyebrow}>{eyebrow}</Text> : null}

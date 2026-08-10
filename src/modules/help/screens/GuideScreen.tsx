@@ -8,6 +8,14 @@
 // highlights + reveals the matching chip (scroll-spy). The spy is suppressed for
 // the duration of a chip jump so the highlight doesn't flicker across the sections
 // the animated scroll passes over.
+//
+// ⚠️ We do NOT use RN `stickyHeaderIndices` for the strip: RN pins a sticky header by
+// applying a translateY transform, which leaves the pinned children's touch hit-rects
+// at their ORIGINAL (scrolled-away) position — so after the first jump the chips are
+// drawn at the top but not tappable (worse with the nested horizontal ScrollView). Instead
+// the strip scrolls away normally and, once past the hero, a duplicate strip is drawn as an
+// absolutely-positioned OVERLAY under the header. An absolute view is not transform-pinned,
+// so its chips stay tappable at every scroll position. (Feature-guide chips fix)
 import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   type NativeScrollEvent,
@@ -53,24 +61,34 @@ export const GuideScreen = ({ route, navigation }: Props): JSX.Element => {
   const hasChips = items.length > 1;
 
   const scrollRef = useRef<ScrollView>(null);
+  // Two horizontal chip scrollers: the in-flow one and the pinned overlay one. Both are
+  // kept in sync (same active chip + same horizontal reveal offset).
   const chipScrollRef = useRef<ScrollView>(null);
+  const pinnedChipScrollRef = useRef<ScrollView>(null);
   // Each section's y relative to the sections container; the container's own y in
   // the scroll content. Jump target = sectionsTop + sectionY[id]. Captured via
   // onLayout, so they self-update when content reflows (e.g. an FAQ expands).
   const sectionY = useRef<Record<string, number>>({});
   const sectionsTop = useRef(0);
   const chipX = useRef<Record<string, number>>({});
+  const heroH = useRef(0);
   const activeIdRef = useRef(items[0]?.id ?? '');
   // True while a chip-triggered scroll animation is in flight — the spy ignores
   // scroll events during this window so the highlight doesn't flicker.
   const jumpingRef = useRef(false);
   const jumpTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pinnedRef = useRef(false);
   const [activeId, setActiveId] = useState(items[0]?.id ?? '');
   const [stripHeight, setStripHeight] = useState(0);
+  // Whether the overlay strip is shown (once the in-flow strip has scrolled under the header).
+  const [pinned, setPinned] = useState(false);
 
   const revealChip = useCallback((id: string) => {
     const x = chipX.current[id];
-    if (x != null) chipScrollRef.current?.scrollTo({ x: Math.max(0, x - 16), animated: true });
+    if (x == null) return;
+    const to = { x: Math.max(0, x - 16), animated: true };
+    chipScrollRef.current?.scrollTo(to);
+    pinnedChipScrollRef.current?.scrollTo(to);
   }, []);
 
   const jumpTo = useCallback(
@@ -78,7 +96,7 @@ export const GuideScreen = ({ route, navigation }: Props): JSX.Element => {
       const y = sectionY.current[id];
       if (y == null) return;
       // Subtract the strip height so the section header lands just below the
-      // pinned strip, not hidden behind it.
+      // pinned overlay strip, not hidden behind it.
       const strip = stripHeight || STRIP_EST;
       scrollRef.current?.scrollTo({
         y: Math.max(0, sectionsTop.current + y - strip - SCROLL_GAP),
@@ -107,11 +125,19 @@ export const GuideScreen = ({ route, navigation }: Props): JSX.Element => {
     jumpingRef.current = false;
   }, []);
 
-  // Scroll-spy: highlight the chip of the section currently under the strip.
+  // Scroll-spy: highlight the chip of the section currently under the strip, and toggle the
+  // pinned overlay once the in-flow strip has scrolled up under the header.
   const onScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const y = e.nativeEvent.contentOffset.y;
+      // Pin the overlay once the scroll passes the hero (the in-flow strip's top).
+      const shouldPin = hasChips && y >= Math.max(0, heroH.current - 0.5);
+      if (shouldPin !== pinnedRef.current) {
+        pinnedRef.current = shouldPin;
+        setPinned(shouldPin);
+      }
       if (jumpingRef.current) return;
-      const probe = e.nativeEvent.contentOffset.y + (stripHeight || STRIP_EST) + SPY_MARGIN;
+      const probe = y + (stripHeight || STRIP_EST) + SPY_MARGIN;
       let active = items[0]?.id;
       for (const it of items) {
         const top = sectionsTop.current + (sectionY.current[it.id] ?? 0);
@@ -124,86 +150,110 @@ export const GuideScreen = ({ route, navigation }: Props): JSX.Element => {
         revealChip(active);
       }
     },
-    [items, revealChip, stripHeight],
+    [items, revealChip, stripHeight, hasChips],
   );
+
+  // One chip strip. `variant='inflow'` captures the chip x-positions + strip height (used by
+  // both copies); the overlay reuses those measurements.
+  const chipStrip = (variant: 'inflow' | 'overlay'): JSX.Element => {
+    const inflow = variant === 'inflow';
+    return (
+      <View
+        style={styles.strip}
+        onLayout={inflow ? (e) => setStripHeight(e.nativeEvent.layout.height) : undefined}
+      >
+        <ScrollView
+          ref={inflow ? chipScrollRef : pinnedChipScrollRef}
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.stripContent}
+        >
+          {items.map((it) => {
+            const on = it.id === activeId;
+            return (
+              <View
+                key={it.id}
+                onLayout={
+                  inflow
+                    ? (e) => {
+                        chipX.current[it.id] = e.nativeEvent.layout.x;
+                      }
+                    : undefined
+                }
+              >
+                <Touchable
+                  accessibilityLabel={it.title}
+                  onPress={() => onChipPress(it.id)}
+                  style={[styles.chip, on ? styles.chipOn : null]}
+                >
+                  <Text style={[styles.chipText, on ? styles.chipTextOn : null]}>{it.title}</Text>
+                </Touchable>
+              </View>
+            );
+          })}
+        </ScrollView>
+      </View>
+    );
+  };
 
   return (
     <View style={styles.fill}>
       <PageHeader topInset={insets.top} title="Feature guides" onBack={() => navigation.goBack()} />
 
-      <ScrollView
-        ref={scrollRef}
-        showsVerticalScrollIndicator={false}
-        scrollEventThrottle={16}
-        onScroll={onScroll}
-        onMomentumScrollEnd={endJump}
-        // The strip is the 2nd direct child (index 1); RN pins it to the top once
-        // the user scrolls past the hero.
-        stickyHeaderIndices={hasChips ? [1] : undefined}
-        contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
-      >
-        <GuideHero doc={doc} />
-
-        {/* Jump-chip strip — a horizontal table of contents, pinned when scrolled past. */}
-        {hasChips ? (
-          <View style={styles.strip} onLayout={(e) => setStripHeight(e.nativeEvent.layout.height)}>
-            <ScrollView
-              ref={chipScrollRef}
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.stripContent}
-            >
-              {items.map((it) => {
-                const on = it.id === activeId;
-                return (
-                  <View
-                    key={it.id}
-                    onLayout={(e) => {
-                      chipX.current[it.id] = e.nativeEvent.layout.x;
-                    }}
-                  >
-                    <Touchable
-                      accessibilityLabel={it.title}
-                      onPress={() => onChipPress(it.id)}
-                      style={[styles.chip, on ? styles.chipOn : null]}
-                    >
-                      <Text style={[styles.chipText, on ? styles.chipTextOn : null]}>
-                        {it.title}
-                      </Text>
-                    </Touchable>
-                  </View>
-                );
-              })}
-            </ScrollView>
+      {/* Relative container so the pinned overlay sits directly under the header. */}
+      <View style={styles.body}>
+        <ScrollView
+          ref={scrollRef}
+          showsVerticalScrollIndicator={false}
+          scrollEventThrottle={16}
+          onScroll={onScroll}
+          onMomentumScrollEnd={endJump}
+          contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+        >
+          <View onLayout={(e) => (heroH.current = e.nativeEvent.layout.height)}>
+            <GuideHero doc={doc} />
           </View>
-        ) : (
-          // Keep index alignment for stickyHeaderIndices even without chips.
-          <View />
-        )}
 
-        <GuideSections
-          doc={doc}
-          onSectionsLayout={(y) => {
-            sectionsTop.current = y;
-          }}
-          onSectionLayout={(id, y) => {
-            sectionY.current[id] = y;
-          }}
-        />
-      </ScrollView>
+          {/* Jump-chip strip — scrolls away with the content; the overlay copy takes over on pin. */}
+          {hasChips ? chipStrip('inflow') : null}
+
+          <GuideSections
+            doc={doc}
+            onSectionsLayout={(y) => {
+              sectionsTop.current = y;
+            }}
+            onSectionLayout={(id, y) => {
+              sectionY.current[id] = y;
+            }}
+          />
+        </ScrollView>
+
+        {/* Pinned overlay — appears once scrolled past the hero. Rendered AFTER the ScrollView
+            (so it draws on top) and absolutely positioned (NOT transform-pinned), so its chips
+            stay tappable. */}
+        {hasChips && pinned ? <View style={styles.pinned}>{chipStrip('overlay')}</View> : null}
+      </View>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: T.bg },
-
+  body: { flex: 1 },
   // Surface bar with a bottom hairline — divides the strip from the sections and,
   // when pinned, sits flush under the PageHeader.
   strip: {
     backgroundColor: T.surface,
     borderBottomWidth: 1,
     borderBottomColor: T.line,
+  },
+  // Overlay copy pinned to the top of the scroll area (just under the header).
+  pinned: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 10,
   },
   stripContent: { gap: 7, paddingHorizontal: 18, paddingVertical: 10, alignItems: 'center' },
   chip: {

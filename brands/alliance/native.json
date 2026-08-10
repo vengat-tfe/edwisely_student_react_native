@@ -1,10 +1,17 @@
 {
-  "appName": "Alliance Student",
-  "slug": "edwisely-student-v2",
-  "scheme": "edwiselystudent",
-  "version": "1.0.0",
-  "ios": { "bundleIdentifier": "com.edwisely.alliance.collegestudent", "buildNumber": "1" },
-  "android": { "package": "stmary.collegestudent.edwisely.com", "versionCode": 1 },
+  "appName": "Alliance.ai Student",
+  "slug": "alliance-student-v2",
+  "scheme": "alliancestudent",
+  "ios": {
+    "bundleIdentifier": "com.edwisely.alliance.collegestudent",
+    "buildNumber": "1",
+    "version": "2.0"
+  },
+  "android": {
+    "package": "stmary.collegestudent.edwisely.com",
+    "versionCode": 24,
+    "version": "2.0"
+  },
   "assets": {
     "icon": "./assets/icon.png",
     "splashImage": "./assets/splash.png",

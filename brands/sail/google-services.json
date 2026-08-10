@@ -1,0 +1,276 @@
+{
+  "project_info": {
+    "project_number": "76006758894",
+    "project_id": "courseregistration-5c18b",
+    "storage_bucket": "courseregistration-5c18b.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:5f510dd6a6d4a1e3b156ff",
+        "android_client_info": {
+          "package_name": "com.edwisely_ai.faculty"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:a532ff679b51746db156ff",
+        "android_client_info": {
+          "package_name": "com.edwisely_ai.student"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:62acfaf1d3a28c5fb156ff",
+        "android_client_info": {
+          "package_name": "demo.collegeeducator.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:7589b2763f7bd209b156ff",
+        "android_client_info": {
+          "package_name": "kct.collegestudent.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:7e3aaf58b2c719beb156ff",
+        "android_client_info": {
+          "package_name": "prod.collegeeducator.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:bdfc23c0e6551c11b156ff",
+        "android_client_info": {
+          "package_name": "prod.collegestudent.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:86a84888d222cc10b156ff",
+        "android_client_info": {
+          "package_name": "rmk.collegeeducator.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:6a5158a72c261edcb156ff",
+        "android_client_info": {
+          "package_name": "rmk.collegestudent.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:6563a63a9b628d1fb156ff",
+        "android_client_info": {
+          "package_name": "sail.collegeeducator.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:9b843f94222bdc96b156ff",
+        "android_client_info": {
+          "package_name": "sail.collegestudent.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:72b1481abe718e75b156ff",
+        "android_client_info": {
+          "package_name": "sastra.collegeeducator.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:f280d77995abe66bb156ff",
+        "android_client_info": {
+          "package_name": "sastra.collegestudent.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:a633f49a851d8c6ab156ff",
+        "android_client_info": {
+          "package_name": "sharda.collegestudent.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:de3fb948c8976cf8b156ff",
+        "android_client_info": {
+          "package_name": "snist.collegestudent.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
