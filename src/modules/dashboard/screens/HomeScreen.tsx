@@ -449,8 +449,9 @@ export const HomeScreen = (): JSX.Element => {
   // Anything else (or missing ids) falls back to the full Activity Wall list.
   const openActivity = (activityId?: number, featureId?: number, action?: string): void => {
     // Non-actionable states (backend button_phase was null → these labels): don't navigate into
-    // the flow — e.g. an already-Submitted test must NOT re-open the answering screen. Just toast.
-    if (action === 'Submitted' || action === 'Upcoming' || action === 'Closed') {
+    // the flow — e.g. an already-Submitted test must NOT re-open the answering screen, and a
+    // missed activity has no results to view. Just toast.
+    if (action === 'Submitted' || action === 'Upcoming' || action === 'Missed') {
       showToast(action);
       return;
     }
@@ -1250,29 +1251,6 @@ const FacultyCard = ({
               <Text style={styles.facCourse}>· {a.course}</Text>
             </View>
             <Text style={styles.facTitle}>{a.title}</Text>
-            {timeText ? (
-              <View style={[styles.facTime, { backgroundColor: timeBg }]}>
-                <Icon.clock size={11} color={timeFg} />
-                <Text style={[styles.facTimeText, { color: timeFg }]}>{timeText}</Text>
-              </View>
-            ) : null}
-            <View style={styles.facMetaRow}>
-              {a.mins != null ? (
-                <View style={styles.facMeta}>
-                  <Icon.refresh size={10} color={T.mutedSoft} />
-                  <Text style={styles.facMetaText}>{a.mins} min</Text>
-                </View>
-              ) : null}
-              {/* CSM-S01: Case Studies (feature 34) have no questions — hide the count for them. */}
-              {a.questions != null && a.featureId !== 34 ? (
-                <View style={styles.facMeta}>
-                  <Icon.docs size={10} color={T.mutedSoft} />
-                  <Text style={styles.facMetaText}>{a.questions} questions</Text>
-                </View>
-              ) : null}
-              {/* Faculty name always leads left on its own line (see facFrom). */}
-              <Text style={styles.facFrom}>{a.from}</Text>
-            </View>
           </View>
         </Touchable>
         {canPlan ? (
@@ -1308,6 +1286,32 @@ const FacultyCard = ({
             <Text style={styles.facActionText}>{a.action}</Text>
           </Touchable>
         )}
+      </View>
+      {/* Full width, not nested in the icon/title column — the icon on the left and the plan/
+          action buttons on the right narrow that column for its whole height, not just next to
+          them, so this is the only way these get the card's full width in this same position. */}
+      {timeText ? (
+        <View style={[styles.facTime, { backgroundColor: timeBg }]}>
+          <Icon.clock size={11} color={timeFg} />
+          <Text style={[styles.facTimeText, { color: timeFg }]}>{timeText}</Text>
+        </View>
+      ) : null}
+      <View style={styles.facMetaRow}>
+        {a.mins != null ? (
+          <View style={styles.facMeta}>
+            <Icon.refresh size={10} color={T.mutedSoft} />
+            <Text style={styles.facMetaText}>{a.mins} min</Text>
+          </View>
+        ) : null}
+        {/* CSM-S01: Case Studies (feature 34) have no questions — hide the count for them. */}
+        {a.questions != null && a.featureId !== 34 ? (
+          <View style={styles.facMeta}>
+            <Icon.docs size={10} color={T.mutedSoft} />
+            <Text style={styles.facMetaText}>{a.questions} questions</Text>
+          </View>
+        ) : null}
+        {/* Faculty name always leads left on its own line (see facFrom). */}
+        <Text style={styles.facFrom}>{a.from}</Text>
       </View>
       {canPlan && picking && !added ? (
         <DeadlineChooser
@@ -1682,13 +1686,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    alignSelf: 'flex-start',
+    // Fills the column's full available width (not shrink-to-content) — the Started/Ends range
+    // text is long enough to wrap mid-phrase in a compact pill; this uses all the room the
+    // column actually has instead of sizing to content.
+    alignSelf: 'stretch',
     marginTop: 7,
     paddingVertical: 3,
     paddingHorizontal: 9,
     borderRadius: 7,
   },
-  facTimeText: { fontSize: 10.5, fontFamily: FONTS.monoBold },
+  facTimeText: { flex: 1, fontSize: 10.5, fontFamily: FONTS.monoBold },
   facMetaRow: {
     flexDirection: 'row',
     alignItems: 'center',

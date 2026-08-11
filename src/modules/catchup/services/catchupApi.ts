@@ -19,6 +19,7 @@ import type {
   Subject,
   SubmitAnswerBody,
   SubmitAnswerResult,
+  TrackNote,
   TrackRunner,
   WeakTopicsData,
 } from '../apiTypes';
@@ -184,4 +185,12 @@ export const catchupApi = {
   /** S6 · POST /completeTrack — finalize + lift. */
   completeTrack: (body: { track_id: number }): Promise<CompleteResult> =>
     sc.post<ApiEnvelope<CompleteResult>>('/completeTrack', body).then(unwrap),
+
+  /** GET /getNotes?track_id= — the student's server-saved note for a track. */
+  getNotes: (trackId: number): Promise<TrackNote> =>
+    sc.get<ApiEnvelope<TrackNote>>('/getNotes', { params: { track_id: trackId } }).then(unwrap),
+
+  /** POST /saveNotes — upsert the student's note for a track (autosaved from the panel). */
+  saveNotes: (body: { track_id: number; body: string }): Promise<TrackNote> =>
+    sc.post<ApiEnvelope<TrackNote>>('/saveNotes', body).then(unwrap),
 };

@@ -21,6 +21,7 @@ import {
   type Tone,
 } from './theme';
 import type { TestResult } from './types';
+import { stripEmoji } from './utils';
 
 // App name from the active brand (e.g. "Edwisely.ai") — never hardcode a brand here.
 // ".ai" is the shared suffix, matching the nav drawer (dashboard/components/NavDrawer).
@@ -546,10 +547,11 @@ export const SearchBox = ({
     <Icon.search size={16} color={T.muted} />
     <TextInput
       value={value}
-      onChangeText={onChange}
+      onChangeText={(t) => onChange(stripEmoji(t))}
       placeholder={placeholder}
       placeholderTextColor={T.mutedSoft}
       style={styles.searchInput}
+      maxLength={20}
     />
     {value ? (
       <Touchable accessibilityLabel="Clear" onPress={() => onChange('')}>
@@ -833,11 +835,15 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
+    height: '100%',
     fontFamily: FONTS.sans,
     fontSize: 13.5,
+    // Explicit lineHeight + full-height fill keep the placeholder vertically
+    // centred; without lineHeight the fractional fontSize clipped descenders
+    // (Python/Google…) at the bottom on both platforms (#5).
+    lineHeight: 18,
     color: T.ink,
-    padding: 0,
-    // Android clips the placeholder vertically without these (#5). No-ops on iOS.
+    paddingVertical: 0,
     includeFontPadding: false,
     textAlignVertical: 'center',
   },

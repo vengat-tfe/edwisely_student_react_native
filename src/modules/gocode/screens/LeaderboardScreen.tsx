@@ -1,18 +1,17 @@
 // Leaderboard — getOverallLeaderboard (podium + your rank + full rankings).
-// Section/Weekly scope tabs are client-only; only Global is backed by the API.
+// Global only: the Section/Weekly scope tabs were removed (they were client-only
+// stubs with no backing API).
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '@core/components';
-import { useAppDispatch, useAppSelector } from '@store/hooks';
 
-import { Avatar, Chip, Eyebrow, PageHeader, Segmented, SecHead, cardStyle } from '../components';
+import { Avatar, Chip, Eyebrow, PageHeader, SecHead, cardStyle } from '../components';
 import { LeaderboardSkeleton } from '../skeletons';
 import { Icon } from '../Icons';
 import { useOverallLeaderboard } from '../hooks/useGoCode';
-import { selectGoCodeState, setLeaderboardScope, type LeaderboardScope } from '../store/slice';
 import { FONTS, ST, T, TONE, TONE2 } from '../theme';
 import type { GoCodeStackParamList, LeaderboardRow } from '../types';
 import { formatNumber } from '../utils';
@@ -26,8 +25,6 @@ const initials = (name: string): string => name.slice(0, 2).toUpperCase();
 export const LeaderboardScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
-  const dispatch = useAppDispatch();
-  const scope = useAppSelector(selectGoCodeState).leaderboardScope;
   const { data, isLoading } = useOverallLeaderboard();
 
   const board = data?.leaderboard ?? [];
@@ -40,7 +37,7 @@ export const LeaderboardScreen = (): JSX.Element => {
       <PageHeader
         topInset={insets.top}
         title="Leaderboard"
-        subtitle="Your section · this season"
+        subtitle="This season"
         onBack={() => navigation.goBack()}
       />
       {isLoading ? (
@@ -56,23 +53,6 @@ export const LeaderboardScreen = (): JSX.Element => {
             <Eyebrow>This season</Eyebrow>
             <Text style={styles.heroTitle}>Who’s climbing fastest.</Text>
           </View>
-
-          <Segmented
-            options={(['Global', 'Section', 'Weekly'] as LeaderboardScope[]).map((s) => ({
-              id: s,
-              label: s,
-            }))}
-            value={scope}
-            onChange={(id) => dispatch(setLeaderboardScope(id as LeaderboardScope))}
-          />
-          {scope !== 'Global' ? (
-            <View style={styles.noteBox}>
-              <Icon.info size={13} color={T.muted} />
-              <Text style={styles.noteText}>
-                {scope} leaderboard is coming soon — showing Global rankings.
-              </Text>
-            </View>
-          ) : null}
 
           {podium.length === 3 ? (
             <View style={styles.podium}>

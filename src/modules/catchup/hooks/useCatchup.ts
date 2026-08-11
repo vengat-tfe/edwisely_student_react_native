@@ -9,6 +9,7 @@ import type {
   CsmUnits,
   MyTracks,
   Subject,
+  TrackNote,
   TrackRunner,
   WeakTopicsData,
 } from '../apiTypes';
@@ -17,6 +18,7 @@ export const catchupKeys = {
   all: ['catchup'] as const,
   tracks: () => [...catchupKeys.all, 'tracks'] as const,
   track: (id: number) => [...catchupKeys.all, 'track', id] as const,
+  notes: (id: number) => [...catchupKeys.all, 'notes', id] as const,
   subjects: () => [...catchupKeys.all, 'subjects'] as const,
   catchupSubjects: () => [...catchupKeys.all, 'catchupSubjects'] as const,
   weakTopics: (csm: number) => [...catchupKeys.all, 'weakTopics', csm] as const,
@@ -70,6 +72,19 @@ export const useTrack = (trackId: number): UseQueryResult<TrackRunner, Error> =>
   useQuery({
     queryKey: catchupKeys.track(trackId),
     queryFn: () => catchupApi.getTrack(trackId),
+  });
+
+/**
+ * GET /getNotes?track_id= — the student's saved note. The runner mounts this alongside
+ * useTrack so the note is already cached by the time the Notes panel opens (no empty
+ * flash). staleTime keeps a reopen instant; this student is the only writer.
+ */
+export const useNotes = (trackId: number, enabled = true): UseQueryResult<TrackNote, Error> =>
+  useQuery({
+    queryKey: catchupKeys.notes(trackId),
+    queryFn: () => catchupApi.getNotes(trackId),
+    enabled,
+    staleTime: 5 * 60_000,
   });
 
 /** GET /getCourseInsights?csm= — one subject's insight card. */

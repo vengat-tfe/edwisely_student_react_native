@@ -39,11 +39,38 @@ export const buildSubmitBody = (args: {
   category_level_id: args.categoryLevelId,
 });
 
+/**
+ * Resolve the language the student is coding in, IDENTICALLY everywhere (GC_017). Order:
+ * an explicit pick (`selectedSe`), else the last submitted language, else the first
+ * enabled language. RunOutput previously fell back straight to `languages[0]`, so a
+ * Python question (last submitted 116) was Submitted with the C compiler (11) — the wrong
+ * compiler_id that caused the "compilation error" / results-show-C bug. One helper keeps
+ * Run and Submit (and the results header) on the same language.
+ */
+export const resolveLanguage = (
+  details: GoCodeQuestionDetails | undefined,
+  selectedSe: number | undefined,
+): GoCodeLanguage | undefined => {
+  if (!details) return undefined;
+  const preferred =
+    selectedSe ?? details.last_submitted_language_id ?? details.languages[0]?.se_language_id;
+  return details.languages.find((l) => l.se_language_id === preferred) ?? details.languages[0];
+};
+
 /** Numeric difficulty_level → label (1 Easy, 2 Medium, 3 Hard). */
 export const diffFromLevel = (n: number): Difficulty =>
   n >= 3 ? 'Hard' : n === 2 ? 'Medium' : 'Easy';
 
 export const formatNumber = (n: number): string => n.toLocaleString('en-US');
+
+// GC_032 — strip emoji / pictographic input across the module. The compiler
+// backend stores emoji as "?" (so code silently fails) and search terms never
+// match them, so we drop them at the input chokepoints (SearchBox + code editor).
+// Ranges start at U+2000+, so all ASCII code symbols (-> <= | && …) are untouched.
+const EMOJI_RE =
+  // eslint-disable-next-line no-misleading-character-class
+  /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2300}-\u{23FF}\u{2B00}-\u{2BFF}\u{1F1E6}-\u{1F1FF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}\u{2049}\u{203C}\u{2122}\u{2139}]/gu;
+export const stripEmoji = (s: string): string => s.replace(EMOJI_RE, '');
 
 /**
  * Uppercase relative-time label ("2 HR AGO") from an API datetime string
@@ -66,6 +93,37 @@ export const timeAgo = (timestamp: string): string => {
   const months = Math.floor(days / 30);
   if (months < 12) return `${months} MO AGO`;
   return `${Math.floor(days / 365)} YR AGO`;
+};
+
+const MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+/**
+ * Absolute submission timestamp ("YYYY-MM-DD HH:mm:ss") → "20 July, 06:19 PM".
+ * Returns the raw string if it can't be parsed.
+ */
+export const formatSubmissionDate = (timestamp: string): string => {
+  const d = new Date(timestamp.replace(' ', 'T'));
+  if (Number.isNaN(d.getTime())) return timestamp;
+  const day = d.getDate();
+  const month = MONTHS[d.getMonth()];
+  let hours = d.getHours();
+  const ampm = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12 || 12;
+  const mins = String(d.getMinutes()).padStart(2, '0');
+  return `${day} ${month}, ${String(hours).padStart(2, '0')}:${mins} ${ampm}`;
 };
 
 /** Sphere-Engine verdict → display meta. Only `accepted` (15) is confirmed. */

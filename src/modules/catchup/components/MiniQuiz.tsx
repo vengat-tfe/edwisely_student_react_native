@@ -101,6 +101,12 @@ export const MiniQuiz = ({
           correctIdx: correctIdx > -1 ? correctIdx : null,
           correct: correctIdx > -1 && chosenIdx === correctIdx,
         };
+      } else if (readOnly) {
+        // A view-only step the student never attempted (e.g. a past-due track opened
+        // for review). If the payload carries the answer key, pre-reveal the correct
+        // option so they can still see the Q&A. chosenIdx -1 = "not attempted".
+        const correctIdx = answeredCorrectIdx(q);
+        if (correctIdx > -1) init[i] = { chosenIdx: -1, correctIdx, correct: false };
       }
     });
     return init;
@@ -308,8 +314,11 @@ export const MiniQuiz = ({
             style={[
               styles.expBox,
               {
-                backgroundColor: done.correct ? ST.successSoft : `${ST.warning}14`,
-                borderColor: `${done.correct ? ST.success : ST.warning}55`,
+                // "Not attempted" (chosenIdx -1) is a neutral answer-key reveal, shown
+                // in green like a correct answer rather than the red "Not quite".
+                backgroundColor:
+                  done.correct || done.chosenIdx === -1 ? ST.successSoft : `${ST.warning}14`,
+                borderColor: `${done.correct || done.chosenIdx === -1 ? ST.success : ST.warning}55`,
               },
             ]}
           >
@@ -319,6 +328,11 @@ export const MiniQuiz = ({
                   <Icon.check size={14} color={ST.success} />
                   <Text style={[styles.expLabel, { color: ST.success }]}>Correct</Text>
                 </>
+              ) : done.chosenIdx === -1 ? (
+                <>
+                  <Icon.check size={14} color={ST.success} />
+                  <Text style={[styles.expLabel, { color: ST.success }]}>Correct answer</Text>
+                </>
               ) : (
                 <>
                   <Icon.x size={13} color={ST.warning} />
@@ -326,7 +340,7 @@ export const MiniQuiz = ({
                 </>
               )}
             </View>
-            {!done.correct && correctIdx != null ? (
+            {correctIdx != null && (!done.correct || done.chosenIdx === -1) ? (
               <Text style={styles.expText}>The highlighted option is the right answer.</Text>
             ) : null}
           </View>

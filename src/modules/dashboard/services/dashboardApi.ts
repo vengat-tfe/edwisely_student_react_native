@@ -417,6 +417,12 @@ interface RawFaculty {
   attempted: boolean;
   results_released: boolean;
   faculty_name: string;
+  // Server-computed, per-student status pill — THE authoritative signal (see the activity
+  // wall's FacultyItem.statusPill). student_phase/button_phase can leak 'view_results'/
+  // 'start_test' contradictions for an item this student never actually attempted (seen on a
+  // Curiosity Assessment: student_phase said 'view_results' with attempted:false) — this is
+  // the field that catches it.
+  student_status_pill?: string | null;
 }
 // display_name (Subjective / Objective / Coding / Live) → the label FAC_ICON & the card key on.
 const FAC_TYPE: Record<string, string> = {
@@ -436,37 +442,61 @@ const fmtWhen = (s: string): string => {
     { hour: 'numeric', minute: '2-digit' },
   )}`;
 };
+// Both ends of the window, not just whichever one happened to matter for the phase — an
+// ongoing card showing only "Ends …" hides when it started, and an upcoming card showing only
+// "Starts …" hides when it closes. startWord/endWord carry the correct tense for the phase
+// calling this (an ongoing activity's start already happened — "Started" — while its end
+// hasn't — "Ends"; an upcoming activity's start AND end are both ahead — "Starts"/"Ends").
+// Falls back to whichever single side is actually valid.
+const fmtRange = (startS: string, endS: string, startWord: string, endWord: string): string => {
+  const s = fmtWhen(startS);
+  const e = fmtWhen(endS);
+  if (s && e) return `${startWord} ${s} · ${endWord} ${e}`;
+  if (s) return `${startWord} ${s}`;
+  if (e) return `${endWord} ${e}`;
+  return '';
+};
 const mapFaculty = (rows: RawFaculty[]): FacultyItem[] =>
   rows.map((r) => {
     // Prefer the split phase fields; fall back to the legacy single `phase` during the transition.
     const aphase = r.activity_phase ?? r.phase;
     const sphase = r.student_phase;
+    // student_status_pill is the authoritative per-student signal — student_phase can say
+    // 'view_results'/'resume'/'submitted' for an item this student never actually attempted
+    // (a backend leak, not a real state). Never let those readings through when the pill says
+    // otherwise.
+    const notActuallyDone =
+      r.student_status_pill === 'not_started' || r.student_status_pill === 'missed';
     // The student-facing state is keyed off student_phase (NOT results_released alone — a
     // not-attempted activity can have results released and must still read "Missed", not "Review").
     const attempted =
-      r.attempted || sphase === 'resume' || sphase === 'submitted' || sphase === 'view_results';
+      r.attempted ||
+      (!notActuallyDone &&
+        (sphase === 'resume' || sphase === 'submitted' || sphase === 'view_results'));
     const hasResults =
-      sphase === 'view_results' || (sphase == null && r.attempted && r.results_released);
+      !notActuallyDone &&
+      (sphase === 'view_results' || (sphase == null && r.attempted && r.results_released));
     const submittedAwaiting =
-      sphase === 'submitted' || (sphase == null && r.phase === 'pending_review');
+      !notActuallyDone &&
+      (sphase === 'submitted' || (sphase == null && r.phase === 'pending_review'));
     let status: FacultyItem['status'];
     let action: string;
     let due: string | null;
     if (aphase === 'ongoing') {
-      due = `Ends ${fmtWhen(r.end_time)}`;
+      due = fmtRange(r.start_time, r.end_time, 'Started', 'Ends');
       // Respect button_phase: the window may be open but this student can be past Start —
       // submitted while it's still ongoing (e.g. a reopened test) → "Submitted", NOT "Start".
       // Only Start/Resume get the live "open" ring; a submitted/review card is calm ('active').
-      if (r.button_phase === 'resume_test' || sphase === 'resume') {
+      if (r.button_phase === 'resume_test' || (!notActuallyDone && sphase === 'resume')) {
         action = 'Resume';
         status = 'open';
       } else if (r.button_phase === 'start_test' || (sphase == null && !r.attempted)) {
         action = 'Start';
         status = 'open';
-      } else if (sphase === 'view_results') {
+      } else if (!notActuallyDone && sphase === 'view_results') {
         action = 'Review';
         status = 'graded';
-      } else if (sphase === 'submitted') {
+      } else if (!notActuallyDone && sphase === 'submitted') {
         action = 'Submitted';
         status = 'active';
       } else {
@@ -476,7 +506,7 @@ const mapFaculty = (rows: RawFaculty[]): FacultyItem[] =>
     } else if (aphase === 'upcoming') {
       status = 'active';
       action = 'Upcoming';
-      due = `Starts ${fmtWhen(r.start_time)}`;
+      due = fmtRange(r.start_time, r.end_time, 'Starts', 'Ends');
     } else if (hasResults) {
       status = 'graded';
       action = 'Review';
@@ -488,9 +518,10 @@ const mapFaculty = (rows: RawFaculty[]): FacultyItem[] =>
       action = 'Submitted';
       due = 'Pending review';
     } else {
-      // completed / awaiting_results with no attempt by this student → missed.
+      // completed / awaiting_results with no attempt by this student → missed (matches the
+      // activity wall's student_status_pill_display wording, not the generic "Closed").
       status = 'active';
-      action = attempted ? 'View' : 'Closed';
+      action = attempted ? 'View' : 'Missed';
       due = `Closed ${fmtWhen(r.end_time)}`;
     }
     return {
