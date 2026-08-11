@@ -110,7 +110,9 @@ interface Callbacks {
   onGroupResponse: (data: GroupResponsePayload) => void;
   onGroupMessage?: (data: GroupMessagePayload) => void;
   onMemberStatus?: (data: MemberStatusPayload) => void;
-  onPresence?: (data: PresencePayload) => void;
+  // `event` is the raw socket event name that produced this payload — the screen uses it to
+  // tell a JOIN from a LEAVE when the payload itself carries no explicit online flag.
+  onPresence?: (data: PresencePayload, event?: string) => void;
   onConnect?: () => void;
   onDisconnect?: () => void;
 }
@@ -130,6 +132,55 @@ let bound = false;
 let activeCb: Callbacks | null = null;
 let activeSubscribe: (() => void) | null = null;
 
+// ── Presence routing ────────────────────────────────────────────────────────────────────
+// Presence may not arrive on one fixed event name/shape — this backend uses standalone events
+// (e.g. `credits`), so the "who joined" signal could be `presence`, `join`, `online`, etc.
+// We forward to onPresence ANY event whose NAME looks like presence, OR whose PAYLOAD carries
+// an online LIST or a per-student online FLAG. A `credits` payload
+// ({student_id, group_id, group_remaining, group_limit}) matches neither, so it is never
+// mistaken for presence.
+const PRESENCE_EVENT_NAMES = new Set<string>([
+  'presence',
+  'presence_update',
+  'group_presence',
+  'online',
+  'online_users',
+  'online_students',
+  'join',
+  'joined',
+  'leave',
+  'left',
+  'member_joined',
+  'member_left',
+  'user_joined',
+  'user_left',
+  'student_joined',
+  'student_left',
+]);
+const PRESENCE_LIST_KEYS = [
+  'student_ids',
+  'students',
+  'online',
+  'online_students',
+  'online_student_ids',
+  'online_ids',
+  'online_users',
+  'members',
+  'present_ids',
+  'present',
+];
+const PRESENCE_FLAG_KEYS = ['online', 'present', 'joined', 'is_online', 'active', 'is_present'];
+const looksLikePresence = (event: string, payload: unknown): boolean => {
+  if (PRESENCE_EVENT_NAMES.has(event)) return true;
+  const o = (Array.isArray(payload) ? payload[0] : payload) as unknown;
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
+  const rec = o as Record<string, unknown>;
+  const hasList = PRESENCE_LIST_KEYS.some((k) => Array.isArray(rec[k]));
+  const hasFlag =
+    'student_id' in rec && PRESENCE_FLAG_KEYS.some((k) => typeof rec[k] === 'boolean');
+  return hasList || hasFlag;
+};
+
 const bindListeners = (s: Socket): void => {
   if (bound) return;
   bound = true;
@@ -137,7 +188,12 @@ const bindListeners = (s: Socket): void => {
   // ones), so we both LOG and DISPATCH here — an event can never be logged-but-dropped
   // because a named .on(name) handler failed to match.
   s.onAny((event: string, ...args: unknown[]) => {
-    logger.debug('[cs-socket] ◀ event', { event, payload: args });
+    // LOUD, greppable dump of EVERY inbound socket event (name + full payload). This is the
+    // single place every server event is logged, so anything the backend emits — even an
+    // event with no dedicated handler (e.g. `credits`) — is always visible on-device. Filter
+    // the Metro/device logs for `[cs-socket] ◀` to watch the whole stream.
+    const payload = args.length <= 1 ? args[0] : args;
+    logger.debug(`[cs-socket] ◀ "${event}"`, payload);
     const data = args[0];
     if (event === 'response') {
       activeCb?.onGroupResponse(data as GroupResponsePayload);
@@ -145,9 +201,11 @@ const bindListeners = (s: Socket): void => {
       activeCb?.onGroupMessage?.(data as GroupMessagePayload);
     } else if (event === 'status') {
       activeCb?.onMemberStatus?.(data as MemberStatusPayload);
-    } else if (event === 'presence') {
-      // Full online list for the group — replace the local set with it.
-      activeCb?.onPresence?.(data as PresencePayload);
+    } else if (looksLikePresence(event, data)) {
+      // A presence-looking event (full online list OR a single join/leave) — hand it to the
+      // screen with its event name so onPresence can resolve the exact shape.
+      logger.debug('[cs-socket] ↳ routing event to presence', { event });
+      activeCb?.onPresence?.(data as PresencePayload, event);
     }
   });
   s.on('connect', () => {
@@ -267,7 +325,7 @@ export function useCaseStudySocket(
       onGroupResponse: (d) => cbRef.current.onGroupResponse(d),
       onGroupMessage: (d) => cbRef.current.onGroupMessage?.(d),
       onMemberStatus: (d) => cbRef.current.onMemberStatus?.(d),
-      onPresence: (d) => cbRef.current.onPresence?.(d),
+      onPresence: (d, ev) => cbRef.current.onPresence?.(d, ev),
       onConnect: () => cbRef.current.onConnect?.(),
       onDisconnect: () => cbRef.current.onDisconnect?.(),
     };

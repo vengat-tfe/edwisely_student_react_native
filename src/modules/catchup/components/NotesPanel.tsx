@@ -1,19 +1,31 @@
 // Per-track notes — a free-text scratchpad the student can jot in while working a
-// catch-up track (parity with the web runner's "My notes" side panel). Persisted
-// locally per track id via @core/storage (MMKV, synchronous → "saved" immediately).
-// Built as an absolute-fill overlay (not a native Modal) so it composes with the
-// app's root overlays, matching the runner's other overlays.
-import { useEffect, useState } from 'react';
+// catch-up track (parity with the web runner's "My notes" side panel).
+//
+// Persistence (QA #8/#10): notes are SERVER-backed. The note is fetched via `useNotes`
+// (GET /getNotes) which the RUNNER already mounts alongside getTrack, so by the time
+// this panel opens the note is in cache and seeds instantly — no empty flash. Edits
+// autosave via POST /saveNotes every 5s while open (and once on close), updating the
+// query cache so a reopen is instant. MMKV keeps a per-track offline cache so the panel
+// still works (and nothing is lost) with no connection.
+// Built as an absolute-fill overlay (not a native Modal) so it composes with the app's
+// root overlays, matching the runner's other overlays.
+import { useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useQueryClient } from '@tanstack/react-query';
 
 import { storage } from '@core/storage';
+import { isOnline } from '@core/utils';
 import { Touchable } from '@core/components';
 
 import { Icon } from '../Icons';
-import { FONTS, ST, T, type Tone } from '../theme';
+import { catchupApi } from '../services/catchupApi';
+import { catchupKeys, useNotes } from '../hooks/useCatchup';
+import { FONTS, T, type Tone } from '../theme';
 
 const keyFor = (trackId: number): string => `catchup.notes.${trackId}`;
+/** Autosave cadence while the panel is open (QA #10). */
+const AUTOSAVE_MS = 5000;
 
 export const NotesPanel = ({
   trackId,
@@ -29,17 +41,92 @@ export const NotesPanel = ({
   tone: Tone;
 }): JSX.Element | null => {
   const insets = useSafeAreaInsets();
-  const [text, setText] = useState('');
+  const qc = useQueryClient();
+  // Reads the note the runner already prefetched (shared query key) — so `data` is
+  // usually present the instant this panel opens.
+  const notesQ = useNotes(trackId, visible);
+  const serverBody = notesQ.data?.body ?? null;
 
-  // Load the saved note when the panel opens.
+  const [text, setText] = useState('');
+  // Refs so the 5s interval always sees the latest text / last-saved value without
+  // re-arming the timer on every keystroke.
+  const textRef = useRef('');
+  const savedRef = useRef('');
+  // True once we've seeded from the SERVER note this open (vs. the MMKV cache).
+  const seededRef = useRef(false);
+
+  const applySeed = (v: string): void => {
+    setText(v);
+    textRef.current = v;
+    savedRef.current = v;
+  };
+
+  // Seed on open, reconciling a late-arriving server note without clobbering typing.
   useEffect(() => {
-    if (visible) setText(storage.getString(keyFor(trackId)) ?? '');
+    if (!visible) {
+      seededRef.current = false;
+      return;
+    }
+    if (!seededRef.current) {
+      if (serverBody != null) {
+        // Prefetched note is ready → seed from it (unless the user already typed over
+        // an earlier cache seed), and mark fully seeded.
+        if (textRef.current === savedRef.current) applySeed(serverBody);
+        seededRef.current = true;
+        storage.setString(keyFor(trackId), serverBody);
+      } else {
+        // Not fetched yet → show the offline cache instantly; the branch above adopts
+        // the server value when it arrives (this effect re-runs on `serverBody`).
+        applySeed(storage.getString(keyFor(trackId)) ?? '');
+      }
+    } else if (
+      serverBody != null &&
+      serverBody !== textRef.current &&
+      textRef.current === savedRef.current
+    ) {
+      // A background refresh changed the note and the user hasn't diverged — adopt it.
+      applySeed(serverBody);
+      storage.setString(keyFor(trackId), serverBody);
+    }
+  }, [visible, trackId, serverBody]);
+
+  // Persist to the server only when the text changed since the last save. Silent (no
+  // loader/alert) and skipped while offline, so a background tick never pops the shared
+  // offline alert — MMKV holds the text and the next tick/open retries.
+  const flush = (): void => {
+    const body = textRef.current;
+    if (body === savedRef.current || !isOnline()) return;
+    void catchupApi
+      .saveNotes({ track_id: trackId, body })
+      .then((n) => {
+        savedRef.current = body;
+        // Keep the query cache fresh so a reopen shows the latest without a refetch.
+        qc.setQueryData(catchupKeys.notes(trackId), {
+          track_id: trackId,
+          body,
+          saved_at: n?.saved_at,
+        });
+      })
+      .catch(() => {
+        // Transient — the next 5s tick (or the on-close flush) retries.
+      });
+  };
+
+  // Autosave loop while open; final flush on close/unmount.
+  useEffect(() => {
+    if (!visible) return undefined;
+    const id = setInterval(flush, AUTOSAVE_MS);
+    return () => {
+      clearInterval(id);
+      flush();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, trackId]);
 
-  // MMKV writes are synchronous, so a change is persisted the moment it's typed.
   const onChange = (v: string): void => {
     setText(v);
-    storage.setString(keyFor(trackId), v);
+    textRef.current = v;
+    storage.setString(keyFor(trackId), v); // offline cache; the server save is the 5s tick
   };
 
   if (!visible) return null;
@@ -49,8 +136,11 @@ export const NotesPanel = ({
       <View style={[styles.header, { paddingTop: 12 + insets.top }]}>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={[styles.eyebrow, { color: tone.ink }]}>My notes</Text>
-          {/* Uncapped — same long track titles as the runner header. */}
-          <Text style={styles.sub}>{trackTitle}</Text>
+          {/* Capped at two lines (QA #4) — long track titles otherwise pushed the
+              header tall. */}
+          <Text style={styles.sub} numberOfLines={2} ellipsizeMode="tail">
+            {trackTitle}
+          </Text>
         </View>
         <Touchable accessibilityLabel="Close notes" onPress={onClose} style={styles.iconBtn}>
           <Icon.x size={16} color={T.muted} />
@@ -62,7 +152,7 @@ export const NotesPanel = ({
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <TextInput
-          style={styles.input}
+          style={[styles.input, { paddingBottom: 16 + insets.bottom }]}
           value={text}
           onChangeText={onChange}
           multiline
@@ -71,10 +161,6 @@ export const NotesPanel = ({
           textAlignVertical="top"
           autoFocus
         />
-        <View style={[styles.footer, { paddingBottom: 10 + insets.bottom }]}>
-          <Icon.check size={13} color={ST.success} />
-          <Text style={styles.footerText}>Saved locally</Text>
-        </View>
       </KeyboardAvoidingView>
     </View>
   );
@@ -118,12 +204,4 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 16,
   },
-  footer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 16,
-    paddingTop: 8,
-  },
-  footerText: { fontSize: 11.5, fontFamily: FONTS.mono, color: T.muted },
 });
