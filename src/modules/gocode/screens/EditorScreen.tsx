@@ -30,7 +30,7 @@ import { useQuestionDetails, useSubmitQuestion } from '../hooks/useGoCode';
 import { markEditorStarted, selectGoCodeState, setDraft, setLanguage } from '../store/slice';
 import { FONTS, ST, T, TONE } from '../theme';
 import type { GoCodeLanguage, GoCodeStackParamList } from '../types';
-import { buildSubmitBody, stripEmoji, timeAgo } from '../utils';
+import { buildSubmitBody, normalizeSmartPunctuation, stripEmoji } from '../utils';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
 type Rt = RouteProp<GoCodeStackParamList, 'Editor'>;
@@ -42,9 +42,6 @@ const ARROW_KEYS = ['←', '→', '↑', '↓'] as const;
 // boiler_plate; treat that (and blank) as an empty editor rather than seeding "None".
 const cleanSource = (s: string | null | undefined): string =>
   s && s.trim().toLowerCase() !== 'none' ? s : '';
-// Wait for the language sheet's native Modal to finish its fade-out before showing a
-// JS dialog on top of it (JS overlays render below a native Modal). Covers RN's fade.
-const SHEET_DISMISS_MS = 300;
 const fileExt = (lang: string): string => {
   const map: Record<string, string> = {
     Python: 'py',
@@ -108,6 +105,9 @@ export const EditorScreen = (): JSX.Element => {
   // Tracks which question we last seeded, so a NEW question always re-seeds even
   // if this screen instance is reused (#21 — previous challenge code persisting).
   const seededFor = useRef<number | null>(null);
+  // The language the student tapped in the picker, awaiting the sheet's close animation
+  // before we raise the "Switch language?" confirm (see confirmPendingLanguage).
+  const pendingLangRef = useRef<GoCodeLanguage | null>(null);
 
   useEffect(() => {
     // iOS fires Will* in step with its animation; Android only fires Did* reliably.
@@ -176,8 +176,9 @@ export const EditorScreen = (): JSX.Element => {
     : (draft ?? d.last_submitted_source ?? cleanSource(language?.boiler_plate));
 
   const onChangeCode = (raw: string): void => {
-    // GC_032 — drop emoji before anything else; the compiler stores them as "?".
-    const v = stripEmoji(raw);
+    // GC_032 — drop emoji (compiler stores them as "?"); GC_016 — normalise iOS smart
+    // quotes/dashes to ASCII so the code compiles the same as it does on Android.
+    const v = normalizeSmartPunctuation(stripEmoji(raw));
     // #13 anti-cheat: block paste. `contextMenuHidden` is unreliable on Android
     // multiline inputs (long-press / the "paste" bubble still fire), so also reject
     // a paste here. A pasted code snippet is multi-line, or a long run of characters
@@ -315,35 +316,38 @@ export const EditorScreen = (): JSX.Element => {
       setShowLang(false);
       return;
     }
+    // Confirm on EVERY language change — switching always replaces the editor with the new
+    // language's starter code, so the student should never lose work without a heads-up.
+    // Stash the pick and close the sheet; the confirm is raised from the sheet's onClosed
+    // (confirmPendingLanguage) so it lands ON TOP of the dismissed native Modal
+    // deterministically — no setTimeout race (the old approach missed on slower devices).
+    pendingLangRef.current = l;
+    setShowLang(false);
+  };
+
+  // Raised once the language sheet has fully closed. Acts only on a real language pick
+  // (pendingLangRef) — a plain X / backdrop dismiss leaves it null and does nothing.
+  const confirmPendingLanguage = (): void => {
+    const l = pendingLangRef.current;
+    pendingLangRef.current = null;
+    if (!l) return;
     const apply = (): void => {
       dispatch(setLanguage({ questionId: params.questionId, seLanguageId: l.se_language_id }));
       dispatch(setDraft({ questionId: params.questionId, source: l.boiler_plate ?? '' }));
     };
-    const hasEdits =
-      (draft ?? '').trim().length > 0 && (draft ?? '') !== (language?.boiler_plate ?? '');
-    // Close the language sheet FIRST. It's a native Modal, and `showConfirm` renders a
-    // JS overlay (DialogHost) that would otherwise appear *behind* the still-open sheet.
-    // Defer the confirm until the Modal has animated out so it lands on top.
-    setShowLang(false);
-    if (!hasEdits) {
-      apply();
-      return;
-    }
-    // The new language may ship no starter code (empty boiler_plate) — don't promise
-    // starter code we won't deliver; say plainly that the editor will be cleared.
+    // The new language may ship no starter code (empty boiler_plate) — say plainly the
+    // editor will be cleared instead of promising starter code we won't deliver.
     const hasStarter = (l.boiler_plate ?? '').trim().length > 0;
-    setTimeout(() => {
-      showConfirm({
-        title: 'Switch language?',
-        message: hasStarter
-          ? 'Switching language replaces your current code with the starter code for the new language.'
-          : `Switching language clears your current code so you can start fresh in ${l.language}.`,
-        confirmText: 'Switch',
-        cancelText: 'Cancel',
-        destructive: true,
-        onConfirm: apply,
-      });
-    }, SHEET_DISMISS_MS);
+    showConfirm({
+      title: 'Switch language?',
+      message: hasStarter
+        ? 'Switching language replaces your current code with the starter code for the new language.'
+        : `Switching language clears your current code so you can start fresh in ${l.language}.`,
+      confirmText: 'Switch',
+      cancelText: 'Cancel',
+      destructive: true,
+      onConfirm: apply,
+    });
   };
 
   const renderLangOption = (l: GoCodeLanguage): JSX.Element => {
@@ -466,13 +470,9 @@ export const EditorScreen = (): JSX.Element => {
               ) : null}
             </View>
             <View style={styles.langRight}>
+              {/* GC_033 — only the difficulty chip here; no running timer and no
+                  "submitted ago" stamp (the relative time never auto-updated anyway). */}
               <Diff d={d.difficulty} />
-              {/* GC_008 — no running timer in the editor; read-only keeps the "submitted ago" stamp. */}
-              {readOnly ? (
-                <Text style={styles.timer}>
-                  {params.submittedAt ? timeAgo(params.submittedAt) : 'READ-ONLY'}
-                </Text>
-              ) : null}
             </View>
           </View>
 
@@ -573,6 +573,7 @@ export const EditorScreen = (): JSX.Element => {
         title="Choose language"
         subtitle="Search and pick — same problem, your syntax."
         onClose={() => setShowLang(false)}
+        onClosed={confirmPendingLanguage}
         bottomInset={insets.bottom}
       >
         <View style={styles.langSearch}>
@@ -681,7 +682,6 @@ const styles = StyleSheet.create({
   langEmoji: { fontSize: 15 },
   langName: { fontFamily: FONTS.serif, fontSize: 13.5, color: T.ink },
   langRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  timer: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
   editorWrap: { flex: 1, paddingHorizontal: 14 },
   // GC_016 — screen-coloured strip (not the dark editor / odd tint) so the bar reads as
   // part of the page when it sits directly above the keyboard.
