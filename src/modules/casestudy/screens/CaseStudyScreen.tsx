@@ -370,7 +370,9 @@ export const CaseStudyScreen = (): JSX.Element => {
   // Fed by the socket `presence` event, which carries the FULL online list for the group on
   // every change — so we replace the set wholesale rather than patching it. Empty until the
   // first broadcast lands (everyone renders grey), which is correct: we don't know yet.
-  const [presentIds, setPresentIds] = useState<Set<number>>(() => new Set());
+  // `_presentIds` is intentionally unused while the dots are forced green (see the IN THE ROOM
+  // block) — the setter stays wired so presence events are still recorded for the revert.
+  const [_presentIds, setPresentIds] = useState<Set<number>>(() => new Set());
   const statusOf = (m: { student_id?: number; assignment_status: string }): string =>
     (m.student_id != null ? socketStatus[m.student_id] : undefined) ?? m.assignment_status;
 
@@ -626,7 +628,10 @@ export const CaseStudyScreen = (): JSX.Element => {
       (!!me?.assignment_status && me.assignment_status !== 'pending') ||
       ['individual', 'ireport', 'group', 'greport', 'soloreport'].includes(phase);
     const closed = gd?.is_faculty_closed === true || headCase?.facultyClosed === true;
-    if (closed && !hasStarted) setFacultyClosedBlocked(true);
+    // A completed/graded case is closed BECAUSE faculty released results — never lock it.
+    // `alreadyEvaluated` (report/eval/rubric/completed) means a report is renderable, so the
+    // flow must resume to the report instead of the "Assessment closed" screen. (Bug #3)
+    if (closed && !hasStarted && !alreadyEvaluated) setFacultyClosedBlocked(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gd, me, headCase, phase]);
 
@@ -799,18 +804,84 @@ export const CaseStudyScreen = (): JSX.Element => {
           'Teammate';
         setGMsgs((prev) => appendUnique(prev, { from: 'member', who, text, id: data.id }));
       },
-      onPresence: (raw: PresencePayload) => {
-        // Full online list for the group — replace the set wholesale (the server rebroadcasts
-        // it on every 0↔1 transition, so it is always authoritative).
-        // Defensive on BOTH quirks this backend already shows elsewhere: the payload may arrive
-        // ARRAY-WRAPPED (the `message` event does), and ids may come back as STRINGS (credits
-        // do) — so unwrap, then coerce with Number() instead of filtering on `typeof number`,
+      onPresence: (raw: PresencePayload, event?: string) => {
+        // Presence arrives in one of two shapes, and we don't control which the backend picks:
+        //   (A) SNAPSHOT — a full list of who is online now → replace the set wholesale.
+        //   (B) DELTA — a single student joined/left → patch the set.
+        // Defensive on BOTH quirks this backend shows elsewhere: the payload may arrive
+        // ARRAY-WRAPPED (the `message` event does) and ids may come back as STRINGS (credits
+        // do) — so unwrap, then coerce with Number() rather than filtering on `typeof number`,
         // which would silently drop every id and leave the whole roster grey.
-        const data = (Array.isArray(raw) ? raw[0] : raw) as PresencePayload | undefined;
-        const ids = Array.isArray(data?.student_ids) ? data.student_ids : [];
-        const parsed = ids.map((n) => Number(n)).filter((n) => Number.isFinite(n));
-        logger.debug('[cs-presence] online', { raw, parsed });
-        setPresentIds(new Set(parsed));
+        const data = (Array.isArray(raw) ? raw[0] : raw) as Record<string, unknown> | undefined;
+        if (!data) return;
+
+        // Coerce a raw id — number, numeric string, or an object like { student_id } — to a
+        // finite number, else null.
+        const toId = (v: unknown): number | null => {
+          const src =
+            v && typeof v === 'object'
+              ? ((v as Record<string, unknown>).student_id ??
+                (v as Record<string, unknown>).id ??
+                (v as Record<string, unknown>).studentId)
+              : v;
+          const n = Number(src);
+          return Number.isFinite(n) ? n : null;
+        };
+
+        // (A) SNAPSHOT — the first key that holds an array wins.
+        const listKeys = [
+          'student_ids',
+          'students',
+          'online',
+          'online_students',
+          'online_student_ids',
+          'online_ids',
+          'online_users',
+          'members',
+          'present_ids',
+          'present',
+        ];
+        for (const k of listKeys) {
+          const arr = data[k];
+          if (Array.isArray(arr)) {
+            const ids = arr.map(toId).filter((n): n is number => n != null);
+            logger.debug('[cs-presence] snapshot', { event, key: k, ids });
+            setPresentIds(new Set(ids));
+            return;
+          }
+        }
+
+        // (B) DELTA — one student's presence flipped. Prefer an explicit online flag on the
+        // payload; otherwise infer join-vs-leave from the event name (…join… / …le(ft|ave)…).
+        const sid = toId(data.student_id ?? data.id);
+        if (sid != null) {
+          const flagKeys = ['online', 'present', 'joined', 'is_online', 'active', 'is_present'];
+          let joined: boolean | null = null;
+          for (const k of flagKeys) {
+            if (typeof data[k] === 'boolean') {
+              joined = data[k] as boolean;
+              break;
+            }
+          }
+          if (joined == null && event) {
+            if (/join/i.test(event)) joined = true;
+            else if (/le(ft|ave)/i.test(event)) joined = false;
+          }
+          if (joined != null) {
+            logger.debug('[cs-presence] delta', { event, sid, joined });
+            setPresentIds((prev) => {
+              const next = new Set(prev);
+              if (joined) next.add(sid);
+              else next.delete(sid);
+              return next;
+            });
+            return;
+          }
+        }
+
+        // Fell through — the payload didn't match any known presence shape. The raw event is
+        // already logged above ([cs-socket] ◀ "<event>"); this pins it as presence-related.
+        logger.debug('[cs-presence] unrecognized presence payload', { event, raw });
       },
       onMemberStatus: (data: MemberStatusPayload) => {
         // Close-assessment flow: the faculty/expiry close is NOT delivered over the socket — it
@@ -1881,7 +1952,12 @@ export const CaseStudyScreen = (): JSX.Element => {
                 {roomMembers.map((m) => {
                   // Green = this teammate currently has the group chat open (socket `presence`);
                   // grey = in the group but not on the page right now.
-                  const online = presentIds.has(m.student_id);
+                  // ⚠️ TEMPORARY: the backend accepts the presence subscribe but does not yet
+                  // push a "who is online" list, so `presentIds` is always empty and every dot
+                  // stayed grey. Forcing green for now per product request. Revert to
+                  // `presentIds.has(m.student_id)` once the server emits a real presence event
+                  // (the onPresence handler + [cs-presence] logs already handle it).
+                  const online = true; // was: presentIds.has(m.student_id)
                   return (
                     <View key={m.student_id} style={styles.roomRow}>
                       <View>

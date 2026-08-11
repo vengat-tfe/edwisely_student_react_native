@@ -83,25 +83,6 @@
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:76006758894:android:7e3aaf58b2c719beb156ff",
-        "android_client_info": {
-          "package_name": "prod.collegeeducator.edwisely.com"
-        }
-      },
-      "oauth_client": [],
-      "api_key": [
-        {
-          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": []
-        }
-      }
-    },
-    {
-      "client_info": {
         "mobilesdk_app_id": "1:76006758894:android:bdfc23c0e6551c11b156ff",
         "android_client_info": {
           "package_name": "prod.collegestudent.edwisely.com"
@@ -143,6 +124,25 @@
         "mobilesdk_app_id": "1:76006758894:android:6a5158a72c261edcb156ff",
         "android_client_info": {
           "package_name": "rmk.collegestudent.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:6563a63a9b628d1fb156ff",
+        "android_client_info": {
+          "package_name": "sail.collegeeducator.edwisely.com"
         }
       },
       "oauth_client": [],
@@ -219,6 +219,25 @@
         "mobilesdk_app_id": "1:76006758894:android:a633f49a851d8c6ab156ff",
         "android_client_info": {
           "package_name": "sharda.collegestudent.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:2fa6c9c78076b1d3b156ff",
+        "android_client_info": {
+          "package_name": "snist.collegeeducator.edwisely.com"
         }
       },
       "oauth_client": [],

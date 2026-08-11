@@ -15,6 +15,8 @@ export type CatchupStackParamList = {
   /**
    * The API-driven track runner (GET /getTrack?track_id=). buildTrack callers seed
    * the track query cache before navigating, so a fresh build opens instantly.
+   * `expired` is a hint from the tracks list (round-2 §2.G/§3) so the runner locks
+   * to view-only immediately, before getTrack resolves.
    */
-  TrackRunner: { trackId: number };
+  TrackRunner: { trackId: number; expired?: boolean };
 };

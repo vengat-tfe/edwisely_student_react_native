@@ -169,12 +169,18 @@ export const liveApi = {
   readStudent: (id: string, uid: number): Promise<LiveStudentDoc | null> =>
     firebase.firestore.getDoc<LiveStudentDoc>(studentPath(id, uid)),
 
-  /** Live count of joined students (the whole participation sub-collection). Returns an unsubscribe.
-   *  Used by the lobby "N joined" badge — mirrors the faculty/web lobby roster count. */
+  /** Live count of students who have ACTUALLY joined. Returns an unsubscribe. Used by the lobby
+   *  "N joined" badge. In roster/hybrid the faculty pre-seeds the enrolled roster into this
+   *  sub-collection, so counting every doc over-reports (e.g. "3 joined" when only 1 really joined —
+   *  LIT-M-S-02). A real join writes status:"joined" (→ "completed"/"auto_submitted" as the student
+   *  progresses); a pre-seeded-but-not-joined roster entry has none of those, so filter to them. */
   listenStudents: (id: string, cb: (students: LiveStudentDoc[]) => void): (() => void) =>
     firebase.firestore.onCollection<LiveStudentDoc>(studentsPath(id), (rows) => {
-      fsLog(`students ← ${id}`, { count: rows.length });
-      cb(rows);
+      const joined = rows.filter(
+        (r) => r.status === 'joined' || r.status === 'completed' || r.status === 'auto_submitted',
+      );
+      fsLog(`students ← ${id}`, { total: rows.length, joined: joined.length });
+      cb(joined);
     }),
 
   /** Master state listener (faculty control). Returns an unsubscribe. */

@@ -508,7 +508,9 @@ export interface AssessmentProblemResult {
     status: string;
     testsPassed: number;
     testsTotal: number;
-    timeTaken: number;
+    /** Already in ms (unlike the submissions' `time_taken`, which is seconds) — the API's own
+     *  `total_timetaken`, not derived. */
+    totalTimeTakenMs: number;
     totalMarks: number;
   };
   body: string;
@@ -640,7 +642,7 @@ export async function getAssessmentProblemResult(
         status: string;
         tests_passed: number;
         tests_total: number;
-        time_taken: number;
+        total_timetaken: number;
         total_marks: number;
       };
       rubrics?: {
@@ -679,7 +681,7 @@ export async function getAssessmentProblemResult(
       status: d.result.status,
       testsPassed: d.result.tests_passed,
       testsTotal: d.result.tests_total,
-      timeTaken: d.result.time_taken,
+      totalTimeTakenMs: d.result.total_timetaken,
       totalMarks: d.result.total_marks,
     },
     body: d.body,

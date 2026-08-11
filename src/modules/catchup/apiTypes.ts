@@ -46,6 +46,14 @@ export interface TrackSummary {
   lift: number | null;
   /** Urgency chip on the card ('urgent' | 'attention' — web shows URGENT / NEEDS ATTENTION). */
   flag?: 'urgent' | 'attention' | (string & {}) | null;
+  /** Round-2 §2.G — the subject this track belongs to (e.g. 'Java Programming'). */
+  subject_name?: string | null;
+  /** Round-2 §2.G — faculty due date 'YYYY-MM-DD HH:MM:SS'; null on self-practice tracks. */
+  due_at?: string | null;
+  /** Round-2 §2.G — due date passed and not finished (view-only, attempts blocked). */
+  expired?: boolean;
+  /** Round-2 §2.G — expired AND never opened. */
+  not_attempted?: boolean;
 }
 export interface MyTracks {
   active: TrackSummary[];
@@ -223,6 +231,18 @@ export interface TrackRunner {
   status: TrackProgressStatus;
   topics: TopicRef[];
   steps: RunnerStep[];
+  /** Round-2 §3 — faculty due date + whether it has passed (past-due ⇒ view-only). */
+  due_at?: string | null;
+  expired?: boolean;
+}
+
+// ── Per-track notes (student notes API — GET /getNotes, POST /saveNotes) ──
+export interface TrackNote {
+  track_id: number;
+  /** The note text (may be empty when nothing has been saved yet). */
+  body: string;
+  /** 'YYYY-MM-DD HH:MM:SS' — server save timestamp. */
+  saved_at?: string;
 }
 
 export interface BuildTrackBody {

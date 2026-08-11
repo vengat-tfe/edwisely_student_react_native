@@ -52,7 +52,20 @@ export interface TopicObj {
 }
 
 export interface SyllabusGroup {
+  /** The syllabus entry's display name. In the product's vocabulary the pickable "topics"
+   *  ARE these syllabus entries (matches the web app + the course module's unit lists); the
+   *  nested `topics[]` are the finer-grained items sent to the API. */
+  syllabus_name: string;
   topics?: TopicObj[];
+}
+
+/** One selectable row in the picker: a syllabus (shown by name), carrying the underlying
+ *  leaf topics that are actually sent to /adaptive/startTest. */
+export interface SyllabusItem {
+  /** Stable key within a subject: `${unit_id}:${groupIndex}`. */
+  key: string;
+  name: string;
+  topics: TopicObj[];
 }
 
 export interface SyllabusUnit {

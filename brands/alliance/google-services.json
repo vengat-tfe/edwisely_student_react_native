@@ -1,933 +1,311 @@
 {
   "project_info": {
-    "project_number": "1042030850549",
-    "firebase_url": "https://edwisely-college-student.firebaseio.com",
-    "project_id": "edwisely-college-student",
-    "storage_bucket": "edwisely-college-student.firebasestorage.app"
+    "project_number": "76006758894",
+    "project_id": "courseregistration-5c18b",
+    "storage_bucket": "courseregistration-5c18b.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:b4b9c6ef2aa61ba9bfb0bc",
+        "mobilesdk_app_id": "1:76006758894:android:5f510dd6a6d4a1e3b156ff",
+        "android_client_info": {
+          "package_name": "com.edwisely_ai.faculty"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:a532ff679b51746db156ff",
+        "android_client_info": {
+          "package_name": "com.edwisely_ai.student"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:ad59a135842a22b0b156ff",
         "android_client_info": {
           "package_name": "hits.collegeeducator.edwisely.com"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:5be54a94551b253abfb0bc",
+        "mobilesdk_app_id": "1:76006758894:android:20d3fd9909f3823bb156ff",
         "android_client_info": {
           "package_name": "hits.collegestudent.edwisely.com"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:a28f03c7270d907cbfb0bc",
-        "android_client_info": {
-          "package_name": "kct.collegeeducator.edwisely.com"
-        }
-      },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
-      "api_key": [
-        {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:54e9cb2c35d0c331bfb0bc",
-        "android_client_info": {
-          "package_name": "kct.collegestudent.edwisely.com"
-        }
-      },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
-      "api_key": [
-        {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:7c688be43b8c7df3bfb0bc",
-        "android_client_info": {
-          "package_name": "manipal.collegeeducator.edwisely.com"
-        }
-      },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
-      "api_key": [
-        {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:74fd54dd2dd1d443bfb0bc",
-        "android_client_info": {
-          "package_name": "manipal.collegestudent.edwisely.com"
-        }
-      },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
-      "api_key": [
-        {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:81258de156da2d2fbfb0bc",
-        "android_client_info": {
-          "package_name": "parul.collegeeducator.edwisely.com"
-        }
-      },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
-      "api_key": [
-        {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:69867caf8b805effbfb0bc",
-        "android_client_info": {
-          "package_name": "parul.collegestudent.edwisely.com"
-        }
-      },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
-      "api_key": [
-        {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:3aa26b197a5f6773bfb0bc",
+        "mobilesdk_app_id": "1:76006758894:android:86a84888d222cc10b156ff",
         "android_client_info": {
           "package_name": "rmk.collegeeducator.edwisely.com"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:0b60280ced023ba4bfb0bc",
+        "mobilesdk_app_id": "1:76006758894:android:6a5158a72c261edcb156ff",
         "android_client_info": {
           "package_name": "rmk.collegestudent.edwisely.com"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:45ed406e9e864de7bfb0bc",
-        "android_client_info": {
-          "package_name": "rvce.collegeeducator.edwisely.com"
-        }
-      },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
-      "api_key": [
-        {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:aef4c77cea845145bfb0bc",
-        "android_client_info": {
-          "package_name": "rvce.collegestudent.edwisely.com"
-        }
-      },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
-      "api_key": [
-        {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:fd25bd60ebf0b54bbfb0bc",
+        "mobilesdk_app_id": "1:76006758894:android:6563a63a9b628d1fb156ff",
         "android_client_info": {
           "package_name": "sail.collegeeducator.edwisely.com"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:214d9ded30ff8718bfb0bc",
+        "mobilesdk_app_id": "1:76006758894:android:9b843f94222bdc96b156ff",
         "android_client_info": {
           "package_name": "sail.collegestudent.edwisely.com"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:c192f7a51c3e3d0abfb0bc",
+        "mobilesdk_app_id": "1:76006758894:android:72b1481abe718e75b156ff",
         "android_client_info": {
           "package_name": "sastra.collegeeducator.edwisely.com"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:50f6724bb928bd34bfb0bc",
+        "mobilesdk_app_id": "1:76006758894:android:f280d77995abe66bb156ff",
         "android_client_info": {
           "package_name": "sastra.collegestudent.edwisely.com"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:757f582ef3fd7d2ebfb0bc",
-        "android_client_info": {
-          "package_name": "sharda.collegestudent.edwisely.com"
-        }
-      },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
-      "api_key": [
-        {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:af916dc7717fa47abfb0bc",
+        "mobilesdk_app_id": "1:76006758894:android:2fa6c9c78076b1d3b156ff",
         "android_client_info": {
           "package_name": "snist.collegeeducator.edwisely.com"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:f27a5f179d9ef60ebfb0bc",
+        "mobilesdk_app_id": "1:76006758894:android:de3fb948c8976cf8b156ff",
         "android_client_info": {
           "package_name": "snist.collegestudent.edwisely.com"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:c3f3857edc466bdcbfb0bc",
+        "mobilesdk_app_id": "1:76006758894:android:5c379a7cdc542f2cb156ff",
         "android_client_info": {
           "package_name": "stmary.collegeeducator.edwisely.com"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:30c63420d3b53918bfb0bc",
+        "mobilesdk_app_id": "1:76006758894:android:24adda792a821ed3b156ff",
         "android_client_info": {
           "package_name": "stmary.collegestudent.edwisely.com"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:01ada918f397247fbfb0bc",
+        "mobilesdk_app_id": "1:76006758894:android:4d0c2577e74e130eb156ff",
         "android_client_info": {
           "package_name": "vedic.collegeeducator.edwisely.com"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     },
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:7b14bc3a5b2d6aa0bfb0bc",
+        "mobilesdk_app_id": "1:76006758894:android:7e730d452443a036b156ff",
         "android_client_info": {
           "package_name": "vedic.collegestudent.edwisely.com"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:18bdda4badf675a1bfb0bc",
-        "android_client_info": {
-          "package_name": "vit.collegeeducator.edwisely.com"
-        }
-      },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
-      "api_key": [
-        {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:1042030850549:android:0ea9d4900a7862eabfb0bc",
-        "android_client_info": {
-          "package_name": "vit.collegestudent.edwisely.com"
-        }
-      },
-      "oauth_client": [
-        {
-          "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
-      "api_key": [
-        {
-          "current_key": "AIzaSyC3_2bRsa-LJJ9ia1FV1SjEFZIrK_74T1U"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1042030850549-9s4c1htbf8niub1bj7mam2o42hlu940c.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "1042030850549-0ok2amtinhjdtvgthtalj8q1dm57ha2b.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.kluai.collegeeducator",
-                "app_store_id": "1634784365"
-              }
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     }

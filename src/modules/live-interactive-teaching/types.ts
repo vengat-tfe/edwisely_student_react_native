@@ -116,6 +116,9 @@ export interface LiveJoinParams {
    *  advance automatically (no human faculty), so the between-questions copy must not say "waiting
    *  for your faculty". Advancement is still Firestore-driven — the student stays a listener. */
   pacingMode: string;
+  /** `audience_mode` from validateCode ('roster' | 'open' | 'hybrid'). The lobby "N joined" count is
+   *  shown only for 'roster'/'hybrid' (a fixed enrolled roster); it's hidden in 'open'. */
+  audienceMode: string;
   student: LiveStudentDoc;
 }
 

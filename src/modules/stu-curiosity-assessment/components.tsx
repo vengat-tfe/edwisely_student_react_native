@@ -422,7 +422,7 @@ export interface QCardQuestion {
   stronger: string | null;
   /** Topic tag — results-only, absent until the worker end-pass tags it. */
   topicName?: string;
-  /** This question's rank among the class's questions (best question only). */
+  /** This question's rank among the class's questions (`class_rank`). */
   classRank?: number;
 }
 

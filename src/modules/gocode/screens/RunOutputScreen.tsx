@@ -33,12 +33,36 @@ export const RunOutputScreen = (): JSX.Element => {
     useAppSelector(selectGoCodeState);
   const [submitting, setSubmitting] = useState(false);
 
-  const accepted = result?.status_code === STATUS_ACCEPTED;
-  const m = result ? verdictMeta(result.status_name, accepted) : null;
-
   // The code/language/timer come from the editor's draft (Redux), so Submit here
   // grades exactly what was run — it no longer just returns to the editor (#14).
   const d = details.data;
+
+  // A RUN only executes the code against the SAMPLE input — it is NOT graded on the
+  // hidden test cases (that happens on Submit). Sphere-Engine status 15 for a run means
+  // "executed without a compile/runtime error", NOT "correct output" — so showing it as
+  // "Accepted" made EVERY run that merely compiled look passed. Instead: if we have the
+  // expected sample output, compare it to decide pass/fail; otherwise present the run
+  // neutrally. Submit stays the sole authority on real acceptance. (Bug #8)
+  const ran = result?.status_code === STATUS_ACCEPTED; // compiled + executed, no runtime error
+  const norm = (s?: string | null): string =>
+    (s ?? '')
+      .replace(/\r\n/gu, '\n')
+      .split('\n')
+      .map((l) => l.replace(/[ \t]+$/gu, ''))
+      .join('\n')
+      .replace(/\n+$/gu, '')
+      .trim();
+  const expected = norm(d?.sample_output);
+  const canCompare = ran && expected.length > 0;
+  const matches = canCompare && norm(result?.output) === expected;
+  const errored = !!result && !ran; // compile / runtime / TLE etc.
+  const runMeta = matches
+    ? { label: 'Matches sample output', fg: ST.success }
+    : errored
+      ? { label: verdictMeta(result!.status_name, false).label, fg: ST.danger }
+      : canCompare
+        ? { label: 'Differs from sample output', fg: ST.warning }
+        : { label: 'Executed', fg: T.ink };
   const language =
     d?.languages.find((l) => l.se_language_id === languageByQuestion[params.questionId]) ??
     d?.languages[0];
@@ -95,18 +119,24 @@ export const RunOutputScreen = (): JSX.Element => {
               <View
                 style={[
                   styles.headIcon,
-                  { backgroundColor: accepted ? ST.successSoft : ST.warningSoft },
+                  {
+                    backgroundColor: matches
+                      ? ST.successSoft
+                      : errored
+                        ? ST.dangerSoft
+                        : ST.warningSoft,
+                  },
                 ]}
               >
-                {accepted ? (
+                {matches ? (
                   <Icon.check size={18} color={ST.success} />
                 ) : (
-                  <Icon.info size={18} color={ST.warning} />
+                  <Icon.info size={18} color={errored ? ST.danger : ST.warning} />
                 )}
               </View>
               <View style={{ flex: 1 }}>
                 <Eyebrow>Test run</Eyebrow>
-                <Text style={[styles.verdict, { color: m?.fg }]}>{m?.label}</Text>
+                <Text style={[styles.verdict, { color: runMeta.fg }]}>{runMeta.label}</Text>
               </View>
               <Text style={styles.metrics}>
                 {result.time_taken}s · {result.memory}KB
@@ -115,10 +145,14 @@ export const RunOutputScreen = (): JSX.Element => {
 
             <OutBlock label="Input" value={d?.sample_input || '(none)'} tone="neutral" />
             <OutBlock
-              label="Output"
+              label="Your output"
               value={result.output || '(no output)'}
-              tone={accepted ? 'good' : 'neutral'}
+              tone={matches ? 'good' : canCompare ? 'bad' : 'neutral'}
             />
+            {/* Show the expected sample output so the student can compare when it differs. */}
+            {expected.length > 0 && !matches ? (
+              <OutBlock label="Expected output" value={d?.sample_output || ''} tone="good" />
+            ) : null}
             {result.error ? <OutBlock label="Stderr" value={result.error} tone="bad" /> : null}
             {result.cmpinfo ? (
               <OutBlock label="Compiler" value={result.cmpinfo} tone="bad" />

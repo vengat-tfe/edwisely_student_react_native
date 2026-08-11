@@ -1,47 +1,64 @@
-// Logs & outcomes — every insight so far, what you did, and the change it made.
-// Wired to GET /getImproveLog (student remediation Lambda), matching the web app:
-// the source filters map to the API's ?tab= (From faculty → from_insights raised
-// insights; Self-practice → my_practice catch-up tracks), and each row renders the
-// prototype log card (date · source badge · status pill / title / action / outcome).
-import { useState } from 'react';
+// Remedial Outcomes & Logs — every insight so far, what you did, and the change it
+// made. Wired to GET /getImproveLog (student remediation Lambda), matching the web app:
+// one fetch of the full log, split client-side into the four source segments (All /
+// From insights / From faculty / My practice). Each row renders the web log card
+// (clock · title · source/category/status chips · subject + topics · outcome + action).
+import { useCallback, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { ErrorState, Loader, Touchable } from '@core/components';
+import { ErrorState, Skeleton, Touchable } from '@core/components';
 
 import { PageHeader } from '../components';
 import { Icon } from '../Icons';
-import { useImproveLog, useLogTrack } from '../hooks/useImproveLog';
-import type { ImproveLogRow } from '../types';
+import { useImproveLog, useLogNotes, useLogTrack } from '../hooks/useImproveLog';
+import type { ImproveLogRow, LogSource } from '../types';
 import { C, FONTS, LOG_STATUS, PRIMARY, ST, T, inkOn } from '../theme';
 
-type Filter = 'all' | 'faculty' | 'self';
+/** Source segments — one client-side filter per web tab. */
+type Filter = 'all' | 'insights' | 'faculty' | 'practice';
 const FILTERS: { k: Filter; l: string }[] = [
   { k: 'all', l: 'All' },
+  { k: 'insights', l: 'From insights' },
   { k: 'faculty', l: 'From faculty' },
-  { k: 'self', l: 'Self-practice' },
+  { k: 'practice', l: 'My practice' },
 ];
 
-/** Outcome filter (web's second chip row, right of the stat strip). */
-type Outcome = 'all' | 'acted' | 'improved';
-const OUTCOMES: { k: Outcome; l: string }[] = [
-  { k: 'all', l: 'All' },
-  { k: 'acted', l: 'Acted on' },
-  { k: 'improved', l: 'Improved' },
-];
+/** Where a row originated → the source badge + which segment it belongs to. */
+const sourceOf = (row: ImproveLogRow): LogSource => {
+  const s = (row.source ?? '').toString().toLowerCase();
+  if (s === 'faculty') return 'faculty';
+  if (s === 'insights' || s === 'insight') return 'insights';
+  if (s === 'self' || s === 'you' || s === 'practice' || s === 'my_practice') return 'you';
+  // Fallback for payloads without an explicit source: a raised insight is a system
+  // insight; a track the student ran is their own practice.
+  return row.kind === 'insight' ? 'insights' : 'you';
+};
+
+const SOURCE_BADGE: Record<LogSource, string> = {
+  insights: 'Insights',
+  faculty: 'Faculty',
+  you: 'You',
+};
 
 /** API row → our status-pill key in LOG_STATUS. */
 const statusKeyFor = (row: ImproveLogRow): string => {
+  // Round-2 §2.H — the API now sends these outcomes explicitly; honour them first
+  // (the older heuristics below stay as a fallback for rows without them).
+  if (row.outcome === 'not_acted') return 'not_acted';
+  if (row.outcome === 'completed') return 'completed';
   if (row.kind === 'insight') {
     if (row.improved) return 'improved';
     if (!row.acted) return 'not_acted';
-    return row.outcome === 'declined' ? 'declined' : 'pending';
+    // "Pending" is surfaced as In progress (requirement) — an acted insight with no
+    // measured result yet is still in flight.
+    return row.outcome === 'declined' ? 'declined' : 'in_progress';
   }
   if (row.outcome === 'improved') return 'improved';
   if (row.outcome === 'declined') return 'declined';
   if (row.outcome === 'no-change') return 'no-change';
-  return row.status === 'completed' ? 'pending' : 'in_progress';
+  return 'in_progress';
 };
 
 /** The "what you did" line (web copy: Completed/Started catch-up track, Not acted…). */
@@ -53,80 +70,140 @@ const actionFor = (row: ImproveLogRow): string => {
         ? 'Started catch-up track'
         : 'Catch-up track built';
   }
-  return row.sub ?? (row.acted ? 'Acted on' : 'Not acted on yet');
+  return row.sub ?? (row.acted ? 'Worked on this insight' : 'Not acted on yet');
+};
+
+/** The sheet's "What you did" line — a concise action, never repeating the sub. */
+const whatYouDid = (row: ImproveLogRow): string => {
+  if (row.kind === 'track') return actionFor(row);
+  if (!row.acted) return 'Not acted on yet';
+  if (row.practice?.completed) return 'Completed a practice set';
+  if (row.practice_test_id != null) return 'Started a practice set';
+  return 'Worked on this insight';
 };
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-/** 'YYYY-MM-DD HH:MM:SS' → '6 Jul'. */
+/** 'YYYY-MM-DD HH:MM:SS' → '10 Aug, 01:53 PM' (falls back to '10 Aug' with no time). */
 const fmtWhen = (w?: string): string => {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(w ?? '');
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/.exec(w ?? '');
   if (!m) return w ?? '';
-  return `${Number(m[3])} ${MONTHS[Number(m[2]) - 1] ?? ''}`;
+  const day = `${Number(m[3])} ${MONTHS[Number(m[2]) - 1] ?? ''}`;
+  if (m[4] == null) return day;
+  let hh = Number(m[4]);
+  const ap = hh >= 12 ? 'PM' : 'AM';
+  hh = hh % 12 || 12;
+  return `${day}, ${String(hh).padStart(2, '0')}:${m[5]} ${ap}`;
 };
 
 /**
- * Insight-row category → urgency badge, mapping the server's raw category
- * (e.g. "application_gap", "deep_weak") onto the web's tone labels URGENT / ATTENTION
- * / GOOD so the card shows the same tag the web does (QA BUG_013).
+ * Category / shape → the coloured tag the web shows (GOOD, OPPORTUNITY,
+ * DO_REMEDIATION, ATTENTION, QUICK REFRESH, RELEARN, NEAR_THRESHOLD, …). The label is
+ * the server value upper-cased (hyphen → space) so a new tag renders verbatim; the
+ * colour is grouped by tone.
  */
-const categoryMeta = (cat?: string): { label: string; color: string; soft: string } | null => {
-  if (!cat) return null;
-  const c = cat.toLowerCase();
-  if (/urgent|critical|deep_?weak|severe/.test(c))
-    return { label: 'URGENT', color: ST.danger, soft: ST.dangerSoft };
-  if (/good|strong|steady|great|solid|top|mastered|on_?track/.test(c))
-    return { label: 'GOOD', color: ST.success, soft: ST.successSoft };
-  if (/gap|weak|declin|atten|watch|warn|risk|behind|stale|slip/.test(c))
-    return { label: 'ATTENTION', color: ST.warning, soft: ST.warningSoft };
-  // Unknown category — show it verbatim rather than hiding it.
-  return { label: cat.toUpperCase(), color: C.teal.ink, soft: C.teal.soft };
+const categoryMeta = (
+  row: ImproveLogRow,
+): { label: string; color: string; soft: string } | null => {
+  // The tile shows the row's `type` (GOOD / OPPORTUNITY / DO_REMEDIATION / ATTENTION
+  // / QUICK REFRESH / RELEARN …) — the tone tag, not `category` (the finer signal like
+  // near_threshold). Falls back to `category`, then a track's `shape`.
+  const raw = row.type ?? row.category ?? row.shape;
+  if (!raw) return null;
+  const c = raw.toLowerCase();
+  const label = raw.replace(/[-]/g, ' ').toUpperCase();
+  if (/good|top|strong|steady|great|solid|master|win|on_?track/.test(c))
+    return { label, color: ST.success, soft: ST.successSoft };
+  if (/opportunity|stretch|reinforce/.test(c)) return { label, color: ST.info, soft: ST.infoSoft };
+  if (/remediation|deep_?weak|urgent|critical|severe/.test(c))
+    return { label, color: ST.danger, soft: ST.dangerSoft };
+  if (/attention|weak|declin|watch|warn|risk|behind|slip/.test(c))
+    return { label, color: ST.warning, soft: ST.warningSoft };
+  // near_threshold / quick-refresh / relearn / stale → neutral, like the web.
+  return { label, color: T.muted, soft: T.surfaceAlt };
+};
+
+/** The catch-up track this row produced, if any (insight rows link via remediation_id). */
+const linkedTrackId = (row: ImproveLogRow): number | null => {
+  if (row.kind === 'track') return row.id;
+  return typeof row.remediation_id === 'number' ? row.remediation_id : null;
 };
 
 export const OutcomesScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const [logSrc, setLogSrc] = useState<Filter>('all');
-  const [logOutcome, setLogOutcome] = useState<Outcome>('all');
-  // The tapped log row → its detail sheet (BUG_012). Web opens a drawer with the
-  // full status / topics / what-you-did / outcome + the linked track's progress.
+  // The tapped log row → its detail sheet. Web opens a drawer with the full status /
+  // topics / what-you-did / outcome + the linked track's progress.
   const [selected, setSelected] = useState<ImproveLogRow | null>(null);
-  // "Open this catch-up track" → the catch-up runner. The parent navigator owns
-  // the 'catchup' route, so this stays a plain route name (no cross-module import).
+  // A row's note → the centred notes popup (improved / not-acted rows that carry one).
+  const [noteRow, setNoteRow] = useState<ImproveLogRow | null>(null);
+
+  const parentNavigate = (name: string, params?: object): void => {
+    (navigation.getParent() as { navigate: (n: string, p?: object) => void } | undefined)?.navigate(
+      name,
+      params,
+    );
+  };
+  // "Open this catch-up track" → the catch-up runner (parent owns the 'catchup' route).
   const openTrack = (trackId: number): void => {
     setSelected(null);
-    (navigation.getParent() as { navigate: (n: string, p?: object) => void } | undefined)?.navigate(
-      'catchup',
-      { screen: 'TrackRunner', params: { trackId } },
-    );
+    parentNavigate('catchup', { screen: 'TrackRunner', params: { trackId } });
   };
-  // Jump to Catch-up → Course insights for this row's subject ("See related course
-  // insights" on the web drawer). The parent navigator owns the 'catchup' route.
+  // "See related course insights" → Catch-up → Course insights for this row's subject.
   const openInsights = (csm?: number): void => {
     setSelected(null);
-    (navigation.getParent() as { navigate: (n: string, p?: object) => void } | undefined)?.navigate(
-      'catchup',
-      { screen: 'CatchupHome', params: { insightsCsm: csm } },
-    );
+    parentNavigate('catchup', { screen: 'CatchupHome', params: { insightsCsm: csm } });
   };
-  // Fetch the full log once; filter by row kind client-side so switching filters is
-  // instant (no per-tab refetch). faculty = raised insights, self = catch-up tracks.
+  // "Start practice" → boot the linked practice test directly (the test screen), not the
+  // practice dashboard. TestRunner boots from the practice_test_id via getNextQuestion;
+  // topics/scope are passed for the results + retake display.
+  const openTest = (row: ImproveLogRow): void => {
+    if (row.practice_test_id == null) return;
+    setSelected(null);
+    const topics = (row.topics ?? []).map((t) => ({
+      topic_id: 0,
+      topic_code: t.code,
+      topic_name: t.name,
+      topic_type: t.type,
+    }));
+    const scopeLabel =
+      row.action?.primary?.payload?.scope_label ??
+      (row.topics.length > 0
+        ? row.topics.map((t) => t.name).join(', ')
+        : (row.subject_name ?? 'Practice'));
+    parentNavigate('practice-tests', {
+      screen: 'TestRunner',
+      params: {
+        practiceId: row.practice_test_id,
+        csm: row.csm ?? 0,
+        subjectName: row.subject_name ?? '',
+        scopeLabel,
+        topics,
+      },
+    });
+  };
+
+  // Fetch the full log once; filter by row source client-side so switching segments is
+  // instant (no per-tab refetch), exactly as the web app does.
   const q = useImproveLog('all');
+  // Returning from a track/practice (steps completed) → pull fresh stats + card counts.
+  const refetchLog = q.refetch;
+  useFocusEffect(
+    useCallback(() => {
+      void refetchLog();
+    }, [refetchLog]),
+  );
   const allRows = q.data?.log ?? [];
   const bySource =
     logSrc === 'all'
       ? allRows
-      : logSrc === 'faculty'
-        ? allRows.filter((l) => l.kind === 'insight')
-        : allRows.filter((l) => l.kind === 'track');
-  // The outcome chips narrow the SAME list further (web behaviour) — they don't
-  // change the stat strip, which always describes the source tab as a whole.
-  const log =
-    logOutcome === 'all'
-      ? bySource
-      : logOutcome === 'acted'
-        ? bySource.filter((l) => l.acted)
-        : bySource.filter((l) => l.improved);
-  // "All" uses the server's stats; the filtered views derive theirs from the rows.
+      : logSrc === 'insights'
+        ? allRows.filter((l) => sourceOf(l) === 'insights')
+        : logSrc === 'faculty'
+          ? allRows.filter((l) => sourceOf(l) === 'faculty')
+          : allRows.filter((l) => sourceOf(l) === 'you');
+  const log = bySource;
+  // "All" uses the server's stats; a filtered segment derives its own from the rows.
   const stats = !q.data
     ? undefined
     : logSrc === 'all'
@@ -140,7 +217,7 @@ export const OutcomesScreen = (): JSX.Element => {
   return (
     <View style={styles.root}>
       <PageHeader
-        title="Logs & outcomes"
+        title="Remedial Outcomes & Logs"
         subtitle="Every insight so far, what you did, and the change it made"
         onBack={() => navigation.goBack()}
         topInset={insets.top}
@@ -151,7 +228,7 @@ export const OutcomesScreen = (): JSX.Element => {
         contentContainerStyle={styles.body}
         showsVerticalScrollIndicator={false}
       >
-        {/* Source tabs first (they scope the stat strip below), exactly as on web. */}
+        {/* Source segments (they scope the stat strip below), exactly as on web. */}
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -196,140 +273,29 @@ export const OutcomesScreen = (): JSX.Element => {
           </View>
         ) : null}
 
-        {/* Outcome chips — narrow the rows without changing the strip above. */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterRow}
-        >
-          {OUTCOMES.map((f) => {
-            const on = logOutcome === f.k;
-            return (
-              <Touchable
-                key={f.k}
-                accessibilityLabel={`${f.l} outcomes`}
-                onPress={() => setLogOutcome(f.k)}
-                style={[
-                  styles.outcomeChip,
-                  on ? { borderColor: PRIMARY, backgroundColor: C.orange.soft } : null,
-                ]}
-              >
-                <Text style={[styles.outcomeChipText, on ? { color: C.orange.ink } : null]}>
-                  {f.l}
-                </Text>
-              </Touchable>
-            );
-          })}
-        </ScrollView>
-
         {q.isPending ? (
-          <View style={styles.tabLoading}>
-            <Loader label="Loading your outcomes…" />
-          </View>
+          <OutcomesSkeleton />
         ) : q.error ? (
           <ErrorState error={q.error} onRetry={() => void q.refetch()} />
         ) : log.length === 0 ? (
           <View style={styles.empty}>
             <Text style={styles.emptyText}>
-              {logOutcome !== 'all'
-                ? 'Nothing here right now. Try a different outcome filter.'
+              {logSrc !== 'all'
+                ? 'Nothing in this segment yet.'
                 : 'No insights logged yet. Build a track from Catch-up tracks to see outcomes here.'}
             </Text>
           </View>
         ) : (
           <View style={{ gap: 10 }}>
-            {log.map((l) => {
-              const st = LOG_STATUS[statusKeyFor(l)] ?? LOG_STATUS.pending!;
-              const SI = Icon[st.icon];
-              const isFaculty = l.kind === 'insight';
-              const d = l.outcome_detail;
-              // Derive the lift from the SAME rounded before/after we display, so the
-              // sign and magnitude always agree with the numbers on screen. The server
-              // `lift` was rounded independently (20→14 showed "5%" not 6%) and could
-              // even carry the wrong sign (16→12 shown as a lift) — QA BUG_014.
-              const beforeR = d?.before != null ? Math.round(d.before) : null;
-              const afterR = d?.after != null ? Math.round(d.after) : null;
-              const hasResult = beforeR != null && afterR != null;
-              const liftPts = hasResult ? afterR - beforeR : 0;
-              const delta = liftPts > 0 ? 1 : liftPts < 0 ? -1 : 0;
-              const cat = categoryMeta(l.category);
-              return (
-                <Touchable
-                  key={`${l.kind}-${l.id}`}
-                  accessibilityLabel={l.title}
-                  onPress={() => setSelected(l)}
-                  style={styles.card}
-                >
-                  <View style={styles.cardTop}>
-                    <Text style={styles.dateText}>{fmtWhen(l.when)}</Text>
-                    <Text
-                      style={[
-                        styles.sourceBadge,
-                        isFaculty
-                          ? { color: C.teal.ink, backgroundColor: C.teal.soft }
-                          : { color: C.orange.ink, backgroundColor: C.orange.soft },
-                      ]}
-                    >
-                      {isFaculty ? 'Faculty' : 'Self'}
-                    </Text>
-                    {cat ? (
-                      <Text
-                        style={[styles.catBadge, { color: cat.color, backgroundColor: cat.soft }]}
-                      >
-                        {cat.label}
-                      </Text>
-                    ) : null}
-                    <View style={[styles.statusPill, { backgroundColor: st.soft }]}>
-                      <SI size={10} color={st.color} />
-                      <Text style={[styles.statusText, { color: st.color }]}>{st.label}</Text>
-                    </View>
-                  </View>
-                  <Text style={styles.title}>{l.title}</Text>
-                  <Text style={styles.action}>{actionFor(l)}</Text>
-                  {l.topics.length > 0 ? (
-                    <Text style={styles.topicsLine} numberOfLines={2}>
-                      {l.topics.map((t) => t.name).join(' · ')}
-                    </Text>
-                  ) : null}
-                  {hasResult ? (
-                    <View
-                      style={[
-                        styles.outcomeBox,
-                        {
-                          backgroundColor:
-                            delta > 0
-                              ? ST.successSoft
-                              : delta < 0
-                                ? `${ST.danger}10`
-                                : T.surfaceAlt,
-                        },
-                      ]}
-                    >
-                      {delta > 0 ? (
-                        <Icon.arrowUp size={13} color={ST.success} />
-                      ) : delta < 0 ? (
-                        <Icon.arrowDown size={13} color={ST.danger} />
-                      ) : (
-                        <Icon.minus size={13} color={T.muted} />
-                      )}
-                      <Text
-                        style={[
-                          styles.outcomeText,
-                          { color: delta > 0 ? ST.success : delta < 0 ? ST.danger : T.muted },
-                        ]}
-                      >
-                        {`${delta < 0 ? 'Drop' : delta > 0 ? 'Lift' : 'No change'} ${liftPts > 0 ? '+' : ''}${liftPts}% `}
-                        ({beforeR}% → {afterR}%)
-                      </Text>
-                    </View>
-                  ) : null}
-                  <View style={styles.detailHint}>
-                    <Text style={styles.detailHintText}>View details</Text>
-                    <Icon.chevronRight size={13} color={C.orange.solid} />
-                  </View>
-                </Touchable>
-              );
-            })}
+            {log.map((l) => (
+              <LogCard
+                key={`${l.kind}-${l.id}`}
+                row={l}
+                onOpen={() => setSelected(l)}
+                onNotes={() => setNoteRow(l)}
+                onStartPractice={() => openTest(l)}
+              />
+            ))}
           </View>
         )}
       </ScrollView>
@@ -339,15 +305,183 @@ export const OutcomesScreen = (): JSX.Element => {
         onClose={() => setSelected(null)}
         onOpenInsights={openInsights}
         onOpenTrack={openTrack}
+        onStartPractice={openTest}
       />
+      <NotesPopup row={noteRow} onClose={() => setNoteRow(null)} />
     </View>
   );
 };
 
-/** The catch-up track this row produced, if any (insight rows link via remediation_id). */
-const linkedTrackId = (row: ImproveLogRow): number | null => {
-  if (row.kind === 'track') return row.id;
-  return typeof row.remediation_id === 'number' ? row.remediation_id : null;
+// ── Log card ─────────────────────────────────────────────────────────
+// The index tile (web parity): a clock, a 2-line title with source/category/status
+// chips, the subject + topics, and the outcome line + right-side action. "Not acted"
+// rows are static (no View-details, no body tap); their inline action (Notes / Start
+// practice) still works.
+const LogCard = ({
+  row,
+  onOpen,
+  onNotes,
+  onStartPractice,
+}: {
+  row: ImproveLogRow;
+  onOpen: () => void;
+  onNotes: () => void;
+  onStartPractice: () => void;
+}): JSX.Element => {
+  const st = LOG_STATUS[statusKeyFor(row)] ?? LOG_STATUS.pending!;
+  const SI = Icon[st.icon];
+  const src = sourceOf(row);
+  const cat = categoryMeta(row);
+  const notActed = statusKeyFor(row) === 'not_acted';
+  const clickable = !notActed;
+  const hasNote = !!row.note?.trim();
+
+  // Practice: "Start practice" is offered only when the row has an actual practice test
+  // (practice_test_id) that isn't completed yet. Once completed we show its result pill.
+  const practiceDone = !!row.practice?.completed;
+  const canStartPractice =
+    row.practice_test_id != null && !practiceDone && linkedTrackId(row) == null;
+
+  // The measured lift shown on the tile (web "Lift +2% (38% → 40%)"). Derived from the
+  // SAME rounded before/after we display so the sign/magnitude always agree (QA BUG_014).
+  const d = row.outcome_detail;
+  const beforeR = d?.before != null ? Math.round(d.before) : null;
+  const afterR = d?.after != null ? Math.round(d.after) : null;
+  const hasResult = beforeR != null && afterR != null;
+  const liftPts = hasResult ? (afterR as number) - (beforeR as number) : 0;
+  const delta = liftPts > 0 ? 1 : liftPts < 0 ? -1 : 0;
+  // An "outcome section" (✓ Acted on + a result pill) shows only when there's a result
+  // to report — a measured lift or a completed practice — so an in-progress track keeps
+  // just its "Started catch-up track" line and View details.
+  const showOutcome = hasResult || practiceDone;
+
+  // Right-side action slot (single element): Start practice > Notes > View details.
+  const rightAction = canStartPractice ? (
+    <Touchable accessibilityLabel="Start practice" onPress={onStartPractice} style={styles.pillBtn}>
+      <Icon.book size={13} color={C.orange.ink} />
+      <Text style={styles.pillBtnText}>Start practice</Text>
+    </Touchable>
+  ) : hasNote ? (
+    <Touchable accessibilityLabel="Notes" onPress={onNotes} style={styles.pillBtn}>
+      <Icon.pencil size={12} color={C.orange.ink} />
+      <Text style={styles.pillBtnText}>Notes</Text>
+    </Touchable>
+  ) : clickable ? (
+    <View style={styles.detailHint}>
+      <Text style={styles.detailHintText}>View details</Text>
+      <Icon.chevronRight size={13} color={C.orange.solid} />
+    </View>
+  ) : row.topics.length === 0 ? (
+    <Text style={styles.noTopics}>No topics available</Text>
+  ) : null;
+
+  const body = (
+    <>
+      <View style={styles.cardTop}>
+        {/* Chips flow in a line and wrap together when they run out of room; the date
+            stays pinned to the trailing edge and never moves. */}
+        <View style={styles.chipsWrap}>
+          <Text
+            style={[
+              styles.sourceBadge,
+              src === 'insights'
+                ? { color: C.orange.ink, backgroundColor: C.orange.soft }
+                : src === 'faculty'
+                  ? { color: C.teal.ink, backgroundColor: C.teal.soft }
+                  : { color: ST.info, backgroundColor: ST.infoSoft },
+            ]}
+          >
+            {SOURCE_BADGE[src]}
+          </Text>
+          {cat ? (
+            <Text style={[styles.catBadge, { color: cat.color, backgroundColor: cat.soft }]}>
+              {cat.label}
+            </Text>
+          ) : null}
+          <View style={[styles.statusPill, { backgroundColor: st.soft }]}>
+            <SI size={10} color={st.color} />
+            <Text style={[styles.statusText, { color: st.color }]}>{st.label}</Text>
+          </View>
+        </View>
+        <Text style={styles.dateText}>{fmtWhen(row.when)}</Text>
+      </View>
+
+      <Text style={styles.title} numberOfLines={2}>
+        {row.title}
+      </Text>
+      <Text style={styles.action} numberOfLines={2}>
+        {actionFor(row)}
+      </Text>
+
+      {row.subject_name || row.topics.length > 0 ? (
+        <View style={styles.subjectRow}>
+          {row.subject_name ? (
+            <Text style={styles.subjectName} numberOfLines={1}>
+              {row.subject_name}
+            </Text>
+          ) : null}
+          {row.topics.length > 0 ? (
+            <Text style={styles.topicsLine} numberOfLines={1}>
+              {row.topics.map((t) => t.name).join(' · ')}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Outcome — the measured lift ("Lift +2% (38% → 40%)") or the completed-practice
+          result ("Practice: 3/5 correct · 60%"). */}
+      {showOutcome ? (
+        <View style={styles.outcomeWrap}>
+          {hasResult ? (
+            <View
+              style={[
+                styles.outcomeBox,
+                {
+                  backgroundColor:
+                    delta > 0 ? ST.successSoft : delta < 0 ? `${ST.danger}10` : T.surfaceAlt,
+                },
+              ]}
+            >
+              {delta > 0 ? (
+                <Icon.arrowUp size={13} color={ST.success} />
+              ) : delta < 0 ? (
+                <Icon.arrowDown size={13} color={ST.danger} />
+              ) : (
+                <Icon.minus size={13} color={T.muted} />
+              )}
+              <Text
+                style={[
+                  styles.outcomeText,
+                  { color: delta > 0 ? ST.success : delta < 0 ? ST.danger : T.muted },
+                ]}
+              >
+                {`${delta < 0 ? 'Drop' : delta > 0 ? 'Lift' : 'No change'} ${liftPts > 0 ? '+' : ''}${liftPts}% `}
+                ({beforeR}% → {afterR}%)
+              </Text>
+            </View>
+          ) : row.practice ? (
+            <View style={[styles.outcomeBox, { backgroundColor: ST.successSoft }]}>
+              <Icon.trend size={13} color={ST.success} />
+              <Text style={[styles.outcomeText, { color: ST.success }]}>
+                Practice: {row.practice.correct}/{row.practice.total} correct ·{' '}
+                {Math.round(row.practice.performance)}%
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      {rightAction ? <View style={styles.cardBottom}>{rightAction}</View> : null}
+    </>
+  );
+
+  return clickable ? (
+    <Touchable accessibilityLabel={row.title} onPress={onOpen} style={styles.card}>
+      {body}
+    </Touchable>
+  ) : (
+    <View style={styles.card}>{body}</View>
+  );
 };
 
 /** Step kind → the short tag the web shows on the right of each step row. */
@@ -357,33 +491,38 @@ const STEP_TAG: Record<string, string> = {
   checkpoint: 'CHECKPOINT',
 };
 
-// Log-row detail sheet (BUG_012) — matches the web drawer: status, topics, what you
-// did, outcome, and a jump to the related course insights. Built as an absolute-fill
+// Log-row detail sheet — matches the web drawer: subject, status, topics, what you
+// did, outcome, and the linked track's progress + notes. Built as an absolute-fill
 // overlay (not a native Modal) so it composes with the app's root overlays.
 const LogDetailSheet = ({
   row,
   onClose,
   onOpenInsights,
   onOpenTrack,
+  onStartPractice,
 }: {
   row: ImproveLogRow | null;
   onClose: () => void;
   onOpenInsights: (csm?: number) => void;
   onOpenTrack: (trackId: number) => void;
+  onStartPractice: (row: ImproveLogRow) => void;
 }): JSX.Element | null => {
   const insets = useSafeAreaInsets();
-  // Hooks must run before the early return — `null` keeps the query idle when closed.
+  // Hooks must run before the early return — `null` keeps the queries idle when closed.
   const trackId = row ? linkedTrackId(row) : null;
   const trackQ = useLogTrack(trackId);
+  const notesQ = useLogNotes(trackId);
   if (!row) return null;
   const st = LOG_STATUS[statusKeyFor(row)] ?? LOG_STATUS.pending!;
   const SI = Icon[st.icon];
-  const isFaculty = row.kind === 'insight';
+  const src = sourceOf(row);
   const d = row.outcome_detail;
   const beforeR = d?.before != null ? Math.round(d.before) : null;
   const afterR = d?.after != null ? Math.round(d.after) : null;
   const hasResult = beforeR != null && afterR != null;
   const liftPts = hasResult ? (afterR as number) - (beforeR as number) : 0;
+  const trackNote = trackId != null ? notesQ.data?.body?.trim() : null;
+  const isPractice = row.practice_test_id != null && !row.practice?.completed && trackId == null;
 
   return (
     <View style={styles.overlay}>
@@ -394,8 +533,13 @@ const LogDetailSheet = ({
         <View style={styles.sheetHead}>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.sheetTitle}>{row.title}</Text>
+            {row.subject_name ? (
+              <Text style={styles.sheetSubject} numberOfLines={1}>
+                {row.subject_name}
+              </Text>
+            ) : null}
             <Text style={styles.sheetMeta}>
-              {fmtWhen(row.when)} · {isFaculty ? 'From faculty' : 'Self-practice'}
+              {fmtWhen(row.when)} · {SOURCE_BADGE[src]}
             </Text>
           </View>
           <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.sheetClose}>
@@ -430,7 +574,7 @@ const LogDetailSheet = ({
           ) : null}
 
           <Text style={styles.sectionLabel}>What you did</Text>
-          <Text style={styles.sheetValue}>{actionFor(row)}</Text>
+          <Text style={styles.sheetValue}>{whatYouDid(row)}</Text>
 
           {hasResult ? (
             <>
@@ -447,22 +591,38 @@ const LogDetailSheet = ({
             </>
           ) : null}
 
+          {/* Round-2 §2.H — practice-test result for a card the student launched
+              practice from (rendered like the track outcome block). */}
+          {row.practice ? (
+            <>
+              <Text style={styles.sectionLabel}>Practice test</Text>
+              <Text
+                style={[
+                  styles.sheetValue,
+                  { color: row.practice.completed ? ST.success : T.muted },
+                ]}
+              >
+                {row.practice.completed ? 'Completed' : 'In progress'} · {row.practice.correct}/
+                {row.practice.total} correct · {Math.round(row.practice.performance)}%
+              </Text>
+            </>
+          ) : null}
+
           {/* Track progress — the linked catch-up's steps, with the finished ones
-              ticked (web's "TRACK PROGRESS 13/13 steps · 100%" block). The step list
-              comes from getTrack; done/total come from the log row when sent, else
-              they're derived from the fetched steps so the bar is never blank. */}
+              ticked. The bar is driven by the COMPLETED step count so an in-progress
+              track never fills past the steps actually done (never crosses them). */}
           {trackId != null
             ? (() => {
                 const steps = trackQ.data?.steps ?? [];
                 const doneFromSteps = steps.filter((s) => s.state === 'done').length;
-                const total = row.total ?? (steps.length || null);
-                const done = row.done ?? (steps.length > 0 ? doneFromSteps : null);
+                const total = steps.length || row.total || null;
+                // Prefer the count derived from the fetched steps so the fill matches
+                // the ticks exactly; fall back to the row's count when steps aren't in.
+                const done = steps.length > 0 ? doneFromSteps : (row.done ?? null);
                 const pct =
                   done != null && total != null && total > 0
                     ? Math.round((done / total) * 100)
                     : null;
-                // Nothing to show (step fetch failed AND the row carried no counts) →
-                // skip the whole block rather than leave a bare "Track progress" label.
                 if (trackQ.error && pct == null) return null;
                 return (
                   <>
@@ -489,7 +649,9 @@ const LogDetailSheet = ({
                     ) : null}
                     {trackQ.isPending ? (
                       <View style={styles.stepsLoading}>
-                        <Loader label="Loading steps…" />
+                        <Skeleton width="100%" height={14} color={T.surfaceAlt} />
+                        <Skeleton width="80%" height={14} color={T.surfaceAlt} />
+                        <Skeleton width="90%" height={14} color={T.surfaceAlt} />
                       </View>
                     ) : steps.length > 0 ? (
                       <View style={styles.stepList}>
@@ -519,36 +681,62 @@ const LogDetailSheet = ({
                         })}
                       </View>
                     ) : null}
+
+                    {/* "Your notes from this track" — the student's saved note. */}
+                    {trackNote ? (
+                      <>
+                        <View style={styles.notesLabelRow}>
+                          <Icon.pencil size={12} color={T.mutedSoft} />
+                          <Text style={[styles.sectionLabel, styles.notesLabel]}>
+                            Your notes from this track
+                          </Text>
+                        </View>
+                        <View style={styles.notesBox}>
+                          <Text style={styles.notesBoxText}>{trackNote}</Text>
+                        </View>
+                      </>
+                    ) : null}
                   </>
                 );
               })()
             : null}
         </ScrollView>
 
-        {trackId != null || row.csm != null ? (
+        {trackId != null || row.csm != null || isPractice ? (
           <View style={styles.sheetFooter}>
-            {/* Primary action is the track itself when one is linked (web parity);
-                the course-insights jump stays as the secondary / fallback. */}
             {trackId != null ? (
+              <>
+                {/* Track rows: open the track (primary), then Close — no "See related
+                    course insights" here (web parity). */}
+                <Touchable
+                  accessibilityLabel="Open this catch-up track"
+                  onPress={() => onOpenTrack(trackId)}
+                  style={styles.primaryBtn}
+                >
+                  <Icon.trend size={14} color={inkOn(C.orange.solid)} />
+                  <Text style={styles.primaryBtnText}>Open this catch-up track</Text>
+                </Touchable>
+                <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.secondaryBtn}>
+                  <Text style={styles.secondaryBtnText}>Close</Text>
+                </Touchable>
+              </>
+            ) : isPractice ? (
               <Touchable
-                accessibilityLabel="Open this catch-up track"
-                onPress={() => onOpenTrack(trackId)}
+                accessibilityLabel="Start practice"
+                onPress={() => onStartPractice(row)}
                 style={styles.primaryBtn}
               >
-                <Icon.trend size={14} color={inkOn(C.orange.solid)} />
-                <Text style={styles.primaryBtnText}>Open this catch-up track</Text>
+                <Icon.book size={14} color={inkOn(C.orange.solid)} />
+                <Text style={styles.primaryBtnText}>Start practice</Text>
               </Touchable>
-            ) : null}
-            {row.csm != null ? (
+            ) : row.csm != null ? (
               <Touchable
                 accessibilityLabel="See related course insights"
                 onPress={() => onOpenInsights(row.csm)}
-                style={trackId != null ? styles.secondaryBtn : styles.primaryBtn}
+                style={styles.primaryBtn}
               >
-                {trackId != null ? null : <Icon.trend size={14} color={inkOn(C.orange.solid)} />}
-                <Text style={trackId != null ? styles.secondaryBtnText : styles.primaryBtnText}>
-                  See related course insights
-                </Text>
+                <Icon.trend size={14} color={inkOn(C.orange.solid)} />
+                <Text style={styles.primaryBtnText}>See related course insights</Text>
               </Touchable>
             ) : null}
           </View>
@@ -557,6 +745,70 @@ const LogDetailSheet = ({
     </View>
   );
 };
+
+// Centred notes popup — for improved / not-acted rows that carry a note. Title stays on
+// a single line (truncated); the note body fills the space below.
+const NotesPopup = ({
+  row,
+  onClose,
+}: {
+  row: ImproveLogRow | null;
+  onClose: () => void;
+}): JSX.Element | null => {
+  if (!row) return null;
+  return (
+    <View style={styles.popupOverlay}>
+      <Touchable accessibilityLabel="Close" onPress={onClose} style={StyleSheet.absoluteFill}>
+        <View />
+      </Touchable>
+      <View style={styles.popupCard}>
+        <View style={styles.popupHead}>
+          <Icon.pencil size={14} color={C.orange.solid} />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.popupTitle}>Your notes</Text>
+            <Text style={styles.popupSubtitle} numberOfLines={1}>
+              {row.title}
+            </Text>
+          </View>
+          <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.sheetClose}>
+            <Icon.x size={15} color={T.muted} />
+          </Touchable>
+        </View>
+        <ScrollView
+          style={styles.popupBody}
+          contentContainerStyle={{ padding: 16 }}
+          showsVerticalScrollIndicator={false}
+        >
+          <Text style={styles.popupNoteText}>{row.note?.trim()}</Text>
+        </ScrollView>
+      </View>
+    </View>
+  );
+};
+
+// Screen-shaped shimmer while the log loads (skeleton, not a spinner — CONVENTIONS).
+const OutcomesSkeleton = (): JSX.Element => (
+  <View style={{ gap: 10 }}>
+    {[0, 1, 2, 3].map((i) => (
+      <View key={i} style={styles.card}>
+        <View style={styles.cardTop}>
+          <Skeleton width={60} height={11} color={T.surfaceAlt} />
+          <Skeleton width={54} height={16} radius={5} color={T.surfaceAlt} />
+          <Skeleton
+            width={90}
+            height={20}
+            radius={999}
+            color={T.surfaceAlt}
+            style={{ marginLeft: 'auto' }}
+          />
+        </View>
+        <Skeleton width="85%" height={16} color={T.surfaceAlt} style={{ marginTop: 4 }} />
+        <Skeleton width="55%" height={13} color={T.surfaceAlt} style={{ marginTop: 8 }} />
+        <Skeleton width="70%" height={12} color={T.surfaceAlt} style={{ marginTop: 10 }} />
+      </View>
+    ))}
+  </View>
+);
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: T.bg },
@@ -573,17 +825,6 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   filterRow: { gap: 7, paddingRight: 4 },
-  outcomeChip: {
-    height: 30,
-    paddingHorizontal: 13,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: T.line,
-    backgroundColor: T.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  outcomeChipText: { fontSize: 12, fontFamily: FONTS.sansMedium, color: T.muted },
   filterChip: {
     height: 32,
     paddingHorizontal: 13,
@@ -593,7 +834,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   filterText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold },
-  tabLoading: { alignItems: 'center', justifyContent: 'center', paddingVertical: 60 },
   empty: { paddingVertical: 40, paddingHorizontal: 16, alignItems: 'center' },
   emptyText: { fontSize: 13, color: T.muted, textAlign: 'center', lineHeight: 20 },
   card: {
@@ -604,17 +844,29 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
     paddingHorizontal: 14,
   },
-  // Wraps: date + source + category + status can exceed one line on a narrow screen,
-  // and an unknown category is rendered verbatim (arbitrary length) — wrapping keeps
-  // every badge inside the card instead of pushing the status pill past the border.
+  // Header: a wrapping chip group (left) + the date pinned to the trailing edge (right).
   cardTop: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginBottom: 6,
+  },
+  // Source + category + status flow in a line; when they run out of room they wrap to
+  // the next line together, without pushing the date.
+  chipsWrap: {
+    flex: 1,
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
-    marginBottom: 6,
   },
-  dateText: { fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft },
+  dateText: {
+    fontSize: 10,
+    fontFamily: FONTS.mono,
+    color: T.mutedSoft,
+    flexShrink: 0,
+    paddingTop: 4,
+  },
   sourceBadge: {
     fontSize: 9,
     fontFamily: FONTS.monoBold,
@@ -626,7 +878,6 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   statusPill: {
-    marginLeft: 'auto',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
@@ -641,19 +892,11 @@ const styles = StyleSheet.create({
     letterSpacing: 0.3,
   },
   title: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 18 },
-  action: { fontSize: 12, color: T.muted, marginTop: 5 },
-  topicsLine: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 4 },
-  outcomeBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    marginTop: 9,
-    paddingVertical: 8,
-    paddingHorizontal: 11,
-    borderRadius: 9,
-  },
-  outcomeText: { flex: 1, fontSize: 12, fontFamily: FONTS.sansSemibold },
-  // Category / urgency badge on a log card (BUG_013)
+  action: { fontSize: 12, color: T.muted, marginTop: 5, lineHeight: 17 },
+  subjectRow: { marginTop: 7, gap: 3 },
+  subjectName: { fontSize: 11.5, fontFamily: FONTS.monoMedium, color: C.orange.solid },
+  topicsLine: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
+  // Category / urgency badge on a log card.
   catBadge: {
     fontSize: 9,
     fontFamily: FONTS.monoBold,
@@ -664,15 +907,41 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     overflow: 'hidden',
   },
-  detailHint: {
+  cardBottom: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
-    marginTop: 9,
-    alignSelf: 'flex-end',
+    justifyContent: 'flex-end',
+    gap: 8,
+    marginTop: 10,
   },
+  // Outcome section (result pill).
+  outcomeWrap: { marginTop: 9 },
+  // Measured lift/drop pill on a card.
+  outcomeBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 7,
+    paddingVertical: 8,
+    paddingHorizontal: 11,
+    borderRadius: 9,
+  },
+  outcomeText: { fontSize: 12, fontFamily: FONTS.sansSemibold },
+  noTopics: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
+  // Right-side pill action (Start practice / Notes).
+  pillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 6,
+    paddingHorizontal: 11,
+    borderRadius: 999,
+    backgroundColor: C.orange.soft,
+  },
+  pillBtnText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold, color: C.orange.ink },
+  detailHint: { flexDirection: 'row', alignItems: 'center', gap: 3 },
   detailHintText: { fontSize: 11, fontFamily: FONTS.sansSemibold, color: C.orange.solid },
-  // Detail sheet (BUG_012)
+  // Detail sheet
   overlay: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: 'rgba(18,16,14,0.4)',
@@ -696,6 +965,7 @@ const styles = StyleSheet.create({
     borderBottomColor: T.line,
   },
   sheetTitle: { fontSize: 15, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 20 },
+  sheetSubject: { fontSize: 12, fontFamily: FONTS.monoMedium, color: C.orange.solid, marginTop: 4 },
   sheetMeta: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 3 },
   sheetClose: {
     width: 30,
@@ -721,8 +991,6 @@ const styles = StyleSheet.create({
   sheetValue: { fontSize: 13, color: T.ink, lineHeight: 19 },
   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
   topicChip: {
-    // Capped at the sheet width so a long topic name wraps inside its chip instead
-    // of running past the edge.
     maxWidth: '100%',
     fontSize: 11.5,
     fontFamily: FONTS.mono,
@@ -733,12 +1001,12 @@ const styles = StyleSheet.create({
     borderRadius: 7,
     overflow: 'hidden',
   },
-  // Linked-track progress + step list (web's TRACK PROGRESS block).
+  // Linked-track progress + step list.
   progressHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
   progressMeta: { fontSize: 11, fontFamily: FONTS.mono, color: T.muted },
   progressTrack: { height: 5, borderRadius: 5, backgroundColor: T.surfaceAlt, overflow: 'hidden' },
   progressFill: { height: '100%', borderRadius: 5 },
-  stepsLoading: { alignItems: 'center', justifyContent: 'center', paddingVertical: 24 },
+  stepsLoading: { paddingVertical: 16, gap: 10 },
   stepList: { marginTop: 12, gap: 2 },
   stepRow: {
     flexDirection: 'row',
@@ -760,6 +1028,16 @@ const styles = StyleSheet.create({
   stepTitle: { flex: 1, minWidth: 0, fontSize: 12.5, color: T.ink, lineHeight: 17 },
   stepTitleDone: { color: T.mutedSoft, textDecorationLine: 'line-through' },
   stepTag: { fontSize: 9, fontFamily: FONTS.mono, color: T.mutedSoft, letterSpacing: 0.3 },
+  // "Your notes from this track" block.
+  notesLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  notesLabel: { marginTop: 14, marginBottom: 7 },
+  notesBox: {
+    backgroundColor: T.surfaceAlt,
+    borderRadius: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 13,
+  },
+  notesBoxText: { fontSize: 13, color: T.ink, lineHeight: 20 },
   sheetFooter: {
     paddingHorizontal: 16,
     paddingTop: 12,
@@ -789,5 +1067,34 @@ const styles = StyleSheet.create({
     borderColor: T.line,
     backgroundColor: T.surface,
   },
-  secondaryBtnText: { fontSize: 13.5, fontFamily: FONTS.sansSemibold, color: T.muted },
+  secondaryBtnText: { fontSize: 13.5, fontFamily: FONTS.sansSemibold, color: T.ink },
+  // Centred notes popup
+  popupOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(18,16,14,0.4)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    zIndex: 45,
+  },
+  popupCard: {
+    width: '100%',
+    maxHeight: '70%',
+    backgroundColor: T.surface,
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  popupHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: T.line,
+  },
+  popupTitle: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink },
+  popupSubtitle: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 2 },
+  popupBody: { flexShrink: 1 },
+  popupNoteText: { fontSize: 14, color: T.ink, lineHeight: 21 },
 });

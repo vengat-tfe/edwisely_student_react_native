@@ -79,7 +79,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     name: appName, // native.appName + env suffix -> strings.xml app_name + CFBundleDisplayName
     slug: native.slug,
     scheme: native.scheme,
-    version: native.version,
+    // Marketing version is PER-PLATFORM (native.ios.version / native.android.version). Expo requires
+    // a single top-level `version`, so we seed it with the iOS value as the base; the Android value
+    // is then overridden at prebuild by ./plugins/withPlatformVersions (build.gradle versionName).
+    version: native.ios.version,
     orientation: 'portrait',
     userInterfaceStyle: 'automatic',
     icon: asset(native.assets.icon),
@@ -227,6 +230,13 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Xcode 26.4 / clang 21 (sets FMT_USE_CONSTEVAL=0). Remove once RN ships
       // an fmt that compiles cleanly on current Xcode.
       './plugins/withFmtConstevalFix',
+      // Per-platform marketing version: Expo's top-level `version` is shared across iOS + Android,
+      // so this overrides each platform independently on prebuild (iOS CFBundleShortVersionString /
+      // Android build.gradle versionName) from native.ios.version / native.android.version.
+      [
+        './plugins/withPlatformVersions',
+        { ios: native.ios.version, android: native.android.version },
+      ],
       [
         'expo-splash-screen',
         {

@@ -413,9 +413,21 @@ interface TimeInfo {
 function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo | null {
   const start = parseDT(a.start);
   const end = parseDT(a.end);
+  // Both ends of the window, correctly tensed for whichever one this phase is calling with:
+  // an ongoing activity's start already happened ("Started") while its end hasn't ("Ends"); an
+  // upcoming activity's start AND end are both ahead ("Starts"/"Ends"); a closed one's start AND
+  // end are both behind ("Started"/"Ended"). Falls back to whichever single side is valid.
+  const range = (startWord: string, endWord: string): string | null =>
+    start && end
+      ? `${startWord} ${dayLabel(start)} ${timeLabel(start)} · ${endWord} ${dayLabel(end)} ${timeLabel(end)}`
+      : start
+        ? `${startWord} ${dayLabel(start)} · ${timeLabel(start)}`
+        : end
+          ? `${endWord} ${dayLabel(end)} · ${timeLabel(end)}`
+          : null;
   if (a.status === 'ongoing') {
     return {
-      text: end ? `Open · closes ${dayLabel(end)} · ${timeLabel(end)}` : 'Open now',
+      text: range('Started', 'Ends') ?? 'Open now',
       fg: ST.warning,
       bg: ST.warningSoft,
       pulse: true,
@@ -423,47 +435,27 @@ function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo
     };
   }
   if (a.status === 'upcoming' && start) {
-    const sameDay = !!end && startOfDay(start) === startOfDay(end);
     return {
-      // Same day → the day once + a time range ("Today · 22:00–22:30"). Spanning days → each end
-      // labelled ("Fri 09:00 → Sat 00:30"). No end → just the start ("Starts Today · 22:00").
-      text: !end
-        ? `Starts ${schedDay(start)} · ${time24(start)}`
-        : sameDay
-          ? `${schedDay(start)} · ${time24(start)}–${time24(end)}`
-          : `${schedDay(start)} ${time24(start)} → ${schedDay(end)} ${time24(end)}`,
+      text: range('Starts', 'Ends') ?? `Starts ${schedDay(start)} · ${time24(start)}`,
       fg: tone.ink,
       bg: tone.soft,
       label: 'Scheduled',
     };
   }
   if (end && (a.status === 'awaiting_results' || a.status === 'completed')) {
-    // No eyebrow label — a single line like web (the "ENDED" header read as "two ended").
-    // Relative day words ("Today"/"Yesterday") read lower-case in the "closes/ended" clause.
-    const rel = (dt: Date): string => {
-      const l = dayLabel(dt);
-      return l === 'Today' || l === 'Yesterday' || l === 'Tomorrow' ? l.toLowerCase() : l;
-    };
-    // Case Studies show the full window ("Starts … · closes …") with NO score, matching web. The
-    // mobile card is narrower than the web, so the verbose "…at…today at…" wrapped to two lines —
-    // drop the "at" and the repeated day (shown once) to keep it on ONE line. Spanning days still
-    // label the close day.
     if (a.featureId === 34 && start) {
-      const sameDay = startOfDay(start) === startOfDay(end);
       return {
-        text: sameDay
-          ? `Starts ${dayLabel(start)} ${time24(start)} · closes ${time24(end)}`
-          : `Starts ${dayLabel(start)} ${time24(start)} · closes ${rel(end)} ${time24(end)}`,
+        text: range('Started', 'Ended') ?? '',
         fg: T.muted,
         bg: T.surfaceAlt,
         label: '',
       };
     }
-    // Other assessments — WHEN it closed, plus the score once graded AND results are released.
+    // Other assessments — WHEN it started/closed, plus the score once graded AND released.
     const pct = a.graded && a.resultsReleased ? a.scorePercentage : null;
     const scored = pct != null ? ` · scored ${Math.round(pct)}%` : '';
     return {
-      text: `Ended ${rel(end)} at ${time24(end)}${scored}`,
+      text: `${range('Started', 'Ended') ?? ''}${scored}`,
       fg: T.muted,
       bg: T.surfaceAlt,
       label: '',
@@ -973,7 +965,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.6,
     opacity: 0.85,
   },
-  timeText: { fontSize: 13.5, fontFamily: FONTS.monoBold, lineHeight: lh(13.5, 1.2), marginTop: 1 },
+  timeText: { fontSize: 12, fontFamily: FONTS.monoBold, lineHeight: lh(12, 1.2), marginTop: 1 },
 
   /* meta + actions */
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },

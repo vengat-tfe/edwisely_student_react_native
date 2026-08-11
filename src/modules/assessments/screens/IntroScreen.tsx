@@ -51,7 +51,7 @@ const heroMeta = (...parts: (string | undefined)[]): string =>
     .join(' · ');
 
 type Detail = { i: IconName; v: string; l: string };
-type SectionRow = { name: string; range: string };
+type SectionRow = { name: string; range: string; marks: number; negativeMarks: number };
 
 // The API has no instructions list — show a generic set for objective. The last line only
 // applies when tab-switch monitoring is actually ON (see proctoring.tabMonitored); an open
@@ -100,6 +100,11 @@ interface IntroView {
   startEnabled: boolean;
   startLabel: string;
   gate: string | null; // non-null ⇒ blocked (shown instead of the agree gate)
+  // Resume of an in-progress attempt: the student already agreed on the first entry, so the
+  // "read instructions" checkbox is skipped (not required, not shown).
+  resume: boolean;
+  // Faculty-authored test description (objective). Empty ⇒ the DESCRIPTION card is hidden.
+  description: string;
 }
 
 // Cumulative Q ranges from per-section counts (API gives counts, not index ranges).
@@ -107,7 +112,12 @@ const objSections = (vm: ObjTestVM): SectionRow[] => {
   let start = 1;
   return vm.sections.map((s) => {
     const end = start + Math.max(0, s.questionCount) - 1;
-    const row = { name: s.name, range: s.questionCount > 0 ? `Q${start}–${end}` : '—' };
+    const row = {
+      name: s.name,
+      range: s.questionCount > 0 ? `Q${start}–${end}` : '—',
+      marks: s.marks,
+      negativeMarks: s.negativeMarks,
+    };
     start = end + 1;
     return row;
   });
@@ -156,6 +166,8 @@ const viewFromObjective = (vm: ObjTestVM): IntroView => {
     startEnabled: gate == null,
     startLabel,
     gate,
+    resume: vm.resume,
+    description: vm.description,
   };
 };
 
@@ -183,6 +195,8 @@ const viewFromAdaptive = (init: AdaptiveInit): IntroView => ({
   startEnabled: true,
   startLabel: 'Start assessment',
   gate: null,
+  resume: false, // adaptive is forward-only — always a fresh attempt
+  description: '',
 });
 
 // Fake adaptive (or objective-without-testId) — mirrors the original prototype data.
@@ -206,13 +220,20 @@ const viewFromFake = (kind: 'obj' | 'adp'): IntroView => {
     details,
     sections:
       A.kind === 'obj'
-        ? A.sections.map((s) => ({ name: s.name, range: `Q${s.from + 1}–${s.to + 1}` }))
+        ? A.sections.map((s) => ({
+            name: s.name,
+            range: `Q${s.from + 1}–${s.to + 1}`,
+            marks: A.marksPerQ,
+            negativeMarks: A.negativeMark,
+          }))
         : null,
     adaptiveNote: A.kind === 'adp',
     instructions: A.instructions,
     startEnabled: true,
     startLabel: 'Start assessment',
     gate: null,
+    resume: false,
+    description: '',
   };
 };
 
@@ -340,7 +361,7 @@ export const IntroScreen = (): JSX.Element => {
   };
 
   const start = (): void => {
-    if (!v.startEnabled || (v.gate == null && !agreed) || preflightChecking) return;
+    if (!v.startEnabled || (v.gate == null && !agreed && !v.resume) || preflightChecking) return;
     // Adaptive is a fake/internal flow → no device lockdown gate. For a REAL objective test,
     // run the exam-guard pre-flight so device requirements + Device Admin are satisfied BEFORE
     // entering (same pattern as the coding assessment). The library relaxes only the
@@ -437,6 +458,13 @@ export const IntroScreen = (): JSX.Element => {
           })}
         </View>
 
+        {v.description ? (
+          <View style={cardStyle}>
+            <Eyebrow>Description</Eyebrow>
+            <Text style={styles.descText}>{v.description}</Text>
+          </View>
+        ) : null}
+
         {v.sections ? (
           <View style={cardStyle}>
             <Eyebrow>Sections</Eyebrow>
@@ -447,7 +475,12 @@ export const IntroScreen = (): JSX.Element => {
                     <Text style={[styles.sectionNumText, { color: tone.ink }]}>{i + 1}</Text>
                   </View>
                   <Text style={styles.sectionName}>{s.name}</Text>
-                  <Text style={styles.sectionRange}>{s.range}</Text>
+                  <Text style={styles.sectionRange}>
+                    {s.range} · +{s.marks}
+                    {s.negativeMarks ? (
+                      <Text style={{ color: ST.danger }}> / −{Math.abs(s.negativeMarks)}</Text>
+                    ) : null}
+                  </Text>
                 </View>
               ))}
             </View>
@@ -508,7 +541,8 @@ export const IntroScreen = (): JSX.Element => {
             <Icon.bell size={15} color={ST.danger} style={{ marginTop: 1 }} />
             <Text style={styles.gateText}>{v.gate}</Text>
           </View>
-        ) : (
+        ) : v.resume ? null : (
+          // Resume of an in-progress attempt → the checkbox is skipped (already agreed on entry).
           <Touchable
             accessibilityLabel="Agree"
             onPress={() => setAgreed((x) => !x)}
@@ -540,7 +574,9 @@ export const IntroScreen = (): JSX.Element => {
           height={50}
           fontSize={15}
           full
-          disabled={!v.startEnabled || (v.gate == null && !agreed) || preflightChecking}
+          disabled={
+            !v.startEnabled || (v.gate == null && !agreed && !v.resume) || preflightChecking
+          }
           leading={<Icon.play size={15} color={inkOn(tone.solid)} />}
           onPress={start}
         />
@@ -698,6 +734,7 @@ const styles = StyleSheet.create({
   sectionNumText: { fontFamily: FONTS.monoBold, fontSize: 12 },
   sectionName: { flex: 1, fontSize: 13.5, fontFamily: FONTS.sansSemibold, color: T.ink },
   sectionRange: { fontSize: 11.5, fontFamily: FONTS.mono, color: T.mutedSoft },
+  descText: { fontSize: 13, color: T.ink, lineHeight: 20, marginTop: 8 },
   adaptiveNote: { flexDirection: 'row', gap: 11, alignItems: 'flex-start' },
   adaptiveNoteText: { flex: 1, fontSize: 12.5, color: T.ink, lineHeight: 19 },
   bold: { fontFamily: FONTS.sansBold },

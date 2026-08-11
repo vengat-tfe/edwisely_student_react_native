@@ -46,13 +46,11 @@ const fmtDuration = (totalSec: number): string =>
   `${Math.floor(totalSec / 60)}m ${String(totalSec % 60).padStart(2, '0')}s`;
 
 // `best_submission_id` (not the unreliable `top_question` flag) marks the
-// highest-scoring question — see FRONTEND_HANDOFF_FINAL.md §2.4. `classRank`
-// is only set for the one question `topic_analytics.highlights.best_question`
-// names (the same question `best_submission_id` should point at).
+// highest-scoring question — see FRONTEND_HANDOFF_FINAL.md §2.4.
 const toQuestionResult = (
   q: CuriosityResultQuestion,
   bestSubmissionId: number | null,
-  classRank?: number,
+  bestQuestionRank?: number,
 ): CuriosityQuestionResult => ({
   id: q.id,
   text: q.question_text,
@@ -65,7 +63,10 @@ const toQuestionResult = (
   nudge: q.nudge,
   stronger: q.stronger_rewrite,
   topicName: q.topic_name,
-  classRank: q.id === bestSubmissionId ? classRank : undefined,
+  // Per-question class rank, shown on EVERY card. `topic_analytics.highlights.best_question`
+  // only ever covers the top one, so it's just the fallback for a payload that predates
+  // per-question `class_rank`.
+  classRank: q.class_rank ?? (q.id === bestSubmissionId ? bestQuestionRank : undefined),
 });
 
 // ── topic self-view helpers (results-only "topic_analytics" block) ─────────
@@ -201,7 +202,8 @@ export const ResultsScreen = (): JSX.Element => {
   const { data: results, isError, error } = useCuriosityResults(params.assessmentId);
 
   const [tab, setTab] = useState<Tab>('overview');
-  const [openId, setOpenId] = useState<number | null>(null);
+  // `undefined` = untouched (see showcaseOpenId/listOpenId below); `null` = explicitly all-closed.
+  const [openId, setOpenId] = useState<number | null | undefined>(undefined);
   const [reading, setReading] = useState(false);
   const redirectedRef = useRef(false);
 
@@ -233,8 +235,20 @@ export const ResultsScreen = (): JSX.Element => {
   );
   const bestQ = questions.find((q) => q.top) ?? questions[questions.length - 1];
   const best = bestQ?.score ?? 0;
-  // Best question is expanded by default until the student toggles a card.
-  const effectiveOpenId = openId ?? bestQ?.id ?? null;
+  // The hero average comes from topic_analytics (`overall_composite` — the same number the
+  // "vs class" delta is computed against), NOT results.total_score. It's `null` until there's
+  // enough data to average (a 0-question attempt), and `topic_analytics` itself is absent until
+  // the worker's end-pass runs — in both cases fall back to the plain "AVG SCORE" label rather
+  // than printing a fake 0.00.
+  const avgComposite = ta?.me.overall_composite ?? null;
+  // Overview/Topics showcase the best question EXPANDED; the Questions tab lists every card
+  // COLLAPSED until the student opens one. `undefined` = "nothing toggled yet", which is what
+  // makes that default-open showcase collapsible on the FIRST tap — a plain `openId ?? bestQ.id`
+  // can't express "explicitly closed", so it always re-opened itself and took two taps.
+  const showcaseOpenId = openId === undefined ? (bestQ?.id ?? null) : openId;
+  const listOpenId = openId ?? null;
+  const toggleShowcase = (id: number): void => setOpenId(showcaseOpenId === id ? null : id);
+  const toggleInList = (id: number): void => setOpenId(listOpenId === id ? null : id);
   // `class_avg_composite`/`overall_composite` are `null` until there's enough
   // data to average (class-side, or this student's own 0-question attempt).
   const hasClassAvg = typeof ta?.me.class_avg_composite === 'number';
@@ -300,7 +314,10 @@ export const ResultsScreen = (): JSX.Element => {
               {asked} question{asked !== 1 ? 's' : ''},{' '}
               <Text style={{ fontFamily: FONTS.serifItalic, letterSpacing: 0.3 }}>scored</Text>.
             </Text>
-            <Text style={styles.heroMeta}>AVG SCORE · BEST {best.toFixed(2)}</Text>
+            <Text style={styles.heroMeta}>
+              {avgComposite != null ? `AVG ${avgComposite.toFixed(2)}` : 'AVG SCORE'} · BEST{' '}
+              {best.toFixed(2)}
+            </Text>
           </View>
         </View>
         {ta ? (
@@ -456,8 +473,8 @@ export const ResultsScreen = (): JSX.Element => {
                   q={bestQ}
                   n={questions.indexOf(bestQ) + 1}
                   coaching
-                  open={effectiveOpenId === bestQ.id}
-                  onToggle={() => setOpenId((o) => (o === bestQ.id ? null : bestQ.id))}
+                  open={showcaseOpenId === bestQ.id}
+                  onToggle={() => toggleShowcase(bestQ.id)}
                 />
               </View>
             ) : null}
@@ -488,8 +505,8 @@ export const ResultsScreen = (): JSX.Element => {
                 q={q}
                 n={i + 1}
                 coaching
-                open={effectiveOpenId === q.id}
-                onToggle={() => setOpenId((o) => (o === q.id ? null : q.id))}
+                open={listOpenId === q.id}
+                onToggle={() => toggleInList(q.id)}
               />
             ))}
           </View>
@@ -503,8 +520,8 @@ export const ResultsScreen = (): JSX.Element => {
                   q={bestQ}
                   n={questions.indexOf(bestQ) + 1}
                   coaching
-                  open={effectiveOpenId === bestQ.id}
-                  onToggle={() => setOpenId((o) => (o === bestQ.id ? null : bestQ.id))}
+                  open={showcaseOpenId === bestQ.id}
+                  onToggle={() => toggleShowcase(bestQ.id)}
                 />
               </View>
             ) : null}

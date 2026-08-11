@@ -1,6 +1,7 @@
 // Cold join — enter the code (or scan QR), validate it over REST, seed the Firestore
-// participation record, then route to the survey OR assessment lobby by `test_type`. Entry
-// screen, reached from the dashboard "Join Code" tile.
+// participation record, then route to the live class lobby. (Every session is treated as a Live
+// class for now — the test_type survey/class split is disabled; see the note at the nav call.)
+// Entry screen, reached from the dashboard "Join Code" tile.
 import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
@@ -30,6 +31,7 @@ const toJoinParams = (res: ValidateCodeResponse, code: string): LiveJoinParams =
     testType: res.test_type ?? 1,
     revealCorrect: res.reveal_correct ?? '',
     pacingMode: res.pacing_mode ?? '',
+    audienceMode: res.audience_mode ?? '',
     student: {
       department: res.department_name ?? '',
       id: studentId,
@@ -64,6 +66,9 @@ export const JoinSessionScreen = (): JSX.Element => {
         return;
       }
       const params = toJoinParams(res, code);
+      // NOTE (LIT-M-S-01): test_type-based routing (survey vs class) is intentionally disabled for
+      // now — every joined session is treated as a Live class (→ LessonLobby). The survey flow
+      // (SurveyLobby/SurveyLive) stays registered but unreached; restore the branch below to re-enable.
       // Seed the participation record ("joined") so the faculty sees the student in the lobby —
       // fire-and-forget. Do NOT block navigation on this write: on an auto-join (deep-linked from a
       // Live task) it can run before Firestore is ready and hang, freezing the "Joining…" loader.
@@ -71,7 +76,7 @@ export const JoinSessionScreen = (): JSX.Element => {
       void liveApi
         .writeJoin(docId(params.testId, params.code), params.studentId, params.student)
         .catch(() => undefined);
-      navigation.navigate(params.testType === 2 ? 'SurveyLobby' : 'LessonLobby', params);
+      navigation.navigate('LessonLobby', params);
     } catch {
       showAlert("Couldn't join the session. Please try again.");
     } finally {

@@ -11,7 +11,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
 import { useKeepScreenAwake } from '@core/hooks';
-import { showConfirm } from '@core/utils';
+import { ensureOnline, showConfirm } from '@core/utils';
 
 import {
   GradientFill,
@@ -427,13 +427,13 @@ export const LessonScreen = (): JSX.Element => {
   const answered = live.selectedId != null;
   const answeredCorrect =
     answered && live.options.find((o) => o.id === live.selectedId)?.is_answer === 1;
-  // Reveal outcome: correct (green) · wrong (red) · not answered (grey — "No answer", not "Not quite").
+  // Reveal outcome: correct (green) · wrong (red) · not answered (grey — "No answer", not "Wrong Answer").
   const revealTone = !answered ? T.mutedSoft : answeredCorrect ? ST.success : ST.danger;
   const revealLabel = !answered
     ? 'Time’s up — no answer submitted'
     : answeredCorrect
       ? 'Correct'
-      : 'Not quite';
+      : 'Wrong Answer';
   // Last question → the faculty ends (not advances) next, so the wait copy differs.
   const isLast = live.total > 0 && live.currentIndex >= live.total;
 
@@ -599,7 +599,11 @@ export const LessonScreen = (): JSX.Element => {
                 label="Submit answer"
                 tone={tone}
                 disabled={!canSubmit}
-                onPress={live.submit}
+                // Block submission when offline (S-05): ensureOnline() shows the standard offline
+                // alert and returns false, so the answer is never locked in without connectivity.
+                onPress={() => {
+                  if (ensureOnline()) live.submit();
+                }}
                 height={46}
               />
             </View>

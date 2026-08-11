@@ -2,7 +2,7 @@
 // injection + the in-body-status error handling come for free from @core/api
 // (response envelope is { status, message, data }). All API→view-model mapping
 // lives in ONE place (`map`), so any backend shape drift is a one-function fix.
-import { apiFor } from '@core/api';
+import { api, apiFor } from '@core/api';
 import { env } from '@core/config/env';
 
 import type { ActivityStatus, ButtonPhase, FacultyItem, StatusPillKey } from '../types';
@@ -216,6 +216,18 @@ export const fetchActivityWall = async (p: WallParams): Promise<WallPageResult> 
 /** POST /markSeenResults — call when the student taps "View Result". */
 export const markSeenResults = (activityId: number, featureId: number): Promise<unknown> =>
   wall.post('/markSeenResults', { activity_id: activityId, feature_id: featureId });
+
+/**
+ * POST college/markNotificationRead — mark a feature-26 announcement as read.
+ * On the MAIN backend (default `api` host, not the wall gateway), multipart/form-data with a single
+ * `notification_id` field (= the announcement's activity_id). `@core/api` drops its default JSON
+ * Content-Type for a FormData body so RN sets the multipart boundary (see client.ts request interceptor).
+ */
+export const markNotificationRead = (notificationId: number): Promise<unknown> => {
+  const fd = new FormData();
+  fd.append('notification_id', String(notificationId));
+  return api.post('college/markNotificationRead', fd);
+};
 
 export interface FeatureOpt {
   id: number;

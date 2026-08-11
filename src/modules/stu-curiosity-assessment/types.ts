@@ -81,8 +81,7 @@ export interface CuriosityQuestionResult {
   /** Topic tag — results-only, and only once the worker's end-pass has tagged
    *  the question (absent/blank until then). */
   topicName?: string;
-  /** This question's rank among the whole class's questions — only set on the
-   *  single question `topic_analytics.highlights.best_question` names. */
+  /** This question's rank among the whole class's questions (`class_rank`). */
   classRank?: number;
 }
 
@@ -186,6 +185,10 @@ export interface CuriosityResultQuestion {
   topic_id?: number;
   topic_type?: CuriosityTopicType;
   topic_name?: string;
+  /** This question's rank among the whole class's questions. Sent per-question (not just for
+   *  the best one, which is all `topic_analytics.highlights.best_question` covers); absent/
+   *  `null` until the class has enough submissions to rank against. */
+  class_rank?: number | null;
 }
 
 /** Raw response from the real `GET /getCuriosityResults` endpoint.

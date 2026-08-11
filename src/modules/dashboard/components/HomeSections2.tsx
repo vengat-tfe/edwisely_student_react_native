@@ -899,7 +899,15 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     minWidth: 0,
   },
-  insCtaText: { fontSize: 12, fontFamily: FONTS.sansSemibold, color: inkOn(PRIMARY) },
+  // flexShrink + minWidth:0 so a long label ELLIPSIZES within the button instead of pushing
+  // the trailing arrow past the right padding (the arrow was overflowing the tile edge).
+  insCtaText: {
+    fontSize: 12,
+    fontFamily: FONTS.sansSemibold,
+    color: inkOn(PRIMARY),
+    flexShrink: 1,
+    minWidth: 0,
+  },
   insPlanBtn: {
     flexDirection: 'row',
     alignItems: 'center',
