@@ -2,8 +2,13 @@
 // judge result in the slice and (for a graded submit) invalidates everything that
 // server-side progress touches. FAKE wizard/solution hooks share the same shape.
 // Each useQuery passes an explicit data generic so the result type is concrete.
+import { useEffect, useRef } from 'react';
+import { AppState } from 'react-native';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 
+import { isOfflineError, normalizeError } from '@core/api';
+import { t } from '@core/i18n';
+import { showAlert } from '@core/utils';
 import { useAppDispatch } from '@store/hooks';
 
 import { gocodeApi } from '../services/gocodeApi';
@@ -85,8 +90,31 @@ export const useOverallLeaderboard = (): UseQueryResult<LeaderboardData, Error> 
 export const useSubmitQuestion = (categoryLevelId: number, questionId: number) => {
   const queryClient = useQueryClient();
   const dispatch = useAppDispatch();
+  // GC_022 — detect an app suspension DURING the request. On a real iPhone, backgrounding
+  // the app mid-submit lets iOS tear down the socket, so the request fails as a no-response
+  // timeout/network error even though the POST may already have reached the server (the
+  // submission is often logged anyway). `suspendedMidRequest` flags exactly that window so
+  // we can reconcile instead of showing a misleading "server unreachable" alert.
+  const inFlight = useRef(false);
+  const suspendedMidRequest = useRef(false);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (inFlight.current && (s === 'background' || s === 'inactive')) {
+        suspendedMidRequest.current = true;
+      }
+    });
+    return () => sub.remove();
+  }, []);
   return useMutation({
     mutationFn: (body: SubmitGoCodeBody) => gocodeApi.submitQuestion(body),
+    // GC_022 — own the message for no-response failures (timeout/network) so an app
+    // suspension can be told apart from a real outage. Other kinds (server 5xx, validation)
+    // are NOT silenced and still flow through the global error popup.
+    meta: { silentKinds: ['timeout', 'network'] },
+    onMutate: () => {
+      inFlight.current = true;
+      suspendedMidRequest.current = false;
+    },
     onSuccess: (result, body) => {
       if (body.submission_type === SUBMISSION_TYPE.Run) {
         dispatch(setRunResult({ questionId, result: result as RunResult }));
@@ -104,6 +132,33 @@ export const useSubmitQuestion = (categoryLevelId: number, questionId: number) =
       void queryClient.invalidateQueries({ queryKey: gocodeKeys.dashboard() });
       void queryClient.invalidateQueries({ queryKey: gocodeKeys.recent() });
       void queryClient.invalidateQueries({ queryKey: gocodeKeys.leaderboard() });
+    },
+    onError: (error) => {
+      // Offline is already alerted by the api request layer — don't double-message.
+      if (isOfflineError(error)) return;
+      const kind = normalizeError(error).kind;
+      // Only no-response failures are ours to explain; the rest went to the global popup.
+      if (kind !== 'timeout' && kind !== 'network') return;
+      if (suspendedMidRequest.current) {
+        // Interrupted by backgrounding: reconcile silently (the submit may have landed),
+        // then say so plainly instead of blaming the server.
+        void queryClient.invalidateQueries({
+          queryKey: gocodeKeys.history(categoryLevelId, questionId),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: gocodeKeys.details(categoryLevelId, questionId),
+        });
+        void queryClient.invalidateQueries({ queryKey: gocodeKeys.recent() });
+        showAlert(
+          "Your last action didn't finish because the app was minimized. We've refreshed your submissions — check them there, or try again.",
+        );
+      } else {
+        // A genuine no-response failure — show the same message the global popup would.
+        showAlert(t('errors.serverUnreachable'));
+      }
+    },
+    onSettled: () => {
+      inFlight.current = false;
     },
   });
 };

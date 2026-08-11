@@ -1,8 +1,8 @@
 // Explore — browse the live category catalogue grouped by type
 // (difficulty / language / interview / company / topic), with search + pills.
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -49,6 +49,19 @@ export const GoCodeExploreScreen = (): JSX.Element => {
   const { data, isLoading } = useCategories();
   const [q, setQ] = useState('');
   const [allLangs, setAllLangs] = useState(false);
+
+  // GC_028 — leaving the screen clears the search text and resets the category
+  // pill so a revisit always opens in the default ("All") state.
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        setQ('');
+        setAllLangs(false);
+        dispatch(setExplorePill('all'));
+      },
+      [dispatch],
+    ),
+  );
 
   const norm = q.trim().toLowerCase();
   const matches = (s: string): boolean => !norm || s.toLowerCase().includes(norm);

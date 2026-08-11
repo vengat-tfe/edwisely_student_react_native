@@ -9,7 +9,7 @@ import type { RootState } from '@store/hooks';
 import type { Difficulty, RunResult, SubmitResult } from '../types';
 
 export type ExplorePill = 'all' | 'difficulty' | 'language' | 'interview' | 'company' | 'topic';
-export type TrackSort = 'default' | 'easy' | 'hard' | 'acc';
+export type TrackSort = 'default' | 'accHigh' | 'accLow';
 export type LeaderboardScope = 'Global' | 'Section' | 'Weekly';
 
 export interface GoCodeState {

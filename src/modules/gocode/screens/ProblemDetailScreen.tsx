@@ -8,7 +8,6 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
-import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import {
   Chip,
@@ -22,13 +21,11 @@ import {
 } from '../components';
 import { ProblemDetailSkeleton } from '../skeletons';
 import { Icon } from '../Icons';
-import { padHints } from '../services/fakeData';
 import { useCategoryQuestions, useQuestionDetails, useSubmissionHistory } from '../hooks/useGoCode';
-import { revealHint, selectGoCodeState } from '../store/slice';
 import { STATUS_ACCEPTED, SUBMISSION_TYPE } from '../constants';
 import { FONTS, ST, T, TONE, TONE2 } from '../theme';
 import type { GoCodeStackParamList, SubmissionHistoryItem } from '../types';
-import { verdictMeta } from '../utils';
+import { formatSubmissionDate, verdictMeta } from '../utils';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
 type Rt = RouteProp<GoCodeStackParamList, 'ProblemDetail'>;
@@ -37,8 +34,8 @@ export const ProblemDetailScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Rt>();
-  const dispatch = useAppDispatch();
-  const hintsRevealed = useAppSelector(selectGoCodeState).hintsRevealed[params.questionId] ?? 0;
+  // GC_013 — each hint reveals only on its own tap; `revealed` holds the peeked indices.
+  const [revealed, setRevealed] = useState<Set<number>>(new Set());
 
   const details = useQuestionDetails(params.categoryLevelId, params.questionId);
   const history = useSubmissionHistory(params.categoryLevelId, params.questionId);
@@ -60,11 +57,13 @@ export const ProblemDetailScreen = (): JSX.Element => {
   const d = details.data;
   const subs = history.data ?? [];
   const solved = (d?.student_status ?? -1) > 0 || subs.some((s) => s.marked_completed === 1);
-  const tiers = padHints(d?.hint ?? '');
+  // GC_013 — hints come from the API `hint` field ONLY (newline-separated), never fabricated
+  // "sample" placeholders. Empty → the Hints tab shows an empty state.
+  const hints = (d?.hint ?? '')
+    .split(/\r?\n/)
+    .map((h) => h.trim())
+    .filter(Boolean);
   const summary = questions.data?.questions.find((x) => x.question_id === params.questionId);
-  // Cosmetic per-difficulty estimates (the API has no per-question time/points field).
-  const estMin = d ? (d.difficulty === 'Hard' ? 45 : d.difficulty === 'Medium' ? 30 : 15) : 0;
-  const estPts = d ? (d.difficulty === 'Hard' ? 30 : d.difficulty === 'Medium' ? 20 : 10) : 0;
   // Prefer an accepted graded *submit* (type 2) — only those carry the per-test
   // breakdown (`testcases`) and the real submitted source; a *run* (type 1) has
   // `testcases: []`. Fall back to any accepted, then the latest submission.
@@ -86,6 +85,8 @@ export const ProblemDetailScreen = (): JSX.Element => {
       readOnly,
       lockLanguage: params.lockLanguage,
       source: sub?.source,
+      // GC_015 — show the code in the language it was submitted in (compiler_id).
+      sourceCompilerId: sub?.compiler_id,
       // Read-only "My code" gets the submission's test breakdown (#28).
       passedTests: sub?.testcases.filter((t) => t.status_code === STATUS_ACCEPTED).length,
       totalTests: sub?.testcases.length,
@@ -131,27 +132,12 @@ export const ProblemDetailScreen = (): JSX.Element => {
                   {t}
                 </Chip>
               ))}
-              <Chip
-                bg={T.surfaceAlt}
-                color={T.muted}
-                mono
-                icon={<Icon.clock size={10} color={T.mutedSoft} />}
-              >
-                {`~${estMin} MIN`}
-              </Chip>
-            </View>
-
-            <View style={styles.statsRow}>
-              <Text style={[styles.statAcc, { color: ST.success }]}>
-                {Math.round(summary?.acceptance_rate ?? 0)}% ACC
-              </Text>
-              <Text style={styles.statPts}>+{estPts} PTS</Text>
             </View>
 
             <Segmented
               options={[
                 { id: 'desc', label: 'Description' },
-                { id: 'hints', label: `Hints · ${tiers.length}` },
+                { id: 'hints', label: `Hints · ${hints.length}` },
                 { id: 'subs', label: `Submissions · ${subs.length}` },
               ]}
               value={tab}
@@ -229,38 +215,39 @@ export const ProblemDetailScreen = (): JSX.Element => {
             {tab === 'hints' ? (
               <View style={{ marginTop: 16, gap: 10 }}>
                 <Eyebrow>Hints — peek when stuck</Eyebrow>
-                {tiers.map((h) => {
-                  const open = hintsRevealed >= h.n;
-                  return (
-                    <Touchable
-                      key={h.n}
-                      accessibilityLabel={`Hint ${h.n}`}
-                      onPress={() =>
-                        dispatch(revealHint({ questionId: params.questionId, tier: h.n }))
-                      }
-                      style={[
-                        cardStyle,
-                        {
-                          backgroundColor: open ? TONE.soft : T.surface,
-                          borderColor: open ? `${TONE.solid}33` : T.line,
-                        },
-                      ]}
-                    >
-                      <View style={styles.hintRow}>
-                        <Icon.bulb size={18} color={TONE.solid} />
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Eyebrow color={TONE.ink}>
-                            Hint {h.n} / {tiers.length}
-                            {h.mock ? ' · sample' : ''}
-                          </Eyebrow>
-                          <Text style={[styles.hintText, { color: open ? T.ink : T.mutedSoft }]}>
-                            {open ? h.text : 'Tap to reveal this hint — costs nothing.'}
-                          </Text>
+                {hints.length === 0 ? (
+                  <Text style={styles.emptyLine}>No hints for this problem yet.</Text>
+                ) : (
+                  hints.map((text, i) => {
+                    const open = revealed.has(i);
+                    return (
+                      <Touchable
+                        key={i}
+                        accessibilityLabel={`Hint ${i + 1}`}
+                        onPress={() => setRevealed((prev) => new Set(prev).add(i))}
+                        style={[
+                          cardStyle,
+                          {
+                            backgroundColor: open ? TONE.soft : T.surface,
+                            borderColor: open ? `${TONE.solid}33` : T.line,
+                          },
+                        ]}
+                      >
+                        <View style={styles.hintRow}>
+                          <Icon.bulb size={18} color={TONE.solid} />
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Eyebrow color={TONE.ink}>
+                              Hint {i + 1} / {hints.length}
+                            </Eyebrow>
+                            <Text style={[styles.hintText, { color: open ? T.ink : T.mutedSoft }]}>
+                              {open ? text : 'Tap to reveal this hint — costs nothing.'}
+                            </Text>
+                          </View>
                         </View>
-                      </View>
-                    </Touchable>
-                  );
-                })}
+                      </Touchable>
+                    );
+                  })
+                )}
               </View>
             ) : null}
 
@@ -416,7 +403,7 @@ const SubmissionRow = ({
         <Chip bg={m.bg} color={m.fg} mono>
           {m.label}
         </Chip>
-        <Text style={styles.subWhen}>{item.submission_timestamp}</Text>
+        <Text style={styles.subWhen}>{formatSubmissionDate(item.submission_timestamp)}</Text>
       </View>
       <View style={styles.subMetaRow}>
         <Text style={styles.subMeta}>{item.compiler_name}</Text>
@@ -436,10 +423,13 @@ const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: T.bg },
   titleRow: { fontFamily: FONTS.serif, fontSize: 23, color: T.ink },
   titleNum: { fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft },
-  tagRow: { flexDirection: 'row', gap: 7, alignItems: 'center', flexWrap: 'wrap' },
-  statsRow: { flexDirection: 'row', gap: 14, marginTop: 10, marginBottom: 14 },
-  statAcc: { fontSize: 11, fontFamily: FONTS.monoBold },
-  statPts: { fontSize: 11, fontFamily: FONTS.monoBold, color: TONE.ink },
+  tagRow: {
+    flexDirection: 'row',
+    gap: 7,
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    marginBottom: 14,
+  },
   solvedBanner: {
     flexDirection: 'row',
     alignItems: 'center',
