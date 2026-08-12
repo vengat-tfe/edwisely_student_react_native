@@ -12,7 +12,7 @@ const Stack = createNativeStackNavigator<DashboardStackParamList>();
 
 export const DashboardNavigator = (): JSX.Element => {
   return (
-    <Stack.Navigator>
+    <Stack.Navigator screenOptions={{ gestureEnabled: false }}>
       <Stack.Screen
         name="Home"
         // Landing screen — the redesigned student Home (own header/top bar + NavDrawer).

@@ -9,7 +9,7 @@ const Stack = createNativeStackNavigator<ChallengesStackParamList>();
 
 export const ChallengesNavigator = (): JSX.Element => (
   // Full-screen flow (no native header — each screen draws its own PageHeader).
-  <Stack.Navigator screenOptions={{ headerShown: false }}>
+  <Stack.Navigator screenOptions={{ headerShown: false, gestureEnabled: false }}>
     <Stack.Screen name="ChallengesHub" component={ChallengesHubScreen} />
     <Stack.Screen name="AptitudeSolve" component={AptitudeSolveScreen} />
     <Stack.Screen name="CodingSolve" component={CodingSolveScreen} />

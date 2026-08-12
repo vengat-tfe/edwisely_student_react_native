@@ -8,7 +8,7 @@ const Stack = createNativeStackNavigator<ActivitywallStackParamList>();
 
 export const ActivitywallNavigator = (): JSX.Element => (
   // Full-screen flow (no native header — the screen draws its own PageHeader).
-  <Stack.Navigator screenOptions={{ headerShown: false }}>
+  <Stack.Navigator screenOptions={{ headerShown: false, gestureEnabled: false }}>
     <Stack.Screen name="ActivitywallHome" component={WallScreen} />
   </Stack.Navigator>
 );

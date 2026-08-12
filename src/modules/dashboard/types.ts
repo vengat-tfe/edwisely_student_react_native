@@ -76,6 +76,14 @@ export interface FacultyItem {
   questions?: number | null;
   status: FacultyStatus;
   action: string;
+  // Case Study (feature 34) deep-link params — mirror the Activity Wall so tapping the same record
+  // from the Dashboard or the Wall navigates identically (selection window + start/end gating).
+  selectionStart?: string | null;
+  selectionEnd?: string | null;
+  startTime?: string | null;
+  endTime?: string | null;
+  /** True while the faculty is still forming groups (ongoing, groups not allocated, selection closed). */
+  groupsForming?: boolean;
 }
 
 export interface Course {

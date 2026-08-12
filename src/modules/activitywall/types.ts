@@ -106,6 +106,12 @@ export interface FacultyItem {
   description: string;
   /** Files attached to a notification — shown as tappable chips on the card. */
   attachments: WallAttachment[];
+  /**
+   * Case Study (feature 34) only: all_groups_allocated. While the activity is 'ongoing' but the
+   * faculty is still forming groups (false), the card shows a "Groups are forming" chip instead of
+   * the Start / add-to-planner actions.
+   */
+  allGroupsAllocated: boolean;
 }
 
 /** A notification attachment (feature 26). */

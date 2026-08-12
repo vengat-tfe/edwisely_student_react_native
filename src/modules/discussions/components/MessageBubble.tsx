@@ -36,6 +36,7 @@ export const MessageBubble = ({
   replyCount = 0,
   repliesExpanded = false,
   mentionNames = [],
+  selfName,
   compact = false,
   compactAlignRight = false,
   onOpenActions,
@@ -56,6 +57,8 @@ export const MessageBubble = ({
   repliesExpanded?: boolean;
   /** Channel roster names — used to highlight "@Name" mentions (getMessages sends none). */
   mentionNames?: string[];
+  /** The signed-in user's display name — a system line naming them reads "You" instead. */
+  selfName?: string;
   /** Compact rendering for an inline reply — just avatar + header + bubble, no reactions /
    *  action row / read-receipts (prototype reply style). Long-press still works. */
   compact?: boolean;
@@ -112,8 +115,27 @@ export const MessageBubble = ({
   // System line — centered pill built from system_kind + system_payload (the backend
   // sends `content: null` for these). Nothing to say → render nothing (no empty pill).
   if (message.isSystem) {
-    const actor = message.systemActor ?? '';
-    const subjects = message.systemSubjects.join(', ');
+    // Issue A: when a system line ("X added/removed Y", "X created the channel") names the
+    // signed-in student, render "You" instead of their own name — so a student who was
+    // removed/added sees "… removed You" rather than "… removed EDWISELY214". Matched on the
+    // display name (the system payload carries names, not ids), trimmed + case-insensitive.
+    const you = t('discussions.roleYou');
+    const asYou = (n: string): string =>
+      selfName && n.trim().toLowerCase() === selfName.trim().toLowerCase() ? you : n;
+    const actor = asYou(message.systemActor ?? '');
+    const subjectList = message.systemSubjects.map(asYou);
+    const subjects = subjectList.join(', ');
+    // DSC_050: name the members the channel was created with ("with A, B and N others").
+    // Falls back to the plain "created this channel" when the payload carries no members.
+    const createdWithNames = (): string => {
+      const shown = subjectList.slice(0, 2);
+      const rest = subjectList.length - shown.length;
+      if (rest <= 0) return subjects;
+      return t(rest === 1 ? 'discussions.sysOther' : 'discussions.sysOthers', {
+        names: shown.join(', '),
+        count: rest,
+      });
+    };
     const line =
       message.content ||
       (message.systemKind === 'member_added'
@@ -121,7 +143,9 @@ export const MessageBubble = ({
         : message.systemKind === 'member_removed'
           ? t('discussions.sysRemoved', { actor, subjects })
           : message.systemKind === 'channel_created'
-            ? t('discussions.sysCreated', { actor })
+            ? subjectList.length > 0
+              ? t('discussions.sysCreatedWith', { actor, names: createdWithNames() })
+              : t('discussions.sysCreated', { actor })
             : '');
     if (!line.trim()) return null;
     return (
@@ -191,7 +215,10 @@ export const MessageBubble = ({
               <Text style={styles.who}>
                 {isSelf ? t('discussions.roleYou') : message.authorName}
               </Text>
-              {pill ? (
+              {/* DSC_033: drop the small "YOU" pill on own messages — the "You" name
+                  already labels it, so the extra violet pill was redundant. The role pill
+                  still shows for others (e.g. FACULTY). */}
+              {pill && !isSelf ? (
                 <View style={[styles.headPill, { backgroundColor: pill.soft }]}>
                   <Text style={[styles.headPillText, { color: pill.ink }]}>
                     {t(roleLabelKey(role))}

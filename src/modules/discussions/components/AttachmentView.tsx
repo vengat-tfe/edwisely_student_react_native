@@ -34,12 +34,19 @@ export const AttachmentView = ({
 }): JSX.Element => {
   const { t } = useTranslation();
   const [failed, setFailed] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const isVideo = VIDEO_EXT.includes(attachment.ext);
 
   // No blocking loader — the OS share sheet (iOS) / Downloads notification (Android) is the
   // feedback; a loader over the share sheet was disturbing.
   const save = async (): Promise<void> => {
+    // DSC_041: ignore rapid repeat taps while a download is already in flight, so a file
+    // isn't fetched (and "Saved to Downloads" shown) several times over.
+    if (downloading) return;
     if (!ensureOnline()) return;
+    setDownloading(true);
+    // DSC_041: acknowledge the tap immediately — the fetch/share sheet can take a moment.
+    showToast(t('discussions.downloadStarted'));
     try {
       await downloadToDevice({
         url: attachment.url,
@@ -52,6 +59,8 @@ export const AttachmentView = ({
       if (Platform.OS === 'android') showToast(t('discussions.downloadSaved'));
     } catch {
       showToast(t('discussions.downloadFailed'));
+    } finally {
+      setDownloading(false);
     }
   };
 
@@ -87,7 +96,10 @@ export const AttachmentView = ({
               .join(' · ')}
           </Text>
         </View>
-        <Icon.download size={16} color={T.muted} />
+        {/* DSC_034: in chat (onPress = open preview) the tap already opens a preview with
+            its own Download button, so the trailing download glyph is misleading — show it
+            only in direct-download contexts (the Files list, where there's no onPress). */}
+        {!onPress ? <Icon.download size={16} color={T.muted} /> : null}
       </Touchable>
     );
   }
@@ -115,7 +127,8 @@ export const AttachmentView = ({
             .join(' · ')}
         </Text>
       </View>
-      <Icon.download size={16} color={T.muted} />
+      {/* DSC_034: see above — hide the trailing download glyph in chat (tap opens preview). */}
+      {!onPress ? <Icon.download size={16} color={T.muted} /> : null}
     </Touchable>
   );
 };

@@ -82,15 +82,24 @@ export const showConfirm = ({
 // registers the handler and renders an in-app animated toast. This is a pure-JS
 // Animated view — it works IDENTICALLY on iOS and Android (no ToastAndroid, which
 // is Android-only). If no host is mounted, showToast is a harmless no-op.
-type ToastHandler = (message: string) => void;
+export type ToastPosition = 'top' | 'bottom';
+export interface ToastOptions {
+  /**
+   * Where the toast is anchored. Defaults to 'bottom' (unchanged, app-wide default).
+   * Pass 'top' when the toast is fired while the keyboard is open — a bottom toast
+   * renders behind the keyboard and is unreadable (see IOS_003).
+   */
+  position?: ToastPosition;
+}
+type ToastHandler = (message: string, position: ToastPosition) => void;
 let toastHandler: ToastHandler | null = null;
 export const setToastHandler = (handler: ToastHandler | null): void => {
   toastHandler = handler;
 };
 
 /** Lightweight, non-blocking confirmation (e.g. "OTP sent"). Works on iOS + Android. */
-export const showToast = (message: string): void => {
-  toastHandler?.(message);
+export const showToast = (message: string, options?: ToastOptions): void => {
+  toastHandler?.(message, options?.position ?? 'bottom');
 };
 
 /** Seconds from now until an IST ("YYYY-MM-DD HH:mm:ss", +05:30) unlock timestamp. */

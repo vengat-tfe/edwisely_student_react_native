@@ -28,6 +28,7 @@ export const AttachmentPreview = ({
   const [shown, setShown] = useState<Attachment | null>(attachment);
   const [imgFailed, setImgFailed] = useState(false);
   const [imgLoading, setImgLoading] = useState(true);
+  const [downloading, setDownloading] = useState(false);
   const anim = useRef(new Animated.Value(0)).current;
   const visible = attachment != null;
 
@@ -49,7 +50,13 @@ export const AttachmentPreview = ({
 
   // No blocking loader — the OS share sheet / Downloads notification is the feedback.
   const download = async (): Promise<void> => {
+    // DSC_041: guard against rapid repeat taps so the same file isn't fetched (and the
+    // "Saved to Downloads" toast shown) multiple times.
+    if (downloading) return;
     if (!ensureOnline()) return;
+    setDownloading(true);
+    // DSC_041: acknowledge the tap immediately — the fetch/share sheet can take a moment.
+    showToast(t('discussions.downloadStarted'));
     try {
       await downloadToDevice({
         url: shown.url,
@@ -62,6 +69,8 @@ export const AttachmentPreview = ({
       if (Platform.OS === 'android') showToast(t('discussions.downloadSaved'));
     } catch {
       showToast(t('discussions.downloadFailed'));
+    } finally {
+      setDownloading(false);
     }
   };
 

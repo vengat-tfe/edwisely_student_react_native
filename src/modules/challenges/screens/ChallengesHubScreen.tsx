@@ -280,11 +280,11 @@ export const ChallengesHubScreen = (): JSX.Element => {
             <View style={styles.heatBody}>
               <View style={styles.heatDayLabels}>
                 {home.heatDayLabels.map((d: string, i: number) => (
-                  // Prototype labels only rows 1/4/7 (indices 0/3/6); the other rows keep an
-                  // empty slot so the column stays aligned 1:1 with the 7 grid rows.
+                  // Label EVERY row — the API now sends a day_label per day (e.g. "Fr"), one per
+                  // grid row (7 rows). Each slot is fixed-height so it stays aligned 1:1 with the grid.
                   // eslint-disable-next-line react/no-array-index-key -- fixed 7 rows; labels can repeat (S/S, T/T)
                   <Text key={i} style={styles.heatDayLabel}>
-                    {i % 3 === 0 ? d : ''}
+                    {d}
                   </Text>
                 ))}
               </View>

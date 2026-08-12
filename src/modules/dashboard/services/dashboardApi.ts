@@ -417,6 +417,11 @@ interface RawFaculty {
   attempted: boolean;
   results_released: boolean;
   faculty_name: string;
+  // Case Study (feature 34): the selection window + whether groups are allocated yet. Drive the
+  // "Groups are forming" chip and the same deep-link params the Activity Wall passes.
+  selection_deadline_start?: string | null;
+  selection_deadline_end?: string | null;
+  all_groups_allocated?: boolean;
   // Server-computed, per-student status pill — THE authoritative signal (see the activity
   // wall's FacultyItem.statusPill). student_phase/button_phase can leak 'view_results'/
   // 'start_test' contradictions for an item this student never actually attempted (seen on a
@@ -524,6 +529,12 @@ const mapFaculty = (rows: RawFaculty[]): FacultyItem[] =>
       action = attempted ? 'View' : 'Missed';
       due = `Closed ${fmtWhen(r.end_time)}`;
     }
+    // IOS-021/IOS-027: a Case Study (34) that's ONGOING with groups not yet allocated (and the
+    // selection window, if any, already closed) = faculty still forming groups → show the "Groups
+    // are forming" chip and hide Start/+ (mirrors the Activity Wall).
+    const selClosed = !r.selection_deadline_end || parseDT(r.selection_deadline_end) <= new Date();
+    const groupsForming =
+      r.feature_id === 34 && aphase === 'ongoing' && r.all_groups_allocated === false && selClosed;
     return {
       id: `f${r.activity_id}`,
       activityId: r.activity_id,
@@ -540,6 +551,13 @@ const mapFaculty = (rows: RawFaculty[]): FacultyItem[] =>
       questions: r.questions_count ?? null,
       status,
       action,
+      // Case Study deep-link params (mirror the Activity Wall so navigation is identical) + the
+      // group-forming flag.
+      selectionStart: r.selection_deadline_start ?? null,
+      selectionEnd: r.selection_deadline_end ?? null,
+      startTime: r.start_time ?? null,
+      endTime: r.end_time ?? null,
+      groupsForming,
     };
   });
 

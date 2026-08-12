@@ -468,10 +468,13 @@ export const PerfHero = ({
   score,
   label,
   tone = TONE,
+  badge,
 }: {
   score: number;
   label: string;
   tone?: Tone;
+  /** IOS_009: optional pill under the score (e.g. "Content Quality: 0"), matching web. */
+  badge?: string;
 }): JSX.Element => {
   const [size, setSize] = useState({ w: 0, h: 0 });
   const gid = `csperf-${tone.solid.replace('#', '')}`;
@@ -504,9 +507,14 @@ export const PerfHero = ({
       <Ring value={score} size={62} stroke={7} color="#fff" track="rgba(255,255,255,0.25)">
         <Text style={styles.perfRingText}>{score}</Text>
       </Ring>
-      <View>
+      <View style={{ flex: 1 }}>
         <Text style={styles.perfLabel}>{label.toUpperCase()}</Text>
         <Text style={styles.perfScore}>{score} / 100</Text>
+        {badge ? (
+          <View style={styles.perfBadge}>
+            <Text style={styles.perfBadgeText}>{badge}</Text>
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -522,6 +530,39 @@ export const RubricRows = ({ rows }: { rows: RubricRow[] }): JSX.Element => (
           <LevelDots level={rw.level} />
           <Text style={[styles.rubricStatus, { color: st.fg, backgroundColor: st.bg }]}>
             {rw.status.toUpperCase()}
+          </Text>
+        </View>
+      );
+    })}
+  </View>
+);
+
+// IOS_009: web-style breakdown table (CRITERION | LEVEL | RATING) used by the Individual and
+// Group reports. Rating text is coloured off the rubric status (Below = red, Met = plum,
+// Exceeded = green) and the level is shown as a plain number, matching the web layout.
+const RATING_LABEL: Record<RubricRow['status'], string> = {
+  Exceeded: 'Exceeded',
+  Met: 'Met',
+  'Not met': 'Below',
+};
+export const RubricTable = ({ rows }: { rows: RubricRow[] }): JSX.Element => (
+  <View>
+    <View style={[styles.rubricTableRow, styles.rubricTableHead]}>
+      <Text style={[styles.rubricTableHeadText, { flex: 1 }]}>CRITERION</Text>
+      <Text style={[styles.rubricTableHeadText, styles.rubricTableLevel]}>LEVEL</Text>
+      <Text style={[styles.rubricTableHeadText, styles.rubricTableRating]}>RATING</Text>
+    </View>
+    {rows.map((rw, i) => {
+      const st = RUBRIC_STATUS[rw.status];
+      return (
+        <View
+          key={i}
+          style={[styles.rubricTableRow, i < rows.length - 1 ? styles.rubricTableBorder : null]}
+        >
+          <Text style={[styles.rubricTableCriterion, { flex: 1 }]}>{rw.criterion}</Text>
+          <Text style={[styles.rubricTableLevelText, styles.rubricTableLevel]}>{rw.level}</Text>
+          <Text style={[styles.rubricTableRatingText, styles.rubricTableRating, { color: st.fg }]}>
+            {RATING_LABEL[rw.status]}
           </Text>
         </View>
       );
@@ -689,6 +730,30 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
   },
   perfScore: { fontFamily: FONTS.sansBold, fontSize: 22, color: '#fff', marginTop: 2 },
+  perfBadge: {
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    backgroundColor: 'rgba(0,0,0,0.28)',
+  },
+  perfBadgeText: { fontFamily: FONTS.sansSemibold, fontSize: 11.5, color: '#fff' },
+  // IOS_009: breakdown table (CRITERION | LEVEL | RATING)
+  rubricTableRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 11, gap: 10 },
+  rubricTableHead: { paddingTop: 0, paddingBottom: 9 },
+  rubricTableBorder: { borderBottomWidth: 1, borderBottomColor: T.lineSoft },
+  rubricTableHeadText: {
+    fontFamily: FONTS.monoBold,
+    fontSize: 9,
+    letterSpacing: 0.4,
+    color: T.mutedSoft,
+  },
+  rubricTableLevel: { width: 46, textAlign: 'center' },
+  rubricTableRating: { width: 66, textAlign: 'right' },
+  rubricTableCriterion: { fontSize: 12.5, color: T.ink, fontFamily: FONTS.sansSemibold },
+  rubricTableLevelText: { fontSize: 12.5, color: T.ink, fontFamily: FONTS.mono },
+  rubricTableRatingText: { fontSize: 12, fontFamily: FONTS.sansBold },
   rubricRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   rubricCriterion: {
     flex: 1,

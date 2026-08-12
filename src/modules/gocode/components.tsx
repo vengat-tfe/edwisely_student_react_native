@@ -382,16 +382,25 @@ export const PageHeader = ({
   onBack,
   right,
   topInset = 0,
+  backDisabled = false,
 }: {
   title: ReactNode;
   subtitle?: string;
   onBack?: () => void;
   right?: ReactNode;
   topInset?: number;
+  // GC_018 — dim + block the back arrow when back navigation isn't available
+  // (e.g. Run results while a run/submit is in flight), matching the Editor.
+  backDisabled?: boolean;
 }): JSX.Element => (
   <View style={[styles.pageHeader, { paddingTop: 14 + topInset }]}>
     {onBack ? (
-      <Touchable accessibilityLabel="Back" onPress={onBack} style={styles.backBtnLight}>
+      <Touchable
+        accessibilityLabel="Back"
+        disabled={backDisabled}
+        onPress={onBack}
+        style={[styles.backBtnLight, backDisabled ? { opacity: 0.4 } : null]}
+      >
         <Icon.chevronLeft size={17} color={T.muted} />
       </Touchable>
     ) : null}

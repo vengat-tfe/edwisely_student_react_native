@@ -228,7 +228,8 @@ export const TrackRunnerScreen = (): JSX.Element => {
     return () => sub.remove();
   }, [active, notesOpen]);
   useEffect(() => {
-    navigation.setOptions({ gestureEnabled: active == null });
+    // GC_015 — iOS swipe-back is disabled app-wide; keep it off regardless of the active item.
+    navigation.setOptions({ gestureEnabled: false });
   }, [active, navigation]);
 
   const celebrateSubtitle =
