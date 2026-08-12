@@ -11,7 +11,7 @@ import {
   TouchableWithoutFeedback,
   View,
 } from 'react-native';
-import type { LayoutChangeEvent } from 'react-native';
+import type { LayoutChangeEvent, TextInput } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -90,6 +90,10 @@ export const EditorScreen = (): JSX.Element => {
   // Bumped when a paste is rejected (#13) to force the controlled editor to
   // restore the previous, un-pasted code even though `draft` didn't change.
   const [, setPasteTick] = useState(0);
+  // GC_016 — handle to the native TextInput. On a rejected paste we revert the native text
+  // imperatively (setNativeProps) so the pasted content never stays visible on Android
+  // (the controlled `value` alone didn't reliably repaint when it was unchanged).
+  const inputRef = useRef<TextInput | null>(null);
   const [pending, setPending] = useState<'run' | 'submit' | null>(null);
   const [showLang, setShowLang] = useState(false);
   const [showDesc, setShowDesc] = useState(false);
@@ -127,11 +131,17 @@ export const EditorScreen = (): JSX.Element => {
   // and any programmatic/hardware back (beforeRemove) until the request settles.
   const busy = pending !== null;
   useEffect(() => {
-    navigation.setOptions({ gestureEnabled: !busy });
-  }, [navigation, busy]);
+    // GC_015 — the iOS swipe-back gesture is disabled app-wide; keep it off here too.
+    // (`busy` still blocks hardware/programmatic back via the beforeRemove effect below.)
+    navigation.setOptions({ gestureEnabled: false });
+  }, [navigation]);
   useEffect(() => {
     if (!busy) return;
-    return navigation.addListener('beforeRemove', (e) => e.preventDefault());
+    // Block user-initiated back (Android hardware) while in flight, but let our own
+    // programmatic reset on submit success through.
+    return navigation.addListener('beforeRemove', (e) => {
+      if (e.data.action.type === 'GO_BACK' || e.data.action.type === 'POP') e.preventDefault();
+    });
   }, [navigation, busy]);
 
   const d = details.data;
@@ -155,13 +165,14 @@ export const EditorScreen = (): JSX.Element => {
     if (readOnly || !d || seededFor.current === params.questionId) return;
     seededFor.current = params.questionId;
     dispatch(markEditorStarted({ questionId: params.questionId, at: Date.now() }));
-    if (draft === undefined) {
-      // GC_015 — prefer the last submitted source; otherwise the language's starter
-      // code, with the literal "None" boilerplate normalised to an empty editor.
-      const seed = d.last_submitted_source ?? cleanSource(language?.boiler_plate);
-      dispatch(setDraft({ questionId: params.questionId, source: seed }));
+    // GC_007 — Start coding / Try again (fresh) always open a BLANK editor: clear any
+    // persisted draft and seed nothing. A non-fresh mount with no draft also starts blank —
+    // boilerplate / "None" / last-submitted code are never preloaded into the editor (the
+    // last submission is still viewable via read-only "My code").
+    if (params.fresh || draft === undefined) {
+      dispatch(setDraft({ questionId: params.questionId, source: '' }));
     }
-  }, [readOnly, d, draft, language, dispatch, params.questionId]);
+  }, [readOnly, d, draft, dispatch, params.questionId, params.fresh]);
 
   if (details.isLoading || !d) {
     return (
@@ -171,9 +182,10 @@ export const EditorScreen = (): JSX.Element => {
     );
   }
 
-  const code = readOnly
-    ? (params.source ?? d.last_submitted_source ?? '')
-    : (draft ?? d.last_submitted_source ?? cleanSource(language?.boiler_plate));
+  const code = readOnly ? cleanSource(params.source ?? d.last_submitted_source) : (draft ?? '');
+  // GC_003/GC_004 — with no code there is nothing to reset, run, or submit; disable those
+  // controls so we never hit the "missing required parameters source" server error.
+  const isEmpty = code.trim().length === 0;
 
   const onChangeCode = (raw: string): void => {
     // GC_032 — drop emoji (compiler stores them as "?"); GC_016 — normalise iOS smart
@@ -192,6 +204,10 @@ export const EditorScreen = (): JSX.Element => {
     const addsLine = (v.match(/\n/g)?.length ?? 0) > (code.match(/\n/g)?.length ?? 0);
     if (added > 1 && (addsLine || added >= 12)) {
       showToast('Pasting is disabled — type your code');
+      // GC_016 — immediately revert the native input to the previous code so the pasted
+      // text never remains on screen (Android showed it because the unchanged controlled
+      // `value` didn't force a repaint). `setPasteTick` stays as a belt-and-braces re-render.
+      inputRef.current?.setNativeProps({ text: code });
       setPasteTick((n) => n + 1);
       return;
     }
@@ -299,9 +315,22 @@ export const EditorScreen = (): JSX.Element => {
       }),
       {
         onSuccess: () =>
-          navigation.navigate('SubmitSuccess', {
-            categoryLevelId: params.categoryLevelId,
-            questionId: params.questionId,
+          // GC_021/022 — collapse the editor stack: land SubmitSuccess on top of just
+          // [Home, TrackDetail] so back from the result (6→2) goes to the track, and
+          // "Next problem" (replace) leaves [Home, TrackDetail, ProblemDetail] (3→2).
+          navigation.reset({
+            index: 2,
+            routes: [
+              { name: 'GoCodeHome' },
+              { name: 'TrackDetail', params: { categoryLevelId: params.categoryLevelId } },
+              {
+                name: 'SubmitSuccess',
+                params: {
+                  categoryLevelId: params.categoryLevelId,
+                  questionId: params.questionId,
+                },
+              },
+            ],
           }),
         onSettled: () => setPending(null),
       },
@@ -311,8 +340,11 @@ export const EditorScreen = (): JSX.Element => {
   // Switching language reloads that language's starter code (#16); confirm first
   // if the user has unsaved edits so we don't silently discard their work.
   const switchLanguage = (l: GoCodeLanguage): void => {
-    const currentSe = selectedSe ?? d.languages[0]?.se_language_id;
-    if (l.se_language_id === currentSe) {
+    // GC_002 — compare against the language actually SHOWN (preferredSe), not just an
+    // explicit pick / languages[0]. Otherwise, when the editor is preselected to the
+    // last-submitted language (e.g. Java) and the student taps a different first-listed
+    // language (e.g. C), it read as "same language" and skipped the Switch alert.
+    if (l.se_language_id === preferredSe) {
       setShowLang(false);
       return;
     }
@@ -331,13 +363,19 @@ export const EditorScreen = (): JSX.Element => {
     const l = pendingLangRef.current;
     pendingLangRef.current = null;
     if (!l) return;
+    // GC_002 — make sure the editor keyboard is down so the "Switch language?" alert
+    // isn't shown over an open keyboard (and the background editor can't be typed into).
+    Keyboard.dismiss();
+    // GC_003 — normalise the literal "None" (and blank) boilerplate to an empty editor here
+    // too, so switching to such a language shows a clean editor instead of the text "None".
+    const starter = cleanSource(l.boiler_plate);
     const apply = (): void => {
       dispatch(setLanguage({ questionId: params.questionId, seLanguageId: l.se_language_id }));
-      dispatch(setDraft({ questionId: params.questionId, source: l.boiler_plate ?? '' }));
+      dispatch(setDraft({ questionId: params.questionId, source: starter }));
     };
-    // The new language may ship no starter code (empty boiler_plate) — say plainly the
-    // editor will be cleared instead of promising starter code we won't deliver.
-    const hasStarter = (l.boiler_plate ?? '').trim().length > 0;
+    // The new language may ship no starter code (empty / "None") — say plainly the editor
+    // will be cleared instead of promising starter code we won't deliver.
+    const hasStarter = starter.length > 0;
     showConfirm({
       title: 'Switch language?',
       message: hasStarter
@@ -389,7 +427,11 @@ export const EditorScreen = (): JSX.Element => {
   // question happens to expose more than one.
   const canSwitch = multiLang && !params.lockLanguage;
   const meta = langMeta(fileLanguage?.language ?? '');
-  const fileName = `solution.${fileExt(fileLanguage?.language ?? '')}`;
+  // GC_024 — Java's judged class/file is Main, so show Main.java (not solution.java).
+  const fileName =
+    fileLanguage?.language === 'Java'
+      ? 'Main.java'
+      : `solution.${fileExt(fileLanguage?.language ?? '')}`;
   // Reserve the bottom bar's height normally; when the keyboard is up, lift by its
   // height so the symbol bar sits flush above it while the bottom bar hides behind it.
   // Android (edge-to-edge) reports the keyboard height WITHOUT the bottom system inset,
@@ -446,6 +488,9 @@ export const EditorScreen = (): JSX.Element => {
                 accessibilityLabel="Choose language"
                 disabled={readOnly || !canSwitch || busy}
                 onPress={() => {
+                  // GC_002 — drop the keyboard before the picker opens so it isn't left
+                  // up behind the sheet / the Switch alert that follows.
+                  Keyboard.dismiss();
                   setLangQuery('');
                   setShowLang(true);
                 }}
@@ -460,9 +505,9 @@ export const EditorScreen = (): JSX.Element => {
               {!readOnly ? (
                 <Touchable
                   accessibilityLabel="Reset code"
-                  disabled={busy}
+                  disabled={busy || isEmpty}
                   onPress={resetCode}
-                  style={[styles.resetBtn, busy && styles.controlDisabled]}
+                  style={[styles.resetBtn, (busy || isEmpty) && styles.controlDisabled]}
                 >
                   <Icon.refresh size={13} color={T.muted} />
                   <Text style={styles.resetText}>Reset</Text>
@@ -484,6 +529,7 @@ export const EditorScreen = (): JSX.Element => {
               fileName={fileName}
               footer={readOnly ? 'READ-ONLY' : 'SAVED'}
               selection={applySel}
+              inputRef={inputRef}
               onChangeCode={onChangeCode}
               onSelectionChange={onSelectionChange}
             />
@@ -519,8 +565,8 @@ export const EditorScreen = (): JSX.Element => {
               <Touchable
                 accessibilityLabel="Run"
                 onPress={run}
-                disabled={pending !== null}
-                style={[styles.runBtn, { opacity: pending ? 0.6 : 1 }]}
+                disabled={pending !== null || isEmpty}
+                style={[styles.runBtn, { opacity: pending !== null || isEmpty ? 0.6 : 1 }]}
               >
                 <Icon.play size={13} color={TONE.solid} />
                 <Text style={styles.runText}>{pending === 'run' ? 'Running…' : 'Run'}</Text>
@@ -529,7 +575,7 @@ export const EditorScreen = (): JSX.Element => {
                 label={pending === 'submit' ? 'Submitting…' : 'Submit'}
                 leftIcon="check"
                 onPress={doSubmit}
-                disabled={pending !== null}
+                disabled={pending !== null || isEmpty}
                 loading={pending === 'submit'}
                 height={46}
                 style={{ flex: 1.4 }}

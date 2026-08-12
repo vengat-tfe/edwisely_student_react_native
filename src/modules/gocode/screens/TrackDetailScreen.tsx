@@ -76,30 +76,32 @@ export const TrackDetailScreen = (): JSX.Element => {
   const { params } = useRoute<Rt>();
   const dispatch = useAppDispatch();
   const { trackSort } = useAppSelector(selectGoCodeState);
-  const { data, isLoading } = useCategoryQuestions(params.categoryLevelId);
+  const { data, isLoading, refetch } = useCategoryQuestions(params.categoryLevelId);
   const [q, setQ] = useState('');
   const [pill, setPill] = useState<'all' | 'todo' | 'current' | 'solved'>('all');
   const [sheet, setSheet] = useState<'sort' | null>(null);
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
 
-  // GC_028 — leaving the screen clears the search text and resets the status
-  // pill + sort so a revisit always opens in the default state.
+  // GC_012 — re-fetch getGoCodeCategoryQuestions on every focus so a question the student
+  // just started shows under "In progress" (and solved/progress counts update) without a
+  // manual refresh. GC_028 — leaving clears the search text and resets the status pill +
+  // sort so a revisit always opens in the default state.
   useFocusEffect(
-    useCallback(
-      () => () => {
+    useCallback(() => {
+      void refetch();
+      return () => {
         setQ('');
         setPill('all');
         dispatch(resetTrackFilters());
-      },
-      [dispatch],
-    ),
+      };
+    }, [dispatch, refetch]),
   );
 
   const norm = q.trim().toLowerCase();
   const all = data?.questions ?? [];
   const activeSort = trackSort;
-  // "Up next" = first unsolved, unlocked problem (the prototype's `current`).
-  const currentId = all.find((x) => !isSolved(x) && x.is_locked !== 1)?.question_id;
+  // GC_011 — "Up next" marks EVERY in-progress problem (status === 0), not just the first
+  // one, so multiple in-progress questions all show the badge + highlight.
   let filtered = all.filter((item) => {
     if (pill === 'todo' && !isTodo(item)) return false;
     if (pill === 'current' && !isInProgress(item)) return false;
@@ -303,7 +305,7 @@ export const TrackDetailScreen = (): JSX.Element => {
               {filtered.map((item, i) => {
                 const locked = item.is_locked === 1;
                 const solved = isSolved(item);
-                const current = item.question_id === currentId;
+                const current = isInProgress(item);
                 return (
                   <Touchable
                     key={item.question_id}

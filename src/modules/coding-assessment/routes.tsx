@@ -16,7 +16,7 @@ const Stack = createNativeStackNavigator<CodingAssessmentStackParamList>();
 export const CodingAssessmentNavigator = (): JSX.Element => {
   const { t } = useTranslation();
   return (
-    <Stack.Navigator>
+    <Stack.Navigator screenOptions={{ gestureEnabled: false }}>
       <Stack.Screen
         name="CodingAssessmentList"
         component={CodingAssessmentListScreen}

@@ -83,6 +83,9 @@ export const ProblemDetailScreen = (): JSX.Element => {
       categoryLevelId: params.categoryLevelId,
       questionId: params.questionId,
       readOnly,
+      // GC_007 — an editable entry (Start coding / Try again) always opens a BLANK
+      // editor: no boilerplate, no last-submitted code, no leftover draft.
+      fresh: !readOnly,
       lockLanguage: params.lockLanguage,
       source: sub?.source,
       // GC_015 — show the code in the language it was submitted in (compiler_id).
@@ -216,7 +219,7 @@ export const ProblemDetailScreen = (): JSX.Element => {
               <View style={{ marginTop: 16, gap: 10 }}>
                 <Eyebrow>Hints — peek when stuck</Eyebrow>
                 {hints.length === 0 ? (
-                  <Text style={styles.emptyLine}>No hints for this problem yet.</Text>
+                  <Text style={styles.emptyLine}>No hints available</Text>
                 ) : (
                   hints.map((text, i) => {
                     const open = revealed.has(i);
@@ -297,22 +300,15 @@ export const ProblemDetailScreen = (): JSX.Element => {
             />
           </>
         ) : (
-          <>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.footerTitle} numberOfLines={1}>
-                {d?.title}
-              </Text>
-              <Text style={styles.footerSub}>
-                {d?.languages?.[0]?.language ?? 'Code'} · earn points
-              </Text>
-            </View>
-            <PrimaryButton
-              label="Start coding"
-              leftIcon="code"
-              onPress={() => setShowDesktopNote(true)}
-              height={46}
-            />
-          </>
+          // GC_010 — the language + "· earn points" line was static/misleading, so it's
+          // dropped and "Start coding" fills the full footer width.
+          <PrimaryButton
+            label="Start coding"
+            leftIcon="code"
+            onPress={() => setShowDesktopNote(true)}
+            height={46}
+            style={{ flex: 1 }}
+          />
         )}
       </View>
 
@@ -490,8 +486,6 @@ const styles = StyleSheet.create({
     borderTopColor: T.line,
     backgroundColor: T.surface,
   },
-  footerTitle: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink },
-  footerSub: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 2 },
   outlineFooterBtn: {
     flex: 1,
     height: 44,
