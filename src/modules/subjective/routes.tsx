@@ -12,7 +12,13 @@ export const SubjectiveNavigator = (): JSX.Element => (
   // list (activity wall) is the entry; tapping a tile opens SubjectiveScreen.
   // contentStyle matches the screen background so there's no white-card flash at
   // the top/corners while a screen loads or transitions.
-  <Stack.Navigator screenOptions={{ headerShown: false, contentStyle: { backgroundColor: T.bg } }}>
+  <Stack.Navigator
+    screenOptions={{
+      headerShown: false,
+      gestureEnabled: false,
+      contentStyle: { backgroundColor: T.bg },
+    }}
+  >
     <Stack.Screen name="SubjectiveList" component={SubjectiveListScreen} />
     {/* gestureEnabled:false — the exam (Restricted/monitored) must not be swiped away via the
       iOS left-edge back gesture. STATIC here (not a dynamic navigation.setOptions in the screen,

@@ -304,7 +304,6 @@ export interface HintTier {
 // ── Navigation ──────────────────────────────────────────────────────
 export type GoCodeStackParamList = {
   GoCodeHome: undefined;
-  GoCodeExplore: undefined;
   TrackDetail: {
     categoryLevelId: number;
     categoryName?: string;
@@ -326,6 +325,9 @@ export type GoCodeStackParamList = {
     categoryLevelId: number;
     questionId: number;
     readOnly?: boolean;
+    /** GC_007 — open a BLANK editor (clears any persisted draft; no boilerplate / last
+     *  submission). Set by Start coding / Try again. */
+    fresh?: boolean;
     source?: string;
     /** GC_015 — read-only "My code": the submission's compiler_id (an se_language_id), so the
      *  file/language shown matches the language it was actually submitted in. */

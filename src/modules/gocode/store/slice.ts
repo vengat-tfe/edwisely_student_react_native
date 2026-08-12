@@ -8,7 +8,6 @@ import type { RootState } from '@store/hooks';
 
 import type { Difficulty, RunResult, SubmitResult } from '../types';
 
-export type ExplorePill = 'all' | 'difficulty' | 'language' | 'interview' | 'company' | 'topic';
 export type TrackSort = 'default' | 'accHigh' | 'accLow';
 export type LeaderboardScope = 'Global' | 'Section' | 'Weekly';
 
@@ -19,7 +18,6 @@ export interface GoCodeState {
   draftByQuestion: Record<number, string>;
   /** question_id → epoch ms when editing began (for time_spent). */
   editorStartedAt: Record<number, number>;
-  explorePill: ExplorePill;
   trackSort: TrackSort;
   trackDiffFilter: Difficulty[];
   leaderboardScope: LeaderboardScope;
@@ -34,7 +32,6 @@ const initialState: GoCodeState = {
   languageByQuestion: {},
   draftByQuestion: {},
   editorStartedAt: {},
-  explorePill: 'all',
   trackSort: 'default',
   trackDiffFilter: [],
   leaderboardScope: 'Global',
@@ -58,9 +55,6 @@ const gocodeSlice = createSlice({
       if (!state.editorStartedAt[action.payload.questionId]) {
         state.editorStartedAt[action.payload.questionId] = action.payload.at;
       }
-    },
-    setExplorePill: (state, action: PayloadAction<ExplorePill>) => {
-      state.explorePill = action.payload;
     },
     setTrackSort: (state, action: PayloadAction<TrackSort>) => {
       state.trackSort = action.payload;
@@ -108,7 +102,6 @@ export const {
   setLanguage,
   setDraft,
   markEditorStarted,
-  setExplorePill,
   setTrackSort,
   toggleTrackDiff,
   resetTrackFilters,

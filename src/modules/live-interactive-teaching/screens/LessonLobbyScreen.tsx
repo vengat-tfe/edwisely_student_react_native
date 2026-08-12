@@ -171,7 +171,7 @@ export const LessonLobbyScreen = (): JSX.Element => {
     <View style={styles.flex}>
       <ScreenWash soft={tone.soft} />
       <PageHeader
-        title="Live class"
+        title="Live Assessment"
         subtitle="Graded concept check"
         onBack={requestExit}
         tone={tone}

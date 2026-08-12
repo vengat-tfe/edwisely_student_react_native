@@ -75,14 +75,18 @@ export const RunOutputScreen = (): JSX.Element => {
     startedAt ? Math.max(0, Math.round((Date.now() - startedAt) / 1000)) : 0;
   const busy = submitting || running;
 
-  // GC_023 — lock navigation while a run/submit is in flight: no edge-swipe back
-  // (gestureEnabled) and no programmatic/hardware back (beforeRemove) until it settles.
+  // GC_015 — iOS swipe-back is disabled app-wide; keep it off here too. GC_023 —
+  // `busy` still blocks programmatic/hardware back (beforeRemove) while in flight.
   useEffect(() => {
-    navigation.setOptions({ gestureEnabled: !busy });
-  }, [navigation, busy]);
+    navigation.setOptions({ gestureEnabled: false });
+  }, [navigation]);
   useEffect(() => {
     if (!busy) return;
-    return navigation.addListener('beforeRemove', (e) => e.preventDefault());
+    // Block user-initiated back (Android hardware) while in flight, but let our own
+    // programmatic reset on submit success through.
+    return navigation.addListener('beforeRemove', (e) => {
+      if (e.data.action.type === 'GO_BACK' || e.data.action.type === 'POP') e.preventDefault();
+    });
   }, [navigation, busy]);
 
   // GC_020 — "Run again" re-triggers the SAME run (submission_type=1 against the sample
@@ -122,9 +126,22 @@ export const RunOutputScreen = (): JSX.Element => {
       }),
       {
         onSuccess: () =>
-          navigation.navigate('SubmitSuccess', {
-            categoryLevelId: params.categoryLevelId,
-            questionId: params.questionId,
+          // GC_021/022 — collapse the editor/run stack: land SubmitSuccess on top of just
+          // [Home, TrackDetail] so back from the result (6→2) goes to the track, and
+          // "Next problem" (replace) leaves [Home, TrackDetail, ProblemDetail] (3→2).
+          navigation.reset({
+            index: 2,
+            routes: [
+              { name: 'GoCodeHome' },
+              { name: 'TrackDetail', params: { categoryLevelId: params.categoryLevelId } },
+              {
+                name: 'SubmitSuccess',
+                params: {
+                  categoryLevelId: params.categoryLevelId,
+                  questionId: params.questionId,
+                },
+              },
+            ],
           }),
         onSettled: () => setSubmitting(false),
       },
@@ -137,7 +154,8 @@ export const RunOutputScreen = (): JSX.Element => {
         topInset={insets.top}
         title="Run results"
         subtitle={details.data ? `${details.data.title} · ${language?.language ?? ''}` : undefined}
-        // GC_023 — back stays inert while a run/submit is in flight.
+        // GC_018 — the back arrow is dimmed + inert while a run/submit is in flight.
+        backDisabled={busy}
         onBack={() => {
           if (!busy) navigation.goBack();
         }}

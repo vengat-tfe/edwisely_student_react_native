@@ -16,7 +16,7 @@
 // EditText doesn't do this, so Android was fine). A self-scrolling input has no outer view
 // to yank and its native caret-follow doesn't jump. The READ-ONLY view is a plain <Text>
 // (can't self-scroll), so it keeps the outer ScrollView — harmless, it never types/wraps.
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, type RefObject } from 'react';
 import { Animated, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type {
   LayoutChangeEvent,
@@ -47,6 +47,7 @@ export const DarkCodeEditor = ({
   fileName = 'solution.txt',
   footer,
   selection,
+  inputRef,
   onChangeCode,
   onSelectionChange,
 }: {
@@ -58,6 +59,9 @@ export const DarkCodeEditor = ({
   fileName?: string;
   footer?: string;
   selection?: Selection;
+  // GC_016 — a handle to the underlying TextInput so a rejected paste can be reverted
+  // imperatively (setNativeProps), which stops the pasted text flashing on Android.
+  inputRef?: RefObject<TextInput | null>;
   onChangeCode?: (v: string) => void;
   onSelectionChange?: (s: Selection) => void;
 }): JSX.Element => {
@@ -158,6 +162,7 @@ export const DarkCodeEditor = ({
         </View>
         <View style={styles.codeCol}>
           <TextInput
+            ref={inputRef}
             value={code}
             onChangeText={onChangeCode}
             // Selection is CONTROLLED only transiently (toolbar token / arrow keys / reset);
@@ -271,7 +276,10 @@ const styles = StyleSheet.create({
     color: EDITOR.lineNo,
     textAlign: 'right',
   },
-  codeCol: { flex: 1, position: 'relative' },
+  // GC_017 — minWidth:0 lets the column shrink to its container so a long unbroken line
+  // wraps to the next row instead of pushing the code (and the read-only "My code" view)
+  // past its bounds on Android.
+  codeCol: { flex: 1, minWidth: 0, position: 'relative' },
   codeText: { fontFamily: FONTS.mono, fontSize: 12.5, lineHeight: LINE_H, color: EDITOR.text },
   // Editable input fills the code column and scrolls its own content.
   editInput: { flex: 1, paddingVertical: PAD_V, paddingHorizontal: PAD_H },

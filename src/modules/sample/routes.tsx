@@ -12,7 +12,7 @@ const Stack = createNativeStackNavigator<SampleStackParamList>();
 export const SampleNavigator = (): JSX.Element => {
   const { t } = useTranslation();
   return (
-    <Stack.Navigator>
+    <Stack.Navigator screenOptions={{ gestureEnabled: false }}>
       <Stack.Screen
         name="SampleList"
         component={SampleListScreen}

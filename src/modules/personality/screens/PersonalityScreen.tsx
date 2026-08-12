@@ -130,7 +130,9 @@ export const PersonalityScreen = (): JSX.Element => {
   // header Back handles those) and re-enable it in overview so a swipe there leaves to home.
   // `beforeRemove` covers Android hardware back (+ any programmatic goBack) on both platforms.
   useEffect(() => {
-    navigation.setOptions({ gestureEnabled: mode === 'overview' });
+    // GC_015 — iOS swipe-back is disabled app-wide, so never re-enable it for overview;
+    // the custom header Back + beforeRemove still handle sub-mode → overview → home.
+    navigation.setOptions({ gestureEnabled: false });
     const sub = navigation.addListener('beforeRemove', (e) => {
       if (mode === 'overview') return; // leaving from overview → home is correct
       e.preventDefault();

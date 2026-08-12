@@ -28,7 +28,10 @@ export const buildSubmitBody = (args: {
   timeSpent: number;
 }): SubmitGoCodeBody => ({
   time_spent: args.timeSpent,
-  source: args.source,
+  // GC_016 — final safety net: strip iOS smart quotes/dashes from the source before it
+  // reaches the compiler, so even code already stored in the draft (typed before the
+  // input-level fix, or that slipped through) compiles the same as on Android.
+  source: normalizeSmartPunctuation(args.source),
   submission_type: args.submissionType,
   compiler_id: args.language?.se_language_id ?? 0,
   input_data: args.inputData,
@@ -72,6 +75,20 @@ const EMOJI_RE =
   /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2300}-\u{23FF}\u{2B00}-\u{2BFF}\u{1F1E6}-\u{1F1FF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}\u{2049}\u{203C}\u{2122}\u{2139}]/gu;
 export const stripEmoji = (s: string): string => s.replace(EMOJI_RE, '');
 
+// GC_016 — iOS "Smart Punctuation" silently rewrites straight quotes/dashes as you type
+// into typographic ones ("" '' — …); Java/C/etc. compilers reject those as an "illegal
+// character" (e.g. “ / ”), so the SAME code that compiles on Android (whose IME
+// doesn't substitute) fails on iOS. Normalise back to ASCII at the input chokepoint so the
+// compiler only ever sees straight punctuation on BOTH platforms.
+const SMART_PUNCT: Array<[RegExp, string]> = [
+  [/[“”„‟″‶]/g, '"'],
+  [/[‘’‚‛′‵]/g, "'"],
+  [/[–—―]/g, '-'],
+  [/…/g, '...'],
+];
+export const normalizeSmartPunctuation = (s: string): string =>
+  SMART_PUNCT.reduce((acc, [re, rep]) => acc.replace(re, rep), s);
+
 /**
  * Uppercase relative-time label ("2 HR AGO") from an API datetime string
  * ("YYYY-MM-DD HH:mm:ss"). The submission-history endpoint returns an absolute
@@ -95,23 +112,10 @@ export const timeAgo = (timestamp: string): string => {
   return `${Math.floor(days / 365)} YR AGO`;
 };
 
-const MONTHS = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /**
- * Absolute submission timestamp ("YYYY-MM-DD HH:mm:ss") → "20 July, 06:19 PM".
+ * Absolute submission timestamp ("YYYY-MM-DD HH:mm:ss") → "20 Jul, 06:19 PM".
  * Returns the raw string if it can't be parsed.
  */
 export const formatSubmissionDate = (timestamp: string): string => {

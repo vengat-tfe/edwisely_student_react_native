@@ -32,7 +32,10 @@ export const ChannelRow = ({
           .join(' · ')
       : t(KIND_META[channel.kind].labelKey);
   const when = relativeTime(channel.lastActivityAt);
-  const meta = [subjectLine, when].filter(Boolean).join(' · ');
+  // DSC_048: the relative time no longer sits inside the meta line — it moves to the
+  // top trailing corner of the tile (below), which reads more clearly. The meta line
+  // keeps only the subject·section / kind.
+  const meta = subjectLine;
   const preview = channel.lastMessage?.preview ?? channel.description ?? '';
 
   return (
@@ -74,15 +77,23 @@ export const ChannelRow = ({
           </Text>
         ) : null}
       </View>
-      {unread ? (
-        <View style={[styles.unread, { backgroundColor: tone.solid }]}>
-          <Text style={[styles.unreadText, { color: inkOn(tone.solid) }]}>
-            {channel.unreadCount}
+      {/* DSC_048: relative time pinned to the top trailing corner, chevron/unread below. */}
+      <View style={styles.trailing}>
+        {when ? (
+          <Text style={styles.when} numberOfLines={1}>
+            {when}
           </Text>
-        </View>
-      ) : (
-        <Icon.chevronRight size={16} color={T.muted} />
-      )}
+        ) : null}
+        {unread ? (
+          <View style={[styles.unread, { backgroundColor: tone.solid }]}>
+            <Text style={[styles.unreadText, { color: inkOn(tone.solid) }]}>
+              {channel.unreadCount}
+            </Text>
+          </View>
+        ) : (
+          <Icon.chevronRight size={16} color={T.muted} />
+        )}
+      </View>
     </Touchable>
   );
 };
@@ -132,6 +143,10 @@ const styles = StyleSheet.create({
   mentionText: { fontFamily: FONTS.sansBold, fontSize: 10, color: '#FFFFFF' },
   last: { fontFamily: FONTS.sans, fontSize: 12, color: T.muted, marginTop: 2 },
   meta: { fontFamily: FONTS.mono, fontSize: 10, color: T.mutedSoft, marginTop: 2 },
+  // DSC_048: trailing column pinned to the top-right corner — time on top, then the
+  // unread badge / chevron directly beneath it.
+  trailing: { alignSelf: 'flex-start', alignItems: 'flex-end', gap: 6 },
+  when: { fontFamily: FONTS.mono, fontSize: 10, color: T.mutedSoft },
   unread: {
     minWidth: 22,
     height: 22,

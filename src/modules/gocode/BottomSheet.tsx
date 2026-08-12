@@ -47,6 +47,7 @@ export const BottomSheet = ({
   title,
   subtitle,
   onClose,
+  onClosed,
   children,
   footer,
   maxHeightPct = 86,
@@ -57,6 +58,10 @@ export const BottomSheet = ({
   title?: string;
   subtitle?: string;
   onClose: () => void;
+  /** Fires once the close animation FINISHES and the sheet is fully gone. Use this to
+   *  show a JS overlay (alert/confirm) that must land on top of the dismissed native
+   *  Modal — deterministic, instead of guessing with a setTimeout. */
+  onClosed?: () => void;
   children: ReactNode;
   footer?: ReactNode;
   maxHeightPct?: number;
@@ -65,6 +70,9 @@ export const BottomSheet = ({
 }): JSX.Element | null => {
   const insets = useSafeAreaInsets();
   const pad = Math.max(bottomInset ?? insets.bottom, 12);
+  // Latest onClosed, read from the close-animation callback without stale-closure risk.
+  const onClosedRef = useRef(onClosed);
+  onClosedRef.current = onClosed;
 
   const translateY = useRef(new Animated.Value(SCREEN_HEIGHT)).current;
   const backdrop = useRef(new Animated.Value(0)).current;
@@ -111,7 +119,11 @@ export const BottomSheet = ({
         }),
         Animated.timing(backdrop, { toValue: 0, duration: 180, useNativeDriver: true }),
       ]).start(({ finished }) => {
-        if (finished) setMounted(false);
+        if (finished) {
+          setMounted(false);
+          // Sheet is fully gone now — safe to raise a JS overlay on top of it.
+          onClosedRef.current?.();
+        }
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -12,7 +12,14 @@ export {
   setDialogHandler,
   secondsUntilIST,
 } from './alert';
-export type { DialogRequest, DialogButton, DialogRole, ConfirmOptions } from './alert';
+export type {
+  DialogRequest,
+  DialogButton,
+  DialogRole,
+  ConfirmOptions,
+  ToastOptions,
+  ToastPosition,
+} from './alert';
 export { showLoader, hideLoader, withLoader, registerLoaderHandler } from './loader';
 export type { LoaderCommand } from './loader';
 export { showNotification, setNotificationHandler } from './notification';

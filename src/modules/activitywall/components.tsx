@@ -498,8 +498,6 @@ export function FacultyActivity({
   const pillLabel = a.statusPillDisplay ?? '';
   const missed = pill === 'missed';
   const rail = railFor(pill);
-  // No "add to planner" (+) once submitted, or for a done/closed activity.
-  const canPlan = !a.submitted && (a.status === 'ongoing' || a.status === 'upcoming');
   const time = timeInfo(a, tone);
   // Announcement (feature 26) timestamp shown next to the faculty name — the notification's start_time.
   const announceTime = ((): string | null => {
@@ -519,20 +517,50 @@ export function FacultyActivity({
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, [csWindow]);
-  const csTime = ((): string | null => {
+  const csInfo = ((): TimeInfo | null => {
     if (!csWindow) return null;
     const ss = parseDT(a.selectionStart);
     const se = parseDT(a.selectionEnd);
     const st = parseDT(a.start);
     if (!ss || !se) return null;
-    if (nowMs < ss.getTime()) return `Selection opens ${schedDay(ss)} · ${time24(ss)}`;
-    if (nowMs < se.getTime()) return `Selection ends ${schedDay(se)} · ${time24(se)}`;
-    if (st && nowMs < st.getTime()) return `Starts ${schedDay(st)} · ${time24(st)}`;
+    // IOS_012: until the current time crosses the selection END, show the FULL window
+    // ("Selection Starts … · Ends …") — matching web + the "Open now" range format, rather
+    // than only one side. Before the window OPENS the card reads "Upcoming"; once it's open
+    // the selection is live ("Open now", pulsing).
+    if (nowMs < se.getTime()) {
+      const beforeOpen = nowMs < ss.getTime();
+      return {
+        text: `Selection Starts ${schedDay(ss)} · ${time24(ss)} · Selection Ends ${schedDay(se)} · ${time24(se)}`,
+        label: beforeOpen ? 'Upcoming' : 'Open now',
+        fg: beforeOpen ? tone.ink : ST.warning,
+        bg: beforeOpen ? tone.soft : ST.warningSoft,
+        pulse: !beforeOpen,
+      };
+    }
+    // Selection closed but the case study hasn't started yet → count down to its start.
+    if (st && nowMs < st.getTime())
+      return {
+        text: `Starts ${schedDay(st)} · ${time24(st)}`,
+        label: 'Upcoming',
+        fg: tone.ink,
+        bg: tone.soft,
+        pulse: false,
+      };
     return null;
   })();
-  const displayTime = csTime
-    ? { text: csTime, label: 'Scheduled', fg: tone.ink, bg: tone.soft, pulse: false }
-    : time;
+  const displayTime = csInfo ?? time;
+
+  // IOS-021/IOS-027: a Case Study (34) that's ONGOING with its groups not yet allocated means the
+  // faculty is still forming groups → show a "Groups are forming" chip and hide the Start +
+  // add-to-planner actions. Guard on the selection window still being open: while students can
+  // still pick a case (now < selectionEnd) the picker/Start must stay, not the forming chip.
+  const selEndMs = a.selectionEnd ? (parseDT(a.selectionEnd)?.getTime() ?? null) : null;
+  const selectionOpen = selEndMs != null && nowMs < selEndMs;
+  const groupsForming =
+    a.featureId === 34 && a.status === 'ongoing' && !a.allGroupsAllocated && !selectionOpen;
+  // No "add to planner" (+) once submitted, for a done/closed activity, or while forming.
+  const canPlan =
+    !a.submitted && !groupsForming && (a.status === 'ongoing' || a.status === 'upcoming');
 
   // ── Button (API doc §2). Live (2/10) relabels Start/Resume → "Join" client-side. ──
   const bp = a.buttonPhase;
@@ -644,6 +672,13 @@ export function FacultyActivity({
         </View>
       ) : null}
 
+      {/* IOS-021/IOS-027: "Groups are forming" status shown directly on the card (no Review tap). */}
+      {groupsForming ? (
+        <View style={styles.formingChip}>
+          <Text style={styles.formingChipText}>Groups are forming</Text>
+        </View>
+      ) : null}
+
       {/* meta + actions */}
       <View style={styles.metaRow}>
         <View style={styles.metaLeft}>
@@ -658,7 +693,7 @@ export function FacultyActivity({
           </View>
         </View>
         <View style={styles.actions}>
-          {canPlan ? (
+          {groupsForming ? null : canPlan ? (
             added ? (
               <View style={styles.addedPill}>
                 <Icon.check size={15} color={ST.success} />
@@ -669,7 +704,7 @@ export function FacultyActivity({
               </Touchable>
             )
           ) : null}
-          {a.featureId === 26 ? (
+          {groupsForming ? null : a.featureId === 26 ? (
             // Announcements: "Read" opens the full-view popup (title + description) and marks it
             // seen. After reading it's a muted "Read ✓" that still re-opens the popup.
             a.isRead ? (
@@ -975,6 +1010,16 @@ const styles = StyleSheet.create({
     opacity: 0.85,
   },
   timeText: { fontSize: 12, fontFamily: FONTS.monoBold, lineHeight: lh(12, 1.2), marginTop: 1 },
+
+  /* IOS-021/IOS-027: "Groups are forming" status chip */
+  formingChip: {
+    alignSelf: 'flex-start',
+    borderRadius: 7,
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    backgroundColor: T.surfaceAlt,
+  },
+  formingChipText: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: T.muted },
 
   /* meta + actions */
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },

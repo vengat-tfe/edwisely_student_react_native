@@ -6,7 +6,6 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
-import { useAppDispatch } from '@store/hooks';
 
 import { GoCodeHomeSkeleton } from '../skeletons';
 import {
@@ -21,39 +20,21 @@ import {
 import { Icon } from '../Icons';
 import { langMeta } from '../constants';
 import { useCategories, useDashboard, useRecentActivities } from '../hooks/useGoCode';
-import { setExplorePill } from '../store/slice';
 import { diffMeta, FONTS, ST, T, TONE, TONE2 } from '../theme';
-import type { CategoryTypeName, GoCodeCategory, GoCodeStackParamList } from '../types';
+import type { GoCodeCategory, GoCodeStackParamList } from '../types';
 import { bestLevel, formatNumber, groupTracks, sumLevels } from '../utils';
 import { ScrollView } from 'react-native';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
 
-/** Recommended-track emoji by category type (the API carries no icon). */
-const RECIPE_EMOJI: Partial<Record<CategoryTypeName, string>> = {
-  company: '🏢',
-  interview: '🎯',
-  difficulty: '📊',
-  topic: '🧩',
-  language: '💻',
-};
-
 export const GoCodeHomeScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
-  const dispatch = useAppDispatch();
   const dashboard = useDashboard();
   // Resume card + Recent activity list (GC_006/GC_026).
   const recent = useRecentActivities();
   // By-difficulty section on the landing (GC_010) — replaces "Browse all tracks".
   const categories = useCategories();
-  // "Browse all tracks" → Explore "All"; language "See all" → Explore "Language".
-  // Always set the pill so a previously-selected tab doesn't persist and land
-  // "Browse all tracks" on the wrong list (#4).
-  const goExplore = (pill: 'all' | 'language' = 'all'): void => {
-    dispatch(setExplorePill(pill));
-    navigation.navigate('GoCodeExplore');
-  };
 
   if (dashboard.isLoading) {
     // Initial fetch — keep the hero chrome and show a screen-shaped skeleton
@@ -79,8 +60,6 @@ export const GoCodeHomeScreen = (): JSX.Element => {
   // completed. Pick the most recent not-yet-completed activity (null → hide the card).
   const resumeActivity = activities.find((a) => !a.marked_completed) ?? null;
   const currentlyLearning = groupTracks(dashboard.data?.currently_learning ?? []);
-  const languageStarters = groupTracks(dashboard.data?.language_tracks ?? []);
-  const recommended = dashboard.data?.recommended_tracks ?? [];
   const firstTime = !stats || (stats.solved === 0 && currentlyLearning.length === 0);
 
   const goTrack = (cat: GoCodeCategory, lockLanguage = false): void => {
@@ -294,7 +273,7 @@ export const GoCodeHomeScreen = (): JSX.Element => {
           eyebrow="Welcome to GoCode"
           title={'Let’s write your '}
           titleAccent="first line."
-          sub="Pick a starter track to begin, or let AI generate one tuned to your goals."
+          sub="Pick a starter track to begin."
           onBack={() => navigation.getParent()?.goBack()}
         />
       ) : (
@@ -318,44 +297,9 @@ export const GoCodeHomeScreen = (): JSX.Element => {
       >
         {firstTime ? (
           <>
-            {recommended.length > 0 ? (
-              <View>
-                <SecHead label="Recommended for you" />
-                <View style={styles.recipeRow}>
-                  {recommended.slice(0, 3).map((r, i) => {
-                    const tone = i % 2 === 0 ? TONE : TONE2;
-                    return (
-                      <Touchable
-                        key={r.category_level_id}
-                        accessibilityLabel={r.category_name}
-                        onPress={() =>
-                          navigation.navigate('TrackDetail', {
-                            categoryLevelId: r.category_level_id,
-                            categoryName: r.category_name,
-                            levelName: r.level_name ?? undefined,
-                          })
-                        }
-                        style={[cardStyle, styles.recipe]}
-                      >
-                        <View style={[styles.recipeIcon, { backgroundColor: tone.soft }]}>
-                          <Text style={styles.recipeEmoji}>
-                            {RECIPE_EMOJI[r.category_type_name] ?? '🧩'}
-                          </Text>
-                        </View>
-                        <Text style={styles.recipeName}>{r.category_name}</Text>
-                        <Text style={styles.recipeMeta}>{r.total_questions} PROBLEMS</Text>
-                      </Touchable>
-                    );
-                  })}
-                </View>
-              </View>
-            ) : null}
-
-            {languageSection('Start with a language', 'starter', languageStarters, undefined, () =>
-              goExplore('language'),
-            )}
-
-            {/* GC_010 — difficulty levels instead of "Browse all tracks". */}
+            {/* "Recommended for you" (redundant with the difficulty levels) and the empty
+                "Start with a language" section were removed — the by-difficulty list is the
+                only first-time content. */}
             {difficultySection}
           </>
         ) : (
@@ -479,18 +423,6 @@ const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: T.bg },
   emptyLine: { fontSize: 13, color: T.muted, paddingVertical: 8 },
   seeAllText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: TONE.solid },
-  recipeRow: { flexDirection: 'row', gap: 9 },
-  recipe: { flex: 1, padding: 12, gap: 10 },
-  recipeIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  recipeEmoji: { fontSize: 18 },
-  recipeName: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 17 },
-  recipeMeta: { fontSize: 9.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 3 },
   langRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   langEmojiBox: {
     width: 38,
