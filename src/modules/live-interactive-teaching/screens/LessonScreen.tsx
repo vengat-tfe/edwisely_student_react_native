@@ -61,13 +61,21 @@ const AnsweredWaiting = ({
   // shows/reveals nothing, so it must NOT promise "scores at the end".
   // Auto-paced (pacing_mode 'auto-paced') advances on its own → label it; faculty-paced shows no tail.
   const paceTail = autoPaced ? ' · auto-paced' : '';
+  // LIT-M-S-13: once THIS question's timer has run out, "the class is still answering / the answer
+  // appears when the timer ends" is misleading (the timer already ended). Switch to a state that
+  // reflects the wait for the faculty to publish the answer.
+  const timerEnded = remainingSec != null && remainingSec <= 0;
   const head = revealMode
-    ? 'Hang tight — the class is still answering'
+    ? timerEnded
+      ? "Time's up for this question"
+      : 'Hang tight — the class is still answering'
     : neverGraded
       ? 'Answer locked in'
       : 'Scores revealed at the end';
   const sub = revealMode
-    ? 'The correct answer appears when the timer ends, so nobody sees it early.'
+    ? timerEnded
+      ? 'The correct answer appears once your faculty shares it.'
+      : 'The correct answer appears when the timer ends, so nobody sees it early.'
     : neverGraded
       ? "You're all set for this question."
       : 'Your faculty is showing all answers and your score on the results page once the class finishes.';
@@ -214,6 +222,45 @@ const ReviewCard = ({ q, index }: { q: LiveResultQuestion; index: number }): JSX
             <Text style={styles.revCorrect}>
               Correct: <Text style={styles.revAnsStrong}>{correctLabel}</Text>
             </Text>
+          ) : null}
+          {/* LIT-M-S-14: show ALL answer options for the question (web parity for the ended-session
+              Questions view). The correct option is green, the student's own pick is flagged; a
+              wrong pick shows red. Data is already in the getLiveAssessmentResult payload (q.options). */}
+          {q.options?.length ? (
+            <View style={styles.revOpts}>
+              {q.options.map((o, oi) => {
+                const isCorrectOpt = o.is_answer === 1;
+                const isYours = answered && o.option_id === q.selected_option_id;
+                const isWrongPick = isYours && !isCorrectOpt;
+                const optBorder = isCorrectOpt ? ST.success : isWrongPick ? ST.danger : T.line;
+                const optBg = isCorrectOpt
+                  ? ST.successSoft
+                  : isWrongPick
+                    ? `${ST.danger}14`
+                    : T.surface;
+                const optName = o.name ?? '';
+                return (
+                  <View
+                    key={o.option_id ?? oi}
+                    style={[styles.revOpt, { borderColor: optBorder, backgroundColor: optBg }]}
+                  >
+                    <Text style={styles.revOptLetter}>{letter(oi)}.</Text>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      {isRichContent(optName) ? (
+                        <RichText value={optName} fontSize={12} />
+                      ) : (
+                        <Text style={styles.revOptText}>{optName}</Text>
+                      )}
+                    </View>
+                    {isCorrectOpt ? (
+                      <Text style={[styles.revOptTag, { color: ST.success }]}>Correct</Text>
+                    ) : isYours ? (
+                      <Text style={[styles.revOptTag, { color: ST.danger }]}>Your answer</Text>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
           ) : null}
         </View>
       </View>
@@ -459,7 +506,12 @@ export const LessonScreen = (): JSX.Element => {
   return (
     <View style={styles.flex}>
       <ScreenWash soft={tone.soft} />
-      <PageHeader title={params.title} subtitle="Live class" onBack={requestExit} tone={tone} />
+      <PageHeader
+        title={params.title}
+        subtitle="Live Assessment"
+        onBack={requestExit}
+        tone={tone}
+      />
 
       {live.phase === 'getready' ? (
         /* Get-ready lead-in before the question starts (faculty publishes ques_published_time ~10s
@@ -835,6 +887,20 @@ const styles = StyleSheet.create({
     marginTop: 2,
     lineHeight: 16,
   },
+  // ── Results: full option list per review card (LIT-M-S-14) ──
+  revOpts: { gap: 6, marginTop: 9 },
+  revOpt: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 9,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+  },
+  revOptLetter: { fontFamily: FONTS.monoBold, fontSize: 11, color: T.muted },
+  revOptText: { fontFamily: FONTS.sans, fontSize: 12, color: T.ink, lineHeight: 17 },
+  revOptTag: { fontFamily: FONTS.sansBold, fontSize: 10, letterSpacing: 0.2 },
   emptyReview: {
     fontFamily: FONTS.sans,
     fontSize: 13,
