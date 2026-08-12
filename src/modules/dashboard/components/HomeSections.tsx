@@ -143,10 +143,14 @@ export const ChallengeSection = ({
                   <Text style={styles.chDiffText}>{q.badge}</Text>
                 </View>
               ) : null}
-              <View style={styles.chXpChip}>
-                <Icon.zap size={12} color={C.orange.solid} />
-                <Text style={styles.chXpText}>+{q.xp} XP</Text>
-              </View>
+              {/* XP chip only when the API actually sends an XP reward (> 0) — it defaults to 0
+                  when omitted, and "+0 XP" shouldn't be shown. */}
+              {q.xp > 0 ? (
+                <View style={styles.chXpChip}>
+                  <Icon.zap size={12} color={C.orange.solid} />
+                  <Text style={styles.chXpText}>+{q.xp} XP</Text>
+                </View>
+              ) : null}
             </View>
             <Text style={styles.chQuestion}>{q.title}</Text>
             <Touchable

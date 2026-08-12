@@ -501,6 +501,12 @@ export function FacultyActivity({
   // No "add to planner" (+) once submitted, or for a done/closed activity.
   const canPlan = !a.submitted && (a.status === 'ongoing' || a.status === 'upcoming');
   const time = timeInfo(a, tone);
+  // Announcement (feature 26) timestamp shown next to the faculty name — the notification's start_time.
+  const announceTime = ((): string | null => {
+    if (a.featureId !== 26) return null;
+    const d = parseDT(a.start);
+    return d ? `${dayLabel(d)}, ${timeLabel(d)}` : null;
+  })();
   const ring = pill === 'not_started' || pill === 'in_progress' ? ST.warning : null;
   const showStatus = pill != null;
 
@@ -576,6 +582,14 @@ export function FacultyActivity({
                 · {a.course}
               </Text>
             ) : null}
+            {/* Announcement IMPORTANT badge sits INLINE on the eyebrow line (right-aligned) so the
+                title below can use the full card width instead of being blocked by a right column. */}
+            {a.featureId === 26 && isImportant(a.priority) ? (
+              <View style={[styles.importantBadge, { marginLeft: 'auto' }]}>
+                <View style={styles.importantDot} />
+                <Text style={styles.importantText}>IMPORTANT</Text>
+              </View>
+            ) : null}
           </View>
           <Text style={[styles.title, missed ? { color: T.muted } : null]}>{a.title}</Text>
           {/* Announcement body under the title, when the backend sends one. */}
@@ -605,16 +619,9 @@ export function FacultyActivity({
             </View>
           ) : null}
         </View>
-        {a.featureId === 26 ? (
-          // High-priority announcements get the IMPORTANT badge; the "Completed" lifecycle pill is
-          // never meaningful for a notification, so it's not shown.
-          isImportant(a.priority) ? (
-            <View style={styles.importantBadge}>
-              <View style={styles.importantDot} />
-              <Text style={styles.importantText}>IMPORTANT</Text>
-            </View>
-          ) : null
-        ) : showStatus && pill ? (
+        {/* Announcements show IMPORTANT inline on the eyebrow line (above) so the title spans full
+            width; the top-right slot is only the server status pill for non-announcement activities. */}
+        {a.featureId !== 26 && showStatus && pill ? (
           // Top-right pill — driven entirely by the server's student_status_pill (API doc §1).
           <StatusPill pill={pill} label={pillLabel} />
         ) : null}
@@ -646,6 +653,7 @@ export function FacultyActivity({
             <Icon.user size={11} color={T.mutedSoft} />
             <Text style={styles.fromText} numberOfLines={1}>
               {a.from}
+              {announceTime ? ` · ${announceTime}` : ''}
             </Text>
           </View>
         </View>
@@ -895,6 +903,7 @@ const styles = StyleSheet.create({
   },
   announceBody: {
     fontSize: 12,
+    fontFamily: FONTS.sans,
     color: T.muted,
     marginTop: 4,
     lineHeight: lh(12, 1.4),
@@ -939,7 +948,7 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.4,
   },
-  courseText: { flexShrink: 1, fontSize: 10.5, color: T.mutedSoft },
+  courseText: { flexShrink: 1, fontSize: 10.5, fontFamily: FONTS.sans, color: T.mutedSoft },
   title: {
     fontSize: 13.5,
     fontFamily: FONTS.sansSemibold,
@@ -978,7 +987,7 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   fromWrap: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1, minWidth: 0 },
-  fromText: { fontSize: 10.5, color: T.mutedSoft, flexShrink: 1 },
+  fromText: { fontSize: 10.5, fontFamily: FONTS.sans, color: T.mutedSoft, flexShrink: 1 },
   actions: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 7 },
   addedPill: {
     width: 32,

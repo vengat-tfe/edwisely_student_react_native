@@ -136,7 +136,16 @@ export const StatCard = ({
   style?: StyleProp<ViewStyle>;
 }): JSX.Element => (
   <View style={[styles.stat, style]}>
-    <Text style={[styles.statV, c ? { color: c } : null]}>{v}</Text>
+    {/* One line, no ellipsis — a wider value (e.g. "−1.50") shrinks slightly to fit rather than
+        wrapping to a second line or truncating with "…". */}
+    <Text
+      style={[styles.statV, c ? { color: c } : null]}
+      numberOfLines={1}
+      adjustsFontSizeToFit
+      minimumFontScale={0.8}
+    >
+      {v}
+    </Text>
     <Text style={styles.statL}>{l}</Text>
   </View>
 );
@@ -524,7 +533,8 @@ const styles = StyleSheet.create({
     borderColor: T.line,
     borderRadius: 12,
     paddingVertical: 11,
-    paddingHorizontal: 12,
+    // Tighter L/R padding so a wider value like "−1.50" fits on one line in the narrow grid card.
+    paddingHorizontal: 9,
     flexGrow: 1,
     flexBasis: '18%',
     minWidth: 70,
