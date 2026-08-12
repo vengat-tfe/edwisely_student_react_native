@@ -447,7 +447,12 @@ export const HomeScreen = (): JSX.Element => {
   // Open an activity straight in its own flow (mirrors the Activity Wall): Subjective
   // (feature 3) → the subjective test; Case Studies (feature 34) → the case-study flow.
   // Anything else (or missing ids) falls back to the full Activity Wall list.
-  const openActivity = (activityId?: number, featureId?: number, action?: string): void => {
+  const openActivity = (
+    activityId?: number,
+    featureId?: number,
+    action?: string,
+    item?: FacultyItem,
+  ): void => {
     // Non-actionable states (backend button_phase was null → these labels): don't navigate into
     // the flow — e.g. an already-Submitted test must NOT re-open the answering screen, and a
     // missed activity has no results to view. Just toast.
@@ -517,7 +522,18 @@ export const HomeScreen = (): JSX.Element => {
       return;
     }
     if (activityId && featureId === 34) {
-      parent?.navigate('casestudy', { screen: 'CaseStudy', params: { assignmentId: activityId } });
+      // Pass the SAME params the Activity Wall does (selection window + start/end) so the case-study
+      // flow gates pre-start screens identically from the Dashboard and the Wall.
+      parent?.navigate('casestudy', {
+        screen: 'CaseStudy',
+        params: {
+          assignmentId: activityId,
+          selectionStart: item?.selectionStart ?? null,
+          selectionEnd: item?.selectionEnd ?? null,
+          startTime: item?.startTime ?? null,
+          endTime: item?.endTime ?? null,
+        },
+      });
       return;
     }
     if (activityId && featureId === 27) {
@@ -841,7 +857,7 @@ export const HomeScreen = (): JSX.Element => {
                 <FacultyCard
                   key={a.id}
                   a={a}
-                  onPress={() => openActivity(a.activityId, a.featureId, a.action)}
+                  onPress={() => openActivity(a.activityId, a.featureId, a.action, a)}
                   added={isFacPlanned(a)}
                   onAdd={addFacultyToPlan}
                 />
@@ -1196,9 +1212,12 @@ const FacultyCard = ({
   const TI = FAC_ICON[a.type] ?? Icon.docs;
   const tone = a.type === 'Live class' || a.type === 'Coding Test' ? C.teal : C.orange;
   const important = a.status === 'pinned';
+  // IOS-021/IOS-027: faculty still forming groups → show a "Groups are forming" chip, hide Start/+.
+  const groupsForming = !!a.groupsForming;
   // Plannable when it's an ongoing (status 'open') or upcoming activity with real ids.
   const canPlan =
     !!onAdd &&
+    !groupsForming &&
     a.activityId != null &&
     a.featureId != null &&
     (a.status === 'open' || a.action === 'Upcoming');
@@ -1268,7 +1287,7 @@ const FacultyCard = ({
             </Touchable>
           )
         ) : null}
-        {a.action === 'Submitted' ? (
+        {groupsForming ? null : a.action === 'Submitted' ? (
           // A submitted activity is done — show a non-tappable status chip, NOT a solid button that
           // only toasts on tap. Mirrors the Activity Wall, where non-actionable states read as a
           // chip/pill rather than a fake CTA.
@@ -1294,6 +1313,12 @@ const FacultyCard = ({
         <View style={[styles.facTime, { backgroundColor: timeBg }]}>
           <Icon.clock size={11} color={timeFg} />
           <Text style={[styles.facTimeText, { color: timeFg }]}>{timeText}</Text>
+        </View>
+      ) : null}
+      {/* IOS-021/IOS-027: "Groups are forming" status shown on the card (mirrors the Activity Wall). */}
+      {groupsForming ? (
+        <View style={styles.facFormingChip}>
+          <Text style={styles.facFormingText}>Groups are forming</Text>
         </View>
       ) : null}
       <View style={styles.facMetaRow}>
@@ -1696,6 +1721,16 @@ const styles = StyleSheet.create({
     borderRadius: 7,
   },
   facTimeText: { flex: 1, fontSize: 10.5, fontFamily: FONTS.monoBold },
+  // IOS-021/IOS-027: "Groups are forming" chip on the faculty card
+  facFormingChip: {
+    alignSelf: 'flex-start',
+    marginTop: 7,
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    borderRadius: 7,
+    backgroundColor: T.surfaceAlt,
+  },
+  facFormingText: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: T.muted },
   facMetaRow: {
     flexDirection: 'row',
     alignItems: 'center',

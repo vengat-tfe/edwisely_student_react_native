@@ -56,6 +56,8 @@ interface RawActivity {
   results_released?: boolean;
   seen_results?: boolean;
   faculty_name?: string | null;
+  // Case Study (feature 34): false while the faculty is still forming groups for an ongoing case.
+  all_groups_allocated?: boolean;
   // Announcement (feature 26) fields.
   description?: string | null;
   priority?: number | string | null;
@@ -162,6 +164,7 @@ const map = (a: RawActivity): FacultyItem => {
     isRead: !!a.is_read,
     description: a.description ?? '',
     attachments: (a.attachments ?? []).filter((f) => f && f.url),
+    allGroupsAllocated: a.all_groups_allocated !== false, // default true for non-case-study feeds
   };
 };
 
