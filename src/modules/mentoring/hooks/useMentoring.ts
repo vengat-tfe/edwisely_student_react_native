@@ -12,8 +12,10 @@ export const mentoringKeys = {
   mentorSlots: () => [...mentoringKeys.all, 'mentorSlots'] as const,
   terms: () => [...mentoringKeys.all, 'terms'] as const,
   tasks: () => [...mentoringKeys.all, 'tasks'] as const,
+  taskDetail: (id: string) => [...mentoringKeys.all, 'taskDetail', id] as const,
   meetings: () => [...mentoringKeys.all, 'meetings'] as const,
   thread: () => [...mentoringKeys.all, 'thread'] as const,
+  unreadMessageCount: () => [...mentoringKeys.all, 'unreadMessageCount'] as const,
   feed: () => [...mentoringKeys.all, 'feed'] as const,
   growth: () => [...mentoringKeys.all, 'growth'] as const,
 };
@@ -39,11 +41,36 @@ export const useTerms = () =>
 export const useMentoringTasks = () =>
   useQuery({ queryKey: mentoringKeys.tasks(), queryFn: mentoringApi.listTasks });
 
+// Full task detail (real thread/note/resources/attachments) for the open task
+// sheet — the list query only has a thread COUNT, not real content.
+export const useTaskDetail = (id: string | null) =>
+  useQuery({
+    queryKey: mentoringKeys.taskDetail(id ?? ''),
+    queryFn: () => mentoringApi.getTaskDetail(id!),
+    enabled: id != null,
+  });
+
 export const useMentoringMeetings = () =>
   useQuery({ queryKey: mentoringKeys.meetings(), queryFn: mentoringApi.listMeetings });
 
 export const useMentoringThread = () =>
   useQuery({ queryKey: mentoringKeys.thread(), queryFn: mentoringApi.getThread });
+
+// Drives the header's Messages badge — real unread-from-mentor count, not the
+// activity feed's unrelated unread-nudge count.
+export const useUnreadMessageCount = () =>
+  useQuery({
+    queryKey: mentoringKeys.unreadMessageCount(),
+    queryFn: mentoringApi.getUnreadMessageCount,
+  });
+
+export const useMarkMessagesRead = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => mentoringApi.markMessagesRead(),
+    onSuccess: () => qc.invalidateQueries({ queryKey: mentoringKeys.unreadMessageCount() }),
+  });
+};
 
 export const useMentoringFeed = () =>
   useQuery({ queryKey: mentoringKeys.feed(), queryFn: mentoringApi.listFeed });
@@ -55,7 +82,10 @@ export const useMarkTaskDone = () => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => mentoringApi.markTaskDone(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: mentoringKeys.tasks() }),
+    onSuccess: (_data, id) => {
+      qc.invalidateQueries({ queryKey: mentoringKeys.tasks() });
+      qc.invalidateQueries({ queryKey: mentoringKeys.taskDetail(id) });
+    },
   });
 };
 
@@ -64,7 +94,10 @@ export const useAddTaskUpdate = () => {
   return useMutation({
     mutationFn: ({ id, text }: { id: string; text: string }) =>
       mentoringApi.addTaskUpdate(id, text),
-    onSuccess: () => qc.invalidateQueries({ queryKey: mentoringKeys.tasks() }),
+    onSuccess: (_data, { id }) => {
+      qc.invalidateQueries({ queryKey: mentoringKeys.tasks() });
+      qc.invalidateQueries({ queryKey: mentoringKeys.taskDetail(id) });
+    },
   });
 };
 
@@ -73,7 +106,10 @@ export const useSubmitTask = () => {
   return useMutation({
     mutationFn: ({ id, file }: { id: string; file: PickedFile }) =>
       mentoringApi.submitTask(id, file),
-    onSuccess: () => qc.invalidateQueries({ queryKey: mentoringKeys.tasks() }),
+    onSuccess: (_data, { id }) => {
+      qc.invalidateQueries({ queryKey: mentoringKeys.tasks() });
+      qc.invalidateQueries({ queryKey: mentoringKeys.taskDetail(id) });
+    },
   });
 };
 

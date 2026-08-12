@@ -12,6 +12,7 @@ import {
   type TextStyle,
   type ViewStyle,
 } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import type { EdgeInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, G, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
@@ -462,9 +463,15 @@ export const Sheet = ({
   // left an undimmed gap at the bottom where the screen behind showed through. This
   // overlay lives inside the same view tree as the screen, so it always matches it exactly.
   <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
-    <View style={sheetStyles.overlay}>
+    {/* Every sheet with a footer also has a text input in its body (reason,
+        note, update composer) — without this, the keyboard covers the
+        footer's buttons instead of the sheet shifting up above it. */}
+    <KeyboardAvoidingView style={sheetStyles.overlay} behavior="padding">
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-      <View style={[sheetStyles.sheet, { paddingBottom: insets.bottom }]}>
+      {/* Bottom safe-area clearance lives in exactly ONE place: the footer when
+          there is one (the buttons sit right above the home indicator/gesture
+          bar), otherwise here on the sheet itself (for the scroll content). */}
+      <View style={[sheetStyles.sheet, !footer ? { paddingBottom: insets.bottom } : null]}>
         <View>
           <GradientPanel from={tone.solid} to={tone.ink} style={sheetStyles.sheetHeader}>
             <Text style={sheetStyles.sheetTitle}>{title}</Text>
@@ -478,8 +485,12 @@ export const Sheet = ({
             <Icon.x size={15} color="#fff" />
           </Touchable>
         </View>
+        {/* flex: 1 is load-bearing — without it the ScrollView sizes itself to
+            its full content height instead of yielding space to the footer, so
+            once a sheet's content is tall enough, `sheet`'s maxHeight+overflow
+            clip the footer's buttons off-screen instead of just scrolling. */}
         <ScrollView
-          style={sheetStyles.body}
+          style={[sheetStyles.body, { flex: 1 }]}
           contentContainerStyle={{ paddingBottom: 20 }}
           showsVerticalScrollIndicator={false}
         >
@@ -489,7 +500,7 @@ export const Sheet = ({
           <View style={[sheetStyles.footer, { paddingBottom: 12 + insets.bottom }]}>{footer}</View>
         ) : null}
       </View>
-    </View>
+    </KeyboardAvoidingView>
   </View>
 );
 

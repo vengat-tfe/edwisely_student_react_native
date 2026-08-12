@@ -111,6 +111,9 @@ export interface Meeting {
    * `when` (a display string) for anything shown as text; use this only
    * where an actual Date is needed (e.g. calendar export). */
   startsAt?: string;
+  /** Real scheduled length in minutes when the mentor set one — absent for
+   * older/free-text meetings with no stored duration. */
+  durationMinutes?: number;
   status: MeetingStatus;
   term?: string;
   rescheduledFrom?: string;

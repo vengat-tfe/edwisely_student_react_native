@@ -1,5 +1,5 @@
 // Mentor chat thread — 1:1 with the prototype's MessagesScreen().
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -8,7 +8,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Loader, Touchable } from '@core/components';
 
 import { Header, Icon } from '../components';
-import { useMentor, useMentoringThread, useSendMessage } from '../hooks/useMentoring';
+import {
+  useMarkMessagesRead,
+  useMentor,
+  useMentoringThread,
+  useSendMessage,
+} from '../hooks/useMentoring';
 import { C, FONTS, T } from '../theme';
 import type { ChatMessage } from '../types';
 
@@ -18,10 +23,18 @@ export const MessagesScreen = (): JSX.Element => {
   const mentorQ = useMentor();
   const threadQ = useMentoringThread();
   const sendMessage = useSendMessage();
+  const markRead = useMarkMessagesRead();
 
   const [text, setText] = useState('');
   const scrollRef = useRef<ScrollView>(null);
   const didInitialScroll = useRef(false);
+
+  // Clears the header's Messages badge on the screen underneath — fires once
+  // per visit, mirroring web's "open the thread → mark read" behavior.
+  useEffect(() => {
+    markRead.mutate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fire-once-on-mount by design
+  }, []);
 
   if (!mentorQ.data || !threadQ.data) {
     return (

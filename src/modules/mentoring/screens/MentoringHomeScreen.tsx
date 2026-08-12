@@ -43,7 +43,9 @@ import {
   useRequestMeeting,
   useRescheduleMeeting,
   useSubmitTask,
+  useTaskDetail,
   useTerms,
+  useUnreadMessageCount,
 } from '../hooks/useMentoring';
 import { C, FONTS, ST, T, feedMeta } from '../theme';
 import type {
@@ -83,6 +85,9 @@ export const MentoringHomeScreen = (): JSX.Element => {
   const growthQ = useGrowth();
   // Real per-student semesters — not blocking (many students have none tagged yet).
   const termsQ = useTerms();
+  // Real unread-from-mentor count for the header's Messages badge — not
+  // blocking, and NOT the same thing as `unreadFeed` (unread nudges) below.
+  const unreadMessagesQ = useUnreadMessageCount();
 
   const markDone = useMarkTaskDone();
   const addUpdate = useAddTaskUpdate();
@@ -101,6 +106,10 @@ export const MentoringHomeScreen = (): JSX.Element => {
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const [requestOpen, setRequestOpen] = useState(false);
   const [rescheduleMt, setRescheduleMt] = useState<Meeting | null>(null);
+
+  // The list only carries a thread COUNT, not real content — the sheet needs
+  // the real detail (correct thread attribution, note, resources, attachments).
+  const taskDetailQ = useTaskDetail(openTaskId);
 
   // `!== undefined` (not truthy) because growth legitimately resolves to `null`
   // once loaded (no insight generated yet) — that's a loaded state, not pending.
@@ -201,9 +210,18 @@ export const MentoringHomeScreen = (): JSX.Element => {
     meetings.find((m: Meeting) => m.status === 'scheduled');
   const unreadFeed = feed.filter((f: FeedItem) => f.kind === 'nudge' && !f.ack).length;
   const lastChange = history[0];
-  const openTask = openTaskId
-    ? (tasks.find((t: MentoringTask) => t.id === openTaskId) ?? null)
-    : null;
+  // Real detail once it's loaded; until then, an instant preview from the list
+  // item (correct title/status/due) with an EMPTY thread — never the list's
+  // fake placeholder thread (wrong "who", blank text) while detail is in flight.
+  // Gated on `openTaskId` first so a stale cached detail from a previously
+  // closed sheet can't keep `openTask` truthy (and the sheet stuck open).
+  const openTask = !openTaskId
+    ? null
+    : (taskDetailQ.data ??
+      (() => {
+        const listItem = tasks.find((t: MentoringTask) => t.id === openTaskId);
+        return listItem ? { ...listItem, thread: [] } : null;
+      })());
 
   const handleMarkDone = (id: string): void => {
     markDone.mutate(id, {
@@ -282,7 +300,7 @@ export const MentoringHomeScreen = (): JSX.Element => {
         addToDeviceCalendar({
           title: m.title,
           start: new Date(m.startsAt!),
-          durationMinutes: 30,
+          durationMinutes: m.durationMinutes ?? 30,
           location: m.where,
           description: m.agenda,
         }).catch(() => undefined);
@@ -304,7 +322,7 @@ export const MentoringHomeScreen = (): JSX.Element => {
             style={styles.msgBtn}
           >
             <Icon.chat size={17} color="#fff" />
-            {unreadFeed > 0 ? <View style={styles.msgDot} /> : null}
+            {(unreadMessagesQ.data ?? 0) > 0 ? <View style={styles.msgDot} /> : null}
           </Touchable>
         }
       />

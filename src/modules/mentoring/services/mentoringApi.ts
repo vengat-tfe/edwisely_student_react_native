@@ -136,6 +136,7 @@ interface MeetingDTO {
   notes: string | null;
   outcome: string | null;
   starts_at: string | null;
+  duration: number | null;
   added_to_calendar: boolean;
   action_item_count: number;
   action_items?: { id: number; text: string }[];
@@ -163,6 +164,9 @@ interface ChatMessageDTO {
   sender: string;
   text: string;
   created_at: string;
+}
+interface UnreadCountDTO {
+  unread_count: number;
 }
 interface GrowthDTO {
   health: number | null;
@@ -274,6 +278,7 @@ const mapMeeting = (m: MeetingDTO): Meeting => ({
   joinLink: m.join_link ?? undefined,
   platform: (m.platform as Meeting['platform']) ?? undefined,
   startsAt: m.starts_at ?? undefined,
+  durationMinutes: m.duration ?? undefined,
   addedToCalendar: Boolean(m.added_to_calendar),
   status: m.status as Meeting['status'],
   term: m.academic_year_id != null ? String(m.academic_year_id) : undefined,
@@ -281,7 +286,11 @@ const mapMeeting = (m: MeetingDTO): Meeting => ({
   requestedSlot: m.requested_slot ?? undefined,
   rescheduleNote: m.reschedule_note ?? undefined,
   agenda: m.agenda ?? undefined,
-  notes: m.notes ?? undefined,
+  // `outcome` is the backend's guaranteed-non-empty fallback for `notes` (set
+  // to "Meeting held — no notes recorded." when the mentor left notes blank) —
+  // without this fallback, a meeting with blank notes silently shows nothing
+  // here while web (which already falls back to outcome) shows that message.
+  notes: m.notes ?? m.outcome ?? undefined,
   actionItems: m.action_items?.map((a) => a.text),
   cancelledBy: m.cancelled_by ? (m.cancelled_by === 'student' ? 'you' : 'mentor') : undefined,
   cancelReason: m.cancel_reason ?? undefined,
@@ -362,6 +371,17 @@ export const mentoringApi = {
       .get<Envelope<ChatMessageDTO[]>>('/studentMentoring/messages')
       .then((res) => (res.data ?? []).map(mapChatMessage)),
 
+  // Real per-mentor unread count (backed by a `read_at` column on each
+  // mentor-sent message) — drives the header's Messages badge.
+  getUnreadMessageCount: (): Promise<number> =>
+    api
+      .get<Envelope<UnreadCountDTO>>('/studentMentoring/messages/unreadCount')
+      .then((res) => res.data?.unread_count ?? 0),
+
+  markMessagesRead: async (): Promise<void> => {
+    await api.post('/studentMentoring/messages/markRead');
+  },
+
   listFeed: (): Promise<FeedItem[]> =>
     api
       .get<Envelope<FeedItemDTO[]>>('/studentMentoring/feed')
@@ -387,18 +407,22 @@ export const mentoringApi = {
       };
     }),
 
+  // Full detail (real thread with correct actor attribution, note, resources,
+  // attachments) — the list endpoint only returns a thread COUNT, so the task
+  // detail sheet must fetch this instead of rendering the list item directly.
+  getTaskDetail: (id: string): Promise<MentoringTask> =>
+    api
+      .get<Envelope<TaskDetailDTO>>(`/studentMentoring/tasks/${Number(id)}`)
+      .then((res) => mapTaskDetail(res.data)),
+
   markTaskDone: async (id: string): Promise<MentoringTask> => {
     await api.patch(`/studentMentoring/tasks/${Number(id)}/me`, { status: 'done' });
-    return api
-      .get<Envelope<TaskDetailDTO>>(`/studentMentoring/tasks/${Number(id)}`)
-      .then((res) => mapTaskDetail(res.data));
+    return mentoringApi.getTaskDetail(id);
   },
 
   addTaskUpdate: async (id: string, text: string): Promise<MentoringTask> => {
     await api.post(`/studentMentoring/tasks/${Number(id)}/updates`, { text });
-    return api
-      .get<Envelope<TaskDetailDTO>>(`/studentMentoring/tasks/${Number(id)}`)
-      .then((res) => mapTaskDetail(res.data));
+    return mentoringApi.getTaskDetail(id);
   },
 
   submitTask: async (id: string, file: PickedFile): Promise<MentoringTask> => {
@@ -415,9 +439,7 @@ export const mentoringApi = {
       headers: { 'Content-Type': undefined },
       transformRequest: (d) => d,
     });
-    return api
-      .get<Envelope<TaskDetailDTO>>(`/studentMentoring/tasks/${Number(id)}`)
-      .then((res) => mapTaskDetail(res.data));
+    return mentoringApi.getTaskDetail(id);
   },
 
   sendMessage: async (text: string): Promise<ChatMessage> => {
