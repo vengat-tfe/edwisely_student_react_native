@@ -99,7 +99,8 @@ export interface FacultyItem {
   /**
    * Announcement (feature 26) fields.
    * priority — backend sends 1 (high → the "IMPORTANT" badge) or 0 (normal). isRead — whether the
-   * student has read it. description — the announcement body (shown in the Read popup).
+   * student has read it (for feature 26 this is derived from the wall's `seen_results` flag).
+   * description — the announcement body (shown in the Read popup).
    */
   priority: number | string | null;
   isRead: boolean;

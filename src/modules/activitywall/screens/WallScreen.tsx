@@ -17,7 +17,12 @@ import {
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query';
 
 import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
@@ -73,8 +78,8 @@ export function WallScreen(): JSX.Element {
   // Session-local "just added" set — keyed by activity id, for instant ✓ feedback before the
   // planner refetch lands. Persistent ✓ across refresh comes from `plannedKeys` below.
   const [plan, setPlan] = useState<Set<number>>(new Set());
-  // Session-local "just read" set for Announcements — instant "Read ✓" before a refetch. Persists
-  // across refresh once the backend returns `is_read` on the wall response.
+  // Session-local "just read" set for Announcements — instant "Read ✓" on tap, before markRead's
+  // on-success cache patch lands. Durable read status comes from the wall's `seen_results` (→ isRead).
   const [read, setRead] = useState<Set<number>>(new Set());
   const qc = useQueryClient();
   // Set when we navigate INTO an activity (Start/Resume/View Results). On returning to the wall we
@@ -387,8 +392,8 @@ export function WallScreen(): JSX.Element {
     showToast(`${a.type} isn't available in the app yet`);
   };
 
-  // Mark an Announcement (feature 26) as read — optimistic "Read ✓" now, persisted via the shared
-  // seen endpoint (backend should also return `is_read` on the wall so it survives a refresh).
+  // Mark an Announcement (feature 26) as read — optimistic "Read ✓" now; read status persists via
+  // the wall's `seen_results` flag on the next refetch (that's the key the card reads for feature 26).
   const markRead = (a: FacultyItem): void => {
     // Read → show the notification's full view (title + description) in a popup; attachments are
     // NOT shown here (per backend). Mark the notification read via college/markNotificationRead
@@ -399,7 +404,29 @@ export function WallScreen(): JSX.Element {
       a.title,
     );
     setRead((r) => (r.has(a.activityId) ? r : new Set(r).add(a.activityId)));
-    void markNotificationRead(a.activityId).catch(() => {});
+    void markNotificationRead(a.activityId)
+      .then(() => {
+        // On success, flip the cached item's read flag (seen_results → isRead) across every wall
+        // page so the "Read ✓" is reflected in the DATA immediately and survives until the next
+        // refetch — not just the session-local `read` set. Guard non-infinite `activitywall`
+        // queries (facets / plannedKeys / phaseCounts) whose data has no `pages`.
+        qc.setQueriesData<InfiniteData<{ items: FacultyItem[] }>>(
+          { queryKey: ['activitywall'] },
+          (data) => {
+            if (!data || !('pages' in data)) return data;
+            return {
+              ...data,
+              pages: data.pages.map((pg) => ({
+                ...pg,
+                items: pg.items.map((it) =>
+                  it.activityId === a.activityId ? { ...it, isRead: true, seenResults: true } : it,
+                ),
+              })),
+            };
+          },
+        );
+      })
+      .catch(() => {});
   };
 
   // Persist the activity to My Planner (backend links it via activity_type=feature_id +
