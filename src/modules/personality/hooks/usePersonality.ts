@@ -41,6 +41,11 @@ export const useSubmitAnswer = () => {
       if (!ensureOnline()) return Promise.reject(new Error('offline'));
       return personalityApi.submitAnswer(questionId, optionId);
     },
+    // PER-012 — a transient network/5xx blip on this write-over-GET dropped the answer with a scary
+    // "couldn't save" toast. Retry a couple of times before surfacing the error. Offline never
+    // retries (the chokepoint already alerted and mutationFn rejects with 'offline').
+    retry: (count, err) => (err as { message?: string })?.message !== 'offline' && count < 2,
+    retryDelay: (count) => 400 * (count + 1),
     onSuccess: (_data, { questionId, optionId }) => {
       // Move the question to `done` (or update its option) in the cached questions.
       qc.setQueryData<PersonalityQuestions>(

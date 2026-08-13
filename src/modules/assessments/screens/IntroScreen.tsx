@@ -134,7 +134,7 @@ const objMarking = (vm: ObjTestVM): string => {
 };
 
 const objGate = (vm: ObjTestVM): { gate: string | null; startLabel: string } => {
-  if (vm.alreadySubmitted || vm.studentStatus === 'submitted')
+  if (vm.studentStatus === 'submitted')
     return { gate: 'You have already submitted this test.', startLabel: 'Submitted' };
   if (vm.testStatus === 'scheduled')
     return { gate: 'This test has not started yet.', startLabel: 'Not started' };
