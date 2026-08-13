@@ -37,8 +37,8 @@ export const courseKeys = {
   // entry under the same csmId/semesterId (a stale cached WallPageResult has no `.pages`,
   // and useInfiniteQuery reading it as InfiniteData crashes with "Cannot read property
   // 'length' of undefined").
-  tasks: (csmId: number, semesterId?: number) =>
-    [...courseKeys.all, 'tasks', csmId, semesterId ?? 0, 'paged'] as const,
+  tasks: (csmId: number, semesterId?: number, search?: string) =>
+    [...courseKeys.all, 'tasks', csmId, semesterId ?? 0, 'paged', search ?? ''] as const,
   // Prefix (semester-agnostic) — for invalidation: the query is registered under the
   // student's real semester, so `tasks(csmId)` (→ semester 0) would NOT match it.
   // A partial prefix key matches the tasks query for ANY semester (SGC-20).
@@ -118,9 +118,16 @@ export interface CourseTasksResult {
 // (counts.phase.to_do). Paged like the standalone Activity Wall (getNextPageParam off
 // total/page/pageSize) — a subject with >50 activities was silently truncated to its
 // newest 50 before this, hiding the rest with no way to load them.
-export const useCourseTasks = (csmId: number, semesterId?: number): CourseTasksResult => {
+// `search` is passed straight through to getActivityWall's `search_text` (server-side, matches
+// the standalone Activity Wall/web) — the Tasks tab used to filter the already-loaded page
+// client-side instead, which could only ever search what had been paginated in so far.
+export const useCourseTasks = (
+  csmId: number,
+  semesterId?: number,
+  search?: string,
+): CourseTasksResult => {
   const query = useInfiniteQuery({
-    queryKey: courseKeys.tasks(csmId, semesterId),
+    queryKey: courseKeys.tasks(csmId, semesterId, search),
     queryFn: ({ pageParam }) =>
       fetchActivityWall({
         phase: 'all',
@@ -128,6 +135,7 @@ export const useCourseTasks = (csmId: number, semesterId?: number): CourseTasksR
         pageSize: 50,
         semesterId,
         courseId: csmId,
+        search,
       }),
     initialPageParam: 1,
     getNextPageParam: (last) =>
@@ -137,11 +145,20 @@ export const useCourseTasks = (csmId: number, semesterId?: number): CourseTasksR
   const tasks = useMemo<CourseTasksPage | undefined>(() => {
     const pages = query.data?.pages;
     if (!pages || pages.length === 0) return undefined;
-    return {
-      items: pages.flatMap((p) => p.items),
-      counts: pages[0]!.counts,
-      total: pages[0]!.total,
-    };
+    // Backend pagination can return the same activity on two adjacent pages (e.g. a new
+    // activity created between the page 1 and page 2 fetches shifts every later offset by
+    // one, so the item that used to be last on page 1 reappears first on page 2) — dedupe by
+    // id so React never sees a duplicate key and the list doesn't show the same card twice.
+    const seen = new Set<string>();
+    const items: FacultyItem[] = [];
+    for (const p of pages) {
+      for (const item of p.items) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        items.push(item);
+      }
+    }
+    return { items, counts: pages[0]!.counts, total: pages[0]!.total };
   }, [query.data]);
   return {
     tasks,
