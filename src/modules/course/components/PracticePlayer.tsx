@@ -2,11 +2,19 @@
 // startTest → getNextQuestion → logResponse (per answer) → endTest → result.
 // Self-contained overlay (like DeckViewer); the parent refetches practice tests on close.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  BackHandler,
+  Image,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import type { EdgeInsets } from 'react-native-safe-area-context';
 
 import { isOfflineError } from '@core/api';
-import { DialogHost, Touchable } from '@core/components';
+import { Touchable } from '@core/components';
 import { ensureOnline, showAlert } from '@core/utils';
 // SC-054/SC-055: reuse the shared rich renderer (HTML + LaTeX + embedded <img>) that the
 // Quizzes-&-tests runner uses, so Practice questions/options render markup instead of raw tags.
@@ -55,6 +63,21 @@ export const PracticePlayer = ({
   const practiceIdRef = useRef<number | null>(null);
   const qShownAtRef = useRef(Date.now());
   const startedRef = useRef(false); // a test was created → parent refetches on close
+
+  // Rendered as an absolute-fill overlay (NOT a native Modal — see CLAUDE.md: a root Modal
+  // renders inconsistently above react-native-screens, which let the Course Practice tab
+  // bleed through underneath it). The overlay doesn't intercept the hardware back button the
+  // way a Modal's onRequestClose does, so wire it here instead (ref so it always closes with
+  // the current started-state). No-op on iOS.
+  const closeRef = useRef(() => onClose(startedRef.current));
+  closeRef.current = () => onClose(startedRef.current);
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      closeRef.current();
+      return true;
+    });
+    return () => sub.remove();
+  }, []);
 
   // Whole-test elapsed clock.
   useEffect(() => {
@@ -170,215 +193,198 @@ export const PracticePlayer = ({
   const q = next?.question;
 
   return (
-    <Modal
-      visible
-      transparent
-      animationType="slide"
-      onRequestClose={() => onClose(startedRef.current)}
-    >
-      <View style={[styles.root, { paddingTop: insets.top }]}>
-        {/* header */}
-        <View style={styles.header}>
-          <Touchable
-            accessibilityLabel="Close"
-            onPress={() => onClose(startedRef.current)}
-            style={styles.iconBtn}
-          >
-            <Icon.x size={17} color={T.ink} />
-          </Touchable>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.hTitle} numberOfLines={1}>
-              {title}
-            </Text>
-            <Text style={styles.hSub}>
-              {phase === 'result'
-                ? 'Practice complete'
-                : next
-                  ? `Question ${next.question_number} of ${next.total_questions}${q?.blooms_name ? ` · ${q.blooms_name}` : ''}`
-                  : 'Preparing…'}
-            </Text>
-          </View>
-          <View style={styles.clock}>
-            <Icon.clock size={13} color={T.muted} />
-            <Text style={styles.clockText}>{clock(elapsed)}</Text>
-          </View>
-          {phase !== 'result' ? (
-            <Touchable accessibilityLabel="End test" onPress={confirmEnd} style={styles.endBtn}>
-              <Text style={styles.endBtnText}>End</Text>
-            </Touchable>
-          ) : null}
+    <View style={[styles.root, { paddingTop: insets.top }]}>
+      {/* header */}
+      <View style={styles.header}>
+        <Touchable
+          accessibilityLabel="Close"
+          onPress={() => onClose(startedRef.current)}
+          style={styles.iconBtn}
+        >
+          <Icon.x size={17} color={T.ink} />
+        </Touchable>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.hTitle} numberOfLines={1}>
+            {title}
+          </Text>
+          <Text style={styles.hSub}>
+            {phase === 'result'
+              ? 'Practice complete'
+              : next
+                ? `Question ${next.question_number} of ${next.total_questions}${q?.blooms_name ? ` · ${q.blooms_name}` : ''}`
+                : 'Preparing…'}
+          </Text>
         </View>
-
-        {/* body */}
-        {phase === 'result' && result ? (
-          <ScrollView
-            style={styles.flex1}
-            contentContainerStyle={[styles.resultWrap, { paddingBottom: insets.bottom + 20 }]}
-          >
-            <View
-              style={[
-                styles.resultRing,
-                { borderColor: gradeColor(Math.round(result.performance)) },
-              ]}
-            >
-              <Text
-                style={[styles.resultPct, { color: gradeColor(Math.round(result.performance)) }]}
-              >
-                {Math.round(result.performance)}%
-              </Text>
-            </View>
-            <Text style={styles.resultTitle}>
-              {result.correct_questions}/{result.total_questions} correct
-            </Text>
-            <View style={styles.resultStats}>
-              <View style={styles.resultStat}>
-                <Text style={[styles.resultStatV, { color: ST.success }]}>
-                  {result.correct_questions}
-                </Text>
-                <Text style={styles.resultStatL}>Correct</Text>
-              </View>
-              <View style={styles.resultStat}>
-                <Text style={[styles.resultStatV, { color: ST.danger }]}>
-                  {result.wrong_questions}
-                </Text>
-                <Text style={styles.resultStatL}>Wrong</Text>
-              </View>
-              <View style={styles.resultStat}>
-                <Text style={[styles.resultStatV, { color: T.mutedSoft }]}>
-                  {result.unattempted_questions}
-                </Text>
-                <Text style={styles.resultStatL}>Skipped</Text>
-              </View>
-            </View>
-            <SolidButton
-              label="Done"
-              tone={tone.solid}
-              height={46}
-              fontSize={14.5}
-              onPress={() => onClose(true)}
-              style={{ alignSelf: 'stretch', marginTop: 24 }}
-            />
-          </ScrollView>
-        ) : busy && !q ? (
-          <View style={styles.center}>
-            <ActivityIndicator size="large" color={tone.solid} />
-            <Text style={styles.loadingText}>
-              {phase === 'ending' ? 'Scoring your test…' : 'Preparing your questions…'}
-            </Text>
-          </View>
-        ) : q ? (
-          <>
-            <ScrollView style={styles.flex1} contentContainerStyle={styles.qWrap}>
-              <View style={styles.seriesRow}>
-                <Text style={styles.seriesText}>
-                  {next?.progress?.correct_count ?? 0} correct so far
-                </Text>
-              </View>
-              {/* SC-054/SC-055: render HTML / LaTeX / embedded images, not raw tags. */}
-              {isRichContent(q.question_text) ? (
-                <RichText
-                  key={q.question_id}
-                  value={q.question_text}
-                  color={T.ink}
-                  fontSize={16}
-                  showLoadingPlaceholder
-                />
-              ) : (
-                <Text style={styles.qText}>{q.question_text}</Text>
-              )}
-              {q.question_img ? (
-                <Image source={{ uri: q.question_img }} style={styles.qImg} resizeMode="contain" />
-              ) : null}
-              <View style={{ gap: 10, marginTop: 4 }}>
-                {q.options.map((opt, k) => {
-                  const on = selected === opt.option_id;
-                  return (
-                    <Touchable
-                      key={String(opt.option_id)}
-                      accessibilityLabel={opt.option_text || `Option ${k + 1}`}
-                      disabled={busy}
-                      onPress={() => setSelected(opt.option_id)}
-                      style={[
-                        styles.option,
-                        on
-                          ? { borderColor: tone.solid, backgroundColor: tone.soft }
-                          : { borderColor: T.line, backgroundColor: T.surface },
-                      ]}
-                    >
-                      <View
-                        style={[
-                          styles.optBadge,
-                          { backgroundColor: on ? tone.solid : T.surfaceAlt },
-                        ]}
-                      >
-                        <Text style={[styles.optBadgeText, { color: on ? '#fff' : T.muted }]}>
-                          {String.fromCharCode(65 + k)}
-                        </Text>
-                      </View>
-                      {opt.option_text ? (
-                        isRichContent(opt.option_text) ? (
-                          // SC-054/SC-055: option HTML / LaTeX / images render, not raw tags.
-                          <View style={styles.optRich}>
-                            <RichText value={opt.option_text} color={T.ink} fontSize={14} />
-                          </View>
-                        ) : (
-                          <Text style={styles.optText}>{opt.option_text}</Text>
-                        )
-                      ) : null}
-                      {opt.option_img ? (
-                        <Image
-                          source={{ uri: opt.option_img }}
-                          style={styles.optImg}
-                          resizeMode="contain"
-                        />
-                      ) : null}
-                    </Touchable>
-                  );
-                })}
-              </View>
-            </ScrollView>
-            {/* footer */}
-            <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
-              <Text style={styles.footerNote}>
-                Submit to get the next question — you can&apos;t go back.
-              </Text>
-              <View style={styles.footerBtns}>
-                <Touchable
-                  accessibilityLabel="Skip"
-                  disabled={busy}
-                  onPress={() => submit(true)}
-                  style={styles.skipBtn}
-                >
-                  <Text style={styles.skipText}>Skip</Text>
-                </Touchable>
-                <View style={{ flex: 1 }}>
-                  <SolidButton
-                    label="Submit & next"
-                    tone={tone.solid}
-                    trailingIcon={Icon.arrowRight}
-                    height={44}
-                    disabled={busy || selected == null}
-                    loading={busy}
-                    onPress={() => submit(false)}
-                  />
-                </View>
-              </View>
-            </View>
-          </>
-        ) : (
-          <View style={styles.center}>
-            <ActivityIndicator size="large" color={tone.solid} />
-          </View>
-        )}
-        {/* JS overlays render below a native Modal — mount a host so alerts show above. */}
-        <DialogHost />
+        <View style={styles.clock}>
+          <Icon.clock size={13} color={T.muted} />
+          <Text style={styles.clockText}>{clock(elapsed)}</Text>
+        </View>
+        {phase !== 'result' ? (
+          <Touchable accessibilityLabel="End test" onPress={confirmEnd} style={styles.endBtn}>
+            <Text style={styles.endBtnText}>End</Text>
+          </Touchable>
+        ) : null}
       </View>
-    </Modal>
+
+      {/* body */}
+      {phase === 'result' && result ? (
+        <ScrollView
+          style={styles.flex1}
+          contentContainerStyle={[styles.resultWrap, { paddingBottom: insets.bottom + 20 }]}
+        >
+          <View
+            style={[styles.resultRing, { borderColor: gradeColor(Math.round(result.performance)) }]}
+          >
+            <Text style={[styles.resultPct, { color: gradeColor(Math.round(result.performance)) }]}>
+              {Math.round(result.performance)}%
+            </Text>
+          </View>
+          <Text style={styles.resultTitle}>
+            {result.correct_questions}/{result.total_questions} correct
+          </Text>
+          <View style={styles.resultStats}>
+            <View style={styles.resultStat}>
+              <Text style={[styles.resultStatV, { color: ST.success }]}>
+                {result.correct_questions}
+              </Text>
+              <Text style={styles.resultStatL}>Correct</Text>
+            </View>
+            <View style={styles.resultStat}>
+              <Text style={[styles.resultStatV, { color: ST.danger }]}>
+                {result.wrong_questions}
+              </Text>
+              <Text style={styles.resultStatL}>Wrong</Text>
+            </View>
+            <View style={styles.resultStat}>
+              <Text style={[styles.resultStatV, { color: T.mutedSoft }]}>
+                {result.unattempted_questions}
+              </Text>
+              <Text style={styles.resultStatL}>Skipped</Text>
+            </View>
+          </View>
+          <SolidButton
+            label="Done"
+            tone={tone.solid}
+            height={46}
+            fontSize={14.5}
+            onPress={() => onClose(true)}
+            style={{ alignSelf: 'stretch', marginTop: 24 }}
+          />
+        </ScrollView>
+      ) : busy && !q ? (
+        <View style={styles.center}>
+          <ActivityIndicator size="large" color={tone.solid} />
+          <Text style={styles.loadingText}>
+            {phase === 'ending' ? 'Scoring your test…' : 'Preparing your questions…'}
+          </Text>
+        </View>
+      ) : q ? (
+        <>
+          <ScrollView style={styles.flex1} contentContainerStyle={styles.qWrap}>
+            <View style={styles.seriesRow}>
+              <Text style={styles.seriesText}>
+                {next?.progress?.correct_count ?? 0} correct so far
+              </Text>
+            </View>
+            {/* SC-054/SC-055: render HTML / LaTeX / embedded images, not raw tags. */}
+            {isRichContent(q.question_text) ? (
+              <RichText
+                key={q.question_id}
+                value={q.question_text}
+                color={T.ink}
+                fontSize={16}
+                showLoadingPlaceholder
+              />
+            ) : (
+              <Text style={styles.qText}>{q.question_text}</Text>
+            )}
+            {q.question_img ? (
+              <Image source={{ uri: q.question_img }} style={styles.qImg} resizeMode="contain" />
+            ) : null}
+            <View style={{ gap: 10, marginTop: 4 }}>
+              {q.options.map((opt, k) => {
+                const on = selected === opt.option_id;
+                return (
+                  <Touchable
+                    key={String(opt.option_id)}
+                    accessibilityLabel={opt.option_text || `Option ${k + 1}`}
+                    disabled={busy}
+                    onPress={() => setSelected(opt.option_id)}
+                    style={[
+                      styles.option,
+                      on
+                        ? { borderColor: tone.solid, backgroundColor: tone.soft }
+                        : { borderColor: T.line, backgroundColor: T.surface },
+                    ]}
+                  >
+                    <View
+                      style={[styles.optBadge, { backgroundColor: on ? tone.solid : T.surfaceAlt }]}
+                    >
+                      <Text style={[styles.optBadgeText, { color: on ? '#fff' : T.muted }]}>
+                        {String.fromCharCode(65 + k)}
+                      </Text>
+                    </View>
+                    {opt.option_text ? (
+                      isRichContent(opt.option_text) ? (
+                        // SC-054/SC-055: option HTML / LaTeX / images render, not raw tags.
+                        <View style={styles.optRich}>
+                          <RichText value={opt.option_text} color={T.ink} fontSize={14} />
+                        </View>
+                      ) : (
+                        <Text style={styles.optText}>{opt.option_text}</Text>
+                      )
+                    ) : null}
+                    {opt.option_img ? (
+                      <Image
+                        source={{ uri: opt.option_img }}
+                        style={styles.optImg}
+                        resizeMode="contain"
+                      />
+                    ) : null}
+                  </Touchable>
+                );
+              })}
+            </View>
+          </ScrollView>
+          {/* footer */}
+          <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
+            <Text style={styles.footerNote}>
+              Submit to get the next question — you can&apos;t go back.
+            </Text>
+            <View style={styles.footerBtns}>
+              <Touchable
+                accessibilityLabel="Skip"
+                disabled={busy}
+                onPress={() => submit(true)}
+                style={styles.skipBtn}
+              >
+                <Text style={styles.skipText}>Skip</Text>
+              </Touchable>
+              <View style={{ flex: 1 }}>
+                <SolidButton
+                  label="Submit & next"
+                  tone={tone.solid}
+                  trailingIcon={Icon.arrowRight}
+                  height={44}
+                  disabled={busy || selected == null}
+                  loading={busy}
+                  onPress={() => submit(false)}
+                />
+              </View>
+            </View>
+          </View>
+        </>
+      ) : (
+        <View style={styles.center}>
+          <ActivityIndicator size="large" color={tone.solid} />
+        </View>
+      )}
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: T.bg },
+  root: { ...StyleSheet.absoluteFillObject, zIndex: 50, backgroundColor: T.bg },
   flex1: { flex: 1 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 14, padding: 24 },
   loadingText: { fontSize: 12.5, color: T.muted },
