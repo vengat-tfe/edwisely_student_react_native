@@ -27,7 +27,9 @@ export type TrackOutcome =
   /** Round-2 §2.H — a from-faculty insight the student never acted on. */
   | 'not_acted'
   /** Round-2 §2.H — a card-linked practice test the student completed. */
-  | 'completed';
+  | 'completed'
+  /** A from-faculty insight the student explicitly dismissed. */
+  | 'dismissed';
 export type TrackProgressStatus =
   | 'not_started'
   | 'in_progress'
@@ -45,6 +47,24 @@ export type LogTab = 'all' | 'from_insights' | 'from_faculty' | 'my_practice';
  *   you      → the student's own practice / catch-up (badge YOU)
  */
 export type LogSource = 'insights' | 'faculty' | 'you';
+
+/** Minimal GET /getCourses row (Dashboard Lambda) — only the id triple we consume to
+ *  open a subject's Course page from a `dest: 'course_study'` insight. */
+export interface ApiCourseListItem {
+  college_subject_mapping_id: number;
+  section_id: number;
+  semester_id?: number;
+  college_account_details?: { college_account_id?: number }[];
+}
+
+/** csm → the (section, account) a `course_study` deep-link needs (the log row only
+ *  carries `csm`, but CourseDetail requires the full triple). */
+export interface CourseRef {
+  csm: number;
+  sectionId: number;
+  accountId: number | null;
+  semesterId: number | null;
+}
 
 export interface OutcomeDetail {
   before: number | null;

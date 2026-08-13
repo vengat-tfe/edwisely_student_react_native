@@ -41,6 +41,10 @@ import { Icon } from '../Icons';
 import { FONTS, inkOn, ST, T, TEAL, type Tone } from '../theme';
 import type { PersonalityType, Scores } from '../types';
 
+// PER-007 — the "Around You" (Peer Activity) entry point is built but hidden for now (product
+// decision; the `around` module is also still on placeholder data). Flip to true to show it.
+const SHOW_AROUND = false;
+
 const typeByName = (name?: string): PersonalityType =>
   Object.values(PERSONALITY_TYPES).find((t) => t.name === name) ?? PERSONALITY_TYPES.Explorer!;
 
@@ -465,12 +469,15 @@ export const PersonalityScreen = (): JSX.Element => {
               {answered}/{n} · saved
             </Text>
             <Touchable
-              accessibilityLabel={qi === questions.length - 1 ? 'Finish' : 'Skip'}
+              // PER-005 — "Submit" only when every question is answered; if any remain (the student
+              // skipped some) show "Skip" so the label doesn't imply the assessment is complete when
+              // it can still be continued.
+              accessibilityLabel={qi === questions.length - 1 && allDone ? 'Submit' : 'Skip'}
               onPress={goNext}
               style={styles.navBtn}
             >
               <Text style={[styles.navBtnText, { color: T.ink }]}>
-                {qi === questions.length - 1 ? 'Finish' : 'Skip'}
+                {qi === questions.length - 1 && allDone ? 'Submit' : 'Skip'}
               </Text>
               <Icon.chevronRight size={15} color={T.ink} />
             </Touchable>
@@ -529,16 +536,25 @@ export const PersonalityScreen = (): JSX.Element => {
   const isHist = selectedSem !== null;
   const rScores: Scores = report.scores;
   const rType = reportType(report);
+  // PER-010 — the most recent GENERATED report BEFORE the one shown, for the per-trait increase/
+  // decrease indicator (matches web). null when this is the student's first report.
+  const prevScores: Scores | null =
+    history.entries.filter((e) => e.sem < reportSem).sort((a, b) => b.sem - a.sem)[0]?.report
+      .scores ?? null;
   const traitData = BIG_FIVE.map((t) => ({
     ...t,
     score: rScores[t.key],
     band: bandLabel(rScores[t.key]),
     insight: report.insights?.[t.key],
+    delta: prevScores ? rScores[t.key] - prevScores[t.key] : null,
   }));
   const dominant = traitData.slice().sort((a, b) => b.score - a.score)[0]!;
 
-  // Timeline from generated history (+ mark the shown semester).
+  // Timeline from generated history (+ mark the shown semester). PER-004 — only the viewed report's
+  // semester and EARLIER ones: viewing Sem 1 shows just Sem 1 (no prior → section hides); viewing
+  // Sem 3 shows Sems 1–3 where data exists. Never a semester AFTER the one being viewed.
   const timeline = history.entries
+    .filter((h) => h.sem <= reportSem)
     .slice()
     .sort((a, b) => a.sem - b.sem)
     .map((h) => ({
@@ -549,15 +565,21 @@ export const PersonalityScreen = (): JSX.Element => {
     }));
 
   // Similar peers: API list, else compute from all_students_score via the peer-match formula.
+  // PER-009 — never show a peer whose personality report isn't generated: in the API branch drop
+  // 0%-match rows, and in the fallback drop peers whose five scores are all zero. (BE should also
+  // exclude ungenerated students from similar_students/all_students_score — this is the safety net.)
   const peers =
     report.similar.length > 0
-      ? report.similar.map((p) => ({
-          name: p.name,
-          match: p.matchPct,
-          type: p.profileType ?? '',
-          tone: typeByName(p.profileType).tone,
-        }))
+      ? report.similar
+          .filter((p) => p.matchPct > 0)
+          .map((p) => ({
+            name: p.name,
+            match: p.matchPct,
+            type: p.profileType ?? '',
+            tone: typeByName(p.profileType).tone,
+          }))
       : report.allScores
+          .filter((p) => TRAIT_KEYS.some((k) => p.scores[k] > 0))
           .map((p) => ({
             name: p.name,
             match: peerMatchPct(rScores, p.scores),
@@ -567,11 +589,20 @@ export const PersonalityScreen = (): JSX.Element => {
           .sort((a, b) => b.match - a.match)
           .slice(0, 3);
 
+  // PER-007 — "Around You" (parity with web): jump to the Peer Activity flow, which is its own
+  // root-level module (`around`), so navigate via the parent navigator.
+  const openAround = (): void => {
+    const parent = navigation.getParent() as { navigate: (n: string) => void } | undefined;
+    (parent ?? (navigation as unknown as { navigate: (n: string) => void })).navigate('around');
+  };
+
   const onDownload = (): void => {
     if (!ensureOnline()) return;
     showLoader('Preparing PDF…');
     void personalityApi
-      .downloadReport(reportSem)
+      // PER-006 — pass the accent tint so the server renders a finished, coloured PDF instead of the
+      // default washed-out/greyed template. (BE to confirm it applies this to accents, not opacity.)
+      .downloadReport(reportSem, TEAL.solid)
       .then((url) => {
         if (!url) {
           showAlert('The report PDF isn’t available yet. Please try again shortly.');
@@ -612,6 +643,10 @@ export const PersonalityScreen = (): JSX.Element => {
         }
       />
       <ScrollView
+        // PER-001 — key per shown report so switching overview → a report (or between semesters)
+        // REMOUNTS the ScrollView at the top instead of reusing the overview's scroll offset (which
+        // left the report opening scrolled to the middle).
+        key={`report-${reportSem}`}
         contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 30, gap: 16 }}
       >
         <GradientHero from={rType.tone.solid} to={rType.tone.ink} padding={22}>
@@ -633,7 +668,7 @@ export const PersonalityScreen = (): JSX.Element => {
           <Text style={styles.cardEyebrow}>YOUR FIVE TRAITS</Text>
           <View style={{ gap: 14 }}>
             {traitData.map((t) => (
-              <TraitBar key={t.key} trait={t} score={t.score} band={t.band} />
+              <TraitBar key={t.key} trait={t} score={t.score} band={t.band} delta={t.delta} />
             ))}
           </View>
         </View>
@@ -655,8 +690,12 @@ export const PersonalityScreen = (): JSX.Element => {
                     <Text style={[styles.detailBand, { color: tone.ink }]}>{t.band}</Text>
                   </View>
                   <Text style={styles.detailText}>{text}</Text>
+                  {/* PER-011 — the `insight` line gets a tinted highlight panel (parity with web,
+                      where this sentence sits in an emphasised box), instead of plain body text. */}
                   {t.insight?.insight ? (
-                    <Text style={[styles.detailText, { marginTop: 6 }]}>{t.insight.insight}</Text>
+                    <View style={[styles.insightBox, { backgroundColor: tone.soft }]}>
+                      <Text style={styles.insightBoxText}>{t.insight.insight}</Text>
+                    </View>
                   ) : null}
                   <View style={styles.facetRow}>
                     {facets.map((f, i) => (
@@ -780,6 +819,19 @@ export const PersonalityScreen = (): JSX.Element => {
         {peers.length > 0 ? (
           <View>
             <SecHead label="Similar personalities" eyebrow="in your section" />
+            {/* PER-007 — "Around You" entry point (parity with web) → the Peer Activity flow.
+                HIDDEN for now (product decision); flip SHOW_AROUND to re-enable. Handler + styles
+                are kept in place so it's a one-line switch. */}
+            {SHOW_AROUND ? (
+              <Touchable
+                accessibilityLabel="See who's around you"
+                onPress={openAround}
+                style={styles.aroundBtn}
+              >
+                <Text style={styles.aroundBtnText}>Around you</Text>
+                <Icon.arrowRight size={14} color={TEAL.ink} />
+              </Touchable>
+            ) : null}
             <View style={{ gap: 9 }}>
               {peers.map((p, i) => (
                 <View key={i} style={styles.peerRow}>
@@ -1093,6 +1145,10 @@ const styles = StyleSheet.create({
   detailName: { flex: 1, fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   detailBand: { fontSize: 10, fontFamily: FONTS.monoBold },
   detailText: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted, lineHeight: 19 },
+  // PER-011 — highlighted "insight" panel (parity with web's emphasised box). Background is the
+  // trait's soft tone; text is ink so it reads as the emphasised takeaway.
+  insightBox: { marginTop: 10, borderRadius: 9, paddingVertical: 10, paddingHorizontal: 12 },
+  insightBoxText: { fontFamily: FONTS.sansMedium, fontSize: 12.5, color: T.ink, lineHeight: 19 },
   facetRow: { flexDirection: 'row', gap: 6, marginTop: 9, flexWrap: 'wrap' },
   facet: {
     fontFamily: FONTS.sans,
@@ -1152,6 +1208,19 @@ const styles = StyleSheet.create({
     paddingVertical: 11,
     paddingHorizontal: 13,
   },
+  // "Around you" entry point (PER-007) — subtle tinted pill above the peer list.
+  aroundBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    backgroundColor: TEAL.soft,
+    paddingVertical: 8,
+    paddingHorizontal: 13,
+    borderRadius: 9,
+    marginBottom: 10,
+  },
+  aroundBtnText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: TEAL.ink },
   peerName: { fontSize: 13.5, fontFamily: FONTS.sansSemibold, color: T.ink },
   peerType: { fontSize: 11.5, fontFamily: FONTS.sansSemibold },
   peerMatch: { fontSize: 15, fontFamily: FONTS.monoBold },

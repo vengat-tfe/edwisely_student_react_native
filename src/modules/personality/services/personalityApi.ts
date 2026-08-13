@@ -178,11 +178,19 @@ const rekey = <V>(obj: Record<string, V> | null | undefined): Record<TraitKey, V
   return any ? out : null;
 };
 
-// Our own five scores for the queried semester, taken from `all_students_score` matched on the
-// logged-in student id — the authoritative per-semester source (top-level `d.scores` may be empty
-// for past semesters, which would wrongly mark them "not generated" and hide them from history).
-const myScoresFromAll = (rows: AllStudentScoreDTO[] | undefined, myId: number): Scores | null => {
-  const row = myId ? rows?.find((p) => p.id === myId) : undefined;
+// Our own five scores for the queried semester, taken from `all_students_score`. Matched on the
+// logged-in student id AND the queried semester — PER-004/PER-013: `all_students_score` can echo the
+// student's row for a semester they never completed (or a stale/other-semester row); without the
+// `semester_id` guard those phantom rows made an un-taken semester look "generated" (a fake Sem N in
+// Previous Reports + Change-Over-Time) and could attribute the wrong semester's values to the report.
+const myScoresFromAll = (
+  rows: AllStudentScoreDTO[] | undefined,
+  myId: number,
+  semId: number,
+): Scores | null => {
+  const row = myId
+    ? rows?.find((p) => p.id === myId && (semId <= 0 || Number(p.semester_id) === semId))
+    : undefined;
   return row
     ? {
         O: row.openness_score ?? 0,
@@ -194,8 +202,16 @@ const myScoresFromAll = (rows: AllStudentScoreDTO[] | undefined, myId: number): 
     : null;
 };
 
-const mapReport = (d: ReportDataDTO, myId = 0): PersonalityReport => {
-  const scores = myScoresFromAll(d.all_students_score, myId) ?? mapScores(d.scores);
+const mapReport = (d: ReportDataDTO, myId = 0, semId = 0): PersonalityReport => {
+  // PER-013 — prefer the report's own top-level `scores` (the SAME source the web report/PDF use) so
+  // the in-app report agrees with web and doesn't drift when reopened. `all_students_score` is only a
+  // fallback for PAST semesters (where the top-level scores can come back empty) — and it's now
+  // semester-scoped (see myScoresFromAll) so it can't leak another semester's values.
+  const dScores = mapScores(d.scores);
+  const hasDScores = TRAIT_KEYS.some((k) => dScores[k] > 0);
+  const scores = hasDScores
+    ? dScores
+    : (myScoresFromAll(d.all_students_score, myId, semId) ?? dScores);
   const traitTexts = rekey<string>(d.trait_texts ?? null);
   const facetsByKey = rekey<FacetDTO>(d.facets_json ?? null);
   const insights: Record<TraitKey, TraitInsight> | null = facetsByKey
@@ -222,7 +238,10 @@ const mapReport = (d: ReportDataDTO, myId = 0): PersonalityReport => {
   const similar: SimilarPeerVM[] = (d.similar_students ?? []).map((p) => ({
     id: p.id ?? 0,
     name: p.name ?? '',
-    matchPct: Math.round(p.match_pct ?? 0),
+    // PER-003 — keep one decimal so the in-app match % lines up with the downloaded PDF (which prints
+    // decimals); integer rounding here made the page and the PDF disagree. (BE to confirm the PDF's
+    // exact precision — if it differs from 1dp, align this to match.)
+    matchPct: Math.round((p.match_pct ?? 0) * 10) / 10,
     profileType: p.profile_type,
   }));
   const allScores: PeerScoreVM[] = (d.all_students_score ?? []).map((p) => ({
@@ -291,7 +310,7 @@ export const personalityApi = {
   getReport: (semId: number, myId = 0): Promise<PersonalityReport> =>
     reportHost
       .get<ReportDTO>('/personalityAssessment/getPersonalityReport', { params: { sem_id: semId } })
-      .then((res) => safeMap('report', () => mapReport(res.data ?? {}, myId))),
+      .then((res) => safeMap('report', () => mapReport(res.data ?? {}, myId, semId))),
 
   /** 4 — presigned S3 PDF url (main api host). `color` = optional hex brand tint. */
   downloadReport: (semId: number, color?: string): Promise<string> =>

@@ -1,7 +1,7 @@
 // Discussions home — the channel list (search + course/club sections). Tapping a channel
 // opens its thread. Server data via TanStack Query; live channel-list updates via the
 // realtime FEATURE FEED (+ the personal notify inbox). Failures surface via the global popup.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
@@ -56,6 +56,21 @@ export const DiscussionsScreen = (): JSX.Element => {
 
   const channelsQ = useChannels('all', '');
   const channels = channelsQ.data ?? [];
+
+  // DSC_023 — every time the user lands on the channel list, refetch so it shows the
+  // latest data from the API. The list screen stays mounted under the thread (native
+  // stack), so navigating back doesn't remount/refetch on its own; drive it off focus.
+  // The first focus is skipped — the query's own mount fetch already covers it.
+  const firstFocus = useRef(true);
+  useFocusEffect(
+    useCallback(() => {
+      if (firstFocus.current) {
+        firstFocus.current = false;
+        return;
+      }
+      void channelsQ.refetch();
+    }, [channelsQ]),
+  );
 
   // Apply a feed/notify event: refetch the channel list (REST is the source of truth).
   const applyFeed = useCallback(

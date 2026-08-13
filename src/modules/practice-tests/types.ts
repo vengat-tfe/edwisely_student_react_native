@@ -324,7 +324,10 @@ export type PracticeTestsStackParamList = {
    *  Insight "Start practice" deep-link (web's /practice/quizzes?csm=…). */
   PracticeHome: { csm?: number } | undefined;
   SubjectPicker: undefined;
-  TopicPicker: { csm: number; subjectName: string };
+  /** `preselectCodes` (optional) pre-checks the syllabus items whose name or leaf
+   *  topic code matches — from an ImproveLog Insight "Start practice" deep-link
+   *  (`action.primary.dest === 'practice'`); absent ⇒ opens with the subject only. */
+  TopicPicker: { csm: number; subjectName: string; preselectCodes?: string[] };
   /** startTest always runs BEFORE the push, so practiceId is always present
    *  (new test, feed Resume and feed Retake all converge on the same boot path). */
   TestRunner: {

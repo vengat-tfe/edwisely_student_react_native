@@ -81,4 +81,6 @@ export const LOG_STATUS: Record<string, StatusMeta> = {
   declined: { label: 'Declined', color: ST.danger, soft: `${ST.danger}14`, icon: 'arrowDown' },
   /** Insight raised but never acted on (web shows NOT ACTED). */
   not_acted: { label: 'Not acted', color: T.mutedSoft, soft: T.surfaceAlt, icon: 'clock' },
+  /** Insight the student explicitly dismissed (web shows DISMISSED). */
+  dismissed: { label: 'Dismissed', color: T.mutedSoft, soft: T.surfaceAlt, icon: 'x' },
 };

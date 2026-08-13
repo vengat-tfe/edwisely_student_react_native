@@ -201,8 +201,18 @@ export const EditorScreen = (): JSX.Element => {
     // `insert()` (setDraft directly), so they're unaffected. Bumping `setPasteTick`
     // forces the controlled TextInput to restore the previous code on a reject.
     const added = v.length - code.length;
-    const addsLine = (v.match(/\n/g)?.length ?? 0) > (code.match(/\n/g)?.length ?? 0);
-    if (added > 1 && (addsLine || added >= 12)) {
+    // A paste inserts a whole run AT ONCE (added > 1); real typing commits ONE character per
+    // keystroke here because autoComplete/autoCorrect/spellCheck are all off — so there is no
+    // Android composing/suggestion region and no iOS smart substitution to report multi-char
+    // deltas. Blocking any >1 growth is what catches a SHORT single-line snippet tapped from
+    // the keyboard's Clipboard panel (Gboard on Android, the iOS clipboard) — the case the
+    // old newline/≥12 heuristic let through. The app CANNOT hide the keyboard's own Clipboard
+    // panel (that's the keyboard, not us); this guarantees a tapped entry never lands.
+    // Trade-offs: Android glide/SWIPE typing commits a whole word at once and is also blocked
+    // (acceptable for a code field — code isn't swipe-typed). A single-CHARACTER clipboard
+    // item is indistinguishable from a keystroke by length and is NOT blocked (harmless).
+    const isPaste = added > 1;
+    if (isPaste) {
       showToast('Pasting is disabled — type your code');
       // GC_016 — immediately revert the native input to the previous code so the pasted
       // text never remains on screen (Android showed it because the unchanged controlled
