@@ -39,11 +39,12 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { Icon } from '../components/icons';
 import { codingAssessmentKeys, useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
 import {
-  COMPILER_IDS,
+  JUDGE0_LANGUAGES,
   codingAssessmentApi,
   mapSubmitResult,
   type TestSubmissionType,
 } from '../services/codingAssessmentApi';
+import { runCodeAndAwaitResult } from '../services/judge0Execution';
 import {
   addSubmission,
   clearSession,
@@ -647,8 +648,16 @@ const TestResultSection = ({
       {!session.runningMode && r && (
         <>
           <Text style={[resStyles.passedNote, { marginTop: 4 }]}>
+            {r.verdict ? `${r.verdict} · ` : ''}
             {passed} passed · {total - passed} failed
           </Text>
+          {/* Compiler / runtime output. Without this a compile error showed as a bare
+              "0 passed · N failed" with no way to see what was actually wrong. */}
+          {r.errorMessage ? (
+            <ScrollView horizontal style={resStyles.errorBox}>
+              <Text style={resStyles.errorText}>{r.errorMessage.trim()}</Text>
+            </ScrollView>
+          ) : null}
           {r.submitted && r.runtimeMs != null && (
             <View style={resStyles.metaRow}>
               <View>
@@ -796,11 +805,14 @@ const ResultPane = ({
                 // "Accepted" requires tests to have actually run — a 0/0 submission
                 // (gibberish that evaluated no cases) must NOT read as passed (SGC-11).
                 const ok = sub.total > 0 && sub.passed === sub.total;
-                const subLabel = ok
-                  ? 'Accepted'
-                  : sub.passed > 0
-                    ? 'Partially correct'
-                    : 'Not accepted';
+                // Prefer judge0's REAL verdict ("Wrong Answer" / "Compilation Error" /
+                // "Runtime Error" / "Time Limit Exceeded" …). Every failure used to collapse
+                // into a flat "Not accepted", which is why the history looked like it only
+                // ever recorded Accepted attempts. Fall back to the derived label for older
+                // records saved before the verdict was captured.
+                const subLabel =
+                  sub.verdict ||
+                  (ok ? 'Accepted' : sub.passed > 0 ? 'Partially correct' : 'Not accepted');
                 const open = openSubId === sub.id;
                 return (
                   <View key={sub.id} style={[resStyles.subCard, open && resStyles.subCardOpen]}>
@@ -822,8 +834,17 @@ const ResultPane = ({
                           {subLabel}
                         </Text>
                         <Text style={resStyles.subMeta}>
-                          Attempt {subs.length - i} · {sub.lang} · {sub.runtimeMs} ms · {sub.memMb}{' '}
-                          MB
+                          {/* Runtime/memory are only present on older Sphere Engine records —
+                              judge0 doesn't report them, so drop them rather than print
+                              "undefined ms". */}
+                          {[
+                            `Attempt ${subs.length - i}`,
+                            sub.lang,
+                            sub.runtimeMs != null ? `${sub.runtimeMs} ms` : null,
+                            sub.memMb != null ? `${sub.memMb} MB` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
                         </Text>
                       </View>
                       <Text style={resStyles.subScore}>
@@ -1110,10 +1131,24 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     {
       onEvent: (e) => {
         logger.info(`[RT][coding] student event: ${e.type}`);
-        // No handled event types yet (see HANDOFF_CODING_REALTIME.md §3.2 Channel 2) —
-        // reconcile so an unrecognized event still can't leave us silently stale.
-        reconcile();
+        // ⚠️ NEVER blanket-reconcile here. This channel's main traffic is
+        // `student.detail_update`, a FACULTY-MONITOR signal the backend publishes on every
+        // run/submit (HANDOFF_CODING_REALTIME.md §3.1/§4). Reconciling on it re-fetched
+        // getTestDetails — which COUNTS AN ATTEMPT server-side — so every Run and Submit
+        // silently burned one of the student's attempts. Filter strictly by type and ignore
+        // monitor/detail events, exactly as REALTIME.md requires.
+        switch (e.type) {
+          case 'exam.state_changed':
+            // Faculty reopened this attempt for us — REST is truth, so resync. This is a
+            // deliberate, faculty-initiated event, not per-submission chatter.
+            reconcile();
+            break;
+          default:
+            break; // student.detail_update / monitor.* → faculty-monitor only, ignore
+        }
       },
+      // A real gap still warrants one resync — gaps are rare and mean we genuinely missed
+      // ordered events, unlike the per-submit detail_update above.
       onGap: () => {
         logger.info('[RT][coding] student channel gap → reconcile');
         reconcile();
@@ -1204,15 +1239,17 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       })
       .catch(() => {});
     try {
-      // API 4: run test cases (submission_type=2)
-      const result = await codingAssessmentApi.submitCode({
+      // API 4: run. Sends submission_type 1 to MATCH THE WEB APP (verified against its
+      // network trace — web sends 1 on Run and the backend echoes back "2" in the submitCode
+      // response, so it remaps server-side). Don't "correct" this to 2 without checking the
+      // web client first. Async via judge0 — resolves when the realtime `result` event lands
+      // (or throws on the 90s timeout, caught below as a retryable failure).
+      const result = await runCodeAndAwaitResult({
         testId: session.numericTestId,
         problemId: parseInt(prob.id, 10),
-        sphereEngineProblemId: prob.sphereEngineProblemId,
+        language: JUDGE0_LANGUAGES[selectedLang],
         sourceCode: src,
-        compilerId: COMPILER_IDS[selectedLang] ?? prob.languageId,
         submissionType: 1,
-        collegeSubjectMappingId: session.collegeSubjectMappingId,
       });
       dispatch(setResult({ pi: capturedPi, result: mapSubmitResult(result, 'run') }));
     } catch (e) {
@@ -1252,15 +1289,13 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       })
       .catch(() => {});
     try {
-      // API 4: full submit (submission_type=1)
-      const result = await codingAssessmentApi.submitCode({
+      // API 4: full submit (submission_type=1), async via judge0.
+      const result = await runCodeAndAwaitResult({
         testId: session.numericTestId,
         problemId: parseInt(prob.id, 10),
-        sphereEngineProblemId: prob.sphereEngineProblemId,
+        language: JUDGE0_LANGUAGES[selectedLang],
         sourceCode: src,
-        compilerId: COMPILER_IDS[selectedLang] ?? prob.languageId,
         submissionType: 1,
-        collegeSubjectMappingId: session.collegeSubjectMappingId,
       });
       const mapped = mapSubmitResult(result, 'submit');
       dispatch(setResult({ pi: capturedPi, result: mapped }));
@@ -1268,10 +1303,14 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         addSubmission({
           pi: capturedPi,
           sub: {
-            id: String(result.submissionId),
+            // Judge0 returns no numeric submission id, so key on the TICKET — it's unique per
+            // run. Using `submissionId` here gave every judge0 submission the id "0", which
+            // collided as a React key AND made expanding one attempt expand all of them.
+            id: result.ticketId || String(result.submissionId),
             lang: selectedLang,
             passed: mapped.passed,
             total: mapped.total,
+            verdict: mapped.verdict,
             runtimeMs: result.runtimeMs,
             memMb: result.memMb,
             code: src,
@@ -1320,16 +1359,14 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       })
       .catch(() => {});
     try {
-      // API 4: run custom input (submission_type=3)
-      const result = await codingAssessmentApi.submitCode({
+      // API 4: run custom input (submission_type=3), async via judge0.
+      const result = await runCodeAndAwaitResult({
         testId: session.numericTestId,
         problemId: parseInt(prob.id, 10),
-        sphereEngineProblemId: prob.sphereEngineProblemId,
+        language: JUDGE0_LANGUAGES[selectedLang],
         sourceCode: src,
-        compilerId: COMPILER_IDS[selectedLang] ?? prob.languageId,
         submissionType: 3,
         inputData: input,
-        collegeSubjectMappingId: session.collegeSubjectMappingId,
       });
       const existing = session.results[capturedPi];
       dispatch(
@@ -2104,6 +2141,21 @@ const resStyles = StyleSheet.create({
     justifyContent: 'center',
   },
   passedNote: { fontSize: 11.5, fontFamily: FONTS.mono, color: T.mutedSoft },
+  // Compiler/runtime output — monospaced on a tinted danger surface, horizontally
+  // scrollable so long compiler lines aren't wrapped into noise.
+  errorBox: {
+    marginTop: 10,
+    maxHeight: 140,
+    borderRadius: 10,
+    backgroundColor: T.dangerSoft,
+  },
+  errorText: {
+    fontFamily: FONTS.mono,
+    fontSize: 11,
+    lineHeight: 17,
+    color: T.danger,
+    padding: 11,
+  },
   metaRow: { flexDirection: 'row', gap: 26, marginTop: 14 },
   metaLabel: {
     fontSize: 10.5,

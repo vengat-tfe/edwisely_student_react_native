@@ -19,6 +19,16 @@ export const COMPILER_IDS: Record<Language, number> = {
   C: 11,
 };
 
+/** Judge0 takes a language NAME, not the Sphere Engine compiler id (code-execution
+ *  handoff §3.1). COMPILER_IDS is still used for `allowed_language_ids` filtering. */
+export const JUDGE0_LANGUAGES: Record<Language, string> = {
+  JavaScript: 'javascript',
+  Python: 'python',
+  Java: 'java',
+  'C++': 'cpp',
+  C: 'c',
+};
+
 const ALL_LANGUAGES: Language[] = ['JavaScript', 'Python', 'Java', 'C++', 'C'];
 
 // getTestDetails' `allowed_language_ids` restricts a specific test to a subset of
@@ -142,25 +152,83 @@ export type TestSubmissionType =
   | 'timeout_submission'
   | 'interrupted_submission';
 
-export interface SubmitCodeParams {
-  testId: number;
-  problemId: number;
-  sphereEngineProblemId: number;
-  sourceCode: string;
-  compilerId: number;
-  submissionType: 1 | 2 | 3;
-  inputData?: string;
-  collegeSubjectMappingId?: number;
+/** Judge0 async execution: what `POST /codingAssessment/judge0/submitCode` hands back.
+ *  The real result arrives later on the ticket's realtime channel (see judge0Execution.ts). */
+export interface Judge0Ticket {
+  ticketId: string;
+  executing: boolean;
+}
+
+/** The execution result object — `payload.data` on the realtime `result` event, and the
+ *  identical `data` from `getSubmissionStatus` (handoff §3.3/§3.4). */
+export interface Judge0ResultData {
+  ticket_id: string;
+  submission_type: string;
+  date?: string;
+  problem_id?: number;
+  marks_assigned?: number;
+  marks_scored?: number;
+  result?: {
+    status?: { code?: number; name?: string };
+    score?: number;
+    system_error?: string | null;
+  };
+  testcases?: {
+    number: number;
+    status_code: number;
+    status_name: string;
+    score?: number;
+    error_message?: string | null;
+  }[];
+  /** Only present for run-custom (submission_type 3). */
+  stream_descriptions?: { output?: string; input?: string };
+}
+
+/** Judge0's terminal status code for a passing test case / overall run. */
+export const JUDGE0_ACCEPTED = 15;
+
+/** Judge0 result → the module's existing SubmitCodeResult, so result rendering and
+ *  `mapSubmitResult` stay untouched. NOTE: the judge0 payload carries no runtime/memory
+ *  figures (the old Sphere Engine response did), so those are left undefined rather than
+ *  reported as a fake 0 ms / 0 MB. */
+export function mapJudge0Result(d: Judge0ResultData): SubmitCodeResult {
+  const testcases = d.testcases ?? [];
+  const systemError = d.result?.system_error ?? '';
+  // A compile/system error has no per-test output; surface the first test's message so the
+  // student sees something actionable instead of an empty error pane.
+  const firstTcError = testcases.find((tc) => tc.error_message)?.error_message ?? '';
+  return {
+    submissionId: 0, // judge0 identifies a run by ticket, not a numeric submission id
+    ticketId: d.ticket_id,
+    submissionType: parseInt(d.submission_type, 10) || 0,
+    marksAssigned: d.marks_assigned ?? 0,
+    statusCode: d.result?.status?.code ?? 0,
+    statusName: d.result?.status?.name ?? '',
+    runtimeMs: undefined,
+    memMb: undefined,
+    testcases: testcases.map((tc) => ({
+      statusCode: tc.status_code,
+      statusName: tc.status_name,
+      number: tc.number,
+    })),
+    output: d.stream_descriptions?.output ?? '',
+    error: systemError || firstTcError,
+    cmpinfo: systemError,
+  };
 }
 
 export interface SubmitCodeResult {
   submissionId: number;
+  /** Judge0's per-run handle. This is the only UNIQUE id a run has (judge0 returns no
+   *  numeric submission id), so the submissions list keys/expands on it. */
+  ticketId: string;
   submissionType: number;
   marksAssigned: number;
   statusCode: number;
   statusName: string;
-  runtimeMs: number;
-  memMb: number;
+  /** Judge0 doesn't report these — undefined means "not measured", not zero. */
+  runtimeMs?: number;
+  memMb?: number;
   testcases: { statusCode: number; statusName: string; number: number }[];
   output: string;
   error: string;
@@ -385,53 +453,46 @@ export const codingAssessmentApi = {
     });
   },
 
-  // API 4: run/submit code (multipart/form-data, 120 s timeout)
-  submitCode: async (params: SubmitCodeParams): Promise<SubmitCodeResult> => {
-    const form = new FormData();
-    form.append('test_id', String(params.testId));
-    form.append('problem_id', String(params.problemId));
-    form.append('sphere_engine_problem_id', String(params.sphereEngineProblemId));
-    form.append('source_code', params.sourceCode);
-    form.append('compiler_id', String(params.compilerId));
-    form.append('submission_type', String(params.submissionType));
-    if (params.inputData !== undefined) {
-      form.append('input_data', params.inputData);
-    }
-    if (params.collegeSubjectMappingId !== undefined) {
-      form.append('college_subject_mapping_id', String(params.collegeSubjectMappingId));
-    }
-
+  /** API 4a — start an execution. Returns IMMEDIATELY with a ticket; the graded result
+   *  arrives on the ticket's realtime channel (code-execution handoff §3.1). Callers should
+   *  use `runCodeAndAwaitResult` in judge0Execution.ts rather than calling this directly. */
+  judge0SubmitCode: async (params: {
+    testId: number;
+    problemId: number;
+    language: string;
+    sourceCode: string;
+    submissionType: 1 | 2 | 3;
+    inputData?: string;
+  }): Promise<Judge0Ticket> => {
     const env = await api.post<
-      ApiEnvelope<{
-        submission_id: number;
-        submission_type: string;
-        marks_assigned: number;
-        result: { status: { code: number; name: string }; time: number; memory: number };
-        testcases: { status_code: number; status_name: string; number: number }[];
-        stream_descriptions: { output: string; error: string; cmpinfo: string };
-      }>
-    >('/codingAssessment/submitCode', form, { timeout: 120000, headers: { 'Content-Type': null } });
+      ApiEnvelope<{ ticket_id: string; executing: boolean; submission_type: string }>
+    >('/codingAssessment/judge0/submitCode', {
+      test_id: params.testId,
+      problem_id: params.problemId,
+      language: params.language,
+      source_code: params.sourceCode,
+      submission_type: params.submissionType,
+      // Only meaningful for run-custom (type 3), but the endpoint documents it as always present.
+      input_data: params.inputData ?? '',
+    });
 
-    const d = env.data;
-    if (!d) throw new Error(env.message ?? 'Submission failed');
+    const ticketId = env.data?.ticket_id;
+    if (!ticketId) throw new Error(env.message || 'Could not start the run. Please try again.');
+    return { ticketId, executing: env.data?.executing !== false };
+  },
 
-    return {
-      submissionId: d.submission_id,
-      submissionType: parseInt(d.submission_type, 10),
-      marksAssigned: d.marks_assigned,
-      statusCode: d.result.status.code,
-      statusName: d.result.status.name,
-      runtimeMs: Math.round(d.result.time * 1000),
-      memMb: parseFloat((d.result.memory / 1024).toFixed(1)),
-      testcases: d.testcases.map((tc) => ({
-        statusCode: tc.status_code,
-        statusName: tc.status_name,
-        number: tc.number,
-      })),
-      output: d.stream_descriptions.output,
-      error: d.stream_descriptions.error,
-      cmpinfo: d.stream_descriptions.cmpinfo,
-    };
+  /** API 4b — one-shot status read for the late-subscribe race (handoff §3.4). The result can
+   *  be published BEFORE our subscribe lands, and Centrifugo replays no history, so this is
+   *  the safety net. Call it ONCE on `subscribed` — never poll it in a loop. */
+  judge0GetSubmissionStatus: async (
+    ticketId: string,
+  ): Promise<{ executing: boolean; data: Judge0ResultData | null }> => {
+    const env = await api.get<{
+      status?: string;
+      executing?: boolean;
+      data?: Judge0ResultData | null;
+    }>(`/codingAssessment/judge0/getSubmissionStatus/${ticketId}`);
+    return { executing: env.executing !== false, data: env.data ?? null };
   },
 };
 
@@ -757,7 +818,7 @@ export function mapSubmitResult(
     };
   }
 
-  const passed = r.testcases.filter((tc) => tc.statusCode === 15).length;
+  const passed = r.testcases.filter((tc) => tc.statusCode === JUDGE0_ACCEPTED).length;
   const total = r.testcases.length;
 
   return {
@@ -767,6 +828,16 @@ export function mapSubmitResult(
     runtimeMs: r.runtimeMs,
     memMb: r.memMb,
     mode,
-    ran: r.testcases.map((tc) => ({ in: '', exp: '', pass: tc.statusCode === 15, num: tc.number })),
+    // Carry the REAL verdict + compiler output through. A compile error comes back as every
+    // test case failing with status "Compilation Error", which on its own rendered as a bare
+    // "0 passed · N failed" — the student could see THAT it failed but never WHY.
+    verdict: r.statusName || undefined,
+    errorMessage: r.error || r.cmpinfo || undefined,
+    ran: r.testcases.map((tc) => ({
+      in: '',
+      exp: '',
+      pass: tc.statusCode === JUDGE0_ACCEPTED,
+      num: tc.number,
+    })),
   };
 }

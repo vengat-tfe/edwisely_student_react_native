@@ -31,10 +31,22 @@ namespace (from `feature_id`), builds + authorizes the channel, and returns it:
 { featureId: 3, scope: 'activity', activityId: testId }   // → subjective:{env}.{col}.activity.{testId}
 { featureId: 3, scope: 'student',  activityId: testId, studentId }
 { featureId: 3, scope: 'feature' }
+{ scope: 'ticket', ticketId }                             // → judge0:{env}.{col}.ticket.{ticketId}
 ```
 
 `featureId` = the activity-type id (e.g. `1` = objective/MCQ, `3` = subjective, `32` =
-adaptive). `scope` ∈ `activity | student | feature`.
+adaptive). `scope` ∈ `activity | student | feature | ticket`.
+
+**`scope: 'ticket'` is special** — it carries **no `featureId`** (the namespace is always
+`judge0`) and addresses ONE code-execution result. Those channels are **single-use**:
+subscribe when you submit, unsubscribe the moment the result lands. Don't use it directly —
+`modules/coding-assessment/services/judge0Execution.ts` wraps the whole
+submit → subscribe → result → unsubscribe dance behind a single awaitable call.
+
+`result` events carry **no `version`/`epoch`** (one terminal result, nothing to order), so
+`onGap` never fires for them. The recovery mechanism there is `onSubscribed` instead: a result
+can be published _before_ the subscribe completes and Centrifugo replays no history, so read
+the REST status **once** on `onSubscribed`. That's a one-shot safety net — never a poll.
 
 ## Who's on it today
 
