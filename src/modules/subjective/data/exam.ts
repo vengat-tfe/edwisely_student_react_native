@@ -247,12 +247,16 @@ export const buildExam = (count: 5 | 20): Exam => {
 /** Default config — detailed feedback, 5 questions, integrity on. */
 export const DEFAULT_CONFIG: SubjectiveConfig = { count: 5, feedback: 'detailed', integ: 'on' };
 
-/** Normalize the API's answer_url (array of uploaded-file URLs, or a single string,
- *  or null) into a clean string[] — drops empties/non-strings. */
+/** Normalize the API's answer_url into a clean string[]. Accepts an array of URLs, a single
+ *  URL, or null. The backend also stores MULTIPLE uploaded files joined by a run of backslashes
+ *  in ONE string (e.g. `url1\\\\url2` in getStudentSubjectiveTestResults.questionnaire_answer_url),
+ *  so every string is split on backslash runs — S3 / https URLs never contain a literal backslash,
+ *  so this only ever separates joined files. Empties/non-strings are dropped. */
 export const toUrlList = (v: string[] | string | null | undefined): string[] =>
-  (Array.isArray(v) ? v : v == null ? [] : [v]).filter(
-    (u): u is string => typeof u === 'string' && u.trim().length > 0,
-  );
+  (Array.isArray(v) ? v : v == null ? [] : [v])
+    .flatMap((u) => (typeof u === 'string' ? u.split(/\\+/) : []))
+    .map((u) => u.trim())
+    .filter((u) => u.length > 0);
 
 /** Strip the simple <b> markers the prototype embeds in question text. */
 export const stripTags = (html: string): string => html.replace(/<\/?[^>]+>/g, '');
