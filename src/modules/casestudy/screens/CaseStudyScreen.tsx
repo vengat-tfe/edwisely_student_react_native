@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
+  Easing,
   Keyboard,
   Platform,
   ScrollView,
@@ -46,7 +47,7 @@ import {
   PageHeader,
   PerfHero,
   PrimaryButton,
-  RubricRows,
+  RubricTable,
   SecHead,
   SlideDrawer,
   TimerPill,
@@ -59,7 +60,7 @@ import {
   adaptMessages,
 } from '../data/adapters';
 import { downloadReportFile } from '../download';
-import { CS_DIMS, CS_MAX } from '../data/caseStudy';
+import { CS_MAX } from '../data/caseStudy';
 import { useAssignmentDetail, useGroupDetails } from '../hooks/useCaseStudies';
 import {
   useCaseStudySocket,
@@ -98,13 +99,12 @@ const dateTimeLabel = (s?: string): string => {
   const h = d.getHours() % 12 || 12;
   return `${d.getDate()} ${MON3[d.getMonth()]} · ${h}:${String(d.getMinutes()).padStart(2, '0')} ${ap}`;
 };
-// seconds → "HH:MM:SS" (drops the hours group when zero). For the pre-start countdown.
-const fmtCountdown = (secs: number): string => {
-  const s = Math.max(0, secs);
-  const pad = (n: number): string => String(n).padStart(2, '0');
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s % 60)}` : `${pad(m)}:${pad(s % 60)}`;
+// epoch ms → "12 Aug · 16:50" (24-hour) — the pre-start "opens on …" label (matches web).
+const openAtLabel = (ms: number): string => {
+  const d = new Date(ms);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${d.getDate()} ${MON3[d.getMonth()]} · ${hh}:${mm}`;
 };
 // CS-STU-012: web enforces a 3-WORD minimum on chat input. "Words" are whitespace-separated
 // tokens — anything counts (letters, numbers, symbols) — so it matches the web rule exactly
@@ -115,6 +115,22 @@ const wordCount = (s: string): number => s.trim().split(/\s+/).filter(Boolean).l
 // gesture/swipe typing commits a whole WORD per change, so the threshold sits above the longest
 // realistic single-word commit (the gocode editor uses 12, but it isn't swipe-typed).
 const PASTE_RUN = 24;
+// IOS_005: chat input accepts only alphanumeric characters plus comma and space — this regex
+// matches every DISALLOWED character so onChangeInput can strip them (symbols/punctuation like
+// "$#@!"). Unicode-aware so accented letters in non-English names still type.
+const CS_ALLOWED_INPUT = /[^\p{L}\p{N}, ]/gu;
+// IOS_009: the web report's four contribution dimensions (fallback labels) + their stack colours
+// (dark→light plum, matching the web "Key contributions" chart).
+const CONTRIBUTION_LABELS = [
+  'Participation Frequency',
+  'Content Quality',
+  'Role Effectiveness',
+  'Collaboration Skills',
+];
+const CONTRIB_COLORS = ['#5A3066', '#7E4A8E', '#9A6AA8', '#C4A6CE'];
+// IOS_009: the web "Your contribution" chart uses a TEAL ramp (dark → pale), distinct from the
+// plum group palette above.
+const CONTRIB_TEAL = ['#14564B', '#2E8776', '#7CC0B1', '#CFE9E1'];
 // CS-STU-010 / duplicate AI reply on re-entry: the server REPLAYS the last `response` to a
 // socket the moment it (re)subscribes, and the REST transcript already contains that message —
 // so a blind append renders it twice. Match on the server message id when both sides have one;
@@ -137,6 +153,162 @@ const initialsOf = (name: string): string =>
     .join('')
     .slice(0, 2);
 
+// IOS_009: a single vertical STACKED bar for the report contribution charts (matches web). Segments
+// stack bottom-up (index 0 at the bottom, the darkest) and each keeps a small minimum height so
+// every dimension colour stays visible even at 0.
+const ContribStackBar = ({
+  values,
+  colors,
+  height = 176,
+  width = 46,
+}: {
+  values: number[];
+  colors: string[];
+  height?: number;
+  width?: number;
+}): JSX.Element => {
+  const total = values.reduce((s, v) => s + Math.max(0, v), 0);
+  const MIN = 5;
+  const usable = Math.max(0, height - MIN * values.length);
+  const segH = values.map((v) =>
+    total > 0 ? MIN + (Math.max(0, v) / total) * usable : height / values.length,
+  );
+  return (
+    <View
+      style={{ width, height, borderRadius: 10, overflow: 'hidden', backgroundColor: T.surfaceAlt }}
+    >
+      {values.map((_, idx) => {
+        const i = values.length - 1 - idx; // render top→bottom so index 0 lands at the bottom
+        return (
+          <View key={i} style={{ height: segH[i], backgroundColor: colors[i] ?? TONE.solid }} />
+        );
+      })}
+    </View>
+  );
+};
+
+// IOS_009: group "Key contributions" grid — one stacked bar per member with the ordered counts
+// shown next to the avatar tile (the top legend maps colour → dimension). Wraps at MAX 3 per row;
+// a group of 4 lays out as 2 + 2 (balanced) rather than 3 + 1. Column width is measured so the
+// cells divide the card evenly on any screen.
+const KeyContributions = ({
+  members,
+  labels,
+  colors,
+  myName,
+  toneFor,
+}: {
+  members: [string, number[]][];
+  labels: string[];
+  colors: string[];
+  myName: string;
+  toneFor: (name: string, isMe: boolean) => Tone;
+}): JSX.Element => {
+  const [gridW, setGridW] = useState(0);
+  const n = members.length;
+  const perRow = n === 4 ? 2 : Math.min(3, Math.max(1, n));
+  const GAP = 16;
+  const colW = gridW > 0 ? Math.floor((gridW - GAP * (perRow - 1)) / perRow) : 0;
+  return (
+    <View
+      onLayout={(e) => setGridW(e.nativeEvent.layout.width)}
+      style={[styles.contribGrid, { gap: GAP }]}
+    >
+      {colW > 0
+        ? members.map(([name, vals]) => {
+            const isMe = name === 'You' || (!!myName && name === myName);
+            return (
+              <View key={name} style={[styles.contribCol, { width: colW }]}>
+                <ContribStackBar values={vals} colors={colors} />
+                <View style={styles.contribColTile}>
+                  <Avatar
+                    initials={isMe ? 'AM' : initialsOf(name)}
+                    size={28}
+                    tone={toneFor(name, isMe)}
+                  />
+                  <Text style={styles.contribColName} numberOfLines={1}>
+                    {isMe ? 'You' : name}
+                  </Text>
+                </View>
+                <View style={styles.contribCountList}>
+                  {labels.map((l, i) => (
+                    <View key={l} style={styles.contribCountRow}>
+                      <View
+                        style={[styles.contribSwatch, { backgroundColor: colors[i] ?? TONE.solid }]}
+                      />
+                      <Text style={styles.contribCountNum}>{vals[i] ?? 0}</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            );
+          })
+        : null}
+    </View>
+  );
+};
+
+// Pre-start "Selection closed / Hang tight" screen: a continuously rotating refresh glyph.
+const SpinningRefresh = ({
+  size = 28,
+  color = TONE.solid,
+}: {
+  size?: number;
+  color?: string;
+}): JSX.Element => {
+  const spin = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.timing(spin, {
+        toValue: 1,
+        duration: 1500,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [spin]);
+  const rotate = spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '-360deg'] });
+  return (
+    <Animated.View style={{ transform: [{ rotate }] }}>
+      <Icon.refresh size={size} color={color} />
+    </Animated.View>
+  );
+};
+
+// Three pagination dots that pulse in a staggered wave (opacity + scale). Pure-JS Animated.
+const WaitingDots = (): JSX.Element => {
+  const d0 = useRef(new Animated.Value(0)).current;
+  const d1 = useRef(new Animated.Value(0)).current;
+  const d2 = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const mk = (v: Animated.Value, delay: number): Animated.CompositeAnimation =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.delay(delay),
+          Animated.timing(v, { toValue: 1, duration: 400, useNativeDriver: true }),
+          Animated.timing(v, { toValue: 0, duration: 400, useNativeDriver: true }),
+          Animated.delay(540 - delay),
+        ]),
+      );
+    const loops = [mk(d0, 0), mk(d1, 180), mk(d2, 360)];
+    loops.forEach((l) => l.start());
+    return () => loops.forEach((l) => l.stop());
+  }, [d0, d1, d2]);
+  const dotStyle = (v: Animated.Value): object => ({
+    opacity: v.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }),
+    transform: [{ scale: v.interpolate({ inputRange: [0, 1], outputRange: [0.8, 1.25] }) }],
+  });
+  return (
+    <View style={styles.hangDots}>
+      <Animated.View style={[styles.hangDot, dotStyle(d0)]} />
+      <Animated.View style={[styles.hangDot, dotStyle(d1)]} />
+      <Animated.View style={[styles.hangDot, dotStyle(d2)]} />
+    </View>
+  );
+};
+
 export const CaseStudyScreen = (): JSX.Element => {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -150,6 +322,16 @@ export const CaseStudyScreen = (): JSX.Element => {
   // Per-student flag: set when "Keep with group" is tapped on the group no-credits card, so
   // the card stays dismissed across re-entry instead of re-appearing every time.
   const groupAckKey = `cs:groupNoCreditAck:${assignmentId}:${studentId ?? ''}`;
+
+  // IOS_016: per-student flag set the moment this student taps "Enter group phase" (startGroup).
+  // It's what lets resumeTarget() keep a student who hasn't entered on the Group-Phase-Start
+  // screen even after a teammate has created the shared group conversation — the group room is
+  // shared, so its existence alone must NOT auto-drop everyone into the chat. Persisted so a
+  // revisit before tapping Enter still shows the start screen.
+  const enteredGroupKey = `cs:enteredGroup:${assignmentId}:${studentId ?? ''}`;
+  const [enteredGroup, setEnteredGroup] = useState(
+    () => storage.getBoolean(enteredGroupKey) ?? false,
+  );
 
   const [phase, setPhase] = useState<CasePhase>('select');
   const [caseId, setCaseId] = useState<string | null>(null);
@@ -341,9 +523,16 @@ export const CaseStudyScreen = (): JSX.Element => {
     // the evaluation alone is enough to land here directly.
     if (isGroupPhase && (reportExists || groupEval)) return 'greport';
 
-    // Pre-group-phase
+    // IOS_016: a student who finished their individual phase but has NOT entered the group phase
+    // stays on the Group-Phase-Start screen (with the "Enter group phase" button). Never auto-open
+    // the group chat for them just because a teammate created the SHARED group conversation. Their
+    // own status is still 'individual_completed' until they enter (which flips it to a 'group…'
+    // status); `enteredGroup` records a tap this session/device so the transition is instant.
+    const hasEnteredGroup = /group/i.test(status ?? '') || enteredGroup;
+    if (status === 'individual_completed' && !hasEnteredGroup) return 'ireport';
+
+    // Pre-group-phase (no shared group conversation created yet)
     if (!isGroupPhase) {
-      if (status === 'individual_completed') return 'ireport'; // finished individual → waiting
       if (status === 'ongoing' || indivStarted) return 'individual'; // in the individual chat
       return null; // truly not started → brief launch
     }
@@ -370,7 +559,9 @@ export const CaseStudyScreen = (): JSX.Element => {
   // Fed by the socket `presence` event, which carries the FULL online list for the group on
   // every change — so we replace the set wholesale rather than patching it. Empty until the
   // first broadcast lands (everyone renders grey), which is correct: we don't know yet.
-  const [presentIds, setPresentIds] = useState<Set<number>>(() => new Set());
+  // `_presentIds` is intentionally unused while the dots are forced green (see the IN THE ROOM
+  // block) — the setter stays wired so presence events are still recorded for the revert.
+  const [_presentIds, setPresentIds] = useState<Set<number>>(() => new Set());
   const statusOf = (m: { student_id?: number; assignment_status: string }): string =>
     (m.student_id != null ? socketStatus[m.student_id] : undefined) ?? m.assignment_status;
 
@@ -416,8 +607,8 @@ export const CaseStudyScreen = (): JSX.Element => {
   const evalTriggered = useRef(false);
   const preselected = useRef(false);
   const wasOnline = useRef(online);
-  // Guards create_group_conversation against a double call — the 5s auto-advance timer
-  // and a manual "Enter group phase" tap both route through startGroup().
+  // Guards create_group_conversation against a double call — a fast double-tap of "Enter group
+  // phase" and the force-close handoff both route through startGroup().
   const groupStarting = useRef(false);
 
   // Re-run the dispatcher on every screen focus (incl. re-entry). React Navigation may
@@ -487,18 +678,14 @@ export const CaseStudyScreen = (): JSX.Element => {
   // closed the assessment → a static "Assessment closed" screen (lock, no report, no APIs).
   // Set from the create_conversation faculty_closed response and from is_faculty_closed on load.
   const [facultyClosedBlocked, setFacultyClosedBlocked] = useState(false);
-  // Individual AI credits exhausted → auto-submit the individual phase (no manual button).
-  // Solo: submit → indEval → report (auto-navigates). Group: submit → indEval, then show
-  // "Move to group phase". `noCreditMoveReady` flips once the group submit/eval finishes.
-  const [noCreditMoveReady, setNoCreditMoveReady] = useState(false);
+  // Individual AI credits exhausted → show the no-credits view with a manual Submit button
+  // (IOS_007 — no auto-submit). This one-shot ref only guards the "already evaluated → route"
+  // effect below so it doesn't loop.
   const noCreditRef = useRef(false);
   // Individual credits remaining (live override → gd → null when unknown). Only treat as
   // "no credits" once we actually know the count and the phase even has AI credits.
   const iRemaining = liveCredits.individual ?? iCredit?.remaining ?? null;
   const iNoCredits = (iCredit?.limit ?? 0) > 0 && iRemaining != null && iRemaining <= 0;
-  // Per-student flag: set when "Move to group phase" is tapped, so re-entry skips the
-  // no-credits screen and resumes normally instead of pinning it forever.
-  const movedKey = `cs:movedToGroup:${assignmentId}:${studentId ?? ''}`;
 
   const [gate, setGate] = useState<null | 'pre-group' | 'pre-final'>(null);
 
@@ -597,7 +784,6 @@ export const CaseStudyScreen = (): JSX.Element => {
       setFacultyClosedBlocked(false);
       setIConcluded(false);
       setGConcluded(false);
-      setNoCreditMoveReady(false);
       setGate(null);
       setConfirming(false);
       setProcessing(false);
@@ -802,18 +988,84 @@ export const CaseStudyScreen = (): JSX.Element => {
           'Teammate';
         setGMsgs((prev) => appendUnique(prev, { from: 'member', who, text, id: data.id }));
       },
-      onPresence: (raw: PresencePayload) => {
-        // Full online list for the group — replace the set wholesale (the server rebroadcasts
-        // it on every 0↔1 transition, so it is always authoritative).
-        // Defensive on BOTH quirks this backend already shows elsewhere: the payload may arrive
-        // ARRAY-WRAPPED (the `message` event does), and ids may come back as STRINGS (credits
-        // do) — so unwrap, then coerce with Number() instead of filtering on `typeof number`,
+      onPresence: (raw: PresencePayload, event?: string) => {
+        // Presence arrives in one of two shapes, and we don't control which the backend picks:
+        //   (A) SNAPSHOT — a full list of who is online now → replace the set wholesale.
+        //   (B) DELTA — a single student joined/left → patch the set.
+        // Defensive on BOTH quirks this backend shows elsewhere: the payload may arrive
+        // ARRAY-WRAPPED (the `message` event does) and ids may come back as STRINGS (credits
+        // do) — so unwrap, then coerce with Number() rather than filtering on `typeof number`,
         // which would silently drop every id and leave the whole roster grey.
-        const data = (Array.isArray(raw) ? raw[0] : raw) as PresencePayload | undefined;
-        const ids = Array.isArray(data?.student_ids) ? data.student_ids : [];
-        const parsed = ids.map((n) => Number(n)).filter((n) => Number.isFinite(n));
-        logger.debug('[cs-presence] online', { raw, parsed });
-        setPresentIds(new Set(parsed));
+        const data = (Array.isArray(raw) ? raw[0] : raw) as Record<string, unknown> | undefined;
+        if (!data) return;
+
+        // Coerce a raw id — number, numeric string, or an object like { student_id } — to a
+        // finite number, else null.
+        const toId = (v: unknown): number | null => {
+          const src =
+            v && typeof v === 'object'
+              ? ((v as Record<string, unknown>).student_id ??
+                (v as Record<string, unknown>).id ??
+                (v as Record<string, unknown>).studentId)
+              : v;
+          const n = Number(src);
+          return Number.isFinite(n) ? n : null;
+        };
+
+        // (A) SNAPSHOT — the first key that holds an array wins.
+        const listKeys = [
+          'student_ids',
+          'students',
+          'online',
+          'online_students',
+          'online_student_ids',
+          'online_ids',
+          'online_users',
+          'members',
+          'present_ids',
+          'present',
+        ];
+        for (const k of listKeys) {
+          const arr = data[k];
+          if (Array.isArray(arr)) {
+            const ids = arr.map(toId).filter((n): n is number => n != null);
+            logger.debug('[cs-presence] snapshot', { event, key: k, ids });
+            setPresentIds(new Set(ids));
+            return;
+          }
+        }
+
+        // (B) DELTA — one student's presence flipped. Prefer an explicit online flag on the
+        // payload; otherwise infer join-vs-leave from the event name (…join… / …le(ft|ave)…).
+        const sid = toId(data.student_id ?? data.id);
+        if (sid != null) {
+          const flagKeys = ['online', 'present', 'joined', 'is_online', 'active', 'is_present'];
+          let joined: boolean | null = null;
+          for (const k of flagKeys) {
+            if (typeof data[k] === 'boolean') {
+              joined = data[k] as boolean;
+              break;
+            }
+          }
+          if (joined == null && event) {
+            if (/join/i.test(event)) joined = true;
+            else if (/le(ft|ave)/i.test(event)) joined = false;
+          }
+          if (joined != null) {
+            logger.debug('[cs-presence] delta', { event, sid, joined });
+            setPresentIds((prev) => {
+              const next = new Set(prev);
+              if (joined) next.add(sid);
+              else next.delete(sid);
+              return next;
+            });
+            return;
+          }
+        }
+
+        // Fell through — the payload didn't match any known presence shape. The raw event is
+        // already logged above ([cs-socket] ◀ "<event>"); this pins it as presence-related.
+        logger.debug('[cs-presence] unrecognized presence payload', { event, raw });
       },
       onMemberStatus: (data: MemberStatusPayload) => {
         // Close-assessment flow: the faculty/expiry close is NOT delivered over the socket — it
@@ -1265,56 +1517,26 @@ export const CaseStudyScreen = (): JSX.Element => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gd?.is_faculty_closed, phase, isSolo]);
 
-  // ── individual AI credits ran out → auto-submit the individual phase ──
-  // Solo:  submit_individual → generateIndividualEvaluation → generateReport → soloreport.
-  // Group: submit_individual → generateIndividualEvaluation, then surface "Move to group
-  //        phase". No manual "Submit" button — submission is automatic.
-  const runNoCreditSubmit = async (): Promise<void> => {
-    const groupId = gd?.group_id;
-    const sid = me?.student_id;
-    const convId = iConvId ?? me?.individual_conversation?.conversation_id ?? null;
-    if (!groupId) return;
-    try {
-      if (convId) await caseStudyApi.submitIndividual({ conversation_id: convId });
-      if (sid)
-        await caseStudyApi.generateIndividualEvaluation({ student_id: sid, group_id: groupId });
-      if (isSolo) await generateReportAndSyncGd({ group_id: groupId });
-    } catch {
-      // ignore — gd refetch reflects the authoritative state; re-entry re-resolves
-    }
-    await gdQ.refetch();
-    if (isSolo) {
-      setPolling(false);
-      setPhase('soloreport');
-    } else {
-      setNoCreditMoveReady(true);
-    }
-  };
-
-  // Fire the auto-submit once, the moment individual credits hit zero in the individual
-  // phase. On re-entry (already evaluated server-side) we skip the API calls and just show
-  // the result: solo → report, group → the "Move to group phase" screen.
+  // ── individual AI credits ran out ──
+  // IOS_007: DO NOT auto-submit. Matching web, the student must tap "Submit individual phase"
+  // (rendered in the no-credits view) which runs doSubmitI() → submit_individual →
+  // generateIndividualEvaluation → (solo: generateReport → report; group: ireport waiting).
+  // On re-entry before they submit, resumeTarget() lands them back on the individual chat, which
+  // re-shows this no-credits view + Submit button. This effect ONLY handles the case where the
+  // phase was already evaluated server-side (rubric exists) — route to the result, no re-submit.
   useEffect(() => {
     if (noCreditRef.current || timedOutRef.current) return;
     if (phase !== 'individual' || !iNoCredits) return;
     noCreditRef.current = true;
     if (me?.your_rubric_exists) {
       if (isSolo) setPhase('soloreport');
-      else setNoCreditMoveReady(true);
-      return;
+      else {
+        setGate('pre-group');
+        setPhase('ireport');
+      }
     }
-    void runNoCreditSubmit();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, iNoCredits, me?.your_rubric_exists]);
-
-  // Group · no-credits: the individual phase is already submitted, so the button is live
-  // once the eval finishes (this session) or on re-entry (your_rubric_exists from gd).
-  const canMoveToGroup = !isSolo && (noCreditMoveReady || !!me?.your_rubric_exists);
-  const moveToGroupPhase = (): void => {
-    storage.setBoolean(movedKey, true); // re-entry now resumes normally, not this screen
-    setGate('pre-group');
-    setPhase('ireport');
-  };
 
   const roleColorFor = (name: string): Tone =>
     name === 'Priya R.' ? ORANGE : name === 'Arjun K.' ? TONE : TONE;
@@ -1409,7 +1631,8 @@ export const CaseStudyScreen = (): JSX.Element => {
     // CS-STU-012: 3-word minimum (matches web). Toast instead of disabling send, so the
     // student sees WHY the message didn't go — and the draft is left intact to edit.
     if (wordCount(txt) < MIN_WORDS) {
-      showToast(`Please enter at least ${MIN_WORDS} words`);
+      // IOS_003: anchor at the top so it clears the on-screen keyboard while typing.
+      showToast(`Please enter at least ${MIN_WORDS} words`, { position: 'top' });
       return;
     }
     setIInput('');
@@ -1501,6 +1724,10 @@ export const CaseStudyScreen = (): JSX.Element => {
       alertError(e);
       return;
     }
+    // IOS_016: record that THIS student entered the group phase (via the "Enter group phase" tap),
+    // so a revisit resumes straight to the group chat instead of the start screen.
+    storage.setBoolean(enteredGroupKey, true);
+    setEnteredGroup(true);
     setProcessing(false);
     setGate(null);
     setPhase('group');
@@ -1508,22 +1735,10 @@ export const CaseStudyScreen = (): JSX.Element => {
     // (AI replies + member status arrive over the socket).
   };
 
-  // ── auto-advance into the group phase once EVERYONE has finished individual ──
-  // On the individual-report waiting screen, the moment every member's individual phase
-  // is done (othersIndivDone), hold for 5s — so the student can glance at their report —
-  // then call create_group_conversation automatically, no "Enter group phase" tap needed.
-  // While teammates are still pending this never fires; that student enters manually via
-  // the button (the only path available until the count is reached). startGroup() is
-  // guarded, so a manual tap during the 5s window can't double-trigger the API.
-  useEffect(() => {
-    if (phase !== 'ireport' || gate !== 'pre-group' || !othersIndivDone) return undefined;
-    if (groupStarting.current) return undefined;
-    const t = setTimeout(() => {
-      void startGroup();
-    }, 5000);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, gate, othersIndivDone]);
+  // IOS_016: NO auto-advance into the group phase. Even once every member has finished their
+  // individual phase, the student must explicitly tap "Enter group phase" on the Group-Phase-Start
+  // screen (below). On revisit before that tap, resumeTarget() keeps them on that screen (it gates
+  // 'group' behind the per-student `enteredGroup` flag / a 'group…' server status).
 
   const sendG = async (): Promise<void> => {
     const txt = gInput.trim();
@@ -1533,7 +1748,8 @@ export const CaseStudyScreen = (): JSX.Element => {
     if (!txt || !groupId || aiTyping) return;
     // CS-STU-012: 3-word minimum (matches web) — same rule as the individual chat.
     if (wordCount(txt) < MIN_WORDS) {
-      showToast(`Please enter at least ${MIN_WORDS} words`);
+      // IOS_003: anchor at the top so it clears the on-screen keyboard while typing.
+      showToast(`Please enter at least ${MIN_WORDS} words`, { position: 'top' });
       return;
     }
     const aiOn = gRecipient === 'ai';
@@ -1708,39 +1924,72 @@ export const CaseStudyScreen = (): JSX.Element => {
         </View>
       );
     }
+    // IOS_009: contribution dimensions (labelled) — the web "Your contribution". Falls back to
+    // the raw dimension_scores with the standard labels if the payload lacks key_contributions.
+    const contribution =
+      rep.contribution && rep.contribution.length
+        ? rep.contribution
+        : CONTRIBUTION_LABELS.map((label, i) => ({ label, value: rep.dimensions?.[i] ?? 0 }));
     return (
       <>
-        <PerfHero score={rep.individualScore} label="Individual score" />
-        <Card>
-          <SecHead label="Performance dimensions" />
-          {CS_DIMS.map((d, i) => {
-            const v = rep.dimensions[i] ?? 0; // dimension_scores are already 0–100
-            return (
-              <View key={d} style={{ marginBottom: i < CS_DIMS.length - 1 ? 10 : 0 }}>
-                <View style={styles.rowBetween}>
-                  <Text style={styles.dimLabel}>{d}</Text>
-                  <Text style={styles.dimVal}>{v}</Text>
-                </View>
-                <Bar value={Math.min(100, v)} color={TONE.solid} />
-              </View>
-            );
-          })}
-        </Card>
-        <Card>
-          <SecHead label="Rubric" />
-          <RubricRows rows={rep.rubric} />
-        </Card>
+        {/* Hero: overall score + Content Quality badge (IOS_004 / IOS_009). */}
+        <PerfHero
+          score={rep.individualScore}
+          label="Overall score"
+          badge={rep.contentQuality != null ? `Content Quality: ${rep.contentQuality}` : undefined}
+        />
+        {/* IOS_008: Strengths — rendered whenever the evaluation carries them (same path both
+            platforms). Missed points live in the findings blocks below. */}
         {rep.strengths.length ? (
           <CardList label="Strengths" items={rep.strengths} color={ST.success} icon="check" />
         ) : null}
         {rep.improve.length ? (
           <CardList
-            label="Where to push further"
+            label="Areas to improve"
             items={rep.improve}
             color={ORANGE.solid}
             icon="arrowUp"
           />
         ) : null}
+        {/* Your contribution — legend + a vertical stacked bar + value list (web layout). */}
+        <Card>
+          <SecHead label="Your contribution" />
+          <Text style={styles.contribSub}>
+            How your participation broke down across the assessed dimensions.
+          </Text>
+          <View style={styles.contribChartRow}>
+            <View style={styles.contribBarCol}>
+              <ContribStackBar values={contribution.map((d) => d.value)} colors={CONTRIB_TEAL} />
+              <Text style={styles.contribBarCaption}>You</Text>
+            </View>
+            <View style={styles.contribValueCol}>
+              {contribution.map((d, i) => (
+                <View key={d.label} style={styles.contribValueRow}>
+                  <View style={styles.contribValueLeft}>
+                    <View
+                      style={[
+                        styles.contribSwatch,
+                        { backgroundColor: CONTRIB_TEAL[i] ?? TONE.solid },
+                      ]}
+                    />
+                    <Text style={styles.contribValueLabel} numberOfLines={1}>
+                      {d.label}
+                    </Text>
+                  </View>
+                  <Text style={styles.contribValueNum}>{d.value}</Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        </Card>
+        {/* Individual breakdown table — CRITERION | LEVEL | RATING (IOS_023). */}
+        {rep.rubric.length ? (
+          <Card>
+            <SecHead label="Individual breakdown" />
+            <RubricTable rows={rep.rubric} />
+          </Card>
+        ) : null}
+        {/* Findings (completion analysis: Addressed / Missed Points) — IOS_008. */}
         {rep.findings?.map((f, i) => (
           <Card key={i}>
             <SecHead label={f.head} />
@@ -1775,48 +2024,75 @@ export const CaseStudyScreen = (): JSX.Element => {
       );
     }
     const g = rep.group;
+    const labels = g.contributionLabels.length ? g.contributionLabels : CONTRIBUTION_LABELS;
+    const members = Object.entries(g.contributions);
     return (
       <>
-        <PerfHero score={g.overall} label="Group score" />
-        <Card>
-          <SecHead label="Group rubric" />
-          <RubricRows rows={g.rubric} />
-        </Card>
-        <Card>
-          <SecHead label="Contribution balance" eyebrow="share of discussion" />
-          {Object.entries(g.contributions).map(([name, vals]) => {
-            // Current user = the row matching the is_current_user member's name (the
-            // adapter may also already key it as "You").
-            const isMe = name === 'You' || (!!myName && name === myName);
-            return (
-              <View key={name} style={{ marginBottom: 10 }}>
-                <View style={styles.rowBetween}>
-                  <Text
-                    style={[
-                      styles.contribName,
-                      isMe ? { color: TONE.solid, fontFamily: FONTS.sansBold } : null,
-                    ]}
-                  >
-                    {isMe ? 'You' : name}
-                    {isMe ? ' (you)' : ''}
-                  </Text>
-                  <Text style={styles.dimVal}>{vals[0] ?? 0}%</Text>
-                </View>
-                <Bar value={vals[0] ?? 0} max={40} color={isMe ? TONE.solid : T.muted} />
-              </View>
-            );
-          })}
-        </Card>
+        <PerfHero score={g.overall} label="Overall score" />
         {g.strengths.length ? (
-          <CardList label="Group strengths" items={g.strengths} color={ST.success} icon="check" />
+          <CardList label="Strengths" items={g.strengths} color={ST.success} icon="check" />
         ) : null}
         {g.improve.length ? (
           <CardList
-            label="As a team, improve"
+            label="Areas to improve"
             items={g.improve}
             color={ORANGE.solid}
             icon="arrowUp"
           />
+        ) : null}
+        {/* Key contributions — one vertical stacked bar per member (web layout) with the ordered
+            counts beside each avatar tile. Max 3 members per row (4 → 2 + 2). */}
+        {members.length ? (
+          <Card>
+            <SecHead label="Key contributions" />
+            {/* Legend — one swatch per dimension (maps colour → label for the counts below). */}
+            <View style={styles.contribLegend}>
+              {labels.map((l, i) => (
+                <View key={l} style={styles.contribLegendItem}>
+                  <View
+                    style={[
+                      styles.contribSwatch,
+                      { backgroundColor: CONTRIB_COLORS[i] ?? TONE.solid },
+                    ]}
+                  />
+                  <Text style={styles.contribLegendText}>{l}</Text>
+                </View>
+              ))}
+            </View>
+            <KeyContributions
+              members={members}
+              labels={labels}
+              colors={CONTRIB_COLORS}
+              myName={myName}
+              toneFor={(name, isMe) => (isMe ? TONE : roleColorFor(name))}
+            />
+          </Card>
+        ) : null}
+        {/* Critical breakdown table — CRITERION | LEVEL | RATING (IOS_023). */}
+        {g.rubric.length ? (
+          <Card>
+            <SecHead label="Critical breakdown" />
+            <RubricTable rows={g.rubric} />
+          </Card>
+        ) : null}
+        {/* Key findings — Solution Highlights / Discussion Quality / Case Completion. */}
+        {g.findings?.length ? (
+          <Card>
+            <SecHead label="Key findings" />
+            <View style={{ gap: 12 }}>
+              {g.findings.map((f, i) => (
+                <View key={i}>
+                  <Text style={styles.findingHead}>{f.head}</Text>
+                  {f.items.map((it, k) => (
+                    <View key={k} style={styles.listItem}>
+                      <Text style={{ color: TONE.solid }}>•</Text>
+                      <Text style={styles.listText}>{it}</Text>
+                    </View>
+                  ))}
+                </View>
+              ))}
+            </View>
+          </Card>
         ) : null}
         {transcriptBtn('group')}
       </>
@@ -1884,7 +2160,12 @@ export const CaseStudyScreen = (): JSX.Element => {
                 {roomMembers.map((m) => {
                   // Green = this teammate currently has the group chat open (socket `presence`);
                   // grey = in the group but not on the page right now.
-                  const online = presentIds.has(m.student_id);
+                  // ⚠️ TEMPORARY: the backend accepts the presence subscribe but does not yet
+                  // push a "who is online" list, so `presentIds` is always empty and every dot
+                  // stayed grey. Forcing green for now per product request. Revert to
+                  // `presentIds.has(m.student_id)` once the server emits a real presence event
+                  // (the onPresence handler + [cs-presence] logs already handle it).
+                  const online = true; // was: presentIds.has(m.student_id)
                   return (
                     <View key={m.student_id} style={styles.roomRow}>
                       <View>
@@ -2121,27 +2402,40 @@ export const CaseStudyScreen = (): JSX.Element => {
       );
     }
 
-    // ════════════ PRE-START: HANG TIGHT ════════════
-    // Case study selected/formed but not yet started → countdown to start_time. Auto-advances
-    // to the Individual Phase Start when the clock reaches start_time (see the pre-start gate).
+    // ════════════ PRE-START: HANG TIGHT / SELECTION CLOSED ════════════
+    // Case study selected/formed but not yet started → auto-advances to the Individual Phase
+    // Start when the clock reaches start_time (see the pre-start gate). Matches the web
+    // "Selection closed / opens automatically" screen (no manual refresh, no live countdown).
     if (phase === 'hangtight') {
-      const secs = paramStartMs !== null ? Math.max(0, Math.floor((paramStartMs - now) / 1000)) : 0;
+      const openMs = paramStartMs ?? parseDate((c ?? headCase)?.startAt);
+      const opensAt = openMs != null ? openAtLabel(openMs) : '';
+      const hadSelection =
+        paramSelEndMs !== null || parseDate((c ?? headCase)?.selectionEndAt) !== null;
       return (
         <View style={[styles.screen, { paddingTop: insets.top }]}>
-          <PageHeader title="Case study" onBack={onBack} />
+          <PageHeader
+            title="Case study"
+            subtitle={headCase?.subject || undefined}
+            onBack={onBack}
+          />
           <View style={styles.hangWrap}>
             <View style={styles.hangIcon}>
-              <Icon.clock size={30} color={TONE.solid} />
+              <SpinningRefresh size={28} color={TONE.solid} />
             </View>
-            <Text style={styles.hangTitle}>Hang tight!</Text>
-            <Text style={styles.hangBody}>
-              Your case study hasn&apos;t started yet. It will begin automatically at the start time
-              — please wait.
+            <Text style={styles.hangTitle}>
+              {hadSelection ? 'Selection closed' : 'Hang tight!'}
             </Text>
-            <View style={styles.hangTimer}>
-              <Text style={styles.hangTimerLabel}>STARTS IN</Text>
-              <Text style={styles.hangTimerValue}>{fmtCountdown(secs)}</Text>
-            </View>
+            <Text style={styles.hangBody}>
+              {hadSelection
+                ? 'Case selection has closed. '
+                : "Your case study hasn't started yet. "}
+              {opensAt
+                ? `The case study opens on ${opensAt}. `
+                : 'The case study will open at its start time. '}
+              This page will open it automatically — no need to refresh.
+            </Text>
+            <WaitingDots />
+            <Text style={styles.hangAuto}>This page will update automatically</Text>
           </View>
         </View>
       );
@@ -2232,7 +2526,9 @@ export const CaseStudyScreen = (): JSX.Element => {
                   <Icon.check size={10} color={inkOn(TONE.solid)} />
                   <Text style={[styles.statusText, { color: inkOn(TONE.solid) }]}>SELECTED</Text>
                 </View>
-              ) : soldOut ? null : (
+              ) : soldOut ? (
+                <Text style={styles.availText}>FULL</Text>
+              ) : (
                 <Text style={styles.availText}>AVAILABLE</Text>
               )}
             </View>
@@ -2256,7 +2552,9 @@ export const CaseStudyScreen = (): JSX.Element => {
                 ) : null
               ) : picked ? (
                 <Text style={[styles.pickRight, { color: TONE.ink }]}>Your pick</Text>
-              ) : soldOut ? null : (
+              ) : soldOut ? (
+                <Text style={styles.pickRight}>No slots available</Text>
+              ) : (
                 <View style={[styles.row2, styles.pickRightWrap]}>
                   <Text style={[styles.pickRight, { color: TONE.ink }]}>Pick this</Text>
                   <Icon.arrowRight size={12} color={TONE.solid} />
@@ -2378,6 +2676,9 @@ export const CaseStudyScreen = (): JSX.Element => {
 
     // ════════════ BRIEF ════════════
     if (phase === 'brief') {
+      // IOS_002: the case-study open/close window shown next to the Group tile.
+      const briefStartTime = dateTimeLabel(gd?.time_info?.start_time ?? c.startAt);
+      const briefEndTime = dateTimeLabel(gd?.time_info?.end_time ?? c.endAt);
       return (
         <View style={[styles.screen, { paddingTop: insets.top }]}>
           <PageHeader title={c.title} subtitle={c.subject || undefined} onBack={onBack} />
@@ -2392,6 +2693,25 @@ export const CaseStudyScreen = (): JSX.Element => {
               {c.bloom ? <Chip mono>{c.bloom}</Chip> : null}
               {c.durationMins > 0 ? <Chip mono>{c.durationMins} min</Chip> : null}
             </View>
+            {/* IOS_002: show the case-study Start/End time next to the Group tile, matching web
+                (which shows "Starts … · Ends …" above the brief). Prefer the live time_info from
+                viewGroupDetails, falling back to the assignment window on the picked case. */}
+            {briefStartTime || briefEndTime ? (
+              <View style={styles.briefTimeRow}>
+                {briefStartTime ? (
+                  <View style={styles.briefTimePill}>
+                    <Text style={styles.briefTimeLabel}>Starts</Text>
+                    <Text style={styles.briefTimeValue}>{briefStartTime}</Text>
+                  </View>
+                ) : null}
+                {briefEndTime ? (
+                  <View style={[styles.briefTimePill, styles.briefTimePillEnd]}>
+                    <Text style={styles.briefTimeLabel}>Ends</Text>
+                    <Text style={styles.briefTimeValue}>{briefEndTime}</Text>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
             <Card>
               <SecHead label="Scenario" />
               <Text style={styles.bodyInk}>{c.scenario}</Text>
@@ -2523,11 +2843,15 @@ export const CaseStudyScreen = (): JSX.Element => {
         const added = v.length - input.length;
         const addsLine = (v.match(/\n/g)?.length ?? 0) > (input.match(/\n/g)?.length ?? 0);
         if (added > 1 && (addsLine || added >= PASTE_RUN)) {
-          showToast('Pasting is disabled — type your answer');
+          // IOS_003: top-anchored — fired while the keyboard is open.
+          showToast('Pasting is disabled — type your answer', { position: 'top' });
           setPasteTick((n) => n + 1);
           return;
         }
-        setInput(v.slice(0, CS_MAX));
+        // IOS_005: accept only alphanumeric characters plus comma and space; silently drop
+        // everything else (symbols/punctuation) so gibberish like "$#@!$@" can't be entered.
+        const cleaned = v.replace(CS_ALLOWED_INPUT, '');
+        setInput(cleaned.slice(0, CS_MAX));
       };
       return (
         <KeyboardAvoidingView
@@ -2600,22 +2924,22 @@ export const CaseStudyScreen = (): JSX.Element => {
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={styles.noCreditTitle}>No credits left</Text>
                     <Text style={styles.noCreditSub}>
-                      You&apos;ve used all {cap} AI replies. We are automatically submitting your{' '}
-                      {isSolo ? 'case study' : 'individual phase'}
+                      You&apos;ve used all {cap} AI replies. Submit your{' '}
+                      {isSolo ? 'case study to see your report' : 'individual phase to continue'}.
                     </Text>
                   </View>
                 </View>
               </View>
-              {!isSolo ? (
-                <PrimaryButton
-                  label={canMoveToGroup ? 'Move to group phase' : 'Submitting…'}
-                  icon={canMoveToGroup ? 'arrowRight' : null}
-                  disabled={!canMoveToGroup}
-                  loading={!canMoveToGroup}
-                  height={46}
-                  onPress={moveToGroupPhase}
-                />
-              ) : null}
+              {/* IOS_007 / IOS_015: no auto-submit — the student taps Submit, which runs the submit
+                  API (doSubmitI: solo → report, group → the group-phase-start screen). */}
+              <PrimaryButton
+                label={isSolo ? 'Submit case study' : 'Submit individual phase'}
+                icon="check"
+                disabled={processing}
+                loading={processing}
+                height={46}
+                onPress={() => void doSubmitI()}
+              />
             </View>
           ) : (isI && iConcluded) || (!isI && gConcluded) ? (
             // Wrap-up view — swap the composer (input/send/submit hidden) for two buttons.
@@ -2740,18 +3064,22 @@ export const CaseStudyScreen = (): JSX.Element => {
                   // CSM-S-02: hide the cut/copy/paste context menu (works on iOS; Android is
                   // covered by the onChangeInput paste-guard above).
                   contextMenuHidden
-                  editable={!aiTyping && !gNoCreditBlock}
+                  // IOS_011: offline → disable the field too (the send button is already gated on
+                  // `online`), so the student can't keep typing an answer that can't be sent.
+                  editable={!aiTyping && !gNoCreditBlock && online}
                   placeholder={
-                    aiTyping
-                      ? 'Facilitator is responding…'
-                      : isI
-                        ? 'Respond in role…'
-                        : gRecipient === 'ai'
-                          ? 'Ask the facilitator…'
-                          : 'Message your team…'
+                    !online
+                      ? 'No internet connection…'
+                      : aiTyping
+                        ? 'Facilitator is responding…'
+                        : isI
+                          ? 'Respond in role…'
+                          : gRecipient === 'ai'
+                            ? 'Ask the facilitator…'
+                            : 'Message your team…'
                   }
                   placeholderTextColor={T.mutedSoft}
-                  style={[styles.textInput, gNoCreditBlock ? { opacity: 0.5 } : null]}
+                  style={[styles.textInput, gNoCreditBlock || !online ? { opacity: 0.5 } : null]}
                 />
                 <Touchable
                   accessibilityLabel="Send"
@@ -3106,6 +3434,25 @@ const styles = StyleSheet.create({
   pickRightWrap: { marginLeft: 'auto' },
   // brief
   chipRow: { flexDirection: 'row', gap: 7, flexWrap: 'wrap' },
+  // IOS_002: Start/End time pills shown next to the Group tile on the brief screen.
+  briefTimeRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  briefTimePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 6,
+    paddingHorizontal: 11,
+    borderRadius: 999,
+    backgroundColor: ST.successSoft,
+  },
+  briefTimePillEnd: { backgroundColor: T.surfaceAlt },
+  // IOS_002: match the "Group of N" chip text exactly (11 / mono) for BOTH the label and value.
+  briefTimeLabel: {
+    fontFamily: FONTS.mono,
+    fontSize: 11,
+    color: T.ink,
+  },
+  briefTimeValue: { fontFamily: FONTS.mono, fontSize: 11, color: T.ink },
   contextDivider: { marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: T.lineSoft },
   roleBox: {
     backgroundColor: TONE.soft,
@@ -3337,22 +3684,15 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     maxWidth: 340,
   },
-  hangTimer: {
-    alignItems: 'center',
-    backgroundColor: TONE.soft,
-    borderRadius: 14,
-    paddingVertical: 14,
-    paddingHorizontal: 26,
+  hangDots: { flexDirection: 'row', gap: 8, marginTop: 22 },
+  hangDot: { width: 9, height: 9, borderRadius: 999, backgroundColor: TONE.solid },
+  hangAuto: {
+    fontFamily: FONTS.mono,
+    fontSize: 12,
+    color: T.mutedSoft,
     marginTop: 22,
+    textAlign: 'center',
   },
-  hangTimerLabel: {
-    fontFamily: FONTS.sansSemibold,
-    fontSize: 11,
-    letterSpacing: 1,
-    color: TONE.ink,
-    marginBottom: 4,
-  },
-  hangTimerValue: { fontFamily: FONTS.mono, fontSize: 30, color: TONE.solid },
   // download report
   dlRow: { flexDirection: 'row', gap: 8 },
   dlBtn: {
@@ -3383,9 +3723,36 @@ const styles = StyleSheet.create({
   },
   pdfTileText: { fontFamily: FONTS.sansSemibold, fontSize: 13, color: T.ink },
   // reports
-  dimLabel: { fontSize: 12, color: T.muted, marginBottom: 4 },
-  dimVal: { fontFamily: FONTS.monoBold, fontSize: 11, color: TONE.ink },
-  contribName: { fontSize: 12.5, color: T.ink, fontFamily: FONTS.sansMedium },
+  // IOS_009: report "Your contribution" / group "Key contributions" + "Key findings"
+  contribSub: { fontSize: 12, color: T.muted, lineHeight: 17, marginBottom: 12 },
+  contribLegend: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 4 },
+  contribLegendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  contribSwatch: { width: 10, height: 10, borderRadius: 3 },
+  contribLegendText: { fontSize: 11, color: T.muted, fontFamily: FONTS.sansMedium },
+  // IOS_009: "Your contribution" stacked-bar chart + value list
+  contribChartRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 18, marginTop: 14 },
+  contribBarCol: { alignItems: 'center', gap: 6 },
+  contribBarCaption: { fontSize: 11.5, color: T.muted, fontFamily: FONTS.sansMedium },
+  contribValueCol: { flex: 1, gap: 12, paddingBottom: 22 },
+  contribValueRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  contribValueLeft: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 },
+  contribValueLabel: { flex: 1, fontSize: 12.5, color: T.ink, fontFamily: FONTS.sansMedium },
+  contribValueNum: { fontFamily: FONTS.monoBold, fontSize: 13, color: T.ink },
+  // group "Key contributions" — wrapping grid of per-member columns (bar + avatar + ordered counts)
+  contribGrid: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 10 },
+  contribCol: { alignItems: 'center' },
+  contribColTile: { marginTop: 10, alignItems: 'center' },
+  contribColName: {
+    marginTop: 6,
+    fontSize: 12.5,
+    color: T.ink,
+    fontFamily: FONTS.sansSemibold,
+    textAlign: 'center',
+  },
+  contribCountList: { marginTop: 12, gap: 7, alignItems: 'center' },
+  contribCountRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  contribCountNum: { fontFamily: FONTS.monoBold, fontSize: 13, color: T.ink, minWidth: 24 },
+  findingHead: { fontSize: 12.5, color: T.ink, fontFamily: FONTS.sansBold, marginBottom: 4 },
   transcriptBtn: {
     flexDirection: 'row',
     alignItems: 'center',

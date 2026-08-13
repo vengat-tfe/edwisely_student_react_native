@@ -10,7 +10,7 @@ const Stack = createNativeStackNavigator<HelpStackParamList>();
 
 export const HelpNavigator = (): JSX.Element => (
   // No native header — every screen draws its own PageHeader.
-  <Stack.Navigator screenOptions={{ headerShown: false }}>
+  <Stack.Navigator screenOptions={{ headerShown: false, gestureEnabled: false }}>
     <Stack.Screen name="HelpHome" component={HelpHomeScreen} />
     <Stack.Screen name="TicketList" component={TicketListScreen} />
     <Stack.Screen name="TicketDetail" component={TicketDetailScreen} />

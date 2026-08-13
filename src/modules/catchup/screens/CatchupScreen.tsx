@@ -16,7 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { isOfflineError } from '@core/api';
 import { ErrorState, Loader, Touchable } from '@core/components';
 import { storage } from '@core/storage';
-import { hideLoader, showAlert, showLoader, showToast } from '@core/utils';
+import { hideLoader, showAlert, showLoader } from '@core/utils';
 
 import { Bar, PageHeader, PrimaryButton, Segmented } from '../components';
 import { Icon } from '../Icons';
@@ -61,16 +61,28 @@ const splitSubjectName = (full: string): { code: string | null; name: string } =
   return i > 0 ? { code: full.slice(0, i), name: full.slice(i + 1) } : { code: null, name: full };
 };
 
-/** Focus-area reason → chip label (the exact wording the web app shows). */
-const REASON_LABEL: Record<string, string> = {
-  deep_weak: 'Very weak',
-  weak: 'Needs work',
-  declining: 'Declining',
-  higher_order: 'Higher-order',
-  stale: 'Not practiced',
-  cohort_gap: 'Behind peers',
+const MONTHS_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+/** 'YYYY-MM-DD HH:MM:SS' → '8 Aug 2026' (the card due date). Null when unparseable/absent. */
+const fmtDueDate = (s?: string | null): string | null => {
+  if (!s) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (!m) return null;
+  const [, y, mo, d] = m;
+  return `${parseInt(d!, 10)} ${MONTHS_SHORT[parseInt(mo!, 10) - 1] ?? ''} ${y}`;
 };
-const reasonLabel = (r: string): string => REASON_LABEL[r] ?? r.replace(/_/g, ' ');
 
 /** How many topic chips a track card shows before collapsing to "+N more". */
 const TRACK_TOPIC_CHIPS = 2;
@@ -97,52 +109,97 @@ const TrackCard = ({
 }): JSX.Element => {
   const done = track.status === 'completed';
   const topics = track.topics;
+  // Urgency flag (URGENT / NEEDS ATTENTION) — a SOLID pill, independent of the due date.
   const flag = track.flag ? INSIGHT_KIND[track.flag] : undefined;
+  // Progress-status pill (NOT STARTED / IN PROGRESS / STUCK), each with its own tinted
+  // background; a faculty track that expired unopened reads "Not attempted".
+  const statusMeta: { label: string; color: string; bg: string } | null = done
+    ? null
+    : track.not_attempted
+      ? { label: 'Not attempted', color: ST.warning, bg: ST.warningSoft }
+      : track.status === 'stuck'
+        ? { label: 'Stuck', color: ST.danger, bg: ST.dangerSoft }
+        : track.status === 'in_progress' || track.status === 'active'
+          ? { label: 'In progress', color: C.orange.ink, bg: C.orange.soft }
+          : track.status === 'not_started'
+            ? { label: 'Not started', color: T.muted, bg: T.chip }
+            : null;
+  const dueDate = fmtDueDate(track.due_at);
   return (
     <Touchable accessibilityLabel={track.title} onPress={onPress} style={styles.trackCard}>
       <View style={styles.trackTop}>
-        <Text style={styles.trackShape}>{track.shape.replace(/-/g, ' ')}</Text>
-        <Text
-          style={[
-            styles.trackSource,
-            track.source === 'faculty'
-              ? { color: C.teal.ink, backgroundColor: C.teal.soft }
-              : { color: C.orange.ink, backgroundColor: C.orange.soft },
-          ]}
-        >
-          {track.source === 'faculty' ? 'Faculty' : 'Self'}
-        </Text>
-        {flag && !done ? (
-          <Text style={[styles.trackSource, { color: flag.color, backgroundColor: flag.soft }]}>
-            {flag.label}
+        {/* Wrapping tile group. Urgent wraps to a second line (before the subject)
+            when the row runs out of space; the due date stays pinned top-right. */}
+        <View style={styles.trackTiles}>
+          <Text
+            style={[
+              styles.trackSource,
+              track.source === 'faculty'
+                ? { color: C.teal.ink, backgroundColor: C.teal.soft }
+                : { color: C.orange.ink, backgroundColor: C.orange.soft },
+            ]}
+          >
+            {track.source === 'faculty' ? 'Faculty' : 'Self'}
           </Text>
-        ) : null}
-        {done && track.lift != null ? (
-          // QA: a declining outcome is a "drop", not a "lift".
-          (() => {
-            const declining = track.lift < 0;
-            const chipColor = declining ? ST.danger : ST.success;
-            return (
-              <View
-                style={[styles.liftChip, declining ? { backgroundColor: `${ST.danger}14` } : null]}
-              >
-                {declining ? (
-                  <Icon.arrowDown size={10} color={chipColor} />
-                ) : (
-                  <Icon.trend size={10} color={chipColor} />
-                )}
-                <Text style={[styles.liftText, { color: chipColor }]}>
-                  {track.lift > 0 ? '+' : ''}
-                  {Math.round(track.lift)}% {declining ? 'drop' : 'lift'}
-                </Text>
-              </View>
-            );
-          })()
-        ) : (
-          <Text style={styles.trackPct}>{track.pct}%</Text>
-        )}
+          <Text style={styles.trackShape}>{track.shape.replace(/-/g, ' ')}</Text>
+          {statusMeta ? (
+            <Text
+              style={[
+                styles.trackTile,
+                { color: statusMeta.color, backgroundColor: statusMeta.bg },
+              ]}
+            >
+              {statusMeta.label}
+            </Text>
+          ) : null}
+          {!done && flag ? (
+            <Text
+              style={[styles.trackTile, { color: inkOn(flag.color), backgroundColor: flag.color }]}
+            >
+              {flag.label}
+            </Text>
+          ) : null}
+          {track.subject_name ? (
+            <Text style={styles.trackSubject}>{track.subject_name}</Text>
+          ) : null}
+        </View>
+        {/* Fixed trailing slot — due date (red), "Past due" when expired, or the
+            completed track's lift chip. Never leaves the top-right corner. */}
+        <View style={styles.trackTrailing}>
+          {done && track.lift != null ? (
+            // QA: a declining outcome is a "drop", not a "lift".
+            (() => {
+              const declining = track.lift < 0;
+              const chipColor = declining ? ST.danger : ST.success;
+              return (
+                <View
+                  style={[
+                    styles.liftChip,
+                    declining ? { backgroundColor: `${ST.danger}14` } : null,
+                  ]}
+                >
+                  {declining ? (
+                    <Icon.arrowDown size={10} color={chipColor} />
+                  ) : (
+                    <Icon.trend size={10} color={chipColor} />
+                  )}
+                  <Text style={[styles.liftText, { color: chipColor }]}>
+                    {track.lift > 0 ? '+' : ''}
+                    {Math.round(track.lift)}% {declining ? 'drop' : 'lift'}
+                  </Text>
+                </View>
+              );
+            })()
+          ) : !done && track.expired ? (
+            <Text style={styles.trackDue}>Past due</Text>
+          ) : !done && dueDate ? (
+            <Text style={styles.trackDue}>{`Due ${dueDate}`}</Text>
+          ) : null}
+        </View>
       </View>
-      <Text style={styles.trackTitle}>{track.title}</Text>
+      <Text style={styles.trackTitle} numberOfLines={2}>
+        {track.title}
+      </Text>
       {/* Web parity: the first few topics as chips, then "+N more" — not one
           truncated line, so the student can read at least two topic names. The chips
           carry no numberOfLines, so a long name wraps inside its chip (capped at the
@@ -299,7 +356,8 @@ export const CatchupScreen = (): JSX.Element => {
   const selSubject = subjects.find((s) => s.csm === selCsm) ?? null;
   const insightsQ = useCourseInsights(selCsm, sub === 'insights');
 
-  const openTrack = (trackId: number): void => navigation.navigate('TrackRunner', { trackId });
+  const openTrack = (trackId: number, expired?: boolean): void =>
+    navigation.navigate('TrackRunner', { trackId, expired });
 
   /** Web parity (BUG_008): jump to the subject's course page from Course insights. */
   const openSubject = (s: Subject): void => {
@@ -334,7 +392,6 @@ export const CatchupScreen = (): JSX.Element => {
         void qc.invalidateQueries({ queryKey: catchupKeys.track(runner.id) });
         void qc.invalidateQueries({ queryKey: catchupKeys.tracks() });
         setPicker(false);
-        showToast('Catch-up track started');
         openTrack(runner.id);
       })
       .catch((e) => {
@@ -456,7 +513,6 @@ export const CatchupScreen = (): JSX.Element => {
   const startFromAction = (action: InsightAction | undefined, fallback: BuildTrackBody): void => {
     const resumeId = resumeTrackId(action);
     if (resumeId != null) {
-      showToast('Resuming your catch-up');
       openTrack(resumeId);
       return;
     }
@@ -710,25 +766,19 @@ export const CatchupScreen = (): JSX.Element => {
                                           <Text style={styles.focusUnit}>{f.unit}</Text>
                                         ) : null}
                                       </View>
-                                      {/* Web parity: the mastery reads as a "N% MASTERY"
-                                          pill, tinted by severity. */}
-                                      <Text
-                                        style={[
-                                          styles.masteryPill,
-                                          sev < 50
-                                            ? { color: ST.danger, backgroundColor: ST.dangerSoft }
-                                            : {
-                                                color: ST.warning,
-                                                backgroundColor: ST.warningSoft,
-                                              },
-                                        ]}
-                                      >
-                                        {sev}% MASTERY
-                                      </Text>
-                                    </View>
-                                    <View style={styles.reasonChip}>
-                                      <Icon.trend size={10} color={ST.warning} />
-                                      <Text style={styles.reasonText}>{reasonLabel(f.reason)}</Text>
+                                      {/* Mastery pill — shown only when > 0% (QA), always
+                                          red. The reason chip (Declining / Very weak) was
+                                          removed per QA. */}
+                                      {sev > 0 ? (
+                                        <Text
+                                          style={[
+                                            styles.masteryPill,
+                                            { color: ST.danger, backgroundColor: ST.dangerSoft },
+                                          ]}
+                                        >
+                                          {sev}% MASTERY
+                                        </Text>
+                                      ) : null}
                                     </View>
                                     <Text style={styles.signalText}>{f.headline}</Text>
                                     <PrimaryButton
@@ -804,10 +854,14 @@ export const CatchupScreen = (): JSX.Element => {
               <>
                 {activeTracks.length > 0 ? (
                   <View>
-                    <Text style={styles.suggestLabel}>In progress</Text>
+                    <Text style={styles.suggestLabel}>Active</Text>
                     <View style={{ gap: 10 }}>
                       {activeTracks.map((t) => (
-                        <TrackCard key={t.id} track={t} onPress={() => openTrack(t.id)} />
+                        <TrackCard
+                          key={t.id}
+                          track={t}
+                          onPress={() => openTrack(t.id, t.expired)}
+                        />
                       ))}
                     </View>
                   </View>
@@ -1235,15 +1289,34 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
     paddingHorizontal: 14,
   },
-  // Wraps: shape + source + flag + the lift/percent can exceed one line on a narrow
-  // screen (e.g. "QUICK REFRESH · FACULTY · NEEDS ATTENTION · 100%"). Wrapping keeps
-  // every badge inside the card instead of pushing the last one past the border.
+  // Header: a wrapping tile group on the left (source/shape/status/urgent/subject) and
+  // a fixed trailing slot on the right (due date / lift). alignItems flex-start keeps
+  // the trailing slot pinned to the FIRST line as the tiles wrap below it.
   trackTop: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginBottom: 7,
+  },
+  trackTiles: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
-    marginBottom: 7,
+  },
+  trackTrailing: { flexShrink: 0, alignItems: 'flex-end', paddingTop: 2 },
+  // A pill tile with a tinted background (status / urgency) — bg + color set inline.
+  trackTile: {
+    fontSize: 9,
+    fontFamily: FONTS.monoBold,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderRadius: 5,
+    overflow: 'hidden',
   },
   trackShape: {
     fontSize: 9,
@@ -1284,7 +1357,10 @@ const styles = StyleSheet.create({
     letterSpacing: 0.3,
     color: ST.success,
   },
-  trackPct: { marginLeft: 'auto', fontSize: 12, fontFamily: FONTS.monoBold, color: C.orange.ink },
+  // Due date / "Past due" — pinned top-right, red mono (matches the web card).
+  trackDue: { fontSize: 11, fontFamily: FONTS.monoBold, color: ST.danger },
+  // Subject name (e.g. 'Java Programming') — muted; wraps within the tile group.
+  trackSubject: { fontSize: 11, fontFamily: FONTS.sans, color: T.muted, flexShrink: 1 },
   trackTitle: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 19 },
   trackTopicRow: {
     flexDirection: 'row',

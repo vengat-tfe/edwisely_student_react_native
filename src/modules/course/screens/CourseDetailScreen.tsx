@@ -9,7 +9,7 @@ import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
 
 import { isOfflineError } from '@core/api';
 import { EmptyState, Loader, Touchable } from '@core/components';
@@ -36,6 +36,7 @@ import {
   SolidButton,
   SubHead,
   SyllabusDrawer,
+  TopicsSheet,
 } from '../components';
 import type { IconProps } from '../Icons';
 import { featureMeta, reasonMeta, spotlightIcon, TASK_STATUS, type TaskChipKey } from '../uiMaps';
@@ -128,9 +129,45 @@ const fmtDMY = (s: string | null | undefined): string => {
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 };
 
-/** All decks (topics) of a unit, flattened across its syllabuses in order. */
-const unitTopics = (unit: UnitStudyContent | undefined): UnitTopic[] =>
-  (unit?.syllabuses ?? []).flatMap((s) => s.topics ?? []);
+/** All decks of a unit — ONE per syllabus_name (matches web), not one per topic. The backend's
+ * own UnitSyllabus already models this: last_opened_deck_id/last_opened_card_id live at the
+ * syllabus level, not per-topic, because a syllabus_name can bundle SEVERAL topics into one deck
+ * (e.g. "General Trees: insertion - deletion - conversion of general to binary tree" bundles 4
+ * topics). Flattening those topics into separate decks (the old behavior) both inflated the deck
+ * count vs web and rendered several cards with the identical title/CURRENT tag. Merge each
+ * syllabus's topics' cards + progress into one deck instead. */
+const unitTopics = (unit: UnitStudyContent | undefined): (UnitTopic & { syllabusName: string })[] =>
+  (unit?.syllabuses ?? []).map((s) => {
+    const subTopics = s.topics ?? [];
+    const first = subTopics[0];
+    // Sort each sub-topic's own cards first, THEN concatenate — and re-number `order` globally
+    // across the merge. DeckViewer's own orderedCards() re-sorts by `order`, and if that field is
+    // per-topic-local (each sub-topic's cards independently numbered 1,2,3…), sorting the raw
+    // merged array by it would interleave sub-topics instead of keeping each one's cards in a
+    // contiguous run. A large per-topic offset guarantees the merge order survives regardless.
+    const cards = subTopics.flatMap((t, ti) =>
+      [...(t.cards ?? [])]
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+        .map((c, ci) => ({ ...c, order: ti * 100000 + ci })),
+    );
+    const viewed = subTopics.reduce((sum, t) => sum + (t.topic_progress?.viewed_count ?? 0), 0);
+    const total = subTopics.reduce((sum, t) => sum + (t.topic_progress?.total_count ?? 0), 0);
+    return {
+      topic_id: first?.topic_id ?? 0,
+      topic_type: first?.topic_type ?? '',
+      topic_code: first?.topic_code ?? '',
+      topic_name: first?.topic_name ?? s.syllabus_name,
+      syllabusName: s.syllabus_name,
+      cards,
+      topic_progress: {
+        viewed_count: viewed,
+        total_count: total,
+        progress_percentage: total > 0 ? Math.round((viewed / total) * 100) : 0,
+        last_opened_deck_id: s.last_opened_deck_id ?? null,
+        last_opened_card_id: s.last_opened_card_id ?? null,
+      },
+    };
+  });
 
 /** The deck (topic) index inside `topics` that contains `deckId`, else -1. */
 const deckIndexOf = (topics: UnitTopic[], deckId: number | null | undefined): number =>
@@ -190,7 +227,7 @@ const syllabusUnits = (
 /** Deck-viewer launch payload — a unit's decks + which deck/card to open. */
 interface DeckOpen {
   unitId: number;
-  topics: UnitTopic[];
+  topics: (UnitTopic & { syllabusName: string })[];
   index: number;
   startCardId?: number | null;
 }
@@ -794,6 +831,8 @@ export const CourseDetailScreen = (): JSX.Element => {
             nowUnitId={nowUnitId}
             goTab={goTab}
             openLb={() => setLbOpen(true)}
+            subjectName={params.name}
+            insets={insets}
           />
         ) : null}
       </ScrollView>
@@ -1563,7 +1602,7 @@ const StudyTab = ({
                     return (
                       <Touchable
                         key={t.topic_id}
-                        accessibilityLabel={t.topic_name}
+                        accessibilityLabel={t.syllabusName}
                         onPress={() =>
                           unitId != null &&
                           openDeck({
@@ -1619,7 +1658,7 @@ const StudyTab = ({
                               <Text style={styles.deckTagPlain}>Deck {ti + 1}</Text>
                             )}
                           </View>
-                          <Text style={styles.deckName}>{t.topic_name}</Text>
+                          <Text style={styles.deckName}>{t.syllabusName}</Text>
                           <View style={{ marginTop: 'auto' }}>
                             <View style={[styles.spread, { marginBottom: pct > 0 ? 5 : 0 }]}>
                               <Text style={styles.smallMonoSoft}>{cardsCount} cards</Text>
@@ -2474,6 +2513,8 @@ const AnalyticsTab = ({
   nowUnitId,
   goTab,
   openLb,
+  subjectName,
+  insets,
 }: {
   tone: Tone;
   analytics?: CourseAnalytics;
@@ -2484,8 +2525,16 @@ const AnalyticsTab = ({
   nowUnitId: number | null;
   goTab: (k: TabKey) => void;
   openLb: () => void;
+  subjectName: string;
+  insets: EdgeInsets;
 }): JSX.Element => {
   const attendanceOn = useFeature('attendance');
+  // Topic analysis card only previews the top 6 (below) — "View all N topics" opens every
+  // topic in a sheet, matching web.
+  const [topicsOpen, setTopicsOpen] = useState(false);
+  // Time-spent chart tooltip — web shows the value on hover; mobile has no hover, so a tap
+  // on a segment shows/toggles the same info here instead.
+  const [timeTip, setTimeTip] = useState<{ i: number; catKey: string; hrs: number } | null>(null);
   if (analyticsLoading || !analytics) {
     return (
       <View style={styles.tabLoading}>
@@ -2770,6 +2819,16 @@ const AnalyticsTab = ({
             })}
           </View>
         )}
+        {topic_analysis.topics.length > 6 ? (
+          <View style={{ marginTop: 12 }}>
+            <GhostButton
+              label={`View all ${topic_analysis.total} topics`}
+              tone={tone}
+              trailingIcon={Icon.arrowRight}
+              onPress={() => setTopicsOpen(true)}
+            />
+          </View>
+        ) : null}
         {topic_analysis.weakest?.line ? (
           <Text style={styles.weakNote}>{topic_analysis.weakest.line}</Text>
         ) : null}
@@ -2847,25 +2906,54 @@ const AnalyticsTab = ({
         ) : (
           <>
             <View style={[styles.chart, { height: 58, marginBottom: 13, alignItems: 'flex-end' }]}>
-              {weeks.map((wk, i) => (
-                <View key={i} style={styles.chartCol}>
-                  <View style={styles.stackCol}>
-                    {timeCats.map((cat) => {
-                      const hrs = (wk[cat.k] ?? 0) as number;
-                      const hgt = (hrs / maxWeek) * 46;
-                      return hgt > 0 ? (
-                        <View key={cat.k} style={{ height: hgt, backgroundColor: cat.col }} />
-                      ) : null;
-                    })}
+              {weeks.map((wk, i) => {
+                // Daily buckets carry an ISO date ("2026-07-16"). The phone column is too narrow
+                // for the full "07-16", so the tick shows the DAY only ("16") — every day still
+                // gets a label and it fits without truncating. Weekly → W1, W2, ….
+                const tickLabel = wk.label && wk.label.length === 10 ? wk.label.slice(8) : null;
+                const periodLabel = wk.label ?? `${timeTick}${i + 1}`;
+                return (
+                  <View key={i} style={styles.chartCol}>
+                    {/* Web shows the value on hover; there's no hover on mobile, so a tap floats
+                        it right above that bar instead — same info, no layout shift. */}
+                    {timeTip?.i === i ? (
+                      <View style={styles.timeTipFloat} pointerEvents="none">
+                        <Text
+                          style={[
+                            styles.timeTipFloatText,
+                            { color: tone.ink, backgroundColor: tone.soft },
+                          ]}
+                        >
+                          {timeTip.hrs.toFixed(1)}h
+                        </Text>
+                      </View>
+                    ) : null}
+                    <View style={styles.stackCol}>
+                      {timeCats.map((cat) => {
+                        const hrs = (wk[cat.k] ?? 0) as number;
+                        const hgt = (hrs / maxWeek) * 46;
+                        if (hgt <= 0) return null;
+                        const active = timeTip?.i === i && timeTip.catKey === cat.k;
+                        return (
+                          <Touchable
+                            key={cat.k}
+                            accessibilityLabel={`${cat.l} ${hrs.toFixed(1)} hours on ${periodLabel}`}
+                            onPress={() => setTimeTip(active ? null : { i, catKey: cat.k, hrs })}
+                            style={{
+                              height: hgt,
+                              backgroundColor: cat.col,
+                              opacity: active ? 0.7 : 1,
+                            }}
+                          />
+                        );
+                      })}
+                    </View>
+                    <Text style={styles.chartTick} numberOfLines={1}>
+                      {tickLabel ?? periodLabel}
+                    </Text>
                   </View>
-                  <Text style={styles.chartTick} numberOfLines={1}>
-                    {/* Daily buckets carry an ISO date ("2026-07-16"). The phone column is too
-                        narrow for the full "07-16", so show the DAY only ("16") — every day still
-                        gets a label and it fits without truncating. Weekly → W1, W2, …. */}
-                    {wk.label && wk.label.length === 10 ? wk.label.slice(8) : `${timeTick}${i + 1}`}
-                  </Text>
-                </View>
-              ))}
+                );
+              })}
             </View>
             <View style={styles.splitLegend}>
               {timeCats.map((cat) => (
@@ -3004,6 +3092,18 @@ const AnalyticsTab = ({
             ))}
           </View>
         </View>
+      ) : null}
+      {topicsOpen ? (
+        <TopicsSheet
+          subjectName={subjectName}
+          topics={topic_analysis.topics}
+          studied={topic_analysis.studied}
+          notStarted={topic_analysis.not_started}
+          tone={tone}
+          insets={insets}
+          topicColor={topicColor}
+          onClose={() => setTopicsOpen(false)}
+        />
       ) : null}
     </View>
   );
@@ -3521,9 +3621,27 @@ const styles = StyleSheet.create({
     marginBottom: 7,
   },
   chart: { flexDirection: 'row', alignItems: 'flex-end', gap: 7, height: 50 },
-  chartCol: { flex: 1, alignItems: 'center', gap: 4 },
+  chartCol: { flex: 1, alignItems: 'center', gap: 4, position: 'relative' },
   chartBar: { width: '100%', maxWidth: 26, borderTopLeftRadius: 4, borderTopRightRadius: 4 },
   chartTick: { fontSize: 8, fontFamily: FONTS.mono, color: T.mutedSoft },
+  // Floats just above the bar it belongs to — absolutely positioned so it never shifts the
+  // chart's own layout (a fixed row above the chart did, which is why this replaced it).
+  timeTipFloat: {
+    position: 'absolute',
+    bottom: 54,
+    left: -20,
+    right: -20,
+    alignItems: 'center',
+    zIndex: 5,
+  },
+  timeTipFloatText: {
+    fontSize: 9.5,
+    fontFamily: FONTS.monoBold,
+    paddingVertical: 2,
+    paddingHorizontal: 6,
+    borderRadius: 5,
+    overflow: 'hidden',
+  },
   weakNote: {
     marginTop: 12,
     fontSize: 11.5,

@@ -25,7 +25,7 @@ import { NotesPanel } from '../components/NotesPanel';
 import { PrimaryButton, Ring } from '../components';
 import { Icon } from '../Icons';
 import { catchupApi } from '../services/catchupApi';
-import { catchupKeys, useTrack } from '../hooks/useCatchup';
+import { catchupKeys, useNotes, useTrack } from '../hooks/useCatchup';
 import { C, FONTS, ST, T, TRACK_STEP_KINDS, inkOn } from '../theme';
 import type { CheckpointSummary, CompleteResult, RunnerStep, StepProgress } from '../apiTypes';
 import type { CatchupStackParamList } from '../types';
@@ -36,6 +36,10 @@ type Rt = RouteProp<CatchupStackParamList, 'TrackRunner'>;
 // A dropped/flapping connection surfaces as one of these kinds (no HTTP response).
 const CONN_KINDS = new Set<string>(['offline', 'network', 'timeout']);
 const isConnErr = (e: unknown): boolean => e instanceof ApiError && CONN_KINDS.has(e.kind);
+
+// Round-2 §3 — a submit on a faculty track whose due date has passed comes back 403
+// (submitAnswer / submitPractice / submitCheckpoint). Flip the runner to view-only.
+const isForbidden = (e: unknown): boolean => e instanceof ApiError && e.kind === 'forbidden';
 
 /** Server error message (carried in ApiError.details for in-body errors). */
 const errText = (e: unknown): string => {
@@ -130,12 +134,15 @@ export const TrackRunnerScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Rt>();
-  const { trackId } = params;
+  const { trackId, expired: expiredParam } = params;
   const tone = C.orange;
   const qc = useQueryClient();
 
   const q = useTrack(trackId);
   const runner = q.data;
+  // Prefetch the note in parallel with getTrack so the Notes panel opens already
+  // populated — no empty flash while it fetches on open (QA).
+  useNotes(trackId);
   const steps = useMemo(
     () => [...(runner?.steps ?? [])].sort((a, b) => a.order - b.order),
     [runner],
@@ -150,10 +157,20 @@ export const TrackRunnerScreen = (): JSX.Element => {
   const completed = steps.filter(isDone).length;
   const allDone = steps.length > 0 && completed === steps.length;
   const totalMins = steps.reduce((acc, st) => acc + (st.duration_min ?? 0), 0);
+  const isCompleted = runner?.status === 'completed';
 
   const [active, setActive] = useState<number | null>(null);
   const [celebrate, setCelebrate] = useState<CompleteResult | null>(null);
   const [notesOpen, setNotesOpen] = useState(false);
+  // Round-2 §3 — past-due lockout. Seeded from the tracks-list hint (instant), then
+  // confirmed by getTrack, and finally forced on if a submit comes back 403.
+  const [expiredHit, setExpiredHit] = useState(false);
+  const trackExpired = expiredParam === true || runner?.expired === true || expiredHit;
+  const onExpired = (): void => {
+    setExpiredHit(true);
+    setActive(null);
+    showAlert("This track's due date has passed — it's now view-only.");
+  };
   // The recheck-checkpoint finalize summary (score + before/after/lift) — shown on
   // the end-of-track result card before routing home.
   const [recheckSummary, setRecheckSummary] = useState<CheckpointSummary | null>(null);
@@ -169,6 +186,9 @@ export const TrackRunnerScreen = (): JSX.Element => {
     if (progress?.summary) setRecheckSummary(progress.summary);
     void qc.invalidateQueries({ queryKey: catchupKeys.track(trackId) });
     void qc.invalidateQueries({ queryKey: catchupKeys.tracks() });
+    // Keep Remedial Outcomes & Logs in sync — its card counts + drawer step list read
+    // this track too (its queries live under the 'outcomes' key).
+    void qc.invalidateQueries({ queryKey: ['outcomes'] });
     const idx = steps.findIndex((st) => st.id === stepId);
     const nextIdx = steps.findIndex((st, j) => j > idx && !isDone(st) && st.id !== stepId);
     setActive(nextIdx > -1 ? nextIdx : null);
@@ -208,17 +228,18 @@ export const TrackRunnerScreen = (): JSX.Element => {
     return () => sub.remove();
   }, [active, notesOpen]);
   useEffect(() => {
-    navigation.setOptions({ gestureEnabled: active == null });
+    // GC_015 — iOS swipe-back is disabled app-wide; keep it off regardless of the active item.
+    navigation.setOptions({ gestureEnabled: false });
   }, [active, navigation]);
 
   const celebrateSubtitle =
     celebrate == null
       ? undefined
       : celebrate.outcome === 'improved'
-        ? 'Measured lift on your recheck — logged in Logs & outcomes.'
+        ? 'Measured lift on your recheck — logged in Remedial Outcomes & Logs.'
         : celebrate.outcome === 'declined'
           ? 'The recheck dipped this time — logged for another pass.'
-          : 'Logged in Logs & outcomes — your next check shows the change.';
+          : 'Logged in Remedial Outcomes & Logs — your next check shows the change.';
 
   return (
     <View style={styles.root}>
@@ -233,11 +254,11 @@ export const TrackRunnerScreen = (): JSX.Element => {
         </Touchable>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.hTitle}>Catch-up track</Text>
-          {/* Uncapped: track titles run long ("Catch up: Accessing a Collection via
-              an Iterator +7 more") and the middle column is narrow beside the
-              progress bar + Notes, so any cap cut the title. The header grows
-              instead. */}
-          <Text style={styles.hSub}>{runner ? runner.title : `Track #${trackId}`}</Text>
+          {/* Long track titles (the topics joined by " & ") are capped at two lines
+              with an ellipsis so the header stays a fixed height (QA #4). */}
+          <Text style={styles.hSub} numberOfLines={2} ellipsizeMode="tail">
+            {runner ? runner.title : `Track #${trackId}`}
+          </Text>
         </View>
         {/* Track progress bar — like the web runner's top bar beside "Notes" (QA BUG_005). */}
         {runner && steps.length > 0 ? (
@@ -282,6 +303,15 @@ export const TrackRunnerScreen = (): JSX.Element => {
             contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 16, paddingBottom: 24 }}
             showsVerticalScrollIndicator={false}
           >
+            {trackExpired ? (
+              <View style={styles.pastDueBanner}>
+                <Icon.flag size={13} color={ST.danger} />
+                <Text style={styles.pastDueText}>
+                  Past due — view only. You can still read the material, but answers can’t be
+                  submitted.
+                </Text>
+              </View>
+            ) : null}
             <View style={styles.summaryRow}>
               <Ring
                 value={steps.length > 0 ? Math.round((completed / steps.length) * 100) : 0}
@@ -309,8 +339,10 @@ export const TrackRunnerScreen = (): JSX.Element => {
                 const KI = Icon[k.icon];
                 const stepDone = isDone(st);
                 // Sequence is enforced like the web runner: only done steps and the
-                // first open one are tappable.
-                const locked = !stepDone && i !== firstOpenIdx;
+                // first open one are tappable. EXCEPTION: a past-due (view-only) track
+                // unlocks every step so the student can still open each practice /
+                // checkpoint to review its questions & answers.
+                const locked = !trackExpired && !stepDone && i !== firstOpenIdx;
                 const last = i === steps.length - 1;
                 return (
                   <View key={st.id} style={styles.stepRow}>
@@ -371,7 +403,7 @@ export const TrackRunnerScreen = (): JSX.Element => {
                           {!locked ? (
                             <View style={styles.stepOpen}>
                               <Text style={[styles.stepOpenText, { color: k.tone.ink }]}>
-                                {stepDone ? 'Review' : 'Open'}
+                                {stepDone || trackExpired ? 'Review' : 'Open'}
                               </Text>
                               <Icon.arrowRight size={13} color={k.tone.solid} />
                             </View>
@@ -385,16 +417,20 @@ export const TrackRunnerScreen = (): JSX.Element => {
             </View>
           </ScrollView>
 
-          <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-            <PrimaryButton
-              label={allDone ? 'Finish & log outcome' : `${steps.length - completed} steps left`}
-              leftIcon="check"
-              tone={tone}
-              onPress={finish}
-              disabled={!allDone}
-              style={{ width: '100%' }}
-            />
-          </View>
+          {/* QA #4 — no finish CTA for an already-completed track; §3 — none while
+              past-due (the track is view-only, there's nothing to log). */}
+          {!isCompleted && !trackExpired ? (
+            <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+              <PrimaryButton
+                label={allDone ? 'Finish & log outcome' : `${steps.length - completed} steps left`}
+                leftIcon="check"
+                tone={tone}
+                onPress={finish}
+                disabled={!allDone}
+                style={{ width: '100%' }}
+              />
+            </View>
+          ) : null}
         </>
       )}
 
@@ -407,13 +443,16 @@ export const TrackRunnerScreen = (): JSX.Element => {
           index={active}
           total={steps.length}
           trackId={trackId}
-          readOnly={isDone(steps[active]!)}
+          // Review mode for a done step, OR §3 past-due: quiz steps become view-only
+          // (reads still submit — markStep stays 200 past the due date).
+          readOnly={isDone(steps[active]!) || (trackExpired && steps[active]!.kind !== 'read')}
           isLast={active === steps.length - 1}
           tone={tone}
           onBack={() => setActive(null)}
           // QA: reopening a completed step should move forward, not "back to track".
           onNext={() => setActive(active + 1 < steps.length ? active + 1 : null)}
           onFinish={finishStep}
+          onExpired={onExpired}
         />
       ) : null}
 
@@ -482,6 +521,7 @@ const StepDetail = ({
   onBack,
   onNext,
   onFinish,
+  onExpired,
 }: {
   step: RunnerStep;
   index: number;
@@ -493,6 +533,8 @@ const StepDetail = ({
   onBack: () => void;
   onNext: () => void;
   onFinish: (stepId: number, progress?: StepProgress) => void;
+  /** §3 — called when a submit returns 403 (due date passed): flip the track view-only. */
+  onExpired: () => void;
 }): JSX.Element => {
   const insets = useSafeAreaInsets();
   const k = TRACK_STEP_KINDS[step.kind] ?? READ_META;
@@ -505,7 +547,13 @@ const StepDetail = ({
         showToast(r.score_pct != null ? `Scored ${Math.round(r.score_pct)}% — saved` : doneToast);
         onFinish(step.id, r);
       })
-      .catch(alertError)
+      .catch((e) => {
+        if (isForbidden(e)) {
+          onExpired(); // due date passed mid-run → view-only, don't show a raw error
+          return;
+        }
+        alertError(e);
+      })
       .finally(hideLoader);
   };
 
@@ -545,6 +593,11 @@ const StepDetail = ({
         // local cache was cleared). Don't leave the student stuck on a 409 — accept
         // it as committed and move on rather than blocking navigation (BUG_011).
         if (isAlreadyAnswered(e)) return { correctOptionId: null, correct: false };
+        // §3 — the track's due date passed: flip to view-only instead of erroring.
+        if (isForbidden(e)) {
+          onExpired();
+          throw e;
+        }
         alertError(e);
         throw e; // network/other: keep the option unlocked so the student can retry
       });
@@ -596,7 +649,7 @@ const StepDetail = ({
       ? step.role === 'recheck'
         ? 'Finish checkpoint'
         : 'Save checkpoint & continue'
-      : 'Save practice & continue';
+      : 'Continue';
 
   const checkpointNote =
     step.role === 'baseline_diagnostic'
@@ -869,6 +922,23 @@ const styles = StyleSheet.create({
   },
   notesBtnText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold },
   tabLoading: { alignItems: 'center', justifyContent: 'center', paddingVertical: 60 },
+  pastDueBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: ST.dangerSoft,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    marginBottom: 14,
+  },
+  pastDueText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+    color: ST.danger,
+    fontFamily: FONTS.sansMedium,
+  },
   summaryRow: { flexDirection: 'row', alignItems: 'center', gap: 11, marginBottom: 16 },
   ringLabel: { fontSize: 11, fontFamily: FONTS.monoBold, color: T.ink },
   summaryTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },

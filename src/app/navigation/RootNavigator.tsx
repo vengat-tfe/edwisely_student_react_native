@@ -142,7 +142,9 @@ export const RootNavigator = (): JSX.Element => {
       onReady={syncStatusBar}
       onStateChange={syncStatusBar}
     >
-      <Stack.Navigator screenOptions={{ headerShown: false }}>
+      {/* GC_015 — disable the iOS left→right swipe-back gesture app-wide (module-to-module
+          level here; each module stack also sets gestureEnabled:false). */}
+      <Stack.Navigator screenOptions={{ headerShown: false, gestureEnabled: false }}>
         {screens.map((mod) => (
           // Dynamic registration: the route name is resolved at runtime from the
           // registry, so it cannot be a single literal key here.

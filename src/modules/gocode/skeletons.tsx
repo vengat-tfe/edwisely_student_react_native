@@ -109,58 +109,6 @@ export const GoCodeHomeSkeleton = (): JSX.Element => {
   );
 };
 
-// ── Explore (search + pills + difficulty rows + language grid) ─────────
-export const GoCodeExploreSkeleton = (): JSX.Element => {
-  const insets = useSafeAreaInsets();
-  return (
-    <ScrollView
-      contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 28, gap: 18 }}
-      showsVerticalScrollIndicator={false}
-    >
-      {/* Search box */}
-      <Skeleton color={BASE} width="100%" height={42} radius={11} />
-      {/* Filter pills row */}
-      <View style={styles.pillRow}>
-        {[60, 80, 78, 80, 76].map((w, i) => (
-          <Skeleton key={i} color={BASE} width={w} height={32} radius={999} />
-        ))}
-      </View>
-
-      {/* By difficulty — 3 rows */}
-      <View>
-        <SecHeadSk />
-        <View style={{ gap: 10 }}>
-          {[0, 1, 2].map((i) => (
-            <Card key={i}>
-              <View style={styles.spaceBetween}>
-                <Skeleton color={BASE} width="45%" height={16} />
-                <Skeleton color={BASE} width={48} height={20} radius={999} />
-              </View>
-              <Skeleton color={BASE} width="70%" height={12} style={styles.mt8} />
-              <Skeleton color={BASE} width="100%" height={6} radius={6} style={styles.mt10} />
-            </Card>
-          ))}
-        </View>
-      </View>
-
-      {/* By language — 2-col grid, 4 cards */}
-      <View>
-        <SecHeadSk />
-        <View style={styles.grid}>
-          {[0, 1, 2, 3].map((i) => (
-            <Card key={i} style={styles.gridCard}>
-              <Skeleton color={BASE} width={24} height={24} radius={6} />
-              <Skeleton color={BASE} width="70%" height={14} style={styles.mt8} />
-              <Skeleton color={BASE} width="50%" height={10} style={styles.mt6} />
-              <Skeleton color={BASE} width="100%" height={5} radius={5} style={styles.mt8} />
-            </Card>
-          ))}
-        </View>
-      </View>
-    </ScrollView>
-  );
-};
-
 // ── Leaderboard (hero + segmented + podium + you card + rankings) ──────
 export const LeaderboardSkeleton = (): JSX.Element => {
   const insets = useSafeAreaInsets();
@@ -349,8 +297,6 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   pillRow: { flexDirection: 'row', gap: 7, flexWrap: 'wrap' },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  gridCard: { width: '47.5%', padding: 12 },
   podium: { flexDirection: 'row', alignItems: 'flex-end', gap: 10 },
   podCol: { flex: 1, alignItems: 'center' },
   rankRow: {

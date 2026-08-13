@@ -53,6 +53,21 @@ export const Icon = {
       {s('M12 7v5l3 2', c, sw)}
     </>
   )),
+  // Open book — the web "Start practice" action.
+  book: make((c, sw) => (
+    <>
+      {s('M12 6.5C10.5 5.3 8.5 5 6 5H3v13h3c2.5 0 4.5.3 6 1.5', c, sw)}
+      {s('M12 6.5C13.5 5.3 15.5 5 18 5h3v13h-3c-2.5 0-4.5.3-6 1.5', c, sw)}
+      {s('M12 6.5V20', c, sw)}
+    </>
+  )),
+  // Pencil — the web "Notes" action.
+  pencil: make((c, sw) => (
+    <>
+      {s('M4 20h4L18.5 9.5a2.12 2.12 0 00-3-3L5 17v3z', c, sw)}
+      {s('M13.5 6.5l3 3', c, sw)}
+    </>
+  )),
 };
 
 export type IconName = keyof typeof Icon;

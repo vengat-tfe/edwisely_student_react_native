@@ -97,7 +97,7 @@ const GROUPS: NavGroup[] = [
     icon: Icon.bulb,
     items: [
       { label: 'Catch up tracks', icon: Icon.bulb, k: 'catchup' },
-      { label: 'Logs & outcomes', icon: Icon.target, k: 'outcomes' },
+      { label: 'Remedial Outcomes & Logs', icon: Icon.target, k: 'outcomes' },
     ],
   },
 ];

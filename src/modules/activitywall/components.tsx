@@ -413,9 +413,21 @@ interface TimeInfo {
 function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo | null {
   const start = parseDT(a.start);
   const end = parseDT(a.end);
+  // Both ends of the window, correctly tensed for whichever one this phase is calling with:
+  // an ongoing activity's start already happened ("Started") while its end hasn't ("Ends"); an
+  // upcoming activity's start AND end are both ahead ("Starts"/"Ends"); a closed one's start AND
+  // end are both behind ("Started"/"Ended"). Falls back to whichever single side is valid.
+  const range = (startWord: string, endWord: string): string | null =>
+    start && end
+      ? `${startWord} ${dayLabel(start)} ${timeLabel(start)} · ${endWord} ${dayLabel(end)} ${timeLabel(end)}`
+      : start
+        ? `${startWord} ${dayLabel(start)} · ${timeLabel(start)}`
+        : end
+          ? `${endWord} ${dayLabel(end)} · ${timeLabel(end)}`
+          : null;
   if (a.status === 'ongoing') {
     return {
-      text: end ? `Open · closes ${dayLabel(end)} · ${timeLabel(end)}` : 'Open now',
+      text: range('Started', 'Ends') ?? 'Open now',
       fg: ST.warning,
       bg: ST.warningSoft,
       pulse: true,
@@ -423,47 +435,27 @@ function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo
     };
   }
   if (a.status === 'upcoming' && start) {
-    const sameDay = !!end && startOfDay(start) === startOfDay(end);
     return {
-      // Same day → the day once + a time range ("Today · 22:00–22:30"). Spanning days → each end
-      // labelled ("Fri 09:00 → Sat 00:30"). No end → just the start ("Starts Today · 22:00").
-      text: !end
-        ? `Starts ${schedDay(start)} · ${time24(start)}`
-        : sameDay
-          ? `${schedDay(start)} · ${time24(start)}–${time24(end)}`
-          : `${schedDay(start)} ${time24(start)} → ${schedDay(end)} ${time24(end)}`,
+      text: range('Starts', 'Ends') ?? `Starts ${schedDay(start)} · ${time24(start)}`,
       fg: tone.ink,
       bg: tone.soft,
       label: 'Scheduled',
     };
   }
   if (end && (a.status === 'awaiting_results' || a.status === 'completed')) {
-    // No eyebrow label — a single line like web (the "ENDED" header read as "two ended").
-    // Relative day words ("Today"/"Yesterday") read lower-case in the "closes/ended" clause.
-    const rel = (dt: Date): string => {
-      const l = dayLabel(dt);
-      return l === 'Today' || l === 'Yesterday' || l === 'Tomorrow' ? l.toLowerCase() : l;
-    };
-    // Case Studies show the full window ("Starts … · closes …") with NO score, matching web. The
-    // mobile card is narrower than the web, so the verbose "…at…today at…" wrapped to two lines —
-    // drop the "at" and the repeated day (shown once) to keep it on ONE line. Spanning days still
-    // label the close day.
     if (a.featureId === 34 && start) {
-      const sameDay = startOfDay(start) === startOfDay(end);
       return {
-        text: sameDay
-          ? `Starts ${dayLabel(start)} ${time24(start)} · closes ${time24(end)}`
-          : `Starts ${dayLabel(start)} ${time24(start)} · closes ${rel(end)} ${time24(end)}`,
+        text: range('Started', 'Ended') ?? '',
         fg: T.muted,
         bg: T.surfaceAlt,
         label: '',
       };
     }
-    // Other assessments — WHEN it closed, plus the score once graded AND results are released.
+    // Other assessments — WHEN it started/closed, plus the score once graded AND released.
     const pct = a.graded && a.resultsReleased ? a.scorePercentage : null;
     const scored = pct != null ? ` · scored ${Math.round(pct)}%` : '';
     return {
-      text: `Ended ${rel(end)} at ${time24(end)}${scored}`,
+      text: `${range('Started', 'Ended') ?? ''}${scored}`,
       fg: T.muted,
       bg: T.surfaceAlt,
       label: '',
@@ -506,9 +498,13 @@ export function FacultyActivity({
   const pillLabel = a.statusPillDisplay ?? '';
   const missed = pill === 'missed';
   const rail = railFor(pill);
-  // No "add to planner" (+) once submitted, or for a done/closed activity.
-  const canPlan = !a.submitted && (a.status === 'ongoing' || a.status === 'upcoming');
   const time = timeInfo(a, tone);
+  // Announcement (feature 26) timestamp shown next to the faculty name — the notification's start_time.
+  const announceTime = ((): string | null => {
+    if (a.featureId !== 26) return null;
+    const d = parseDT(a.start);
+    return d ? `${dayLabel(d)}, ${timeLabel(d)}` : null;
+  })();
   const ring = pill === 'not_started' || pill === 'in_progress' ? ST.warning : null;
   const showStatus = pill != null;
 
@@ -521,20 +517,50 @@ export function FacultyActivity({
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, [csWindow]);
-  const csTime = ((): string | null => {
+  const csInfo = ((): TimeInfo | null => {
     if (!csWindow) return null;
     const ss = parseDT(a.selectionStart);
     const se = parseDT(a.selectionEnd);
     const st = parseDT(a.start);
     if (!ss || !se) return null;
-    if (nowMs < ss.getTime()) return `Selection opens ${schedDay(ss)} · ${time24(ss)}`;
-    if (nowMs < se.getTime()) return `Selection ends ${schedDay(se)} · ${time24(se)}`;
-    if (st && nowMs < st.getTime()) return `Starts ${schedDay(st)} · ${time24(st)}`;
+    // IOS_012: until the current time crosses the selection END, show the FULL window
+    // ("Selection Starts … · Ends …") — matching web + the "Open now" range format, rather
+    // than only one side. Before the window OPENS the card reads "Upcoming"; once it's open
+    // the selection is live ("Open now", pulsing).
+    if (nowMs < se.getTime()) {
+      const beforeOpen = nowMs < ss.getTime();
+      return {
+        text: `Selection Starts ${schedDay(ss)} · ${time24(ss)} · Selection Ends ${schedDay(se)} · ${time24(se)}`,
+        label: beforeOpen ? 'Upcoming' : 'Open now',
+        fg: beforeOpen ? tone.ink : ST.warning,
+        bg: beforeOpen ? tone.soft : ST.warningSoft,
+        pulse: !beforeOpen,
+      };
+    }
+    // Selection closed but the case study hasn't started yet → count down to its start.
+    if (st && nowMs < st.getTime())
+      return {
+        text: `Starts ${schedDay(st)} · ${time24(st)}`,
+        label: 'Upcoming',
+        fg: tone.ink,
+        bg: tone.soft,
+        pulse: false,
+      };
     return null;
   })();
-  const displayTime = csTime
-    ? { text: csTime, label: 'Scheduled', fg: tone.ink, bg: tone.soft, pulse: false }
-    : time;
+  const displayTime = csInfo ?? time;
+
+  // IOS-021/IOS-027: a Case Study (34) that's ONGOING with its groups not yet allocated means the
+  // faculty is still forming groups → show a "Groups are forming" chip and hide the Start +
+  // add-to-planner actions. Guard on the selection window still being open: while students can
+  // still pick a case (now < selectionEnd) the picker/Start must stay, not the forming chip.
+  const selEndMs = a.selectionEnd ? (parseDT(a.selectionEnd)?.getTime() ?? null) : null;
+  const selectionOpen = selEndMs != null && nowMs < selEndMs;
+  const groupsForming =
+    a.featureId === 34 && a.status === 'ongoing' && !a.allGroupsAllocated && !selectionOpen;
+  // No "add to planner" (+) once submitted, for a done/closed activity, or while forming.
+  const canPlan =
+    !a.submitted && !groupsForming && (a.status === 'ongoing' || a.status === 'upcoming');
 
   // ── Button (API doc §2). Live (2/10) relabels Start/Resume → "Join" client-side. ──
   const bp = a.buttonPhase;
@@ -584,6 +610,14 @@ export function FacultyActivity({
                 · {a.course}
               </Text>
             ) : null}
+            {/* Announcement IMPORTANT badge sits INLINE on the eyebrow line (right-aligned) so the
+                title below can use the full card width instead of being blocked by a right column. */}
+            {a.featureId === 26 && isImportant(a.priority) ? (
+              <View style={[styles.importantBadge, { marginLeft: 'auto' }]}>
+                <View style={styles.importantDot} />
+                <Text style={styles.importantText}>IMPORTANT</Text>
+              </View>
+            ) : null}
           </View>
           <Text style={[styles.title, missed ? { color: T.muted } : null]}>{a.title}</Text>
           {/* Announcement body under the title, when the backend sends one. */}
@@ -613,16 +647,9 @@ export function FacultyActivity({
             </View>
           ) : null}
         </View>
-        {a.featureId === 26 ? (
-          // High-priority announcements get the IMPORTANT badge; the "Completed" lifecycle pill is
-          // never meaningful for a notification, so it's not shown.
-          isImportant(a.priority) ? (
-            <View style={styles.importantBadge}>
-              <View style={styles.importantDot} />
-              <Text style={styles.importantText}>IMPORTANT</Text>
-            </View>
-          ) : null
-        ) : showStatus && pill ? (
+        {/* Announcements show IMPORTANT inline on the eyebrow line (above) so the title spans full
+            width; the top-right slot is only the server status pill for non-announcement activities. */}
+        {a.featureId !== 26 && showStatus && pill ? (
           // Top-right pill — driven entirely by the server's student_status_pill (API doc §1).
           <StatusPill pill={pill} label={pillLabel} />
         ) : null}
@@ -645,6 +672,13 @@ export function FacultyActivity({
         </View>
       ) : null}
 
+      {/* IOS-021/IOS-027: "Groups are forming" status shown directly on the card (no Review tap). */}
+      {groupsForming ? (
+        <View style={styles.formingChip}>
+          <Text style={styles.formingChipText}>Groups are forming</Text>
+        </View>
+      ) : null}
+
       {/* meta + actions */}
       <View style={styles.metaRow}>
         <View style={styles.metaLeft}>
@@ -654,11 +688,12 @@ export function FacultyActivity({
             <Icon.user size={11} color={T.mutedSoft} />
             <Text style={styles.fromText} numberOfLines={1}>
               {a.from}
+              {announceTime ? ` · ${announceTime}` : ''}
             </Text>
           </View>
         </View>
         <View style={styles.actions}>
-          {canPlan ? (
+          {groupsForming ? null : canPlan ? (
             added ? (
               <View style={styles.addedPill}>
                 <Icon.check size={15} color={ST.success} />
@@ -669,7 +704,7 @@ export function FacultyActivity({
               </Touchable>
             )
           ) : null}
-          {a.featureId === 26 ? (
+          {groupsForming ? null : a.featureId === 26 ? (
             // Announcements: "Read" opens the full-view popup (title + description) and marks it
             // seen. After reading it's a muted "Read ✓" that still re-opens the popup.
             a.isRead ? (
@@ -903,6 +938,7 @@ const styles = StyleSheet.create({
   },
   announceBody: {
     fontSize: 12,
+    fontFamily: FONTS.sans,
     color: T.muted,
     marginTop: 4,
     lineHeight: lh(12, 1.4),
@@ -947,7 +983,7 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.4,
   },
-  courseText: { flexShrink: 1, fontSize: 10.5, color: T.mutedSoft },
+  courseText: { flexShrink: 1, fontSize: 10.5, fontFamily: FONTS.sans, color: T.mutedSoft },
   title: {
     fontSize: 13.5,
     fontFamily: FONTS.sansSemibold,
@@ -973,7 +1009,17 @@ const styles = StyleSheet.create({
     letterSpacing: 0.6,
     opacity: 0.85,
   },
-  timeText: { fontSize: 13.5, fontFamily: FONTS.monoBold, lineHeight: lh(13.5, 1.2), marginTop: 1 },
+  timeText: { fontSize: 12, fontFamily: FONTS.monoBold, lineHeight: lh(12, 1.2), marginTop: 1 },
+
+  /* IOS-021/IOS-027: "Groups are forming" status chip */
+  formingChip: {
+    alignSelf: 'flex-start',
+    borderRadius: 7,
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    backgroundColor: T.surfaceAlt,
+  },
+  formingChipText: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: T.muted },
 
   /* meta + actions */
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
@@ -986,7 +1032,7 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   fromWrap: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1, minWidth: 0 },
-  fromText: { fontSize: 10.5, color: T.mutedSoft, flexShrink: 1 },
+  fromText: { fontSize: 10.5, fontFamily: FONTS.sans, color: T.mutedSoft, flexShrink: 1 },
   actions: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 7 },
   addedPill: {
     width: 32,

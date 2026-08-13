@@ -68,7 +68,10 @@ const audioUrlCache = new Map<string, string>();
 const READ_DWELL_SECS = 1.5;
 
 type DeckViewerProps = {
-  topics: UnitTopic[];
+  // syllabusName: the deck grid card's title (matches web) — carried on each topic by
+  // unitTopics() in CourseDetailScreen.tsx, kept here as an extension so the viewer's own
+  // header stays consistent with the card the student just tapped.
+  topics: (UnitTopic & { syllabusName: string })[];
   deckIndex: number;
   /** Resume pointer — opens this card of the initial deck when present. */
   startCardId?: number | null;
@@ -144,7 +147,10 @@ export const DeckViewer = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fire once per new player/url
   }, [audioUrl, player]);
 
-  const topicName = list[di]?.topic_name ?? '';
+  // The deck header matches the grid card's title (syllabus_name, web parity) — NOT
+  // topic_name, which the numbered chapter list below still uses to distinguish sub-topics
+  // bundled under one deck.
+  const topicName = list[di]?.syllabusName ?? '';
   const cards = orderedCards(list[di]);
   const c = cards[i];
   const atFirst = i === 0;
@@ -403,7 +409,7 @@ export const DeckViewer = ({
               return (
                 <Touchable
                   key={t.topic_id}
-                  accessibilityLabel={t.topic_name}
+                  accessibilityLabel={t.syllabusName}
                   onPress={() => openDeck(k)}
                   style={[
                     styles.switchChip,
@@ -419,7 +425,7 @@ export const DeckViewer = ({
                     style={[styles.switchText, { color: on ? inkOn(tone.solid) : '#fff' }]}
                     numberOfLines={1}
                   >
-                    {k + 1}. {t.topic_name}
+                    {k + 1}. {t.syllabusName}
                   </Text>
                 </Touchable>
               );

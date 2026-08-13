@@ -7,12 +7,15 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader } from '@core/components';
+import { useAppSelector } from '@store/hooks';
 
 import { PageHeader, Segmented } from '../components';
 import { DarkCodeEditor } from '../DarkCode';
 import { Icon } from '../Icons';
-import { useReferenceSolution } from '../hooks/useGoCode';
+import { useQuestionDetails, useReferenceSolution } from '../hooks/useGoCode';
+import { selectGoCodeState } from '../store/slice';
 import { FONTS, T, TONE } from '../theme';
+import { resolveLanguage } from '../utils';
 import type { GoCodeStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
@@ -37,17 +40,34 @@ export const SolutionScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Rt>();
   const { data, isLoading } = useReferenceSolution(params.categoryLevelId, params.questionId);
+  const details = useQuestionDetails(params.categoryLevelId, params.questionId);
+  const { draftByQuestion, languageByQuestion } = useAppSelector(selectGoCodeState);
   const [tab, setTab] = useState<Tab>('reference');
 
   const ref = data?.reference_solution;
   const sub = data?.submitted_solution;
   const isRef = tab === 'reference';
-  const source = isRef ? ref?.source : sub?.source;
-  // Both tabs are the same question → same language; derive one label for the filename.
-  const lang = ref?.language ?? sub?.compiler_name?.split(/[\s\d.]+/)[0] ?? '';
+
+  // GC_009 / GC_021 — the "Submitted Solution" tab must show what the student ACTUALLY
+  // submitted, not the server's stored copy. This screen is only ever reached right after
+  // a submit (SubmitSuccess → "See solution"), so the editor draft + the language they
+  // coded in ARE that submission — and the client always has them. The server's
+  // `submitted_solution` is unreliable here: it's empty on a compile error (GC_009 → blank
+  // tab) and returns the last ACCEPTED solution, i.e. the wrong language, instead of the
+  // latest submission (GC_021). Prefer the client-known values; fall back to the server
+  // copy only if the draft is somehow gone.
+  const myDraft = draftByQuestion[params.questionId];
+  const mySource = myDraft && myDraft.trim().length > 0 ? myDraft : undefined;
+  const myLang = resolveLanguage(details.data, languageByQuestion[params.questionId])?.language;
+  const submittedSource = mySource ?? sub?.source;
+  const submittedLang = myLang ?? sub?.compiler_name?.split(/[\s\d.]+/)[0] ?? '';
+
+  const source = isRef ? ref?.source : submittedSource;
+  // Filename/label language per tab (reference vs. the student's submission).
+  const lang = isRef ? (ref?.language ?? '') : submittedLang;
   const footer = isRef
     ? (ref?.language ?? 'reference').toUpperCase()
-    : [sub?.compiler_name, sub?.compiler_version_name].filter(Boolean).join(' · ') || 'SUBMITTED';
+    : (submittedLang || 'submitted').toUpperCase();
 
   return (
     <View style={styles.fill}>

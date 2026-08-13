@@ -12,7 +12,7 @@ const Stack = createNativeStackNavigator<PracticeTestsStackParamList>();
 
 export const PracticeTestsNavigator = (): JSX.Element => (
   // Full-screen flow (no native header — each screen draws its own header).
-  <Stack.Navigator screenOptions={{ headerShown: false }}>
+  <Stack.Navigator screenOptions={{ headerShown: false, gestureEnabled: false }}>
     <Stack.Screen name="PracticeHome" component={PracticeHomeScreen} />
     <Stack.Screen name="SubjectPicker" component={SubjectPickerScreen} />
     <Stack.Screen name="TopicPicker" component={TopicPickerScreen} />

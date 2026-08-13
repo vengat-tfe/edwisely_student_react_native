@@ -140,6 +140,12 @@ export const CASE_STUDY: CaseStudyData = {
             'Priya R.': [31, 79, 86, 86],
             'Arjun K.': [34, 88, 93, 90],
           },
+          contributionLabels: [
+            'Participation Frequency',
+            'Content Quality',
+            'Role Effectiveness',
+            'Collaboration Skills',
+          ],
         },
       },
     },

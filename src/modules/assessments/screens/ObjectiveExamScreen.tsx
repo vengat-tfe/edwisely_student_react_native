@@ -734,7 +734,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   useEffect(() => {
     const parent = navigation.getParent();
     parent?.setOptions({ gestureEnabled: false });
-    return () => parent?.setOptions({ gestureEnabled: true });
+    // GC_015 — swipe-back is disabled app-wide, so leave the parent's gesture OFF on unmount
+    // (don't restore it to true).
+    return () => parent?.setOptions({ gestureEnabled: false });
   }, [navigation]);
 
   // Disarm the tab-switch grace for the initial kiosk-engage pin prompt on mount (Android). The

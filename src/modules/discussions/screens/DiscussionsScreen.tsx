@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -17,8 +17,8 @@ import { ChannelRow } from '../components/ChannelRow';
 import { PageHeader } from '../components/common';
 import { Icon } from '../Icons';
 import { GROUP_ORDER, KIND_META } from '../constants';
-import { invalidateChannels, useChannels } from '../hooks/useDiscussions';
-import { DISCUSSIONS_FEATURE_ID } from '../services/discussionsApi';
+import { discussionsKeys, invalidateChannels, useChannels } from '../hooks/useDiscussions';
+import { DISCUSSIONS_FEATURE_ID, discussionsApi } from '../services/discussionsApi';
 import { FONTS, PRIMARY, T } from '../theme';
 import type { DiscussionsStackParamList } from '../types';
 
@@ -42,6 +42,18 @@ export const DiscussionsScreen = (): JSX.Element => {
 
   const [query, setQuery] = useState('');
 
+  // DSC_049: navigating away from the list resets any altered state (the search text)
+  // back to default, so re-entering the screen starts clean instead of retaining the
+  // previously typed search.
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        setQuery('');
+      },
+      [],
+    ),
+  );
+
   const channelsQ = useChannels('all', '');
   const channels = channelsQ.data ?? [];
 
@@ -49,6 +61,22 @@ export const DiscussionsScreen = (): JSX.Element => {
   const applyFeed = useCallback(
     (e: RealtimeEnvelope) => {
       if (FEED_TYPES.has(e.type)) invalidateChannels(qc);
+    },
+    [qc],
+  );
+
+  // DSC_046: kick off the channel's latest-messages fetch the moment its row is tapped, so
+  // the network round-trip overlaps the push transition instead of only starting once the
+  // thread mounts. By the time the thread settles the fresh page is usually already in the
+  // cache, so messages received while away no longer "pop in" a beat later. The thread's
+  // own `refetchOnMount` de-dupes onto this in-flight request rather than firing a 2nd one.
+  const prefetchThread = useCallback(
+    (channelId: number) => {
+      void qc.prefetchQuery({
+        queryKey: discussionsKeys.messages(channelId),
+        queryFn: () => discussionsApi.getMessages({ channelId }),
+        staleTime: 0,
+      });
     },
     [qc],
   );
@@ -99,6 +127,8 @@ export const DiscussionsScreen = (): JSX.Element => {
             <TextInput
               value={query}
               onChangeText={setQuery}
+              // DSC_047: cap the search input at 20 characters.
+              maxLength={20}
               placeholder={t('discussions.searchChannels')}
               placeholderTextColor={T.mutedSoft}
               style={styles.searchInput}
@@ -127,12 +157,13 @@ export const DiscussionsScreen = (): JSX.Element => {
                       <ChannelRow
                         key={c.id}
                         channel={c}
-                        onPress={() =>
+                        onPress={() => {
+                          prefetchThread(c.id); // DSC_046: warm the cache during the transition
                           navigation.navigate('DiscussionThread', {
                             channelId: c.id,
                             channelName: c.name,
-                          })
-                        }
+                          });
+                        }}
                       />
                     ))}
                   </View>
