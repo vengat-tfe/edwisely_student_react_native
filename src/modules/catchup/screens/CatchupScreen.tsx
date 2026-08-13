@@ -139,9 +139,8 @@ const TrackCard = ({
                 : { color: C.orange.ink, backgroundColor: C.orange.soft },
             ]}
           >
-            {track.source === 'faculty' ? 'Faculty' : 'Self'}
+            {track.source === 'faculty' ? 'From Faculty' : 'Self'}
           </Text>
-          <Text style={styles.trackShape}>{track.shape.replace(/-/g, ' ')}</Text>
           {statusMeta ? (
             <Text
               style={[
@@ -232,15 +231,12 @@ const TrackCard = ({
 const HighlightSection = ({
   label,
   color,
-  icon,
   items,
 }: {
   label: string;
   color: string;
-  icon: 'check' | 'sparkles';
   items: InsightHighlight[];
 }): JSX.Element => {
-  const RowIcon = Icon[icon];
   const shown = items.slice(0, 6);
   return (
     <View style={styles.strengthsWrap}>
@@ -249,15 +245,29 @@ const HighlightSection = ({
         <Text style={styles.sectionCount}>{items.length}</Text>
       </View>
       {items.length === 0 ? <Text style={styles.sectionEmpty}>Nothing here right now.</Text> : null}
-      {shown.map((h, hi) => (
-        <View key={`${h.topic.code}-${hi}`} style={styles.strengthRow}>
-          <RowIcon size={12} color={color} />
-          <Text style={styles.strengthText}>
-            {h.topic.name} — {h.headline}
-            {h.mastery != null ? ` · ${Math.round(h.mastery)}%` : ''}
-          </Text>
-        </View>
-      ))}
+      {/* Web parity (#5): highlight the topic TITLE (bold ink), headline as a sub-line, and
+          the mastery as a coloured pill — mirroring the Focus-areas item layout above,
+          instead of one flat "name — headline · %" muted string. */}
+      <View style={{ gap: 9 }}>
+        {shown.map((h, hi) => {
+          const m = h.mastery != null ? Math.round(h.mastery) : null;
+          return (
+            <View key={`${h.topic.code}-${hi}`} style={styles.focusItem}>
+              <View style={styles.focusItemHead}>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.focusTopic}>{h.topic.name}</Text>
+                </View>
+                {m != null ? (
+                  <Text style={[styles.masteryPill, { color, backgroundColor: `${color}14` }]}>
+                    {m}% MASTERY
+                  </Text>
+                ) : null}
+              </View>
+              <Text style={styles.signalText}>{h.headline}</Text>
+            </View>
+          );
+        })}
+      </View>
       {items.length > shown.length ? (
         <Text style={styles.moreText}>+{items.length - shown.length} more topics</Text>
       ) : null}
@@ -294,7 +304,29 @@ export const CatchupScreen = (): JSX.Element => {
   // SC-046 note: the runner's finalize path already invalidates this key (TrackRunnerScreen
   // finishStep/completeTrack), so returning to this tab refetches and the card progress updates.
   const tracksQ = useTracks(sub === 'tracks');
-  const activeTracks = tracksQ.data?.active ?? [];
+  // Order the ACTIVE list by due date: upcoming (not past due) first, soonest deadline at the
+  // top; past-due tracks (the "Past due" label ⇔ `expired`) sink below, most-recent first.
+  // `due_at` is a 'YYYY-MM-DD HH:MM:SS' string (space→'T' for iOS Date.parse); no-due-date
+  // self-practice tracks fall to the end of their group.
+  const activeTracks = useMemo(() => {
+    const list = tracksQ.data?.active ?? [];
+    const dueMs = (s?: string | null): number | null => {
+      if (!s) return null;
+      const t = Date.parse(s.replace(' ', 'T'));
+      return Number.isNaN(t) ? null : t;
+    };
+    return [...list].sort((a, b) => {
+      const aPast = !!a.expired;
+      const bPast = !!b.expired;
+      if (aPast !== bPast) return aPast ? 1 : -1; // upcoming before past due
+      const am = dueMs(a.due_at);
+      const bm = dueMs(b.due_at);
+      if (am == null && bm == null) return 0;
+      if (am == null) return 1; // no due date → end of its group
+      if (bm == null) return -1;
+      return aPast ? bm - am : am - bm; // upcoming: soonest first · past due: most recent first
+    });
+  }, [tracksQ.data?.active]);
   const completedTracks = tracksQ.data?.completed ?? [];
 
   // Subjects (GET /getCourses) — the Course-insights tab only. It is the sole source
@@ -355,6 +387,34 @@ export const CatchupScreen = (): JSX.Element => {
   }, [paramCsm]);
   const selSubject = subjects.find((s) => s.csm === selCsm) ?? null;
   const insightsQ = useCourseInsights(selCsm, sub === 'insights');
+
+  // Default the Course-insights subject to the FIRST one (e.g. Java Programming) when the
+  // user arrives WITHOUT a flow jump and nothing valid is cached — so this tab always lands
+  // on a subject instead of the "Pick a subject" empty state. A cached/valid choice is kept
+  // (survives leaving + returning); a flow param (paramCsm) always wins and is handled above.
+  useEffect(() => {
+    if (paramCsm != null || subjects.length === 0) return;
+    const valid = selCsm != null && subjects.some((s) => s.csm === selCsm);
+    if (!valid) setSelCsm(subjects[0]!.csm);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subjects.length, selCsm, paramCsm]);
+
+  // Keep the selected chip in view: on a flow jump the chosen subject can be off-screen in
+  // the horizontal chip bar, so scroll it into focus. `chipX` is filled by each chip's
+  // onLayout; the effect handles later selection changes, and the onLayout handles the first
+  // mount (which runs before layout, so `chipX` is still empty when the effect first fires).
+  const chipScrollRef = useRef<ScrollView>(null);
+  const chipX = useRef<Record<number, number>>({});
+  const chipScrolled = useRef(false);
+  const scrollChipIntoView = (csm: number | null): void => {
+    const idx = subjects.findIndex((s) => s.csm === csm);
+    const x = idx >= 0 ? chipX.current[idx] : undefined;
+    if (x != null) chipScrollRef.current?.scrollTo({ x: Math.max(0, x - 16), animated: true });
+  };
+  useEffect(() => {
+    scrollChipIntoView(selCsm);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selCsm, subjects.length]);
 
   const openTrack = (trackId: number, expired?: boolean): void =>
     navigation.navigate('TrackRunner', { trackId, expired });
@@ -627,6 +687,7 @@ export const CatchupScreen = (): JSX.Element => {
               <>
                 {/* Course chips — pick one to fetch its insights (web-app flow). */}
                 <ScrollView
+                  ref={chipScrollRef}
                   horizontal
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.chipRow}
@@ -634,30 +695,42 @@ export const CatchupScreen = (): JSX.Element => {
                   {subjects.map((s, si) => {
                     const on = selCsm === s.csm;
                     return (
-                      <Touchable
-                        // csm can repeat across sections → combine with index for a unique key.
+                      // Wrapper carries onLayout (Touchable forwards neither ref nor onLayout)
+                      // so we can scroll the selected chip into view. csm can repeat across
+                      // sections → combine with index for a unique key.
+                      <View
                         key={`${s.csm}-${si}`}
-                        accessibilityLabel={s.name}
-                        onPress={() => setSelCsm(s.csm)}
-                        style={[
-                          styles.courseChip,
-                          {
-                            borderColor: on ? C.orange.solid : T.line,
-                            backgroundColor: on ? C.orange.soft : T.surface,
-                          },
-                        ]}
+                        onLayout={(e) => {
+                          chipX.current[si] = e.nativeEvent.layout.x;
+                          if (selCsm === s.csm && !chipScrolled.current) {
+                            chipScrolled.current = true;
+                            scrollChipIntoView(s.csm);
+                          }
+                        }}
                       >
-                        <View style={styles.chipDot} />
-                        <Text
+                        <Touchable
+                          accessibilityLabel={s.name}
+                          onPress={() => setSelCsm(s.csm)}
                           style={[
-                            styles.chipText,
-                            on ? { color: C.orange.ink, fontFamily: FONTS.sansSemibold } : null,
+                            styles.courseChip,
+                            {
+                              borderColor: on ? C.orange.solid : T.line,
+                              backgroundColor: on ? C.orange.soft : T.surface,
+                            },
                           ]}
-                          numberOfLines={1}
                         >
-                          {s.name}
-                        </Text>
-                      </Touchable>
+                          <View style={styles.chipDot} />
+                          <Text
+                            style={[
+                              styles.chipText,
+                              on ? { color: C.orange.ink, fontFamily: FONTS.sansSemibold } : null,
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {s.name}
+                          </Text>
+                        </Touchable>
+                      </View>
                     );
                   })}
                 </ScrollView>
@@ -687,50 +760,44 @@ export const CatchupScreen = (): JSX.Element => {
                     const onTrack = data.focus_areas.length === 0;
                     const headline = data.headline?.trim();
                     return (
-                      <View style={styles.focusCard}>
-                        <View style={styles.focusHead}>
-                          {code ? <Text style={styles.focusCode}>{code}</Text> : null}
-                          <Text style={styles.focusCourse}>{name}</Text>
-                          {!onTrack ? <Text style={styles.attnBadge}>Attention</Text> : null}
-                        </View>
-                        {/* An on-track subject comes back with an empty headline; an
+                      <View style={styles.insightsWrap}>
+                        {/* Header card — subject + headline + subject-level actions (#5). */}
+                        <View style={styles.focusCard}>
+                          <View style={styles.focusHead}>
+                            {code ? <Text style={styles.focusCode}>{code}</Text> : null}
+                            <Text style={styles.focusCourse}>{name}</Text>
+                            {!onTrack ? <Text style={styles.attnBadge}>Attention</Text> : null}
+                          </View>
+                          {/* An on-track subject comes back with an empty headline; an
                             empty <Text> still takes a line + margin, which read as a
                             stray gap above "Open subject". Render it only when set. */}
-                        {headline ? <Text style={styles.focusHeadline}>{headline}</Text> : null}
-                        {/* Web parity: open the subject's course page (BUG_008). */}
-                        <Touchable
-                          accessibilityLabel="Open subject"
-                          onPress={() => openSubject(selSubject)}
-                          // Without a headline the title sits right on the button —
-                          // restore a little breathing room.
-                          style={[styles.openSubjectBtn, headline ? null : { marginTop: 8 }]}
-                        >
-                          <Icon.book size={13} color={C.orange.ink} />
-                          <Text style={styles.openSubjectText}>Open subject</Text>
-                          <Icon.arrowRight size={12} color={C.orange.ink} />
-                        </Touchable>
-                        {/* Web parity: pick your own topics for this subject — the same
+                          {headline ? <Text style={styles.focusHeadline}>{headline}</Text> : null}
+                          {/* Web parity: open the subject's course page (BUG_008). */}
+                          <Touchable
+                            accessibilityLabel="Open subject"
+                            onPress={() => openSubject(selSubject)}
+                            // Without a headline the title sits right on the button —
+                            // restore a little breathing room.
+                            style={[styles.openSubjectBtn, headline ? null : { marginTop: 8 }]}
+                          >
+                            <Icon.book size={13} color={C.orange.ink} />
+                            <Text style={styles.openSubjectText}>Open subject</Text>
+                            <Icon.arrowRight size={12} color={C.orange.ink} />
+                          </Touchable>
+                          {/* Web parity: pick your own topics for this subject — the same
                             picker sheet as "Start a catch-up", opened on the topic step. */}
-                        <Touchable
-                          accessibilityLabel="Choose topics to practice"
-                          onPress={() => openPickerForSubject(selSubject.csm, name)}
-                          style={styles.openSubjectBtn}
-                        >
-                          <Icon.plus size={13} color={C.orange.ink} />
-                          <Text style={styles.openSubjectText}>Choose topics to practice</Text>
-                        </Touchable>
-                        {onTrack ? (
-                          <View style={styles.noteRow}>
-                            <Icon.check size={14} color={ST.success} />
-                            <Text style={styles.noteText}>
-                              {'Nothing here right now — keep going.'}
-                            </Text>
-                          </View>
-                        ) : (
-                          <>
-                            {/* Web-app action: one track over every focus area (action_all).
-                                Resume-aware — the label arrives as "Resume catch-up" when
-                                a live track already covers these topics. */}
+                          <Touchable
+                            accessibilityLabel="Choose topics to practice"
+                            onPress={() => openPickerForSubject(selSubject.csm, name)}
+                            style={styles.openSubjectBtn}
+                          >
+                            <Icon.plus size={13} color={C.orange.ink} />
+                            <Text style={styles.openSubjectText}>Choose topics to practice</Text>
+                          </Touchable>
+                          {!onTrack ? (
+                            /* Web-app action: one track over every focus area (action_all).
+                             Resume-aware — label arrives as "Resume catch-up" when a live
+                             track already covers these topics. */
                             <PrimaryButton
                               label={data.action_all?.label ?? 'Start practice on all focus areas'}
                               leftIcon="zap"
@@ -745,14 +812,22 @@ export const CatchupScreen = (): JSX.Element => {
                               fontSize={12}
                               style={{
                                 alignSelf: 'flex-start',
-                                marginBottom: 12,
+                                marginTop: 12,
                                 paddingHorizontal: 13,
                               }}
                             />
-                            <View style={styles.focusLabelRow}>
-                              <Text style={styles.focusLabel}>Focus areas</Text>
-                              <Text style={styles.sectionCount}>{data.focus_areas.length}</Text>
-                            </View>
+                          ) : null}
+                        </View>
+
+                        {/* Focus areas — its own tile (#5); empty state matches the web. */}
+                        <View style={styles.focusCard}>
+                          <View style={styles.focusLabelRow}>
+                            <Text style={styles.focusLabel}>Focus areas</Text>
+                            <Text style={styles.sectionCount}>{data.focus_areas.length}</Text>
+                          </View>
+                          {data.focus_areas.length === 0 ? (
+                            <Text style={styles.sectionEmpty}>Nothing here right now.</Text>
+                          ) : (
                             <View style={{ gap: 9 }}>
                               {data.focus_areas.map((f, fi) => {
                                 const sev = Math.round(f.evidence?.mastery ?? 0);
@@ -800,20 +875,24 @@ export const CatchupScreen = (): JSX.Element => {
                                 );
                               })}
                             </View>
-                          </>
-                        )}
-                        <HighlightSection
-                          label="Strengths"
-                          color={ST.success}
-                          icon="check"
-                          items={data.strengths}
-                        />
-                        <HighlightSection
-                          label="Opportunities"
-                          color={C.teal.ink}
-                          icon="sparkles"
-                          items={data.opportunities}
-                        />
+                          )}
+                        </View>
+
+                        {/* Strengths & Opportunities — each its own tile (#5). */}
+                        <View style={styles.focusCard}>
+                          <HighlightSection
+                            label="Strengths"
+                            color={ST.success}
+                            items={data.strengths}
+                          />
+                        </View>
+                        <View style={styles.focusCard}>
+                          <HighlightSection
+                            label="Opportunities"
+                            color={C.teal.ink}
+                            items={data.opportunities}
+                          />
+                        </View>
                         {/* No "Watch outs" section — the backend has deferred that signal
                             (`watch_outs` is always []) and the web app doesn't render it. */}
                       </View>
@@ -1157,6 +1236,8 @@ const styles = StyleSheet.create({
     marginTop: 7,
     maxWidth: 300,
   },
+  // Course-insights sections stack as separate bordered tiles (#5) with an even gap.
+  insightsWrap: { gap: 12 },
   focusCard: {
     backgroundColor: T.surface,
     borderWidth: 1,
@@ -1239,7 +1320,8 @@ const styles = StyleSheet.create({
   },
   reasonText: { flexShrink: 1, fontSize: 10.5, color: ST.warning },
   signalText: { fontSize: 11, color: T.muted, fontFamily: FONTS.mono, marginTop: 6 },
-  strengthsWrap: { marginTop: 11, paddingTop: 11, borderTopWidth: 1, borderTopColor: T.lineSoft },
+  // Each section is now its own card (#5), so no top-border separator here.
+  strengthsWrap: {},
   strengthsHead: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   strengthsLabel: {
     fontSize: 10,

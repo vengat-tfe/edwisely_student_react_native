@@ -356,6 +356,35 @@ export const CourseDetailScreen = (): JSX.Element => {
   // Prefetch the where-you-left unit so "Continue where you left off" opens instantly.
   useUnitStudyContent(ref, resumeUnitId);
 
+  // Deep-link (ImproveLog `dest: 'course_study'`): switch to the target tab IMMEDIATELY on
+  // mount — do NOT wait for the overview to load, or the Overview tab flashes its skeleton
+  // first before jumping to Study. The Study tab then shows its own loader until ready.
+  const deepLinkedTab = useRef(false);
+  useEffect(() => {
+    if (deepLinkedTab.current) return;
+    const { initialTab, focusTopicCode } = params;
+    if (!initialTab && !focusTopicCode) return;
+    deepLinkedTab.current = true;
+    setTab(initialTab ?? 'study');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.initialTab, params.focusTopicCode]);
+
+  // Once the overview (syllabus tree) is in, focus the Study unit that holds the linked topic
+  // (mirrors the syllabus drawer's onJump). Runs once; a code that matches no unit just
+  // leaves the Study tab on its Materials panel.
+  const deepLinkedUnit = useRef(false);
+  useEffect(() => {
+    if (deepLinkedUnit.current) return;
+    const code = params.focusTopicCode;
+    if (!code || !overview) return;
+    deepLinkedUnit.current = true;
+    const unit = (overview.syllabus?.syllabus ?? []).find((u) =>
+      u.syllabus_names.some((s) => s.topics.some((t) => t.topic_code === code)),
+    );
+    if (unit) setStudySel(unit.unit_id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.focusTopicCode, overview]);
+
   useFocusEffect(
     useCallback(() => {
       if (openedActivityRef.current) {

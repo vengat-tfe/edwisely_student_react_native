@@ -27,6 +27,10 @@ export type CourseStackParamList = {
     sectionName?: string;
     unitsCount?: number;
     topicsCount?: number;
+    /** Deep-link (from an ImproveLog `dest: 'course_study'`): land on this tab instead of
+     *  Overview, and — with `focusTopicCode` — open the Study unit holding that topic. */
+    initialTab?: 'overview' | 'study' | 'tasks' | 'practice' | 'grades';
+    focusTopicCode?: string;
   };
 };
 

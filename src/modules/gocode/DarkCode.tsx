@@ -183,6 +183,13 @@ export const DarkCodeEditor = ({
             autoCapitalize="none"
             autoCorrect={false}
             autoComplete="off"
+            // Anti-cheat (#13): tell Android's IME NOT to learn/autofill this field, which
+            // also drops the keyboard's clipboard/paste SUGGESTION chip. NOTE: we deliberately
+            // do NOT use `secureTextEntry` (the classic "strip clipboard" trick) — it masks the
+            // code as •••• and forces the input single-line, breaking this multiline editor.
+            // The keyboard's clipboard TOOLBAR button can't be removed by any field prop (it's
+            // the keyboard's own UI); the real guarantee is the paste reject in EditorScreen.
+            importantForAutofill="no"
             textAlignVertical="top"
             selectionColor={TONE.solid}
             // Anti-cheat (#13): hide the selection context menu (Cut/Copy/Paste). Works on

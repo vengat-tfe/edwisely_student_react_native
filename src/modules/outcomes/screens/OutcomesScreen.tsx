@@ -3,17 +3,18 @@
 // one fetch of the full log, split client-side into the four source segments (All /
 // From insights / From faculty / My practice). Each row renders the web log card
 // (clock · title · source/category/status chips · subject + topics · outcome + action).
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ErrorState, Skeleton, Touchable } from '@core/components';
+import { showAlert } from '@core/utils';
 
 import { PageHeader } from '../components';
 import { Icon } from '../Icons';
-import { useImproveLog, useLogNotes, useLogTrack } from '../hooks/useImproveLog';
-import type { ImproveLogRow, LogSource } from '../types';
+import { useCourseRefs, useImproveLog, useLogNotes, useLogTrack } from '../hooks/useImproveLog';
+import type { CourseRef, ImproveLogRow, LogSource } from '../types';
 import { C, FONTS, LOG_STATUS, PRIMARY, ST, T, inkOn } from '../theme';
 
 /** Source segments — one client-side filter per web tab. */
@@ -38,7 +39,7 @@ const sourceOf = (row: ImproveLogRow): LogSource => {
 
 const SOURCE_BADGE: Record<LogSource, string> = {
   insights: 'Insights',
-  faculty: 'Faculty',
+  faculty: 'From Faculty',
   you: 'You',
 };
 
@@ -46,6 +47,9 @@ const SOURCE_BADGE: Record<LogSource, string> = {
 const statusKeyFor = (row: ImproveLogRow): string => {
   // Round-2 §2.H — the API now sends these outcomes explicitly; honour them first
   // (the older heuristics below stay as a fallback for rows without them).
+  // A dismissed insight is its own terminal state — check before the not-acted fallbacks
+  // below, which would otherwise mislabel it NOT ACTED (a dismissed row also has acted=false).
+  if (row.outcome === 'dismissed') return 'dismissed';
   if (row.outcome === 'not_acted') return 'not_acted';
   if (row.outcome === 'completed') return 'completed';
   if (row.kind === 'insight') {
@@ -82,6 +86,10 @@ const whatYouDid = (row: ImproveLogRow): string => {
   return 'Worked on this insight';
 };
 
+/** A percent shown EXACTLY as the API sends it — no rounding; only a trailing `.0` is
+ *  dropped for tidiness (25.0 → "25", 39.5 → "39.5", 14.5 → "14.5"). */
+const fmtPct = (n: number): string => String(Number(n.toFixed(2)));
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 /** 'YYYY-MM-DD HH:MM:SS' → '10 Aug, 01:53 PM' (falls back to '10 Aug' with no time). */
 const fmtWhen = (w?: string): string => {
@@ -95,38 +103,18 @@ const fmtWhen = (w?: string): string => {
   return `${day}, ${String(hh).padStart(2, '0')}:${m[5]} ${ap}`;
 };
 
-/**
- * Category / shape → the coloured tag the web shows (GOOD, OPPORTUNITY,
- * DO_REMEDIATION, ATTENTION, QUICK REFRESH, RELEARN, NEAR_THRESHOLD, …). The label is
- * the server value upper-cased (hyphen → space) so a new tag renders verbatim; the
- * colour is grouped by tone.
- */
-const categoryMeta = (
-  row: ImproveLogRow,
-): { label: string; color: string; soft: string } | null => {
-  // The tile shows the row's `type` (GOOD / OPPORTUNITY / DO_REMEDIATION / ATTENTION
-  // / QUICK REFRESH / RELEARN …) — the tone tag, not `category` (the finer signal like
-  // near_threshold). Falls back to `category`, then a track's `shape`.
-  const raw = row.type ?? row.category ?? row.shape;
-  if (!raw) return null;
-  const c = raw.toLowerCase();
-  const label = raw.replace(/[-]/g, ' ').toUpperCase();
-  if (/good|top|strong|steady|great|solid|master|win|on_?track/.test(c))
-    return { label, color: ST.success, soft: ST.successSoft };
-  if (/opportunity|stretch|reinforce/.test(c)) return { label, color: ST.info, soft: ST.infoSoft };
-  if (/remediation|deep_?weak|urgent|critical|severe/.test(c))
-    return { label, color: ST.danger, soft: ST.dangerSoft };
-  if (/attention|weak|declin|watch|warn|risk|behind|slip/.test(c))
-    return { label, color: ST.warning, soft: ST.warningSoft };
-  // near_threshold / quick-refresh / relearn / stale → neutral, like the web.
-  return { label, color: T.muted, soft: T.surfaceAlt };
-};
-
 /** The catch-up track this row produced, if any (insight rows link via remediation_id). */
 const linkedTrackId = (row: ImproveLogRow): number | null => {
   if (row.kind === 'track') return row.id;
   return typeof row.remediation_id === 'number' ? row.remediation_id : null;
 };
+
+/** A row that should route to the Adaptive Practice topic picker: its primary action is
+ *  `dest: 'practice'` (no bound test yet) and it carries a subject (payload.csm or row.csm)
+ *  to open. `openTest` then deep-links to TopicPicker with that csm + its topics. */
+const canPickPractice = (row: ImproveLogRow): boolean =>
+  row.action?.primary?.dest === 'practice' &&
+  (row.action?.primary?.payload?.csm ?? row.csm ?? null) != null;
 
 export const OutcomesScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
@@ -137,6 +125,15 @@ export const OutcomesScreen = (): JSX.Element => {
   const [selected, setSelected] = useState<ImproveLogRow | null>(null);
   // A row's note → the centred notes popup (improved / not-acted rows that carry one).
   const [noteRow, setNoteRow] = useState<ImproveLogRow | null>(null);
+
+  // Subject id-triple lookup for `dest: 'course_study'` deep-links — the log row only carries
+  // `csm`, but CourseDetail needs section + account too. Fetched once, resolved by csm.
+  const courseRefsQ = useCourseRefs();
+  const refByCsm = useMemo(() => {
+    const m = new Map<number, CourseRef>();
+    (courseRefsQ.data ?? []).forEach((r) => m.set(r.csm, r));
+    return m;
+  }, [courseRefsQ.data]);
 
   const parentNavigate = (name: string, params?: object): void => {
     (navigation.getParent() as { navigate: (n: string, p?: object) => void } | undefined)?.navigate(
@@ -154,31 +151,84 @@ export const OutcomesScreen = (): JSX.Element => {
     setSelected(null);
     parentNavigate('catchup', { screen: 'CatchupHome', params: { insightsCsm: csm } });
   };
-  // "Start practice" → boot the linked practice test directly (the test screen), not the
-  // practice dashboard. TestRunner boots from the practice_test_id via getNextQuestion;
-  // topics/scope are passed for the results + retake display.
-  const openTest = (row: ImproveLogRow): void => {
-    if (row.practice_test_id == null) return;
+  // "Read up" (dest: 'course_study') → the subject's Course page, Study tab, focused on the
+  // unit that holds the insight's topic. The log row carries only `csm`, so the section +
+  // account come from the getCourses lookup (refByCsm); the topic code drives the unit focus.
+  const openCourseStudy = (row: ImproveLogRow): void => {
     setSelected(null);
-    const topics = (row.topics ?? []).map((t) => ({
-      topic_id: 0,
-      topic_code: t.code,
-      topic_name: t.name,
-      topic_type: t.type,
-    }));
-    const scopeLabel =
-      row.action?.primary?.payload?.scope_label ??
-      (row.topics.length > 0
-        ? row.topics.map((t) => t.name).join(', ')
-        : (row.subject_name ?? 'Practice'));
-    parentNavigate('practice-tests', {
-      screen: 'TestRunner',
+    const payload = row.action?.primary?.payload;
+    const csm = payload?.csm ?? row.csm;
+    if (csm == null) return;
+    const ref = refByCsm.get(csm);
+    if (ref == null) {
+      showAlert('Course details are still loading — please try again in a moment.');
+      return;
+    }
+    const topics = payload?.topics ?? row.topics ?? [];
+    parentNavigate('course', {
+      screen: 'CourseDetail',
       params: {
-        practiceId: row.practice_test_id,
-        csm: row.csm ?? 0,
-        subjectName: row.subject_name ?? '',
-        scopeLabel,
-        topics,
+        csmId: csm,
+        sectionId: ref.sectionId,
+        accountId: ref.accountId ?? undefined,
+        name: row.subject_name ?? payload?.scope_label ?? '',
+        semesterId: ref.semesterId ?? undefined,
+        initialTab: 'study',
+        focusTopicCode: topics[0]?.code,
+      },
+    });
+  };
+  // Whether a `course_study` row can deep-link yet (its subject's id-triple is resolved).
+  const courseReady = (row: ImproveLogRow): boolean => {
+    if (row.action?.primary?.dest !== 'course_study') return false;
+    const csm = row.action?.primary?.payload?.csm ?? row.csm;
+    return csm != null && refByCsm.has(csm);
+  };
+  // "Start practice" → two paths. When the row already has a bound test (practice_test_id)
+  // we boot it directly (the test screen), not the practice dashboard — TestRunner boots
+  // from the id via getNextQuestion; topics/scope are passed for the results + retake
+  // display. Otherwise, when the insight's primary action is `dest: 'practice'`, we open
+  // the Adaptive Practice topic picker for this subject (csm) with its topics pre-checked
+  // — the student picks/confirms, then startTest runs there.
+  const openTest = (row: ImproveLogRow): void => {
+    setSelected(null);
+    if (row.practice_test_id != null) {
+      const topics = (row.topics ?? []).map((t) => ({
+        topic_id: 0,
+        topic_code: t.code,
+        topic_name: t.name,
+        topic_type: t.type,
+      }));
+      const scopeLabel =
+        row.action?.primary?.payload?.scope_label ??
+        (row.topics.length > 0
+          ? row.topics.map((t) => t.name).join(', ')
+          : (row.subject_name ?? 'Practice'));
+      parentNavigate('practice-tests', {
+        screen: 'TestRunner',
+        params: {
+          practiceId: row.practice_test_id,
+          csm: row.csm ?? 0,
+          subjectName: row.subject_name ?? '',
+          scopeLabel,
+          topics,
+        },
+      });
+      return;
+    }
+    // dest: 'practice' → topic-selection page. `csm` opens the subject; the payload's
+    // topics (falling back to the row's) pre-check those topics — when none are present
+    // the subject simply opens with nothing selected ("only csm" case).
+    const payload = row.action?.primary?.payload;
+    const csm = payload?.csm ?? row.csm;
+    if (csm == null) return;
+    const topics = payload?.topics ?? row.topics ?? [];
+    parentNavigate('practice-tests', {
+      screen: 'TopicPicker',
+      params: {
+        csm,
+        subjectName: row.subject_name ?? payload?.scope_label ?? '',
+        preselectCodes: topics.map((t) => t.code),
       },
     });
   };
@@ -294,6 +344,8 @@ export const OutcomesScreen = (): JSX.Element => {
                 onOpen={() => setSelected(l)}
                 onNotes={() => setNoteRow(l)}
                 onStartPractice={() => openTest(l)}
+                canOpenCourse={courseReady(l)}
+                onOpenCourse={() => openCourseStudy(l)}
               />
             ))}
           </View>
@@ -322,44 +374,60 @@ const LogCard = ({
   onOpen,
   onNotes,
   onStartPractice,
+  canOpenCourse,
+  onOpenCourse,
 }: {
   row: ImproveLogRow;
   onOpen: () => void;
   onNotes: () => void;
   onStartPractice: () => void;
+  canOpenCourse: boolean;
+  onOpenCourse: () => void;
 }): JSX.Element => {
   const st = LOG_STATUS[statusKeyFor(row)] ?? LOG_STATUS.pending!;
-  const SI = Icon[st.icon];
   const src = sourceOf(row);
-  const cat = categoryMeta(row);
   const notActed = statusKeyFor(row) === 'not_acted';
   const clickable = !notActed;
   const hasNote = !!row.note?.trim();
+  // A not-acted row with NO actionable destination is purely informational: hide its
+  // "NOT ACTED" chip and its "Not acted on yet" line (#1). `dest: 'none'` or a missing
+  // primary action both count as no destination.
+  const primaryDest = row.action?.primary?.dest ?? null;
+  const hideNotActed = notActed && (primaryDest == null || primaryDest === 'none');
 
-  // Practice: "Start practice" is offered only when the row has an actual practice test
-  // (practice_test_id) that isn't completed yet. Once completed we show its result pill.
+  // Practice: "Start practice" is offered when the row has an actual practice test
+  // (practice_test_id) OR its insight action is `dest: 'practice'` (routes to the topic
+  // picker), as long as it isn't completed yet. Once completed we show its result pill.
   const practiceDone = !!row.practice?.completed;
   const canStartPractice =
-    row.practice_test_id != null && !practiceDone && linkedTrackId(row) == null;
+    (row.practice_test_id != null || canPickPractice(row)) &&
+    !practiceDone &&
+    linkedTrackId(row) == null;
 
-  // The measured lift shown on the tile (web "Lift +2% (38% → 40%)"). Derived from the
-  // SAME rounded before/after we display so the sign/magnitude always agree (QA BUG_014).
+  // The measured lift shown on the tile (web "Lift +2% (38% → 40%)"). Shown EXACTLY as the
+  // API sends it — no rounding (#2). Prefer the server's `lift`; fall back to after − before.
   const d = row.outcome_detail;
-  const beforeR = d?.before != null ? Math.round(d.before) : null;
-  const afterR = d?.after != null ? Math.round(d.after) : null;
-  const hasResult = beforeR != null && afterR != null;
-  const liftPts = hasResult ? (afterR as number) - (beforeR as number) : 0;
-  const delta = liftPts > 0 ? 1 : liftPts < 0 ? -1 : 0;
+  const before = d?.before ?? null;
+  const after = d?.after ?? null;
+  const hasResult = before != null && after != null;
+  const liftVal = d?.lift != null ? d.lift : hasResult ? (after as number) - (before as number) : 0;
+  const delta = liftVal > 0 ? 1 : liftVal < 0 ? -1 : 0;
   // An "outcome section" (✓ Acted on + a result pill) shows only when there's a result
   // to report — a measured lift or a completed practice — so an in-progress track keeps
   // just its "Started catch-up track" line and View details.
   const showOutcome = hasResult || practiceDone;
 
-  // Right-side action slot (single element): Start practice > Notes > View details.
+  // Right-side action slot (single element): Start practice > Read up (course_study) >
+  // Notes > View details.
   const rightAction = canStartPractice ? (
     <Touchable accessibilityLabel="Start practice" onPress={onStartPractice} style={styles.pillBtn}>
       <Icon.book size={13} color={C.orange.ink} />
       <Text style={styles.pillBtnText}>Start practice</Text>
+    </Touchable>
+  ) : canOpenCourse ? (
+    <Touchable accessibilityLabel="Read up in course" onPress={onOpenCourse} style={styles.pillBtn}>
+      <Icon.book size={13} color={C.orange.ink} />
+      <Text style={styles.pillBtnText}>Read up</Text>
     </Touchable>
   ) : hasNote ? (
     <Touchable accessibilityLabel="Notes" onPress={onNotes} style={styles.pillBtn}>
@@ -393,15 +461,11 @@ const LogCard = ({
           >
             {SOURCE_BADGE[src]}
           </Text>
-          {cat ? (
-            <Text style={[styles.catBadge, { color: cat.color, backgroundColor: cat.soft }]}>
-              {cat.label}
-            </Text>
+          {!hideNotActed ? (
+            <View style={[styles.statusPill, { backgroundColor: st.soft }]}>
+              <Text style={[styles.statusText, { color: st.color }]}>{st.label}</Text>
+            </View>
           ) : null}
-          <View style={[styles.statusPill, { backgroundColor: st.soft }]}>
-            <SI size={10} color={st.color} />
-            <Text style={[styles.statusText, { color: st.color }]}>{st.label}</Text>
-          </View>
         </View>
         <Text style={styles.dateText}>{fmtWhen(row.when)}</Text>
       </View>
@@ -409,9 +473,11 @@ const LogCard = ({
       <Text style={styles.title} numberOfLines={2}>
         {row.title}
       </Text>
-      <Text style={styles.action} numberOfLines={2}>
-        {actionFor(row)}
-      </Text>
+      {!hideNotActed ? (
+        <Text style={styles.action} numberOfLines={2}>
+          {actionFor(row)}
+        </Text>
+      ) : null}
 
       {row.subject_name || row.topics.length > 0 ? (
         <View style={styles.subjectRow}>
@@ -455,8 +521,8 @@ const LogCard = ({
                   { color: delta > 0 ? ST.success : delta < 0 ? ST.danger : T.muted },
                 ]}
               >
-                {`${delta < 0 ? 'Drop' : delta > 0 ? 'Lift' : 'No change'} ${liftPts > 0 ? '+' : ''}${liftPts}% `}
-                ({beforeR}% → {afterR}%)
+                {`${delta < 0 ? 'Drop' : delta > 0 ? 'Lift' : 'No change'} ${liftVal > 0 ? '+' : ''}${fmtPct(liftVal)}% `}
+                ({fmtPct(before as number)}% → {fmtPct(after as number)}%)
               </Text>
             </View>
           ) : row.practice ? (
@@ -514,15 +580,18 @@ const LogDetailSheet = ({
   const notesQ = useLogNotes(trackId);
   if (!row) return null;
   const st = LOG_STATUS[statusKeyFor(row)] ?? LOG_STATUS.pending!;
-  const SI = Icon[st.icon];
   const src = sourceOf(row);
   const d = row.outcome_detail;
-  const beforeR = d?.before != null ? Math.round(d.before) : null;
-  const afterR = d?.after != null ? Math.round(d.after) : null;
-  const hasResult = beforeR != null && afterR != null;
-  const liftPts = hasResult ? (afterR as number) - (beforeR as number) : 0;
+  const before = d?.before ?? null;
+  const after = d?.after ?? null;
+  const hasResult = before != null && after != null;
+  // Exact API values — no rounding (#2). Prefer the server's `lift`; fall back to after − before.
+  const liftVal = d?.lift != null ? d.lift : hasResult ? (after as number) - (before as number) : 0;
   const trackNote = trackId != null ? notesQ.data?.body?.trim() : null;
-  const isPractice = row.practice_test_id != null && !row.practice?.completed && trackId == null;
+  const isPractice =
+    (row.practice_test_id != null || canPickPractice(row)) &&
+    !row.practice?.completed &&
+    trackId == null;
 
   return (
     <View style={styles.overlay}>
@@ -556,7 +625,6 @@ const LogDetailSheet = ({
 
           <Text style={styles.sectionLabel}>Status</Text>
           <View style={[styles.statusPill, styles.sheetStatus, { backgroundColor: st.soft }]}>
-            <SI size={11} color={st.color} />
             <Text style={[styles.statusText, { color: st.color }]}>{st.label}</Text>
           </View>
 
@@ -582,11 +650,11 @@ const LogDetailSheet = ({
               <Text
                 style={[
                   styles.sheetValue,
-                  { color: liftPts < 0 ? ST.danger : liftPts > 0 ? ST.success : T.muted },
+                  { color: liftVal < 0 ? ST.danger : liftVal > 0 ? ST.success : T.muted },
                 ]}
               >
-                {`${liftPts < 0 ? 'Drop' : liftPts > 0 ? 'Lift' : 'No change'} ${liftPts > 0 ? '+' : ''}${liftPts}% `}
-                ({beforeR}% → {afterR}%)
+                {`${liftVal < 0 ? 'Drop' : liftVal > 0 ? 'Lift' : 'No change'} ${liftVal > 0 ? '+' : ''}${fmtPct(liftVal)}% `}
+                ({fmtPct(before as number)}% → {fmtPct(after as number)}%)
               </Text>
             </>
           ) : null}
