@@ -104,7 +104,7 @@ const ROUTE_SECTION: Record<string, string[]> = {
 // Feature flags for not-yet-built modules — HIDDEN (not deleted) until the endpoint/module lands.
 // Flip to true to bring them back.
 const SHOW_POINTS: boolean = false; // header points/XP pill (gamification module — future)
-const SHOW_COMING_SOON_ACTIONS: boolean = false; // quick actions marked `m` (Ask AI, Discussions)
+const SHOW_COMING_SOON_ACTIONS: boolean = false; // quick actions marked `m` (Ask AI)
 // Home sections HIDDEN (not deleted). Their render code stays in renderSection; remove a key
 // here to bring the section back. play_learn/around_you: mobile-only, not on web.
 // wellness_checkin ("How are you doing?") + personality: hidden per request.
@@ -992,8 +992,8 @@ export const HomeScreen = (): JSX.Element => {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.quickRow}
         >
-          {/* Hide coming-soon placeholders (Ask AI, Discussions) — kept in QUICK, just not rendered
-              while SHOW_COMING_SOON_ACTIONS is false. Drop the `m` marker (or flip the flag) to show. */}
+          {/* Hide coming-soon placeholders (Ask AI) — kept in QUICK, just not rendered while
+              SHOW_COMING_SOON_ACTIONS is false. Drop the `m` marker (or flip the flag) to show. */}
           {QUICK.filter(
             (q) =>
               (SHOW_COMING_SOON_ACTIONS || !q.m) &&
