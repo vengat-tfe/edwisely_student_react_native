@@ -44,7 +44,14 @@ export const ChannelRow = ({
       onPress={onPress}
       style={[
         styles.row,
-        { borderColor: unread ? `${tone.solid}55` : T.line, opacity: channel.isArchived ? 0.6 : 1 },
+        {
+          borderColor: unread ? `${tone.solid}55` : T.line,
+          // Archived channels are dimmed only within the collapsed "Archived" section.
+          // Removed channels render as NORMAL rows in the list (no dim) — their
+          // read-only state is shown inside the chat via the banner, not by graying
+          // the row. Rendered by the list under the normal kind groups (handoff §1/§4).
+          opacity: channel.isArchived ? 0.6 : 1,
+        },
       ]}
     >
       <View style={[styles.tile, { backgroundColor: tone.soft }]}>

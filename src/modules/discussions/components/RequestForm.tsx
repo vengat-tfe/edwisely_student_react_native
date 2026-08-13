@@ -9,7 +9,7 @@ import { useTranslation } from '@core/i18n';
 import { Touchable } from '@core/components';
 
 import { Icon } from '../Icons';
-import { KIND_META, REQUEST_KINDS } from '../constants';
+import { KIND_META, REQUEST_KINDS, stripEmoji } from '../constants';
 import { FONTS, inkOn, PRIMARY, T } from '../theme';
 import type { ChannelRequestInput, DirectoryPerson, RequestKind } from '../types';
 
@@ -66,7 +66,8 @@ export const RequestForm = ({
       <TextInput
         autoFocus
         value={name}
-        onChangeText={setName}
+        // Channel names must not contain emojis — strip them as the user types.
+        onChangeText={(v) => setName(stripEmoji(v))}
         placeholder={t('discussions.channelName')}
         placeholderTextColor={T.mutedSoft}
         style={styles.input}

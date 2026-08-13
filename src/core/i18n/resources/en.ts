@@ -115,6 +115,7 @@ export const en = {
     groupCourse: 'Course Channels',
     groupClub: 'Custom Channels',
     groupEvent: 'Events',
+    groupArchived: 'Archived',
     kindCourse: 'Course',
     kindClub: 'Club',
     kindEvent: 'Event',
