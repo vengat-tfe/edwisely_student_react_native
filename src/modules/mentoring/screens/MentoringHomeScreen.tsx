@@ -925,6 +925,40 @@ const GrowthTab = ({ growth }: { growth: GrowthSummary | null }): JSX.Element =>
     );
   }
 
+  // Matches web: a category with no headlines is omitted entirely, not shown
+  // as its own empty card — only when EVERY category is empty does a single
+  // generic empty state replace the whole grid.
+  const sections = [
+    {
+      label: 'Your strengths',
+      items: growth.strengths,
+      tone: ST.success,
+      soft: ST.successSoft,
+      Ic: Icon.star,
+    },
+    {
+      label: 'Areas to grow',
+      items: growth.grow,
+      tone: ST.warning,
+      soft: ST.warningSoft,
+      Ic: Icon.trend,
+    },
+    {
+      label: 'Opportunities for you',
+      items: growth.opportunities,
+      tone: ST.info,
+      soft: ST.infoSoft,
+      Ic: Icon.sparkles,
+    },
+    {
+      label: 'Challenges to watch',
+      items: growth.challenges,
+      tone: ST.danger,
+      soft: ST.dangerSoft,
+      Ic: Icon.shield,
+    },
+  ].filter((sec) => sec.items.length > 0);
+
   return (
     <View style={{ gap: 18 }}>
       <Text style={styles.introText}>
@@ -976,46 +1010,17 @@ const GrowthTab = ({ growth }: { growth: GrowthSummary | null }): JSX.Element =>
         </Card>
       ) : null}
 
-      {[
-        {
-          label: 'Your strengths',
-          items: growth.strengths,
-          tone: ST.success,
-          soft: ST.successSoft,
-          Ic: Icon.star,
-          emptyLabel: 'No strengths recorded yet — check back after your next assessment.',
-        },
-        {
-          label: 'Areas to grow',
-          items: growth.grow,
-          tone: ST.warning,
-          soft: ST.warningSoft,
-          Ic: Icon.trend,
-          emptyLabel: 'Nothing flagged to work on right now.',
-        },
-        {
-          label: 'Opportunities for you',
-          items: growth.opportunities,
-          tone: ST.info,
-          soft: ST.infoSoft,
-          Ic: Icon.sparkles,
-          emptyLabel: 'No opportunities surfaced yet.',
-        },
-        {
-          label: 'Challenges to watch',
-          items: growth.challenges,
-          tone: ST.danger,
-          soft: ST.dangerSoft,
-          Ic: Icon.shield,
-          emptyLabel: 'No challenges flagged right now.',
-        },
-      ].map((sec, i) => (
-        <View key={i}>
-          <SubHead label={sec.label} />
-          <Card style={styles.listCard}>
-            {sec.items.length === 0 ? (
-              <Text style={styles.emptyGrowthText}>{sec.emptyLabel}</Text>
-            ) : (
+      {sections.length === 0 ? (
+        <Card style={styles.emptyCard}>
+          <Text style={styles.emptyText}>
+            No specific headlines yet — check back after your mentor&apos;s next review.
+          </Text>
+        </Card>
+      ) : (
+        sections.map((sec, i) => (
+          <View key={i}>
+            <SubHead label={sec.label} />
+            <Card style={styles.listCard}>
               <View style={{ gap: 9 }}>
                 {sec.items.map((x, j) => (
                   <View key={j} style={styles.listRow}>
@@ -1026,10 +1031,10 @@ const GrowthTab = ({ growth }: { growth: GrowthSummary | null }): JSX.Element =>
                   </View>
                 ))}
               </View>
-            )}
-          </Card>
-        </View>
-      ))}
+            </Card>
+          </View>
+        ))
+      )}
     </View>
   );
 };
@@ -1185,5 +1190,4 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   listText: { flex: 1, fontSize: 13, color: T.ink, lineHeight: 18, paddingTop: 2 },
-  emptyGrowthText: { fontSize: 12.5, color: T.mutedSoft, lineHeight: 18 },
 });
