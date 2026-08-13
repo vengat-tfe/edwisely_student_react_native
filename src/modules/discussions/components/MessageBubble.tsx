@@ -80,7 +80,7 @@ export const MessageBubble = ({
   onOpenReceipts?: () => void;
   /** Retry a failed optimistic send. */
   onRetry?: () => void;
-  /** Read-only: the viewer was removed from the channel — hide React/Reply, no swipe. */
+  /** Read-only (channel archived, or the viewer was removed) — hide React/Reply, no swipe. */
   locked?: boolean;
 }): JSX.Element | null => {
   const { t } = useTranslation();

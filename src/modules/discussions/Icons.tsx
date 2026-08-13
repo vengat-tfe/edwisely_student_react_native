@@ -42,6 +42,7 @@ export const Icon = {
   x: make('M6 6l12 12M18 6L6 18'),
   flag: make('M5 22V3l8 2 6-1v11l-6 1-6-1v7'),
   chat: make('M4 5h16v11H9l-4 4V5z', 'M8 9.5h8M8 12.5h5'),
+  archive: make('M4 8h16v11H4z', 'M3 4h18v4H3z', 'M10 12h4'),
   book: make('M4 4h7a4 4 0 014 4v13H8a4 4 0 01-4-4V4z', 'M20 4h-5v17h5z'),
   docs: make('M5 3h11l4 4v14H5z', 'M15 3v5h5', 'M9 13h7M9 17h7M9 9h3'),
   reply: make('M9 14L4 9l5-5', 'M4 9h11a5 5 0 0 1 5 5v3'),
