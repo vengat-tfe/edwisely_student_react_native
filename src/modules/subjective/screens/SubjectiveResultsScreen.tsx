@@ -29,6 +29,18 @@ interface Props {
 const fmtNum = (n: number | null | undefined): string =>
   n == null ? '' : String(Math.round(n * 100) / 100);
 
+// Friendly label for an uploaded answer file, from its URL's last path segment.
+const fileLabel = (url: string, i: number): string => {
+  const raw = (url.split('?')[0] ?? '').split('/').pop() ?? '';
+  let base = raw;
+  try {
+    base = decodeURIComponent(raw);
+  } catch {
+    base = raw; // malformed %-encoding — fall back to the raw segment
+  }
+  return base || `Answer file ${i + 1}`;
+};
+
 const ResultRing = ({ pct }: { pct: number }): JSX.Element => {
   const size = 64;
   const r = 22;
@@ -181,19 +193,20 @@ export const SubjectiveResultsScreen = ({ testId, onExit }: Props): JSX.Element 
             ) : (
               <Text style={s.ansEmpty}>No text answer submitted.</Text>
             )}
-            {q.answerUrl ? (
+            {q.answerUrls.map((url, i) => (
               <Touchable
-                accessibilityLabel="Open uploaded file"
-                onPress={() => setViewUrl(q.answerUrl as string)}
+                key={url}
+                accessibilityLabel={`Open uploaded file ${i + 1}`}
+                onPress={() => setViewUrl(url)}
                 style={s.fileChip}
               >
                 <Icon.file size={16} color={TEAL.ink} />
                 <Text style={s.fileName} numberOfLines={1}>
-                  Uploaded answer file
+                  {fileLabel(url, i)}
                 </Text>
                 <Icon.ext size={14} color={TEAL.ink} />
               </Touchable>
-            ) : null}
+            ))}
           </View>
 
           {q.feedback.trim() ? (
