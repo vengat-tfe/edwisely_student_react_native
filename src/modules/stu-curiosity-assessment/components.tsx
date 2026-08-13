@@ -718,9 +718,21 @@ export const TimeWarningToast = ({
 // technique as profile/components/DocPreview.tsx (avoids the S3-fetch latency
 // a WebView/Google-viewer approach hits, and react-native-pdf needs a plain
 // local file, not a query-string-bearing remote URL, to page reliably).
+// Cache filename must be unique PER ASSESSMENT. Keying it on the basename alone collided:
+// the backend names most readings `reading.pdf`, so every assessment mapped to the same cache
+// file and one assessment could render another's PDF (or fail on a half-overwritten file).
+// Hash the S3 object PATH — stable per assessment — and deliberately NOT the query string,
+// whose presigned `X-Amz-*` params rotate on every API response and would defeat caching.
+const hashString = (s: string): string => {
+  let h = 5381;
+  for (let i = 0; i < s.length; i += 1) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return Math.abs(h).toString(36);
+};
+
 const pdfCacheNameFor = (url: string): string => {
-  const clean = (url.split('?')[0] ?? url).split('/').pop() ?? 'reading.pdf';
-  return `curiosity-reading-${clean.replace(/[^\w.-]+/g, '_')}`;
+  const path = url.split('?')[0] ?? url;
+  const clean = (path.split('/').pop() || 'reading.pdf').replace(/[^\w.-]+/g, '_');
+  return `curiosity-reading-${hashString(path)}-${clean}`;
 };
 
 export const PdfReading = ({ url }: { url: string }): JSX.Element => {
@@ -733,12 +745,28 @@ export const PdfReading = ({ url }: { url: string }): JSX.Element => {
     let cancelled = false;
     setLocalUri(null);
     setFailed(false);
+    // No reading attached (or the backend sent an empty url) — there is nothing to download,
+    // so fail fast instead of handing downloadAsync a junk target and reporting it as a
+    // network problem.
+    if (!url) {
+      setFailed(true);
+      return undefined;
+    }
+    const target = FileSystem.cacheDirectory + pdfCacheNameFor(url);
     (async () => {
       try {
-        const dl = await FileSystem.downloadAsync(
-          url,
-          FileSystem.cacheDirectory + pdfCacheNameFor(url),
-        );
+        const dl = await FileSystem.downloadAsync(url, target);
+        // ⚠️ downloadAsync RESOLVES on 4xx/5xx — it only rejects on a transport-level failure.
+        // An expired/invalid presigned S3 url returns 403 and the XML error body gets written
+        // INTO the file; react-native-pdf then fails to parse it, which is what surfaced as
+        // "Couldn't load the reading". Check the status explicitly (same pattern as
+        // profile/components/ResumeBuilder.tsx) and bin the poisoned file so a retry — or a
+        // later visit with a fresh presigned url — can't be served the cached error body.
+        if (dl.status !== 200) {
+          await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
+          if (!cancelled) setFailed(true);
+          return;
+        }
         if (!cancelled) setLocalUri(dl.uri);
       } catch {
         if (!cancelled) setFailed(true);
@@ -760,14 +788,20 @@ export const PdfReading = ({ url }: { url: string }): JSX.Element => {
       {failed ? (
         <View style={styles.pdfPlaceholder}>
           <Icon.info size={26} color={T.mutedSoft} />
-          <Text style={styles.pdfPlaceholderText}>Couldn&rsquo;t load the reading.</Text>
-          <Touchable
-            accessibilityLabel="Try again"
-            onPress={() => setAttempt((a) => a + 1)}
-            style={styles.pdfRetryBtn}
-          >
-            <Text style={styles.pdfRetryText}>Try again</Text>
-          </Touchable>
+          {/* Distinguish "there is no reading" from "the reading failed to download" — retrying
+              a missing url can never succeed, so don't offer a button that does nothing. */}
+          <Text style={styles.pdfPlaceholderText}>
+            {url ? 'Couldn’t load the reading.' : 'No reading was attached to this assessment.'}
+          </Text>
+          {url ? (
+            <Touchable
+              accessibilityLabel="Try again"
+              onPress={() => setAttempt((a) => a + 1)}
+              style={styles.pdfRetryBtn}
+            >
+              <Text style={styles.pdfRetryText}>Try again</Text>
+            </Touchable>
+          ) : null}
         </View>
       ) : localUri && pageSize.w > 0 && pageSize.h > 0 ? (
         <Pdf

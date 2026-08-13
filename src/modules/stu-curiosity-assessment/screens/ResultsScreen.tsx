@@ -487,13 +487,23 @@ export const ResultsScreen = (): JSX.Element => {
                 </Text>
               </View>
             ) : null}
+            {/* Faculty feedback is a HUMAN message from the student's teacher, not the AI
+                coach line above it. It used to share the coach card's exact styling (same grey
+                surfaceAlt card, same muted text) and sat last on a long tab, so students read
+                straight past it — reported as "there's no way to see faculty feedback". Tinted
+                + bordered so it reads as its own thing. */}
             {results.faculty_feedback ? (
-              <View style={[cardStyle({ backgroundColor: T.surfaceAlt }), styles.coachRow]}>
-                <Icon.book size={15} color={PRIMARY.solid} style={{ marginTop: 2 }} />
-                <Text style={styles.coachText}>
-                  <Text style={styles.coachBold}>Faculty feedback: </Text>
-                  {results.faculty_feedback}
-                </Text>
+              <View
+                style={cardStyle({
+                  backgroundColor: PRIMARY.soft,
+                  borderColor: PRIMARY.solid,
+                })}
+              >
+                <View style={styles.facultyHead}>
+                  <Icon.book size={14} color={PRIMARY.ink} />
+                  <Eyebrow color={PRIMARY.ink}>Faculty feedback</Eyebrow>
+                </View>
+                <Text style={styles.facultyText}>{results.faculty_feedback}</Text>
               </View>
             ) : null}
           </View>
@@ -748,6 +758,8 @@ const styles = StyleSheet.create({
   coachRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
   coachText: { flex: 1, fontSize: 12.5, color: T.muted, lineHeight: 19 },
   coachBold: { fontFamily: FONTS.sansBold, color: T.ink },
+  facultyHead: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 8 },
+  facultyText: { fontSize: 13, color: T.ink, lineHeight: 20 },
   topicsPendingText: { fontSize: 12.5, color: T.muted, lineHeight: 19, textAlign: 'center' },
   topicRowHead: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
   topicRowTitle: { fontFamily: FONTS.serif, fontSize: 15, color: T.ink, letterSpacing: -0.1 },
