@@ -1,5 +1,8 @@
 // Server state via TanStack Query (NEVER Redux). Query keys are colocated.
+import { useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+
+import { realtime, type RealtimeEnvelope } from '@core/realtime';
 
 import type { PickedFile } from '../pickers';
 import { mentoringApi } from '../services/mentoringApi';
@@ -18,6 +21,25 @@ export const mentoringKeys = {
   unreadMessageCount: () => [...mentoringKeys.all, 'unreadMessageCount'] as const,
   feed: () => [...mentoringKeys.all, 'feed'] as const,
   growth: () => [...mentoringKeys.all, 'growth'] as const,
+};
+
+const MENTOR_CHANGED_EVENT = 'mentoring.mentor_changed';
+
+// Live-invalidates every mentoring query the instant the backend publishes a mentor
+// reassignment (unassign/reassign) on the student's personal notify channel — without
+// this, `useMentor()` (and everything scoped to it: tasks, meetings, thread, feed) stays
+// on the OLD mentor until a manual refresh. Mirrors DiscussionsScreen's `onNotify` use.
+// Call from every screen that reads `useMentor()`.
+export const useMentorChangedRealtime = (): void => {
+  const qc = useQueryClient();
+  useEffect(
+    () =>
+      realtime.onNotify((e: RealtimeEnvelope) => {
+        if (e.type === MENTOR_CHANGED_EVENT)
+          void qc.invalidateQueries({ queryKey: mentoringKeys.all });
+      }),
+    [qc],
+  );
 };
 
 export const useMentor = () =>

@@ -5,12 +5,15 @@ import { useNavigation } from '@react-navigation/native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { ApiError } from '@core/api';
 import { Loader, Touchable } from '@core/components';
+import { showToast } from '@core/utils';
 
 import { Header, Icon } from '../components';
 import {
   useMarkMessagesRead,
   useMentor,
+  useMentorChangedRealtime,
   useMentoringThread,
   useSendMessage,
 } from '../hooks/useMentoring';
@@ -20,6 +23,12 @@ import type { ChatMessage } from '../types';
 export const MessagesScreen = (): JSX.Element => {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+
+  // Refreshes mentor + everything scoped to it (tasks/meetings/thread/feed) the
+  // instant the backend reassigns/unassigns this student's mentor — no manual
+  // refresh needed.
+  useMentorChangedRealtime();
+
   const mentorQ = useMentor();
   const threadQ = useMentoringThread();
   const sendMessage = useSendMessage();
@@ -51,7 +60,20 @@ export const MessagesScreen = (): JSX.Element => {
     const value = text.trim();
     if (!value) return;
     setText('');
-    sendMessage.mutate(value);
+    sendMessage.mutate(value, {
+      onError: (error) => {
+        // Don't lose what they typed just because the send failed.
+        setText(value);
+        // A 404 here specifically means the mentor backing this screen's stale
+        // cache was unassigned/reassigned server-side since the mentor query
+        // last ran — refetch so the screen falls into its "No mentor assigned
+        // yet" / new-mentor state instead of leaving the old mentor showing.
+        if (error instanceof ApiError && error.kind === 'notFound') {
+          void mentorQ.refetch();
+          showToast('Your mentor has changed — refreshing your mentor info');
+        }
+      },
+    });
   };
 
   return (

@@ -34,6 +34,7 @@ import {
   useGrowth,
   useMarkTaskDone,
   useMentor,
+  useMentorChangedRealtime,
   useMentorHistory,
   useMentorSlots,
   useMentoringFeed,
@@ -75,6 +76,11 @@ const HIST_TYPES: { id: MeetingModeFilter; label: string }[] = [
 export const MentoringHomeScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
+
+  // Refreshes mentor + everything scoped to it (tasks/meetings/thread/feed) the
+  // instant the backend reassigns/unassigns this student's mentor — no manual
+  // refresh needed.
+  useMentorChangedRealtime();
 
   const mentorQ = useMentor();
   const historyQ = useMentorHistory();
@@ -251,7 +257,17 @@ export const MentoringHomeScreen = (): JSX.Element => {
         setRequestOpen(false);
         showToast('Meeting request sent');
       },
-      onError: () => {
+      onError: (error) => {
+        // A 404 here specifically means the mentor backing this screen's stale
+        // cache was unassigned/reassigned server-side since the mentor query last
+        // ran — NOT "someone took the slot" (that's a 409, handled below).
+        // Refetch mentor so the screen falls into its own "No mentor assigned
+        // yet" / new-mentor state instead of just retrying against nothing.
+        if (error instanceof ApiError && error.kind === 'notFound') {
+          void mentorQ.refetch();
+          showToast('Your mentor has changed — refreshing your mentor info');
+          return;
+        }
         // Most likely someone else just took the same slot (409) - refresh
         // so the picker drops it instead of letting the student retry blind.
         void slotsQ.refetch();
