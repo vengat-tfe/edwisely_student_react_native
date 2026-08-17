@@ -59,6 +59,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   // Native build knobs — ALWAYS applied (brand-independent), single expo-build-properties entry:
   // • android.targetSdkVersion 35 — Play Store's target-API requirement (compileSdk stays at the
   //   Expo SDK 52 default 35; the app is already edge-to-edge, so the API-35 change is handled).
+  // • android.minSdkVersion 26 — the Android counterpart of the iOS 15.5 bump below:
+  //   react-native-vision-camera-face-detector (→ @core/faceproctor) declares minSdk 26, so the
+  //   Expo default 24 fails the manifest merger. Drops Android 7.0/7.1 (API 24–25).
   // • ios.deploymentTarget 15.5 — GoogleMLKit/FaceDetection (react-native-vision-camera-face-detector
   //   → @core/faceproctor) requires iOS ≥ 15.5; the Expo default 15.1 fails `pod install`.
   // • ios.useFrameworks 'static' — REQUIRED by @react-native-firebase on iOS; added ONLY when the
@@ -67,7 +70,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     [
       'expo-build-properties',
       {
-        android: { targetSdkVersion: 35 },
+        android: { minSdkVersion: 26, targetSdkVersion: 35 },
         ios: { deploymentTarget: '15.5', ...(fb ? { useFrameworks: 'static' } : {}) },
       },
     ],
@@ -283,6 +286,11 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // environment config source of truth = @core/config/environments (keyed by appEnv).
       appBrand: brand,
       appEnv: process.env.APP_ENV ?? 'staging', // 'staging' | 'production'
+      // Is the ML Kit face detector in THIS native binary? FACE_PROCTOR=0 (iOS simulator
+      // builds) drops the pod in react-native.config.js — @core/faceproctor reads this to
+      // pick its no-op camera instead, so it never calls a frame-processor plugin that
+      // isn't linked. Baked at prebuild, so the JS flag always matches the binary.
+      faceProctorEnabled: process.env.FACE_PROCTOR !== '0',
       eas: { projectId: process.env.EAS_PROJECT_ID ?? '' },
       // Freshworks (Freshdesk/Freshchat) is NOT wired through .env anymore — it's
       // committed source: @core/config/environments (domain/apiKey/script src) +

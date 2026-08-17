@@ -65,6 +65,10 @@ Wired in:
 - **`app.config.ts`** — the `react-native-vision-camera` config plugin (iOS camera+mic usage
   strings) + Android `CAMERA`/`RECORD_AUDIO`. ML Kit's pod/gradle autolink via the face-detector
   package — no extra plugin.
+- **`app.config.ts` → `expo-build-properties`** — `android.minSdkVersion 26` and
+  `ios.deploymentTarget 15.5`. BOTH are required by the face detector: its Android manifest
+  declares `minSdk 26` (Expo's default 24 fails the manifest merger) and GoogleMLKit/FaceDetection
+  needs iOS ≥ 15.5 (Expo's default 15.1 fails `pod install`). minSdk 26 drops Android 7.0/7.1.
 
 Adding these is a **native change** → after `npm install` run:
 
@@ -74,6 +78,63 @@ npx expo run:ios   # or run:android
 ```
 
 A JS/TS-only edit to this seam afterwards is just a Metro reload.
+
+### ⚠️ iOS: two build paths — device (real) vs simulator (stubbed)
+
+ALWAYS use the npm scripts. Each re-runs `pod install`, which is REQUIRED because the two paths have
+different pod graphs — running the wrong one leaves the wrong pods installed:
+
+```bash
+npm run ios          # = ios:sim (plain `expo run:ios` targets a simulator anyway)
+npm run ios:sim      # iOS simulator — face detection STUBBED (FACE_PROCTOR=0)
+npm run ios:device   # physical iPhone — REAL ML Kit face detection
+```
+
+⚠️ `ios:device` reinstalls the pods WITH ML Kit, and `expo run:ios --device` lists **simulators
+alongside real devices** in its picker. Picking a simulator there always fails with the destination
+error below — that combination is impossible by construction, not a bug. Plug the iPhone in first,
+or use `ios:sim`.
+
+Plain `npx expo run:ios` against a simulator fails on Apple Silicon with a misleading error:
+
+```
+xcodebuild: error: Unable to find a destination matching the provided destination specifier
+```
+
+The simulator exists and CoreSimulator is fine. The real cause: the ML Kit pods (`GoogleMLKit`,
+`MLKitCommon`, `MLKitVision`, `MLKitFaceDetection`, `MLImage`) ship as fat `.framework`s whose only
+simulator slice is **x86_64** — a fat Mach-O cannot hold arm64-device and arm64-simulator at once
+(same cputype; that limitation is exactly why `.xcframework` exists). So each ML Kit podspec sets
+`EXCLUDED_ARCHS[sdk=iphonesimulator*] = arm64`, CocoaPods propagates it into the app's aggregate
+xcconfig, and since modern runtimes only ship **arm64** simulators, no destination qualifies and
+xcodebuild filters them all out. (Diagnostic: a pod scheme with no ML Kit dependency — e.g.
+`DoubleConversion` — still lists every simulator.)
+
+Stripping `EXCLUDED_ARCHS` in a Podfile `post_install` does **not** fix it: the build then gets past
+destination resolution and fails at LINK time instead, because there is no arm64-simulator code in
+those binaries to link.
+
+**How `ios:sim` works.** `FACE_PROCTOR=0` drives one flag through three places:
+
+| Where                     | Effect                                                               |
+| ------------------------- | -------------------------------------------------------------------- |
+| `react-native.config.js`  | drops the face-detector pod on iOS → no ML Kit → no `EXCLUDED_ARCHS` |
+| `app.config.ts` → `extra` | bakes `faceProctorEnabled: false` into the binary's Expo config      |
+| `index.ts` (this seam)    | serves `FaceProctorCamera.stub` instead of the real camera           |
+
+The stub reports `onUnavailable()`, which every consumer ALREADY handles for a denied/absent camera
+(`SystemCheck` fails the 'face' readiness check; `RecordCamera` logs `cameraUnavailable`). No screen
+needs a simulator branch. The swap happens at the module boundary because the real component calls
+`useFaceDetector()` during render — that throws when the plugin isn't linked, and a hook can't be
+guarded inline.
+
+**The simulator still has no camera**, so `useCameraDevice('front')` returns nothing: face detection
+and answer recording can never be exercised there, stub or not. `ios:sim` exists so the REST of the
+app is workable on iOS; proctoring itself must be tested on a physical device. Android emulators can
+fake a webcam, which is why Android appears to "work" — that is still not a real proctoring test.
+
+⚠️ Android always keeps the face detector: `react-native.config.js` only ever touches
+`platforms.ios`.
 
 ## Reconcile the backend event codes (TODO)
 

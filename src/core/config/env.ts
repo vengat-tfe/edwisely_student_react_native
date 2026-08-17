@@ -38,6 +38,11 @@ export interface Env {
   /** Freshchat webchat widget ("Chat with us") — script src from the environment
    *  config, widget id from the brand flavor. Empty → the chat popup is hidden. */
   freshchat: { scriptSrc: string; widgetId: string };
+  /** Is Google ML Kit face detection linked into THIS native binary?
+   *  false only for `FACE_PROCTOR=0` builds (the iOS simulator path — the ML Kit pods have
+   *  no arm64-simulator slice, so they're dropped in react-native.config.js). `@core/faceproctor`
+   *  reads this to serve its no-op camera; nothing else should branch on it. */
+  faceProctorEnabled: boolean;
   isDev: boolean;
 }
 
@@ -53,6 +58,10 @@ export const env: Env = {
     scriptSrc: environment.freshchatScriptSrc,
     widgetId: flavorConfig.freshchat?.widgetId ?? '',
   },
+  // Defaults to TRUE when the key is absent (older binaries / tests) — the real camera is
+  // the normal path; only an explicit `false` from a FACE_PROCTOR=0 build disables it.
+  faceProctorEnabled:
+    (Constants.expoConfig?.extra?.faceProctorEnabled as boolean | undefined) ?? true,
   isDev,
 };
 
