@@ -115,10 +115,11 @@ const wordCount = (s: string): number => s.trim().split(/\s+/).filter(Boolean).l
 // gesture/swipe typing commits a whole WORD per change, so the threshold sits above the longest
 // realistic single-word commit (the gocode editor uses 12, but it isn't swipe-typed).
 const PASTE_RUN = 24;
-// IOS_005: chat input accepts only alphanumeric characters plus comma and space — this regex
-// matches every DISALLOWED character so onChangeInput can strip them (symbols/punctuation like
-// "$#@!"). Unicode-aware so accented letters in non-English names still type.
-const CS_ALLOWED_INPUT = /[^\p{L}\p{N}, ]/gu;
+// IOS_005: chat input accepts only alphanumeric characters plus comma, space and newlines — this
+// regex matches every DISALLOWED character so onChangeInput can strip them (symbols/punctuation
+// like "$#@!"). \n\r are kept so the return/"Next" key can move the cursor to the next line.
+// Unicode-aware so accented letters in non-English names still type.
+const CS_ALLOWED_INPUT = /[^\p{L}\p{N},\n\r ]/gu;
 // IOS_009: the web report's four contribution dimensions (fallback labels) + their stack colours
 // (dark→light plum, matching the web "Key contributions" chart).
 const CONTRIBUTION_LABELS = [
@@ -433,13 +434,22 @@ export const CaseStudyScreen = (): JSX.Element => {
   // before the poll resolves.
   const isSolo = gd?.is_solo_mode ?? c?.mode === 'solo';
   const groupEval = gd?.group_evaluation ?? null;
+  // The current student's INDIVIDUAL report is renderable. Prefer the explicit flag, but also
+  // treat the evaluation payload itself as proof: the backend sometimes returns
+  // evaluations.individual (with individual_evaluated_at) WITHOUT flipping your_rubric_exists, and
+  // relying on the flag alone strands a completed student on the waiting loader / the "Assessment
+  // closed" screen instead of their report.
+  const myIndividualEvaluated =
+    me?.your_rubric_exists === true ||
+    me?.evaluations?.individual != null ||
+    me?.evaluations?.individual_evaluated_at != null;
   // The case already has a RESULT, straight from viewGroupDetails. Any of these means the work
   // is finished and a report is renderable, so the flow must resume to the report rather than
   // replay an end-of-attempt screen. Mirrors the "done" signals resumeTarget() reads.
   const alreadyEvaluated =
     gd?.report?.report_exists === true ||
     !!groupEval ||
-    me?.your_rubric_exists === true ||
+    myIndividualEvaluated ||
     gd?.is_case_study_completed === true;
   const iCredit = me?.credits?.individual;
   const gCredit = me?.credits?.group;
@@ -496,7 +506,7 @@ export const CaseStudyScreen = (): JSX.Element => {
         status === 'individual_completed' ||
         status === 'completed' ||
         gd.is_case_study_completed === true ||
-        me?.your_rubric_exists === true;
+        myIndividualEvaluated;
       if (soloDone) return 'soloreport';
       // Resume the chat whenever the individual phase is under way (conversation exists), not
       // only when assignment_status has flipped to 'ongoing'.
@@ -511,9 +521,14 @@ export const CaseStudyScreen = (): JSX.Element => {
     // falls through below and resumes that chat so they can complete it.
     if (gd.is_faculty_closed === true) {
       if (reportExists || groupEval) return 'greport';
-      // Individual done, group phase never started → the individual report (your_rubric_exists
-      // covers the brief gap before report_exists lands).
-      if (!isGroupPhase && me?.your_rubric_exists === true) return 'greport';
+      // Individual done (rubric generated / case marked completed) but the GROUP report never
+      // landed — e.g. faculty closed during or after the individual phase. Route to the report:
+      // the Individual tab renders this student's rubric, the Group tab falls back to its "not
+      // completed" empty state. This must NOT be gated on !isGroupPhase: a group-phase case whose
+      // group report was never generated would otherwise fall through to the 'ireport' waiting
+      // loader and hang forever, because the report-generation sequence is itself short-circuited
+      // once `alreadyEvaluated` is set (your_rubric_exists / is_case_study_completed both do that).
+      if (myIndividualEvaluated || gd.is_case_study_completed === true) return 'greport';
     }
     // Report — once EITHER signal has landed, matching the faculty-closed branch above.
     // Requiring BOTH used to route a student whose group_evaluation had arrived but whose
@@ -807,15 +822,22 @@ export const CaseStudyScreen = (): JSX.Element => {
   // Students who already started keep going; their close is handled in-flow (force_submit /
   // the socket allow_in_progress branch). Only sets true here — the focus effect resets it.
   useEffect(() => {
+    // Decide the lock ONLY from a loaded viewGroupDetails. headCase.facultyClosed (from the
+    // picker query) resolves BEFORE gd.members, so `me` / `alreadyEvaluated` are still empty in
+    // that window — locking then strands a student who has, in fact, already completed and has a
+    // renderable report. Wait for members before judging.
+    if (!gd?.members?.length) return;
     const hasStarted =
       me?.individual_conversation?.exists === true ||
       (!!me?.assignment_status && me.assignment_status !== 'pending') ||
       ['individual', 'ireport', 'group', 'greport', 'soloreport'].includes(phase);
     const closed = gd?.is_faculty_closed === true || headCase?.facultyClosed === true;
     // A completed/graded case is closed BECAUSE faculty released results — never lock it.
-    // `alreadyEvaluated` (report/eval/rubric/completed) means a report is renderable, so the
-    // flow must resume to the report instead of the "Assessment closed" screen. (Bug #3)
+    // `alreadyEvaluated` (report/eval/rubric/completed) means a report is renderable, so the flow
+    // must resume to the report instead of the "Assessment closed" screen. Two-way: a late report/
+    // rubric signal clears a lock that an earlier stale snapshot set. (Bug #3)
     if (closed && !hasStarted && !alreadyEvaluated) setFacultyClosedBlocked(true);
+    else if (alreadyEvaluated || hasStarted) setFacultyClosedBlocked(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gd, me, headCase, phase]);
 
@@ -1262,14 +1284,24 @@ export const CaseStudyScreen = (): JSX.Element => {
     // on re-entry, an already-started student jumps straight to their target screen
     // without a 'brief' loader in between. Self-limiting: once phase becomes the target,
     // the condition fails on the next run.
-    if (phase !== 'select' && phase !== 'brief') return;
+    // Normally only run from select/brief. One correction: a faculty close (or a completed case)
+    // can leave us parked on the ireport waiting loader after the report became renderable — allow
+    // a single re-route to it so the student isn't stuck on a spinner with nothing left to await.
+    // (A normal group-wait keeps its screen: it is neither closed nor completed.)
+    const ireportResolvedToReport =
+      phase === 'ireport' &&
+      alreadyEvaluated &&
+      (gd?.is_faculty_closed === true || gd?.is_case_study_completed === true);
+    if (phase !== 'select' && phase !== 'brief' && !ireportResolvedToReport) return;
     if (!gd?.group_id) return;
     // Decide only from data fetched THIS mount — never a stale cached snapshot served instantly
     // on re-open (which would latch us on the wrong screen for a frame before the fresh fetch).
     if (!gdQ.isFetchedAfterMount) return;
     const target = resumeTarget();
     if (!target) return; // nothing started → let auto-advance show the brief launch
-    if (target === 'greport') setRepTab('group');
+    // Open the Individual tab when there's no GROUP report (individual-only faculty close) so the
+    // student lands on their own rubric rather than the empty "group not completed" Group tab.
+    if (target === 'greport') setRepTab(groupEval ? 'group' : 'individual');
     if (target === 'ireport') {
       // group_submitted / group_completed → Group Phase Submit Waiting (pre-final);
       // anything else (e.g. individual_completed before entering group) → Group Phase
@@ -2308,8 +2340,10 @@ export const CaseStudyScreen = (): JSX.Element => {
     // ════════════ FACULTY CLOSED · NOT STARTED (Rule 1) ════════════
     // Static, read-only block for a student who never started once faculty closed the
     // assessment (create_conversation faculty_closed, or is_faculty_closed on load). No report,
-    // no follow-up API calls — they simply cannot begin.
-    if (facultyClosedBlocked) {
+    // no follow-up API calls — they simply cannot begin. Guarded by `!alreadyEvaluated` so a
+    // completed student with a renderable report always falls through to their report phase, even
+    // if the lock was momentarily set on a stale/empty snapshot.
+    if (facultyClosedBlocked && !alreadyEvaluated) {
       return (
         <View style={[styles.screen, { paddingTop: insets.top }]}>
           <PageHeader title="Assessment closed" onBack={onBack} />
@@ -2464,7 +2498,7 @@ export const CaseStudyScreen = (): JSX.Element => {
         return (
           <View style={[styles.screen, { paddingTop: insets.top }]}>
             <PageHeader title="Case study" onBack={onBack} />
-            <Loader />
+            <Loader label="Loading your case study…" />
           </View>
         );
       }
@@ -3154,7 +3188,13 @@ export const CaseStudyScreen = (): JSX.Element => {
         return (
           <View style={[styles.screen, { paddingTop: insets.top }]}>
             <PageHeader title="Case study" onBack={onBack} />
-            <Loader />
+            {/* Faculty ended the case study while the student was in the group-phase wait: tell
+                them what happened instead of showing a bare spinner (the report is being prepared
+                and the screen flips to it automatically once ready). */}
+            <Loader
+              label={'The faculty ended this case study.\nPreparing your report…'}
+              labelStyle={{ textAlign: 'center', paddingHorizontal: 24 }}
+            />
           </View>
         );
       }
@@ -3169,9 +3209,8 @@ export const CaseStudyScreen = (): JSX.Element => {
             title="Your individual report"
             subtitle={myRole.name ? `${c.title} · ${myRole.name}` : c.title}
             onBack={onBack}
-            // Both waiting screens (Group Phase Start Waiting = pre-group, Group Phase
-            // Completed Waiting = pre-final) show the end_time countdown.
-            right={<TimerPill secs={timerSecs} label={timerLabel} />}
+            // No countdown on the waiting/report gate: the prototype omits it here, and once the
+            // individual report is on screen a live (or expired 00:00:00) end_time pill is stale.
           />
           <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 13 }}>
             <View style={styles.gateCard}>
@@ -3180,7 +3219,9 @@ export const CaseStudyScreen = (): JSX.Element => {
                   {ready && preGroup ? (
                     <Icon.users size={18} color={TONE.solid} />
                   ) : (
-                    <Icon.refresh size={17} color={TONE.solid} />
+                    // Continuously rotating refresh glyph — same spinner used on the "Hang tight"
+                    // waiting screen, signalling the group report is still being finalized.
+                    <SpinningRefresh size={17} color={TONE.solid} />
                   )}
                 </View>
                 <View style={{ flex: 1 }}>

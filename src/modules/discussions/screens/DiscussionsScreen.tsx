@@ -67,6 +67,18 @@ export const DiscussionsScreen = (): JSX.Element => {
   const channelsQ = useChannels('all', '');
   const channels = channelsQ.data ?? [];
 
+  // Pull-to-refresh uses its OWN flag, NOT `channelsQ.isRefetching` — otherwise the
+  // background focus refetch (below) programmatically shows the RefreshControl spinner,
+  // which on iOS insets the list content and leaves a blank gap at the top that only
+  // clears when the user scrolls. This flag flips true only on a real user pull.
+  const [refreshing, setRefreshing] = useState(false);
+  const onRefresh = useCallback(() => {
+    setRefreshing(true);
+    void qc
+      .refetchQueries({ queryKey: [...discussionsKeys.all, 'channels'] })
+      .finally(() => setRefreshing(false));
+  }, [qc]);
+
   // DSC_023 — every time the user lands on the channel list, refetch so it shows the
   // latest data from the API. The list screen stays mounted under the thread (native
   // stack), so navigating back doesn't remount/refetch on its own; drive it off focus.
@@ -170,11 +182,7 @@ export const DiscussionsScreen = (): JSX.Element => {
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
           refreshControl={
-            <RefreshControl
-              refreshing={channelsQ.isRefetching}
-              onRefresh={() => void channelsQ.refetch()}
-              tintColor={PRIMARY}
-            />
+            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={PRIMARY} />
           }
         >
           <View style={styles.searchWrap}>

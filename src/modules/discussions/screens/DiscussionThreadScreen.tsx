@@ -62,6 +62,7 @@ import { DISCUSSIONS_FEATURE_ID, discussionsApi, mapAttachment } from '../servic
 import { FONTS, inkOn, ORANGE, PRIMARY, ST, T, toneOf } from '../theme';
 import type {
   Attachment,
+  Channel,
   DiscussionsStackParamList,
   EvMessageDeleted,
   EvMessageEdited,
@@ -205,6 +206,15 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   // DISC_027: guard so the "Removed from Channel" alert shows exactly once, even though
   // several queries (detail/messages/files) report the removal at nearly the same time.
   const removalAlertedRef = useRef(false);
+  // Once removal is CONFIRMED by a definitive signal (membership.changed naming self,
+  // channel.removed, a 403, or is_removed on detail/list), stay removed even if a later
+  // getChannelDetail SUCCEEDS without the is_removed flag — the backend opens reads for
+  // removed users, so a bare successful detail no longer proves membership. Cleared only
+  // by an explicit re-add (membership.changed added+self) or a channel switch.
+  const confirmedRemovedRef = useRef(false);
+  // The signed-in user's name as it appears in `membership.changed.subjects` (the roster
+  // name the backend builds those from). Mirrored from `systemSelfName` each render.
+  const selfNameRef = useRef(selfName);
   // S10: the last "load earlier" request failed (offer a retry).
   const [olderError, setOlderError] = useState(false);
 
@@ -348,8 +358,13 @@ export const DiscussionThreadScreen = (): JSX.Element => {
       // the banner alone conveys the read-only state on a deliberate open.
       if (detailQ.data.isRemoved) {
         setRemoved(true);
+        confirmedRemovedRef.current = true;
         removalAlertedRef.current = true;
-      } else {
+      } else if (!confirmedRemovedRef.current) {
+        // Only a detail that DENIES removal AND has no prior confirmed-removal signal
+        // clears the lock. A bare success (reads-open, `is_removed` absent) must NOT
+        // reset a removal already confirmed live — otherwise the banner flickers off
+        // the instant the membership.changed refetch lands.
         setRemoved(false);
       }
       // NOTE: do NOT reset `removalAlertedRef` on the not-removed path. It's reset only
@@ -360,6 +375,7 @@ export const DiscussionThreadScreen = (): JSX.Element => {
       detailQ.error instanceof ApiError &&
       (detailQ.error.kind === 'notFound' || detailQ.error.kind === 'forbidden')
     ) {
+      confirmedRemovedRef.current = true;
       setRemoved(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -391,13 +407,28 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   useEffect(() => {
     setRemoved(false);
     removalAlertedRef.current = false;
+    confirmedRemovedRef.current = false;
     setOlderError(false);
     setMentioned([]);
     setMentionOpen(false);
     // Reset live read-receipt tracking (re-baselined once the new page seeds).
     readerHighWater.current = {};
     seedMaxIdRef.current = 0;
-  }, [channelId]);
+    // Fresh open of an ALREADY-removed channel: getChannels carries `is_removed` (§4),
+    // so seed the read-only lock from the list cache — detail may not carry the flag.
+    // Suppress the alert (deliberately opening a removed channel to read history should
+    // show the banner, not pop a dialog).
+    const lists = qc.getQueriesData<Channel[]>({ queryKey: [...discussionsKeys.all, 'channels'] });
+    for (const [, list] of lists) {
+      const row = Array.isArray(list) ? list.find((c) => c.id === channelId) : undefined;
+      if (row?.isRemoved) {
+        confirmedRemovedRef.current = true;
+        removalAlertedRef.current = true;
+        setRemoved(true);
+        break;
+      }
+    }
+  }, [channelId, qc]);
 
   // DISC_027: removal is signalled by whichever comes first — the realtime `channel.removed`
   // event or a detail/messages/files 403/404 (whose generic popups are now suppressed via
@@ -573,17 +604,33 @@ export const DiscussionThreadScreen = (): JSX.Element => {
           void qc.invalidateQueries({ queryKey: discussionsKeys.detail(channelId) });
           break;
         case 'channel.removed':
-          // S7: removed from the channel while viewing it — lock it down immediately
-          // (the detail refetch below is the fallback signal).
+          // S7: removed from the channel while viewing it — lock it down immediately.
+          // (Only reaches us if the feature# subscription is live; the room's
+          // membership.changed below is the reliable in-thread signal.)
+          confirmedRemovedRef.current = true;
           setRemoved(true);
           break;
-        case 'membership.changed':
+        case 'membership.changed': {
           // The backend inserts a system message ("X added/removed Y") — re-seed the
-          // stream so it appears live, and refresh the roster.
+          // stream so it appears live, and refresh the roster. It ALSO tells us whether
+          // WE were removed/added: `channel.removed` is published to our feature# channel
+          // (owned by the list, released while this thread is open), so this room event
+          // is the reliable self-removal signal. Match our roster name in `subjects`.
+          const mp = e.payload as { action?: string; subjects?: string[] };
+          const affectsSelf =
+            Array.isArray(mp.subjects) && mp.subjects.includes(selfNameRef.current);
+          if (affectsSelf && mp.action === 'removed') {
+            confirmedRemovedRef.current = true;
+            setRemoved(true);
+          } else if (affectsSelf && mp.action === 'added') {
+            confirmedRemovedRef.current = false;
+            setRemoved(false);
+          }
           void qc.invalidateQueries({ queryKey: discussionsKeys.detail(channelId) });
           seededRef.current = null;
           void qc.invalidateQueries({ queryKey: discussionsKeys.messages(channelId) });
           break;
+        }
         case 'channel.updated':
           void qc.invalidateQueries({ queryKey: discussionsKeys.detail(channelId) });
           break;
@@ -1137,6 +1184,9 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   // the roster's own name (same source the backend builds system_payload.subjects from) so
   // the match is exact; fall back to the profile name.
   const systemSelfName = detail?.members.find((mem) => mem.userId === selfId)?.name ?? selfName;
+  // Keep the self-removal matcher (used in the realtime membership.changed handler) on
+  // the same roster name the backend puts in `subjects`.
+  selfNameRef.current = systemSelfName;
   const kind = detail?.kind ?? 'course';
   const tone = toneOf(detail?.tone ?? 'orange');
   const KindIcon = KIND_META[kind].icon;
