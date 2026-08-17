@@ -37,9 +37,11 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ApiError, isOfflineError } from '@core/api';
 import {
   ErrorState,
+  ExamCallOverlay,
   FacultyEndedNotice,
   Loader,
   Touchable,
+  type ExamCallPhase,
   type FacultyEndedVariant,
 } from '@core/components';
 import { useExamPermissionWatch, useKeepScreenAwake, useNetwork } from '@core/hooks';
@@ -536,15 +538,30 @@ const SubjectiveFlow = ({
     setLockdownLost(null);
   }, []);
 
-  // Phone call during the test → blocking blur until the call ends (IDLE). The OS shows its own
-  // call UI over the app; we blur the answer sheet so nothing can be read/edited while a call is
-  // active. Cleared automatically when the call is declined or hung up.
-  const [callActive, setCallActive] = useState(false);
+  // Phone call during the test. Two cases:
+  //   • RINGING  → incoming call (usually auto-declined). Dismissible "Continue exam" popup; no
+  //                penalty. Clears on IDLE if declined.
+  //   • OFFHOOK  → the call was ANSWERED anyway. Non-dismissible popup + proctoring: log it and
+  //                count it toward the tab-switch threshold → auto-submit if exceeded. Once per call.
+  const [callPhase, setCallPhase] = useState<ExamCallPhase | null>(null);
+  const [ringDismissed, setRingDismissed] = useState(false);
+  const callAnsweredRef = useRef(false);
+  // Assigned later (after enforceTabAway/sendProctorAction are defined) — invoked on 'answered'.
+  const onCallAnsweredRef = useRef<() => void>(() => {});
   const handleCallStateChange = useCallback((s: 'RINGING' | 'OFFHOOK' | 'IDLE') => {
-    logger.info(
-      `[SEB][subjective] call state: ${s}${s === 'IDLE' ? ' → blur cleared' : ' → blur'}`,
-    );
-    setCallActive(s !== 'IDLE');
+    logger.info(`[SEB][subjective] call state: ${s}`);
+    if (s === 'IDLE') {
+      setCallPhase(null);
+      setRingDismissed(false);
+      callAnsweredRef.current = false;
+      return;
+    }
+    if (s === 'RINGING') {
+      setCallPhase('ringing'); // dismissible, no penalty
+      return;
+    }
+    setCallPhase('answered'); // OFFHOOK = answered
+    onCallAnsweredRef.current();
   }, []);
 
   // Mid-test permission watchdog — block the exam if the student revokes call detection /
@@ -588,6 +605,9 @@ const SubjectiveFlow = ({
     } else if (v.type === 'SPLIT_SCREEN_DETECTED' && forceFullscreenRef.current) {
       setSplitScreen(true);
       reportFullScreenRef.current();
+    } else if (v.type === 'PHONE_CALL_DETECTED') {
+      // Handled via handleCallStateChange (distinguishes a ringing call from an ANSWERED one) —
+      // skip here to avoid double logging.
     } else {
       // Every OTHER SDK violation → its proctoring_events catalog code (or warningIssued), so
       // nothing detected on device is silently dropped from the proctoring log.
@@ -1353,6 +1373,18 @@ const SubjectiveFlow = ({
     }
   };
 
+  // Phone call ANSWERED → treat as a distraction: log it, then count it as a tab-away so the same
+  // threshold enforcement (→ auto-submit) applies. Fires once per call episode.
+  onCallAnsweredRef.current = () => {
+    if (callAnsweredRef.current) return;
+    callAnsweredRef.current = true;
+    logger.info('[SEB][subjective] phone call answered → count as tab-away');
+    reportProctorEvent('warningIssued'); // proctoring log: "phone call answered"
+    tabAwayRef.current += 1;
+    enforceTabAway(tabAwayRef.current);
+    sendProctorAction('tab_switch'); // server-side count (reconciles the threshold)
+  };
+
   // Reconcile with the SERVER's cumulative count when recordProctorAction returns — the server
   // is the source of truth. The local counter (tabAwayRef) already enforced synchronously; this
   // only kicks in if the server count is HIGHER than what we've counted locally (e.g. a report
@@ -1460,19 +1492,13 @@ const SubjectiveFlow = ({
   ) : null;
 
   // PHONE CALL active — blocking, no dismiss. Clears itself when the call ends (IDLE).
-  const callOverlay = callActive ? (
-    <View style={styles.blur}>
-      <View style={styles.blurCard}>
-        <View style={styles.blurIcon}>
-          <Icon.shield size={26} color={ST.danger} />
-        </View>
-        <Text style={styles.blurTitle}>Phone call detected</Text>
-        <Text style={styles.blurBody}>
-          Decline or end the call to continue your test. Your test stays paused until the call ends.
-        </Text>
-      </View>
-    </View>
-  ) : null;
+  const callOverlay =
+    callPhase && !(callPhase === 'ringing' && ringDismissed) ? (
+      <ExamCallOverlay
+        phase={callPhase}
+        onContinue={callPhase === 'ringing' ? () => setRingDismissed(true) : undefined}
+      />
+    ) : null;
 
   // REQUIRED PERMISSION revoked mid-test — blocking + re-grant, clears once restored.
   const permOverlay = permWatch.lost ? (
