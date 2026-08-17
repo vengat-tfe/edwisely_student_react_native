@@ -376,6 +376,7 @@ export function WallScreen(): JSX.Element {
         params: { testId: a.activityId },
       });
       return;
+    }
     if (a.featureId === 2 || a.featureId === 10) {
       // Live Interactive Teaching (2 = live assessment/lesson, 10 = live survey).
       // A completed live ASSESSMENT (feature 2) with view_results deep-links straight to the
