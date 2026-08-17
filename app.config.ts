@@ -44,15 +44,25 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         '@react-native-firebase/crashlytics',
         // @react-native-firebase/firestore has no config plugin — the base `app` plugin + the
         // installed native pod cover it (nothing to list here).
-        [
-          'expo-build-properties',
-          // targetSdk 35 (Android 15) for Play Store's target-API requirement. compileSdk stays
-          // at the Expo SDK 52 default (35). The app is already edge-to-edge, so the main API-35
-          // behaviour change is handled. (Bumping to 36 needs an Expo SDK upgrade — not forced here.)
-          { android: { targetSdkVersion: 35 }, ios: { useFrameworks: 'static' } },
-        ],
       ]
     : [];
+
+  // Native build knobs — ALWAYS applied (brand-independent), single expo-build-properties entry:
+  // • android.targetSdkVersion 35 — Play Store's target-API requirement (compileSdk stays at the
+  //   Expo SDK 52 default 35; the app is already edge-to-edge, so the API-35 change is handled).
+  // • ios.deploymentTarget 15.5 — GoogleMLKit/FaceDetection (react-native-vision-camera-face-detector
+  //   → @core/faceproctor) requires iOS ≥ 15.5; the Expo default 15.1 fails `pod install`.
+  // • ios.useFrameworks 'static' — REQUIRED by @react-native-firebase on iOS; added ONLY when the
+  //   brand ships Firebase (a non-Firebase brand must NOT force static frameworks).
+  const buildPropertiesPlugin: PluginEntry[] = [
+    [
+      'expo-build-properties',
+      {
+        android: { targetSdkVersion: 35 },
+        ios: { deploymentTarget: '15.5', ...(fb ? { useFrameworks: 'static' } : {}) },
+      },
+    ],
+  ];
 
   // Android FCM notification icon plugin — typed as PluginEntry[] so the tuple isn't widened.
   const notificationPlugin: PluginEntry[] = notificationIconSrc
@@ -118,6 +128,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Android 13+ runtime permission FCM needs to show notifications.
       permissions: [
         'android.permission.CAMERA',
+        // RECORD_AUDIO: video-assessment records a spoken answer, and @core/faceproctor's
+        // VisionCamera records with audio. (CAMERA above also covers face-proctoring.)
+        'android.permission.RECORD_AUDIO',
         ...(fb ? ['android.permission.POST_NOTIFICATIONS'] : []),
       ],
       // Brand google-services.json (undefined when the brand has no Firebase → skipped).
@@ -137,6 +150,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // @react-native-firebase on iOS. Prebuild wires google-services.json (Android) +
       // GoogleService-Info.plist (iOS) natively — nothing to touch per-platform by hand.
       ...firebasePlugins,
+      // Android targetSdk + iOS deploymentTarget/useFrameworks (see buildPropertiesPlugin above).
+      ...buildPropertiesPlugin,
       // Android FCM small-notification icon + tint (white silhouette). Brand + Firebase gated.
       ...notificationPlugin,
       // TRUE edge-to-edge (SDK 52 needs this lib — RN 0.76 isn't edge-to-edge by default).
@@ -182,6 +197,22 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         'expo-camera',
         {
           cameraPermission: 'Allow $(PRODUCT_NAME) to use the camera to scan a live session QR.',
+        },
+      ],
+      [
+        // react-native-vision-camera — powers @core/faceproctor (ML Kit face detection) and
+        // records the video-assessment answer on the same camera. Adds the iOS camera + mic
+        // usage strings (Info.plist) and the Android runtime perms. Cross-platform: the same
+        // plugin covers iOS and Android. Autolinks the ML Kit pod/gradle via the face-detector
+        // package — no extra plugin needed. Code scanner disabled (expo-camera handles QR).
+        'react-native-vision-camera',
+        {
+          cameraPermissionText:
+            'Allow $(PRODUCT_NAME) to use the camera to record your answer and verify you during a proctored assessment.',
+          enableMicrophonePermission: true,
+          microphonePermissionText:
+            'Allow $(PRODUCT_NAME) to use the microphone to record your spoken answer.',
+          enableCodeScanner: false,
         },
       ],
       // Pins Android ABIs to arm64-v8a on every prebuild (smaller/faster builds;

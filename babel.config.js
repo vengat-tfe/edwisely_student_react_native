@@ -1,6 +1,8 @@
 /**
  * Babel config — module-resolver aliases MUST mirror tsconfig.json "paths".
- * Reanimated/keyboard-controller plugin must be last.
+ * Plugin ORDER matters: react-native-worklets-core/plugin (VisionCamera frame
+ * processors, used by @core/faceproctor) must come BEFORE, and the
+ * Reanimated/keyboard-controller plugin must be LAST.
  */
 module.exports = function (api) {
   api.cache(true);
@@ -21,6 +23,9 @@ module.exports = function (api) {
           },
         },
       ],
+      // VisionCamera frame processors (@core/faceproctor face detection) run on the
+      // worklets-core runtime — its babel plugin must precede reanimated's.
+      'react-native-worklets-core/plugin',
       'react-native-reanimated/plugin',
     ],
   };

@@ -443,6 +443,7 @@ export const Record = ({
           testId={testId}
           questionId={q.qid}
           attemptNumber={attempts(s, s.idx) + 1}
+          proctoringEvents={assessment.proctoringEvents}
         />
         <CamInner s={s} a={a} />
         <Touchable style={vs.fsbtn} onPress={() => a.setFs(true)}>

@@ -39,6 +39,7 @@ export const flavorConfig = defineFlavor({
     'around',
     'assessments',
     'coding-assessment',
+    'videoassessment',
     'activitywall',
     'live-interactive-teaching',
     'help',

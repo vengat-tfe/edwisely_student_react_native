@@ -1,7 +1,10 @@
 // The recording-flow orchestrator: fetches the assessment, holds the flow state
 // machine (see components/flowState), drives all the timers, and renders the
-// current view (instructions → system check → record → done). Camera/mic are
-// simulated — there is no real recording.
+// current view (instructions → system check → record → done). The record view's
+// camera is REAL (components/RecordCamera → @core/faceproctor): it records + uploads
+// the answer and runs face proctoring. This screen only fires the extra "no-camera"
+// telemetry (prep time / seen / app-background). Face ENROLL at system check is still
+// simulated (see the registration gap — separate task).
 import { useCallback, useEffect, useReducer, useRef } from 'react';
 import { AppState, BackHandler, Platform, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
@@ -17,7 +20,14 @@ import { Instructions } from '../components/Instructions';
 import { Record, RecordFS, type RecActions } from '../components/Record';
 import { SystemCheck } from '../components/SystemCheck';
 import { vs } from '../components/styles';
-import { CHECKS, answeredCount, attempts, flowReducer, initFlow } from '../components/flowState';
+import {
+  CHECKS,
+  answeredCount,
+  attempts,
+  flowReducer,
+  initFlow,
+  type CheckStatus,
+} from '../components/flowState';
 import { useAssessment } from '../hooks/useVideoassessment';
 import { videoassessmentRemote } from '../services/videoassessmentRemote';
 import { C } from '../theme';
@@ -37,8 +47,8 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
   }, [s.view]);
 
   // ── Real-API telemetry (the "no-camera" endpoints). Fire-and-forget, ONLY for real tests
-  // (testId present) — purely additive, never affects the simulated flow. The record/upload/
-  // face-enroll calls stay dormant until the camera lands.
+  // (testId present) — purely additive. Record/upload + camera proctoring are handled in
+  // RecordCamera (@core/faceproctor); face-enroll at system check is still to be wired.
   const curQid = assessment.questions[s.idx]?.qid;
   const idxRef = useRef(s.idx);
   useEffect(() => {
@@ -102,12 +112,20 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
     checkTimers.current = [];
   }, []);
 
-  // startChecks() — stagger each readiness check from pending → checking → pass
-  // (speaker goes to 'action' so the student runs the sound test).
+  // Tracks the last 'face' status we pushed from the live camera, so the per-frame
+  // onFaceCount only dispatches on an actual change (not every ~700ms sample).
+  const faceStatusRef = useRef<CheckStatus | null>(null);
+
+  // startChecks() — stagger the SIMULATED readiness checks (speaker/network/lighting) from
+  // pending → checking → pass (speaker goes to 'action' so the student runs the sound test).
+  // 'face' is verified for REAL by the live camera (SystemCheck's FaceProctorCamera →
+  // onFaceCount), so it is EXCLUDED here and stays pending until a face is actually detected.
   const runChecks = useCallback(() => {
     clearCheckTimers();
     dispatch({ type: 'resetChecks' });
-    CHECKS.forEach((c, i) => {
+    faceStatusRef.current = null;
+    const simulated = CHECKS.filter((c) => c.key !== 'face');
+    simulated.forEach((c, i) => {
       checkTimers.current.push(
         setTimeout(
           () => {
@@ -126,7 +144,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
               key: c.key,
               status: c.key === 'speaker' ? 'action' : 'pass',
             });
-            if (i === CHECKS.length - 1) dispatch({ type: 'checkRunning', v: false });
+            if (i === simulated.length - 1) dispatch({ type: 'checkRunning', v: false });
           },
           360 * i + 1050,
         ),
@@ -283,10 +301,29 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
               }, 1300);
             },
             retry: (key) => {
+              // 'face' is real: just re-arm it — the live camera drives it back to pass/fail.
+              if (key === 'face') {
+                faceStatusRef.current = 'checking';
+                dispatch({ type: 'setCheck', key: 'face', status: 'checking' });
+                return;
+              }
               dispatch({ type: 'setCheck', key, status: 'checking' });
               setTimeout(() => dispatch({ type: 'setCheck', key, status: 'pass' }), 800);
             },
             rerun: runChecks,
+            // Live face detection from the system-check camera → the 'face' readiness check.
+            // Exactly one face = pass; otherwise keep it 'checking' ("looking for your face").
+            onFaceCount: (n) => {
+              const status: CheckStatus = n === 1 ? 'pass' : 'checking';
+              if (faceStatusRef.current === status) return;
+              faceStatusRef.current = status;
+              dispatch({ type: 'setCheck', key: 'face', status });
+            },
+            onCameraUnavailable: () => {
+              if (faceStatusRef.current === 'fail') return;
+              faceStatusRef.current = 'fail';
+              dispatch({ type: 'setCheck', key: 'face', status: 'fail' });
+            },
             startAssess: () => {
               const allPass = CHECKS.every((c) => s.checks[c.key] === 'pass');
               if (s.testDone && allPass) dispatch({ type: 'startAssessment' });

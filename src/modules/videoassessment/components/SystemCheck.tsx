@@ -1,9 +1,11 @@
 // System-check view — a practice camera/mic clip (TestClip) plus four animated
 // readiness checks, then "Start the assessment". 1:1 with the prototype's
 // SystemCheck() + TestClip().
+import { useState } from 'react';
 import { ScrollView, Text, View } from 'react-native';
 
 import { Touchable } from '@core/components';
+import { FaceProctorCamera } from '@core/faceproctor';
 
 import { C, F } from '../theme';
 import type { Assessment } from '../types';
@@ -23,6 +25,10 @@ interface Actions {
   retry: (key: CheckKey) => void;
   rerun: () => void;
   startAssess: () => void;
+  /** live face count from the real camera (drives the 'face' readiness check). */
+  onFaceCount: (count: number) => void;
+  /** camera/mic could not start (permission denied / no device). */
+  onCameraUnavailable: () => void;
 }
 
 const ctlBtn = (
@@ -31,9 +37,11 @@ const ctlBtn = (
   icon: JSX.Element,
   onPress: () => void,
   tone?: string,
+  disabled?: boolean,
 ): JSX.Element => (
   <Touchable
-    onPress={onPress}
+    onPress={disabled ? () => {} : onPress}
+    disabled={disabled}
     style={{
       flex: 1,
       height: 38,
@@ -42,6 +50,7 @@ const ctlBtn = (
       alignItems: 'center',
       justifyContent: 'center',
       gap: 7,
+      opacity: disabled ? 0.55 : 1,
       backgroundColor: primary ? C.primary : C.surface,
       borderWidth: primary ? 0 : 1,
       borderColor: tone ?? C.line,
@@ -59,18 +68,24 @@ const ctlBtn = (
 const TestClip = ({ s, a }: { s: FlowState; a: Actions }): JSX.Element => {
   const p = s.practice;
   const faceOk = s.checks.face === 'pass';
+  // The live camera is producing frames once onFaceCount has fired at least once.
+  const [cameraLive, setCameraLive] = useState(false);
   let cam: JSX.Element;
   let ctrl: JSX.Element;
 
   if (p.stage === 'idle') {
     cam = (
       <>
-        <View style={{ alignItems: 'center', gap: 7 }}>
-          <Icon name="user" size={42} color="rgba(255,255,255,0.4)" />
-          <Text style={{ fontFamily: F.mono400, fontSize: 10.5, color: 'rgba(255,255,255,0.55)' }}>
-            Camera preview
-          </Text>
-        </View>
+        {!cameraLive ? (
+          <View style={{ alignItems: 'center', gap: 7 }}>
+            <Icon name="user" size={42} color="rgba(255,255,255,0.4)" />
+            <Text
+              style={{ fontFamily: F.mono400, fontSize: 10.5, color: 'rgba(255,255,255,0.55)' }}
+            >
+              Starting camera…
+            </Text>
+          </View>
+        ) : null}
         <View style={vs.faceOvalWrap} pointerEvents="none">
           <View style={[vs.faceOval, faceOk && vs.faceOvalOk]} />
         </View>
@@ -83,9 +98,11 @@ const TestClip = ({ s, a }: { s: FlowState; a: Actions }): JSX.Element => {
     );
     ctrl = ctlBtn(
       true,
-      'Record test clip',
+      cameraLive ? 'Record test clip' : 'Starting camera…',
       <Icon name="video" size={14} color="#fff" />,
       a.pracRec,
+      undefined,
+      !cameraLive,
     );
   } else if (p.stage === 'recording') {
     cam = (
@@ -96,7 +113,7 @@ const TestClip = ({ s, a }: { s: FlowState; a: Actions }): JSX.Element => {
             <MicMeter />
           </DarkPill>
         </View>
-        <SilhGlow />
+        {!cameraLive ? <SilhGlow /> : null}
         <Waveform bars={26} />
       </>
     );
@@ -163,6 +180,18 @@ const TestClip = ({ s, a }: { s: FlowState; a: Actions }): JSX.Element => {
       </View>
       <View style={vs.pcam}>
         <CameraGradient />
+        <FaceProctorCamera
+          active
+          facing="front"
+          onFaceCount={(n) => {
+            setCameraLive(true);
+            a.onFaceCount(n);
+          }}
+          onUnavailable={() => {
+            setCameraLive(false);
+            a.onCameraUnavailable();
+          }}
+        />
         {cam}
       </View>
       <View style={{ flexDirection: 'row', gap: 8 }}>{ctrl}</View>
