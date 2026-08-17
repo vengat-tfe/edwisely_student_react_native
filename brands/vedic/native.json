@@ -1,0 +1,28 @@
+{
+  "appName": "Vedic.ai Student",
+  "slug": "vedic-student-v2",
+  "scheme": "vedicstudent",
+  "ios": {
+    "bundleIdentifier": "com.vedic.bvrit.collegestudent",
+    "buildNumber": "1",
+    "version": "1.0.0"
+  },
+  "android": {
+    "package": "vedic.collegestudent.edwisely.com",
+    "versionCode": 19,
+    "version": "2.0"
+  },
+  "assets": {
+    "icon": "./assets/icon.png",
+    "splashImage": "./assets/splash.png",
+    "splashBackgroundColor": "#F6F3EC",
+    "adaptiveIconForeground": "./assets/adaptive-icon.png",
+    "adaptiveIconBackgroundColor": "#FFFFFF",
+    "notificationIcon": "./assets/notification-icon.png",
+    "notificationColor": "#7E4A8E"
+  },
+  "firebase": {
+    "googleServicesJson": "./google-services.json",
+    "googleServicesPlist": "./GoogleService-Info.plist"
+  }
+}

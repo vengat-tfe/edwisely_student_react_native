@@ -8,7 +8,7 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Loader, Touchable } from '@core/components';
+import { Touchable } from '@core/components';
 import { showToast } from '@core/utils';
 
 import {
@@ -21,6 +21,7 @@ import {
   PdfReading,
   QCard,
   ReadingDrawer,
+  ResultsSkeleton,
   Ring,
   cardStyle,
 } from '../components';
@@ -45,13 +46,11 @@ const fmtDuration = (totalSec: number): string =>
   `${Math.floor(totalSec / 60)}m ${String(totalSec % 60).padStart(2, '0')}s`;
 
 // `best_submission_id` (not the unreliable `top_question` flag) marks the
-// highest-scoring question — see FRONTEND_HANDOFF_FINAL.md §2.4. `classRank`
-// is only set for the one question `topic_analytics.highlights.best_question`
-// names (the same question `best_submission_id` should point at).
+// highest-scoring question — see FRONTEND_HANDOFF_FINAL.md §2.4.
 const toQuestionResult = (
   q: CuriosityResultQuestion,
-  bestSubmissionId: number,
-  classRank?: number,
+  bestSubmissionId: number | null,
+  bestQuestionRank?: number,
 ): CuriosityQuestionResult => ({
   id: q.id,
   text: q.question_text,
@@ -64,7 +63,10 @@ const toQuestionResult = (
   nudge: q.nudge,
   stronger: q.stronger_rewrite,
   topicName: q.topic_name,
-  classRank: q.id === bestSubmissionId ? classRank : undefined,
+  // Per-question class rank, shown on EVERY card. `topic_analytics.highlights.best_question`
+  // only ever covers the top one, so it's just the fallback for a payload that predates
+  // per-question `class_rank`.
+  classRank: q.class_rank ?? (q.id === bestSubmissionId ? bestQuestionRank : undefined),
 });
 
 // ── topic self-view helpers (results-only "topic_analytics" block) ─────────
@@ -197,51 +199,63 @@ export const ResultsScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Route>();
   const insets = useSafeAreaInsets();
-  const { data: results, isError, error } = useCuriosityResults();
+  const { data: results, isError, error } = useCuriosityResults(params.assessmentId);
 
   const [tab, setTab] = useState<Tab>('overview');
-  const [openId, setOpenId] = useState<number | null>(null);
+  // `undefined` = untouched (see showcaseOpenId/listOpenId below); `null` = explicitly all-closed.
+  const [openId, setOpenId] = useState<number | null | undefined>(undefined);
   const [reading, setReading] = useState(false);
   const redirectedRef = useRef(false);
 
-  // 409 "Results are available after you submit." — block the screen and bounce
-  // back instead of the global error popup (same pattern as the live call).
+  // 409 "Results are available after you submit." — block the screen and leave
+  // the whole assessment flow instead of the global error popup (same pattern
+  // as the live call). `getParent()?.goBack()` (not `popToTop()`) returns to
+  // wherever the student entered from, not just this module's own first screen.
   useEffect(() => {
     if (isError && !redirectedRef.current) {
       redirectedRef.current = true;
       showToast(typeof error.details === 'string' ? error.details : 'Something went wrong.');
-      navigation.popToTop();
+      navigation.getParent()?.goBack();
     }
   }, [isError, error, navigation]);
 
   if (isError || !results) {
-    return (
-      <View style={styles.screen}>
-        <Loader
-          label="Loading results…"
-          color={PRIMARY.solid}
-          labelStyle={{ fontFamily: FONTS.serif }}
-        />
-      </View>
-    );
+    return <ResultsSkeleton />;
   }
 
   const ta = results.topic_analytics;
   const asked = results.questions_submitted;
-  const avgScore = results.total_score;
-  const avgBloom = Math.round(results.blooms_avg);
+  // Both `null` when `asked` is 0 (e.g. the timer ran out unanswered) —
+  // nothing was ever scored, so there's nothing to average.
+  const avgScore = results.total_score ?? 0;
+  const avgBloom = results.blooms_avg != null ? Math.round(results.blooms_avg) : 0;
   const timeUsed = results.time_elapsed_seconds;
   const questions = results.questions.map((q) =>
     toQuestionResult(q, results.best_submission_id, ta?.highlights.best_question?.class_rank),
   );
   const bestQ = questions.find((q) => q.top) ?? questions[questions.length - 1];
   const best = bestQ?.score ?? 0;
-  // Best question is expanded by default until the student toggles a card.
-  const effectiveOpenId = openId ?? bestQ?.id ?? null;
-  // `class_avg_composite` is `null` until the class has enough submissions to average.
+  // The hero average comes from topic_analytics (`overall_composite` — the same number the
+  // "vs class" delta is computed against), NOT results.total_score. It's `null` until there's
+  // enough data to average (a 0-question attempt), and `topic_analytics` itself is absent until
+  // the worker's end-pass runs — in both cases fall back to the plain "AVG SCORE" label rather
+  // than printing a fake 0.00.
+  const avgComposite = ta?.me.overall_composite ?? null;
+  // Overview/Topics showcase the best question EXPANDED; the Questions tab lists every card
+  // COLLAPSED until the student opens one. `undefined` = "nothing toggled yet", which is what
+  // makes that default-open showcase collapsible on the FIRST tap — a plain `openId ?? bestQ.id`
+  // can't express "explicitly closed", so it always re-opened itself and took two taps.
+  const showcaseOpenId = openId === undefined ? (bestQ?.id ?? null) : openId;
+  const listOpenId = openId ?? null;
+  const toggleShowcase = (id: number): void => setOpenId(showcaseOpenId === id ? null : id);
+  const toggleInList = (id: number): void => setOpenId(listOpenId === id ? null : id);
+  // `class_avg_composite`/`overall_composite` are `null` until there's enough
+  // data to average (class-side, or this student's own 0-question attempt).
   const hasClassAvg = typeof ta?.me.class_avg_composite === 'number';
   const overallDelta =
-    ta && typeof ta.me.class_avg_composite === 'number'
+    ta &&
+    typeof ta.me.class_avg_composite === 'number' &&
+    typeof ta.me.overall_composite === 'number'
       ? ta.me.overall_composite - ta.me.class_avg_composite
       : 0;
   const neverAskedTopic = ta?.unexplored_topics.find((t) => t.class_asked_count === 0);
@@ -264,7 +278,7 @@ export const ResultsScreen = (): JSX.Element => {
         <View style={styles.heroTopRow}>
           <Touchable
             accessibilityLabel="Close"
-            onPress={() => navigation.popToTop()}
+            onPress={() => navigation.getParent()?.goBack()}
             style={styles.iconBtn}
           >
             <Icon.x size={16} color="#fff" />
@@ -300,7 +314,10 @@ export const ResultsScreen = (): JSX.Element => {
               {asked} question{asked !== 1 ? 's' : ''},{' '}
               <Text style={{ fontFamily: FONTS.serifItalic, letterSpacing: 0.3 }}>scored</Text>.
             </Text>
-            <Text style={styles.heroMeta}>AVG SCORE · BEST {best.toFixed(2)}</Text>
+            <Text style={styles.heroMeta}>
+              {avgComposite != null ? `AVG ${avgComposite.toFixed(2)}` : 'AVG SCORE'} · BEST{' '}
+              {best.toFixed(2)}
+            </Text>
           </View>
         </View>
         {ta ? (
@@ -364,12 +381,9 @@ export const ResultsScreen = (): JSX.Element => {
                 ...(ta
                   ? [
                       [`${ta.me.topics_explored}/${ta.me.topics_covered}`, 'Topics'],
-                      [
-                        typeof ta.me.class_avg_composite === 'number'
-                          ? ta.me.class_avg_composite.toFixed(2)
-                          : '—',
-                        'Class avg',
-                      ],
+                      ...(typeof ta.me.class_avg_composite === 'number'
+                        ? [[ta.me.class_avg_composite.toFixed(2), 'Class avg']]
+                        : []),
                     ]
                   : []),
               ].map(([value, label]) => (
@@ -392,8 +406,8 @@ export const ResultsScreen = (): JSX.Element => {
                 <Text style={styles.skillEyebrow}>· session average</Text>
               </View>
               <View style={{ gap: 12, marginTop: 4 }}>
-                <MetricBar label="Relevance" value={results.relevance_avg} />
-                <MetricBar label="Depth" value={results.depth_avg} />
+                <MetricBar label="Relevance" value={results.relevance_avg ?? 0} />
+                <MetricBar label="Depth" value={results.depth_avg ?? 0} />
                 <BloomDots level={avgBloom} />
               </View>
             </View>
@@ -459,8 +473,8 @@ export const ResultsScreen = (): JSX.Element => {
                   q={bestQ}
                   n={questions.indexOf(bestQ) + 1}
                   coaching
-                  open={effectiveOpenId === bestQ.id}
-                  onToggle={() => setOpenId((o) => (o === bestQ.id ? null : bestQ.id))}
+                  open={showcaseOpenId === bestQ.id}
+                  onToggle={() => toggleShowcase(bestQ.id)}
                 />
               </View>
             ) : null}
@@ -473,13 +487,23 @@ export const ResultsScreen = (): JSX.Element => {
                 </Text>
               </View>
             ) : null}
+            {/* Faculty feedback is a HUMAN message from the student's teacher, not the AI
+                coach line above it. It used to share the coach card's exact styling (same grey
+                surfaceAlt card, same muted text) and sat last on a long tab, so students read
+                straight past it — reported as "there's no way to see faculty feedback". Tinted
+                + bordered so it reads as its own thing. */}
             {results.faculty_feedback ? (
-              <View style={[cardStyle({ backgroundColor: T.surfaceAlt }), styles.coachRow]}>
-                <Icon.book size={15} color={PRIMARY.solid} style={{ marginTop: 2 }} />
-                <Text style={styles.coachText}>
-                  <Text style={styles.coachBold}>Faculty feedback: </Text>
-                  {results.faculty_feedback}
-                </Text>
+              <View
+                style={cardStyle({
+                  backgroundColor: PRIMARY.soft,
+                  borderColor: PRIMARY.solid,
+                })}
+              >
+                <View style={styles.facultyHead}>
+                  <Icon.book size={14} color={PRIMARY.ink} />
+                  <Eyebrow color={PRIMARY.ink}>Faculty feedback</Eyebrow>
+                </View>
+                <Text style={styles.facultyText}>{results.faculty_feedback}</Text>
               </View>
             ) : null}
           </View>
@@ -491,8 +515,8 @@ export const ResultsScreen = (): JSX.Element => {
                 q={q}
                 n={i + 1}
                 coaching
-                open={effectiveOpenId === q.id}
-                onToggle={() => setOpenId((o) => (o === q.id ? null : q.id))}
+                open={listOpenId === q.id}
+                onToggle={() => toggleInList(q.id)}
               />
             ))}
           </View>
@@ -506,8 +530,8 @@ export const ResultsScreen = (): JSX.Element => {
                   q={bestQ}
                   n={questions.indexOf(bestQ) + 1}
                   coaching
-                  open={effectiveOpenId === bestQ.id}
-                  onToggle={() => setOpenId((o) => (o === bestQ.id ? null : bestQ.id))}
+                  open={showcaseOpenId === bestQ.id}
+                  onToggle={() => toggleShowcase(bestQ.id)}
                 />
               </View>
             ) : null}
@@ -572,16 +596,8 @@ export const ResultsScreen = (): JSX.Element => {
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <Touchable
-          accessibilityLabel="Retake"
-          onPress={() => navigation.navigate('Assessment', { assessmentId: params.assessmentId })}
-          style={styles.retakeBtn}
-        >
-          <Icon.refresh size={14} color={T.muted} />
-          <Text style={styles.retakeText}>Retake</Text>
-        </Touchable>
-        <Touchable
           accessibilityLabel="Done"
-          onPress={() => navigation.popToTop()}
+          onPress={() => navigation.getParent()?.goBack()}
           style={styles.doneBtn}
         >
           <Text style={styles.doneText}>Done</Text>
@@ -742,6 +758,8 @@ const styles = StyleSheet.create({
   coachRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
   coachText: { flex: 1, fontSize: 12.5, color: T.muted, lineHeight: 19 },
   coachBold: { fontFamily: FONTS.sansBold, color: T.ink },
+  facultyHead: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 8 },
+  facultyText: { fontSize: 13, color: T.ink, lineHeight: 20 },
   topicsPendingText: { fontSize: 12.5, color: T.muted, lineHeight: 19, textAlign: 'center' },
   topicRowHead: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
   topicRowTitle: { fontFamily: FONTS.serif, fontSize: 15, color: T.ink, letterSpacing: -0.1 },
@@ -808,20 +826,8 @@ const styles = StyleSheet.create({
     borderTopColor: T.line,
     backgroundColor: T.surface,
   },
-  retakeBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    height: 48,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: T.line,
-  },
-  retakeText: { fontFamily: FONTS.sansSemibold, fontSize: 14, color: T.ink },
   doneBtn: {
-    flex: 1.4,
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

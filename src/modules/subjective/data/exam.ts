@@ -1,22 +1,65 @@
 // FAKE subjective-exam dataset — transcribed 1:1 from the prototype, now ALSO the
 // fallback/overlay base for live API data (see mapApiToExam at the bottom).
+import type { ViolationType } from 'react-native-exam-guard';
+
 import type {
   AnswerMode,
   ApiSubjectiveTest,
   Exam,
   ExamSection,
-  ProctorAction,
+  ProctorEventCode,
   Question,
   SubjectiveConfig,
 } from '../types';
 
-/** Maps each recordProctorAction `action` value to the proctoring_events `event_code`
- *  used to resolve its (now REQUIRED) proctor_event_id. Only these two events currently
- *  map to the backend `action` column — the ~20-code catalog can't be reported via
- *  recordProctorAction until the backend widens the `action` enum. */
-export const PROCTOR_EVENT_CODE: Record<ProctorAction, string> = {
+/** Maps the two LEGACY semantic actions to their proctoring_events `event_code`, used to resolve
+ *  the REQUIRED proctor_event_id. These two keep their own `action` string (tab_switch /
+ *  full_screen) so the backend's cumulative-count bookkeeping (which drives the tab-switch
+ *  threshold) is unchanged. Every OTHER event is reported under its catalog code directly (see
+ *  VIOLATION_EVENT + the lifecycle reports in SubjectiveScreen). */
+export const PROCTOR_EVENT_CODE: Record<'tab_switch' | 'full_screen', ProctorEventCode> = {
   tab_switch: 'tabHidden',
   full_screen: 'fullscreenExited',
+};
+
+/** exam-guard SDK violation → proctoring_events catalog code for recordProctorAction. Mirrors the
+ *  objective module's VIOLATION_PROCTOR so nothing the SDK detects is silently dropped. The
+ *  "left the exam" family (APP_BACKGROUNDED) and SPLIT_SCREEN_DETECTED are handled specially in
+ *  the screen (tab_switch / full_screen) and so are intentionally ABSENT here. Detections with no
+ *  dedicated catalog code fall back to `warningIssued` (faculty still sees them in the log). A
+ *  code the test's catalog doesn't contain is skipped by the reporter (an unknown id would 400). */
+export const VIOLATION_EVENT: Partial<Record<ViolationType, ProctorEventCode>> = {
+  // navigation / capture / display — dedicated catalog codes
+  BACK_BUTTON_PRESSED: 'navigationAttempted',
+  SCREENSHOT_TAKEN: 'screenCaptureAttempted',
+  SCREEN_RECORD_STARTED: 'screenCaptureAttempted',
+  SCREEN_MIRROR_DETECTED: 'screenCaptureAttempted',
+  SCREEN_SHARING_DETECTED: 'screenCaptureAttempted',
+  EXTERNAL_DISPLAY_DETECTED: 'multiMonitorDetected',
+  WIFI_DISABLED_DURING_EXAM: 'networkDisconnected',
+  // device integrity / environment — no dedicated code → warningIssued
+  SUSPICIOUS_APP_FOREGROUND: 'warningIssued',
+  AI_APP_DETECTED: 'warningIssued',
+  AI_API_CALL_DETECTED: 'warningIssued',
+  AI_CLIPBOARD_CONTENT: 'warningIssued',
+  AI_ACCESSIBILITY_SERVICE: 'warningIssued',
+  USB_DEBUG_ENABLED: 'warningIssued',
+  ADB_CONNECTION_DETECTED: 'warningIssued',
+  DEVELOPER_OPTIONS_ENABLED: 'warningIssued',
+  MULTI_TOUCH_SUSPICIOUS: 'warningIssued',
+  DEVICE_NOT_SECURE: 'warningIssued',
+  VOICE_ASSISTANT_TRIGGERED: 'warningIssued',
+  PHONE_CALL_DETECTED: 'warningIssued',
+  OVERLAY_APP_DETECTED: 'warningIssued',
+  VPN_DETECTED: 'warningIssued',
+  BLUETOOTH_DEVICE_CONNECTED: 'warningIssued',
+  PHYSICAL_KEYBOARD_DETECTED: 'warningIssued',
+  MOCK_LOCATION_DETECTED: 'warningIssued',
+  APP_CLONER_DETECTED: 'warningIssued',
+  HOTSPOT_SHARING_DETECTED: 'warningIssued',
+  EMULATOR_DETECTED: 'warningIssued',
+  APP_INTEGRITY_COMPROMISED: 'warningIssued',
+  VOIP_CALL_DETECTED: 'warningIssued',
 };
 
 type BaseQuestion = Omit<Question, 'score'>;
@@ -165,6 +208,9 @@ export const buildExam = (count: 5 | 20): Exam => {
     tabSwitchThreshold: 0,
     disableTabSwitch: false,
     disableCopyPaste: false,
+    forceFullscreen: false,
+    lockTab: false,
+    openBook: false,
     monitored: true,
     resume: false,
     remainingSec: (count === 5 ? 90 : 150) * 60,
@@ -201,12 +247,16 @@ export const buildExam = (count: 5 | 20): Exam => {
 /** Default config — detailed feedback, 5 questions, integrity on. */
 export const DEFAULT_CONFIG: SubjectiveConfig = { count: 5, feedback: 'detailed', integ: 'on' };
 
-/** Normalize the API's answer_url (array of uploaded-file URLs, or a single string,
- *  or null) into a clean string[] — drops empties/non-strings. */
+/** Normalize the API's answer_url into a clean string[]. Accepts an array of URLs, a single
+ *  URL, or null. The backend also stores MULTIPLE uploaded files joined by a run of backslashes
+ *  in ONE string (e.g. `url1\\\\url2` in getStudentSubjectiveTestResults.questionnaire_answer_url),
+ *  so every string is split on backslash runs — S3 / https URLs never contain a literal backslash,
+ *  so this only ever separates joined files. Empties/non-strings are dropped. */
 export const toUrlList = (v: string[] | string | null | undefined): string[] =>
-  (Array.isArray(v) ? v : v == null ? [] : [v]).filter(
-    (u): u is string => typeof u === 'string' && u.trim().length > 0,
-  );
+  (Array.isArray(v) ? v : v == null ? [] : [v])
+    .flatMap((u) => (typeof u === 'string' ? u.split(/\\+/) : []))
+    .map((u) => u.trim())
+    .filter((u) => u.length > 0);
 
 /** Strip the simple <b> markers the prototype embeds in question text. */
 export const stripTags = (html: string): string => html.replace(/<\/?[^>]+>/g, '');
@@ -315,8 +365,18 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
   const tabSwitchThreshold = data.proctoring_config?.tab_switch_threshold ?? 0;
   // Backend sends this as either `true` (boolean) or `1` (number) — accept both.
   const disableTabSwitch = Boolean(data.proctoring_config?.disable_tab_switch);
-  // When set, copy/paste is blocked in the answer field (contextMenuHidden).
+  // When set, copy/paste is blocked in the answer field (contextMenuHidden + paste guard).
   const disableCopyPaste = Boolean(data.proctoring_config?.disable_copy_paste);
+  // Open-book mode is the authoritative "no proctoring" signal: NO kiosk, NO tab-switch
+  // logging — regardless of whether the backend preset also set disable_tab_switch. Some
+  // open-book presets leave the individual flags on, so gate on the mode itself.
+  const openBook = (data.proctoring_config?.mode ?? '').toLowerCase() === 'open_book';
+  // Force full screen → split-screen / multi-window is a violation. Also enforced natively
+  // (resizeableActivity=false / UIRequiresFullScreen); this flag drives the in-app response.
+  // Never for open book.
+  const forceFullscreen = !openBook && Boolean(data.proctoring_config?.force_fullscreen);
+  // Lock the app to the test (kiosk / screen-pin). Never for open book.
+  const lockTab = !openBook && Boolean(data.proctoring_config?.lock_tab);
   // Canonical proctoring event catalog → { event_code: id } map. Resolved at runtime so
   // proctor_event_id (now REQUIRED by recordProctorAction) is never hardcoded. Empty when
   // the backend didn't send the catalog — the caller then skips the report.
@@ -324,10 +384,10 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
   (data.proctoring_events ?? []).forEach((e) => {
     if (e?.event_code && typeof e.id === 'number') proctorEventIds[e.event_code] = e.id;
   });
-  // The app's only proctoring is tab-switch/focus logging, gated on disableTabSwitch.
-  // So "monitored" == that monitoring is active. Open-book assessments (disable_tab_switch)
-  // are NOT monitored — don't tell the student their tab switches are logged.
-  const monitored = !disableTabSwitch;
+  // "monitored" == tab-switch/focus logging is active. Off when the backend disables tab
+  // switching OR the test is open book (open book is unconditionally unmonitored — no kiosk,
+  // no logging). Drives the instructions note + the guard's disableKiosk below.
+  const monitored = !disableTabSwitch && !openBook;
   // Resume when the backend marks the attempt in-progress (resume_test) OR a
   // question already has a saved answer/file. Honoring resume_test keeps the
   // "Resume" label consistent with the activity wall, which uses the same flag.
@@ -390,6 +450,9 @@ export const mapApiToExam = (dto: ApiSubjectiveTest | null | undefined): Exam =>
     tabSwitchThreshold,
     disableTabSwitch,
     disableCopyPaste,
+    forceFullscreen,
+    lockTab,
+    openBook,
     monitored,
     resume,
     remainingSec,

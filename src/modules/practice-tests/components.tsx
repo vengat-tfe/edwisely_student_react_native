@@ -72,7 +72,8 @@ export const Ring = ({
 }): JSX.Element => {
   const r = (size - stroke) / 2;
   const circ = 2 * Math.PI * r;
-  const off = circ - (Math.min(100, Math.max(0, value)) / 100) * circ;
+  const pct = Math.min(100, Math.max(0, value));
+  const off = circ - (pct / 100) * circ;
   return (
     <View style={{ width: size, height: size }}>
       <Svg width={size} height={size}>
@@ -85,17 +86,22 @@ export const Ring = ({
             stroke={track}
             strokeWidth={stroke}
           />
-          <Circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke={color}
-            strokeWidth={stroke}
-            strokeDasharray={`${circ}`}
-            strokeDashoffset={off}
-            strokeLinecap="round"
-          />
+          {/* At 0% the arc is a ZERO-LENGTH dash. Skipped entirely rather than drawn, because
+              `strokeLinecap="round"` renders a zero-length dash as a stray round dot on Android
+              while iOS draws nothing — so at 0% only the track shows, identically on both. */}
+          {pct > 0 ? (
+            <Circle
+              cx={size / 2}
+              cy={size / 2}
+              r={r}
+              fill="none"
+              stroke={color}
+              strokeWidth={stroke}
+              strokeDasharray={`${circ}`}
+              strokeDashoffset={off}
+              strokeLinecap="round"
+            />
+          ) : null}
         </G>
       </Svg>
       <View style={[StyleSheet.absoluteFill, styles.center]}>{children}</View>
@@ -123,7 +129,9 @@ export const PageHeader = ({
         {title}
       </Text>
       {subtitle ? (
-        <Text style={styles.pageSub} numberOfLines={1}>
+        // Two lines: the column is narrow (back button + the right-hand CTA both eat into it), so
+        // a one-liner clipped the subtitle mid-sentence on every phone width.
+        <Text style={styles.pageSub} numberOfLines={2}>
           {subtitle}
         </Text>
       ) : null}
@@ -134,8 +142,16 @@ export const PageHeader = ({
 
 export const SecHead = ({ label, eyebrow }: { label: string; eyebrow?: string }): JSX.Element => (
   <View style={styles.secHead}>
-    <Text style={styles.secLabel}>{label}</Text>
-    {eyebrow ? <Text style={styles.secEyebrow}>· {eyebrow.toUpperCase()}</Text> : null}
+    <Text style={styles.secLabel} numberOfLines={1}>
+      {label}
+    </Text>
+    {eyebrow ? (
+      // Shrinks + ellipsizes so a long eyebrow (e.g. "CUMULATIVE ACCURACY") never runs past the
+      // card's right edge — the label keeps its width, the eyebrow gives.
+      <Text style={styles.secEyebrow} numberOfLines={1}>
+        · {eyebrow.toUpperCase()}
+      </Text>
+    ) : null}
   </View>
 );
 
@@ -484,8 +500,21 @@ const styles = StyleSheet.create({
     marginTop: 2,
     marginBottom: 10,
   },
-  secLabel: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink, letterSpacing: -0.1 },
-  secEyebrow: { fontSize: 10.5, color: T.mutedSoft, fontFamily: FONTS.mono, letterSpacing: 0.4 },
+  secLabel: {
+    fontSize: 14,
+    fontFamily: FONTS.sansBold,
+    color: T.ink,
+    letterSpacing: -0.1,
+    flexShrink: 0,
+  },
+  secEyebrow: {
+    fontSize: 10.5,
+    color: T.mutedSoft,
+    fontFamily: FONTS.mono,
+    letterSpacing: 0.4,
+    flexShrink: 1,
+    minWidth: 0,
+  },
   primaryBtn: {
     flexDirection: 'row',
     alignItems: 'center',

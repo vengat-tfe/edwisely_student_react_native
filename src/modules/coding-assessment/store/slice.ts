@@ -14,7 +14,9 @@ export interface ActiveSession {
   runningMode: 'run' | 'submit' | 'custom' | null;
   autoSubmitted: boolean;
   langs: Language[];
-  codes: string[];
+  // Per problem, code is kept per-language so switching languages never loses
+  // what was written in the previous one.
+  codes: Partial<Record<Language, string>>[];
   customInputs: string[];
   results: (ProblemResult | null)[];
   submissions: SubmissionRecord[][];
@@ -49,7 +51,7 @@ const slice = createSlice({
         runningMode: null,
         autoSubmitted: false,
         langs,
-        codes,
+        codes: codes.map((code, i) => ({ [langs[i]!]: code })),
         customInputs: codes.map(() => ''),
         results: codes.map(() => null),
         submissions: codes.map(() => []),
@@ -65,6 +67,12 @@ const slice = createSlice({
         state.session.autoSubmitted = true;
       }
     },
+    // Faculty "extend duration" over realtime — adds seconds to the live countdown
+    // (a reducer, not a component-side `secs + extra` computation, so it's atomic
+    // against the same-second `tick`).
+    extendTimer: (state, action: PayloadAction<number>) => {
+      if (state.session) state.session.secs = Math.max(0, state.session.secs + action.payload);
+    },
     setRunning: (state, action: PayloadAction<'run' | 'submit' | 'custom' | null>) => {
       if (state.session) state.session.runningMode = action.payload;
     },
@@ -72,7 +80,13 @@ const slice = createSlice({
       if (state.session) state.session.langs[action.payload.pi] = action.payload.lang;
     },
     setCode: (state, action: PayloadAction<{ pi: number; code: string }>) => {
-      if (state.session) state.session.codes[action.payload.pi] = action.payload.code;
+      if (!state.session) return;
+      const { pi, code } = action.payload;
+      const lang = state.session.langs[pi];
+      if (!lang) return;
+      const perProblem = state.session.codes[pi] ?? {};
+      perProblem[lang] = code;
+      state.session.codes[pi] = perProblem;
     },
     setCustomInput: (state, action: PayloadAction<{ pi: number; input: string }>) => {
       if (state.session) state.session.customInputs[action.payload.pi] = action.payload.input;
@@ -95,6 +109,7 @@ export const {
   initSession,
   clearSession,
   tick,
+  extendTimer,
   setRunning,
   setLang,
   setCode,

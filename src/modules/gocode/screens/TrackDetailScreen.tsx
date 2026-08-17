@@ -1,8 +1,8 @@
 // Track detail — the questions inside one level (getGoCodeCategoryQuestions),
-// with search, sort + difficulty filter (bottom sheets), and status pills.
-import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+// with search, sort (bottom sheet), and status pills.
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Animated, Easing, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -17,7 +17,6 @@ import {
   Diff,
   FilterPill,
   GradientBg,
-  PrimaryButton,
   SearchBox,
   SecHead,
   cardStyle,
@@ -25,58 +24,84 @@ import {
 import { Icon } from '../Icons';
 import { langMeta } from '../constants';
 import { useCategoryQuestions } from '../hooks/useGoCode';
-import {
-  resetTrackFilters,
-  selectGoCodeState,
-  setTrackSort,
-  toggleTrackDiff,
-  type TrackSort,
-} from '../store/slice';
+import { resetTrackFilters, selectGoCodeState, setTrackSort, type TrackSort } from '../store/slice';
 import { FONTS, ST, T, TONE, TONE2 } from '../theme';
-import type { Difficulty, GoCodeQuestionSummary, GoCodeStackParamList } from '../types';
+import type { GoCodeQuestionSummary, GoCodeStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
 type Rt = RouteProp<GoCodeStackParamList, 'TrackDetail'>;
 
-const DIFF_RANK: Record<string, number> = { Easy: 0, Medium: 1, Hard: 2 };
 const SORTS: { id: TrackSort; label: string; sub: string }[] = [
   { id: 'default', label: 'Default order', sub: 'Track sequence' },
-  { id: 'easy', label: 'Easy → Hard', sub: 'Difficulty ascending' },
-  { id: 'hard', label: 'Hard → Easy', sub: 'Difficulty descending' },
-  { id: 'acc', label: 'Acceptance rate', sub: 'Highest first' },
+  { id: 'accHigh', label: 'Acceptance: High → Low', sub: 'Highest first' },
+  { id: 'accLow', label: 'Acceptance: Low → High', sub: 'Lowest first' },
 ];
-// Per-problem progress state (mirrors the home track pills):
-//   solved      = completed (status flag) OR full score
-//   in progress = attempted with partial score, not yet completed
-//   to do       = not started
-const isSolved = (q: GoCodeQuestionSummary): boolean => q.status > 0 || q.score >= 100;
-const isInProgress = (q: GoCodeQuestionSummary): boolean => !isSolved(q) && q.score > 0;
-const isTodo = (q: GoCodeQuestionSummary): boolean => !isSolved(q) && !isInProgress(q);
+// Per-problem progress state driven by the API `status` flag:
+//   status  >  0  → solved
+//   status === 0  → in progress
+//   status  <  0  → to do
+const isSolved = (q: GoCodeQuestionSummary): boolean => q.status > 0;
+const isInProgress = (q: GoCodeQuestionSummary): boolean => q.status === 0;
+const isTodo = (q: GoCodeQuestionSummary): boolean => q.status < 0;
+
+// In-progress indicator — a solid amber dot with a slow pulsing ring behind it
+// so the "In progress" state reads as live.
+const ProgressDot = (): JSX.Element => {
+  const pulse = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.timing(pulse, {
+        toValue: 1,
+        duration: 1400,
+        easing: Easing.out(Easing.ease),
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+  const scale = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.6, 2.2] });
+  const opacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.55, 0] });
+  return (
+    <View style={styles.qProgress}>
+      <Animated.View style={[styles.qProgressPulse, { opacity, transform: [{ scale }] }]} />
+      <View style={styles.qProgressDot} />
+    </View>
+  );
+};
 
 export const TrackDetailScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Rt>();
   const dispatch = useAppDispatch();
-  const { trackSort, trackDiffFilter } = useAppSelector(selectGoCodeState);
-  const { data, isLoading } = useCategoryQuestions(params.categoryLevelId);
+  const { trackSort } = useAppSelector(selectGoCodeState);
+  const { data, isLoading, refetch } = useCategoryQuestions(params.categoryLevelId);
   const [q, setQ] = useState('');
   const [pill, setPill] = useState<'all' | 'todo' | 'current' | 'solved'>('all');
-  const [sheet, setSheet] = useState<'sort' | 'filter' | null>(null);
+  const [sheet, setSheet] = useState<'sort' | null>(null);
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
+
+  // GC_012 — re-fetch getGoCodeCategoryQuestions on every focus so a question the student
+  // just started shows under "In progress" (and solved/progress counts update) without a
+  // manual refresh. GC_028 — leaving clears the search text and resets the status pill +
+  // sort so a revisit always opens in the default state.
+  useFocusEffect(
+    useCallback(() => {
+      void refetch();
+      return () => {
+        setQ('');
+        setPill('all');
+        dispatch(resetTrackFilters());
+      };
+    }, [dispatch, refetch]),
+  );
 
   const norm = q.trim().toLowerCase();
   const all = data?.questions ?? [];
-  // #2 — when every problem is the same difficulty (e.g. a By-difficulty track),
-  // the difficulty Filter and the Easy→Hard / Hard→Easy sorts do nothing. Hide
-  // them, and neutralise any value persisted from another track so it can't
-  // silently empty this list or show a dead "applied" chip.
-  const singleDiff = new Set(all.map((x) => x.difficulty)).size <= 1;
-  const activeDiffFilter = singleDiff ? [] : trackDiffFilter;
-  const activeSort: TrackSort =
-    singleDiff && (trackSort === 'easy' || trackSort === 'hard') ? 'default' : trackSort;
-  // "Up next" = first unsolved, unlocked problem (the prototype's `current`).
-  const currentId = all.find((x) => !isSolved(x) && x.is_locked !== 1)?.question_id;
+  const activeSort = trackSort;
+  // GC_011 — "Up next" marks EVERY in-progress problem (status === 0), not just the first
+  // one, so multiple in-progress questions all show the badge + highlight.
   let filtered = all.filter((item) => {
     if (pill === 'todo' && !isTodo(item)) return false;
     if (pill === 'current' && !isInProgress(item)) return false;
@@ -87,15 +112,12 @@ export const TrackDetailScreen = (): JSX.Element => {
       !item.topics.some((t) => t.toLowerCase().includes(norm))
     )
       return false;
-    if (activeDiffFilter.length > 0 && !activeDiffFilter.includes(item.difficulty)) return false;
     return true;
   });
-  if (activeSort === 'easy')
-    filtered = [...filtered].sort((a, b) => DIFF_RANK[a.difficulty]! - DIFF_RANK[b.difficulty]!);
-  else if (activeSort === 'hard')
-    filtered = [...filtered].sort((a, b) => DIFF_RANK[b.difficulty]! - DIFF_RANK[a.difficulty]!);
-  else if (activeSort === 'acc')
+  if (activeSort === 'accHigh')
     filtered = [...filtered].sort((a, b) => b.acceptance_rate - a.acceptance_rate);
+  else if (activeSort === 'accLow')
+    filtered = [...filtered].sort((a, b) => a.acceptance_rate - b.acceptance_rate);
 
   const solvedCount = data?.solved_questions ?? all.filter(isSolved).length;
   const total = data?.total_questions ?? all.length;
@@ -238,23 +260,6 @@ export const TrackDetailScreen = (): JSX.Element => {
               color={activeSort !== 'default' ? TONE.solid : T.mutedSoft}
             />
           </Touchable>
-          {!singleDiff ? (
-            <Touchable
-              accessibilityLabel="Filter"
-              onPress={() => setSheet('filter')}
-              style={[styles.tool, activeDiffFilter.length ? styles.toolOn : null]}
-            >
-              <Text
-                style={[styles.toolText, { color: activeDiffFilter.length ? TONE.ink : T.muted }]}
-              >
-                Filter{activeDiffFilter.length ? ` · ${activeDiffFilter.length}` : ''}
-              </Text>
-              <Icon.chevronDown
-                size={13}
-                color={activeDiffFilter.length ? TONE.solid : T.mutedSoft}
-              />
-            </Touchable>
-          ) : null}
         </View>
 
         <ScrollView
@@ -274,33 +279,20 @@ export const TrackDetailScreen = (): JSX.Element => {
           ))}
         </ScrollView>
 
-        {/* Applied sort + difficulty filters as removable chips (#25). */}
-        {activeSort !== 'default' || activeDiffFilter.length > 0 ? (
+        {/* Applied sort as a removable chip (#25). */}
+        {activeSort !== 'default' ? (
           <View style={styles.appliedRow}>
-            {activeSort !== 'default' ? (
-              <Touchable
-                accessibilityLabel="Clear sort"
-                onPress={() => dispatch(setTrackSort('default'))}
-                style={styles.appliedChip}
-              >
-                <Icon.list size={11} color={TONE.ink} />
-                <Text style={styles.appliedChipText}>
-                  {SORTS.find((sortItem) => sortItem.id === activeSort)?.label.toUpperCase()}
-                </Text>
-                <Icon.x size={10} color={TONE.ink} />
-              </Touchable>
-            ) : null}
-            {activeDiffFilter.map((d) => (
-              <Touchable
-                key={d}
-                accessibilityLabel={`Remove ${d} filter`}
-                onPress={() => dispatch(toggleTrackDiff(d))}
-                style={styles.appliedChip}
-              >
-                <Text style={styles.appliedChipText}>{d.toUpperCase()}</Text>
-                <Icon.x size={10} color={TONE.ink} />
-              </Touchable>
-            ))}
+            <Touchable
+              accessibilityLabel="Clear sort"
+              onPress={() => dispatch(setTrackSort('default'))}
+              style={styles.appliedChip}
+            >
+              <Icon.list size={11} color={TONE.ink} />
+              <Text style={styles.appliedChipText}>
+                {SORTS.find((sortItem) => sortItem.id === activeSort)?.label.toUpperCase()}
+              </Text>
+              <Icon.x size={10} color={TONE.ink} />
+            </Touchable>
           </View>
         ) : null}
 
@@ -313,7 +305,7 @@ export const TrackDetailScreen = (): JSX.Element => {
               {filtered.map((item, i) => {
                 const locked = item.is_locked === 1;
                 const solved = isSolved(item);
-                const current = item.question_id === currentId;
+                const current = isInProgress(item);
                 return (
                   <Touchable
                     key={item.question_id}
@@ -361,9 +353,7 @@ export const TrackDetailScreen = (): JSX.Element => {
                         <Icon.check size={13} color={ST.success} strokeWidth={2.4} />
                       </View>
                     ) : isInProgress(item) ? (
-                      <View style={styles.qProgress}>
-                        <View style={styles.qProgressDot} />
-                      </View>
+                      <ProgressDot />
                     ) : (
                       <View style={styles.qTodo} />
                     )}
@@ -375,98 +365,56 @@ export const TrackDetailScreen = (): JSX.Element => {
         </View>
       </ScrollView>
 
-      {sheet === 'sort' ? (
-        <BottomSheet
-          title="Sort by"
-          onClose={() => setSheet(null)}
-          maxHeightPct={70}
-          bottomInset={insets.bottom}
+      <BottomSheet
+        visible={sheet === 'sort'}
+        title="Sort by"
+        onClose={() => setSheet(null)}
+        maxHeightPct={70}
+        bottomInset={insets.bottom}
+      >
+        <ScrollView
+          style={{ flexShrink: 1 }}
+          contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 22, gap: 8 }}
+          showsVerticalScrollIndicator={false}
         >
-          <ScrollView
-            style={{ flexShrink: 1 }}
-            contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 22, gap: 8 }}
-            showsVerticalScrollIndicator={false}
-          >
-            {SORTS.filter((s) => !singleDiff || (s.id !== 'easy' && s.id !== 'hard')).map((s) => {
-              const on = activeSort === s.id;
-              return (
-                <Touchable
-                  key={s.id}
-                  accessibilityLabel={s.label}
-                  onPress={() => {
-                    dispatch(setTrackSort(s.id));
-                    setSheet(null);
-                  }}
+          {SORTS.map((s) => {
+            const on = activeSort === s.id;
+            return (
+              <Touchable
+                key={s.id}
+                accessibilityLabel={s.label}
+                onPress={() => {
+                  dispatch(setTrackSort(s.id));
+                  setSheet(null);
+                }}
+                style={[
+                  styles.optRow,
+                  {
+                    borderColor: on ? TONE.solid : T.line,
+                    backgroundColor: on ? TONE.soft : T.surface,
+                  },
+                ]}
+              >
+                <View
                   style={[
-                    styles.optRow,
+                    styles.radio,
                     {
-                      borderColor: on ? TONE.solid : T.line,
-                      backgroundColor: on ? TONE.soft : T.surface,
+                      borderColor: on ? TONE.solid : T.mutedSoft,
+                      backgroundColor: on ? TONE.solid : 'transparent',
                     },
                   ]}
                 >
-                  <View
-                    style={[
-                      styles.radio,
-                      {
-                        borderColor: on ? TONE.solid : T.mutedSoft,
-                        backgroundColor: on ? TONE.solid : 'transparent',
-                      },
-                    ]}
-                  >
-                    {on ? <View style={styles.radioDot} /> : null}
-                  </View>
-                  <View>
-                    <Text style={styles.optLabel}>{s.label}</Text>
-                    <Text style={styles.optSub}>{s.sub.toUpperCase()}</Text>
-                  </View>
-                </Touchable>
-              );
-            })}
-          </ScrollView>
-        </BottomSheet>
-      ) : null}
-
-      {sheet === 'filter' ? (
-        <BottomSheet
-          title="Filter"
-          onClose={() => setSheet(null)}
-          maxHeightPct={50}
-          bottomInset={insets.bottom}
-          footer={
-            <>
-              <Touchable
-                accessibilityLabel="Reset"
-                onPress={() => dispatch(resetTrackFilters())}
-                style={styles.resetBtn}
-              >
-                <Text style={styles.resetText}>Reset</Text>
+                  {on ? <View style={styles.radioDot} /> : null}
+                </View>
+                <View>
+                  <Text style={styles.optLabel}>{s.label}</Text>
+                  <Text style={styles.optSub}>{s.sub.toUpperCase()}</Text>
+                </View>
               </Touchable>
-              <PrimaryButton
-                label="Apply"
-                onPress={() => setSheet(null)}
-                style={{ flex: 1.4 }}
-                height={42}
-              />
-            </>
-          }
-        >
-          <View style={{ paddingHorizontal: 18, paddingBottom: 6 }}>
-            <Text style={styles.filterLabel}>DIFFICULTY</Text>
-            <View style={styles.filterPills}>
-              {(['Easy', 'Medium', 'Hard'] as Difficulty[]).map((d) => (
-                <FilterPill
-                  key={d}
-                  label={d}
-                  on={trackDiffFilter.includes(d)}
-                  leftCheck
-                  onPress={() => dispatch(toggleTrackDiff(d))}
-                />
-              ))}
-            </View>
-          </View>
-        </BottomSheet>
-      ) : null}
+            );
+          })}
+        </ScrollView>
+      </BottomSheet>
     </View>
   );
 };
@@ -585,6 +533,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   qProgressDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: ST.warning },
+  qProgressPulse: {
+    position: 'absolute',
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: ST.warning,
+  },
   qTodo: {
     width: 20,
     height: 20,
@@ -612,16 +567,4 @@ const styles = StyleSheet.create({
   radioDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#fff' },
   optLabel: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink },
   optSub: { fontSize: 9.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 2 },
-  filterLabel: { fontFamily: FONTS.monoBold, fontSize: 10.5, color: T.muted, letterSpacing: 0.5 },
-  filterPills: { flexDirection: 'row', gap: 8, marginTop: 9, flexWrap: 'wrap' },
-  resetBtn: {
-    flex: 1,
-    height: 42,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: T.line,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  resetText: { color: T.muted, fontSize: 14, fontFamily: FONTS.sansSemibold },
 });

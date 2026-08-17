@@ -88,6 +88,16 @@ export interface SubmitQuestionInput {
   questionId: number;
   answer: string;
   files?: PickedFile[];
+  /** Previously-uploaded files to KEEP, sent as the SEPARATE `existing_s3_urls` field (NOT
+   *  answer_url — that carries new uploads only). The backend keeps these and appends the new
+   *  answer_url files after them. Tri-state (see the submit handoff):
+   *   • undefined → field omitted → legacy REPLACE (correct for a question with no prior files:
+   *                 the new uploads become the whole set).
+   *   • []        → field sent present-but-empty → clears every previously-uploaded file.
+   *   • [url,…]   → keep exactly these. Re-send the presigned URLs the API gave us verbatim —
+   *                 the backend matches them canonically by bucket+key, so the query string /
+   *                 expiry / regional-vs-global host don't matter. */
+  keepUrls?: string[];
 }
 
 export interface UploadSheetInput {
@@ -153,7 +163,8 @@ export const subjectiveApi = {
     api.post(
       '/questionnaireSubjective/updateSubjectiveTimespent',
       toForm({ questionnaire_id: questionnaireId, question_id: questionId, timetaken }),
-      { headers: FORM_HEADERS },
+      // Fire-and-forget telemetry — never let its 401 log the student out mid-exam.
+      { headers: FORM_HEADERS, skipAuthLogout: true },
     ),
 
   // 6. POST submitSubjectiveTestQuestion → per-Q answer + optional files. 60s
@@ -163,17 +174,32 @@ export const subjectiveApi = {
     questionId,
     answer,
     files,
-  }: SubmitQuestionInput): Promise<SubmitOutcome> =>
-    submitOrExpired(() =>
-      api.post(
-        '/questionnaireSubjective/submitSubjectiveTestQuestion',
-        toForm(
-          { questionnaire_id: questionnaireId, question_id: questionId, answer },
-          (files ?? []).map((file) => ({ key: 'answer_url', file })),
-        ),
-        { headers: FORM_HEADERS, timeout: 60000 },
-      ),
-    ),
+    keepUrls,
+  }: SubmitQuestionInput): Promise<SubmitOutcome> => {
+    const fd = toForm(
+      { questionnaire_id: questionnaireId, question_id: questionId, answer },
+      // answer_url carries the NEW uploads only (one part per file).
+      (files ?? []).map((file) => ({ key: 'answer_url', file })),
+    );
+    // Files to KEEP go in a SEPARATE field, existing_s3_urls — the backend keeps them and
+    // appends the new answer_url files after. undefined → omit (legacy replace); [] → clear.
+    if (keepUrls !== undefined) {
+      if (keepUrls.length === 0) {
+        // A repeated field can't express "present but empty" (zero appends omits the field
+        // entirely), so send the JSON-array shape the backend also accepts to explicitly clear.
+        fd.append('existing_s3_urls', '[]');
+      } else {
+        // Repeated field — the backend's preferred, delimiter-safe form (a URL may contain a comma).
+        keepUrls.forEach((url) => fd.append('existing_s3_urls', url));
+      }
+    }
+    return submitOrExpired(() =>
+      api.post('/questionnaireSubjective/submitSubjectiveTestQuestion', fd, {
+        headers: FORM_HEADERS,
+        timeout: 60000,
+      }),
+    );
+  },
 
   // 7. POST uploadSubjectiveAnswerSheet → single combined file (bulk mode). 120s.
   uploadAnswerSheet: ({ questionnaireId, file }: UploadSheetInput): Promise<unknown> =>
@@ -221,7 +247,9 @@ export const subjectiveApi = {
     api.post<SubjectiveEnvelope<ProctorActionResult>>(
       '/questionnaireSubjective/recordProctorAction',
       toForm({ questionnaire_id: questionnaireId, action, proctor_event_id: proctorEventId }),
-      { headers: FORM_HEADERS },
+      // Background telemetry — a persistent 401 fails this call only; it must never run the
+      // global logout seam and end the student's exam session.
+      { headers: FORM_HEADERS, skipAuthLogout: true },
     ),
 
   // 11. GET getActivityWallDataByType → the student's subjective tests (activity

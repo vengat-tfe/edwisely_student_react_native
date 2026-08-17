@@ -1,11 +1,13 @@
 // Submitted — acknowledgement shown right after the attempt is finalized
-// (prototype "Submitted").
+// (prototype "Submitted"). Purely a static display of the submit response's
+// own numbers — no polling for results here; the student goes to Results via
+// Activity Wall once grading is actually done.
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Touchable } from '@core/components';
+import { GuidedAccessExitNote, Touchable } from '@core/components';
 
 import { HeroBackground, cardStyle } from '../components';
 import { Icon } from '../Icons';
@@ -35,8 +37,10 @@ export const SubmittedScreen = (): JSX.Element => {
         </View>
         <Text style={styles.title}>Submitted.</Text>
         <Text style={styles.body1}>
-          Your {asked} response{asked !== 1 ? 's have' : ' has'} been sent for evaluation. Results
-          will appear in your assessments once grading is complete.
+          {asked > 0
+            ? `Your ${asked} response${asked !== 1 ? 's have' : ' has'} been sent for evaluation. `
+            : ''}
+          Results will appear in your assessments once grading is complete.
         </Text>
 
         <View style={[cardStyle(), styles.progressCard]}>
@@ -50,12 +54,22 @@ export const SubmittedScreen = (): JSX.Element => {
             </Text>
           </View>
         </View>
+
+        {/* iOS Guided Access exit help — shown above the button when still locked. */}
+        <View style={{ width: '100%', marginTop: 14 }}>
+          <GuidedAccessExitNote />
+        </View>
       </ScrollView>
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <Touchable
           accessibilityLabel="Back to assessments"
-          onPress={() => navigation.popToTop()}
+          // `popToTop()` only pops within THIS module's own nested stack, which
+          // lands on whatever screen the module happened to be entered at (e.g.
+          // Intro, when opened directly from Activity Wall) — not "leave the
+          // assessment flow" as intended. Popping the parent (root) route instead
+          // exits the whole module, back to wherever the student came from.
+          onPress={() => navigation.getParent()?.goBack()}
           style={styles.homeBtn}
         >
           <Text style={styles.homeBtnText}>Back to assessments</Text>

@@ -22,7 +22,7 @@ import { Touchable } from '@core/components';
 import { ensureOnline } from '@core/utils';
 
 import { Icon, type IconName } from './Icons';
-import type { FacultyItem } from './types';
+import type { FacultyItem, StatusPillKey } from './types';
 import { FONTS, inkOn, ORANGE, PRIMARY, ST, T, TEAL, toneOf, type ToneKey } from './theme';
 
 const lh = (size: number, ratio: number): number => Math.round(size * ratio);
@@ -192,6 +192,10 @@ export function DeadlineChooser({
 }): JSX.Element {
   const [date, setDate] = useState<Date | null>(null);
   const [showPicker, setShowPicker] = useState(false);
+  // The native inline iOS calendar doesn't shrink to its parent's width on its own — it renders
+  // at its own intrinsic size, which overflows a narrower card (e.g. an Insights & actions item).
+  // Measure the card and force the picker to that exact width.
+  const [cardWidth, setCardWidth] = useState<number | null>(null);
   const today = new Date();
 
   // ⚠️ Native date picker — cross-platform: Android shows a dialog (dismisses
@@ -210,7 +214,7 @@ export function DeadlineChooser({
   return (
     <View style={styles.dc}>
       <Text style={styles.dcLabel}>Set your target deadline</Text>
-      <View style={styles.dcRow}>
+      <View style={styles.dcRow} onLayout={(e) => setCardWidth(e.nativeEvent.layout.width)}>
         <Quick label="Today" />
         <Quick label="Tomorrow" />
         <Quick label="This weekend" />
@@ -235,6 +239,7 @@ export function DeadlineChooser({
           minimumDate={today}
           onChange={onChange}
           accentColor={PRIMARY}
+          style={cardWidth ? { width: cardWidth } : undefined}
         />
       ) : null}
       {showPicker && Platform.OS === 'ios' ? (
@@ -316,30 +321,35 @@ const FEATURE_META: Record<number, FeatureMeta> = {
 const featureMeta = (id: number): FeatureMeta =>
   FEATURE_META[id] ?? { tone: 'orange', icon: 'docs' };
 
-interface PhaseStyle {
+interface PillStyle {
   fg: string;
   bg: string;
+  /** solid fill (white text) — only `not_started`, the one state still needing action. */
+  solid?: boolean;
+  /** pulsing dot instead of a static dot. */
   pulse?: boolean;
+  /** check icon instead of a dot (submitted / results_out). */
+  check?: boolean;
 }
-// phase → pill colour. The pill TEXT is the API's `phase_label`.
-const PHASE: Record<string, PhaseStyle> = {
-  ongoing: { fg: ST.warning, bg: ST.warningSoft, pulse: true },
+// student_status_pill key → pill colour/affordance (API doc §1). The pill TEXT is the API's
+// `student_status_pill_display`, rendered verbatim.
+const STATUS_PILL: Record<StatusPillKey, PillStyle> = {
   upcoming: { fg: TEAL.ink, bg: TEAL.soft },
-  awaiting_results: { fg: T.muted, bg: T.surfaceAlt },
-  completed: { fg: T.muted, bg: T.surfaceAlt },
-  // Window passed and the student never attempted — an amber "UNATTEMPTED" pill (matching
-  // web), shown instead of the misleading "Completed" activity-lifecycle label.
-  not_attempted: { fg: ST.warning, bg: ST.warningSoft },
-  // Results are out and graded (backend `graded: true`) — a green "GRADED" pill, matching web.
-  graded: { fg: ST.success, bg: ST.successSoft },
+  not_started: { fg: '#fff', bg: ST.warning, solid: true, pulse: true },
+  in_progress: { fg: ST.warning, bg: ST.warningSoft, pulse: true },
+  submitted: { fg: ST.success, bg: ST.successSoft, check: true },
+  missed: { fg: T.muted, bg: T.surfaceAlt },
+  results_out: { fg: ST.success, bg: ST.successSoft, check: true },
 };
 
-function StatusPill({ phase, label }: { phase: string; label: string }): JSX.Element {
-  const s = PHASE[phase] ?? { fg: T.muted, bg: T.surfaceAlt };
+function StatusPill({ pill, label }: { pill: StatusPillKey; label: string }): JSX.Element {
+  const s = STATUS_PILL[pill] ?? { fg: T.muted, bg: T.surfaceAlt };
   return (
     <View style={[styles.pill, { backgroundColor: s.bg }]}>
       {s.pulse ? (
         <PulseDot size={6} color={s.fg} />
+      ) : s.check ? (
+        <Icon.check size={11} color={s.fg} />
       ) : (
         <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: s.fg }} />
       )}
@@ -347,6 +357,13 @@ function StatusPill({ phase, label }: { phase: string; label: string }): JSX.Ele
     </View>
   );
 }
+/** Left-rail colour off the pill (API doc §6). Returns null → fall back to the activity accent. */
+const railFor = (pill: StatusPillKey | null): { color: string; dashed: boolean } | null => {
+  if (pill === 'not_started' || pill === 'in_progress') return { color: ST.warning, dashed: false };
+  if (pill === 'submitted' || pill === 'results_out') return { color: ST.success, dashed: false };
+  if (pill === 'missed') return { color: T.mutedSoft, dashed: true };
+  return null;
+};
 
 // Parse the backend's "YYYY-MM-DD HH:MM:SS" (local, no timezone) into a Date.
 const MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -396,9 +413,21 @@ interface TimeInfo {
 function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo | null {
   const start = parseDT(a.start);
   const end = parseDT(a.end);
+  // Both ends of the window, correctly tensed for whichever one this phase is calling with:
+  // an ongoing activity's start already happened ("Started") while its end hasn't ("Ends"); an
+  // upcoming activity's start AND end are both ahead ("Starts"/"Ends"); a closed one's start AND
+  // end are both behind ("Started"/"Ended"). Falls back to whichever single side is valid.
+  const range = (startWord: string, endWord: string): string | null =>
+    start && end
+      ? `${startWord} ${dayLabel(start)} ${timeLabel(start)} · ${endWord} ${dayLabel(end)} ${timeLabel(end)}`
+      : start
+        ? `${startWord} ${dayLabel(start)} · ${timeLabel(start)}`
+        : end
+          ? `${endWord} ${dayLabel(end)} · ${timeLabel(end)}`
+          : null;
   if (a.status === 'ongoing') {
     return {
-      text: end ? `Open · closes ${dayLabel(end)} · ${timeLabel(end)}` : 'Open now',
+      text: range('Started', 'Ends') ?? 'Open now',
       fg: ST.warning,
       bg: ST.warningSoft,
       pulse: true,
@@ -406,26 +435,36 @@ function timeInfo(a: FacultyItem, tone: { ink: string; soft: string }): TimeInfo
     };
   }
   if (a.status === 'upcoming' && start) {
-    const sameDay = !!end && startOfDay(start) === startOfDay(end);
     return {
-      // Same day → the day once + a time range ("Today · 22:00–22:30"). Spanning days → each end
-      // labelled ("Fri 09:00 → Sat 00:30"). No end → just the start ("Starts Today · 22:00").
-      text: !end
-        ? `Starts ${schedDay(start)} · ${time24(start)}`
-        : sameDay
-          ? `${schedDay(start)} · ${time24(start)}–${time24(end)}`
-          : `${schedDay(start)} ${time24(start)} → ${schedDay(end)} ${time24(end)}`,
+      text: range('Starts', 'Ends') ?? `Starts ${schedDay(start)} · ${time24(start)}`,
       fg: tone.ink,
       bg: tone.soft,
       label: 'Scheduled',
+    };
+  }
+  if (end && (a.status === 'awaiting_results' || a.status === 'completed')) {
+    if (a.featureId === 34 && start) {
+      return {
+        text: range('Started', 'Ended') ?? '',
+        fg: T.muted,
+        bg: T.surfaceAlt,
+        label: '',
+      };
+    }
+    // Other assessments — WHEN it started/closed, plus the score once graded AND released.
+    const pct = a.graded && a.resultsReleased ? a.scorePercentage : null;
+    const scored = pct != null ? ` · scored ${Math.round(pct)}%` : '';
+    return {
+      text: `${range('Started', 'Ended') ?? ''}${scored}`,
+      fg: T.muted,
+      bg: T.surfaceAlt,
+      label: '',
     };
   }
   return null;
 }
 
 /* ───────────────────────── Faculty activity card ───────────────────────── */
-// Features that never have a question count: Announcements (26), Projects (27), Case Studies (34).
-const NO_QUESTION_FEATURES = new Set([26, 27, 34]);
 
 // A notification's priority warrants the "IMPORTANT" badge when it's SET and not an explicit
 // low/normal level. Backend sends 1 (high) / 0 (normal); robust to string forms too (high/urgent).
@@ -451,30 +490,26 @@ export function FacultyActivity({
   const fm = featureMeta(a.featureId);
   const tone = toneOf(fm.tone);
   const Ic = Icon[fm.icon];
-  // The pill follows the ACTIVITY phase, EXCEPT two student-derived states on a completed
-  // assessment: "Unattempted" (missed it) and "Graded" (results out). The student's own
-  // "Submitted" is NOT shown — a submitted-but-still-open test reads as its activity phase
-  // ("Open · closes …"), matching web.
-  // Projects are exempt: a completed project always reads "Completed" (never "Unattempted")
-  // and stays openable for its final state/feedback (see the actionable override below).
-  const notAttempted =
-    !a.attempted && a.buttonPhase == null && a.status === 'completed' && a.featureId !== 27;
-  // Projects: the backend's "Awaiting Results" phase reads as "Completed" on the wall — the
-  // student's work is done (grading happens later), so the pill shows a settled "Completed"
-  // instead of "Awaiting Results". Display-only; the real activity_phase is unchanged.
-  const projectDone = a.featureId === 27 && a.status === 'awaiting_results';
-  // No "add to planner" (+) once the student has submitted — planning a done activity is
-  // pointless. Uses the raw `submitted` flag so the + drops even if a CTA (e.g. View
-  // Results) is present.
-  const canPlan = !a.submitted && (a.status === 'ongoing' || a.status === 'upcoming');
+  // The pill follows the ACTIVITY phase, EXCEPT student-derived states. Priority: Unattempted →
+  // ── Status pill (API doc §1): the SERVER field is the source of truth — do NOT re-derive from
+  // activity_phase/student_phase (they leak "view_results" to the whole roster). Null → Announcements
+  // (which use their own IMPORTANT badge instead). ──
+  const pill = a.statusPill;
+  const pillLabel = a.statusPillDisplay ?? '';
+  const missed = pill === 'missed';
+  const rail = railFor(pill);
   const time = timeInfo(a, tone);
-  const ring = a.status === 'ongoing' ? ST.warning : null;
-  const showStatus = a.status !== 'ongoing';
+  // Announcement (feature 26) timestamp shown next to the faculty name — the notification's start_time.
+  const announceTime = ((): string | null => {
+    if (a.featureId !== 26) return null;
+    const d = parseDT(a.start);
+    return d ? `${dayLabel(d)}, ${timeLabel(d)}` : null;
+  })();
+  const ring = pill === 'not_started' || pill === 'in_progress' ? ST.warning : null;
+  const showStatus = pill != null;
 
-  // ── Case Study selection-window override ──
-  // For a case study with a non-null selection window, the card text / button / status
-  // follow the SELECTION timing (not the backend phase). Ticks every second so it flips
-  // live at the window boundaries.
+  // ── Case Study (34) selection-window TIME countdown (display only). Per API doc §3 the SERVER
+  // now drives the pill + button during the selection window; we only format the countdown text. ──
   const csWindow = a.featureId === 34 && !!a.selectionStart && !!a.selectionEnd;
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -482,78 +517,59 @@ export function FacultyActivity({
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, [csWindow]);
-  const csSel = ((): {
-    open: boolean;
-    timeText: string;
-    statusPhase: string;
-    statusLabel: string;
-    show: boolean;
-  } | null => {
+  const csInfo = ((): TimeInfo | null => {
     if (!csWindow) return null;
     const ss = parseDT(a.selectionStart);
     const se = parseDT(a.selectionEnd);
     const st = parseDT(a.start);
     if (!ss || !se) return null;
-    // Before the window opens → Upcoming, "Selection opens …".
-    if (nowMs < ss.getTime()) {
-      return {
-        open: false,
-        timeText: `Selection opens ${schedDay(ss)} · ${time24(ss)}`,
-        statusPhase: 'upcoming',
-        statusLabel: 'Upcoming',
-        show: true,
-      };
-    }
-    // Window open → actionable picker, "Selection ends …" (no status pill).
+    // IOS_012: until the current time crosses the selection END, show the FULL window
+    // ("Selection Starts … · Ends …") — matching web + the "Open now" range format, rather
+    // than only one side. Before the window OPENS the card reads "Upcoming"; once it's open
+    // the selection is live ("Open now", pulsing).
     if (nowMs < se.getTime()) {
+      const beforeOpen = nowMs < ss.getTime();
       return {
-        open: true,
-        timeText: `Selection ends ${schedDay(se)} · ${time24(se)}`,
-        statusPhase: 'ongoing',
-        statusLabel: '',
-        show: false,
+        text: `Selection Starts ${schedDay(ss)} · ${time24(ss)} · Selection Ends ${schedDay(se)} · ${time24(se)}`,
+        label: beforeOpen ? 'Upcoming' : 'Open now',
+        fg: beforeOpen ? tone.ink : ST.warning,
+        bg: beforeOpen ? tone.soft : ST.warningSoft,
+        pulse: !beforeOpen,
       };
     }
-    // Window closed but the case study hasn't STARTED yet → still Upcoming, show the start time.
-    // (The backend can report "completed" here — it isn't, it just hasn't begun.)
-    if (st && nowMs < st.getTime()) {
+    // Selection closed but the case study hasn't started yet → count down to its start.
+    if (st && nowMs < st.getTime())
       return {
-        open: false,
-        timeText: `Starts ${schedDay(st)} · ${time24(st)}`,
-        statusPhase: 'upcoming',
-        statusLabel: 'Upcoming',
-        show: true,
+        text: `Starts ${schedDay(st)} · ${time24(st)}`,
+        label: 'Upcoming',
+        fg: tone.ink,
+        bg: tone.soft,
+        pulse: false,
       };
-    }
-    // Started → the backend phase drives the card.
     return null;
   })();
-  const displayTime = csSel
-    ? { text: csSel.timeText, label: 'Scheduled', fg: tone.ink, bg: tone.soft, pulse: false }
-    : time;
-  const displayShowStatus = csSel ? csSel.show : showStatus;
+  const displayTime = csInfo ?? time;
 
-  const metaBits: { icon: IconName; text: string }[] = [];
-  if (a.mins != null) metaBits.push({ icon: 'clock', text: `${a.mins} min` });
-  // Question count only for question-based assessments. Case Studies (34), Projects (27) and
-  // Announcements (26) have no questions, and a 0 count ("0 Qs") should never render.
-  if (a.questions != null && a.questions > 0 && !NO_QUESTION_FEATURES.has(a.featureId))
-    metaBits.push({ icon: 'docs', text: `${a.questions} Qs` });
+  // IOS-021/IOS-027: a Case Study (34) that's ONGOING with its groups not yet allocated means the
+  // faculty is still forming groups → show a "Groups are forming" chip and hide the Start +
+  // add-to-planner actions. Guard on the selection window still being open: while students can
+  // still pick a case (now < selectionEnd) the picker/Start must stay, not the forming chip.
+  const selEndMs = a.selectionEnd ? (parseDT(a.selectionEnd)?.getTime() ?? null) : null;
+  const selectionOpen = selEndMs != null && nowMs < selEndMs;
+  const groupsForming =
+    a.featureId === 34 && a.status === 'ongoing' && !a.allGroupsAllocated && !selectionOpen;
+  // No "add to planner" (+) once submitted, for a done/closed activity, or while forming.
+  const canPlan =
+    !a.submitted && !groupsForming && (a.status === 'ongoing' || a.status === 'upcoming');
 
-  // In the open selection window the button is "Open" (actionable → navigate to the picker);
-  // otherwise the normal navigating actions style as primary. Projects (27) always read
-  // "Open" — the detail screen owns start/resume/view, so the wall CTA is a single "Open"
-  // regardless of the backend button_phase_label (Start Test / Resume Test).
-  const displayAction = csSel?.open || a.featureId === 27 ? 'Open' : a.action;
-  // Tappable only when the backend gave a button_phase (Start/Resume/View Results), or the
-  // case-study selection window is open. A Project is ALWAYS openable regardless of phase
-  // (open / awaiting_results / completed) — a project card may carry no backend button_phase,
-  // but its detail screen always shows the current state (group/mentor, submissions,
-  // feedback/grade). The CTA reads "Open" (displayAction) and loads get_project_details.
-  const projectOpenable = a.featureId === 27;
-  const actionable = csSel ? csSel.open : a.buttonPhase != null || projectOpenable;
-  const actionTone = actionable ? PRIMARY : T.surfaceAlt;
-  const actionColor = actionable ? inkOn(PRIMARY) : T.muted;
+  // ── Button (API doc §2). Live (2/10) relabels Start/Resume → "Join" client-side. ──
+  const bp = a.buttonPhase;
+  const isLive = a.featureId === 2 || a.featureId === 10;
+  // A real, tappable navigation button (Start / Resume / View Results). view_test_disabled renders
+  // a disabled button; awaiting_results renders as plain text — neither is "actionable".
+  const actionable = bp === 'start_test' || bp === 'resume_test' || bp === 'view_results';
+  const displayAction = isLive && (bp === 'start_test' || bp === 'resume_test') ? 'Join' : a.action;
+  const actionColor = inkOn(PRIMARY);
 
   return (
     <View
@@ -561,8 +577,10 @@ export function FacultyActivity({
         styles.card,
         {
           backgroundColor: T.surface,
-          borderColor: a.status === 'ongoing' ? '#C2810C55' : T.line,
-          borderLeftColor: tone.solid,
+          borderColor: T.line,
+          // Left rail off the status pill (API doc §6); missed → muted + dashed (disabled look).
+          borderLeftColor: rail ? rail.color : tone.solid,
+          borderStyle: rail?.dashed ? 'dashed' : 'solid',
         },
       ]}
     >
@@ -572,11 +590,11 @@ export function FacultyActivity({
           <View
             style={[
               styles.typeBadge,
-              { backgroundColor: tone.soft },
+              { backgroundColor: missed ? T.surfaceAlt : tone.soft },
               ring ? { borderWidth: 1.5, borderColor: ring } : null,
             ]}
           >
-            <Ic size={17} color={tone.solid} />
+            <Ic size={17} color={missed ? T.mutedSoft : tone.solid} />
           </View>
           {ring ? (
             <PulseDot size={10} color={ring} style={[styles.ringDot, { borderColor: T.surface }]} />
@@ -584,7 +602,7 @@ export function FacultyActivity({
         </View>
         <View style={styles.headText}>
           <View style={styles.typeRow}>
-            <Text style={[styles.typeText, { color: tone.ink }]}>{a.type}</Text>
+            <Text style={[styles.typeText, { color: missed ? T.muted : tone.ink }]}>{a.type}</Text>
             {/* Only show the separator + subject when there IS a subject — announcements often have
                 none, which otherwise left a dangling "·" after the type. */}
             {a.course ? (
@@ -592,8 +610,16 @@ export function FacultyActivity({
                 · {a.course}
               </Text>
             ) : null}
+            {/* Announcement IMPORTANT badge sits INLINE on the eyebrow line (right-aligned) so the
+                title below can use the full card width instead of being blocked by a right column. */}
+            {a.featureId === 26 && isImportant(a.priority) ? (
+              <View style={[styles.importantBadge, { marginLeft: 'auto' }]}>
+                <View style={styles.importantDot} />
+                <Text style={styles.importantText}>IMPORTANT</Text>
+              </View>
+            ) : null}
           </View>
-          <Text style={styles.title}>{a.title}</Text>
+          <Text style={[styles.title, missed ? { color: T.muted } : null]}>{a.title}</Text>
           {/* Announcement body under the title, when the backend sends one. */}
           {a.featureId === 26 && a.description ? (
             <Text style={styles.announceBody} numberOfLines={3}>
@@ -621,43 +647,11 @@ export function FacultyActivity({
             </View>
           ) : null}
         </View>
-        {a.featureId === 26 ? (
-          // High-priority announcements get the IMPORTANT badge; the "Completed" lifecycle pill is
-          // never meaningful for a notification, so it's not shown.
-          isImportant(a.priority) ? (
-            <View style={styles.importantBadge}>
-              <View style={styles.importantDot} />
-              <Text style={styles.importantText}>IMPORTANT</Text>
-            </View>
-          ) : null
-        ) : displayShowStatus ? (
-          // Every activity phase (Upcoming / Awaiting Results / Completed …) shows as the top-right
-          // pill. For a case study in its selection window, the selection-derived status wins over
-          // the backend phase (which can wrongly say "completed" before it starts).
-          <StatusPill
-            phase={
-              csSel
-                ? csSel.statusPhase
-                : a.graded
-                  ? 'graded'
-                  : notAttempted
-                    ? 'not_attempted'
-                    : projectDone
-                      ? 'completed'
-                      : a.status
-            }
-            label={
-              csSel
-                ? csSel.statusLabel
-                : a.graded
-                  ? 'Graded'
-                  : notAttempted
-                    ? 'Unattempted'
-                    : projectDone
-                      ? 'Completed'
-                      : a.phaseLabel
-            }
-          />
+        {/* Announcements show IMPORTANT inline on the eyebrow line (above) so the title spans full
+            width; the top-right slot is only the server status pill for non-announcement activities. */}
+        {a.featureId !== 26 && showStatus && pill ? (
+          // Top-right pill — driven entirely by the server's student_status_pill (API doc §1).
+          <StatusPill pill={pill} label={pillLabel} />
         ) : null}
       </View>
 
@@ -670,35 +664,36 @@ export function FacultyActivity({
             <Icon.clock size={15} color={displayTime.fg} />
           )}
           <View style={styles.flex1}>
-            <Text style={[styles.timeLabel, { color: displayTime.fg }]}>{displayTime.label}</Text>
+            {displayTime.label ? (
+              <Text style={[styles.timeLabel, { color: displayTime.fg }]}>{displayTime.label}</Text>
+            ) : null}
             <Text style={[styles.timeText, { color: displayTime.fg }]}>{displayTime.text}</Text>
           </View>
+        </View>
+      ) : null}
+
+      {/* IOS-021/IOS-027: "Groups are forming" status shown directly on the card (no Review tap). */}
+      {groupsForming ? (
+        <View style={styles.formingChip}>
+          <Text style={styles.formingChipText}>Groups are forming</Text>
         </View>
       ) : null}
 
       {/* meta + actions */}
       <View style={styles.metaRow}>
         <View style={styles.metaLeft}>
-          {metaBits.map((b) => {
-            const BIc = Icon[b.icon];
-            return (
-              <View key={b.text} style={styles.metaChip}>
-                <BIc size={10} color={T.mutedSoft} />
-                <Text style={styles.metaChipText}>{b.text}</Text>
-              </View>
-            );
-          })}
-          {/* Faculty name follows the meta chips inline (per design); truncates so a long name
-              doesn't break the row. */}
+          {/* Only the faculty name in the meta row — duration ("30 min") and question count
+              ("3 Qs") are intentionally not shown on the wall (matches web). */}
           <View style={styles.fromWrap}>
             <Icon.user size={11} color={T.mutedSoft} />
             <Text style={styles.fromText} numberOfLines={1}>
               {a.from}
+              {announceTime ? ` · ${announceTime}` : ''}
             </Text>
           </View>
         </View>
         <View style={styles.actions}>
-          {canPlan ? (
+          {groupsForming ? null : canPlan ? (
             added ? (
               <View style={styles.addedPill}>
                 <Icon.check size={15} color={ST.success} />
@@ -709,7 +704,7 @@ export function FacultyActivity({
               </Touchable>
             )
           ) : null}
-          {a.featureId === 26 ? (
+          {groupsForming ? null : a.featureId === 26 ? (
             // Announcements: "Read" opens the full-view popup (title + description) and marks it
             // seen. After reading it's a muted "Read ✓" that still re-opens the popup.
             a.isRead ? (
@@ -729,15 +724,21 @@ export function FacultyActivity({
               </Touchable>
             )
           ) : actionable ? (
-            // Show a button ONLY when there's a real action (Start/Resume/View Results/Open).
-            // Non-actionable cards (Upcoming/Awaiting Results/Completed) show only the top pill —
-            // never the student phase ("Not Attempted" / "Submitted").
+            // Real CTA (Start / Resume / View Results; Live → "Join") — the only tappable button.
             <Touchable
-              onPress={() => onAction(csSel?.open ? { ...a, action: 'Open' } : a)}
-              style={[styles.actionBtn, { backgroundColor: actionTone }]}
+              onPress={() => onAction(a)}
+              style={[styles.actionBtn, { backgroundColor: PRIMARY }]}
             >
               <Text style={[styles.actionText, { color: actionColor }]}>{displayAction}</Text>
             </Touchable>
+          ) : bp === 'view_test_disabled' ? (
+            // Completed + never attempted → a DISABLED "View Test" button (renders, no-op on tap).
+            <View style={[styles.actionBtn, { backgroundColor: T.surfaceAlt }]}>
+              <Text style={[styles.actionText, { color: T.mutedSoft }]}>{a.action}</Text>
+            </View>
+          ) : bp === 'awaiting_results' ? (
+            // awaiting_results → plain TEXT in the button slot, not a button.
+            <Text style={[styles.actionText, { color: T.muted }]}>{a.action}</Text>
           ) : null}
         </View>
       </View>
@@ -937,6 +938,7 @@ const styles = StyleSheet.create({
   },
   announceBody: {
     fontSize: 12,
+    fontFamily: FONTS.sans,
     color: T.muted,
     marginTop: 4,
     lineHeight: lh(12, 1.4),
@@ -981,7 +983,7 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.4,
   },
-  courseText: { flexShrink: 1, fontSize: 10.5, color: T.mutedSoft },
+  courseText: { flexShrink: 1, fontSize: 10.5, fontFamily: FONTS.sans, color: T.mutedSoft },
   title: {
     fontSize: 13.5,
     fontFamily: FONTS.sansSemibold,
@@ -1007,7 +1009,17 @@ const styles = StyleSheet.create({
     letterSpacing: 0.6,
     opacity: 0.85,
   },
-  timeText: { fontSize: 13.5, fontFamily: FONTS.monoBold, lineHeight: lh(13.5, 1.2), marginTop: 1 },
+  timeText: { fontSize: 12, fontFamily: FONTS.monoBold, lineHeight: lh(12, 1.2), marginTop: 1 },
+
+  /* IOS-021/IOS-027: "Groups are forming" status chip */
+  formingChip: {
+    alignSelf: 'flex-start',
+    borderRadius: 7,
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    backgroundColor: T.surfaceAlt,
+  },
+  formingChipText: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: T.muted },
 
   /* meta + actions */
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
@@ -1019,18 +1031,8 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     minWidth: 0,
   },
-  metaChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: T.surfaceAlt,
-    paddingVertical: 2,
-    paddingHorizontal: 8,
-    borderRadius: 6,
-  },
-  metaChipText: { fontSize: 10.5, fontFamily: FONTS.monoMedium, color: T.muted },
   fromWrap: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1, minWidth: 0 },
-  fromText: { fontSize: 10.5, color: T.mutedSoft, flexShrink: 1 },
+  fromText: { fontSize: 10.5, fontFamily: FONTS.sans, color: T.mutedSoft, flexShrink: 1 },
   actions: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 7 },
   addedPill: {
     width: 32,

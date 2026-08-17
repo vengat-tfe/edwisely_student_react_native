@@ -1,14 +1,24 @@
 // Shared presentational pieces for the Personality module (1:1 with the prototype).
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import Svg, { Circle, Defs, G, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import Svg, {
+  Circle,
+  Defs,
+  G,
+  Line,
+  LinearGradient,
+  Polygon,
+  Rect,
+  Stop,
+  Text as SvgText,
+} from 'react-native-svg';
 
 import { Touchable } from '@core/components';
 
 import { Icon } from './Icons';
-import { FONTS, T, type Tone } from './theme';
-import type { BigFiveTrait } from './types';
+import { FONTS, ST, T, type Tone } from './theme';
+import type { BigFiveTrait, TraitKey } from './types';
 
 /** Rounded card with a measured 135° gradient bg + the decorative rotated hexagon. */
 export const GradientHero = ({
@@ -209,10 +219,13 @@ export const TraitBar = ({
   trait,
   score,
   band,
+  delta,
 }: {
   trait: BigFiveTrait;
   score: number;
   band: string;
+  /** PER-010 — change vs the previous semester (null/undefined when there's no prior report). */
+  delta?: number | null;
 }): JSX.Element => {
   const tone: Tone = trait.tone;
   return (
@@ -226,14 +239,161 @@ export const TraitBar = ({
           <Text style={[styles.bandText, { color: tone.ink }]}>{band}</Text>
         </View>
         <Text style={styles.traitScore}>{score}</Text>
+        {/* PER-010 — increase/decrease vs the previous semester, matching web. Only shown when a
+            prior report exists and the value actually changed. */}
+        {typeof delta === 'number' && delta !== 0 ? (
+          <Text style={[styles.traitDelta, { color: delta > 0 ? ST.success : ST.danger }]}>
+            {delta > 0 ? '▲' : '▼'}
+            {Math.abs(delta)}
+          </Text>
+        ) : null}
       </View>
       <Bar value={score} color={tone.solid} height={7} />
     </View>
   );
 };
 
+// Radar (pentagon) chart of the five trait scores — O·C·E·A·N clockwise from the top: concentric
+// grid pentagons + a filled score polygon in the archetype tone (0–100 → radius). The canvas is
+// sized tight to the (top-heavy) pentagon so there's no dead space below. Each vertex has a REAL RN
+// touch target (all five open a tooltip; SVG onPress was unreliable), and a full-cover backdrop
+// closes the tooltip when you tap anywhere off it — popover-style.
+const RADAR_KEYS: TraitKey[] = ['O', 'C', 'E', 'A', 'N'];
+const HIT = 34; // px touch target around each vertex
+
+export const TraitRadar = ({
+  traits,
+  tone,
+  size = 224,
+}: {
+  /** Five traits in O·C·E·A·N order, each with a 0–100 score. */
+  traits: { key: TraitKey; name: string; score: number }[];
+  tone: Tone;
+  size?: number;
+}): JSX.Element => {
+  const [sel, setSel] = useState<number | null>(null);
+  const [tipW, setTipW] = useState(0);
+  const cx = size / 2;
+  const R = size * 0.33; // grid radius
+  const outer = R + 15; // + label gap
+  const pad = 8;
+  // A vertex-up pentagon reaches `outer` above the centre but only ~0.809·outer below it, so size
+  // the box to that (not a square) — kills the bottom gap.
+  const height = Math.round(outer * (1 + Math.sin((54 * Math.PI) / 180)) + pad * 2);
+  const cy = pad + outer;
+  const ang = (i: number): number => ((-90 + i * 72) * Math.PI) / 180;
+  const xy = (i: number, r: number): [number, number] => [
+    cx + r * Math.cos(ang(i)),
+    cy + r * Math.sin(ang(i)),
+  ];
+  const clamp = (v: number): number => Math.max(0, Math.min(100, v || 0));
+  const ring = (r: number): string => RADAR_KEYS.map((_, i) => xy(i, r).join(',')).join(' ');
+  const dots = traits.map((t, i) => xy(i, (clamp(t.score) / 100) * R));
+  const data = dots.map(([x, y]) => `${x},${y}`).join(' ');
+  const toggle = (i: number): void => {
+    setTipW(0); // re-measure for the new label so it re-centres
+    setSel((s) => (s === i ? null : i));
+  };
+  const selT = sel != null ? traits[sel] : null;
+  const selP = sel != null ? dots[sel] : null;
+
+  return (
+    <View style={{ width: size, height }}>
+      <Svg width={size} height={height}>
+        {[0.25, 0.5, 0.75, 1].map((lvl) => (
+          <Polygon
+            key={lvl}
+            points={ring(R * lvl)}
+            fill="none"
+            stroke={T.lineSoft}
+            strokeWidth={1}
+          />
+        ))}
+        {RADAR_KEYS.map((_, i) => {
+          const [x, y] = xy(i, R);
+          return <Line key={i} x1={cx} y1={cy} x2={x} y2={y} stroke={T.lineSoft} strokeWidth={1} />;
+        })}
+        <Polygon points={data} fill={`${tone.solid}2E`} stroke={tone.solid} strokeWidth={2} />
+        {dots.map(([x, y], i) => (
+          <Circle key={i} cx={x} cy={y} r={sel === i ? 5 : 3} fill={tone.ink} />
+        ))}
+        {RADAR_KEYS.map((k, i) => {
+          const [x, y] = xy(i, R + 15);
+          return (
+            <SvgText
+              key={k}
+              x={x}
+              y={y + 4}
+              fontSize={12}
+              fontFamily={FONTS.monoBold}
+              fill={T.muted}
+              textAnchor="middle"
+            >
+              {k}
+            </SvgText>
+          );
+        })}
+      </Svg>
+
+      {/* Backdrop: tapping anywhere off the dots/tooltip closes it. Sits above the chart but BELOW
+          the dot targets (rendered next), so a dot tap still switches the tooltip. */}
+      {sel != null ? (
+        // Invisible backdrop — bare Pressable (no press feedback wanted); Touchable would need children.
+        <Pressable
+          accessibilityLabel="Close"
+          onPress={() => setSel(null)}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : null}
+
+      {/* Real RN touch targets over each vertex — all five reliably open the tooltip. */}
+      {dots.map(([x, y], i) => (
+        <Pressable
+          key={i}
+          accessibilityLabel={traits[i]?.name ?? 'trait'}
+          onPress={() => toggle(i)}
+          style={{
+            position: 'absolute',
+            left: x - HIT / 2,
+            top: y - HIT / 2,
+            width: HIT,
+            height: HIT,
+          }}
+        />
+      ))}
+
+      {selT && selP ? (
+        <View
+          onLayout={(e) => setTipW(e.nativeEvent.layout.width)}
+          style={[
+            styles.radarTip,
+            {
+              left: Math.max(2, Math.min(size - tipW - 2, selP[0] - tipW / 2)),
+              top: Math.max(2, selP[1] - 38),
+              opacity: tipW ? 1 : 0, // hide the pre-measure frame so it doesn't jump
+            },
+          ]}
+        >
+          <Text style={styles.radarTipText}>
+            {selT.name} · {selT.score}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+};
+
 const styles = StyleSheet.create({
   center: { alignItems: 'center', justifyContent: 'center' },
+  // Radar dot tooltip (trait name · value) — compact, hugs its text, black semi-transparent.
+  radarTip: {
+    position: 'absolute',
+    backgroundColor: 'rgba(0,0,0,0.82)',
+    borderRadius: 7,
+    paddingVertical: 5,
+    paddingHorizontal: 9,
+  },
+  radarTipText: { fontFamily: FONTS.sansSemibold, fontSize: 12, color: '#fff' },
   pageHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -256,7 +416,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   pageTitle: { fontFamily: FONTS.serif, fontSize: 23, color: T.ink, lineHeight: 26 },
-  pageSub: { fontSize: 11.5, color: T.muted, marginTop: 2, lineHeight: 16 },
+  pageSub: { fontFamily: FONTS.sans, fontSize: 11.5, color: T.muted, marginTop: 2, lineHeight: 16 },
   secHead: { flexDirection: 'row', alignItems: 'baseline', gap: 7, marginBottom: 10 },
   secLabel: { fontFamily: FONTS.sansBold, fontSize: 14, color: T.ink },
   secEyebrow: { fontFamily: FONTS.mono, fontSize: 10.5, color: T.mutedSoft, letterSpacing: 0.4 },
@@ -284,4 +444,5 @@ const styles = StyleSheet.create({
     minWidth: 34,
     textAlign: 'right',
   },
+  traitDelta: { fontFamily: FONTS.monoBold, fontSize: 11, minWidth: 30, textAlign: 'right' },
 });

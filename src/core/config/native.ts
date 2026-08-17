@@ -13,10 +13,11 @@ export interface NativeBrandConfig {
   slug: string;
   /** Deep-link / URL scheme. */
   scheme: string;
-  /** Marketing version. */
-  version: string;
-  ios: { bundleIdentifier: string; buildNumber: string };
-  android: { package: string; versionCode: number };
+  // Marketing version is PER-PLATFORM: Expo's single top-level `version` maps to both iOS
+  // CFBundleShortVersionString and Android versionName, so to let them diverge each platform
+  // carries its own `version` (applied by plugins/withPlatformVersions.js at prebuild).
+  ios: { bundleIdentifier: string; buildNumber: string; version: string };
+  android: { package: string; versionCode: number; version: string };
   /** Asset paths are relative to the brand folder root. */
   assets: {
     icon: string;

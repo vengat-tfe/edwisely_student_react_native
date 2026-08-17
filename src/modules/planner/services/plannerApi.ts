@@ -35,18 +35,31 @@ const startOfDay = (d: Date): Date => {
 };
 const cap = (s: string): string => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
 
-/** UTC (+Z) timestamp → IST "Mon · 9:10 AM" label. */
+/** UTC (+Z) timestamp → IST label, day part scaled to recency so it never confuses:
+ *  today → "Today", yesterday → "Yesterday", 2–6 days ago → weekday ("Sat"), and 7+ days
+ *  ago → date ("18 Jul") — a weekday a week+ old would collide with today's weekday. */
 const istLabel = (z: string | null | undefined): string => {
   if (!z) return '';
   const ms = new Date(z).getTime();
   if (Number.isNaN(ms)) return '';
   const ist = new Date(ms + 330 * 60000); // +5:30, then read as UTC wall-clock
-  const wd = WDAYS[ist.getUTCDay()];
+  // Whole-day gap between the timestamp's IST date and the current IST date (both compared in the
+  // same +5:30-shifted wall-clock, so it's correct regardless of the device timezone).
+  const nowIst = new Date(new Date().getTime() + 330 * 60000);
+  const istDay = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate());
+  const nowDay = Date.UTC(nowIst.getUTCFullYear(), nowIst.getUTCMonth(), nowIst.getUTCDate());
+  const diff = Math.round((istDay - nowDay) / 86400000); // 0 = today, -1 = yesterday, …
+  let day: string;
+  if (diff === 0) day = 'Today';
+  else if (diff === -1) day = 'Yesterday';
+  else if (diff >= -6 && diff <= -2)
+    day = WDAYS[ist.getUTCDay()] ?? ''; // within the last week
+  else day = `${ist.getUTCDate()} ${MONTHS[ist.getUTCMonth()]}`; // a week+ old (or future) → date
   let h = ist.getUTCHours();
   const m = ist.getUTCMinutes();
   const ap = h < 12 ? 'AM' : 'PM';
   h = ((h + 11) % 12) + 1;
-  return `${wd} · ${h}:${String(m).padStart(2, '0')} ${ap}`;
+  return `${day} · ${h}:${String(m).padStart(2, '0')} ${ap}`;
 };
 
 /** "2026-06-16" + "2026-06-22" → "16–22 Jun" (or cross-month form). */

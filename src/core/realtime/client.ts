@@ -201,6 +201,15 @@ class RealtimeClientImpl implements RealtimeClient {
             recovered: ctx.recovered,
             wasRecovering: ctx.wasRecovering,
           });
+          // Let subscribers run a one-shot late-subscribe reconcile (a publication can land
+          // before our subscribe completes, and a fresh subscription gets no history).
+          created.handlers.forEach((hnd) => {
+            try {
+              hnd.onSubscribed?.();
+            } catch (err) {
+              slog('onSubscribed handler threw', err);
+            }
+          });
           // Reconnect that couldn't recover missed messages → reconcile from REST.
           if (ctx.wasRecovering && !ctx.recovered) this.gap(created);
         });

@@ -19,11 +19,14 @@ export interface SubscriptionTokenResponse {
 }
 
 // Wire keys match the backend contract (handoff §3). Only send ids the scope needs.
+// `feature_id` is omitted entirely for scope 'ticket' — that namespace is always
+// `judge0`, and the endpoint 422s on unexpected params.
 const intentBody = (i: SubIntent): Record<string, unknown> => ({
-  feature_id: i.featureId,
+  ...(i.featureId != null ? { feature_id: i.featureId } : {}),
   scope: i.scope,
   ...(i.activityId != null ? { activity_id: i.activityId } : {}),
   ...(i.studentId != null ? { student_id: i.studentId } : {}),
+  ...(i.ticketId != null ? { ticket_id: i.ticketId } : {}),
 });
 
 export const realtimeApi = {

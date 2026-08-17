@@ -16,6 +16,7 @@ import type { CaseStudyStackParamList } from '@modules/casestudy';
 import type { ChallengesStackParamList } from '@modules/challenges';
 import type { CourseStackParamList } from '@modules/course';
 import type { DashboardStackParamList } from '@modules/dashboard';
+import type { DiscussionsStackParamList } from '@modules/discussions';
 import type { LiveInteractiveTeachingStackParamList } from '@modules/live-interactive-teaching';
 import type { PersonalityStackParamList } from '@modules/personality';
 import type { PlannerStackParamList } from '@modules/planner';
@@ -53,6 +54,7 @@ export type RootStackParamList = {
   gocode: NavigatorScreenParams<GoCodeStackParamList>;
   help: NavigatorScreenParams<HelpStackParamList>;
   videoassessment: NavigatorScreenParams<VideoassessmentStackParamList>;
+  discussions: NavigatorScreenParams<DiscussionsStackParamList>;
   sample: NavigatorScreenParams<SampleStackParamList>;
   'stu-curiosity-assessment': NavigatorScreenParams<StuCuriosityAssessmentStackParamList>;
   // Always-present shared route: generic in-app browser (Terms/Privacy/…).

@@ -1,10 +1,21 @@
 // Assessment — the read + ask flow (prototype "Assessment"). Countdown timer,
 // Reading/Questions tabs, scripted AI-scored questions, end/submit via the
 // shared showConfirm() (CLAUDE.md: never roll a custom confirm sheet).
-import { useEffect, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+// Proctored by react-native-exam-guard (see EXAM_GUARD.md + the "Proctoring"
+// block below) — same SEB wiring as assessments/screens/ObjectiveExamScreen.
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import * as Clipboard from 'expo-clipboard';
+import {
+  ExamSessionGuard,
+  requestExamAdmin,
+  ViolationBanner,
+  type LockdownLostReason,
+  type Violation,
+  type ViolationType,
+} from 'react-native-exam-guard';
 // RN's KeyboardAvoidingView no-ops on Android (behavior=undefined); the keyboard-
 // controller one avoids the keyboard correctly on both platforms (KeyboardProvider
 // is mounted in AppProviders) — same fix as casestudy/screens/CaseStudyScreen.tsx.
@@ -12,10 +23,14 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
-import { hideLoader, showConfirm, showLoader, showToast } from '@core/utils';
+import { useRealtimeSubscription } from '@core/realtime';
+import { hideLoader, logger, showConfirm, showLoader, showToast } from '@core/utils';
+import { selectAuthProfile } from '@modules/auth';
+import { useAppSelector } from '@store/hooks';
 
 import {
   Bar,
+  Chip,
   GradingCard,
   HexIcon,
   PdfReading,
@@ -28,6 +43,7 @@ import {
   useGradeQuestion,
   useSubmitCuriosity,
 } from '../hooks/useStuCuriosityAssessment';
+import { stuCuriosityAssessmentApi } from '../services/stuCuriosityAssessmentApi';
 import { Icon } from '../Icons';
 import { FONTS, PRIMARY, ST, T } from '../theme';
 import type {
@@ -39,8 +55,30 @@ import type {
 type Nav = NativeStackNavigationProp<StuCuriosityAssessmentStackParamList, 'Assessment'>;
 type Route = RouteProp<StuCuriosityAssessmentStackParamList, 'Assessment'>;
 
+/** Which 409s from gradeCuriosityQuestion mean the ASSESSMENT IS OVER (leave) rather than
+ *  just "no more questions allowed" (stay, so the student can still submit). Per the handoff's
+ *  409 table the three messages are "This assessment is closed." / "You have already
+ *  submitted." / "You have reached the question limit for this assessment." — only the first
+ *  two end the attempt. */
+const ASSESSMENT_OVER_409 = /clos(ed|ing)|already submitted/i;
+
 const fmtClock = (totalSec: number): string =>
   `${String(Math.floor(totalSec / 60)).padStart(2, '0')}:${String(totalSec % 60).padStart(2, '0')}`;
+
+// exam-guard violations that all mean "the student left the assessment" — the same family the
+// objective exam counts as a tab switch (AWAY_VIOLATIONS there). Deduped into ONE count per
+// away-period so a single Home press doesn't register twice.
+const AWAY_VIOLATIONS: ReadonlySet<ViolationType> = new Set<ViolationType>([
+  'APP_BACKGROUNDED',
+  'HOME_BUTTON_PRESSED',
+  'RECENT_APPS_PRESSED',
+  'SPLIT_SCREEN_DETECTED',
+]);
+
+/** Paste guard fallback: a paste lands its whole payload in ONE change event, so a single
+ *  change that adds more than this many characters is treated as a paste even if the clipboard
+ *  cache is momentarily stale. Same value as the subjective answer field. */
+const PASTE_CHAR_THRESHOLD = 20;
 
 // Already-scored cards (from a resumed session, or a just-graded question) carry
 // no coaching fields yet — those are results-only.
@@ -63,6 +101,8 @@ export const AssessmentScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Route>();
   const insets = useSafeAreaInsets();
+  // Needed to tell whether an `exam.student_removed` broadcast names US (shared channel).
+  const myUserId = useAppSelector(selectAuthProfile)?.user_id;
   const { data, isError, error } = useCuriosityAttemptLive(params.assessmentId);
   const gradeQuestion = useGradeQuestion();
   const submitCuriosity = useSubmitCuriosity();
@@ -86,13 +126,16 @@ export const AssessmentScreen = (): JSX.Element => {
   const redirectedRef = useRef(false);
 
   // mode=live can't be entered (403 not assigned; 409 already submitted / assessment
-  // closed / not open / reading still preparing) — block the screen and bounce back
-  // to the list instead of the global error popup (see useCuriosityAttemptLive).
+  // closed / not open / reading still preparing) — block the screen and leave the
+  // whole assessment flow instead of the global error popup (see
+  // useCuriosityAttemptLive). `getParent()?.goBack()` (not `popToTop()`) so this
+  // returns to wherever the student entered from — the module's own list screen,
+  // or Activity Wall when opened directly at Intro/Assessment.
   useEffect(() => {
     if (isError && !redirectedRef.current) {
       redirectedRef.current = true;
       showToast(typeof error.details === 'string' ? error.details : 'Something went wrong.');
-      navigation.popToTop();
+      navigation.getParent()?.goBack();
     }
   }, [isError, error, navigation]);
 
@@ -129,6 +172,49 @@ export const AssessmentScreen = (): JSX.Element => {
     }
   }, [asked.length]);
 
+  // ── Removed by faculty mid-attempt ───────────────────────────────────────
+  // Leave the attempt immediately with the server's own wording. Deliberately does NOT
+  // submit: the student is no longer assigned, so submitCuriosity would just 403 again.
+  // `finishedRef` is set so the countdown's auto-submit can't fire on the way out.
+  const removedRef = useRef(false);
+  const exitRemoved = useCallback(
+    // `silent` = the caller's own error path already surfaces this message (the submit
+    // mutation isn't meta:silent, so the GLOBAL popup shows it) — toasting too would
+    // double-message the same sentence.
+    (message: string, opts?: { silent?: boolean }): void => {
+      // Guarded ONLY on removedRef — `finish()` sets finishedRef before its request, so a 403
+      // coming back from that very submit must still be able to exit through here.
+      if (removedRef.current) return;
+      removedRef.current = true;
+      finishedRef.current = true;
+      if (!opts?.silent) showToast(message);
+      navigation.getParent()?.goBack();
+    },
+    [navigation],
+  );
+
+  // ── Faculty ended the assessment ─────────────────────────────────────────
+  // Unlike a removal, the student IS still assigned, so their work is finalized first with
+  // `reason: 'flag'` — the API's own auto-submit reason (matches what the web client sends
+  // after an endTest). Fire-and-forget on the raw api (NOT the mutation) so a failure can't
+  // raise the global error popup over the Activity Wall we're already leaving for.
+  const closedRef = useRef(false);
+  const exitClosed = useCallback(
+    (message: string): void => {
+      if (closedRef.current || removedRef.current) return;
+      closedRef.current = true;
+      finishedRef.current = true; // stops the countdown's auto-submit path
+      if (data) {
+        void stuCuriosityAssessmentApi.submitCuriosity(data.id, 'flag').catch(() => {});
+      }
+      showToast(message);
+      // Back to Activity Wall — the assessment is over, so there's nothing to acknowledge on
+      // a Submitted screen (the student didn't choose to submit).
+      navigation.getParent()?.goBack();
+    },
+    [data, navigation],
+  );
+
   const finish = (reason: 'time' | 'ended'): void => {
     if (finishedRef.current || !data) return;
     finishedRef.current = true;
@@ -153,10 +239,25 @@ export const AssessmentScreen = (): JSX.Element => {
             reason,
           });
         },
-        // A real submit can genuinely fail (network/server) — let the student retry
-        // instead of getting stuck (finishedRef would otherwise block every retry).
-        // The global error popup shows the server message (no meta:silent here).
-        onError: () => {
+        onError: (error) => {
+          // 403 = the faculty removed this student mid-attempt. Retrying can never succeed,
+          // so leave the assessment instead of showing "Something went wrong. You are not
+          // assigned to this assessment." over a screen that stays fully usable — which
+          // previously needed a force-close of the app to clear.
+          if (error.status === 403) {
+            // silent: this mutation is NOT meta:silent, so the global popup already shows
+            // the server's message — we only need to leave the assessment.
+            exitRemoved(
+              typeof error.details === 'string'
+                ? error.details
+                : 'You are not assigned to this assessment.',
+              { silent: true },
+            );
+            return;
+          }
+          // A real submit can genuinely fail (network/server) — let the student retry
+          // instead of getting stuck (finishedRef would otherwise block every retry).
+          // The global error popup shows the server message (no meta:silent here).
           finishedRef.current = false;
         },
         onSettled: () => {
@@ -187,6 +288,162 @@ export const AssessmentScreen = (): JSX.Element => {
     }
   }, [sec]);
 
+  // Faculty's removeStudentFromOngoingTest publishes on the assessment's ACTIVITY channel
+  // (its response returns `realtime_channel: "curiosity:{env}.{college}.activity.{id}"`,
+  // which is exactly this intent). Without this the student kept reading and answering until
+  // a grade call happened to 403 — the reported bug.
+  //
+  // This channel is a shared room, so `student_ids` must be checked against our own user id.
+  // Same broadcast convention as the objective exam: an absent/empty list means EVERYONE.
+  useRealtimeSubscription<{ student_ids?: number[] }>(
+    { featureId: 44, scope: 'activity', activityId: Number(params.assessmentId) },
+    {
+      onEvent: (e) => {
+        switch (e.type) {
+          // Faculty pressed End (common/assessment/endTest, which returns this very channel
+          // as `realtime_channel`). Everyone in the room is done — finalize and leave.
+          case 'exam.ended':
+          case 'exam.force_submit':
+            exitClosed('This assessment has closed.');
+            break;
+          case 'exam.student_removed': {
+            const ids = e.payload?.student_ids;
+            const mine = !ids || ids.length === 0 || (myUserId != null && ids.includes(myUserId));
+            if (mine) exitRemoved('You are not assigned to this assessment.');
+            break;
+          }
+          default:
+            break; // monitor.* / faculty-grid signals → ignore
+        }
+      },
+    },
+  );
+
+  // ── Proctoring (exam-guard / "SEB") ──────────────────────────────────────
+  // Same wiring as assessments/screens/ObjectiveExamScreen: <ExamSessionGuard> engages
+  // screenshot-blocking + the detection guards for as long as this screen is mounted, and
+  // streams every detection through `onViolation`.
+  //
+  // TWO differences from the objective test, both forced by this backend:
+  //  1. Curiosity returns NO `proctoring_config` (FRONTEND_HANDOFF_FINAL.md §2.1 — the preview/
+  //     live payloads carry no mode / disable_tab_switch / disable_copy_paste /
+  //     tab_switch_threshold), so there's nothing to gate on: EVERY attempt is treated as
+  //     monitored, which is what Intro already promises the student ("timed, monitored test").
+  //  2. There is no recordProctorAction equivalent for curiosity (only preview/live/grade/
+  //     submit/results exist), so violations can't be posted to the faculty log — they're
+  //     recorded to the app log and surfaced to the student by <ViolationBanner/>. Sending them
+  //     to faculty needs a backend endpoint + a `proctoring_events` catalog, like objective has.
+  //  Consequently there's no server tab-switch threshold either. Objective treats
+  //  `threshold <= 0` as unlimited (log, never auto-submit) — so this does the same rather than
+  //  auto-submitting on a limit the backend never set. `submitCuriosity`'s `reason: 'flag'`
+  //  exists for that day.
+  const awayRef = useRef(false);
+  const awayCountRef = useRef(0);
+  const onViolation = useCallback((v: Violation) => {
+    // AppMonitorGuard emits APP_BACKGROUNDED TWICE per episode: on leaving, and again on
+    // returning (that one carries metadata.durationMs). Only the leaving edge is a new
+    // away-period — the echo is logged but never counted, so a single switch counts once.
+    const isReturnEcho = typeof v.metadata?.durationMs === 'number';
+    if (AWAY_VIOLATIONS.has(v.type) && !isReturnEcho) {
+      if (awayRef.current) return; // still the same away-period
+      awayRef.current = true;
+      awayCountRef.current += 1;
+      logger.info(`[SEB][curiosity] tab-away #${awayCountRef.current} [${v.type}] (unlimited)`);
+      return;
+    }
+    logger.info(`[SEB][curiosity] violation: ${v.type}`);
+  }, []);
+
+  // Clear the away dedupe once the student is back, so the NEXT switch counts again.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') awayRef.current = false;
+    });
+    return () => sub.remove();
+  }, []);
+
+  // Never let the kiosk guard raise Android's "Screen pinning" prompt while the attempt is
+  // finishing — a prompt confirmed after we navigate would pin the student on the Submitted
+  // screen (EXAM_GUARD.md §4).
+  const isExamEnding = useCallback(() => finishedRef.current, []);
+
+  // ── Lockdown lost mid-attempt (unpinned / Device Admin revoked / Guided Access ended) ──
+  // `UNPINNED` self-heals (the guard re-pins immediately) so it's logged but never blocks. The
+  // other two need the STUDENT to act, so the attempt is blocked until lockdown is back.
+  // ⚠️ PLATFORM: Android can re-grant in-app (Device Admin dialog); iOS Guided Access is
+  // user-only, so there we can only instruct.
+  const [lockdownLost, setLockdownLost] = useState<LockdownLostReason | null>(null);
+  const onLockdownLost = useCallback((reason: LockdownLostReason) => {
+    logger.info(
+      `[SEB][curiosity] lockdown lost: ${reason}${reason === 'UNPINNED' ? ' (self-heals)' : ' → blocking'}`,
+    );
+    if (reason !== 'UNPINNED') setLockdownLost(reason);
+  }, []);
+  const onLockdownRestored = useCallback(() => {
+    logger.info('[SEB][curiosity] lockdown restored');
+    setLockdownLost(null);
+  }, []);
+
+  // Clipboard cache for the paste guard below. Refreshed on entry, when the app returns to the
+  // foreground (the student copied something in another app), and via the OS clipboard-change
+  // listener — NOT per keystroke, so Android 12's "pasted from clipboard" toast doesn't fire
+  // while the student types. Same approach as the subjective answer field.
+  const clipboardRef = useRef('');
+  useEffect(() => {
+    let alive = true;
+    const refresh = (): void => {
+      Clipboard.getStringAsync()
+        .then((s) => {
+          if (alive) clipboardRef.current = (s ?? '').trim();
+        })
+        .catch(() => {});
+    };
+    refresh();
+    // Guard the native listener: if expo-clipboard isn't in the native build yet this throws —
+    // fall back to the PASTE_CHAR_THRESHOLD check (getStringAsync also no-ops via catch).
+    let clipSub: { remove: () => void } | null = null;
+    try {
+      clipSub = Clipboard.addClipboardListener(refresh);
+    } catch {
+      /* native module unavailable — the length fallback still guards pastes */
+    }
+    const appSub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') refresh();
+    });
+    return () => {
+      alive = false;
+      clipSub?.remove();
+      appSub.remove();
+    };
+  }, []);
+
+  // Question box change WITH A PASTE GUARD. `contextMenuHidden` (below) hides the long-press
+  // select/copy/paste menu, but the keyboard's clipboard strip (Gboard) and a hardware Ctrl+V
+  // bypass it — so detect the paste here: if this change inserted a run equal to the cached
+  // clipboard text, or a block too large to have been typed, drop it. Typing (incl. gesture
+  // typing and autocorrect) never matches the clipboard, so normal input is untouched.
+  const onDraftChange = (next: string): void => {
+    if (next.length > draft.length) {
+      const clip = clipboardRef.current;
+      const pastedClip = clip.length >= 2 && next.includes(clip) && !draft.includes(clip);
+      const pastedBlock = next.length - draft.length > PASTE_CHAR_THRESHOLD;
+      if (pastedClip || pastedBlock) {
+        showToast('Pasting is disabled during this assessment.');
+        return; // drop the paste — keep what was already typed
+      }
+    }
+    setDraft(next);
+  };
+
+  // [SEB] One-time trace of the resolved guard setup (prints to the Metro terminal) — grep the
+  // device log for "[SEB]" to follow the whole exam-guard lifecycle, same as the other modules.
+  useEffect(() => {
+    logger.info(
+      '[SEB][curiosity] guard config → monitored=true (no proctoring_config from this API) ' +
+        'kiosk=on copyPaste=blocked tabThreshold=0 (unlimited)',
+    );
+  }, []);
+
   if (isError || !data || sec === null) {
     return (
       <View style={styles.screen}>
@@ -211,7 +468,13 @@ export const AssessmentScreen = (): JSX.Element => {
         confirmText: 'Leave assessment',
         cancelText: 'Keep going',
         destructive: true,
-        onConfirm: () => navigation.goBack(),
+        onConfirm: () => {
+          // Mark the attempt as ending BEFORE navigating (isExamEnding reads this): otherwise the
+          // kiosk guard's 500 ms re-check could raise Android's "Screen pinning" prompt on the way
+          // out, and a prompt confirmed after we leave would pin the student on Activity Wall.
+          finishedRef.current = true;
+          navigation.goBack();
+        },
       });
       return;
     }
@@ -243,8 +506,23 @@ export const AssessmentScreen = (): JSX.Element => {
         },
         onError: (error) => {
           const message = typeof error.details === 'string' ? error.details : null;
-          if (error.status === 409) {
-            // Question limit reached / assessment closed / already submitted — stop input.
+          if (error.status === 403) {
+            // No longer assigned — the faculty removed this student. Leave the attempt with
+            // the server's message instead of stranding them on a dead assessment behind an
+            // inline error. This is the REST backstop for the realtime handler above (it
+            // covers a missed/undelivered event).
+            exitRemoved(message ?? 'You are not assigned to this assessment.');
+          } else if (error.status === 409 && ASSESSMENT_OVER_409.test(message ?? '')) {
+            // The assessment itself is over (faculty ended it / already submitted) — REST
+            // backstop for the realtime handler above, covering a missed event. Leave, so the
+            // student isn't left staring at a live timer on a dead assessment.
+            // NOTE: matched on the message because 409 also covers "You have reached the
+            // question limit", which must NOT exit — that student still has work to submit
+            // (see the handoff's 409 table). A message we don't recognise falls through to
+            // the stop-input banner below, which is the safe default.
+            exitClosed(message ?? 'This assessment has closed.');
+          } else if (error.status === 409) {
+            // Question limit reached — stop input but keep them here so they can submit.
             setClosed(true);
             setQuestionError(message ?? 'This assessment is closed.');
           } else {
@@ -259,179 +537,303 @@ export const AssessmentScreen = (): JSX.Element => {
   };
 
   return (
-    <KeyboardAvoidingView style={styles.screen} behavior="padding" keyboardVerticalOffset={0}>
-      <TimeWarningToast
-        visible={showTimeWarning}
-        message="Only 1 minute left — wrap up your question."
-        topInset={insets.top}
-        onDismiss={() => setShowTimeWarning(false)}
-      />
-      <View style={[styles.topBar, { paddingTop: insets.top + 10 }]}>
-        <View style={styles.topBarRow}>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.topTitle} numberOfLines={1}>
-              {data.name}
-            </Text>
-            {/* Not returned by the live endpoint yet — blank until it is. */}
-            <Text style={styles.topSub}>{''}</Text>
-          </View>
-          <View style={[styles.clockPill, lowTime && { backgroundColor: ST.dangerSoft }]}>
-            <Icon.clock size={13} color={lowTime ? ST.danger : T.muted} />
-            <Text style={[styles.clockText, lowTime && { color: ST.danger }]}>{fmtClock(sec)}</Text>
-          </View>
-          <Touchable accessibilityLabel="End assessment" onPress={confirmEnd} style={styles.endBtn}>
-            <Icon.flag size={13} color={T.muted} />
-            <Text style={styles.endBtnText}>End</Text>
-          </Touchable>
-        </View>
-        <View style={styles.progressRow}>
-          <Text style={styles.progressLabel}>
-            Asked {asked.length} / {target}
-          </Text>
-          <View style={{ flex: 1 }}>
-            <Bar
-              value={(asked.length / target) * 100}
-              color={PRIMARY.solid}
-              height={5}
-              track={T.surfaceAlt}
-            />
-          </View>
-        </View>
-      </View>
-
-      <View style={styles.tabsRow}>
-        {(
-          [
-            ['reading', 'Reading'],
-            ['questions', `Questions · ${asked.length}/${target}`],
-          ] as const
-        ).map(([id, label]) => (
-          <Touchable
-            key={id}
-            onPress={() => setTab(id)}
-            style={[styles.tabBtn, tab === id && styles.tabBtnActive]}
-          >
-            <Text style={[styles.tabLabel, tab === id && styles.tabLabelActive]}>{label}</Text>
-          </Touchable>
-        ))}
-      </View>
-      <View style={styles.tabsDivider} />
-
-      {tab === 'reading' ? (
-        // Its own fixed-size pane, NOT inside the questions ScrollView below —
-        // react-native-pdf needs an explicit width/height and manages its own
-        // multi-page scrolling; nesting it in another ScrollView breaks paging.
-        <View style={styles.readingPane}>
-          <PdfReading url={data.reading_url} />
-          <View style={[styles.readingFooter, { paddingBottom: insets.bottom + 12 }]}>
-            <Touchable onPress={() => setTab('questions')} style={styles.readingCta}>
-              <Text style={styles.readingCtaText}>Back to your questions</Text>
-              <Icon.arrowRight size={15} color="#fff" />
-            </Touchable>
-          </View>
-        </View>
-      ) : (
-        <ScrollView
-          ref={scrollRef}
-          style={styles.flex1}
-          contentContainerStyle={styles.body}
-          showsVerticalScrollIndicator={false}
-        >
-          <View style={{ gap: 13 }}>
-            {asked.length === 0 && !gradeQuestion.isPending ? (
-              <View style={styles.emptyCard}>
-                <HexIcon size={52} colors={[PRIMARY.solid, PRIMARY.ink]}>
-                  <Icon.sparkles size={22} color="#fff" />
-                </HexIcon>
-                <Text style={styles.emptyTitle}>
-                  Read it through, then <Text style={styles.emptyTitleItalic}>ask</Text>.
-                </Text>
-                <Text style={styles.emptyBody}>
-                  Ask up to five questions. Strong ones compare ideas or stress-test a defense.
-                </Text>
-              </View>
-            ) : null}
-            {asked.map((q, i) => (
-              <QCard
-                key={q.id}
-                q={q}
-                n={i + 1}
-                coaching={false}
-                open={openId === q.id}
-                onToggle={() => setOpenId((o) => (o === q.id ? null : q.id))}
-              />
-            ))}
-            {gradeQuestion.isPending ? <GradingCard text={pendingText} /> : null}
-          </View>
-        </ScrollView>
-      )}
-
-      {tab === 'questions' ? (
-        <View style={[styles.composer, { paddingBottom: insets.bottom + 12 }]}>
-          {closed ? (
-            <View style={styles.closedBanner}>
-              <Icon.flag size={14} color={ST.danger} />
-              <Text style={styles.closedBannerText}>{questionError}</Text>
+    // Exam-guard: engages screenshot-blocking (FLAG_SECURE / iOS secure window) + the detection
+    // guards on mount and stops them on unmount (submit / leave), streaming every detection into
+    // `onViolation` above. It also consumes the Android hardware back button, so the ONLY way out
+    // of a live attempt is the "End" button (which confirms, then submits) — a back press used to
+    // abandon the attempt silently.
+    // Kiosk/app-pinning is ON (no `disableKiosk`), matching the objective exam for every
+    // monitored test: Intro's pre-flight gate has already made the student grant Device Admin,
+    // so the guard can pin the app and re-pin it if they escape.
+    // ⚠️ PLATFORM: Android pins via Lock-Task (Device Admin). iOS lockdown is Guided Access,
+    // which only the user can start — there the guard can detect it but never engage it.
+    <ExamSessionGuard
+      examId={String(data.id)}
+      candidateId={String(data.id)}
+      config={{ onViolation, isExamEnding, onLockdownLost, onLockdownRestored }}
+    >
+      <KeyboardAvoidingView style={styles.screen} behavior="padding" keyboardVerticalOffset={0}>
+        <TimeWarningToast
+          visible={showTimeWarning}
+          message="Only 1 minute left — wrap up your question."
+          topInset={insets.top}
+          onDismiss={() => setShowTimeWarning(false)}
+        />
+        <View style={[styles.topBar, { paddingTop: insets.top + 10 }]}>
+          <View style={styles.topBarRow}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.topTitle} numberOfLines={1}>
+                {data.name}
+              </Text>
+              {/* Not returned by the live endpoint yet — blank until it is. */}
+              <Text style={styles.topSub}>{''}</Text>
             </View>
-          ) : reachedTarget ? (
-            <Touchable onPress={confirmEnd} style={styles.submitBtn}>
-              <Icon.check size={15} color="#fff" />
-              <Text style={styles.submitBtnText}>Submit assessment</Text>
+            <View style={[styles.clockPill, lowTime && { backgroundColor: ST.dangerSoft }]}>
+              <Icon.clock size={13} color={lowTime ? ST.danger : T.muted} />
+              <Text style={[styles.clockText, lowTime && { color: ST.danger }]}>
+                {fmtClock(sec)}
+              </Text>
+            </View>
+            <Touchable
+              accessibilityLabel="End assessment"
+              onPress={confirmEnd}
+              style={styles.endBtn}
+            >
+              <Icon.flag size={13} color={T.muted} />
+              <Text style={styles.endBtnText}>End</Text>
             </Touchable>
-          ) : (
-            <>
-              <View style={styles.composerRow}>
-                <TextInput
-                  value={gradeQuestion.isPending ? pendingText : draft}
-                  onChangeText={setDraft}
-                  editable={!gradeQuestion.isPending}
-                  multiline
-                  numberOfLines={2}
-                  placeholder={
-                    asked.length === 0 ? 'Ask your first question…' : 'Ask your next question…'
-                  }
-                  placeholderTextColor={T.mutedSoft}
-                  style={[
-                    styles.composerInput,
-                    gradeQuestion.isPending && styles.composerInputGrading,
-                  ]}
-                />
-                <Touchable
-                  accessibilityLabel="Ask"
-                  onPress={submitQuestion}
-                  disabled={gradeQuestion.isPending || !draft.trim()}
-                  style={[
-                    styles.composerSend,
-                    gradeQuestion.isPending && { backgroundColor: T.line },
-                  ]}
-                >
-                  {gradeQuestion.isPending ? (
-                    <Spinner size={16} color="#fff" />
-                  ) : (
-                    <Icon.arrowUp size={18} color="#fff" />
-                  )}
-                </Touchable>
-              </View>
-              {questionError ? (
-                <Text style={styles.composerError}>{questionError}</Text>
-              ) : (
-                <Text style={styles.composerHint}>
-                  {asked.length === 0
-                    ? 'SCORING STARTS ON Q1'
-                    : `BEST ${Math.max(...asked.map((q) => q.score)).toFixed(2)} · ${target - asked.length} LEFT`}
-                </Text>
-              )}
-            </>
-          )}
+          </View>
+          <View style={styles.progressRow}>
+            <Text style={styles.progressLabel}>
+              Asked {asked.length} / {target}
+            </Text>
+            <View style={{ flex: 1 }}>
+              <Bar
+                value={(asked.length / target) * 100}
+                color={PRIMARY.solid}
+                height={5}
+                track={T.surfaceAlt}
+              />
+            </View>
+          </View>
         </View>
-      ) : null}
-    </KeyboardAvoidingView>
+
+        <View style={styles.tabsRow}>
+          {(
+            [
+              ['reading', 'Reading'],
+              ['questions', `Questions · ${asked.length}/${target}`],
+            ] as const
+          ).map(([id, label]) => (
+            <Touchable
+              key={id}
+              onPress={() => setTab(id)}
+              style={[styles.tabBtn, tab === id && styles.tabBtnActive]}
+            >
+              <Text style={[styles.tabLabel, tab === id && styles.tabLabelActive]}>{label}</Text>
+            </Touchable>
+          ))}
+        </View>
+        <View style={styles.tabsDivider} />
+
+        {tab === 'reading' ? (
+          // Its own fixed-size pane, NOT inside the questions ScrollView below —
+          // react-native-pdf needs an explicit width/height and manages its own
+          // multi-page scrolling; nesting it in another ScrollView breaks paging.
+          <View style={styles.readingPane}>
+            <PdfReading url={data.reading_url} />
+            <View style={[styles.readingFooter, { paddingBottom: insets.bottom + 12 }]}>
+              <Touchable onPress={() => setTab('questions')} style={styles.readingCta}>
+                <Text style={styles.readingCtaText}>Back to your questions</Text>
+                <Icon.arrowRight size={15} color="#fff" />
+              </Touchable>
+            </View>
+          </View>
+        ) : (
+          <ScrollView
+            ref={scrollRef}
+            style={styles.flex1}
+            contentContainerStyle={styles.body}
+            showsVerticalScrollIndicator={false}
+          >
+            <View style={{ gap: 13 }}>
+              {asked.length === 0 && !gradeQuestion.isPending ? (
+                <View style={styles.emptyCard}>
+                  <HexIcon size={52} colors={[PRIMARY.solid, PRIMARY.ink]}>
+                    <Icon.sparkles size={22} color="#fff" />
+                  </HexIcon>
+                  <Text style={styles.emptyTitle}>
+                    Read it through, then <Text style={styles.emptyTitleItalic}>ask</Text>.
+                  </Text>
+                  <Text style={styles.emptyBody}>
+                    Ask up to {target} question{target !== 1 ? 's' : ''}. Strong ones compare ideas
+                    or stress-test a defense.
+                  </Text>
+                  <View style={styles.emptyChipsRow}>
+                    {['mechanism', 'comparison', 'defense'].map((word) => (
+                      <Chip key={word} bg={PRIMARY.soft} color={PRIMARY.ink}>
+                        + {word}
+                      </Chip>
+                    ))}
+                  </View>
+                </View>
+              ) : null}
+              {asked.map((q, i) => (
+                <QCard
+                  key={q.id}
+                  q={q}
+                  n={i + 1}
+                  coaching={false}
+                  open={openId === q.id}
+                  onToggle={() => setOpenId((o) => (o === q.id ? null : q.id))}
+                />
+              ))}
+              {gradeQuestion.isPending ? <GradingCard text={pendingText} /> : null}
+            </View>
+          </ScrollView>
+        )}
+
+        {tab === 'questions' ? (
+          <View style={[styles.composer, { paddingBottom: insets.bottom + 12 }]}>
+            {closed ? (
+              <View style={styles.closedBanner}>
+                <Icon.flag size={14} color={ST.danger} />
+                <Text style={styles.closedBannerText}>{questionError}</Text>
+              </View>
+            ) : reachedTarget ? (
+              <Touchable onPress={confirmEnd} style={styles.submitBtn}>
+                <Icon.check size={15} color="#fff" />
+                <Text style={styles.submitBtnText}>Submit assessment</Text>
+              </Touchable>
+            ) : (
+              <>
+                <View style={styles.composerRow}>
+                  <TextInput
+                    value={draft}
+                    onChangeText={onDraftChange}
+                    editable={!gradeQuestion.isPending}
+                    multiline
+                    numberOfLines={2}
+                    // Proctoring: hide the long-press select/copy/paste menu so the passage (or
+                    // anything from another app) can't be pasted in as a "question", and the
+                    // student's own draft can't be copied out. onDraftChange guards the keyboard
+                    // clipboard-strip / hardware-paste paths the menu doesn't cover.
+                    contextMenuHidden
+                    placeholder={
+                      gradeQuestion.isPending
+                        ? 'Grading your question…'
+                        : asked.length === 0
+                          ? 'Ask your first question…'
+                          : 'Ask your next question…'
+                    }
+                    placeholderTextColor={T.mutedSoft}
+                    style={[
+                      styles.composerInput,
+                      gradeQuestion.isPending && styles.composerInputGrading,
+                    ]}
+                  />
+                  <Touchable
+                    accessibilityLabel="Ask"
+                    onPress={submitQuestion}
+                    disabled={gradeQuestion.isPending || !draft.trim()}
+                    style={[
+                      styles.composerSend,
+                      gradeQuestion.isPending && { backgroundColor: T.line },
+                      !gradeQuestion.isPending && !draft.trim() && styles.composerSendDisabled,
+                    ]}
+                  >
+                    {gradeQuestion.isPending ? (
+                      <Spinner size={16} color="#fff" />
+                    ) : (
+                      <Icon.arrowUp size={18} color="#fff" />
+                    )}
+                  </Touchable>
+                </View>
+                {questionError ? (
+                  <Text style={styles.composerError}>{questionError}</Text>
+                ) : (
+                  <Text style={styles.composerHint}>
+                    {asked.length === 0
+                      ? 'SCORING STARTS ON Q1'
+                      : `BEST ${Math.max(...asked.map((q) => q.score)).toFixed(2)} · ${target - asked.length} LEFT`}
+                  </Text>
+                )}
+              </>
+            )}
+          </View>
+        ) : null}
+        {/* LOCKDOWN LOST — blocking, no dismiss. The student must restore the lockdown; this
+            clears itself via onLockdownRestored once the guard sees it back in force. A plain
+            absolute-fill overlay, never a native Modal (CLAUDE.md) — so the global loader shown
+            while submitting still covers it. */}
+        {lockdownLost ? (
+          <View style={styles.lockOverlay}>
+            <View style={styles.lockCard}>
+              <View style={styles.lockIcon}>
+                <Icon.shield size={22} color={ST.danger} />
+              </View>
+              <Text style={styles.lockTitle}>Assessment lock removed</Text>
+              <Text style={styles.lockBody}>
+                {lockdownLost === 'GUIDED_ACCESS_OFF'
+                  ? 'Guided Access was turned off. Triple-click the side button to turn it back on — your assessment stays blocked until then.'
+                  : 'Screen pinning permission was removed, so this assessment can no longer be locked. Enable it to continue — your assessment stays blocked until then.'}
+              </Text>
+              {/* Your timer keeps running behind this — say so, don't let them think it paused. */}
+              <Text style={styles.lockNote}>The countdown keeps running.</Text>
+              {Platform.OS === 'android' && lockdownLost === 'DEVICE_ADMIN_OFF' ? (
+                <Touchable
+                  accessibilityLabel="Enable screen pinning"
+                  onPress={() => requestExamAdmin()}
+                  style={styles.lockBtn}
+                >
+                  <Text style={styles.lockBtnText}>Enable</Text>
+                </Touchable>
+              ) : null}
+            </View>
+          </View>
+        ) : null}
+      </KeyboardAvoidingView>
+      {/* Live violation alerts — the library's own banner, same as the objective exam. This is
+          what tells the student a detection was recorded (there's no faculty-side proctor log
+          endpoint for curiosity yet — see the Proctoring block above). */}
+      <ViolationBanner />
+    </ExamSessionGuard>
   );
 };
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: T.bg },
   flex1: { flex: 1 },
+  // ── lockdown-lost blocking overlay ──
+  lockOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 80, // above the composer + reading pane — nothing is interactive while blocked
+    backgroundColor: 'rgba(18,16,14,0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 28,
+  },
+  lockCard: {
+    width: '100%',
+    backgroundColor: T.surface,
+    borderRadius: 18,
+    paddingVertical: 24,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+  },
+  lockIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 14,
+    backgroundColor: ST.dangerSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  lockTitle: { fontFamily: FONTS.serif, fontSize: 21, color: T.ink },
+  lockBody: { fontSize: 13, color: T.muted, lineHeight: 19, textAlign: 'center', marginTop: 8 },
+  lockNote: {
+    fontFamily: FONTS.mono,
+    fontSize: 10.5,
+    color: T.mutedSoft,
+    letterSpacing: 0.4,
+    marginTop: 12,
+    textTransform: 'uppercase',
+  },
+  lockBtn: {
+    alignSelf: 'stretch',
+    height: 44,
+    marginTop: 16,
+    borderRadius: 9,
+    backgroundColor: PRIMARY.solid,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lockBtnText: { fontFamily: FONTS.sansSemibold, fontSize: 14, color: '#fff' },
   topBar: {
     paddingHorizontal: 14,
     paddingBottom: 10,
@@ -514,6 +916,13 @@ const styles = StyleSheet.create({
   },
   emptyTitleItalic: { fontFamily: FONTS.serifItalic, letterSpacing: 0.3 },
   emptyBody: { fontSize: 13, color: T.muted, lineHeight: 20, marginTop: 7, textAlign: 'center' },
+  emptyChipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 14,
+  },
   composer: {
     borderTopWidth: 1,
     borderTopColor: T.line,
@@ -547,6 +956,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  composerSendDisabled: { opacity: 0.45 },
   composerHint: {
     fontSize: 11,
     fontFamily: FONTS.mono,

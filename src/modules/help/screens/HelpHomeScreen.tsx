@@ -7,6 +7,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
+import { useFeature } from '@core/hooks';
 import { showToast } from '@core/utils';
 
 import { ChatDialog } from '../components/ChatDialog';
@@ -31,6 +32,7 @@ interface QuickAction {
 export const HelpHomeScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
+  const attendanceOn = useFeature('attendance');
   const { tickets } = useTicketsList();
   const createTicket = useCreateTicket();
   const [q, setQ] = useState('');
@@ -49,10 +51,15 @@ export const HelpHomeScreen = (): JSX.Element => {
   };
 
   const ql = q.trim().toLowerCase();
+  // Hide the Attendance guide + its FAQ when the attendance feature is off (runtime + brand gate).
+  const guides = attendanceOn
+    ? HELP_DOCS
+    : HELP_DOCS.filter((d) => d.guide !== 'student-attendance');
+  const allFaqs = attendanceOn ? HELP_FAQS : HELP_FAQS.filter((f) => !/attendance/i.test(f.q));
   const docs = ql
-    ? HELP_DOCS.filter((d) => `${d.title} ${d.desc} ${d.cat}`.toLowerCase().includes(ql))
-    : HELP_DOCS;
-  const faqs = ql ? HELP_FAQS.filter((f) => `${f.q} ${f.a}`.toLowerCase().includes(ql)) : HELP_FAQS;
+    ? guides.filter((d) => `${d.title} ${d.desc} ${d.cat}`.toLowerCase().includes(ql))
+    : guides;
+  const faqs = ql ? allFaqs.filter((f) => `${f.q} ${f.a}`.toLowerCase().includes(ql)) : allFaqs;
   const cats = [...new Set(docs.map((d) => d.cat))];
 
   const actions: QuickAction[] = [

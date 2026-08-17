@@ -13,6 +13,7 @@ export {
 export { MaterialViewer } from './MaterialViewer';
 export { DeckViewer } from './DeckViewer';
 export { LeaderboardSheet } from './LeaderboardSheet';
+export { TopicsSheet } from './TopicsSheet';
 export { SyllabusDrawer } from './SyllabusDrawer';
 export { DeadlineChooser } from './DeadlineChooser';
 export { CourseDetailSkeleton } from './CourseDetailSkeleton';

@@ -37,6 +37,12 @@ export interface Kpi {
   iconKey: IconKey;
   accent?: AccentKey;
 }
+// Quick-stats payload: the visible KPI tiles + the backend attendance flag (also gates the
+// "Up next"/timetable section on Home).
+export interface StatsData {
+  kpis: Kpi[];
+  attendanceEnabled: boolean;
+}
 
 export type ClassMode = 'Lecture' | 'Lab' | 'Tutorial';
 export interface ClassSlot {
@@ -70,15 +76,29 @@ export interface FacultyItem {
   questions?: number | null;
   status: FacultyStatus;
   action: string;
+  // Case Study (feature 34) deep-link params — mirror the Activity Wall so tapping the same record
+  // from the Dashboard or the Wall navigates identically (selection window + start/end gating).
+  selectionStart?: string | null;
+  selectionEnd?: string | null;
+  startTime?: string | null;
+  endTime?: string | null;
+  /** True while the faculty is still forming groups (ongoing, groups not allocated, selection closed). */
+  groupsForming?: boolean;
 }
 
 export interface Course {
   code: string;
   name: string;
   progress: number;
-  next: string;
+  /** Faculty name (first assigned faculty); '' when none — the card hides the line then. */
+  faculty: string;
   grade: string;
   rank: number;
+  /** Ids to open the course's detail screen (college_subject_mapping_id + section_id +
+   *  college_account_id — the detail API requires the account id). */
+  csmId: number;
+  sectionId: number;
+  accountId: number;
 }
 
 export interface MomentumItem {
@@ -99,16 +119,47 @@ export interface ChallengeItem {
   answered: boolean;
 }
 
+// Challenges are a two-tab section (Aptitude/daily · Coding/weekly), matching web. Each tab
+// carries its own question-of-the-day/week or none (→ empty state).
+export interface ChallengeTab {
+  /** 'Aptitude' | 'Coding'. */
+  label: string;
+  /** 'daily' | 'weekly' — drives the DAILY/WEEKLY sublabel + the empty-state copy. */
+  frequency: string;
+  /** true when a question is available for this tab. */
+  hasQuestion: boolean;
+  title: string;
+  /** Difficulty label (Easy/Medium/Hard); '' when none. */
+  badge: string;
+  /** coding meta line ("Coding · +80 XP · 312 solved · 4d left"); '' for aptitude. */
+  meta: string;
+  answered: boolean;
+  /** XP reward; 0 → the XP chip is hidden. */
+  xp: number;
+}
+export interface ChallengesDeck {
+  aptitude: ChallengeTab;
+  coding: ChallengeTab;
+}
+
 export interface PlanTask {
   id: string;
   title: string;
   self?: boolean;
   done: boolean;
+  /** Human due label, e.g. "Today · 12:00 AM" ('' when the task has no date/time). */
+  due?: string;
+  /** true when the task is past due — drives the "OVERDUE" badge (matches My Planner). */
+  overdue?: boolean;
 }
 export interface PlanData {
   weekGoal: number;
   weekDone: number;
   goalLabel: string;
+  /** false when the student hasn't set a weekly goal → show the "No weekly goal set" state. */
+  hasGoal: boolean;
+  /** Weekly goal id — used to log progress (+ Log). null when no goal is set. */
+  goalId: number | null;
   tasks: PlanTask[];
 }
 
@@ -119,6 +170,13 @@ export interface InsightAction {
   label: string;
   dest: string;
   payload: Record<string, unknown>;
+  /**
+   * Resume-awareness (close-the-loop contract): `mode:'resume'` + `remediationId`
+   * mean a live catch-up track already covers this card's topics — open THAT track
+   * instead of building another. Absent on a normal card.
+   */
+  mode?: string;
+  remediationId?: number;
 }
 export interface InsightEvidence {
   label: string;

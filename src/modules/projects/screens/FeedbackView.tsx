@@ -34,7 +34,10 @@ export const FeedbackView = ({
       <View style={{ paddingTop: insets.top, backgroundColor: T.surface }}>
         <SubHeader
           title={`Feedback · ${step.title}`}
-          sub={`Step ${stepNo} of ${stepTotal} · graded by ${p.evaluators[0] ?? ''}${sub.late ? ' · late' : ''}`}
+          // The ACTUAL grader (grade.graded_by), not evaluators[0] — with several
+          // evaluators assigned, the first in the list is usually not who marked this
+          // checkpoint. Falls back to the assigned list only when the grade omits it.
+          sub={`Step ${stepNo} of ${stepTotal} · graded by ${sub.gradedBy ?? p.evaluators[0] ?? '—'}${sub.late ? ' · late' : ''}`}
           stepNo={stepNo}
           stepTotal={stepTotal}
           onBack={onBack}
@@ -60,7 +63,11 @@ export const FeedbackView = ({
 
         {/* evaluator comments — fall back to "NA" when the grade carries no comment */}
         <View style={[styles.card, { backgroundColor: PT.soft, borderColor: `${PT.solid}33` }]}>
-          <Eyebrow color={PT.ink}>Evaluator comments</Eyebrow>
+          {/* Name the grader on the comments card too — that's where a student looks when
+              asking "who said this", and with multiple evaluators it isn't obvious. */}
+          <Eyebrow color={PT.ink}>
+            Evaluator comments{sub.gradedBy ? ` · ${sub.gradedBy}` : ''}
+          </Eyebrow>
           {sub.feedback?.trim() ? (
             <Text style={styles.comments}>{sub.feedback}</Text>
           ) : (

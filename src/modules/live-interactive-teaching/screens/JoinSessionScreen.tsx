@@ -1,9 +1,11 @@
 // Cold join — enter the code (or scan QR), validate it over REST, seed the Firestore
-// participation record, then route to the survey OR assessment lobby by `test_type`. Entry
-// screen, reached from the dashboard "Join Code" tile.
-import { useState } from 'react';
+// participation record, then route to the live class lobby. (Every session is treated as a Live
+// class for now — the test_type survey/class split is disabled; see the note at the nav call.)
+// Entry screen, reached from the dashboard "Join Code" tile.
+import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute } from '@react-navigation/native';
+import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 
@@ -28,6 +30,8 @@ const toJoinParams = (res: ValidateCodeResponse, code: string): LiveJoinParams =
     title: res.name ?? 'Live session',
     testType: res.test_type ?? 1,
     revealCorrect: res.reveal_correct ?? '',
+    pacingMode: res.pacing_mode ?? '',
+    audienceMode: res.audience_mode ?? '',
     student: {
       department: res.department_name ?? '',
       id: studentId,
@@ -46,8 +50,10 @@ const toJoinParams = (res: ValidateCodeResponse, code: string): LiveJoinParams =
 
 export const JoinSessionScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
+  const route = useRoute<RouteProp<LiveInteractiveTeachingStackParamList, 'JoinSession'>>();
   const tone = ORANGE;
   const [scanning, setScanning] = useState(false);
+  const autoJoinedRef = useRef(false);
 
   const join = async (raw: string): Promise<void> => {
     const code = raw.trim();
@@ -60,17 +66,34 @@ export const JoinSessionScreen = (): JSX.Element => {
         return;
       }
       const params = toJoinParams(res, code);
-      // Seed the participation record ("joined") so the faculty sees the student in the lobby.
-      await liveApi
+      // NOTE (LIT-M-S-01): test_type-based routing (survey vs class) is intentionally disabled for
+      // now — every joined session is treated as a Live class (→ LessonLobby). The survey flow
+      // (SurveyLobby/SurveyLive) stays registered but unreached; restore the branch below to re-enable.
+      // Seed the participation record ("joined") so the faculty sees the student in the lobby —
+      // fire-and-forget. Do NOT block navigation on this write: on an auto-join (deep-linked from a
+      // Live task) it can run before Firestore is ready and hang, freezing the "Joining…" loader.
+      // The lobby also writes/listens, so the record still lands.
+      void liveApi
         .writeJoin(docId(params.testId, params.code), params.studentId, params.student)
         .catch(() => undefined);
-      navigation.navigate(params.testType === 2 ? 'SurveyLobby' : 'LessonLobby', params);
+      navigation.navigate('LessonLobby', params);
     } catch {
       showAlert("Couldn't join the session. Please try again.");
     } finally {
       hideLoader();
     }
   };
+
+  // Deep-linked from a Live task (Activity Wall / Course) with the session's code → auto-join it
+  // once, so the student lands straight in that session's lobby instead of re-typing the code.
+  const autoCode = route.params?.code;
+  useEffect(() => {
+    if (!autoCode || autoJoinedRef.current) return;
+    autoJoinedRef.current = true;
+    void join(autoCode);
+    // join is re-created each render but guarded by the ref; deps intentionally just the code.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoCode]);
 
   return (
     <View style={{ flex: 1 }}>

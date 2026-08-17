@@ -1,4 +1,5 @@
 // Domain types for the coding-assessment module + its navigation param list.
+import type { FacultyEndedVariant } from '@core/components';
 
 export type Difficulty = 'Easy' | 'Medium' | 'Hard';
 export type Language = 'JavaScript' | 'Python' | 'Java' | 'C++' | 'C';
@@ -73,6 +74,13 @@ export interface ProblemResult {
   mode: 'run' | 'submit' | 'custom';
   ran?: TestCaseOutcome[];
   custom?: CustomResult;
+  /** The REAL judge0 verdict — "Accepted" · "Wrong Answer" · "Compilation Error" ·
+   *  "Runtime Error" · "Time Limit Exceeded" … Without this the UI could only derive a
+   *  generic passed/total label and every failure looked the same. */
+  verdict?: string;
+  /** Compiler/runtime output for a failed run (judge0 `result.system_error`). This is the
+   *  only place a student can see WHY their code didn't compile. */
+  errorMessage?: string;
 }
 
 export interface SubmissionRecord {
@@ -80,9 +88,23 @@ export interface SubmissionRecord {
   lang: Language;
   passed: number;
   total: number;
-  runtimeMs: number;
-  memMb: number;
+  /** Real judge0 verdict for this attempt (see ProblemResult.verdict). */
+  verdict?: string;
+  /** Judge0 doesn't report runtime/memory — undefined means "not measured" (shown as a
+   *  shorter meta line), NOT zero. */
+  runtimeMs?: number;
+  memMb?: number;
   code: string;
+}
+
+export interface ProctoringConfig {
+  mode: string; // e.g. 'standard' | 'open_book'
+  disableCopyPaste: boolean;
+  disableTabSwitch: boolean;
+  forceFullscreen: boolean;
+  lockTab: boolean;
+  tabSwitchThreshold: number;
+  webcamSnapshots: boolean;
 }
 
 export interface CodingTestItem {
@@ -101,17 +123,32 @@ export interface CodingTest extends CodingTestItem {
   instructions: string[];
   problems: Problem[];
   alreadyStarted?: boolean; // true when getTestDetails returns "Student has already started this test!"
+  remainingTimeSecs?: number; // from getTestDetails `remaining_time_seconds` — actual time left when resuming
+  proctoringConfig?: ProctoringConfig;
 }
 
 export type CodingAssessmentStackParamList = {
   CodingAssessmentList: undefined;
-  CodingAssessmentInstructions: { id: string };
+  /** `attempted` mirrors Activity Wall's own `attempted`/`button_phase` flag — handed
+   *  over directly because getTestDetails' own `already_started` field has shown up
+   *  out of sync with it (see CodingAssessmentInstructionsScreen). */
+  CodingAssessmentInstructions: { id: string; attempted?: boolean };
   CodingAssessmentTest: { id: string };
+  /** Acknowledgement shown right after submitting the whole test.
+   *  `endedByFaculty` is set only when a faculty realtime event ended/removed us → banner. */
+  CodingAssessmentSubmitted: {
+    id: string;
+    submittedCount: number;
+    totalCount: number;
+    endedByFaculty?: FacultyEndedVariant;
+  };
   CodingAssessmentResult: { id: string };
   CodingAssessmentResultProblem: {
-    id: string;
-    problemIndex: number; // index in test.problems — used for data/session lookup only
-    sortedIndex: number; // position in sorted display order — used for numbering and prev/next
-    sortedTestIndices: number[]; // sortedTestIndices[sortedIdx] = test.problems index
+    id: string; // test id
+    /** Real problem id — everything this screen shows comes from
+     *  getCodingAssessmentProblemDetail(test_id, problem_id), so it needs no test detail. */
+    problemId: number;
+    sortedIndex: number; // position in sorted display order — numbering + prev/next
+    problemIds: number[]; // every problem id in display order — drives prev/next
   };
 };

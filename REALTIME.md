@@ -31,10 +31,42 @@ namespace (from `feature_id`), builds + authorizes the channel, and returns it:
 { featureId: 3, scope: 'activity', activityId: testId }   // → subjective:{env}.{col}.activity.{testId}
 { featureId: 3, scope: 'student',  activityId: testId, studentId }
 { featureId: 3, scope: 'feature' }
+{ scope: 'ticket', ticketId }                             // → judge0:{env}.{col}.ticket.{ticketId}
 ```
 
-`featureId` = the activity-type id (e.g. `3` = subjective, `32` = adaptive). `scope` ∈
-`activity | student | feature`.
+`featureId` = the activity-type id (e.g. `1` = objective/MCQ, `3` = subjective, `32` =
+adaptive). `scope` ∈ `activity | student | feature | ticket`.
+
+**`scope: 'ticket'` is special** — it carries **no `featureId`** (the namespace is always
+`judge0`) and addresses ONE code-execution result. Those channels are **single-use**:
+subscribe when you submit, unsubscribe the moment the result lands. Don't use it directly —
+`modules/coding-assessment/services/judge0Execution.ts` wraps the whole
+submit → subscribe → result → unsubscribe dance behind a single awaitable call.
+
+`result` events carry **no `version`/`epoch`** (one terminal result, nothing to order), so
+`onGap` never fires for them. The recovery mechanism there is `onSubscribed` instead: a result
+can be published _before_ the subscribe completes and Centrifugo replays no history, so read
+the REST status **once** on `onSubscribed`. That's a one-shot safety net — never a poll.
+
+## Who's on it today
+
+| Screen                                                | Intent                                 | Events handled                                                                                                                                                                                   |
+| ----------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `modules/subjective/screens/SubjectiveScreen.tsx`     | `featureId 3` — `activity` + `student` | `exam.ended` · `exam.time_updated` · `exam.student_removed`                                                                                                                                      |
+| `modules/assessments/screens/ObjectiveExamScreen.tsx` | `featureId 1` — `activity` + `student` | `exam.paused` · `exam.resumed` · `exam.duration_extended` · `exam.end_time_extended` · `exam.ended` / `exam.force_submit` (→ submit type 5) · `exam.student_removed` (→ 2) · `exam.time_updated` |
+
+Objective payloads **verified on device** (test 61540, staging) — note these differ from the
+web handoff doc, which is wrong about the end-time event:
+
+| Event                    | Real payload                                                                                         |
+| ------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `exam.paused`            | `{test_id, test_type, paused_at}`                                                                    |
+| `exam.resumed`           | `{test_id, test_type, new_doe: null, pause_seconds}`                                                 |
+| `exam.duration_extended` | `{test_id, test_type, extra_seconds, new_doe: null}`                                                 |
+| `exam.end_time_extended` | `{test_id, test_type, new_doe: "YYYY-MM-DD HH:mm:ss"}` — its OWN event, NOT `exam.resumed + new_doe` |
+
+`monitor.student_update` / `student.detail_update` are faculty-monitor signals — a student
+screen must filter strictly by `e.type` and ignore them.
 
 ## Using it in a screen (the pattern)
 

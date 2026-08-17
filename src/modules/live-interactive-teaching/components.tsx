@@ -552,13 +552,13 @@ export const LeaveLiveSheet = ({
   );
 };
 
-/* ── Fake QR code (decorative) — tap to "scan". ── */
+/* ── QR join — tap the card to open the camera scanner (fires `onScan`). ── */
 const QR_ON = [
   0, 1, 2, 3, 4, 5, 6, 7, 11, 13, 14, 18, 20, 21, 24, 26, 28, 30, 33, 35, 36, 37, 38, 42, 44, 46,
   48,
 ];
 export const QrPlaceholder = ({ onScan }: { onScan: () => void }): JSX.Element => (
-  <Touchable accessibilityLabel="Scan QR code" onPress={onScan} style={styles.qrCard}>
+  <Touchable accessibilityLabel="Scan QR" onPress={onScan} style={styles.qrCard}>
     <View style={styles.qrGrid}>
       {Array.from({ length: 49 }).map((_, i) => {
         const on = QR_ON.includes(i) || i % 3 === 0;
@@ -576,8 +576,7 @@ export const QrPlaceholder = ({ onScan }: { onScan: () => void }): JSX.Element =
       })}
     </View>
     <View style={styles.qrHint}>
-      <Icon.search size={10} color={T.mutedSoft} />
-      <Text style={styles.qrHintText}>Tap to scan</Text>
+      <Text style={styles.qrHintText}>Tap to scan QR</Text>
     </View>
   </Touchable>
 );
@@ -639,7 +638,7 @@ export const JoinPanel = ({
         />
       </View>
       <Text style={styles.codeHint}>
-        Codes look like <Text style={{ fontFamily: FONTS.mono }}>XX-0000</Text>
+        Codes look like <Text style={{ fontFamily: FONTS.mono }}>xxxx0000</Text>
       </Text>
 
       <PrimaryButton

@@ -10,11 +10,20 @@ import type { NativeBrandConfig } from './src/core/config/native';
  */
 export default ({ config }: ConfigContext): ExpoConfig => {
   const brand = process.env.APP_BRAND ?? 'edwisely';
+  const appEnv = process.env.APP_ENV ?? 'staging'; // 'staging' | 'production'
   const brandRoot = `./brands/${brand}`;
 
   // Require the JSON (Node-safe). The sibling native.ts type-checks this shape.
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const native = require(`${brandRoot}/native.json`) as NativeBrandConfig;
+
+  // Suffix the INSTALLED app name per build environment (Android app_name / iOS
+  // CFBundleDisplayName). native.json keeps the clean source name; only the build-time
+  // APP_ENV decides the visible suffix — a production build shows "… Prod". NOTE: this
+  // is display-name only; staging & prod still share one bundle/package id, so they
+  // can't coexist on one device (that would need distinct ids + matching google-services).
+  const NAME_SUFFIX: Record<string, string> = { staging: ' Debug', production: '' };
+  const appName = `${native.appName}${NAME_SUFFIX[appEnv] ?? ''}`;
 
   // Brand assets store paths relative to the brand folder ('./assets/...').
   const asset = (p: string): string => `${brandRoot}${p.slice(1)}`;
@@ -77,10 +86,13 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   return {
     ...config,
     newArchEnabled: true, // RN New Architecture (required by react-native-mmkv v3; all our libs support it)
-    name: native.appName, // -> strings.xml app_name + CFBundleDisplayName
+    name: appName, // native.appName + env suffix -> strings.xml app_name + CFBundleDisplayName
     slug: native.slug,
     scheme: native.scheme,
-    version: native.version,
+    // Marketing version is PER-PLATFORM (native.ios.version / native.android.version). Expo requires
+    // a single top-level `version`, so we seed it with the iOS value as the base; the Android value
+    // is then overridden at prebuild by ./plugins/withPlatformVersions (build.gradle versionName).
+    version: native.ios.version,
     orientation: 'portrait',
     userInterfaceStyle: 'automatic',
     icon: asset(native.assets.icon),
@@ -116,6 +128,11 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         // config comes from the library's own AndroidManifest merge.
         NSFaceIDUsageDescription:
           'Used to confirm your device has a secure lock screen before starting an exam.',
+        // Force full screen: disable iPad Slide Over / Split View so a "Force Full Screen"
+        // proctored test can't run alongside another app. App-wide (there's no per-screen lever);
+        // the in-app SPLIT_SCREEN_DETECTED handler is the backstop. Android equivalent is the
+        // withForceFullscreen plugin (android:resizeableActivity=false).
+        UIRequiresFullScreen: true,
         // Let FCM deliver data pushes while backgrounded.
         ...(fb ? { UIBackgroundModes: ['remote-notification'] } : {}),
       },
@@ -221,6 +238,11 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Re-applies Android release signing on every prebuild (creds come from
       // Gradle properties; safe/no-op for debug builds). See LOCAL_BUILD.md.
       './plugins/withReleaseSigning',
+      // Blocks Android split-screen / multi-window (android:resizeableActivity=false) so a
+      // "Force Full Screen" proctored test can't run alongside another app. App-wide + permanent
+      // for the binary; the in-app SPLIT_SCREEN_DETECTED handler is the backstop. iOS equivalent
+      // is UIRequiresFullScreen below. See plugins/withForceFullscreen.js.
+      './plugins/withForceFullscreen',
       // Adds exam-guard Android permissions, Device Admin receiver, and
       // copies device_admin.xml — survives every expo prebuild.
       // ⛔ TEMPORARILY DISABLED: the react-native-exam-guard package ships NO android/
@@ -239,6 +261,13 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Xcode 26.4 / clang 21 (sets FMT_USE_CONSTEVAL=0). Remove once RN ships
       // an fmt that compiles cleanly on current Xcode.
       './plugins/withFmtConstevalFix',
+      // Per-platform marketing version: Expo's top-level `version` is shared across iOS + Android,
+      // so this overrides each platform independently on prebuild (iOS CFBundleShortVersionString /
+      // Android build.gradle versionName) from native.ios.version / native.android.version.
+      [
+        './plugins/withPlatformVersions',
+        { ios: native.ios.version, android: native.android.version },
+      ],
       [
         'expo-splash-screen',
         {

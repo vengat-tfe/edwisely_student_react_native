@@ -99,6 +99,7 @@ export const Icon = {
     </Svg>
   ),
   list: make('M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01'),
+  pencil: make('M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4 12.5-12.5z'),
   bell: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
       {stroke('M6 9a6 6 0 1112 0c0 5 2 6 2 6H4s2-1 2-6z', color, strokeWidth)}

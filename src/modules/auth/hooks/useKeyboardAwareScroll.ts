@@ -28,9 +28,9 @@ import {
 
 interface KeyboardAwareScroll {
   /** Attach to the `<KeyboardAwareScrollView ref={…}>`. */
-  scrollRef: React.RefObject<KeyboardAwareScrollViewRef>;
+  scrollRef: React.RefObject<KeyboardAwareScrollViewRef | null>;
   /** Attach to a `<View ref={…}>` that wraps ALL scroll content (used to measure). */
-  contentRef: React.RefObject<View>;
+  contentRef: React.RefObject<View | null>;
   /** Pass to `<AutoScrollProvider value={…}>`; inputs report focus through it. */
   onFieldFocus: (node: TextInput | null) => void;
 }

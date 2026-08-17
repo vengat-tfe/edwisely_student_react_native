@@ -11,7 +11,24 @@ import type {
   RawMessage,
   RawStudentView,
 } from '../services/caseStudyApi';
-import type { CaseReport, CaseItem, CaseMember, CaseRole, ChatMsg, RubricRow } from '../types';
+import type {
+  CaseReport,
+  CaseItem,
+  CaseMember,
+  CaseRole,
+  ChatMsg,
+  ContributionDim,
+  RubricRow,
+} from '../types';
+
+// IOS_009: the web "Your contribution" / "Key contributions" dimension names, used as the
+// fallback labels when the evaluation payload doesn't carry key_contributions.categories.
+const CONTRIBUTION_LABELS = [
+  'Participation Frequency',
+  'Content Quality',
+  'Role Effectiveness',
+  'Collaboration Skills',
+];
 
 const slug = (s?: string | null): string =>
   (s ?? '')
@@ -33,7 +50,11 @@ const meaningful = (s?: string | null): string =>
 
 const sectionOf = (study: RawCaseStudy | null | undefined, keyword: string): RawContentMatch => {
   const sec = study?.content?.find((c) => c.section_title.toLowerCase().includes(keyword));
-  return { text: sec ? sec.content.join('\n\n') : '', items: sec?.content ?? [] };
+  // Drop blank / whitespace-only entries: the API sometimes returns an empty objective in the
+  // 'discussion' list, which otherwise renders as a bare bullet (target icon, no text) plus dead
+  // space in the Objectives card.
+  const items = (sec?.content ?? []).filter((s) => typeof s === 'string' && s.trim() !== '');
+  return { text: sec ? sec.content.join('\n\n') : '', items };
 };
 interface RawContentMatch {
   text: string;
@@ -196,12 +217,14 @@ export const adaptMessages = (
   messages: RawMessage[] | undefined,
   currentUserName: string,
 ): ChatMsg[] =>
+  // `id` is carried through so the screen can recognise a socket REPLAY of a message the
+  // transcript already contains (the server re-emits the last `response` on re-subscribe).
   (messages ?? []).map((m) => {
-    if (m.speaker_type === 'ai') return { from: 'ai', text: m.content };
+    if (m.speaker_type === 'ai') return { from: 'ai', text: m.content, id: m.id };
     const isMe = (m.speaker_name ?? '') === currentUserName;
     return isMe
-      ? { from: 'student', text: m.content }
-      : { from: 'member', who: m.speaker_name ?? 'Teammate', text: m.content };
+      ? { from: 'student', text: m.content, id: m.id }
+      : { from: 'member', who: m.speaker_name ?? 'Teammate', text: m.content, id: m.id };
   });
 
 // ─────────────────────── evaluation → report ───────────────────────
@@ -238,7 +261,9 @@ const mapRubric = (ev: RawEvaluation): RubricRow[] =>
     status: mapStatus(c.status),
   }));
 
-// Per-category contribution series → { name: [s0, s1, s2, s3] }.
+// key_contributions is member-major: `categories` are the MEMBER names (chart x-axis) and each
+// `seriesData` entry is one metric (Participation Frequency / Content Quality / …). So a member's
+// contribution row = that member's value across every series → { memberName: [m0, m1, m2, m3] }.
 const contributions = (ev: RawEvaluation): Record<string, number[]> => {
   const kc = ev.key_contributions;
   const out: Record<string, number[]> = {};
@@ -246,6 +271,25 @@ const contributions = (ev: RawEvaluation): Record<string, number[]> => {
     out[name] = (kc?.seriesData ?? []).map((s) => Math.round(s.data[i] ?? 0));
   });
   return out;
+};
+
+// The metric LABELS behind each contribution array above (the series names), aligned index-for-
+// index with the value arrays. Falls back to the web-standard dimension names.
+const contributionLabels = (ev: RawEvaluation): string[] => {
+  const names = (ev.key_contributions?.seriesData ?? []).map((s) => s.name).filter(Boolean);
+  return names.length ? names : CONTRIBUTION_LABELS;
+};
+
+// IOS_009: the individual "Your contribution" — the 4 labelled dimensions for THIS student.
+// Prefer key_contributions (one member → each series' first value); fall back to dimension_scores.
+const individualContribution = (ev: RawEvaluation): ContributionDim[] => {
+  const labels = contributionLabels(ev);
+  const kcValues = (ev.key_contributions?.seriesData ?? []).map((s) => Math.round(s.data[0] ?? 0));
+  if ((ev.key_contributions?.seriesData?.length ?? 0) > 0 && kcValues.length) {
+    return labels.map((label, i) => ({ label, value: kcValues[i] ?? 0 }));
+  }
+  const dims = ev.dimension_scores ?? [];
+  return CONTRIBUTION_LABELS.map((label, i) => ({ label, value: Math.round(dims[i] ?? 0) }));
 };
 
 /** Individual report from a member's evaluations.individual block. */
@@ -261,9 +305,13 @@ export const adaptIndividualReport = (ev: RawEvaluation): CaseReport => {
       ? ev.completion_analysis.map((f) => ({ head: f.title, items: clean(f.content) }))
       : (ev.key_findings ?? []).map((f) => ({ head: prettify(f.title), items: clean(f.content) }))
   ).filter((f) => f.items.length > 0);
+  const contribution = individualContribution(ev);
+  const cq = contribution.find((d) => /content\s*quality/i.test(d.label));
   return {
     individualScore: perfNum(ev, 'overall_score'),
     dimensions: dims.length ? dims.slice(0, 4) : [0, 0, 0, 0],
+    contribution,
+    contentQuality: cq?.value ?? contribution[1]?.value ?? 0,
     strengths: perf(ev, 'strengths'),
     improve: perf(ev, 'areas_to_improve'),
     rubric: mapRubric(ev),
@@ -278,4 +326,9 @@ export const adaptGroupReport = (ev: RawEvaluation): NonNullable<CaseReport['gro
   improve: perf(ev, 'areas_to_improve'),
   rubric: mapRubric(ev),
   contributions: contributions(ev),
+  contributionLabels: contributionLabels(ev),
+  // IOS_009: group "Key findings" (Solution Highlights / Discussion Quality / Case Completion).
+  findings: (ev.key_findings ?? [])
+    .map((f) => ({ head: prettify(f.title), items: clean(f.content) }))
+    .filter((f) => f.items.length > 0),
 });

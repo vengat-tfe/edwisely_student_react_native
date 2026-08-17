@@ -1,50 +1,7 @@
-// Curiosity Assessment data model + navigation params.
-// NO API YET — these types are the contract the fake service in
-// services/stuCuriosityAssessmentApi.ts implements; a real backend swaps only
-// that file's function bodies later (see ADDING_A_FEATURE.md → "No API yet?").
-
-export type CuriosityAssessmentStatus = 'assigned' | 'resultsReady' | 'completed';
-
-/** One tile on the inbox (list) screen. */
-export interface CuriosityAssessmentSummary {
-  id: string;
-  title: string;
-  course: string;
-  chapter: string;
-  kind: string;
-  questionsTarget: number;
-  estMin: number;
-  attempt: number;
-  attemptsAllowed: number;
-  /** Best score across attempts so far (0-10), null if never attempted. */
-  best: number | null;
-  /** Display-ready due label, e.g. "Fri, 6 Jun". */
-  due: string;
-  status: CuriosityAssessmentStatus;
-}
-
-/** One inline styled run of passage text — lets a heading/paragraph/code block
- *  mix plain text with an italic tail, an inline `<code>` chip, or (inside a
- *  `code` block) a highlighted placeholder token, matching the prototype. */
-export interface PassageRun {
-  text: string;
-  italic?: boolean;
-  /** Inline `<code>` chip inside a paragraph (small mono, muted background). */
-  code?: boolean;
-  /** Highlighted placeholder token inside a `code` block, e.g. `{input}`. */
-  highlight?: boolean;
-}
-
-export type PassageBlock =
-  | { type: 'heading'; level: 1 | 2; runs: PassageRun[] }
-  | { type: 'paragraph'; muted?: boolean; tight?: boolean; runs: PassageRun[] }
-  | { type: 'code'; runs: PassageRun[] }
-  | { type: 'list'; items: { title: string; body: string }[] };
-
-/** Full detail behind an assignment — summary + the reading passage. */
-export interface CuriosityAssessmentDetail extends CuriosityAssessmentSummary {
-  passage: PassageBlock[];
-}
+// Curiosity Assessment data model + navigation params. The student always
+// enters via Activity Wall (feature_id 44) directly at `Intro` with a real
+// assessment id — there's no local inbox/list, so every type here is the
+// real API's contract, not a fake fixture's.
 
 /** Raw response from the real `GET /getCuriosityAttempt?mode=preview` endpoint
  *  (FRONTEND_HANDOFF_FINAL.md §2.1) — the student API's Intro/preview call. */
@@ -124,8 +81,7 @@ export interface CuriosityQuestionResult {
   /** Topic tag — results-only, and only once the worker's end-pass has tagged
    *  the question (absent/blank until then). */
   topicName?: string;
-  /** This question's rank among the whole class's questions — only set on the
-   *  single question `topic_analytics.highlights.best_question` names. */
+  /** This question's rank among the whole class's questions (`class_rank`). */
   classRank?: number;
 }
 
@@ -190,7 +146,8 @@ export interface CuriosityTopicAnalytics {
   me: {
     questions_submitted: number;
     questions_cap: number;
-    overall_composite: number;
+    /** `null` when `questions_submitted` is 0 — nothing to average yet. */
+    overall_composite: number | null;
     /** `null` when the class doesn't have enough submissions yet to average. */
     class_avg_composite: number | null;
     topics_explored: number;
@@ -228,6 +185,10 @@ export interface CuriosityResultQuestion {
   topic_id?: number;
   topic_type?: CuriosityTopicType;
   topic_name?: string;
+  /** This question's rank among the whole class's questions. Sent per-question (not just for
+   *  the best one, which is all `topic_analytics.highlights.best_question` covers); absent/
+   *  `null` until the class has enough submissions to rank against. */
+  class_rank?: number | null;
 }
 
 /** Raw response from the real `GET /getCuriosityResults` endpoint.
@@ -237,11 +198,13 @@ export interface CuriosityResults {
   description: string;
   reading_url: string;
   questions_submitted: number;
-  relevance_avg: number;
-  depth_avg: number;
-  blooms_avg: number;
-  total_score: number;
-  best_submission_id: number;
+  /** `null` when `questions_submitted` is 0 (e.g. the timer ran out before the
+   *  student answered anything) — there's nothing to average. */
+  relevance_avg: number | null;
+  depth_avg: number | null;
+  blooms_avg: number | null;
+  total_score: number | null;
+  best_submission_id: number | null;
   /** `null` until the worker's end-pass has generated the session takeaway. */
   coach_takeaway: string | null;
   faculty_feedback: string | null;
@@ -251,10 +214,13 @@ export interface CuriosityResults {
 }
 
 export type StuCuriosityAssessmentStackParamList = {
-  /** Inbox — assigned assessments, results-ready, and completed. */
-  StuCuriosityAssessmentList: undefined;
-  /** Details + instructions before starting. */
-  Intro: { assessmentId: string };
+  /** Details + instructions before starting — the module's entry screen,
+   *  always navigated in from Activity Wall with a real assessment id.
+   *  `attempted` mirrors Activity Wall's own `attempted` flag (true once the
+   *  student has entered `mode=live` at least once) — the preview endpoint
+   *  itself has no notion of this, so Activity Wall hands it over directly
+   *  rather than Intro re-deriving it. */
+  Intro: { assessmentId: string; attempted?: boolean };
   /** The read + ask flow itself. */
   Assessment: { assessmentId: string };
   /** Acknowledgement shown right after submitting. */

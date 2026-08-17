@@ -1,8 +1,13 @@
-// Personality (Big Five) data model — fake, no API. Mirrors the prototype.
+// Personality (Big Five / OCEAN) types. User data comes from the API (see
+// services/personalityApi.ts for the report/questions VMs); the types here are the shared
+// primitives + the static educational-content shapes.
 import type { Tone } from './theme';
 
 export type TraitKey = 'O' | 'C' | 'E' | 'A' | 'N';
 
+/** Static trait explainer (overview "What it measures"); also the trait scaffold — key/name/
+ *  tone — the report bars render against. `high`/`low`/`facets` are FALLBACKs used only when
+ *  the report's API insight text is absent. */
 export interface BigFiveTrait {
   key: TraitKey;
   name: string;
@@ -13,33 +18,11 @@ export interface BigFiveTrait {
   facets: string[];
 }
 
-export interface BfiItem {
-  t: TraitKey;
-  /** reverse-scored */
-  r: boolean;
-  q: string;
-}
-
 export type Scores = Record<TraitKey, number>;
 
 export interface PersonalityType {
   name: string;
   desc: string;
-  tone: Tone;
-}
-
-export interface HistoryEntry {
-  sem: string;
-  when: string;
-  scores: Scores;
-  type: string;
-}
-
-export interface SimilarPeer {
-  name: string;
-  av: string;
-  match: number;
-  type: string;
   tone: Tone;
 }
 

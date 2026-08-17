@@ -5,15 +5,16 @@
 // While the student is answering, this is a full-screen immersive view: the status bar and
 // (Android) navigation bar are hidden via <SystemBars/>. It's mounted ONLY in the exam phase,
 // so leaving to results/boot/close pops the stack entry and restores the bars automatically.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Image, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SystemBars } from 'react-native-edge-to-edge';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { isRichContent, RichText } from '@modules/assessments';
-import { Touchable } from '@core/components';
+import { Skeleton, Touchable } from '@core/components';
 
 import { Bar, PrimaryButton } from '../components';
+import { QuestionContent } from '../components/QuestionContent';
 import { Icon } from '../Icons';
 import { DIFF_META, fmtElapsed, FONTS, inkOn, ST, T, type Tone } from '../theme';
 import { DIFF_BY_LEVEL, type Question, type TopicObj } from '../types';
@@ -34,6 +35,21 @@ const buildSelection = (
   }
   return selIds[0];
 };
+
+/** Question-shaped shimmer shown in place of the question + options while an answer is being
+ *  submitted and the next question is loading — replaces the global blocking loader so the
+ *  transition reads as the screen refreshing in place (eyebrow line, ~3 question lines, options). */
+const QuestionShimmer = (): JSX.Element => (
+  <View>
+    <Skeleton width="42%" height={11} radius={5} style={{ marginBottom: 14 }} />
+    <Skeleton width="100%" height={18} radius={6} style={{ marginBottom: 9 }} />
+    <Skeleton width="94%" height={18} radius={6} style={{ marginBottom: 9 }} />
+    <Skeleton width="68%" height={18} radius={6} style={{ marginBottom: 24 }} />
+    {[0, 1, 2, 3].map((i) => (
+      <Skeleton key={i} width="100%" height={54} radius={12} style={{ marginBottom: 10 }} />
+    ))}
+  </View>
+);
 
 export const ExamPhase = ({
   runner,
@@ -57,11 +73,23 @@ export const ExamPhase = ({
   const [selIds, setSelIds] = useState<number[]>([]);
   const [numText, setNumText] = useState('');
 
-  // Fresh question → clear the selection.
+  const scrollRef = useRef<ScrollView>(null);
+
+  // Fresh question → clear the selection AND jump back to the top. Without the scroll reset the
+  // ScrollView keeps the previous question's offset, so after a long question the next one opens
+  // mid-way down and the student has to scroll up to read it.
   useEffect(() => {
     setSelIds([]);
     setNumText('');
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
   }, [q?.question_id]);
+
+  // Mirror the current (unsubmitted) selection into the runner so a manual End / auto-submit
+  // logs the live question with whatever the student had picked (or unanswered if nothing).
+  const { setPendingSelection } = runner;
+  useEffect(() => {
+    setPendingSelection(q ? buildSelection(q, selIds, numText) : undefined);
+  }, [q, selIds, numText, setPendingSelection]);
 
   if (!q) return <View style={styles.flex} />;
 
@@ -118,92 +146,118 @@ export const ExamPhase = ({
       </View>
 
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={styles.body}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        <Text style={[styles.topicEyebrow, { color: tone.ink }]} numberOfLines={1}>
-          {topicName.toUpperCase()}
-        </Text>
-        {isRichContent(q.question_text) ? (
-          <View style={{ marginBottom: 18 }}>
-            <RichText value={q.question_text} color={T.ink} fontSize={17} />
-          </View>
+        {/* While an answer is submitting + the next question loads, swap the whole question/
+            options body for a shimmer (no global loader) so it reads as an in-place refresh. */}
+        {runner.busy ? (
+          <QuestionShimmer />
         ) : (
-          <Text style={styles.questionText}>{q.question_text}</Text>
-        )}
-        {q.question_img ? (
-          <Image source={{ uri: q.question_img }} style={styles.questionImg} resizeMode="contain" />
-        ) : null}
-
-        {q.field_type === 3 ? (
-          <View>
-            <Text style={styles.numLabel}>YOUR ANSWER</Text>
-            <TextInput
-              value={numText}
-              onChangeText={setNumText}
-              placeholder="Type the numeric answer"
-              placeholderTextColor={T.mutedSoft}
-              // ⚠️ PLATFORM: iOS `numeric` pad has no minus/decimal for negatives —
-              // use numbers-and-punctuation there; Android numeric already has both.
-              keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'numeric'}
-              style={[styles.numInput, { borderColor: numText ? tone.solid : T.line }]}
-            />
-          </View>
-        ) : (
-          <View style={{ gap: 10 }}>
-            {q.field_type === 2 ? (
-              <Text style={styles.multiHint}>Select all that apply</Text>
+          <>
+            <Text style={[styles.topicEyebrow, { color: tone.ink }]} numberOfLines={1}>
+              {topicName.toUpperCase()}
+            </Text>
+            <View style={{ marginBottom: 18 }}>
+              {/* Keyed by question: both renderers hold a measured height in state (the RichText
+                WebView, and CodeBlock's measuring pass), so a reused instance would keep the
+                PREVIOUS question's height until the new content re-measures. Remounting resets it. */}
+              <QuestionContent
+                key={q.question_id}
+                value={q.question_text}
+                color={T.ink}
+                fontSize={17}
+                textStyle={styles.questionTextInline}
+                showLoadingPlaceholder
+              />
+            </View>
+            {q.question_img ? (
+              <Image
+                source={{ uri: q.question_img }}
+                style={styles.questionImg}
+                resizeMode="contain"
+              />
             ) : null}
-            {(q.options ?? []).map((opt, oi) => {
-              const on = selIds.includes(opt.option_id);
-              return (
-                <Touchable
-                  key={opt.option_id}
-                  accessibilityLabel={`Option ${String.fromCharCode(65 + oi)}`}
-                  onPress={() =>
-                    q.field_type === 2 ? toggleMulti(opt.option_id) : pickSingle(opt.option_id)
-                  }
-                  style={[
-                    styles.optionRow,
-                    {
-                      borderColor: on ? tone.solid : T.line,
-                      backgroundColor: on ? tone.soft : T.surface,
-                    },
-                  ]}
-                >
-                  <View
-                    style={[
-                      styles.optionLetter,
-                      on
-                        ? { backgroundColor: tone.solid }
-                        : { borderWidth: 1.5, borderColor: T.line },
-                    ]}
-                  >
-                    <Text
-                      style={[styles.optionLetterText, { color: on ? inkOn(tone.solid) : T.muted }]}
+
+            {q.field_type === 3 ? (
+              <View>
+                <Text style={styles.numLabel}>YOUR ANSWER</Text>
+                <TextInput
+                  value={numText}
+                  onChangeText={setNumText}
+                  placeholder="Type the numeric answer"
+                  placeholderTextColor={T.mutedSoft}
+                  // ⚠️ PLATFORM: iOS `numeric` pad has no minus/decimal for negatives —
+                  // use numbers-and-punctuation there; Android numeric already has both.
+                  keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'numeric'}
+                  style={[styles.numInput, { borderColor: numText ? tone.solid : T.line }]}
+                />
+              </View>
+            ) : (
+              <View style={{ gap: 10 }}>
+                {q.field_type === 2 ? (
+                  <Text style={styles.multiHint}>Select all that apply</Text>
+                ) : null}
+                {(q.options ?? []).map((opt, oi) => {
+                  const on = selIds.includes(opt.option_id);
+                  return (
+                    <Touchable
+                      // Question id in the key so a new question always gets FRESH option rows —
+                      // otherwise a reused RichText keeps the previous option's measured height and
+                      // the text sits at the top of an over-tall row. Also guards against the bank
+                      // reusing the same option_id across questions.
+                      key={`${q.question_id}-${opt.option_id}`}
+                      accessibilityLabel={`Option ${String.fromCharCode(65 + oi)}`}
+                      onPress={() =>
+                        q.field_type === 2 ? toggleMulti(opt.option_id) : pickSingle(opt.option_id)
+                      }
+                      style={[
+                        styles.optionRow,
+                        {
+                          borderColor: on ? tone.solid : T.line,
+                          backgroundColor: on ? tone.soft : T.surface,
+                        },
+                      ]}
                     >
-                      {String.fromCharCode(65 + oi)}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    {isRichContent(opt.option_text) ? (
-                      <RichText value={opt.option_text} color={T.ink} fontSize={14.5} />
-                    ) : (
-                      <Text style={styles.optionText}>{opt.option_text}</Text>
-                    )}
-                    {opt.option_img ? (
-                      <Image
-                        source={{ uri: opt.option_img }}
-                        style={styles.optionImg}
-                        resizeMode="contain"
-                      />
-                    ) : null}
-                  </View>
-                </Touchable>
-              );
-            })}
-          </View>
+                      <View
+                        style={[
+                          styles.optionLetter,
+                          on
+                            ? { backgroundColor: tone.solid }
+                            : { borderWidth: 1.5, borderColor: T.line },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.optionLetterText,
+                            { color: on ? inkOn(tone.solid) : T.muted },
+                          ]}
+                        >
+                          {String.fromCharCode(65 + oi)}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        {isRichContent(opt.option_text) ? (
+                          <RichText value={opt.option_text} color={T.ink} fontSize={14.5} />
+                        ) : (
+                          <Text style={styles.optionText}>{opt.option_text}</Text>
+                        )}
+                        {opt.option_img ? (
+                          <Image
+                            source={{ uri: opt.option_img }}
+                            style={styles.optionImg}
+                            resizeMode="contain"
+                          />
+                        ) : null}
+                      </View>
+                    </Touchable>
+                  );
+                })}
+              </View>
+            )}
+          </>
         )}
 
         {runner.nextFailed ? (
@@ -285,12 +339,12 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
     marginBottom: 9,
   },
-  questionText: {
+  // No marginBottom — QuestionContent's wrapper View owns the spacing below the question.
+  questionTextInline: {
     fontSize: 17,
     fontFamily: FONTS.sansSemibold,
     color: T.ink,
     lineHeight: 26,
-    marginBottom: 18,
   },
   questionImg: {
     width: '100%',
@@ -361,16 +415,19 @@ const styles = StyleSheet.create({
     borderTopColor: T.line,
     backgroundColor: T.surface,
   },
+  // SC-047: give "End" a clear, filled secondary-button treatment so it reads as tappable
+  // (was low-contrast grey text on a hairline white pill — looked disabled next to the
+  // vibrant primary). Filled chip bg + stronger border + ink text = obviously a button.
   endBtn: {
     height: 48,
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
     borderRadius: 12,
-    borderWidth: 1,
-    borderColor: T.line,
-    backgroundColor: T.surface,
+    borderWidth: 1.5,
+    borderColor: '#D6CFC3',
+    backgroundColor: T.chip,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
-  endBtnText: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: T.muted },
+  endBtnText: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink },
 });

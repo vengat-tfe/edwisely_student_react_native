@@ -1,12 +1,30 @@
-// Intro — details + instructions before starting (prototype "Intro").
+// Intro — details + instructions before starting (prototype "Intro"). Start is gated on the
+// exam-guard pre-flight check so the device is in a proctorable state (and Device Admin is
+// granted, which is what lets the attempt engage kiosk) BEFORE entering — same gate as
+// assessments/screens/IntroScreen. See EXAM_GUARD.md §5a.
 import { useEffect, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Modal,
+  PermissionsAndroid,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import {
+  requestDndAccess,
+  requestExamAdmin,
+  runPreFlightCheck,
+  type PreFlightFailure,
+} from 'react-native-exam-guard';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
-import { showToast } from '@core/utils';
+import { env } from '@core/config/env';
+import { logger, showToast } from '@core/utils';
 
 import { Eyebrow, HeroBackground, cardStyle } from '../components';
 import { useCuriosityAttemptPreview } from '../hooks/useStuCuriosityAssessment';
@@ -17,13 +35,43 @@ import type { StuCuriosityAssessmentStackParamList } from '../types';
 type Nav = NativeStackNavigationProp<StuCuriosityAssessmentStackParamList, 'Intro'>;
 type Route = RouteProp<StuCuriosityAssessmentStackParamList, 'Intro'>;
 
-const STEPS = [
+// READ_PHONE_STATE — a standard Android runtime permission powering incoming-call detection
+// during the attempt. Not something the exam-guard library grants, so the app checks/requests
+// it directly and folds the result into the same device-check gate (as objective does).
+const READ_PHONE_STATE = PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE;
+const hasReadPhoneState = async (): Promise<boolean> => {
+  if (Platform.OS !== 'android' || !READ_PHONE_STATE) return true;
+  return PermissionsAndroid.check(READ_PHONE_STATE);
+};
+const requestReadPhoneState = (): void => {
+  if (Platform.OS !== 'android' || !READ_PHONE_STATE) return;
+  void PermissionsAndroid.request(READ_PHONE_STATE);
+};
+
+// Pre-flight failures the app can resolve in-place by opening the right OS prompt/settings —
+// the student grants, comes back, and taps "Retry check". Everything else is instruction-only.
+// ⚠️ PLATFORM: all three are Android; the library no-ops them on iOS and never raises these
+// codes there (iOS raises GUIDED_ACCESS_OFF, which only instructions can fix).
+// NOTE: CALL_SCREENING_ROLE_MISSING is deliberately absent — the call-screening role is
+// disabled app-wide for Play-policy reasons, so pre-flight never raises it.
+const GRANT_ACTIONS: Partial<Record<string, () => void>> = {
+  DEVICE_ADMIN_OFF: requestExamAdmin, // Device Admin activation dialog (enables kiosk)
+  DND_ACCESS_MISSING: requestDndAccess, // DND / notification-policy access settings
+  PHONE_STATE_MISSING: requestReadPhoneState, // runtime phone-state permission dialog
+};
+const GRANT_LABELS: Record<string, string> = {
+  DEVICE_ADMIN_OFF: 'Grant Device Admin',
+  DND_ACCESS_MISSING: 'Allow Do Not Disturb access',
+  PHONE_STATE_MISSING: 'Allow phone access',
+};
+
+const buildSteps = (questionCount: number): { title: string; body: string }[] => [
   {
     title: 'Read the passage first',
     body: 'A short primer opens the assessment. Read it through before you ask.',
   },
   {
-    title: 'Ask up to 5 questions',
+    title: `Ask up to ${questionCount} question${questionCount !== 1 ? 's' : ''}`,
     body: 'Type questions that probe the idea. Strong ones compare concepts or stress-test a defense.',
   },
   {
@@ -46,6 +94,8 @@ export const IntroScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const { data, isLoading, isError, error } = useCuriosityAttemptPreview(params.assessmentId);
   const [agreed, setAgreed] = useState(false);
+  const [preflightChecking, setPreflightChecking] = useState(false);
+  const [preflightFailures, setPreflightFailures] = useState<PreFlightFailure[]>([]);
   const redirectedRef = useRef(false);
 
   // An invalid/expired id (403/404/409) — block the screen and bounce back
@@ -70,13 +120,55 @@ export const IntroScreen = (): JSX.Element => {
     );
   }
 
-  // Attempt/Best score aren't returned by the preview endpoint yet — blank
-  // until a real endpoint provides them.
+  const enterAssessment = (): void => {
+    navigation.navigate('Assessment', { assessmentId: String(data.id) });
+  };
+
+  // Device gate. Every curiosity attempt is monitored (this API sends no proctoring_config, and
+  // the warning below promises monitoring), so unlike objective — which skips the pre-flight for
+  // an open-book test — there's no mode that opts out. The library relaxes only the
+  // USB/dev-options/ADB checks in __DEV__; every real check still runs, so a dev build will
+  // legitimately ask for Device Admin (EXAM_GUARD.md §8).
+  const start = (): void => {
+    if (!agreed || preflightChecking) return;
+    // ⚠️ ENV: pre-flight is skipped entirely on staging (APP_ENV=staging) so QA/testing can run
+    // this module on an emulator — the library's EMULATOR_DETECTED / no-secure-lock / Device
+    // Admin failures otherwise block entry outright on every emulator, staging or not. Real
+    // devices are unaffected either way. Production always runs the full check below — this
+    // branch must never widen to include it. Mirrors the coding-assessment gate.
+    if (env.appEnv !== 'production') {
+      enterAssessment();
+      return;
+    }
+    setPreflightChecking(true);
+    void runPreFlightCheck()
+      .then(async (result) => {
+        const failures = [...result.failures];
+        if (Platform.OS === 'android' && !(await hasReadPhoneState())) {
+          failures.push({
+            code: 'PHONE_STATE_MISSING',
+            message: 'Phone permission is not granted',
+            instruction:
+              'Needed to detect incoming calls during the assessment so they can be flagged. Tap Allow.',
+          });
+        }
+        logger.info(
+          `[SEB][curiosity] pre-flight ${failures.length === 0 ? 'passed' : `failed: ${failures.map((f) => f.code).join(', ')}`}`,
+        );
+        if (failures.length === 0) enterAssessment();
+        else setPreflightFailures(failures);
+      })
+      // A pre-flight that throws is OUR bug, not the student's — never let it lock someone out
+      // of their attempt. Same fallback as the objective gate.
+      .catch(() => enterAssessment())
+      .finally(() => setPreflightChecking(false));
+  };
+
+  // Attempt/Best score aren't returned by the preview endpoint (no attempt
+  // exists yet before the student starts) — omitted rather than shown blank.
   const details: { icon: (p: IconProps) => JSX.Element; label: string; value: string }[] = [
     { icon: Icon.book, label: 'Questions', value: `${data.question_count} to ask` },
     { icon: Icon.clock, label: 'Est. time', value: `${Math.round(data.timelimit / 60)} min` },
-    { icon: Icon.refresh, label: 'Attempt', value: '' },
-    { icon: Icon.trophy, label: 'Best score', value: '' },
   ];
 
   return (
@@ -144,7 +236,7 @@ export const IntroScreen = (): JSX.Element => {
             <Text style={styles.stepsEyebrow}>· instructions</Text>
           </View>
           <View style={{ gap: 9 }}>
-            {STEPS.map((step, i) => (
+            {buildSteps(data.question_count).map((step, i) => (
               <View key={step.title} style={[cardStyle(), styles.stepRow]}>
                 <View style={styles.stepIndex}>
                   <Text style={styles.stepIndexText}>{i + 1}</Text>
@@ -159,9 +251,10 @@ export const IntroScreen = (): JSX.Element => {
         </View>
 
         <View style={styles.warnBanner}>
-          <Icon.info size={15} color={ST.warning} style={{ marginTop: 2 }} />
+          <Icon.shield size={15} color={ST.warning} style={{ marginTop: 2 }} />
           <Text style={styles.warnText}>
-            The countdown starts when you open the passage and runs until you submit.{' '}
+            This is a <Text style={styles.warnTextBold}>timed, monitored</Text> test. The countdown
+            starts when you open the passage and runs until you submit.{' '}
             <Text style={styles.warnTextBold}>There&rsquo;s no pause</Text> — end the assessment
             when you&rsquo;re ready.
           </Text>
@@ -184,15 +277,88 @@ export const IntroScreen = (): JSX.Element => {
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
         <Touchable
-          accessibilityLabel="Start assessment"
-          disabled={!agreed}
-          onPress={() => navigation.navigate('Assessment', { assessmentId: String(data.id) })}
-          style={[styles.startBtn, !agreed && styles.startBtnDisabled]}
+          accessibilityLabel={params.attempted ? 'Resume assessment' : 'Start assessment'}
+          disabled={!agreed || preflightChecking}
+          onPress={start}
+          style={[styles.startBtn, (!agreed || preflightChecking) && styles.startBtnDisabled]}
         >
           <Icon.play size={15} color="#fff" />
-          <Text style={styles.startBtnText}>Start assessment</Text>
+          <Text style={styles.startBtnText}>
+            {preflightChecking
+              ? 'Checking device…'
+              : params.attempted
+                ? 'Resume assessment'
+                : 'Start assessment'}
+          </Text>
         </Touchable>
       </View>
+
+      {/* Exam-guard pre-flight failures — resolve the device requirements before entry. A native
+          Modal is right here (not an absolute-fill overlay): this screen has no other overlay to
+          sit above, and it must stay put while the student leaves for a system settings page. */}
+      <Modal
+        visible={preflightFailures.length > 0}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreflightFailures([])}
+      >
+        <View style={styles.pfOverlay}>
+          <View style={styles.pfSheet}>
+            <View style={styles.pfHeader}>
+              <Icon.shield size={18} color={ST.danger} />
+              <Text style={styles.pfTitle}>Device check failed</Text>
+            </View>
+            <Text style={styles.pfSub}>
+              Resolve the issues below before starting this assessment.
+            </Text>
+            <ScrollView style={styles.pfList} showsVerticalScrollIndicator={false}>
+              {preflightFailures.map((f) => {
+                const grant = GRANT_ACTIONS[f.code];
+                return (
+                  <View key={f.code} style={styles.pfItem}>
+                    <View style={styles.pfDot} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.pfMsg}>{f.message}</Text>
+                      <Text style={styles.pfInstruction}>{f.instruction}</Text>
+                      {grant ? (
+                        <Touchable
+                          accessibilityLabel={GRANT_LABELS[f.code] ?? 'Open settings'}
+                          onPress={grant}
+                          style={styles.pfGrantBtn}
+                        >
+                          <Icon.shield size={13} color="#fff" />
+                          <Text style={styles.pfGrantText}>
+                            {GRANT_LABELS[f.code] ?? 'Open settings'}
+                          </Text>
+                        </Touchable>
+                      ) : null}
+                    </View>
+                  </View>
+                );
+              })}
+            </ScrollView>
+            <View style={styles.pfActions}>
+              <Touchable
+                accessibilityLabel="Dismiss"
+                onPress={() => setPreflightFailures([])}
+                style={styles.pfDismiss}
+              >
+                <Text style={styles.pfDismissText}>Dismiss</Text>
+              </Touchable>
+              <Touchable
+                accessibilityLabel="Retry check"
+                onPress={() => {
+                  setPreflightFailures([]);
+                  start();
+                }}
+                style={styles.pfRetry}
+              >
+                <Text style={styles.pfRetryText}>Retry check</Text>
+              </Touchable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 };
@@ -338,4 +504,50 @@ const styles = StyleSheet.create({
   },
   startBtnDisabled: { opacity: 0.55 },
   startBtnText: { fontFamily: FONTS.sansSemibold, fontSize: 15, color: '#fff' },
+  // ── exam-guard pre-flight failure sheet ──
+  pfOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  pfSheet: { backgroundColor: T.surface, borderRadius: 18, padding: 18, maxHeight: '80%' },
+  pfHeader: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 6 },
+  pfTitle: { fontFamily: FONTS.serif, fontSize: 18, color: T.ink },
+  pfSub: { fontSize: 13, color: T.muted, lineHeight: 19, marginBottom: 12 },
+  pfList: { flexGrow: 0 },
+  pfItem: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  pfDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: ST.danger, marginTop: 6 },
+  pfMsg: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
+  pfInstruction: { fontSize: 12.5, color: T.muted, lineHeight: 18, marginTop: 2 },
+  pfGrantBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    backgroundColor: ST.danger,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+  },
+  pfGrantText: { color: '#fff', fontFamily: FONTS.sansSemibold, fontSize: 12.5 },
+  pfActions: { flexDirection: 'row', gap: 10, marginTop: 6 },
+  pfDismiss: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: T.line,
+  },
+  pfDismissText: { fontFamily: FONTS.sansSemibold, fontSize: 13.5, color: T.muted },
+  pfRetry: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderRadius: 11,
+    backgroundColor: PRIMARY.solid,
+  },
+  pfRetryText: { fontFamily: FONTS.sansSemibold, fontSize: 13.5, color: '#fff' },
 });

@@ -9,7 +9,6 @@ import {
   Easing,
   Image,
   Keyboard,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   ScrollView,
@@ -21,15 +20,22 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as FileSystem from 'expo-file-system';
+import Pdf from 'react-native-pdf';
 import { WebView } from 'react-native-webview';
 
 import { LoaderHost, Skeleton, Touchable } from '@core/components';
+import { env } from '@core/config/env';
 import { downloadToDevice } from '@core/utils';
 
 import { Avatar, Bar } from '../components';
 import { mentorAllowed, mIni } from '../data/projects';
 import { Icon } from '../Icons';
 import { colorForName, FONTS, inkOn, PT, ST, T } from '../theme';
+
+// College label for a claimed member's affiliation — from the ACTIVE brand (not hardcoded), so a
+// non-SASTRA brand shows its own college name. `login.displayName` is the brand's short name.
+const COLLEGE = env.flavor.login.displayName;
 import type {
   Classmate,
   FacultyDir,
@@ -73,17 +79,19 @@ const Sheet = ({
     onClose();
   };
 
-  // Android: a native Modal's window doesn't resize for the keyboard, so
-  // KeyboardAvoidingView can't reliably lift the sheet — the footer buttons end up
-  // behind the keyboard. Track the keyboard height and pad the sheet up manually. iOS
-  // uses KAV `padding` (which works there), so this stays 0 on iOS.
+  // Keyboard handling is MANUAL on both platforms so the sheet behaves identically:
+  // track the keyboard height and absorb it as the sheet's own paddingBottom (see `body`).
+  // KeyboardAvoidingView is deliberately not used — on Android a native Modal's window
+  // doesn't resize for the keyboard so KAV can't lift the sheet at all, and on iOS its
+  // `padding` behaviour shrinks the OVERLAY, which detaches the sheet from the bottom
+  // edge. Only the event names differ: iOS emits Will* (in step with its animation),
+  // Android only fires Did* reliably.
   const [kbHeight, setKbHeight] = useState(0);
   useEffect(() => {
-    if (Platform.OS !== 'android') return undefined;
-    const show = Keyboard.addListener('keyboardDidShow', (e) =>
-      setKbHeight(e.endCoordinates?.height ?? 0),
-    );
-    const hide = Keyboard.addListener('keyboardDidHide', () => setKbHeight(0));
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const show = Keyboard.addListener(showEvt, (e) => setKbHeight(e.endCoordinates?.height ?? 0));
+    const hide = Keyboard.addListener(hideEvt, () => setKbHeight(0));
     return () => {
       show.remove();
       hide.remove();
@@ -128,12 +136,19 @@ const Sheet = ({
       style={[
         styles.sheet,
         {
-          // Android keyboard handling (kbHeight is 0 on iOS, where KAV padding lifts
-          // instead): raise the WHOLE sheet above the keyboard with marginBottom, and cap
-          // its height to the space left above the keyboard so nothing is clipped.
-          maxHeight: kbHeight > 0 ? SCREEN_HEIGHT - kbHeight - insets.top - 12 : `${maxHeightPct}%`,
-          marginBottom: kbHeight,
-          paddingBottom: kbHeight > 0 ? 10 : insets.bottom,
+          // The keyboard is absorbed as paddingBottom, NOT marginBottom — identical on iOS
+          // and Android. The sheet stays welded to the bottom edge so its own surface fills
+          // the strip the keyboard sits over; a marginBottom detached it and left that strip
+          // covered only by the 50% dim, through which the page behind stayed readable
+          // (#012 / #018). maxHeight caps the panel so the footer buttons are never clipped.
+          maxHeight: kbHeight > 0 ? SCREEN_HEIGHT - insets.top - 12 : `${maxHeightPct}%`,
+          // Now that the Modal window is full-screen, the sheet itself must clear the
+          // gesture bar. react-native-safe-area-context can report 0 insets inside a Modal
+          // on Android, so floor it there rather than letting content sit under the pill.
+          paddingBottom:
+            kbHeight > 0
+              ? kbHeight + 10
+              : Math.max(insets.bottom, Platform.OS === 'android' ? 16 : 0),
           transform: [{ translateY }],
         },
       ]}
@@ -147,16 +162,27 @@ const Sheet = ({
     // Custom-animated (animationType="none"): the Animated values below drive the slide +
     // backdrop fade in BOTH directions, so closing plays a real slide-down instead of the
     // snap a conditionally-rendered native Modal would give. Tap-to-close only — no drag.
-    <Modal transparent visible={mounted} animationType="none" onRequestClose={close}>
-      {/* Dim backdrop is its OWN full-screen layer, independent of the KeyboardAvoidingView.
-          Previously the KAV itself was the dim layer, so when the keyboard closed the KAV
-          re-grew and, for a frame, the just-vacated keyboard strip showed the page behind
-          (the Android close flicker). Keeping the backdrop full-screen removes that. */}
+    // statusBarTranslucent zeroes the Modal window's TOP inset (RN 0.76 implements it as
+    // exactly that — see WindowUtil.setStatusBarTranslucency), so the dim reaches under the
+    // status bar. There is no equivalent for the BOTTOM inset on this RN version
+    // (`navigationBarTranslucent` landed in 0.77), which is why a strip at the navigation
+    // bar can still show the edge-to-edge activity behind — see #012 / #018.
+    // No-op on iOS, where the modal is already full-screen.
+    <Modal
+      transparent
+      statusBarTranslucent
+      visible={mounted}
+      animationType="none"
+      onRequestClose={close}
+    >
+      {/* Dim backdrop is its OWN full-screen layer, independent of the overlay. Previously
+          a KeyboardAvoidingView was the dim layer, so when the keyboard closed it re-grew
+          and, for a frame, the just-vacated keyboard strip showed the page behind (the
+          Android close flicker). Keeping the backdrop full-screen removes that. */}
       <Animated.View style={[styles.dim, { opacity: backdrop }]} pointerEvents="none" />
-      <KeyboardAvoidingView
-        style={styles.overlay}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      {/* Plain View: the keyboard is handled by the sheet's own paddingBottom on BOTH
+          platforms, so nothing here may resize with the keyboard. */}
+      <View style={styles.overlay}>
         <Touchable accessibilityLabel="Close" onPress={close} style={StyleSheet.absoluteFill}>
           <View />
         </Touchable>
@@ -170,7 +196,7 @@ const Sheet = ({
             {body}
           </TouchableWithoutFeedback>
         )}
-      </KeyboardAvoidingView>
+      </View>
       {/* A LoaderHost inside the sheet's native Modal so the global blocking loader
           (showLoader/hideLoader) paints ABOVE an open sheet — the app-root host renders
           below native Modals, so without this the loader would hide behind the sheet. */}
@@ -350,69 +376,77 @@ export const GroupModal = ({
   const pendingCount = students.filter((m) => m.pending).length;
 
   return (
-    <Sheet visible={visible} onClose={onClose}>
-      <View style={{ paddingHorizontal: 18, paddingBottom: 12 }}>
-        <Text style={styles.serifTitle}>{invite ? 'Invite to your group' : 'Form your group'}</Text>
-        {invite ? (
-          <Text style={styles.sheetBodyTight}>
-            Invite up to {gs.max - existingCount} more classmate
-            {gs.max - existingCount === 1 ? '' : 's'}. Size:{' '}
-            <Text style={{ fontFamily: FONTS.sansBold, color: ok ? ST.success : T.ink }}>
-              {size}
-            </Text>{' '}
-            / {gs.max}.
+    // noKeyboardDismiss: Sheet's blanket tap-to-dismiss wrapper would sit UNDER the roster,
+    // and a drag starting on a disabled row (pointerEvents="none", so the touch passes
+    // through) reached that wrapper instead of the ScrollView — the list then refused to
+    // scroll at all. Tap-to-dismiss is re-attached below around the header only, and the
+    // roster keeps keyboardDismissMode="interactive" so dragging it still closes the
+    // keyboard.
+    <Sheet visible={visible} onClose={onClose} noKeyboardDismiss>
+      <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
+        <View style={{ paddingHorizontal: 18, paddingBottom: 12 }}>
+          <Text style={styles.serifTitle}>
+            {invite ? 'Invite to your group' : 'Form your group'}
           </Text>
-        ) : (
-          <Text style={styles.sheetBodyTight}>
-            Pick {gs.min - 1}–{gs.max - 1} classmates (you&apos;re included). Size:{' '}
-            <Text style={{ fontFamily: FONTS.sansBold, color: ok ? ST.success : T.ink }}>
-              {size}
-            </Text>{' '}
-            / {gs.max}.
-          </Text>
-        )}
-        {invite ? null : (
-          <>
+          {/* The running "Size: n / max" counter was dropped: it counted the TOTAL team
+              (you included) while the "pick n–n classmates" number counts only the people
+              still to add, and having both on one line made the max team size ambiguous
+              (#013). The footer button already gates on the same limits. */}
+          {invite ? (
+            <Text style={styles.sheetBodyTight}>
+              Invite up to {gs.max - existingCount} more classmate
+              {gs.max - existingCount === 1 ? '' : 's'}.
+            </Text>
+          ) : (
+            <Text style={styles.sheetBodyTight}>
+              Pick {gs.min - 1}–{gs.max - 1} classmates (you&apos;re included).
+            </Text>
+          )}
+          {invite ? null : (
+            <>
+              <TextInput
+                ref={nameRef}
+                value={teamName}
+                // Allow only letters, numbers and spaces (strip anything else as typed),
+                // capped at NAME_MAX characters.
+                onChangeText={(v) =>
+                  setTeamName(v.replace(/[^a-zA-Z0-9 ]/g, '').slice(0, NAME_MAX))
+                }
+                placeholder={`Group name (${NAME_MIN}–${NAME_MAX} characters)`}
+                placeholderTextColor={T.mutedSoft}
+                maxLength={NAME_MAX}
+                style={styles.nameInput}
+              />
+              {nameError ? <Text style={styles.nameError}>{nameError}</Text> : null}
+            </>
+          )}
+          <View style={styles.searchBox}>
+            <Icon.search size={15} color={T.muted} />
             <TextInput
-              ref={nameRef}
-              value={teamName}
-              // Allow only letters, numbers and spaces (strip anything else as typed),
-              // capped at NAME_MAX characters.
-              onChangeText={(v) => setTeamName(v.replace(/[^a-zA-Z0-9 ]/g, '').slice(0, NAME_MAX))}
-              placeholder={`Group name (${NAME_MIN}–${NAME_MAX} characters)`}
+              value={q}
+              onChangeText={setQ}
+              placeholder="Search by name or roll number…"
               placeholderTextColor={T.mutedSoft}
-              maxLength={NAME_MAX}
-              style={styles.nameInput}
+              style={styles.searchInput}
             />
-            {nameError ? <Text style={styles.nameError}>{nameError}</Text> : null}
-          </>
-        )}
-        <View style={styles.searchBox}>
-          <Icon.search size={15} color={T.muted} />
-          <TextInput
-            value={q}
-            onChangeText={setQ}
-            placeholder="Search by name or roll number…"
-            placeholderTextColor={T.mutedSoft}
-            style={styles.searchInput}
-          />
-          {q ? (
-            <Touchable accessibilityLabel="Clear" onPress={() => setQ('')}>
-              <Icon.x size={14} color={T.muted} />
-            </Touchable>
+            {q ? (
+              <Touchable accessibilityLabel="Clear" onPress={() => setQ('')}>
+                <Icon.x size={14} color={T.muted} />
+              </Touchable>
+            ) : null}
+          </View>
+          {pendingCount > 0 ? (
+            <View style={styles.pendingBanner}>
+              <Icon.clock size={15} color={ST.warning} style={{ marginTop: 1 }} />
+              <Text style={styles.pendingBannerText}>
+                <Text style={{ fontFamily: FONTS.sansBold }}>{pendingCount}</Text> classmate
+                {pendingCount === 1 ? '' : 's'} already {pendingCount === 1 ? 'has' : 'have'} a
+                pending invite — they can be invited again once it&apos;s accepted or declined.
+              </Text>
+            </View>
           ) : null}
         </View>
-        {pendingCount > 0 ? (
-          <View style={styles.pendingBanner}>
-            <Icon.clock size={15} color={ST.warning} style={{ marginTop: 1 }} />
-            <Text style={styles.pendingBannerText}>
-              <Text style={{ fontFamily: FONTS.sansBold }}>{pendingCount}</Text> classmate
-              {pendingCount === 1 ? '' : 's'} already {pendingCount === 1 ? 'has' : 'have'} a
-              pending invite — they can be invited again once it&apos;s accepted or declined.
-            </Text>
-          </View>
-        ) : null}
-      </View>
+      </TouchableWithoutFeedback>
       <ScrollView
         // flexShrink lets the roster shrink when the keyboard reduces the sheet's height,
         // so the footer buttons stay pinned above the keyboard instead of being clipped.
@@ -742,8 +776,10 @@ export const MentorSheet = ({
                     <Avatar initials={mIni(m.name)} size={36} tone={colorForName(m.name)} />
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.poolName}>{m.name}</Text>
+                      {/* Join on the separator so a mentor with no affiliation renders
+                          "Faculty mentor", not "Faculty mentor ·". */}
                       <Text style={styles.poolRole}>
-                        {m.role} · {m.dept}
+                        {[m.role, m.dept].filter((v) => v?.trim()).join(' · ')}
                       </Text>
                     </View>
                     {cur ? (
@@ -761,7 +797,7 @@ export const MentorSheet = ({
                           choose({
                             name: m.name,
                             role: m.role,
-                            affiliation: `${m.dept} · SASTRA`,
+                            affiliation: `${m.dept} · ${COLLEGE}`,
                             email: m.email,
                             source: 'pool',
                             poolId: m.id,
@@ -822,7 +858,7 @@ export const MentorSheet = ({
                     choose({
                       name: f.name,
                       role: f.role,
-                      affiliation: `${f.dept} · SASTRA`,
+                      affiliation: `${f.dept} · ${COLLEGE}`,
                       email: f.email,
                       source: 'college',
                     })
@@ -999,6 +1035,110 @@ const DocWebView = ({
   );
 };
 
+/** A safe local filename for the cached remote PDF (strip query + odd chars). */
+const pdfCacheName = (u: string): string =>
+  'pr-preview-' +
+  (((u.split('?')[0] ?? '').split('/').pop() || 'file').replace(/[^\w.-]+/g, '_') || 'file.pdf');
+
+/**
+ * Native, IN-APP PDF preview (react-native-pdf) — replaces the Google gview WebView for
+ * PDFs so the file is rendered on-device instead of streamed to Google (which blanked out
+ * whenever the presigned S3 URL couldn't be fetched — #007). A remote PDF is downloaded to
+ * cache first (fast, and sidesteps the S3 content-type issue that made a direct WebView
+ * load render raw bytes); a local file:// renders straight through. Office docs still use
+ * DocWebView/gview — those genuinely need a remote converter — and images never came here.
+ * Mirrors the proven subjective/FileViewer setup.
+ */
+const DocPdf = ({
+  uri,
+  loading,
+  interactive = true,
+  onFail,
+}: {
+  uri: string;
+  loading: ReactNode;
+  /** false for the non-interactive thumbnail card (parent sets pointerEvents="none"). */
+  interactive?: boolean;
+  onFail?: () => void;
+}): JSX.Element => {
+  const remote = /^https?:\/\//i.test(uri);
+  const [local, setLocal] = useState<string | null>(remote ? null : uri);
+  const [failed, setFailed] = useState(false);
+  // react-native-pdf on Android needs an explicit width/height, so size the page to the
+  // measured frame (Android otherwise renders only page 1 / nothing).
+  const [box, setBox] = useState({ w: 0, h: 0 });
+
+  useEffect(() => {
+    if (!remote) {
+      setLocal(uri);
+      setFailed(false);
+      return;
+    }
+    let cancelled = false;
+    setLocal(null);
+    setFailed(false);
+    (async () => {
+      try {
+        const dl = await FileSystem.downloadAsync(
+          uri,
+          FileSystem.cacheDirectory + pdfCacheName(uri),
+        );
+        if (!cancelled) setLocal(dl.uri);
+      } catch {
+        if (!cancelled) {
+          setFailed(true);
+          onFail?.();
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uri, remote]);
+
+  if (failed) {
+    return (
+      <View style={styles.previewError}>
+        <Text style={styles.previewErrorTitle}>Couldn&apos;t load the preview</Text>
+        <Text style={styles.previewNote}>
+          Check your connection, or download the file to view it.
+        </Text>
+      </View>
+    );
+  }
+  return (
+    <View
+      style={{ flex: 1, backgroundColor: T.surfaceAlt }}
+      onLayout={(e) => {
+        const { width, height } = e.nativeEvent.layout;
+        setBox((p) => (p.w === width && p.h === height ? p : { w: width, h: height }));
+      }}
+    >
+      {local && box.w > 0 ? (
+        <Pdf
+          source={{ uri: local, cache: true }}
+          onError={() => {
+            setFailed(true);
+            onFail?.();
+          }}
+          trustAllCerts={false}
+          horizontal={false}
+          enablePaging={false}
+          enableAnnotationRendering={false}
+          // Non-interactive thumbnail: pin to page 1 and swallow gestures via the parent.
+          scale={1}
+          spacing={8}
+          style={{ width: box.w, height: box.h, backgroundColor: T.surfaceAlt }}
+          {...(interactive ? {} : { scrollEnabled: false })}
+        />
+      ) : (
+        <View style={StyleSheet.absoluteFill}>{loading}</View>
+      )}
+    </View>
+  );
+};
+
 export const FilePreview = ({
   visible,
   file,
@@ -1042,11 +1182,13 @@ export const FilePreview = ({
 
   const ext = (shown.name.split('.').pop() || '').toLowerCase();
   const isImg = IMG_EXT.includes(ext);
+  const isPdf = ext === 'pdf';
   const uri = shown.uri ?? '';
-  // Stream PDFs and Office docs through Google's embedded viewer on BOTH platforms: the
-  // S3 objects aren't served with a PDF content-type, so a direct WebView load renders
-  // the raw bytes as text. The viewer fetches by URL and renders the document properly.
-  const useGViewer = OFFICE_EXT.includes(ext) || ext === 'pdf';
+  // PDFs render NATIVELY in-app (DocPdf / react-native-pdf) — no Google round-trip, so a
+  // presigned S3 URL that Google couldn't fetch no longer blanks out (#007). Office docs
+  // still go through Google's embedded viewer (they need a remote converter); a direct
+  // WebView load would show the raw bytes as text since S3 omits the content-type.
+  const useGViewer = OFFICE_EXT.includes(ext);
   const previewUri = useGViewer
     ? `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(uri)}`
     : uri;
@@ -1101,10 +1243,14 @@ export const FilePreview = ({
               {isImg ? (
                 <Image source={{ uri }} resizeMode="contain" style={{ flex: 1 }} />
               ) : (
-                // The card is a tappable thumbnail — disable WebView interaction so the
-                // tap opens the full-screen viewer instead of scrolling the thumbnail.
+                // The card is a tappable thumbnail — disable interaction so the tap opens
+                // the full-screen viewer instead of scrolling the thumbnail.
                 <View pointerEvents="none" style={{ flex: 1 }}>
-                  <DocWebView uri={previewUri} loading={<PreviewSkeleton />} />
+                  {isPdf ? (
+                    <DocPdf uri={uri} interactive={false} loading={<PreviewSkeleton />} />
+                  ) : (
+                    <DocWebView uri={previewUri} loading={<PreviewSkeleton />} />
+                  )}
                 </View>
               )}
               <Touchable
@@ -1177,6 +1323,15 @@ export const FilePreview = ({
           <View style={{ flex: 1, backgroundColor: T.surfaceAlt }}>
             {!expanded ? null : isImg ? (
               <Image source={{ uri }} resizeMode="contain" style={{ flex: 1 }} />
+            ) : isPdf ? (
+              <DocPdf
+                uri={uri}
+                loading={
+                  <View style={[StyleSheet.absoluteFill, styles.fullLoading]}>
+                    <ActivityIndicator size="large" color={PT.solid} />
+                  </View>
+                }
+              />
             ) : (
               <DocWebView
                 uri={previewUri}

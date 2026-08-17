@@ -2,7 +2,7 @@
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import type { StyleProp, TextStyle, ViewStyle } from 'react-native';
-import { StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
 import { Touchable } from '@core/components';
@@ -189,6 +189,7 @@ export const PrimaryButton = ({
   leading,
   trailing,
   disabled,
+  loading,
   full,
   style,
 }: {
@@ -200,26 +201,32 @@ export const PrimaryButton = ({
   leading?: ReactNode;
   trailing?: ReactNode;
   disabled?: boolean;
+  /** In-flight action: shows a spinner in place of the leading icon and blocks the press
+   *  (also dims the button, like `disabled`). Use for per-step calls answered inline. */
+  loading?: boolean;
   full?: boolean;
   style?: StyleProp<ViewStyle>;
-}): JSX.Element => (
-  <Touchable
-    accessibilityLabel={label}
-    onPress={() => {
-      if (!disabled) onPress?.();
-    }}
-    style={[
-      styles.primaryBtn,
-      { backgroundColor: bg, height, opacity: disabled ? 0.5 : 1, shadowColor: bg },
-      full ? { width: '100%' } : null,
-      style,
-    ]}
-  >
-    {leading}
-    <Text style={{ fontFamily: FONTS.sansSemibold, fontSize, color: inkOn(bg) }}>{label}</Text>
-    {trailing}
-  </Touchable>
-);
+}): JSX.Element => {
+  const blocked = disabled || loading;
+  return (
+    <Touchable
+      accessibilityLabel={label}
+      onPress={() => {
+        if (!blocked) onPress?.();
+      }}
+      style={[
+        styles.primaryBtn,
+        { backgroundColor: bg, height, opacity: blocked ? 0.5 : 1, shadowColor: bg },
+        full ? { width: '100%' } : null,
+        style,
+      ]}
+    >
+      {loading ? <ActivityIndicator size="small" color={inkOn(bg)} /> : leading}
+      <Text style={{ fontFamily: FONTS.sansSemibold, fontSize, color: inkOn(bg) }}>{label}</Text>
+      {loading ? null : trailing}
+    </Touchable>
+  );
+};
 
 export const cardStyle: ViewStyle = {
   backgroundColor: T.surface,

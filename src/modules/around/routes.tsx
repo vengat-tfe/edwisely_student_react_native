@@ -7,7 +7,7 @@ const Stack = createNativeStackNavigator<AroundStackParamList>();
 
 export const AroundNavigator = (): JSX.Element => (
   // Full-screen flow (no native header — the screen draws its own PageHeader).
-  <Stack.Navigator screenOptions={{ headerShown: false }}>
+  <Stack.Navigator screenOptions={{ headerShown: false, gestureEnabled: false }}>
     <Stack.Screen name="AroundHome" component={AroundScreen} />
   </Stack.Navigator>
 );

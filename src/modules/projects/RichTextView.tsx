@@ -21,6 +21,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Platform } from 'react-native';
 import { WebView } from 'react-native-webview';
 
+import { RichHtml, type RichHtmlColors, type RichHtmlFonts } from '@core/components';
+
+import { FONTS, PRIMARY, T } from './theme';
+
 // Does the response actually contain math? The web wraps equations as
 // `<span class="pr-eq pr-eq-katex" data-latex="…">$…$</span>`; plain `$…$` also counts.
 // When false we skip the KaTeX <link>/<script> entirely — no CDN round-trip, instant load.
@@ -71,7 +75,40 @@ ${katexHead}
 </script></body></html>`;
 };
 
-export const RichTextView = ({ html }: { html: string }): JSX.Element => {
+// Projects (plum) tokens + base text style for the native @core RichHtml renderer.
+const PROJ_FONTS: RichHtmlFonts = {
+  sans: FONTS.sans,
+  bold: FONTS.sansBold,
+  italic: FONTS.serifItalic,
+  mono: FONTS.mono,
+  monoBold: FONTS.monoBold,
+};
+const PROJ_COLORS: RichHtmlColors = {
+  ink: T.ink,
+  muted: T.muted,
+  primary: PRIMARY,
+  line: T.line,
+  surfaceAlt: T.surfaceAlt,
+};
+const RICH_TEXT_STYLE = {
+  color: T.ink,
+  fontSize: 14,
+  lineHeight: 22,
+  fontFamily: FONTS.sans,
+} as const;
+
+// A saved Written Response is HTML. Math responses keep the WebView + KaTeX path
+// (RichHtml can't typeset LaTeX); everything else renders natively via @core RichHtml —
+// instant, offline, no WebView. Newly-authored (Froala) responses never contain KaTeX
+// markup, so they always take the fast native path.
+export const RichTextView = ({ html }: { html: string }): JSX.Element =>
+  hasMath(html) ? (
+    <MathWebView html={html} />
+  ) : (
+    <RichHtml html={html} fonts={PROJ_FONTS} colors={PROJ_COLORS} textStyle={RICH_TEXT_STYLE} />
+  );
+
+const MathWebView = ({ html }: { html: string }): JSX.Element => {
   const [height, setHeight] = useState(0);
   const doc = useMemo(() => buildDoc(html), [html]);
   // Memoize the source object so per-render state changes (height) don't hand the WebView a

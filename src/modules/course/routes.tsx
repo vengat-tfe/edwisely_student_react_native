@@ -8,7 +8,7 @@ const Stack = createNativeStackNavigator<CourseStackParamList>();
 
 export const CourseNavigator = (): JSX.Element => (
   // Full-screen flow (no native header — each screen draws its own header/hero).
-  <Stack.Navigator screenOptions={{ headerShown: false }}>
+  <Stack.Navigator screenOptions={{ headerShown: false, gestureEnabled: false }}>
     <Stack.Screen name="CoursesList" component={CoursesListScreen} />
     <Stack.Screen name="CourseDetail" component={CourseDetailScreen} />
   </Stack.Navigator>

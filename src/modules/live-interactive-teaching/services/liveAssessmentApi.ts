@@ -4,7 +4,7 @@
 // Firestore access goes through the @core/firebase seam — never the SDK. See
 // LIVE_ASSESSMENT_IMPLEMENTATION.md.
 import { api, apiFor } from '@core/api';
-import { pickByEnv } from '@core/config/env';
+import { env } from '@core/config/env';
 import { firebase } from '@core/firebase';
 import { logger } from '@core/utils';
 
@@ -18,12 +18,12 @@ import type {
   ValidateCodeResponse,
 } from './liveTypes';
 
-// Lambda base (join / seen / end). `{env}/liveAssessment` — swap test↔prod by AppEnv.
+// Lambda base (join / seen / end). The stage segment is the SINGLE source in environments.ts
+// (env.environment.appEnvironment → staging 'test' · production 'vapt') — same as every other
+// module. Never hardcode the stage here: 'prod' is a legal LambdaEnv value but no environment
+// uses it, and hardcoding it pointed production at a non-existent stage.
 const lambda = apiFor(
-  pickByEnv({
-    staging: 'https://ycngba0n0j.execute-api.ap-south-1.amazonaws.com/test/liveAssessment',
-    production: 'https://ycngba0n0j.execute-api.ap-south-1.amazonaws.com/prod/liveAssessment',
-  }),
+  `https://ycngba0n0j.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}/liveAssessment`,
 );
 
 // ── Firestore paths (everything hangs off "{test_id}_{code}") ─────────────────
@@ -34,8 +34,8 @@ const questionPath = (id: string, qid: string | number): string =>
   `live_assessments/${id}/Questions/${qid}`;
 const answerPath = (id: string, qid: string | number, uid: string | number): string =>
   `live_assessments/${id}/Questions/${qid}/students/${uid}`;
-const studentPath = (id: string, uid: string | number): string =>
-  `live_assessments/${id}/students/${uid}`;
+const studentsPath = (id: string): string => `live_assessments/${id}/students`;
+const studentPath = (id: string, uid: string | number): string => `${studentsPath(id)}/${uid}`;
 
 /** Firestore Timestamp | millis | ISO → millis (ques_published_time / answered_at). */
 export const tsToMillis = (v: unknown): number | null => {
@@ -169,6 +169,20 @@ export const liveApi = {
   readStudent: (id: string, uid: number): Promise<LiveStudentDoc | null> =>
     firebase.firestore.getDoc<LiveStudentDoc>(studentPath(id, uid)),
 
+  /** Live count of students who have ACTUALLY joined. Returns an unsubscribe. Used by the lobby
+   *  "N joined" badge. In roster/hybrid the faculty pre-seeds the enrolled roster into this
+   *  sub-collection, so counting every doc over-reports (e.g. "3 joined" when only 1 really joined —
+   *  LIT-M-S-02). A real join writes status:"joined" (→ "completed"/"auto_submitted" as the student
+   *  progresses); a pre-seeded-but-not-joined roster entry has none of those, so filter to them. */
+  listenStudents: (id: string, cb: (students: LiveStudentDoc[]) => void): (() => void) =>
+    firebase.firestore.onCollection<LiveStudentDoc>(studentsPath(id), (rows) => {
+      const joined = rows.filter(
+        (r) => r.status === 'joined' || r.status === 'completed' || r.status === 'auto_submitted',
+      );
+      fsLog(`students ← ${id}`, { total: rows.length, joined: joined.length });
+      cb(joined);
+    }),
+
   /** Master state listener (faculty control). Returns an unsubscribe. */
   listenMeta: (id: string, cb: (info: LiveMetaInfo | null) => void): (() => void) =>
     firebase.firestore.onDoc<LiveMetaInfo>(metaPath(id), (info) => {
@@ -181,6 +195,7 @@ export const liveApi = {
               status: info.status,
               auto_result: info.auto_result,
               publish_answer: info.publish_answer,
+              reveal_ends_at: readableTs(info.reveal_ends_at),
               title: info.title,
             },
       );

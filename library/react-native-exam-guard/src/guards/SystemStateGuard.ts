@@ -37,6 +37,8 @@ const APP_CLONER_PACKAGES = [
 export class SystemStateGuard {
   private pollInterval: ReturnType<typeof setInterval> | null = null;
   private nativeEventSubscriptions: Array<{ remove: () => void }> = [];
+  private wifiInitiallyEnabled: boolean | null = null;
+  private wifiDisabledFlagged = false;
 
   start(): void {
     this.runChecks();
@@ -54,6 +56,9 @@ export class SystemStateGuard {
     }
     this.nativeEventSubscriptions.forEach(s => s.remove());
     this.nativeEventSubscriptions = [];
+    if (ExamGuardNative?.stopSystemMonitor) {
+      ExamGuardNative.stopSystemMonitor();
+    }
   }
 
   private listenForNativeEvents(): void {
@@ -121,6 +126,31 @@ export class SystemStateGuard {
         violationBus.emit('MOCK_LOCATION_DETECTED', 'Mock location app is active', undefined, 'high');
       }
     } catch {}
+
+    // Physical keyboard check
+    try {
+      const keyboardConnected = await ExamGuardNative.isPhysicalKeyboardConnected?.();
+      if (keyboardConnected) {
+        violationBus.emit('PHYSICAL_KEYBOARD_DETECTED', 'Physical keyboard connected during exam', undefined, 'medium');
+      }
+    } catch {}
+
+    // Wi-Fi disabled check (Android only — iOS has no public API for radio
+    // state). Only flags a *transition* from on to off, not simply "never
+    // turned on", so cellular-only candidates aren't falsely flagged.
+    if (Platform.OS === 'android') {
+      try {
+        const wifiEnabled: boolean = await ExamGuardNative.isWifiEnabled?.();
+        if (this.wifiInitiallyEnabled === null) {
+          this.wifiInitiallyEnabled = wifiEnabled;
+        } else if (wifiEnabled) {
+          this.wifiDisabledFlagged = false;
+        } else if (this.wifiInitiallyEnabled && !this.wifiDisabledFlagged) {
+          this.wifiDisabledFlagged = true;
+          violationBus.emit('WIFI_DISABLED_DURING_EXAM', 'Wi-Fi was disabled during the exam', undefined, 'medium');
+        }
+      } catch {}
+    }
 
     // Foreground app check for overlay, screen sharing, app cloners
     try {

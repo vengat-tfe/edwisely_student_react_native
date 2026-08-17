@@ -252,13 +252,6 @@ export interface DashboardTrack {
   /** 0–100. Present on `currently_learning`; absent on the other lists. */
   progress_percentage?: number;
 }
-/** Static marketing tiles for the first-time "What you'll find" section. */
-export interface PlatformHighlight {
-  /** API key → Home maps it to a local Icon (languages|problems|company|hints). */
-  icon: string;
-  title: string;
-  subtitle: string;
-}
 export interface GoCodeDashboard {
   stats: GoCodeStats;
   /** Tracks with progress > 0 — the returning user's "Currently learning". */
@@ -267,7 +260,6 @@ export interface GoCodeDashboard {
   recommended_tracks: DashboardTrack[];
   /** Every language track (per level) — first-time "Start with a language". */
   language_tracks: DashboardTrack[];
-  platform_highlights: PlatformHighlight[];
 }
 
 // ── MOCK-only shapes (no API — see services/fakeData.ts) ────────────
@@ -312,7 +304,6 @@ export interface HintTier {
 // ── Navigation ──────────────────────────────────────────────────────
 export type GoCodeStackParamList = {
   GoCodeHome: undefined;
-  GoCodeExplore: undefined;
   TrackDetail: {
     categoryLevelId: number;
     categoryName?: string;
@@ -334,7 +325,13 @@ export type GoCodeStackParamList = {
     categoryLevelId: number;
     questionId: number;
     readOnly?: boolean;
+    /** GC_007 — open a BLANK editor (clears any persisted draft; no boilerplate / last
+     *  submission). Set by Start coding / Try again. */
+    fresh?: boolean;
     source?: string;
+    /** GC_015 — read-only "My code": the submission's compiler_id (an se_language_id), so the
+     *  file/language shown matches the language it was actually submitted in. */
+    sourceCompilerId?: number;
     /** Hide the language switcher — the language was fixed by the entry flow (#6). */
     lockLanguage?: boolean;
     /** Read-only "My code" result summary (#28) — derived from a past submission. */

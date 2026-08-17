@@ -16,7 +16,7 @@ import {
   View,
 } from 'react-native';
 import { WebView } from 'react-native-webview';
-import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
+import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import type { EdgeInsets } from 'react-native-safe-area-context';
 
 import { isOfflineError } from '@core/api';
@@ -68,7 +68,10 @@ const audioUrlCache = new Map<string, string>();
 const READ_DWELL_SECS = 1.5;
 
 type DeckViewerProps = {
-  topics: UnitTopic[];
+  // syllabusName: the deck grid card's title (matches web) — carried on each topic by
+  // unitTopics() in CourseDetailScreen.tsx, kept here as an extension so the viewer's own
+  // header stays consistent with the card the student just tapped.
+  topics: (UnitTopic & { syllabusName: string })[];
   deckIndex: number;
   /** Resume pointer — opens this card of the initial deck when present. */
   startCardId?: number | null;
@@ -111,6 +114,10 @@ export const DeckViewer = ({
   const [langOpen, setLangOpen] = useState(false);
   const [rateIdx, setRateIdx] = useState(0);
   const [audioLoading, setAudioLoading] = useState(false);
+  // Monotonic token: a language switch, a card change, or a new Listen bumps it, so a
+  // superseded in-flight generateConceptSummaryAudio resolve neither plays the wrong
+  // audio nor fires its own alert (MOB_006 rapid-tap spam, MOB_008 wrong-language race).
+  const audioReqRef = useRef(0);
   // The player is (re)created BY SOURCE — expo-audio 0.3's native replace() uses
   // replaceMediaItem(0, …), which silently no-ops on a player created without a
   // source, so feeding the url through useAudioPlayer is the only reliable path.
@@ -119,6 +126,13 @@ export const DeckViewer = ({
   const player = useAudioPlayer(audioUrl ? { uri: audioUrl } : null);
   const playerStatus = useAudioPlayerStatus(player);
   const playing = playerStatus.playing;
+
+  // iOS silences remote audio under expo-audio's default (ambient) category — the
+  // hardware mute switch mutes it, so narration is silent while Android is fine
+  // (MOB_007). Route playback so it plays even in silent mode. Harmless on Android.
+  useEffect(() => {
+    setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
+  }, []);
 
   // A new url just produced a new player instance — start it if a play is pending.
   useEffect(() => {
@@ -133,7 +147,10 @@ export const DeckViewer = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fire once per new player/url
   }, [audioUrl, player]);
 
-  const topicName = list[di]?.topic_name ?? '';
+  // The deck header matches the grid card's title (syllabus_name, web parity) — NOT
+  // topic_name, which the numbered chapter list below still uses to distinguish sub-topics
+  // bundled under one deck.
+  const topicName = list[di]?.syllabusName ?? '';
   const cards = orderedCards(list[di]);
   const c = cards[i];
   const atFirst = i === 0;
@@ -162,6 +179,7 @@ export const DeckViewer = ({
       onCardSeen(c, secs);
     }
     shownAtRef.current = Date.now();
+    audioReqRef.current += 1; // leaving this card cancels any audio still preparing for it
     stopAudio();
   };
 
@@ -222,6 +240,7 @@ export const DeckViewer = ({
       stopAudio();
       return;
     }
+    if (audioLoading) return; // a request is already preparing — ignore re-taps (MOB_006)
     if (!ensureOnline()) return;
     const key = `${c.id}:${lang}`;
     const play = (url: string): void => {
@@ -244,18 +263,22 @@ export const DeckViewer = ({
       play(cached);
       return;
     }
+    audioReqRef.current += 1;
+    const reqId = audioReqRef.current; // this request's token (MOB_006/008)
     setAudioLoading(true);
     courseApi
       .generateConceptSummaryAudio(c.id, lang)
       .then((url) => {
+        if (url) audioUrlCache.set(key, url); // valid url — cache regardless of staleness
+        if (reqId !== audioReqRef.current) return; // superseded by a lang/card switch → drop
         if (!url) {
           showAlert('Audio is not available for this card yet.');
           return;
         }
-        audioUrlCache.set(key, url);
         play(url);
       })
       .catch((e: unknown) => {
+        if (reqId !== audioReqRef.current) return; // superseded → don't stack an alert
         if (!isOfflineError(e)) showAlert('Could not load the audio. Please try again.');
       })
       .finally(() => setAudioLoading(false));
@@ -312,7 +335,10 @@ export const DeckViewer = ({
         <Touchable
           accessibilityLabel="Audio language"
           onPress={() => setLangOpen((v) => !v)}
-          style={styles.audioChip}
+          // Lock language selection while audio is being generated so a mid-flight switch
+          // can't fire a second request / alert (MOB_006). Re-enabled once it settles.
+          disabled={audioLoading}
+          style={[styles.audioChip, audioLoading ? { opacity: 0.45 } : null]}
         >
           <Text style={styles.audioChipText}>{langLabel}</Text>
           <Icon.chevronDown size={12} color="#fff" />
@@ -345,12 +371,20 @@ export const DeckViewer = ({
               <Touchable
                 key={l.code}
                 accessibilityLabel={l.label}
+                // Also locked while generating (MOB_006) — covers the case where the menu was
+                // already open when the request started.
+                disabled={audioLoading}
                 onPress={() => {
+                  audioReqRef.current += 1; // cancel any in-flight audio for the old language (MOB_008)
                   setLang(l.code);
                   setLangOpen(false);
                   stopAudio();
                 }}
-                style={[styles.langItem, on ? { backgroundColor: tone.solid } : null]}
+                style={[
+                  styles.langItem,
+                  on ? { backgroundColor: tone.solid } : null,
+                  audioLoading ? { opacity: 0.45 } : null,
+                ]}
               >
                 <Text style={[styles.langItemText, on ? { color: inkOn(tone.solid) } : null]}>
                   {l.label}
@@ -375,7 +409,7 @@ export const DeckViewer = ({
               return (
                 <Touchable
                   key={t.topic_id}
-                  accessibilityLabel={t.topic_name}
+                  accessibilityLabel={t.syllabusName}
                   onPress={() => openDeck(k)}
                   style={[
                     styles.switchChip,
@@ -391,7 +425,7 @@ export const DeckViewer = ({
                     style={[styles.switchText, { color: on ? inkOn(tone.solid) : '#fff' }]}
                     numberOfLines={1}
                   >
-                    {k + 1}. {t.topic_name}
+                    {k + 1}. {t.syllabusName}
                   </Text>
                 </Touchable>
               );

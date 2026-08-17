@@ -112,16 +112,28 @@ export interface LiveJoinParams {
   /** `reveal_correct` from validateCode ('each-question' | 'on-end' | …). Enables the per-question
    *  reveal when 'each-question' (OR when metadata `auto_result === 1`). */
   revealCorrect: string;
+  /** `pacing_mode` from validateCode ('faculty-paced' | 'auto-paced'). 'auto-paced' = questions
+   *  advance automatically (no human faculty), so the between-questions copy must not say "waiting
+   *  for your faculty". Advancement is still Firestore-driven — the student stays a listener. */
+  pacingMode: string;
+  /** `audience_mode` from validateCode ('roster' | 'open' | 'hybrid'). The lobby "N joined" count is
+   *  shown only for 'roster'/'hybrid' (a fixed enrolled roster); it's hidden in 'open'. */
+  audienceMode: string;
   student: LiveStudentDoc;
 }
 
 export type LiveInteractiveTeachingStackParamList = {
-  // Code / QR entry (pushed from the dashboard "Join Code" tile).
-  JoinSession: undefined;
+  // Code / QR entry (pushed from the dashboard "Join Code" tile). An optional `code` (e.g. deep-
+  // linked from a Live task in the Activity Wall / Course) auto-joins that session on mount.
+  JoinSession: { code?: string } | undefined;
   // Survey: wait (lobby) → live questions + "done".
   SurveyLobby: LiveJoinParams;
   SurveyLive: LiveJoinParams;
   // Lesson (assessment): wait (lobby) → live questions → results.
   LessonLobby: LiveJoinParams;
   LessonLive: LiveJoinParams;
+  // Completed-session results, deep-linked from the Activity Wall "View Results" (feature 2).
+  // Standalone — fetches getLiveAssessmentResult by test_id (= the wall's activity_id); no live
+  // code / lobby / Firestore needed since the session is already over.
+  LessonResult: { testId: number; title: string };
 };

@@ -2,18 +2,25 @@
 // momentum, Your plan — transcribed 1:1 from the prototype. Each takes `go` for
 // navigation/toast; data comes from the FAKE dashboardApi via props.
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Keyboard, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { Touchable } from '@core/components';
+import { DateTimeModal, Touchable } from '@core/components';
 import { ensureOnline, hideLoader, showLoader, showToast } from '@core/utils';
 import { plannerApi } from '@modules/planner';
 
-import { GradientFill, HexDecor, HexIcon, SubHead } from './primitives';
+import { GradientFill, HexDecor, SubHead } from './primitives';
 import { dashboardKeys } from '../hooks/useDashboard';
 import { Icon } from '../Icons';
 import { C, FONTS, inkOn, ST, T } from '../theme';
-import type { ChallengeItem, LiveActivity, MomentumItem, PlanData, PlanTask } from '../types';
+import type {
+  ChallengeTab,
+  ChallengesDeck,
+  LiveActivity,
+  MomentumItem,
+  PlanData,
+  PlanTask,
+} from '../types';
 
 type Go = (target: string, msg?: string) => void;
 
@@ -99,41 +106,72 @@ export const SurveySection = ({
 };
 
 // ── Daily challenge ──
+// Question-of-the-day/week eyebrow + empty-state copy, keyed off the tab's frequency.
+const qodLabel = (freq: string): string =>
+  freq === 'weekly' ? 'QUESTION OF THE WEEK' : 'QUESTION OF THE DAY';
+const emptyCopy = (freq: string): string =>
+  freq === 'weekly'
+    ? 'No question available this week — check back later!'
+    : 'No question available today — check back tomorrow!';
+
 export const ChallengeSection = ({
   challenge,
   go,
+  onSolve,
 }: {
-  challenge: ChallengeItem;
+  challenge: ChallengesDeck;
   go: Go;
-}): JSX.Element => (
-  <View>
-    <SubHead label="Daily challenge" action="All challenges" onAction={() => go('challenges')} />
-    <View style={[styles.card, styles.challengeCard, { borderColor: `${C.teal.solid}40` }]}>
-      <GradientFill colors={[C.teal.soft, T.surface]} />
-      <HexIcon size={46} colors={[C.teal.solid, C.teal.ink]}>
-        <Icon.flame size={20} color="#fff" />
-      </HexIcon>
-      <View style={{ flex: 1 }}>
-        <View style={styles.challengeTitleRow}>
-          <Text style={styles.challengeTitle}>{challenge.title}</Text>
-          <Text style={styles.diffBadge}>{challenge.difficulty}</Text>
+  // "Solve now" → open the daily question directly (not the challenges hub).
+  onSolve?: () => void;
+}): JSX.Element => {
+  // Single "Question of the day" card — the aptitude / daily question (matches web).
+  const q: ChallengeTab = challenge.aptitude;
+  const noun = q.frequency === 'weekly' ? 'challenge' : 'question';
+  const every = q.frequency === 'weekly' ? 'week' : 'day';
+  return (
+    <View>
+      <SubHead label="Challenges" action="All challenges" onAction={() => go('challenges')} />
+      <View style={[styles.card, { overflow: 'hidden' }]}>
+        <View style={styles.chEyebrowBar}>
+          <Text style={styles.chEyebrowText}>{qodLabel(q.frequency)}</Text>
         </View>
-        <Text style={styles.challengeMeta}>
-          {challenge.kind} · +{challenge.xp} XP · {challenge.solved} solved
-          {challenge.daysLeft > 0 ? ` · ${challenge.daysLeft}d left` : ''}
-        </Text>
+        {q.hasQuestion ? (
+          <View style={styles.chCardBody}>
+            <View style={styles.chChipRow}>
+              {q.badge ? (
+                <View style={styles.chDiffChip}>
+                  <Text style={styles.chDiffText}>{q.badge}</Text>
+                </View>
+              ) : null}
+              {/* XP chip only when the API actually sends an XP reward (> 0) — it defaults to 0
+                  when omitted, and "+0 XP" shouldn't be shown. */}
+              {q.xp > 0 ? (
+                <View style={styles.chXpChip}>
+                  <Icon.zap size={12} color={C.orange.solid} />
+                  <Text style={styles.chXpText}>+{q.xp} XP</Text>
+                </View>
+              ) : null}
+            </View>
+            <Text style={styles.chQuestion}>{q.title}</Text>
+            <Touchable
+              accessibilityLabel={q.answered ? 'Solved' : 'Solve now'}
+              onPress={() => (onSolve ? onSolve() : go('challenges', 'Opening challenge'))}
+              style={[styles.chSolveBtn, q.answered ? { backgroundColor: C.orange.ink } : null]}
+            >
+              <Icon.target size={16} color={inkOn(C.orange.solid)} />
+              <Text style={styles.chSolveText}>{q.answered ? 'Solved' : 'Solve now'}</Text>
+            </Touchable>
+            <Text style={styles.chFooter}>
+              A fresh {q.label.toLowerCase()} {noun} every {every}
+            </Text>
+          </View>
+        ) : (
+          <Text style={styles.chEmpty}>{emptyCopy(q.frequency)}</Text>
+        )}
       </View>
-      <Touchable
-        accessibilityLabel={challenge.answered ? 'Solved' : 'Solve'}
-        onPress={() => go('challenges', 'Starting daily challenge')}
-        style={styles.solveBtn}
-      >
-        <Text style={styles.solveText}>{challenge.answered ? 'Solved' : 'Solve'}</Text>
-        <Icon.arrowRight size={14} color={inkOn(C.teal.solid)} />
-      </Touchable>
     </View>
-  </View>
-);
+  );
+};
 
 // ── Your momentum (3 stat cards vs last week) ──
 export const MomentumSection = ({ items }: { items: MomentumItem[] }): JSX.Element => (
@@ -172,8 +210,215 @@ export const MomentumSection = ({ items }: { items: MomentumItem[] }): JSX.Eleme
   </View>
 );
 
+// ── Inline "Add a task" form (mirrors the Planner screen's form + validation) ──
+const nowMin = (): number => {
+  const n = new Date();
+  return n.getHours() * 60 + n.getMinutes();
+};
+const hmMin = (t: string): number => {
+  const [h, m] = t.split(':').map(Number);
+  return (h ?? 0) * 60 + (m ?? 0);
+};
+const to12h = (t: string): string => {
+  const [h, m] = t.split(':').map(Number);
+  const hr = h ?? 0;
+  return `${((hr + 11) % 12) + 1}:${String(m ?? 0).padStart(2, '0')} ${hr < 12 ? 'AM' : 'PM'}`;
+};
+const todOf = (t: string): string | null => {
+  const h = Number(t.split(':')[0]);
+  if (Number.isNaN(h)) return null;
+  return h < 12 ? 'morning' : h < 16 ? 'afternoon' : h < 20 ? 'evening' : 'night';
+};
+const isoOf = (d: Date): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const ddmmyyyyOf = (iso: string): string => {
+  const [y, mo, d] = iso.split('-');
+  return `${d}-${mo}-${y}`;
+};
+const QUICK_TIMES = [
+  { label: 'Morning', v: '08:00' },
+  { label: 'Afternoon', v: '14:00' },
+  { label: 'Evening', v: '18:00' },
+  { label: 'Night', v: '21:00' },
+];
+
+const AddTaskForm = ({
+  onClose,
+  onAdded,
+}: {
+  onClose: () => void;
+  onAdded: () => void;
+}): JSX.Element => {
+  const [txt, setTxt] = useState('');
+  const [date, setDate] = useState(''); // ISO 'YYYY-MM-DD' or ''
+  const [time, setTime] = useState(''); // 'HH:MM' or ''
+  const [timeSrc, setTimeSrc] = useState<'chip' | 'custom' | null>(null);
+  const [pick, setPick] = useState<'date' | 'time' | null>(null);
+  const busyRef = useRef(false);
+  // The home widget is the "Today" list — an empty or today's date is treated as today, so past
+  // presets (Morning/Afternoon once they've passed) are disabled.
+  const isToday = !date || date === isoOf(new Date());
+  const canAdd = !!txt.trim();
+
+  const submit = (): void => {
+    if (busyRef.current || !canAdd || !ensureOnline()) return;
+    const isChip = timeSrc === 'chip' && !!time;
+    const isCustom = timeSrc === 'custom' && !!time;
+    if (isToday && isCustom && hmMin(time) <= nowMin()) {
+      showToast('Pick a time later than now for today');
+      return;
+    }
+    busyRef.current = true;
+    showLoader('Adding task…');
+    plannerApi
+      .insertTask({
+        title: txt.trim(),
+        dueDatetime: date ? `${date}T${isCustom ? time : '23:59'}` : undefined,
+        timeOfDay: isChip ? todOf(time) : null,
+        bucketHint: 'today',
+      })
+      .then(() => {
+        showToast('Task added');
+        onAdded();
+        onClose();
+      })
+      .catch(() => showToast('Could not add the task'))
+      .finally(() => {
+        busyRef.current = false;
+        hideLoader();
+      });
+  };
+
+  return (
+    <View style={styles.addForm}>
+      <TextInput
+        autoFocus
+        value={txt}
+        onChangeText={setTxt}
+        multiline
+        blurOnSubmit
+        returnKeyType="done"
+        maxLength={250}
+        placeholder="What do you want to get done?"
+        placeholderTextColor={T.mutedSoft}
+        style={styles.addInput}
+      />
+      <View style={styles.addPickRow}>
+        <Touchable
+          accessibilityLabel="Pick date"
+          onPress={() => {
+            Keyboard.dismiss();
+            setPick('date');
+          }}
+          style={[styles.pickBtn, { borderColor: date ? C.orange.solid : T.line }]}
+        >
+          <Text style={[styles.pickText, { color: date ? T.ink : T.muted }]}>
+            {date ? ddmmyyyyOf(date) : 'dd-mm-yyyy'}
+          </Text>
+          <Icon.calendar size={13} color={date ? C.orange.solid : T.muted} />
+        </Touchable>
+        <Touchable
+          accessibilityLabel="Pick time"
+          onPress={() => {
+            Keyboard.dismiss();
+            if (!date) {
+              showToast('Please select a date first');
+              return;
+            }
+            setPick('time');
+          }}
+          style={[styles.pickBtn, { borderColor: time ? C.orange.solid : T.line }]}
+        >
+          <Text style={[styles.pickText, { color: time ? T.ink : T.muted }]}>
+            {time ? to12h(time) : '--:-- --'}
+          </Text>
+          <Icon.clock size={13} color={time ? C.orange.solid : T.muted} />
+        </Touchable>
+      </View>
+      <View style={styles.quickRow}>
+        <Text style={styles.quickWord}>Quick:</Text>
+        {QUICK_TIMES.map((q) => {
+          const on = timeSrc === 'chip' && time === q.v;
+          const past = isToday && hmMin(q.v) <= nowMin();
+          return (
+            <Touchable
+              key={q.v}
+              accessibilityLabel={q.label}
+              onPress={() => {
+                Keyboard.dismiss();
+                if (!past) {
+                  setTime(q.v);
+                  setTimeSrc('chip');
+                }
+              }}
+              style={[
+                styles.fillChip,
+                {
+                  borderColor: on ? C.orange.solid : T.line,
+                  backgroundColor: on ? `${C.orange.solid}12` : T.surface,
+                  opacity: past ? 0.4 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.fillText, { color: on ? C.orange.ink : T.muted }]}>
+                {q.label}
+              </Text>
+            </Touchable>
+          );
+        })}
+      </View>
+      <View style={styles.addActions}>
+        <Touchable
+          accessibilityLabel="Add task"
+          onPress={submit}
+          disabled={!canAdd}
+          style={[styles.addSubmit, { opacity: canAdd ? 1 : 0.5 }]}
+        >
+          <Text style={styles.addSubmitText}>Add task</Text>
+        </Touchable>
+        <Touchable accessibilityLabel="Cancel" onPress={onClose} style={styles.addCancel}>
+          <Text style={styles.addCancelText}>Cancel</Text>
+        </Touchable>
+      </View>
+      <DateTimeModal
+        visible={pick !== null}
+        mode={pick ?? 'date'}
+        value={new Date()}
+        minimumDate={pick === 'date' ? new Date() : undefined}
+        onConfirm={(d) => {
+          const p = pick;
+          setPick(null);
+          if (p === 'date') {
+            setDate(isoOf(d));
+          } else {
+            if (isToday && d.getHours() * 60 + d.getMinutes() <= nowMin()) {
+              showToast('Pick a time later than now for today');
+              return;
+            }
+            setTime(
+              `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+            );
+            setTimeSrc('custom');
+          }
+        }}
+        onCancel={() => setPick(null)}
+      />
+    </View>
+  );
+};
+
 // ── Your plan & today's to-do ──
-export const PlanSection = ({ plan, go }: { plan: PlanData; go: Go }): JSX.Element => {
+export const PlanSection = ({
+  plan,
+  go,
+  onEditGoal,
+}: {
+  plan: PlanData;
+  go: Go;
+  // Pencil on the weekly-goal row → open the Planner's Weekly-goals tab.
+  onEditGoal?: () => void;
+}): JSX.Element => {
+  const [adding, setAdding] = useState(false);
   const qc = useQueryClient();
   const [done, setDone] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(plan.tasks.map((t) => [t.id, t.done])),
@@ -215,36 +460,102 @@ export const PlanSection = ({ plan, go }: { plan: PlanData; go: Go }): JSX.Eleme
       })
       .finally(() => hideLoader());
   };
+
+  // "+ Log" → log one unit of weekly-goal progress (same endpoint as My Planner), then refetch the
+  // planner so the ring/count update.
+  const logGoalProgress = (): void => {
+    if (!plan.goalId || !ensureOnline()) return;
+    showLoader('Logging…');
+    plannerApi
+      .logGoal(plan.goalId)
+      .then((r) => {
+        showToast(r.message || 'Progress logged');
+        void qc.invalidateQueries({ queryKey: dashboardKeys.section('my_planner') });
+      })
+      .catch(() => showToast('Could not log progress'))
+      .finally(() => hideLoader());
+  };
   return (
     <View>
-      <SubHead label="Your plan" action="Planner" onAction={() => go('planner')} />
-      <View style={styles.card}>
-        <View style={styles.planGoalRow}>
-          <Icon.target size={22} color={C.orange.solid} />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.planGoal} numberOfLines={1}>
-              {plan.goalLabel}
-            </Text>
-            <Text style={styles.planGoalSub}>weekly goal</Text>
-          </View>
-          <Text style={styles.planGoalCount}>
-            {plan.weekDone}/{plan.weekGoal}
-          </Text>
+      <SubHead label="My planner" action="Open planner" onAction={() => go('planner')} />
+      <View style={[styles.card, styles.planCard]}>
+        <View style={styles.goalBand}>
+          {plan.hasGoal ? (
+            <>
+              <View style={styles.planGoalRow}>
+                <Icon.target size={22} color={C.orange.solid} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.planGoal} numberOfLines={1}>
+                    {plan.goalLabel}
+                  </Text>
+                  <Text style={styles.planGoalSub}>weekly goal</Text>
+                </View>
+                <Text style={styles.planGoalCount}>
+                  {plan.weekDone}/{plan.weekGoal}
+                </Text>
+                {onEditGoal ? (
+                  <Touchable
+                    accessibilityLabel="Edit weekly goal"
+                    onPress={onEditGoal}
+                    style={styles.goalEdit}
+                  >
+                    <Icon.pencil size={14} color={T.mutedSoft} />
+                  </Touchable>
+                ) : null}
+              </View>
+              <View style={styles.planProgressRow}>
+                <View style={styles.planProgressTrack}>
+                  <View
+                    style={[
+                      styles.planProgressFill,
+                      {
+                        width: `${plan.weekGoal > 0 ? Math.min(100, Math.round((plan.weekDone / plan.weekGoal) * 100)) : 0}%`,
+                      },
+                    ]}
+                  />
+                </View>
+                {plan.goalId ? (
+                  <Touchable
+                    accessibilityLabel="Log progress"
+                    onPress={logGoalProgress}
+                    style={styles.logBtn}
+                  >
+                    <Icon.plus size={12} color={C.orange.solid} />
+                    <Text style={styles.logText}>Log</Text>
+                  </Touchable>
+                ) : null}
+              </View>
+            </>
+          ) : (
+            // No weekly goal set → prompt to add one (matches web), instead of a fake "0/0".
+            <>
+              <View style={styles.planGoalRow}>
+                <Icon.target size={22} color={C.orange.solid} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.planGoal} numberOfLines={1}>
+                    No weekly goal set
+                  </Text>
+                  <Text style={styles.planGoalSub}>set one to track your week</Text>
+                </View>
+                {onEditGoal ? (
+                  <Touchable
+                    accessibilityLabel="Add goal"
+                    onPress={onEditGoal}
+                    style={styles.addGoalBtn}
+                  >
+                    <Icon.plus size={13} color={C.orange.solid} />
+                    <Text style={styles.addGoalText}>Add goal</Text>
+                  </Touchable>
+                ) : null}
+              </View>
+            </>
+          )}
         </View>
-        <View style={styles.planProgressTrack}>
-          <View
-            style={[
-              styles.planProgressFill,
-              {
-                width: `${plan.weekGoal > 0 ? Math.min(100, Math.round((plan.weekDone / plan.weekGoal) * 100)) : 0}%`,
-              },
-            ]}
-          />
-        </View>
-        <Text style={styles.planTodoLabel}>TODAY’S TO-DO</Text>
+        <Text style={styles.planTodoLabel}>TO-DO</Text>
         <View>
           {plan.tasks.map((t) => {
             const on = done[t.id];
+            const overdue = !!t.overdue && !on;
             return (
               <Touchable
                 key={t.id}
@@ -260,22 +571,45 @@ export const PlanSection = ({ plan, go }: { plan: PlanData; go: Go }): JSX.Eleme
                 >
                   {on ? <Icon.check size={12} color="#fff" /> : null}
                 </View>
-                <Text style={[styles.taskText, on ? styles.taskDone : null]} numberOfLines={1}>
-                  {t.title}
-                </Text>
-                <Text style={styles.taskTag}>{t.self ? 'self' : 'faculty'}</Text>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={[styles.taskText, on ? styles.taskDone : null]} numberOfLines={2}>
+                    {t.title}
+                  </Text>
+                  {t.due || overdue ? (
+                    <View style={styles.taskMetaRow}>
+                      {t.due ? <Text style={styles.taskDue}>due {t.due}</Text> : null}
+                      {overdue ? (
+                        <View style={styles.overdueBadge}>
+                          <Icon.flag size={9} color={ST.danger} />
+                          <Text style={styles.overdueText}>OVERDUE</Text>
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
               </Touchable>
             );
           })}
         </View>
-        <Touchable
-          accessibilityLabel="Add a task"
-          onPress={() => go('planner')}
-          style={styles.addTask}
-        >
-          <Icon.plus size={14} color={C.orange.solid} />
-          <Text style={styles.addTaskText}>Add a task</Text>
-        </Touchable>
+        {adding ? (
+          <AddTaskForm
+            onClose={() => setAdding(false)}
+            onAdded={() => {
+              // New task changes the planner list AND the `tasks_due` KPI → refetch both.
+              void qc.invalidateQueries({ queryKey: dashboardKeys.section('my_planner') });
+              void qc.invalidateQueries({ queryKey: dashboardKeys.section('stats') });
+            }}
+          />
+        ) : (
+          <Touchable
+            accessibilityLabel="Add a task"
+            onPress={() => setAdding(true)}
+            style={styles.addTask}
+          >
+            <Icon.plus size={14} color={C.orange.solid} />
+            <Text style={styles.addTaskText}>Add a task</Text>
+          </Touchable>
+        )}
       </View>
     </View>
   );
@@ -378,6 +712,55 @@ const styles = StyleSheet.create({
     backgroundColor: C.teal.solid,
   },
   solveText: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: inkOn(C.teal.solid) },
+  // challenge — single "Question of the day" card
+  chEyebrowBar: { backgroundColor: C.orange.soft, paddingVertical: 12, paddingHorizontal: 16 },
+  chEyebrowText: {
+    fontSize: 11,
+    fontFamily: FONTS.monoBold,
+    color: C.orange.ink,
+    letterSpacing: 0.5,
+  },
+  chCardBody: { padding: 16, gap: 13 },
+  chChipRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  chDiffChip: {
+    backgroundColor: T.surfaceAlt,
+    paddingVertical: 5,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+  },
+  chDiffText: { fontSize: 12.5, fontFamily: FONTS.sansMedium, color: T.muted },
+  chXpChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: C.orange.soft,
+    paddingVertical: 5,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+  },
+  chXpText: { fontSize: 12.5, fontFamily: FONTS.monoBold, color: C.orange.ink },
+  chQuestion: { fontSize: 15, fontFamily: FONTS.sansSemibold, color: T.ink, lineHeight: 23 },
+  chSolveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 9,
+    height: 50,
+    borderRadius: 12,
+    backgroundColor: C.orange.solid,
+    marginTop: 2,
+  },
+  chSolveText: { fontSize: 15, fontFamily: FONTS.sansBold, color: inkOn(C.orange.solid) },
+  chFooter: { fontSize: 12.5, color: T.mutedSoft, textAlign: 'center' },
+  chEmpty: {
+    fontSize: 12.5,
+    color: T.muted,
+    textAlign: 'center',
+    lineHeight: 19,
+    paddingHorizontal: 24,
+    paddingTop: 10,
+    paddingBottom: 28,
+  },
   // momentum
   momentumSub: {
     fontSize: 10,
@@ -425,29 +808,64 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   planGoalCount: { fontSize: 19, fontFamily: FONTS.monoBold, color: T.ink },
-  // Horizontal progress bar (replaces the circular ring) — matches the web weekly-goal design.
+  goalEdit: { padding: 4, marginLeft: -2 },
+  addGoalBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 7,
+    paddingHorizontal: 13,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: C.orange.solid,
+  },
+  addGoalText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: C.orange.ink },
+  // planner card: clip the tinted goal band to the rounded top corners.
+  planCard: { overflow: 'hidden' },
+  // Tinted band behind the weekly-goal area (matches web — a subtle shaded header, not a divider).
+  goalBand: { backgroundColor: T.surfaceAlt, paddingBottom: 13 },
+  // Progress bar + "+ Log" button row (matches web weekly-goal design).
+  planProgressRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 12,
+    marginBottom: 6,
+    marginHorizontal: 15,
+  },
   planProgressTrack: {
+    flex: 1,
     height: 6,
     borderRadius: 999,
-    backgroundColor: T.surfaceAlt,
-    marginTop: 12,
-    marginBottom: 13,
-    marginHorizontal: 15,
+    backgroundColor: T.surface,
     overflow: 'hidden',
   },
   planProgressFill: { height: '100%', borderRadius: 999, backgroundColor: C.orange.solid },
+  logBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: C.orange.solid,
+    backgroundColor: T.surface,
+  },
+  logText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: C.orange.ink },
   planTodoLabel: {
     // Bold + accent-colored so the heading stands out (Inter Bold, larger).
     fontSize: 12.5,
     fontFamily: FONTS.sansBold,
     color: C.orange.ink,
     letterSpacing: 0.3,
+    marginTop: 14,
     marginBottom: 8,
     paddingHorizontal: 15,
   },
   taskRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 11,
     paddingVertical: 9,
     paddingHorizontal: 15,
@@ -461,9 +879,77 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  taskText: { flex: 1, fontSize: 12.5, color: T.ink },
+  taskText: { fontSize: 12.5, color: T.ink, lineHeight: 17 },
   taskDone: { color: T.mutedSoft, textDecorationLine: 'line-through' },
-  taskTag: { fontSize: 9, fontFamily: FONTS.monoBold, color: T.mutedSoft },
+  taskMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 3,
+    flexWrap: 'wrap',
+  },
+  taskDue: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.muted },
+  overdueBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: ST.dangerSoft,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderRadius: 5,
+  },
+  overdueText: { fontSize: 9, fontFamily: FONTS.monoBold, color: ST.danger, letterSpacing: 0.3 },
+  // inline add-task form
+  addForm: {
+    marginTop: 10,
+    marginHorizontal: 15,
+    marginBottom: 15,
+    borderWidth: 1,
+    borderColor: `${C.orange.solid}40`,
+    borderRadius: 12,
+    padding: 12,
+    gap: 10,
+    backgroundColor: T.surface,
+  },
+  addInput: {
+    fontSize: 13,
+    color: T.ink,
+    minHeight: 44,
+    textAlignVertical: 'center',
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: C.orange.solid,
+    borderRadius: 9,
+    paddingHorizontal: 12,
+  },
+  addPickRow: { flexDirection: 'row', gap: 9 },
+  pickBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    height: 40,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderRadius: 9,
+  },
+  pickText: { fontSize: 12.5, fontFamily: FONTS.mono },
+  quickRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7 },
+  quickWord: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
+  fillChip: { paddingVertical: 7, paddingHorizontal: 13, borderWidth: 1, borderRadius: 999 },
+  fillText: { fontSize: 12, fontFamily: FONTS.sansSemibold },
+  addActions: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 2 },
+  addSubmit: {
+    flex: 1,
+    height: 40,
+    borderRadius: 999,
+    backgroundColor: C.orange.solid,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addSubmitText: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: inkOn(C.orange.solid) },
+  addCancel: { paddingHorizontal: 12, height: 40, justifyContent: 'center' },
+  addCancelText: { fontSize: 12.5, color: T.muted },
   addTask: {
     flexDirection: 'row',
     alignItems: 'center',

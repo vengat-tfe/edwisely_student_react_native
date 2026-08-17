@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { flavorConfig } from '@brand';
 import { Touchable } from '@core/components';
+import { useFeature } from '@core/hooks';
 
 import { GradientFill } from './primitives';
 import { Icon, type IconProps } from '../Icons';
@@ -71,9 +72,12 @@ const GROUPS: NavGroup[] = [
       { label: 'Discussions', icon: Icon.chat, k: 'discussions', m: soon('Discussions') },
       // All three open Live Interactive Teaching at JoinSession (code/QR entry) — see the ROUTE
       // note in HomeScreen; the entered code decides survey vs. class, not the menu item.
+      { label: 'Discussions', icon: Icon.chat, k: 'discussions' },
+      // Live interactive learning opens Live Interactive Teaching at JoinSession (code/QR entry) —
+      // see the ROUTE note in HomeScreen. Live survey / Live class are not wired yet → coming soon.
       { label: 'Live interactive learning', icon: Icon.layers, k: 'live-interactive' },
-      { label: 'Live survey', icon: Icon.barChart, k: 'live-survey' },
-      { label: 'Live class', icon: Icon.video, k: 'live-class' },
+      { label: 'Live survey', icon: Icon.barChart, k: 'live-survey', m: soon('Live survey') },
+      { label: 'Live class', icon: Icon.video, k: 'live-class', m: soon('Live class') },
       { label: 'Projects', icon: Icon.grid, k: 'projects' },
       { label: 'Play & Learn', icon: Icon.play, k: 'play', m: soon('Play & Learn') },
       { label: 'Mentorship', icon: Icon.users, k: 'mentorship', m: soon('Mentorship') },
@@ -97,7 +101,7 @@ const GROUPS: NavGroup[] = [
     icon: Icon.bulb,
     items: [
       { label: 'Catch up tracks', icon: Icon.bulb, k: 'catchup' },
-      { label: 'Logs & outcomes', icon: Icon.target, k: 'outcomes' },
+      { label: 'Remedial Outcomes & Logs', icon: Icon.target, k: 'outcomes' },
     ],
   },
 ];
@@ -141,6 +145,7 @@ export const NavDrawer = ({
   onLogout?: () => void;
 }): JSX.Element | null => {
   const insets = useSafeAreaInsets();
+  const attendanceOn = useFeature('attendance');
   const [mounted, setMounted] = useState(open);
   const [expanded, setExpanded] = useState<string | null>('learn');
   const anim = useRef(new Animated.Value(0)).current;
@@ -222,20 +227,22 @@ export const NavDrawer = ({
                 </Touchable>
                 {isOpen ? (
                   <View style={styles.groupItems}>
-                    {g.items.map((it) => {
-                      const II = it.icon;
-                      return (
-                        <Touchable
-                          key={it.k + it.label}
-                          accessibilityLabel={it.label}
-                          onPress={() => pick(it.k, it.m)}
-                          style={styles.subItem}
-                        >
-                          <II size={15} color={T.mutedSoft} />
-                          <Text style={styles.subItemText}>{it.label}</Text>
-                        </Touchable>
-                      );
-                    })}
+                    {g.items
+                      .filter((it) => attendanceOn || it.k !== 'attendance')
+                      .map((it) => {
+                        const II = it.icon;
+                        return (
+                          <Touchable
+                            key={it.k + it.label}
+                            accessibilityLabel={it.label}
+                            onPress={() => pick(it.k, it.m)}
+                            style={styles.subItem}
+                          >
+                            <II size={15} color={T.mutedSoft} />
+                            <Text style={styles.subItemText}>{it.label}</Text>
+                          </Touchable>
+                        );
+                      })}
                   </View>
                 ) : null}
               </View>
@@ -252,11 +259,12 @@ export const NavDrawer = ({
 
           <Text style={styles.secLbl}>Account</Text>
           <Flat label="Profile & documents" icon={Icon.user} onPress={() => pick('profile')} />
+          {/* HIDDEN for now — re-enable when the "What's new" feature ships.
           <Flat
             label="What's new"
             icon={Icon.sparkles}
             onPress={() => pick('whatsnew', soon("What's new"))}
-          />
+          /> */}
           <Flat label="Help center" icon={Icon.info} onPress={() => pick('help')} />
           <Flat
             label="Log out"
@@ -273,7 +281,7 @@ export const NavDrawer = ({
           <View style={styles.footerLogo}>
             <Text style={styles.footerLogoText}>{BRAND_LETTER}</Text>
           </View>
-          <Text style={styles.footerText}>{APP_NAME} · v2.4</Text>
+          <Text style={styles.footerText}>{APP_NAME} · v2.0</Text>
         </View>
       </Animated.View>
     </View>

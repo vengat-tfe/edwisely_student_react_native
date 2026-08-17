@@ -20,7 +20,9 @@ interface TouchableProps {
   onPressIn?: () => void;
   /** Fires on a long press (hold). */
   onLongPress?: () => void;
-  children: ReactNode;
+  /** Optional — a Touchable can be a content-less tappable box (e.g. a colored chart bar
+   *  that only needs onPress). Undefined children render nothing, same as a plain View. */
+  children?: ReactNode;
   style?: StyleProp<ViewStyle>;
   /** Extra style applied only while pressed (e.g. a background highlight). */
   pressedStyle?: StyleProp<ViewStyle>;

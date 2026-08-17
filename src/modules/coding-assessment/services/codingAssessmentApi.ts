@@ -1,6 +1,14 @@
 import { api } from '@core/api';
 
-import type { CodingTest, CodingTestItem, Difficulty, Language, ProblemResult } from '../types';
+import type {
+  CodingTest,
+  CodingTestItem,
+  Difficulty,
+  Language,
+  Problem,
+  ProblemResult,
+  ProctoringConfig,
+} from '../types';
 
 // ─── Sphere Engine compiler IDs for endpoint 241fe65b ────────────────────────
 export const COMPILER_IDS: Record<Language, number> = {
@@ -10,6 +18,28 @@ export const COMPILER_IDS: Record<Language, number> = {
   'C++': 44,
   C: 11,
 };
+
+/** Judge0 takes a language NAME, not the Sphere Engine compiler id (code-execution
+ *  handoff §3.1). COMPILER_IDS is still used for `allowed_language_ids` filtering. */
+export const JUDGE0_LANGUAGES: Record<Language, string> = {
+  JavaScript: 'javascript',
+  Python: 'python',
+  Java: 'java',
+  'C++': 'cpp',
+  C: 'c',
+};
+
+const ALL_LANGUAGES: Language[] = ['JavaScript', 'Python', 'Java', 'C++', 'C'];
+
+// getTestDetails' `allowed_language_ids` restricts a specific test to a subset of
+// compilers — filters ALL_LANGUAGES down to just those (in our canonical order),
+// rather than trusting the API's own array order or its `allowed_languages[].name`
+// labels (which don't match our Language strings exactly, e.g. "Python 3.x").
+function languagesFromAllowedIds(allowedIds: number[] | undefined): Language[] {
+  if (!allowedIds || allowedIds.length === 0) return ALL_LANGUAGES;
+  const allowed = new Set(allowedIds);
+  return ALL_LANGUAGES.filter((lang) => allowed.has(COMPILER_IDS[lang]));
+}
 
 function difficultyFromLevel(level: number): Difficulty {
   if (level === 1) return 'Easy';
@@ -29,13 +59,54 @@ interface TestDetailsData {
   id: number;
   name: string;
   subject_name: string;
-  timeLimit: string; // minutes as string, e.g. "90"
+  timeLimit: string; // seconds as string, e.g. "5400"
   no_of_questions: number;
   total_marks: number;
   college_subject_mapping_id: number;
   start_time: string;
   doe: string;
   server_time: string;
+  already_started?: boolean;
+  remaining_time_seconds?: number;
+  // Sphere Engine compiler ids this specific test allows (see COMPILER_IDS below) —
+  // absent/empty means no restriction, so every language stays available.
+  allowed_language_ids?: number[];
+  proctoring_config?: {
+    mode: string;
+    disable_copy_paste: number | boolean;
+    disable_tab_switch: number | boolean;
+    force_fullscreen: number | boolean;
+    lock_tab: number | boolean;
+    tab_switch_threshold: number;
+    webcam_snapshots: number | boolean;
+  };
+}
+
+function parseProctoringConfig(
+  raw: TestDetailsData['proctoring_config'],
+): ProctoringConfig | undefined {
+  if (!raw) return undefined;
+  const openBook = (raw.mode ?? '').toLowerCase() === 'open_book';
+  // OPEN BOOK is unconditionally the most relaxed mode — no kiosk lock, no forced fullscreen —
+  // regardless of what force_fullscreen/lock_tab the backend sends (verified inconsistent: a
+  // real open_book response had disable_tab_switch=true but force_fullscreen/lock_tab left at
+  // their default 0, and the guard wasn't reading either anyway — see
+  // CodingAssessmentTestScreen's ExamSessionGuard config). Same override subjective's
+  // buildExam() applies for the identical reason.
+  return {
+    mode: raw.mode,
+    disableCopyPaste: !!raw.disable_copy_paste,
+    disableTabSwitch: !!raw.disable_tab_switch,
+    forceFullscreen: !openBook && !!raw.force_fullscreen,
+    lockTab: !openBook && !!raw.lock_tab,
+    tabSwitchThreshold: raw.tab_switch_threshold,
+    webcamSnapshots: !!raw.webcam_snapshots,
+  };
+}
+
+// timeLimit is seconds-as-string from the API; convert to whole minutes for CodingTest.durationMin.
+function durationMinFromTimeLimit(timeLimit: string | undefined): number {
+  return timeLimit ? Math.max(1, Math.round(parseInt(timeLimit, 10) / 60)) : 90;
 }
 
 interface ApiProblem {
@@ -75,29 +146,111 @@ interface ProblemsData {
   status?: string;
 }
 
-export interface SubmitCodeParams {
-  testId: number;
-  problemId: number;
-  sphereEngineProblemId: number;
-  sourceCode: string;
-  compilerId: number;
-  submissionType: 1 | 2 | 3;
-  inputData?: string;
-  collegeSubjectMappingId?: number;
+// `inprogress` is set implicitly server-side on Start — never sent from the client.
+export type TestSubmissionType =
+  | 'user_submission'
+  | 'timeout_submission'
+  | 'interrupted_submission';
+
+/** Judge0 async execution: what `POST /codingAssessment/judge0/submitCode` hands back.
+ *  The real result arrives later on the ticket's realtime channel (see judge0Execution.ts). */
+export interface Judge0Ticket {
+  ticketId: string;
+  executing: boolean;
+}
+
+/** The execution result object — `payload.data` on the realtime `result` event, and the
+ *  identical `data` from `getSubmissionStatus` (handoff §3.3/§3.4). */
+export interface Judge0ResultData {
+  ticket_id: string;
+  submission_type: string;
+  date?: string;
+  problem_id?: number;
+  marks_assigned?: number;
+  marks_scored?: number;
+  result?: {
+    status?: { code?: number; name?: string };
+    score?: number;
+    system_error?: string | null;
+  };
+  testcases?: {
+    number: number;
+    status_code: number;
+    status_name: string;
+    score?: number;
+    error_message?: string | null;
+  }[];
+  /** Only present for run-custom (submission_type 3). */
+  stream_descriptions?: { output?: string; input?: string };
+}
+
+/** Judge0's terminal status code for a passing test case / overall run. */
+export const JUDGE0_ACCEPTED = 15;
+
+/** Judge0 result → the module's existing SubmitCodeResult, so result rendering and
+ *  `mapSubmitResult` stay untouched. NOTE: the judge0 payload carries no runtime/memory
+ *  figures (the old Sphere Engine response did), so those are left undefined rather than
+ *  reported as a fake 0 ms / 0 MB. */
+export function mapJudge0Result(d: Judge0ResultData): SubmitCodeResult {
+  const testcases = d.testcases ?? [];
+  const systemError = d.result?.system_error ?? '';
+  // A compile/system error has no per-test output; surface the first test's message so the
+  // student sees something actionable instead of an empty error pane.
+  const firstTcError = testcases.find((tc) => tc.error_message)?.error_message ?? '';
+  return {
+    submissionId: 0, // judge0 identifies a run by ticket, not a numeric submission id
+    ticketId: d.ticket_id,
+    submissionType: parseInt(d.submission_type, 10) || 0,
+    marksAssigned: d.marks_assigned ?? 0,
+    statusCode: d.result?.status?.code ?? 0,
+    statusName: d.result?.status?.name ?? '',
+    runtimeMs: undefined,
+    memMb: undefined,
+    testcases: testcases.map((tc) => ({
+      statusCode: tc.status_code,
+      statusName: tc.status_name,
+      number: tc.number,
+    })),
+    output: d.stream_descriptions?.output ?? '',
+    error: systemError || firstTcError,
+    cmpinfo: systemError,
+  };
 }
 
 export interface SubmitCodeResult {
   submissionId: number;
+  /** Judge0's per-run handle. This is the only UNIQUE id a run has (judge0 returns no
+   *  numeric submission id), so the submissions list keys/expands on it. */
+  ticketId: string;
   submissionType: number;
   marksAssigned: number;
   statusCode: number;
   statusName: string;
-  runtimeMs: number;
-  memMb: number;
+  /** Judge0 doesn't report these — undefined means "not measured", not zero. */
+  runtimeMs?: number;
+  memMb?: number;
   testcases: { statusCode: number; statusName: string; number: number }[];
   output: string;
   error: string;
   cmpinfo: string;
+}
+
+function parseProblems(problems: ApiProblem[]): Problem[] {
+  return [...problems]
+    .sort((a, b) => a.id - b.id)
+    .map((p) => ({
+      id: String(p.id),
+      title: p.name,
+      sphereEngineProblemId: p.sphere_engine_problem_id,
+      languageId: p.language_id ?? 0,
+      difficulty: difficultyFromLevel(p.difficulty_level),
+      marks: p.marks,
+      topic: [...p.grand_topics, ...p.topics].map((t) => t.name).join(' · ') || 'General',
+      statement: htmlToText(p.body),
+      starter: STARTER_TEMPLATES,
+      tests: p.sample_test_cases.map((tc) => ({ in: tc.input, exp: tc.output })),
+      examples: p.sample_test_cases.map((tc) => ({ in: tc.input, out: tc.output })),
+    }));
 }
 
 // Update this to switch which test the list screen shows.
@@ -164,13 +317,15 @@ const STARTER_TEMPLATES: Record<Language, string> = {
 
 // ─── API calls ────────────────────────────────────────────────────────────────
 
-const DEFAULT_INSTRUCTIONS = [
+const CORE_INSTRUCTIONS = [
   'This coding test has problems to be solved in the in-app editor.',
   'Run your code against the sample tests as often as you like; Submit to run the full test suite.',
   'Each problem is auto-graded on correctness and shows how many test cases passed.',
   'You may switch languages per problem. Your code is auto-saved as you type.',
-  'The editor is timed and monitored — tab switches are flagged.',
 ];
+// Only applies when the test is actually proctored — an open-book test isn't
+// monitored/flagged, so stating that it is would be misleading.
+const MONITORED_INSTRUCTION = 'The editor is timed and monitored — tab switches are flagged.';
 
 export const codingAssessmentApi = {
   list: async (): Promise<CodingTestItem[]> => {
@@ -185,10 +340,10 @@ export const codingAssessmentApi = {
         title: d?.name ?? 'Coding Assessment',
         course: d?.subject_name ?? 'Assessment',
         code: `TEST-${testId}`,
-        durationMin: d?.timeLimit ? Math.max(1, parseInt(d.timeLimit, 10)) : 90,
+        durationMin: durationMinFromTimeLimit(d?.timeLimit),
         totalMarks: d?.total_marks ?? 0,
         totalProblems: d?.no_of_questions ?? 0,
-        languages: ['JavaScript', 'Python', 'Java', 'C++', 'C'],
+        languages: languagesFromAllowedIds(d?.allowed_language_ids),
       },
     ];
   },
@@ -200,12 +355,20 @@ export const codingAssessmentApi = {
       api.get<ApiEnvelope<ProblemsData>>(`/codingAssessment/getTestProblems?test_id=${id}`),
     ]);
 
-    // When the student has already started, getTestDetails returns
-    // data: { message: "Student has already started this test!", status: "200" }
-    // instead of the normal TestDetailsData fields.
+    // When the student has already started, getTestDetails returns the full
+    // TestDetailsData with already_started: true (data is never emptied). A response
+    // with NO usable `id` means something actually went wrong (e.g. max attempts
+    // exceeded, which comes back with no `data` at all) — surface that as a real
+    // error instead of silently falling through every `??` below into a fake
+    // "0 problems / 0 marks" screen.
     const rawData = detailsEnv.data as (TestDetailsData & { message?: string }) | undefined;
-    const alreadyStarted = rawData?.message === 'Student has already started this test!';
-    const details = alreadyStarted ? undefined : (rawData as TestDetailsData | undefined);
+    if (rawData?.id == null) {
+      throw new Error(detailsEnv.message || 'Unable to load this test.');
+    }
+    const alreadyStarted =
+      rawData?.already_started === true ||
+      rawData?.message === 'Student has already started this test!';
+    const details = rawData;
 
     const problemsData = problemsEnv.data;
     if (problemsData?.status && problemsData.status !== '200') {
@@ -213,10 +376,11 @@ export const codingAssessmentApi = {
     }
     const problems = problemsData?.problems ?? [];
 
-    const languages: Language[] = ['JavaScript', 'Python', 'Java', 'C++', 'C'];
+    const languages = languagesFromAllowedIds(details?.allowed_language_ids);
+    const proctoringConfig = parseProctoringConfig(details?.proctoring_config);
 
     const testId = details?.id != null ? String(details.id) : id;
-    const durationMin = details?.timeLimit ? Math.max(1, parseInt(details.timeLimit, 10)) : 90;
+    const durationMin = durationMinFromTimeLimit(details?.timeLimit);
     const totalMarks = details?.total_marks ?? problems.reduce((s, p) => s + p.marks, 0);
 
     return {
@@ -230,23 +394,31 @@ export const codingAssessmentApi = {
       languages,
       collegeSubjectMappingId: details?.college_subject_mapping_id,
       alreadyStarted,
-      instructions: DEFAULT_INSTRUCTIONS,
-      problems: [...problems]
-        .sort((a, b) => a.id - b.id)
-        .map((p) => ({
-          id: String(p.id),
-          title: p.name,
-          sphereEngineProblemId: p.sphere_engine_problem_id,
-          languageId: p.language_id ?? 0,
-          difficulty: difficultyFromLevel(p.difficulty_level),
-          marks: p.marks,
-          topic: [...p.grand_topics, ...p.topics].map((t) => t.name).join(' · ') || 'General',
-          statement: htmlToText(p.body),
-          starter: STARTER_TEMPLATES,
-          tests: p.sample_test_cases.map((tc) => ({ in: tc.input, exp: tc.output })),
-          examples: p.sample_test_cases.map((tc) => ({ in: tc.input, out: tc.output })),
-        })),
+      remainingTimeSecs: details?.remaining_time_seconds,
+      proctoringConfig,
+      instructions:
+        proctoringConfig?.mode === 'open_book'
+          ? CORE_INSTRUCTIONS
+          : [...CORE_INSTRUCTIONS, MONITORED_INSTRUCTION],
+      problems: parseProblems(problems),
     };
+  },
+
+  // API 2 alone — re-fetched right when the student taps Start/Resume on
+  // Instructions, so the Test screen gets the freshest problem set rather than
+  // whatever was cached at Instructions' mount (which may be a while earlier).
+  // Deliberately does NOT touch getTestDetails (API 1), which counts toward the
+  // student's attempt limit server-side — that's fetched once per Instructions
+  // focus, never again for the same attempt (see useCodingAssessmentDetail).
+  getTestProblems: async (id: string): Promise<Problem[]> => {
+    const env = await api.get<ApiEnvelope<ProblemsData>>(
+      `/codingAssessment/getTestProblems?test_id=${id}`,
+    );
+    const data = env.data;
+    if (data?.status && data.status !== '200') {
+      throw new Error(data.message ?? 'Failed to load problems');
+    }
+    return parseProblems(data?.problems ?? []);
   },
 
   // API 3: fire-and-forget activity tracking (multipart/form-data)
@@ -266,53 +438,61 @@ export const codingAssessmentApi = {
     });
   },
 
-  // API 4: run/submit code (multipart/form-data, 120 s timeout)
-  submitCode: async (params: SubmitCodeParams): Promise<SubmitCodeResult> => {
+  // Marks the test-level submission status (fire-and-forget, multipart/form-data) —
+  // called once per exit path (manual submit / leave without submitting / timer
+  // auto-submit) so the backend knows how the attempt actually ended.
+  updateTestSubmissionType: async (
+    testId: number,
+    submissionType: TestSubmissionType,
+  ): Promise<void> => {
     const form = new FormData();
-    form.append('test_id', String(params.testId));
-    form.append('problem_id', String(params.problemId));
-    form.append('sphere_engine_problem_id', String(params.sphereEngineProblemId));
-    form.append('source_code', params.sourceCode);
-    form.append('compiler_id', String(params.compilerId));
-    form.append('submission_type', String(params.submissionType));
-    if (params.inputData !== undefined) {
-      form.append('input_data', params.inputData);
-    }
-    if (params.collegeSubjectMappingId !== undefined) {
-      form.append('college_subject_mapping_id', String(params.collegeSubjectMappingId));
-    }
+    form.append('test_id', String(testId));
+    form.append('submission_type', submissionType);
+    await api.post<ApiEnvelope<unknown>>('/codingAssessment/updateTestSubmissionType', form, {
+      headers: { 'Content-Type': null },
+    });
+  },
 
+  /** API 4a — start an execution. Returns IMMEDIATELY with a ticket; the graded result
+   *  arrives on the ticket's realtime channel (code-execution handoff §3.1). Callers should
+   *  use `runCodeAndAwaitResult` in judge0Execution.ts rather than calling this directly. */
+  judge0SubmitCode: async (params: {
+    testId: number;
+    problemId: number;
+    language: string;
+    sourceCode: string;
+    submissionType: 1 | 2 | 3;
+    inputData?: string;
+  }): Promise<Judge0Ticket> => {
     const env = await api.post<
-      ApiEnvelope<{
-        submission_id: number;
-        submission_type: string;
-        marks_assigned: number;
-        result: { status: { code: number; name: string }; time: number; memory: number };
-        testcases: { status_code: number; status_name: string; number: number }[];
-        stream_descriptions: { output: string; error: string; cmpinfo: string };
-      }>
-    >('/codingAssessment/submitCode', form, { timeout: 120000, headers: { 'Content-Type': null } });
+      ApiEnvelope<{ ticket_id: string; executing: boolean; submission_type: string }>
+    >('/codingAssessment/judge0/submitCode', {
+      test_id: params.testId,
+      problem_id: params.problemId,
+      language: params.language,
+      source_code: params.sourceCode,
+      submission_type: params.submissionType,
+      // Only meaningful for run-custom (type 3), but the endpoint documents it as always present.
+      input_data: params.inputData ?? '',
+    });
 
-    const d = env.data;
-    if (!d) throw new Error(env.message ?? 'Submission failed');
+    const ticketId = env.data?.ticket_id;
+    if (!ticketId) throw new Error(env.message || 'Could not start the run. Please try again.');
+    return { ticketId, executing: env.data?.executing !== false };
+  },
 
-    return {
-      submissionId: d.submission_id,
-      submissionType: parseInt(d.submission_type, 10),
-      marksAssigned: d.marks_assigned,
-      statusCode: d.result.status.code,
-      statusName: d.result.status.name,
-      runtimeMs: Math.round(d.result.time * 1000),
-      memMb: parseFloat((d.result.memory / 1024).toFixed(1)),
-      testcases: d.testcases.map((tc) => ({
-        statusCode: tc.status_code,
-        statusName: tc.status_name,
-        number: tc.number,
-      })),
-      output: d.stream_descriptions.output,
-      error: d.stream_descriptions.error,
-      cmpinfo: d.stream_descriptions.cmpinfo,
-    };
+  /** API 4b — one-shot status read for the late-subscribe race (handoff §3.4). The result can
+   *  be published BEFORE our subscribe lands, and Centrifugo replays no history, so this is
+   *  the safety net. Call it ONCE on `subscribed` — never poll it in a loop. */
+  judge0GetSubmissionStatus: async (
+    ticketId: string,
+  ): Promise<{ executing: boolean; data: Judge0ResultData | null }> => {
+    const env = await api.get<{
+      status?: string;
+      executing?: boolean;
+      data?: Judge0ResultData | null;
+    }>(`/codingAssessment/judge0/getSubmissionStatus/${ticketId}`);
+    return { executing: env.executing !== false, data: env.data ?? null };
   },
 };
 
@@ -396,7 +576,9 @@ export interface AssessmentProblemResult {
     status: string;
     testsPassed: number;
     testsTotal: number;
-    timeTaken: number;
+    /** Already in ms (unlike the submissions' `time_taken`, which is seconds) — the API's own
+     *  `total_timetaken`, not derived. */
+    totalTimeTakenMs: number;
     totalMarks: number;
   };
   body: string;
@@ -528,7 +710,7 @@ export async function getAssessmentProblemResult(
         status: string;
         tests_passed: number;
         tests_total: number;
-        time_taken: number;
+        total_timetaken: number;
         total_marks: number;
       };
       rubrics?: {
@@ -567,7 +749,7 @@ export async function getAssessmentProblemResult(
       status: d.result.status,
       testsPassed: d.result.tests_passed,
       testsTotal: d.result.tests_total,
-      timeTaken: d.result.time_taken,
+      totalTimeTakenMs: d.result.total_timetaken,
       totalMarks: d.result.total_marks,
     },
     body: d.body,
@@ -636,7 +818,7 @@ export function mapSubmitResult(
     };
   }
 
-  const passed = r.testcases.filter((tc) => tc.statusCode === 15).length;
+  const passed = r.testcases.filter((tc) => tc.statusCode === JUDGE0_ACCEPTED).length;
   const total = r.testcases.length;
 
   return {
@@ -646,6 +828,16 @@ export function mapSubmitResult(
     runtimeMs: r.runtimeMs,
     memMb: r.memMb,
     mode,
-    ran: r.testcases.map((tc) => ({ in: '', exp: '', pass: tc.statusCode === 15, num: tc.number })),
+    // Carry the REAL verdict + compiler output through. A compile error comes back as every
+    // test case failing with status "Compilation Error", which on its own rendered as a bare
+    // "0 passed · N failed" — the student could see THAT it failed but never WHY.
+    verdict: r.statusName || undefined,
+    errorMessage: r.error || r.cmpinfo || undefined,
+    ran: r.testcases.map((tc) => ({
+      in: '',
+      exp: '',
+      pass: tc.statusCode === JUDGE0_ACCEPTED,
+      num: tc.number,
+    })),
   };
 }

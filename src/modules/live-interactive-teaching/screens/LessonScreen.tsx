@@ -3,16 +3,18 @@
 // tap image → full-screen), a countdown, submit → Firestore + REST, live score chips, the
 // correct/wrong reveal, and — on faculty "completed" — the REST results. Back exits the module.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, BackHandler, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
+import { useKeepScreenAwake } from '@core/hooks';
+import { ensureOnline, showConfirm } from '@core/utils';
 
 import {
   GradientFill,
-  LeaveLiveSheet,
   LiveProgressBar,
   PageHeader,
   PrimaryButton,
@@ -41,13 +43,42 @@ const mmss = (s: number): string =>
 /* ── After submit, before reveal — "answer locked" placeholder (1:1 with the prototype) ── */
 const AnsweredWaiting = ({
   revealMode,
+  neverGraded,
+  autoPaced,
   remainingSec,
+  pauseLeft,
   tone,
 }: {
   revealMode: boolean;
+  neverGraded: boolean;
+  autoPaced: boolean;
   remainingSec: number | null;
+  pauseLeft: number | null;
   tone: typeof TEAL;
 }): JSX.Element => {
+  // Three grading methods → three messages: per-question reveal (auto_result 1), reveal-at-end
+  // (auto_result 0 + reveal_correct 'on-end'), and Never Graded (reveal_correct 'never') — which
+  // shows/reveals nothing, so it must NOT promise "scores at the end".
+  // Auto-paced (pacing_mode 'auto-paced') advances on its own → label it; faculty-paced shows no tail.
+  const paceTail = autoPaced ? ' · auto-paced' : '';
+  // LIT-M-S-13: once THIS question's timer has run out, "the class is still answering / the answer
+  // appears when the timer ends" is misleading (the timer already ended). Switch to a state that
+  // reflects the wait for the faculty to publish the answer.
+  const timerEnded = remainingSec != null && remainingSec <= 0;
+  const head = revealMode
+    ? timerEnded
+      ? "Time's up for this question"
+      : 'Hang tight — the class is still answering'
+    : neverGraded
+      ? 'Answer locked in'
+      : 'Scores revealed at the end';
+  const sub = revealMode
+    ? timerEnded
+      ? 'The correct answer appears once your faculty shares it.'
+      : 'The correct answer appears when the timer ends, so nobody sees it early.'
+    : neverGraded
+      ? "You're all set for this question."
+      : 'Your faculty is showing all answers and your score on the results page once the class finishes.';
   return (
     <View style={{ marginTop: 16 }}>
       <View style={styles.lockedChip}>
@@ -58,21 +89,19 @@ const AnsweredWaiting = ({
         <View style={styles.waitCardIcon}>
           <Icon.clock size={18} color={T.mutedSoft} />
         </View>
-        <Text style={styles.waitCardHead}>
-          {revealMode ? 'Hang tight — the class is still answering' : 'Scores revealed at the end'}
-        </Text>
-        <Text style={styles.waitCardSub}>
-          {revealMode
-            ? 'The correct answer appears when the timer ends, so nobody sees it early.'
-            : 'Your faculty is showing all answers and your score on the results page once the class finishes.'}
-        </Text>
+        <Text style={styles.waitCardHead}>{head}</Text>
+        <Text style={styles.waitCardSub}>{sub}</Text>
       </View>
       <View style={styles.waitFooter}>
         <PulseDot size={7} color={tone.solid} />
         <Text style={styles.waitFooterText}>
           {remainingSec != null && remainingSec > 0
-            ? `Question closes in ${mmss(remainingSec)} · your faculty sets the pace`
-            : 'Question closed · waiting for your faculty'}
+            ? `Question closes in ${mmss(remainingSec)}${paceTail}`
+            : pauseLeft != null && pauseLeft > 0
+              ? `Next question in ${mmss(pauseLeft)}${paceTail}`
+              : autoPaced
+                ? 'Question closed · loading the next question…'
+                : 'Question closed · waiting for your faculty to continue…'}
         </Text>
       </View>
     </View>
@@ -194,6 +223,45 @@ const ReviewCard = ({ q, index }: { q: LiveResultQuestion; index: number }): JSX
               Correct: <Text style={styles.revAnsStrong}>{correctLabel}</Text>
             </Text>
           ) : null}
+          {/* LIT-M-S-14: show ALL answer options for the question (web parity for the ended-session
+              Questions view). The correct option is green, the student's own pick is flagged; a
+              wrong pick shows red. Data is already in the getLiveAssessmentResult payload (q.options). */}
+          {q.options?.length ? (
+            <View style={styles.revOpts}>
+              {q.options.map((o, oi) => {
+                const isCorrectOpt = o.is_answer === 1;
+                const isYours = answered && o.option_id === q.selected_option_id;
+                const isWrongPick = isYours && !isCorrectOpt;
+                const optBorder = isCorrectOpt ? ST.success : isWrongPick ? ST.danger : T.line;
+                const optBg = isCorrectOpt
+                  ? ST.successSoft
+                  : isWrongPick
+                    ? `${ST.danger}14`
+                    : T.surface;
+                const optName = o.name ?? '';
+                return (
+                  <View
+                    key={o.option_id ?? oi}
+                    style={[styles.revOpt, { borderColor: optBorder, backgroundColor: optBg }]}
+                  >
+                    <Text style={styles.revOptLetter}>{letter(oi)}.</Text>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      {isRichContent(optName) ? (
+                        <RichText value={optName} fontSize={12} />
+                      ) : (
+                        <Text style={styles.revOptText}>{optName}</Text>
+                      )}
+                    </View>
+                    {isCorrectOpt ? (
+                      <Text style={[styles.revOptTag, { color: ST.success }]}>Correct</Text>
+                    ) : isYours ? (
+                      <Text style={[styles.revOptTag, { color: ST.danger }]}>Your answer</Text>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
         </View>
       </View>
     </View>
@@ -202,7 +270,7 @@ const ReviewCard = ({ q, index }: { q: LiveResultQuestion; index: number }): JSX
 
 /* ── REST results — score hero + Overview / Questions tabs (1:1 with the prototype layout,
    adapted to the data the getLiveAssessmentResult endpoint returns). ── */
-const ResultsView = ({ data, tone }: { data: LiveResultData; tone: Tone }): JSX.Element => {
+export const ResultsView = ({ data, tone }: { data: LiveResultData; tone: Tone }): JSX.Element => {
   const s = data.student_data;
   const [tab, setTab] = useState('overview');
   const acc = Math.round(s.percentage_scored);
@@ -313,6 +381,7 @@ const ResultsView = ({ data, tone }: { data: LiveResultData; tone: Tone }): JSX.
 export const LessonScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Rt>();
+  const insets = useSafeAreaInsets();
   const tone = TEAL;
 
   const live = useLiveAssessment({
@@ -320,53 +389,74 @@ export const LessonScreen = (): JSX.Element => {
     code: params.code,
     studentId: params.studentId,
     revealCorrect: params.revealCorrect,
+    pacingMode: params.pacingMode,
     student: params.student,
   });
 
   const [viewer, setViewer] = useState<string | null>(null);
   const [result, setResult] = useState<LiveResultData | null>(null);
   const [resultLoading, setResultLoading] = useState(false);
-  const [confirmExit, setConfirmExit] = useState(false);
-  const bgCountRef = useRef(0);
+  const leavingRef = useRef(false); // set when WE navigate away (goHome) so beforeRemove allows it
+  const confirmingRef = useRef(false); // a leave confirm is already open
+
+  // Keep the device screen ON for the whole live runner (a student can read/think on one question
+  // for minutes without touching the screen). This ALSO prevents the OS auto-lock — which used to
+  // fire an AppState background and (with the old anti-cheat) end the test. Released on the results
+  // screen / unmount.
+  useKeepScreenAwake(!live.completed, 'live-lesson');
 
   const goHome = useCallback((): void => {
+    leavingRef.current = true;
     (navigation.getParent() as { goBack: () => void } | undefined)?.goBack();
   }, [navigation]);
 
-  // Back (top button OR system): once the test is over just leave; while it's live, confirm first
-  // (leaving mid-class means missing questions) via the leave sheet.
+  // While the assessment is LIVE, confirm before leaving (leaving mid-class means missing
+  // questions) via the app-standard popup. Leaving does NOT end the test — the student can rejoin
+  // while it's still running (no endStudentTest) — so the copy says so.
   const requestExit = useCallback((): void => {
     if (live.completed) {
       goHome();
       return;
     }
-    setConfirmExit(true);
+    if (confirmingRef.current) return;
+    confirmingRef.current = true;
+    showConfirm({
+      title: 'Leave the live class?',
+      message:
+        "The class is still live. You can rejoin while it's running, but you'll miss any questions asked in the meantime.",
+      confirmText: 'Leave',
+      cancelText: 'Stay',
+      destructive: true,
+      onConfirm: () => {
+        confirmingRef.current = false;
+        goHome();
+      },
+      onCancel: () => {
+        confirmingRef.current = false;
+      },
+    });
   }, [live.completed, goHome]);
 
+  // Reliably intercept ALL back navigation on native-stack — Android hardware back (the JS
+  // BackHandler doesn't win here) and, on the results screen, route it to the Dashboard rather than
+  // the module's internal pop. Our own goHome sets leavingRef so it isn't re-intercepted.
   useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (confirmExit) {
-        setConfirmExit(false);
-        return true;
+    const unsub = navigation.addListener('beforeRemove', (e) => {
+      if (leavingRef.current) return;
+      e.preventDefault();
+      if (live.completed) {
+        goHome();
+        return;
       }
       requestExit();
-      return true;
     });
-    return () => sub.remove();
-  }, [confirmExit, requestExit]);
+    return unsub;
+  }, [navigation, live.completed, goHome, requestExit]);
 
-  // Anti-cheat: 2nd+ background while a question is active → auto-submit + end + exit.
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => {
-      if (s !== 'background' && s !== 'inactive') return;
-      if (live.currentIndex <= 0 || live.completed) return;
-      bgCountRef.current += 1;
-      if (bgCountRef.current >= 2) {
-        void live.end(true, true).then(goHome);
-      }
-    });
-    return () => sub.remove();
-  }, [live, goHome]);
+  // NOTE: no background/AppState auto-end. Leaving or backgrounding NEVER ends or locks the test —
+  // endStudentTest is one-way (blocks re-entry), so a screen-lock / Wi-Fi-toggle / accidental
+  // background must not trip it. The student can always rejoin while the class is live (product
+  // decision: "leaving keeps it joinable"). Integrity is handled faculty-side.
 
   // On faculty completion → fetch REST results (once).
   useEffect(() => {
@@ -384,13 +474,13 @@ export const LessonScreen = (): JSX.Element => {
   const answered = live.selectedId != null;
   const answeredCorrect =
     answered && live.options.find((o) => o.id === live.selectedId)?.is_answer === 1;
-  // Reveal outcome: correct (green) · wrong (red) · not answered (grey — "No answer", not "Not quite").
+  // Reveal outcome: correct (green) · wrong (red) · not answered (grey — "No answer", not "Wrong Answer").
   const revealTone = !answered ? T.mutedSoft : answeredCorrect ? ST.success : ST.danger;
   const revealLabel = !answered
     ? 'Time’s up — no answer submitted'
     : answeredCorrect
       ? 'Correct'
-      : 'Not quite';
+      : 'Wrong Answer';
   // Last question → the faculty ends (not advances) next, so the wait copy differs.
   const isLast = live.total > 0 && live.currentIndex >= live.total;
 
@@ -405,7 +495,7 @@ export const LessonScreen = (): JSX.Element => {
         ) : (
           <Loader label={resultLoading ? 'Loading your results…' : 'Test ended'} />
         )}
-        <View style={styles.footer}>
+        <View style={[styles.footer, { paddingBottom: insets.bottom + 18 }]}>
           <PrimaryButton label="Back to home" tone={tone} onPress={goHome} height={46} />
         </View>
       </View>
@@ -416,7 +506,12 @@ export const LessonScreen = (): JSX.Element => {
   return (
     <View style={styles.flex}>
       <ScreenWash soft={tone.soft} />
-      <PageHeader title={params.title} subtitle="Live class" onBack={requestExit} tone={tone} />
+      <PageHeader
+        title={params.title}
+        subtitle="Live Assessment"
+        onBack={requestExit}
+        tone={tone}
+      />
 
       {live.phase === 'getready' ? (
         /* Get-ready lead-in before the question starts (faculty publishes ques_published_time ~10s
@@ -427,10 +522,11 @@ export const LessonScreen = (): JSX.Element => {
           <Text style={styles.getReadyHint}>Get ready</Text>
         </View>
       ) : live.phase === 'waiting' || !q ? (
-        <View style={styles.center}>
-          <PulseDot size={8} color={tone.solid} />
-          <Text style={styles.waitText}>Please wait for your faculty to start…</Text>
-        </View>
+        // The lobby only enters here once the faculty has started (current_question > 0), so this
+        // branch is really just the brief post-navigation load gap while the bank + first snapshot
+        // arrive. Show a neutral loader (not "waiting for faculty") so the hand-off doesn't flash a
+        // different-looking intermediate screen before the get-ready / question paints.
+        <Loader label="Starting…" />
       ) : (
         <>
           <LiveProgressBar
@@ -500,8 +596,12 @@ export const LessonScreen = (): JSX.Element => {
                   <PulseDot size={7} color={tone.solid} />
                   <Text style={styles.waitFooterText}>
                     {isLast
-                      ? 'Waiting for your faculty to end the assessment…'
-                      : 'Waiting for your faculty to continue…'}
+                      ? 'Wrapping up…'
+                      : live.pauseLeft != null && live.pauseLeft > 0
+                        ? `Next question in ${mmss(live.pauseLeft)}…`
+                        : live.autoPaced
+                          ? 'Loading the next question…'
+                          : 'Waiting for your faculty to continue…'}
                   </Text>
                 </View>
               </View>
@@ -509,7 +609,10 @@ export const LessonScreen = (): JSX.Element => {
               /* ── Answered, waiting (immediate vs end placeholder) ── */
               <AnsweredWaiting
                 revealMode={live.revealMode}
+                neverGraded={live.neverGraded}
+                autoPaced={live.autoPaced}
                 remainingSec={live.remainingSec}
+                pauseLeft={live.pauseLeft}
                 tone={tone}
               />
             ) : (
@@ -531,7 +634,11 @@ export const LessonScreen = (): JSX.Element => {
                 </View>
                 <Text style={styles.autoLockHint}>
                   {live.phase === 'timeout'
-                    ? 'Time’s up · waiting for your faculty to move on.'
+                    ? live.pauseLeft != null && live.pauseLeft > 0
+                      ? `Time’s up · next question in ${mmss(live.pauseLeft)}`
+                      : live.autoPaced
+                        ? 'Time’s up · loading the next question…'
+                        : 'Time’s up · waiting for your faculty to move on.'
                     : 'Locks automatically when the timer ends.'}
                 </Text>
               </>
@@ -539,12 +646,16 @@ export const LessonScreen = (): JSX.Element => {
           </ScrollView>
 
           {!live.isReveal && !live.isSubmitted && live.phase !== 'timeout' ? (
-            <View style={styles.footer}>
+            <View style={[styles.footer, { paddingBottom: insets.bottom + 18 }]}>
               <PrimaryButton
                 label="Submit answer"
                 tone={tone}
                 disabled={!canSubmit}
-                onPress={live.submit}
+                // Block submission when offline (S-05): ensureOnline() shows the standard offline
+                // alert and returns false, so the answer is never locked in without connectivity.
+                onPress={() => {
+                  if (ensureOnline()) live.submit();
+                }}
                 height={46}
               />
             </View>
@@ -553,29 +664,12 @@ export const LessonScreen = (): JSX.Element => {
       )}
 
       {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
-
-      <LeaveLiveSheet
-        visible={confirmExit}
-        title="Leave the live class?"
-        message="The class is still live. If you leave now, you'll miss the remaining questions."
-        leaveLabel="Leave class"
-        onLeave={goHome}
-        onStay={() => setConfirmExit(false)}
-      />
     </View>
   );
 };
 
 const styles = StyleSheet.create({
   flex: { flex: 1, backgroundColor: T.bg },
-  center: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
-    paddingHorizontal: 24,
-  },
-  waitText: { fontFamily: FONTS.sans, fontSize: 13.5, color: T.muted, textAlign: 'center' },
   // get-ready interstitial ("Question N starts in… / <count> / Get ready")
   getReadyBox: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
   getReadyNum: { fontFamily: FONTS.serif, fontSize: 72, lineHeight: 78 },
@@ -793,6 +887,20 @@ const styles = StyleSheet.create({
     marginTop: 2,
     lineHeight: 16,
   },
+  // ── Results: full option list per review card (LIT-M-S-14) ──
+  revOpts: { gap: 6, marginTop: 9 },
+  revOpt: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 9,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+  },
+  revOptLetter: { fontFamily: FONTS.monoBold, fontSize: 11, color: T.muted },
+  revOptText: { fontFamily: FONTS.sans, fontSize: 12, color: T.ink, lineHeight: 17 },
+  revOptTag: { fontFamily: FONTS.sansBold, fontSize: 10, letterSpacing: 0.2 },
   emptyReview: {
     fontFamily: FONTS.sans,
     fontSize: 13,

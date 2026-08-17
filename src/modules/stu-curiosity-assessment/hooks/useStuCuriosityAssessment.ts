@@ -1,6 +1,6 @@
 // Server state via TanStack Query — reads are useQuery, writes are useMutation.
 // Same shape as src/modules/sample/hooks/useSample.ts. Query keys are colocated.
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 
 import type { ApiError } from '@core/api';
 
@@ -16,10 +16,9 @@ import type {
 
 export const stuCuriosityAssessmentKeys = {
   all: ['stuCuriosityAssessment'] as const,
-  inbox: () => [...stuCuriosityAssessmentKeys.all, 'inbox'] as const,
   preview: (id: string) => [...stuCuriosityAssessmentKeys.all, 'preview', id] as const,
   live: (id: string) => [...stuCuriosityAssessmentKeys.all, 'live', id] as const,
-  results: () => [...stuCuriosityAssessmentKeys.all, 'results'] as const,
+  results: (id: string) => [...stuCuriosityAssessmentKeys.all, 'results', id] as const,
 };
 
 /** Real preview call behind the Intro screen (GET /getCuriosityAttempt?mode=preview).
@@ -53,12 +52,6 @@ export const useCuriosityAttemptLive = (assessmentId: string) =>
     meta: { silent: true },
   });
 
-export const useCuriosityInbox = () =>
-  useQuery({
-    queryKey: stuCuriosityAssessmentKeys.inbox(),
-    queryFn: stuCuriosityAssessmentApi.listInbox,
-  });
-
 /** Real call — POST /gradeCuriosityQuestion. `silent`: 422/409/503 are handled
  *  and shown inline by the Assessment screen (see FRONTEND_HANDOFF_FINAL.md §2.2),
  *  so the global error popup would be a duplicate. */
@@ -70,28 +63,23 @@ export const useGradeQuestion = () =>
 
 /** Real call — POST /submitCuriosity. Ends the attempt (Submit assessment button
  *  AND End → "Yes, submit" both funnel through the Assessment screen's shared
- *  `finish()`); invalidates the inbox so its "results ready" tile appears. */
-export const useSubmitCuriosity = () => {
-  const queryClient = useQueryClient();
-  return useMutation<
-    CuriositySubmitResult,
-    ApiError,
-    { id: number; reason: CuriositySubmitReason }
-  >({
+ *  `finish()`). */
+export const useSubmitCuriosity = () =>
+  useMutation<CuriositySubmitResult, ApiError, { id: number; reason: CuriositySubmitReason }>({
     mutationFn: (input) => stuCuriosityAssessmentApi.submitCuriosity(input.id, input.reason),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: stuCuriosityAssessmentKeys.inbox() });
-    },
   });
-};
 
 /** Real call — GET /getCuriosityResults. `retry: false` + `silent`: a 409
  *  ("Results are available after you submit.") is shown as a toast and blocks
- *  the screen instead of the global popup — same pattern as the live call. */
-export const useCuriosityResults = () =>
+ *  the screen instead of the global popup — same pattern as the live call.
+ *  Also used by the Submitted screen to poll-once for early results — same
+ *  queryKey means a successful fetch there is already cached when the student
+ *  lands on the Results screen right after. */
+export const useCuriosityResults = (assessmentId: string) =>
   useQuery<CuriosityResults, ApiError>({
-    queryKey: stuCuriosityAssessmentKeys.results(),
-    queryFn: stuCuriosityAssessmentApi.getResults,
+    queryKey: stuCuriosityAssessmentKeys.results(assessmentId),
+    queryFn: () => stuCuriosityAssessmentApi.getResults(Number(assessmentId)),
+    enabled: Boolean(assessmentId),
     retry: false,
     meta: { silent: true },
   });

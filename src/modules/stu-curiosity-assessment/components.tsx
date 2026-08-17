@@ -22,6 +22,7 @@ import {
 } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import Pdf from 'react-native-pdf';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
 import { Skeleton, Touchable } from '@core/components';
@@ -259,6 +260,92 @@ export const HeroBackground = (): JSX.Element => {
   );
 };
 
+/** First-paint placeholder for `ResultsScreen` while `getCuriosityResults` is
+ *  in flight — mirrors the real hero/tabs/stat-grid/skill-breakdown shape so
+ *  there's no layout jump once the data arrives. */
+export const ResultsSkeleton = (): JSX.Element => {
+  const insets = useSafeAreaInsets();
+  const onHero = 'rgba(255,255,255,0.22)';
+  return (
+    <View style={{ flex: 1, backgroundColor: T.bg }}>
+      <View
+        style={{
+          overflow: 'hidden',
+          paddingBottom: 20,
+          paddingHorizontal: 16,
+          paddingTop: insets.top + 14,
+        }}
+      >
+        <HeroBackground />
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 16 }}>
+          <Skeleton width={34} height={34} radius={10} color={onHero} />
+          <View style={{ flex: 1, gap: 6 }}>
+            <Skeleton width="30%" height={14} radius={4} color={onHero} />
+            <Skeleton width="55%" height={11} radius={4} color={onHero} />
+          </View>
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+          <Skeleton width={74} height={74} radius={37} color={onHero} />
+          <View style={{ flex: 1, gap: 8 }}>
+            <Skeleton width="45%" height={10} radius={4} color={onHero} />
+            <Skeleton width="80%" height={16} radius={4} color={onHero} />
+            <Skeleton width="50%" height={10} radius={4} color={onHero} />
+          </View>
+        </View>
+      </View>
+
+      <View
+        style={{
+          flexDirection: 'row',
+          gap: 3,
+          backgroundColor: T.surface,
+          paddingHorizontal: 16,
+          paddingTop: 8,
+          paddingBottom: 9,
+        }}
+      >
+        {[0, 1, 2].map((i) => (
+          <View key={i} style={{ flex: 1, alignItems: 'center' }}>
+            <Skeleton width="60%" height={12} radius={4} color={T.surfaceAlt} />
+          </View>
+        ))}
+      </View>
+      <View style={{ height: 1, backgroundColor: T.line }} />
+
+      <View style={{ padding: 16, gap: 14 }}>
+        <View style={cardStyle({ padding: 16 })}>
+          <Skeleton width="90%" height={14} radius={4} color={T.surfaceAlt} />
+          <Skeleton
+            width="60%"
+            height={14}
+            radius={4}
+            color={T.surfaceAlt}
+            style={{ marginTop: 8 }}
+          />
+        </View>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {[0, 1, 2, 3].map((i) => (
+            <View
+              key={i}
+              style={[cardStyle({ padding: 12 }), { width: '23%', alignItems: 'center', gap: 6 }]}
+            >
+              <Skeleton width="70%" height={13} radius={4} color={T.surfaceAlt} />
+              <Skeleton width="50%" height={8} radius={3} color={T.surfaceAlt} />
+            </View>
+          ))}
+        </View>
+        <View style={cardStyle({ padding: 16 })}>
+          <Skeleton width="40%" height={13} radius={4} color={T.surfaceAlt} />
+          <View style={{ gap: 10, marginTop: 12 }}>
+            <Skeleton width="100%" height={10} radius={5} color={T.surfaceAlt} />
+            <Skeleton width="100%" height={10} radius={5} color={T.surfaceAlt} />
+          </View>
+        </View>
+      </View>
+    </View>
+  );
+};
+
 // ── metric bar + bloom dots ─────────────────────────────────────────────────
 export const MetricBar = ({
   label,
@@ -335,7 +422,7 @@ export interface QCardQuestion {
   stronger: string | null;
   /** Topic tag — results-only, absent until the worker end-pass tags it. */
   topicName?: string;
-  /** This question's rank among the class's questions (best question only). */
+  /** This question's rank among the class's questions (`class_rank`). */
   classRank?: number;
 }
 
@@ -625,65 +712,27 @@ export const TimeWarningToast = ({
   );
 };
 
-// ── inbox skeleton (first paint) ────────────────────────────────────────────
-// Mirrors StuCuriosityAssessmentListScreen's real section layout (assigned card +
-// results-ready/earlier/other-assessment rows) so there's no layout jump when the
-// inbox query resolves — same approach as casestudy's `CaseStudyListSkeleton`.
-const SkelAssignedCard = (): JSX.Element => (
-  <View style={styles.skelAssignedCard}>
-    <View style={styles.skelAssignedStripe} />
-    <View style={{ padding: 15, gap: 13 }}>
-      <View style={styles.skelHeadRow}>
-        <Skeleton width={46} height={46} radius={14} color={T.surfaceAlt} />
-        <View style={{ flex: 1, gap: 7 }}>
-          <Skeleton width={80} height={10} radius={4} color={T.surfaceAlt} />
-          <Skeleton width="85%" height={18} radius={5} color={T.surfaceAlt} />
-          <Skeleton width="55%" height={11} radius={4} color={T.surfaceAlt} />
-        </View>
-      </View>
-      <View style={styles.skelInfoRow}>
-        <Skeleton width={78} height={10} radius={4} color={T.surfaceAlt} />
-        <Skeleton width={62} height={10} radius={4} color={T.surfaceAlt} />
-        <Skeleton width={96} height={10} radius={4} color={T.surfaceAlt} />
-      </View>
-      <Skeleton width="100%" height={42} radius={9} color={T.surfaceAlt} />
-    </View>
-  </View>
-);
-
-const SkelRow = ({ chip }: { chip?: boolean }): JSX.Element => (
-  <View style={[cardStyle(), styles.skelRow]}>
-    <Skeleton width={40} height={40} radius={11} color={T.surfaceAlt} />
-    <View style={{ flex: 1, gap: 7 }}>
-      <Skeleton width="65%" height={14} radius={5} color={T.surfaceAlt} />
-      <Skeleton width="42%" height={10} radius={4} color={T.surfaceAlt} />
-    </View>
-    {chip ? <Skeleton width={64} height={20} radius={999} color={T.surfaceAlt} /> : null}
-  </View>
-);
-
-export const StuCuriosityInboxSkeleton = (): JSX.Element => (
-  <View style={styles.skelScreen}>
-    <Skeleton width={110} height={11} radius={4} color={T.surfaceAlt} />
-    <SkelAssignedCard />
-    <Skeleton width={100} height={11} radius={4} color={T.surfaceAlt} style={{ marginTop: 4 }} />
-    <SkelRow chip />
-    <Skeleton width={70} height={11} radius={4} color={T.surfaceAlt} style={{ marginTop: 4 }} />
-    <SkelRow chip />
-    <Skeleton width={132} height={11} radius={4} color={T.surfaceAlt} style={{ marginTop: 4 }} />
-    <SkelRow />
-  </View>
-);
-
 // ── inline PDF reading pane (Assessment screen's Reading tab) ──────────────
 // The live/results endpoints hand back a presigned S3 PDF, not passage text —
 // download it locally first, then render natively via react-native-pdf. Same
 // technique as profile/components/DocPreview.tsx (avoids the S3-fetch latency
 // a WebView/Google-viewer approach hits, and react-native-pdf needs a plain
 // local file, not a query-string-bearing remote URL, to page reliably).
+// Cache filename must be unique PER ASSESSMENT. Keying it on the basename alone collided:
+// the backend names most readings `reading.pdf`, so every assessment mapped to the same cache
+// file and one assessment could render another's PDF (or fail on a half-overwritten file).
+// Hash the S3 object PATH — stable per assessment — and deliberately NOT the query string,
+// whose presigned `X-Amz-*` params rotate on every API response and would defeat caching.
+const hashString = (s: string): string => {
+  let h = 5381;
+  for (let i = 0; i < s.length; i += 1) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return Math.abs(h).toString(36);
+};
+
 const pdfCacheNameFor = (url: string): string => {
-  const clean = (url.split('?')[0] ?? url).split('/').pop() ?? 'reading.pdf';
-  return `curiosity-reading-${clean.replace(/[^\w.-]+/g, '_')}`;
+  const path = url.split('?')[0] ?? url;
+  const clean = (path.split('/').pop() || 'reading.pdf').replace(/[^\w.-]+/g, '_');
+  return `curiosity-reading-${hashString(path)}-${clean}`;
 };
 
 export const PdfReading = ({ url }: { url: string }): JSX.Element => {
@@ -696,12 +745,28 @@ export const PdfReading = ({ url }: { url: string }): JSX.Element => {
     let cancelled = false;
     setLocalUri(null);
     setFailed(false);
+    // No reading attached (or the backend sent an empty url) — there is nothing to download,
+    // so fail fast instead of handing downloadAsync a junk target and reporting it as a
+    // network problem.
+    if (!url) {
+      setFailed(true);
+      return undefined;
+    }
+    const target = FileSystem.cacheDirectory + pdfCacheNameFor(url);
     (async () => {
       try {
-        const dl = await FileSystem.downloadAsync(
-          url,
-          FileSystem.cacheDirectory + pdfCacheNameFor(url),
-        );
+        const dl = await FileSystem.downloadAsync(url, target);
+        // ⚠️ downloadAsync RESOLVES on 4xx/5xx — it only rejects on a transport-level failure.
+        // An expired/invalid presigned S3 url returns 403 and the XML error body gets written
+        // INTO the file; react-native-pdf then fails to parse it, which is what surfaced as
+        // "Couldn't load the reading". Check the status explicitly (same pattern as
+        // profile/components/ResumeBuilder.tsx) and bin the poisoned file so a retry — or a
+        // later visit with a fresh presigned url — can't be served the cached error body.
+        if (dl.status !== 200) {
+          await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
+          if (!cancelled) setFailed(true);
+          return;
+        }
         if (!cancelled) setLocalUri(dl.uri);
       } catch {
         if (!cancelled) setFailed(true);
@@ -723,14 +788,20 @@ export const PdfReading = ({ url }: { url: string }): JSX.Element => {
       {failed ? (
         <View style={styles.pdfPlaceholder}>
           <Icon.info size={26} color={T.mutedSoft} />
-          <Text style={styles.pdfPlaceholderText}>Couldn&rsquo;t load the reading.</Text>
-          <Touchable
-            accessibilityLabel="Try again"
-            onPress={() => setAttempt((a) => a + 1)}
-            style={styles.pdfRetryBtn}
-          >
-            <Text style={styles.pdfRetryText}>Try again</Text>
-          </Touchable>
+          {/* Distinguish "there is no reading" from "the reading failed to download" — retrying
+              a missing url can never succeed, so don't offer a button that does nothing. */}
+          <Text style={styles.pdfPlaceholderText}>
+            {url ? 'Couldn’t load the reading.' : 'No reading was attached to this assessment.'}
+          </Text>
+          {url ? (
+            <Touchable
+              accessibilityLabel="Try again"
+              onPress={() => setAttempt((a) => a + 1)}
+              style={styles.pdfRetryBtn}
+            >
+              <Text style={styles.pdfRetryText}>Try again</Text>
+            </Touchable>
+          ) : null}
         </View>
       ) : localUri && pageSize.w > 0 && pageSize.h > 0 ? (
         <Pdf
@@ -741,6 +812,13 @@ export const PdfReading = ({ url }: { url: string }): JSX.Element => {
           enablePaging={false}
           enableAnnotationRendering={false}
           spacing={8}
+          fitPolicy={0}
+          // This is a read-only passage, not a zoomable document — locking the
+          // scale to 1 stops iOS's native pinch/pan handling from letting the
+          // page drift sideways while the student scrolls vertically.
+          minScale={1}
+          maxScale={1}
+          scale={1}
           style={{ width: pageSize.w, height: pageSize.h }}
         />
       ) : (
@@ -927,18 +1005,6 @@ const styles = StyleSheet.create({
   },
   drawerBackdrop: { backgroundColor: 'rgba(18,16,14,0.5)' },
   drawerPanel: { width: '92%', maxWidth: 380, height: '100%', backgroundColor: T.bg },
-  skelScreen: { padding: 16, gap: 14 },
-  skelAssignedCard: {
-    backgroundColor: T.surface,
-    borderWidth: 1,
-    borderColor: T.line,
-    borderRadius: 16,
-    overflow: 'hidden',
-  },
-  skelAssignedStripe: { height: 5, backgroundColor: T.surfaceAlt },
-  skelHeadRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
-  skelInfoRow: { flexDirection: 'row', gap: 14 },
-  skelRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   warnToast: {
     position: 'absolute',
     left: 16,
