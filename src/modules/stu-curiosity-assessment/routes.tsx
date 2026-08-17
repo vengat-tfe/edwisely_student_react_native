@@ -16,7 +16,11 @@ const Stack = createNativeStackNavigator<StuCuriosityAssessmentStackParamList>()
 export const StuCuriosityAssessmentNavigator = (): JSX.Element => (
   <Stack.Navigator
     initialRouteName="Intro"
-    screenOptions={{ headerShown: false, contentStyle: { backgroundColor: T.bg } }}
+    screenOptions={{
+      headerShown: false,
+      gestureEnabled: false,
+      contentStyle: { backgroundColor: T.bg },
+    }}
   >
     <Stack.Screen name="Intro" component={IntroScreen} />
     <Stack.Screen name="Assessment" component={AssessmentScreen} />

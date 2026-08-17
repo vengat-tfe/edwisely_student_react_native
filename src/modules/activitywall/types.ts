@@ -99,13 +99,20 @@ export interface FacultyItem {
   /**
    * Announcement (feature 26) fields.
    * priority — backend sends 1 (high → the "IMPORTANT" badge) or 0 (normal). isRead — whether the
-   * student has read it. description — the announcement body (shown in the Read popup).
+   * student has read it (for feature 26 this is derived from the wall's `seen_results` flag).
+   * description — the announcement body (shown in the Read popup).
    */
   priority: number | string | null;
   isRead: boolean;
   description: string;
   /** Files attached to a notification — shown as tappable chips on the card. */
   attachments: WallAttachment[];
+  /**
+   * Case Study (feature 34) only: all_groups_allocated. While the activity is 'ongoing' but the
+   * faculty is still forming groups (false), the card shows a "Groups are forming" chip instead of
+   * the Start / add-to-planner actions.
+   */
+  allGroupsAllocated: boolean;
 }
 
 /** A notification attachment (feature 26). */

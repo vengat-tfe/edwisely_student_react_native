@@ -68,7 +68,7 @@ const GROUPS: NavGroup[] = [
     label: 'Engage',
     icon: Icon.play,
     items: [
-      { label: 'Discussions', icon: Icon.chat, k: 'discussions', m: soon('Discussions') },
+      { label: 'Discussions', icon: Icon.chat, k: 'discussions' },
       // Live interactive learning opens Live Interactive Teaching at JoinSession (code/QR entry) —
       // see the ROUTE note in HomeScreen. Live survey / Live class are not wired yet → coming soon.
       { label: 'Live interactive learning', icon: Icon.layers, k: 'live-interactive' },

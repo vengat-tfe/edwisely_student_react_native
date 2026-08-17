@@ -86,6 +86,45 @@ export const bumpChannelInList = (
   });
 };
 
+/**
+ * A message arrived (via the list's realtime feed) in a channel the user isn't
+ * viewing: bump its unread, refresh the preview, and float it to the top — the live
+ * equivalent of a `getChannels` refetch, WITHOUT the network call. Replaces the
+ * previous per-message `invalidateChannels`, which refetched the whole list on every
+ * incoming message (the "constant getChannels" loop). Skips channels not in the cache
+ * (a brand-new channel arrives via `channel.created` → refetch instead).
+ */
+export const applyIncomingToList = (
+  qc: QueryClient,
+  channelId: number,
+  info: { preview?: string; senderName?: string; createdAt?: string },
+): void => {
+  qc.setQueriesData<Channel[]>({ queryKey: CHANNELS_PREFIX }, (old: Channel[] | undefined) => {
+    if (!Array.isArray(old)) return old;
+    const idx = old.findIndex((c) => c.id === channelId);
+    if (idx < 0) return old;
+    const cur = old[idx] as Channel;
+    const preview = info.preview?.trim();
+    const senderName = info.senderName?.trim();
+    const next: Channel = {
+      ...cur,
+      unreadCount: cur.unreadCount + 1,
+      ...(info.createdAt ? { lastActivityAt: info.createdAt } : {}),
+      lastMessage: {
+        id: cur.lastMessage?.id ?? 0,
+        preview: preview || cur.lastMessage?.preview || '',
+        senderId: cur.lastMessage?.senderId ?? 0,
+        senderRole: cur.lastMessage?.senderRole ?? '',
+        senderName: senderName || cur.lastMessage?.senderName || '',
+        isSystem: false,
+        createdAt: info.createdAt ?? cur.lastMessage?.createdAt ?? '',
+      },
+    };
+    // Float to the front so the row surfaces as most-recent within its section.
+    return [next, ...old.slice(0, idx), ...old.slice(idx + 1)];
+  });
+};
+
 // ── reads ────────────────────────────────────────────────────────────────────
 export const useChannels = (filter: ChannelsFilter, search: string): UseQueryResult<Channel[]> =>
   useQuery({

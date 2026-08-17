@@ -4,15 +4,31 @@
 // Data: getCourseOverview / getStudyContent / getUnitStudyContent / getPracticeTestsInfo
 // + the activity wall scoped to this subject (Tasks). Cards without any backing API
 // keep the prototype's derived/mock values (approved) — marked ⚠️ MOCK below.
-import { useCallback, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from 'react';
+import {
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from 'react-native';
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
 
 import { isOfflineError } from '@core/api';
-import { EmptyState, Loader, Touchable } from '@core/components';
+import { EmptyState, Loader, Skeleton, Touchable } from '@core/components';
 import { useFeature } from '@core/hooks';
 import { storage } from '@core/storage';
 import { ensureOnline, hideLoader, showAlert, showLoader, showToast } from '@core/utils';
@@ -36,6 +52,7 @@ import {
   SolidButton,
   SubHead,
   SyllabusDrawer,
+  TopicsSheet,
 } from '../components';
 import type { IconProps } from '../Icons';
 import { featureMeta, reasonMeta, spotlightIcon, TASK_STATUS, type TaskChipKey } from '../uiMaps';
@@ -128,9 +145,45 @@ const fmtDMY = (s: string | null | undefined): string => {
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 };
 
-/** All decks (topics) of a unit, flattened across its syllabuses in order. */
-const unitTopics = (unit: UnitStudyContent | undefined): UnitTopic[] =>
-  (unit?.syllabuses ?? []).flatMap((s) => s.topics ?? []);
+/** All decks of a unit — ONE per syllabus_name (matches web), not one per topic. The backend's
+ * own UnitSyllabus already models this: last_opened_deck_id/last_opened_card_id live at the
+ * syllabus level, not per-topic, because a syllabus_name can bundle SEVERAL topics into one deck
+ * (e.g. "General Trees: insertion - deletion - conversion of general to binary tree" bundles 4
+ * topics). Flattening those topics into separate decks (the old behavior) both inflated the deck
+ * count vs web and rendered several cards with the identical title/CURRENT tag. Merge each
+ * syllabus's topics' cards + progress into one deck instead. */
+const unitTopics = (unit: UnitStudyContent | undefined): (UnitTopic & { syllabusName: string })[] =>
+  (unit?.syllabuses ?? []).map((s) => {
+    const subTopics = s.topics ?? [];
+    const first = subTopics[0];
+    // Sort each sub-topic's own cards first, THEN concatenate — and re-number `order` globally
+    // across the merge. DeckViewer's own orderedCards() re-sorts by `order`, and if that field is
+    // per-topic-local (each sub-topic's cards independently numbered 1,2,3…), sorting the raw
+    // merged array by it would interleave sub-topics instead of keeping each one's cards in a
+    // contiguous run. A large per-topic offset guarantees the merge order survives regardless.
+    const cards = subTopics.flatMap((t, ti) =>
+      [...(t.cards ?? [])]
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+        .map((c, ci) => ({ ...c, order: ti * 100000 + ci })),
+    );
+    const viewed = subTopics.reduce((sum, t) => sum + (t.topic_progress?.viewed_count ?? 0), 0);
+    const total = subTopics.reduce((sum, t) => sum + (t.topic_progress?.total_count ?? 0), 0);
+    return {
+      topic_id: first?.topic_id ?? 0,
+      topic_type: first?.topic_type ?? '',
+      topic_code: first?.topic_code ?? '',
+      topic_name: first?.topic_name ?? s.syllabus_name,
+      syllabusName: s.syllabus_name,
+      cards,
+      topic_progress: {
+        viewed_count: viewed,
+        total_count: total,
+        progress_percentage: total > 0 ? Math.round((viewed / total) * 100) : 0,
+        last_opened_deck_id: s.last_opened_deck_id ?? null,
+        last_opened_card_id: s.last_opened_card_id ?? null,
+      },
+    };
+  });
 
 /** The deck (topic) index inside `topics` that contains `deckId`, else -1. */
 const deckIndexOf = (topics: UnitTopic[], deckId: number | null | undefined): number =>
@@ -190,7 +243,7 @@ const syllabusUnits = (
 /** Deck-viewer launch payload — a unit's decks + which deck/card to open. */
 interface DeckOpen {
   unitId: number;
-  topics: UnitTopic[];
+  topics: (UnitTopic & { syllabusName: string })[];
   index: number;
   startCardId?: number | null;
 }
@@ -230,8 +283,29 @@ export const CourseDetailScreen = (): JSX.Element => {
   const { data: overview, isLoading: ovLoading } = useCourseOverview(ref);
   const { data: study, isLoading: studyLoading } = useStudyContent(ref, tab === 'study');
   const { data: practice, isLoading: practiceLoading } = usePracticeTests(ref, tab === 'practice');
-  const tasksQuery = useCourseTasks(csmId, profile?.semester);
+  // Tasks search — server-side (search_text on getActivityWall), matching the standalone
+  // Activity Wall/web, not a client-side filter over whatever page happened to be loaded.
+  const [taskSearch, setTaskSearch] = useState('');
+  const [taskSearchDebounced, setTaskSearchDebounced] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setTaskSearchDebounced(taskSearch.trim()), 350);
+    return () => clearTimeout(t);
+  }, [taskSearch]);
+  const tasksQuery = useCourseTasks(csmId, profile?.semester, taskSearchDebounced);
   const trackCard = useTrackCardProgress();
+
+  // Auto-load the next page of tasks near the bottom of the shared tab ScrollView —
+  // replaces a "Load more tasks" button (matches web's infinite-scroll behaviour).
+  const { hasNextPage: tasksHasNextPage, isFetchingNextPage: tasksFetchingNextPage } = tasksQuery;
+  const onTabScroll = useCallback(
+    ({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (tab !== 'tasks' || !tasksHasNextPage || tasksFetchingNextPage) return;
+      const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
+      const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
+      if (distanceFromBottom < 200) tasksQuery.fetchNextPage();
+    },
+    [tab, tasksHasNextPage, tasksFetchingNextPage, tasksQuery],
+  );
 
   const heroFaculty = params.faculty ?? overview?.faculty_details?.faculty_name ?? '';
   const [deck, setDeck] = useState<DeckOpen | null>(null);
@@ -281,6 +355,35 @@ export const CourseDetailScreen = (): JSX.Element => {
   const selUnitId: number | 'materials' | null = studySel ?? 'materials';
   // Prefetch the where-you-left unit so "Continue where you left off" opens instantly.
   useUnitStudyContent(ref, resumeUnitId);
+
+  // Deep-link (ImproveLog `dest: 'course_study'`): switch to the target tab IMMEDIATELY on
+  // mount — do NOT wait for the overview to load, or the Overview tab flashes its skeleton
+  // first before jumping to Study. The Study tab then shows its own loader until ready.
+  const deepLinkedTab = useRef(false);
+  useEffect(() => {
+    if (deepLinkedTab.current) return;
+    const { initialTab, focusTopicCode } = params;
+    if (!initialTab && !focusTopicCode) return;
+    deepLinkedTab.current = true;
+    setTab(initialTab ?? 'study');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.initialTab, params.focusTopicCode]);
+
+  // Once the overview (syllabus tree) is in, focus the Study unit that holds the linked topic
+  // (mirrors the syllabus drawer's onJump). Runs once; a code that matches no unit just
+  // leaves the Study tab on its Materials panel.
+  const deepLinkedUnit = useRef(false);
+  useEffect(() => {
+    if (deepLinkedUnit.current) return;
+    const code = params.focusTopicCode;
+    if (!code || !overview) return;
+    deepLinkedUnit.current = true;
+    const unit = (overview.syllabus?.syllabus ?? []).find((u) =>
+      u.syllabus_names.some((s) => s.topics.some((t) => t.topic_code === code)),
+    );
+    if (unit) setStudySel(unit.unit_id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.focusTopicCode, overview]);
 
   useFocusEffect(
     useCallback(() => {
@@ -723,6 +826,29 @@ export const CourseDetailScreen = (): JSX.Element => {
         </ScrollView>
       </View>
 
+      {/* Tasks search — pinned below the tab bar (outside the scrolling content) so it
+          stays visible while the list scrolls, instead of scrolling away with it. */}
+      {tab === 'tasks' ? (
+        <View style={styles.taskSearchWrap}>
+          <View style={styles.taskSearch}>
+            <Icon.search size={15} color={T.mutedSoft} />
+            <TextInput
+              value={taskSearch}
+              onChangeText={setTaskSearch}
+              placeholder="Search tasks…"
+              placeholderTextColor={T.mutedSoft}
+              style={styles.taskSearchInput}
+              returnKeyType="search"
+            />
+            {taskSearch ? (
+              <Touchable accessibilityLabel="Clear search" onPress={() => setTaskSearch('')}>
+                <Icon.x size={15} color={T.mutedSoft} />
+              </Touchable>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+
       <ScrollView
         ref={scrollRef}
         style={styles.flex1}
@@ -730,6 +856,8 @@ export const CourseDetailScreen = (): JSX.Element => {
         // leaderboard entry) isn't hidden behind it — applies to all five tabs.
         contentContainerStyle={{ paddingBottom: insets.bottom }}
         showsVerticalScrollIndicator={false}
+        onScroll={onTabScroll}
+        scrollEventThrottle={100}
       >
         {tab === 'overview' ? (
           <OverviewTab
@@ -768,7 +896,7 @@ export const CourseDetailScreen = (): JSX.Element => {
             tasksLoading={tasksQuery.isPending}
             hasMoreTasks={tasksQuery.hasNextPage}
             loadingMoreTasks={tasksQuery.isFetchingNextPage}
-            onLoadMoreTasks={tasksQuery.fetchNextPage}
+            search={taskSearch}
             onAction={onTaskAction}
           />
         ) : null}
@@ -794,6 +922,8 @@ export const CourseDetailScreen = (): JSX.Element => {
             nowUnitId={nowUnitId}
             goTab={goTab}
             openLb={() => setLbOpen(true)}
+            subjectName={params.name}
+            insets={insets}
           />
         ) : null}
       </ScrollView>
@@ -1291,7 +1421,7 @@ const StudyTab = ({
 }: {
   tone: Tone;
   subjectRef: SubjectRef;
-  study?: { units: { unit_id: number; unit_name: string }[]; materials: CoMaterial[] };
+  study?: { materials: CoMaterial[] };
   studyLoading?: boolean;
   sylUnits: SylUnitVM[];
   /** The current unit = where the student left off (where_u_left) — highlights the "current"
@@ -1304,7 +1434,15 @@ const StudyTab = ({
 }): JSX.Element => {
   const isMat = selUnitId === 'materials';
   const unitId = typeof selUnitId === 'number' ? selUnitId : null;
-  const units = useMemo(() => study?.units ?? [], [study]);
+  // Unit list = the overview's syllabus tree (sylUnits) — NOT getStudyContent's own `units`.
+  // getStudyContent 400s without a college_account_id, so a course with no faculty account
+  // (getCourseOverview's faculty_details: {}) never gets a units list from it, leaving the
+  // selector empty even though the overview (already fetched, no account_id needed) already
+  // has the full unit list and web shows units straight from that same tree.
+  const units = useMemo(
+    () => sylUnits.map((u) => ({ unit_id: u.unitId, unit_name: u.name })),
+    [sylUnits],
+  );
   // Dedupe by id: the backend can return the same material once per unit it's tagged to,
   // so the count badge (array length) showed 6 while React collapsed the duplicate-key
   // rows to 5 — "5 displayed vs 6 total" (MOB_013). Distinct materials keep badge == rows.
@@ -1562,8 +1700,12 @@ const StudyTab = ({
                     const cardsCount = t.topic_progress?.total_count ?? t.cards.length;
                     return (
                       <Touchable
-                        key={t.topic_id}
-                        accessibilityLabel={t.topic_name}
+                        // Deck key: index, not t.topic_id — a syllabus with no sub-topics (no
+                        // `first`) falls back to topic_id 0 in unitTopics() below, and a unit
+                        // with more than one such empty syllabus produced duplicate `0` keys.
+                        // ti is always unique since each deck is one array slot.
+                        key={ti}
+                        accessibilityLabel={t.syllabusName}
                         onPress={() =>
                           unitId != null &&
                           openDeck({
@@ -1619,7 +1761,7 @@ const StudyTab = ({
                               <Text style={styles.deckTagPlain}>Deck {ti + 1}</Text>
                             )}
                           </View>
-                          <Text style={styles.deckName}>{t.topic_name}</Text>
+                          <Text style={styles.deckName}>{t.syllabusName}</Text>
                           <View style={{ marginTop: 'auto' }}>
                             <View style={[styles.spread, { marginBottom: pct > 0 ? 5 : 0 }]}>
                               <Text style={styles.smallMonoSoft}>{cardsCount} cards</Text>
@@ -1696,6 +1838,29 @@ const taskChip = (a: FacultyItem): TaskChipKey => {
   return 'todo';
 };
 
+// Placeholder shape for a task card while `tasksLoading` — keeps the tab's layout stable
+// (icon + title/subtitle lines + status pill) instead of swapping to a bare spinner.
+const TaskCardSkeleton = (): JSX.Element => (
+  <View style={styles.taskCard}>
+    <View style={styles.taskTop}>
+      <Skeleton width={36} height={36} radius={10} />
+      <View style={{ flex: 1, gap: 6 }}>
+        <Skeleton width="70%" height={13} radius={4} />
+        <Skeleton width="45%" height={10} radius={4} />
+      </View>
+      <Skeleton width={48} height={16} radius={5} />
+    </View>
+  </View>
+);
+
+const TasksSkeleton = (): JSX.Element => (
+  <View style={{ gap: 9 }}>
+    {[0, 1, 2, 3].map((i) => (
+      <TaskCardSkeleton key={i} />
+    ))}
+  </View>
+);
+
 const TasksTab = ({
   tone,
   status,
@@ -1703,25 +1868,26 @@ const TasksTab = ({
   tasksLoading,
   hasMoreTasks,
   loadingMoreTasks,
-  onLoadMoreTasks,
+  search,
   onAction,
 }: {
   tone: Tone;
   status: ReturnType<typeof TASK_STATUS>;
   tasks?: CourseTasksPage;
   tasksLoading?: boolean;
-  /** More pages exist on the server (the wall's own total > what's loaded so far). */
+  /** More pages exist on the server (the wall's own total > what's loaded so far). Paging is
+   * triggered by scroll proximity in the parent — this tab just shows the spinner. */
   hasMoreTasks?: boolean;
   loadingMoreTasks?: boolean;
-  onLoadMoreTasks?: () => void;
+  /** Search value — the box itself is rendered by the parent (pinned below the tab bar); this
+   * tab only uses the value to derive `q` for the empty/group-count logic below. */
+  search: string;
   onAction: (a: FacultyItem) => void;
 }): JSX.Element => {
+  // `tasks.items` is already the backend's search-matched set — no local re-filter.
   const allItems = tasks?.items ?? [];
-  const [search, setSearch] = useState('');
+  const items = allItems;
   const q = search.trim().toLowerCase();
-  const items = q
-    ? allItems.filter((a) => a.title.toLowerCase().includes(q) || a.type.toLowerCase().includes(q))
-    : allItems;
   // Pending = the student can still act on it (Start / Resume) and hasn't submitted. A
   // resumable in-progress attempt (button_phase 'resume_test') stays in Pending instead of
   // dropping into Completed just because it's been opened once. Submitted items leave Pending.
@@ -1766,271 +1932,255 @@ const TasksTab = ({
     },
   ];
 
-  if (tasksLoading) {
-    return (
-      <View style={styles.tabLoading}>
-        <Loader label="Loading tasks…" color={tone.solid} />
-      </View>
-    );
-  }
-  if (allItems.length === 0) {
-    return (
-      <View style={styles.tabPad}>
+  return (
+    <View style={[styles.tabPad, { gap: 18 }]}>
+      {/* Search box itself is rendered by the parent, pinned below the tab bar (stays visible
+          while this tab's content scrolls) — this tab only consumes `search`/`q` for filtering. */}
+      {tasksLoading ? (
+        <TasksSkeleton />
+      ) : !q && allItems.length === 0 ? (
         <EmptyState
           title="No tasks yet"
           body="Everything your faculty assigns for this course shows up here."
         />
-      </View>
-    );
-  }
-
-  return (
-    <View style={[styles.tabPad, { gap: 18 }]}>
-      {/* Search — local filter over this subject's activities (no refetch). */}
-      <View style={styles.taskSearch}>
-        <Icon.search size={15} color={T.mutedSoft} />
-        <TextInput
-          value={search}
-          onChangeText={setSearch}
-          placeholder="Search tasks…"
-          placeholderTextColor={T.mutedSoft}
-          style={styles.taskSearchInput}
-          returnKeyType="search"
-        />
-        {search ? (
-          <Touchable accessibilityLabel="Clear search" onPress={() => setSearch('')}>
-            <Icon.x size={15} color={T.mutedSoft} />
-          </Touchable>
-        ) : null}
-      </View>
-      {items.length === 0 ? (
-        <EmptyState title="No matching tasks" body="Try a different search." />
-      ) : null}
-      {groups.map((g) => {
-        if (!g.items.length) return null;
-        return (
-          <View key={g.key}>
-            <View style={[styles.row, { marginBottom: 11 }]}>
-              <Text style={styles.groupLabel}>{g.label}</Text>
-              <Text style={[styles.groupCount, { color: g.col.ink, backgroundColor: g.col.soft }]}>
-                {g.count}
-              </Text>
-              <Text style={[styles.smallMutedSoft, { marginLeft: 'auto' }]}>{g.hint}</Text>
-            </View>
-            <View style={{ gap: 9 }}>
-              {g.items.map((a) => {
-                const tm = featureMeta(a.featureId);
-                const TI = tm.icon;
-                const chip = taskChip(a);
-                const st = status[chip];
-                const key = a.id;
-                const isPending = g.key === 'pending';
-                const isUpcoming = g.key === 'upcoming';
-                // A graded task is always actionable (view its results) — otherwise a
-                // graded item with no button_phase fell through to the raw `a.action`
-                // text, which could read "Resume" on a graded card (SGC-43).
-                const actionable =
-                  (a.buttonPhase != null ||
-                    (a.featureId === 34 && a.action === 'Open') ||
-                    chip === 'graded') &&
-                  // SC-14: a submitted item awaiting evaluation has no action — never
-                  // show "Resume"/an action button on an "Awaiting results" card.
-                  chip !== 'awaiting' &&
-                  // A submitted-but-not-yet-graded attempt has no valid action either: results
-                  // aren't out, so the button ("Awaiting Results") must NOT re-open the exam
-                  // flow. Show the "Awaiting grading" note instead (see the chip branch below).
-                  chip !== 'submitted' &&
-                  // SC-051: a not-attempted item has no result to view — no button (matches web).
-                  chip !== 'missed';
-                // SC-01: match the web exactly. The web renders a graded task as the
-                // PERCENTAGE ("scored N%"), never a score/marks fraction — because the
-                // activity-wall `marks` total is often 0 (which is what produced "5/0").
-                // Mirror the web: show `score_percentage` rounded to an integer (falling
-                // back to score/marks only when the API omits the percentage but has a
-                // real total). Full "5/100" would still need the backend to send the
-                // correct `marks` — see API dependency.
-                const scorePct =
-                  a.scorePercentage != null
-                    ? a.scorePercentage
-                    : a.marks != null && a.marks > 0 && a.score != null
-                      ? (a.score / a.marks) * 100
-                      : null;
-                // SC-051: never show a score for a not-attempted item (matches web — it shows
-                // "Not Attempted", not "0%"), even if results were released for the cohort.
-                const showScore = a.resultsReleased && scorePct != null && chip !== 'missed';
-                const scoreText = showScore ? `${Math.round(scorePct)}%` : '';
-                // Announcements render like web: title + "Published <when>" + a Read button
-                // (opens the body popup and marks it seen) — no status chip / plan / score.
-                if (a.featureId === 26) {
-                  return (
-                    <View key={key} style={[styles.taskCard, { borderColor: T.line }]}>
-                      <View style={styles.taskTop}>
-                        <View style={[styles.taskIcon, { backgroundColor: tm.tone.soft }]}>
-                          <TI size={16} color={tm.tone.solid} />
-                        </View>
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text style={styles.taskTitle}>{a.title}</Text>
-                          <View style={[styles.rowWrap, { marginTop: 7 }]}>
-                            <Text style={styles.smallMonoSoft}>{a.type}</Text>
-                            {a.start ? (
-                              <View style={styles.row}>
-                                <Icon.clock size={11} color={T.mutedSoft} />
-                                <Text style={styles.smallMonoSoft}>
-                                  Published {fmtWhen(a.start)}
-                                </Text>
+      ) : (
+        <>
+          {items.length === 0 ? (
+            <EmptyState title="No matching tasks" body="Try a different search." />
+          ) : null}
+          {groups.map((g) => {
+            if (!g.items.length) return null;
+            return (
+              <View key={g.key}>
+                <View style={[styles.row, { marginBottom: 11 }]}>
+                  <Text style={styles.groupLabel}>{g.label}</Text>
+                  <Text
+                    style={[styles.groupCount, { color: g.col.ink, backgroundColor: g.col.soft }]}
+                  >
+                    {g.count}
+                  </Text>
+                  <Text style={[styles.smallMutedSoft, { marginLeft: 'auto' }]}>{g.hint}</Text>
+                </View>
+                <View style={{ gap: 9 }}>
+                  {g.items.map((a) => {
+                    const tm = featureMeta(a.featureId);
+                    const TI = tm.icon;
+                    const chip = taskChip(a);
+                    const st = status[chip];
+                    const key = a.id;
+                    const isPending = g.key === 'pending';
+                    const isUpcoming = g.key === 'upcoming';
+                    // A graded task is always actionable (view its results) — otherwise a
+                    // graded item with no button_phase fell through to the raw `a.action`
+                    // text, which could read "Resume" on a graded card (SGC-43).
+                    const actionable =
+                      (a.buttonPhase != null ||
+                        (a.featureId === 34 && a.action === 'Open') ||
+                        chip === 'graded') &&
+                      // SC-14: a submitted item awaiting evaluation has no action — never
+                      // show "Resume"/an action button on an "Awaiting results" card.
+                      chip !== 'awaiting' &&
+                      // A submitted-but-not-yet-graded attempt has no valid action either: results
+                      // aren't out, so the button ("Awaiting Results") must NOT re-open the exam
+                      // flow. Show the "Awaiting grading" note instead (see the chip branch below).
+                      chip !== 'submitted' &&
+                      // SC-051: a not-attempted item has no result to view — no button (matches web).
+                      chip !== 'missed';
+                    // SC-01: match the web exactly. The web renders a graded task as the
+                    // PERCENTAGE ("scored N%"), never a score/marks fraction — because the
+                    // activity-wall `marks` total is often 0 (which is what produced "5/0").
+                    // Mirror the web: show `score_percentage` rounded to an integer (falling
+                    // back to score/marks only when the API omits the percentage but has a
+                    // real total). Full "5/100" would still need the backend to send the
+                    // correct `marks` — see API dependency.
+                    const scorePct =
+                      a.scorePercentage != null
+                        ? a.scorePercentage
+                        : a.marks != null && a.marks > 0 && a.score != null
+                          ? (a.score / a.marks) * 100
+                          : null;
+                    // SC-051: never show a score for a not-attempted item (matches web — it shows
+                    // "Not Attempted", not "0%"), even if results were released for the cohort.
+                    const showScore = a.resultsReleased && scorePct != null && chip !== 'missed';
+                    const scoreText = showScore ? `${Math.round(scorePct)}%` : '';
+                    // Announcements render like web: title + "Published <when>" + a Read button
+                    // (opens the body popup and marks it seen) — no status chip / plan / score.
+                    if (a.featureId === 26) {
+                      return (
+                        <View key={key} style={[styles.taskCard, { borderColor: T.line }]}>
+                          <View style={styles.taskTop}>
+                            <View style={[styles.taskIcon, { backgroundColor: tm.tone.soft }]}>
+                              <TI size={16} color={tm.tone.solid} />
+                            </View>
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text style={styles.taskTitle}>{a.title}</Text>
+                              <View style={[styles.rowWrap, { marginTop: 7 }]}>
+                                <Text style={styles.smallMonoSoft}>{a.type}</Text>
+                                {a.start ? (
+                                  <View style={styles.row}>
+                                    <Icon.clock size={11} color={T.mutedSoft} />
+                                    <Text style={styles.smallMonoSoft}>
+                                      Published {fmtWhen(a.start)}
+                                    </Text>
+                                  </View>
+                                ) : null}
                               </View>
-                            ) : null}
+                            </View>
+                            <Touchable
+                              accessibilityLabel="Read"
+                              onPress={() => {
+                                showAlert(
+                                  a.description.trim() ||
+                                    'No additional details for this notification.',
+                                  undefined,
+                                  a.title,
+                                );
+                                void markSeenResults(a.activityId, a.featureId).catch(() => {});
+                              }}
+                              style={[styles.planBtn, { alignSelf: 'center' }]}
+                            >
+                              <Icon.book size={13} color={tone.solid} />
+                              <Text style={[styles.planBtnText, { color: tone.ink }]}>Read</Text>
+                            </Touchable>
                           </View>
                         </View>
-                        <Touchable
-                          accessibilityLabel="Read"
-                          onPress={() => {
-                            showAlert(
-                              a.description.trim() ||
-                                'No additional details for this notification.',
-                              undefined,
-                              a.title,
-                            );
-                            void markSeenResults(a.activityId, a.featureId).catch(() => {});
-                          }}
-                          style={[styles.planBtn, { alignSelf: 'center' }]}
-                        >
-                          <Icon.book size={13} color={tone.solid} />
-                          <Text style={[styles.planBtnText, { color: tone.ink }]}>Read</Text>
-                        </Touchable>
-                      </View>
-                    </View>
-                  );
-                }
-                return (
-                  <View
-                    key={key}
-                    style={[
-                      styles.taskCard,
-                      { borderColor: isPending ? `${ORANGE.solid}44` : T.line },
-                    ]}
-                  >
-                    <View style={styles.taskTop}>
-                      <View style={[styles.taskIcon, { backgroundColor: tm.tone.soft }]}>
-                        <TI size={16} color={tm.tone.solid} />
-                      </View>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <View style={styles.rowWrap}>
-                          <Text style={styles.taskTitle}>{a.title}</Text>
-                          <Text
-                            style={[styles.taskStatus, { color: st.fg, backgroundColor: st.bg }]}
-                          >
-                            {/* A missed card's red tag = the backend's own status_pill_display
-                                ("Missed") — matching web exactly; phaseLabel/st.label are only a
-                                fallback for the rare item where the backend omits it. */}
-                            {chip === 'missed'
-                              ? a.statusPillDisplay || a.phaseLabel || st.label
-                              : st.label}
-                          </Text>
-                        </View>
-                        <View style={[styles.rowWrap, { marginTop: 7 }]}>
-                          <Text style={styles.smallMonoSoft}>{a.type}</Text>
-                          {isUpcoming && a.start ? (
-                            <View style={styles.row}>
-                              <Icon.play size={10} color={tone.solid} />
-                              <Text style={[styles.opensText, { color: tone.ink }]}>
-                                Opens {fmtWhen(a.start)}
-                              </Text>
-                            </View>
-                          ) : null}
-                          {a.end && g.key !== 'completed' ? (
-                            <View
-                              style={[
-                                styles.dueChip,
-                                isPending
-                                  ? { backgroundColor: `${ST.danger}12` }
-                                  : { backgroundColor: ORANGE.soft },
-                              ]}
-                            >
-                              <Icon.clock size={11} color={isPending ? ST.danger : ORANGE.solid} />
+                      );
+                    }
+                    return (
+                      <View
+                        key={key}
+                        style={[
+                          styles.taskCard,
+                          { borderColor: isPending ? `${ORANGE.solid}44` : T.line },
+                        ]}
+                      >
+                        <View style={styles.taskTop}>
+                          <View style={[styles.taskIcon, { backgroundColor: tm.tone.soft }]}>
+                            <TI size={16} color={tm.tone.solid} />
+                          </View>
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <View style={styles.rowWrap}>
+                              <Text style={styles.taskTitle}>{a.title}</Text>
                               <Text
                                 style={[
-                                  styles.dueChipText,
-                                  { color: isPending ? ST.danger : ORANGE.ink },
+                                  styles.taskStatus,
+                                  { color: st.fg, backgroundColor: st.bg },
                                 ]}
                               >
-                                Due {fmtWhen(a.end)}
+                                {/* A missed card's red tag = the backend's own status_pill_display
+                                  ("Missed") — matching web exactly; phaseLabel/st.label are only a
+                                  fallback for the rare item where the backend omits it. */}
+                                {chip === 'missed'
+                                  ? a.statusPillDisplay || a.phaseLabel || st.label
+                                  : st.label}
                               </Text>
                             </View>
+                            <View style={[styles.rowWrap, { marginTop: 7 }]}>
+                              <Text style={styles.smallMonoSoft}>{a.type}</Text>
+                              {isUpcoming && a.start ? (
+                                <View style={styles.row}>
+                                  <Icon.play size={10} color={tone.solid} />
+                                  <Text style={[styles.opensText, { color: tone.ink }]}>
+                                    Opens {fmtWhen(a.start)}
+                                  </Text>
+                                </View>
+                              ) : null}
+                              {a.end && g.key !== 'completed' ? (
+                                <View
+                                  style={[
+                                    styles.dueChip,
+                                    isPending
+                                      ? { backgroundColor: `${ST.danger}12` }
+                                      : { backgroundColor: ORANGE.soft },
+                                  ]}
+                                >
+                                  <Icon.clock
+                                    size={11}
+                                    color={isPending ? ST.danger : ORANGE.solid}
+                                  />
+                                  <Text
+                                    style={[
+                                      styles.dueChipText,
+                                      { color: isPending ? ST.danger : ORANGE.ink },
+                                    ]}
+                                  >
+                                    Due {fmtWhen(a.end)}
+                                  </Text>
+                                </View>
+                              ) : null}
+                              {g.key === 'completed' ? (
+                                <Text style={styles.smallMonoSoft}>
+                                  {fmtWhen(a.end)}
+                                  {showScore ? ` · ${scoreText}` : ''}
+                                </Text>
+                              ) : null}
+                            </View>
+                          </View>
+                          {g.key === 'completed' && showScore ? (
+                            <Text style={styles.gradedScore}>{scoreText}</Text>
                           ) : null}
-                          {g.key === 'completed' ? (
-                            <Text style={styles.smallMonoSoft}>
-                              {fmtWhen(a.end)}
-                              {showScore ? ` · ${scoreText}` : ''}
+                        </View>
+                        <View style={[styles.row, { marginTop: 11 }]}>
+                          {actionable ? (
+                            <View style={{ marginLeft: 'auto' }}>
+                              <SolidButton
+                                // SGC-43: a graded task must never show "Resume" — the CTA
+                                // reads "View Results" once results are out, even if the
+                                // stale button_phase still said resume_test.
+                                label={chip === 'graded' ? 'View Results' : a.action}
+                                tone={tone.solid}
+                                height={34}
+                                onPress={() => onAction(a)}
+                              />
+                            </View>
+                          ) : chip === 'submitted' ? (
+                            // Submitted but not yet graded → "Awaiting grading" (matches web).
+                            <Text style={[styles.smallMonoSoft, { marginLeft: 'auto' }]}>
+                              Awaiting grading
                             </Text>
-                          ) : null}
+                          ) : chip === 'awaiting' ? (
+                            // SC-14: awaiting evaluation — the status chip already says so;
+                            // show a neutral note, not "Resume".
+                            <Text style={[styles.smallMonoSoft, { marginLeft: 'auto' }]}>
+                              Awaiting evaluation
+                            </Text>
+                          ) : (
+                            <Text
+                              style={[
+                                styles.smallMonoSoft,
+                                { marginLeft: 'auto' },
+                                // "Not Attempted" (missed) shows red to match web; other statuses stay grey.
+                                chip === 'missed' ? { color: ST.danger } : null,
+                              ]}
+                            >
+                              {/* A missed item shows the backend's own status_pill_display ("Missed")
+                                in red — NOT `a.action` or `a.studentPhaseLabel`, which can both leak
+                                a stale "View Results" for an item the student never attempted (same
+                                leak as student_phase/button_phase — see taskChip above). */}
+                              {isUpcoming
+                                ? 'Not open yet'
+                                : chip === 'missed'
+                                  ? a.statusPillDisplay || a.studentPhaseLabel || 'Not Attempted'
+                                  : a.action}
+                            </Text>
+                          )}
                         </View>
                       </View>
-                      {g.key === 'completed' && showScore ? (
-                        <Text style={styles.gradedScore}>{scoreText}</Text>
-                      ) : null}
-                    </View>
-                    <View style={[styles.row, { marginTop: 11 }]}>
-                      {actionable ? (
-                        <View style={{ marginLeft: 'auto' }}>
-                          <SolidButton
-                            // SGC-43: a graded task must never show "Resume" — the CTA
-                            // reads "View Results" once results are out, even if the
-                            // stale button_phase still said resume_test.
-                            label={chip === 'graded' ? 'View Results' : a.action}
-                            tone={tone.solid}
-                            height={34}
-                            onPress={() => onAction(a)}
-                          />
-                        </View>
-                      ) : chip === 'submitted' ? (
-                        // Submitted but not yet graded → "Awaiting grading" (matches web).
-                        <Text style={[styles.smallMonoSoft, { marginLeft: 'auto' }]}>
-                          Awaiting grading
-                        </Text>
-                      ) : chip === 'awaiting' ? (
-                        // SC-14: awaiting evaluation — the status chip already says so;
-                        // show a neutral note, not "Resume".
-                        <Text style={[styles.smallMonoSoft, { marginLeft: 'auto' }]}>
-                          Awaiting evaluation
-                        </Text>
-                      ) : (
-                        <Text
-                          style={[
-                            styles.smallMonoSoft,
-                            { marginLeft: 'auto' },
-                            // "Not Attempted" (missed) shows red to match web; other statuses stay grey.
-                            chip === 'missed' ? { color: ST.danger } : null,
-                          ]}
-                        >
-                          {/* A missed item shows the backend's own status_pill_display ("Missed")
-                              in red — NOT `a.action` or `a.studentPhaseLabel`, which can both leak
-                              a stale "View Results" for an item the student never attempted (same
-                              leak as student_phase/button_phase — see taskChip above). */}
-                          {isUpcoming
-                            ? 'Not open yet'
-                            : chip === 'missed'
-                              ? a.statusPillDisplay || a.studentPhaseLabel || 'Not Attempted'
-                              : a.action}
-                        </Text>
-                      )}
-                    </View>
-                  </View>
-                );
-              })}
+                    );
+                  })}
+                </View>
+              </View>
+            );
+          })}
+          {/* Next page loads automatically as the shared tab ScrollView nears the bottom
+            (parent's onTabScroll) — no "Load more" button, matching web's infinite scroll. */}
+          {hasMoreTasks && loadingMoreTasks ? (
+            <View style={styles.tabLoadingMore}>
+              <Loader label="Loading more…" color={tone.solid} />
             </View>
-          </View>
-        );
-      })}
-      {hasMoreTasks ? (
-        <SolidButton
-          label={loadingMoreTasks ? 'Loading…' : 'Load more tasks'}
-          tone={tone.solid}
-          loading={loadingMoreTasks}
-          onPress={() => onLoadMoreTasks?.()}
-          height={40}
-        />
-      ) : null}
+          ) : null}
+        </>
+      )}
     </View>
   );
 };
@@ -2474,6 +2624,8 @@ const AnalyticsTab = ({
   nowUnitId,
   goTab,
   openLb,
+  subjectName,
+  insets,
 }: {
   tone: Tone;
   analytics?: CourseAnalytics;
@@ -2484,8 +2636,16 @@ const AnalyticsTab = ({
   nowUnitId: number | null;
   goTab: (k: TabKey) => void;
   openLb: () => void;
+  subjectName: string;
+  insets: EdgeInsets;
 }): JSX.Element => {
   const attendanceOn = useFeature('attendance');
+  // Topic analysis card only previews the top 6 (below) — "View all N topics" opens every
+  // topic in a sheet, matching web.
+  const [topicsOpen, setTopicsOpen] = useState(false);
+  // Time-spent chart tooltip — web shows the value on hover; mobile has no hover, so a tap
+  // on a segment shows/toggles the same info here instead.
+  const [timeTip, setTimeTip] = useState<{ i: number; catKey: string; hrs: number } | null>(null);
   if (analyticsLoading || !analytics) {
     return (
       <View style={styles.tabLoading}>
@@ -2770,6 +2930,16 @@ const AnalyticsTab = ({
             })}
           </View>
         )}
+        {topic_analysis.topics.length > 6 ? (
+          <View style={{ marginTop: 12 }}>
+            <GhostButton
+              label={`View all ${topic_analysis.total} topics`}
+              tone={tone}
+              trailingIcon={Icon.arrowRight}
+              onPress={() => setTopicsOpen(true)}
+            />
+          </View>
+        ) : null}
         {topic_analysis.weakest?.line ? (
           <Text style={styles.weakNote}>{topic_analysis.weakest.line}</Text>
         ) : null}
@@ -2847,25 +3017,58 @@ const AnalyticsTab = ({
         ) : (
           <>
             <View style={[styles.chart, { height: 58, marginBottom: 13, alignItems: 'flex-end' }]}>
-              {weeks.map((wk, i) => (
-                <View key={i} style={styles.chartCol}>
-                  <View style={styles.stackCol}>
-                    {timeCats.map((cat) => {
-                      const hrs = (wk[cat.k] ?? 0) as number;
-                      const hgt = (hrs / maxWeek) * 46;
-                      return hgt > 0 ? (
-                        <View key={cat.k} style={{ height: hgt, backgroundColor: cat.col }} />
-                      ) : null;
-                    })}
+              {weeks.map((wk, i) => {
+                // Daily buckets carry an ISO date ("2026-07-16") in `label`. The phone column is
+                // too narrow for the full display string, so the tick shows the DAY only ("16"),
+                // sliced from the ISO date — every day still gets a label and it fits without
+                // truncating. Every other granularity (weekly, …) shows the API's own
+                // human-readable `display` string ("13 Jul") instead of the raw period key
+                // (`label` alone is an ISO year+week code like "202629" — meaningless to a
+                // student; matches the web app's Time Spent chart labels).
+                const tickLabel = wk.label && wk.label.length === 10 ? wk.label.slice(8) : null;
+                const periodLabel = wk.display ?? wk.label ?? `${timeTick}${i + 1}`;
+                return (
+                  <View key={i} style={styles.chartCol}>
+                    {/* Web shows the value on hover; there's no hover on mobile, so a tap floats
+                        it right above that bar instead — same info, no layout shift. */}
+                    {timeTip?.i === i ? (
+                      <View style={styles.timeTipFloat} pointerEvents="none">
+                        <Text
+                          style={[
+                            styles.timeTipFloatText,
+                            { color: tone.ink, backgroundColor: tone.soft },
+                          ]}
+                        >
+                          {timeTip.hrs.toFixed(1)}h
+                        </Text>
+                      </View>
+                    ) : null}
+                    <View style={styles.stackCol}>
+                      {timeCats.map((cat) => {
+                        const hrs = (wk[cat.k] ?? 0) as number;
+                        const hgt = (hrs / maxWeek) * 46;
+                        if (hgt <= 0) return null;
+                        const active = timeTip?.i === i && timeTip.catKey === cat.k;
+                        return (
+                          <Touchable
+                            key={cat.k}
+                            accessibilityLabel={`${cat.l} ${hrs.toFixed(1)} hours on ${periodLabel}`}
+                            onPress={() => setTimeTip(active ? null : { i, catKey: cat.k, hrs })}
+                            style={{
+                              height: hgt,
+                              backgroundColor: cat.col,
+                              opacity: active ? 0.7 : 1,
+                            }}
+                          />
+                        );
+                      })}
+                    </View>
+                    <Text style={styles.chartTick} numberOfLines={1}>
+                      {tickLabel ?? periodLabel}
+                    </Text>
                   </View>
-                  <Text style={styles.chartTick} numberOfLines={1}>
-                    {/* Daily buckets carry an ISO date ("2026-07-16"). The phone column is too
-                        narrow for the full "07-16", so show the DAY only ("16") — every day still
-                        gets a label and it fits without truncating. Weekly → W1, W2, …. */}
-                    {wk.label && wk.label.length === 10 ? wk.label.slice(8) : `${timeTick}${i + 1}`}
-                  </Text>
-                </View>
-              ))}
+                );
+              })}
             </View>
             <View style={styles.splitLegend}>
               {timeCats.map((cat) => (
@@ -3005,6 +3208,18 @@ const AnalyticsTab = ({
           </View>
         </View>
       ) : null}
+      {topicsOpen ? (
+        <TopicsSheet
+          subjectName={subjectName}
+          topics={topic_analysis.topics}
+          studied={topic_analysis.studied}
+          notStarted={topic_analysis.not_started}
+          tone={tone}
+          insets={insets}
+          topicColor={topicColor}
+          onClose={() => setTopicsOpen(false)}
+        />
+      ) : null}
     </View>
   );
 };
@@ -3017,6 +3232,7 @@ const styles = StyleSheet.create({
   spread: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   tabPad: { paddingHorizontal: 14, paddingVertical: 14, paddingBottom: 30, gap: 14 },
   tabLoading: { alignItems: 'center', justifyContent: 'center', paddingVertical: 60 },
+  tabLoadingMore: { alignItems: 'center', justifyContent: 'center', paddingVertical: 16 },
   // hero
   hero: { paddingHorizontal: 14, paddingBottom: 14, overflow: 'hidden' },
   heroRow: { flexDirection: 'row', alignItems: 'center', gap: 11 },
@@ -3338,6 +3554,12 @@ const styles = StyleSheet.create({
   deckName: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 17 },
   deckCta: { fontSize: 11.5, fontFamily: FONTS.sansBold },
   // tasks
+  taskSearchWrap: {
+    backgroundColor: T.bg,
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    paddingBottom: 8,
+  },
   taskSearch: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -3521,9 +3743,27 @@ const styles = StyleSheet.create({
     marginBottom: 7,
   },
   chart: { flexDirection: 'row', alignItems: 'flex-end', gap: 7, height: 50 },
-  chartCol: { flex: 1, alignItems: 'center', gap: 4 },
+  chartCol: { flex: 1, alignItems: 'center', gap: 4, position: 'relative' },
   chartBar: { width: '100%', maxWidth: 26, borderTopLeftRadius: 4, borderTopRightRadius: 4 },
   chartTick: { fontSize: 8, fontFamily: FONTS.mono, color: T.mutedSoft },
+  // Floats just above the bar it belongs to — absolutely positioned so it never shifts the
+  // chart's own layout (a fixed row above the chart did, which is why this replaced it).
+  timeTipFloat: {
+    position: 'absolute',
+    bottom: 54,
+    left: -20,
+    right: -20,
+    alignItems: 'center',
+    zIndex: 5,
+  },
+  timeTipFloatText: {
+    fontSize: 9.5,
+    fontFamily: FONTS.monoBold,
+    paddingVertical: 2,
+    paddingHorizontal: 6,
+    borderRadius: 5,
+    overflow: 'hidden',
+  },
   weakNote: {
     marginTop: 12,
     fontSize: 11.5,

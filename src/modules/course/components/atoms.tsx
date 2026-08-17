@@ -285,12 +285,14 @@ export const GhostButton = ({
   onPress,
   tone,
   leadingIcon: Lead,
+  trailingIcon: Trail,
   height = 34,
 }: {
   label: string;
   onPress: () => void;
   tone: Tone;
   leadingIcon?: ComponentType<IconProps>;
+  trailingIcon?: ComponentType<IconProps>;
   height?: number;
 }): JSX.Element => (
   <Touchable
@@ -301,6 +303,7 @@ export const GhostButton = ({
     <View style={styles.row}>
       {Lead ? <Lead size={13} color={tone.ink} /> : null}
       <Text style={[styles.ghostLabel, { color: tone.ink }]}>{label}</Text>
+      {Trail ? <Trail size={13} color={tone.ink} /> : null}
     </View>
   </Touchable>
 );

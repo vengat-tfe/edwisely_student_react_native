@@ -342,6 +342,15 @@ const SubjectiveFlow = ({
   const [attachments, setAttachments] = useState<PickedFile[][]>(() =>
     exam.questions.map(() => []),
   );
+  // Previously-uploaded answer files (resume), now EDITABLE. Seeded from getSubjectiveTest's
+  // answer_url per question. On every per-question save this set is re-sent as `keepUrls` →
+  // the submit's `existing_s3_urls` field, so the backend keeps them and appends any new
+  // uploads (instead of replacing); dropping one here removes it from the server on the next
+  // save. Was previously rendered read-only — the reported bug was that resumed uploads could
+  // be neither removed nor replaced.
+  const [savedUrls, setSavedUrls] = useState<string[][]>(() =>
+    exam.questions.map((q) => q.savedFileUrls ?? []),
+  );
   // Which questions have actually been PERSISTED to the server (submitSubjectiveTestQuestion
   // succeeded) — drives the progress bar + palette "done" state. Typing alone must NOT
   // mark a question done; only a successful save does. Seeded from the resumed attempt
@@ -768,7 +777,7 @@ const SubjectiveFlow = ({
       setBulkAttachments((b) => [...b, file]);
     } else {
       // Count already-uploaded (saved) files toward the per-question limit too.
-      const savedCount = exam.questions[qi]?.savedFileUrls?.length ?? 0;
+      const savedCount = savedUrls[qi]?.length ?? 0;
       if (savedCount + (attachments[qi]?.length ?? 0) >= PERQ_MAX_FILES) {
         showToast(`You can attach up to ${PERQ_MAX_FILES} files per question.`);
         return;
@@ -933,6 +942,16 @@ const SubjectiveFlow = ({
     return true;
   };
 
+  // The `existing_s3_urls` argument for a per-question submit — the previously-uploaded files
+  // being retained (see the submit handoff). Tri-state so the backend does the right thing:
+  //  • Question that NEVER had server files (fresh) → undefined → field omitted → legacy replace
+  //    (the new uploads simply become the whole set; nothing to keep).
+  //  • Question that HAD server files (resume) → the retained set (from `savedUrls`) — which may
+  //    be [] after removing them all, sent present-empty to explicitly clear. This makes the
+  //    backend keep+append instead of silently replacing the earlier attachments.
+  const keepUrlsArg = (i: number): string[] | undefined =>
+    (exam.questions[i]?.savedFileUrls?.length ?? 0) > 0 ? (savedUrls[i] ?? []) : undefined;
+
   // Submit the CURRENT per-question answer (text as shown + any attachment), then run `after`
   // on success. `expired` (in-body 204) ends the attempt → receipt. On failure (e.g. the
   // similar-answer / conflict check) we alert and DON'T run `after`, so the student stays on
@@ -955,8 +974,11 @@ const SubjectiveFlow = ({
     // (→ the progress bar / "N submitted") stuck at the old count and skipping navigation.
     // That was the intermittent "0 submitted after a successful save". The awaited promise
     // always resolves for its own request, so the update is reliable.
+    // Files to KEEP for THIS question, sent as existing_s3_urls (see keepUrlsArg): undefined for
+    // a fresh question (legacy replace), else the retained set — [] to clear — for a resumed one.
+    const keepUrls = keepUrlsArg(savedIdx);
     void submitQuestion
-      .mutateAsync({ questionnaireId, questionId: q.id, answer, files })
+      .mutateAsync({ questionnaireId, questionId: q.id, answer, files, keepUrls })
       .then((res) => {
         if (res.expired) {
           goReceipt();
@@ -966,9 +988,7 @@ const SubjectiveFlow = ({
         // file → answered; all cleared → un-mark. So erasing an answer and saving removes the
         // palette/progress "answered" state instead of leaving it stuck.
         const answered =
-          answer.trim().length > 0 ||
-          files.length > 0 ||
-          (exam.questions[savedIdx]?.savedFileUrls?.length ?? 0) > 0;
+          answer.trim().length > 0 || files.length > 0 || (savedUrls[savedIdx]?.length ?? 0) > 0;
         setSaved((s) =>
           s[savedIdx] === answered ? s : s.map((v, i) => (i === savedIdx ? answered : v)),
         );
@@ -988,9 +1008,11 @@ const SubjectiveFlow = ({
   //  • Has text/attachment → save (marks answered).
   //  • Was answered but now CLEARED → save the empty answer so the server clears it and the
   //    question is un-marked (fixes "erased the answer but it's still marked answered").
+  //  • A previously-uploaded file was REMOVED → save, so the shrunken set reaches the server
+  //    (the save re-sends the kept files as keepUrls, dropping the removed one).
   //  • Untouched empty question → just move (saving empty would change nothing).
-  //  • Untouched question with only a server-side upload (resume) → just move, so an empty
-  //    re-submit doesn't wipe the uploaded file.
+  //  • Untouched question with only kept server-side uploads → just move; there's nothing to
+  //    change, and the kept files are safe (any save resends them, so they're no longer wiped).
   const leaveCurrentQuestion = (go: () => void): void => {
     const q = exam.questions[qi];
     const spent = currentQuestionSecs();
@@ -1000,8 +1022,13 @@ const SubjectiveFlow = ({
     if (q?.id && spent > 0) void ledger.report(q.id, spent);
     const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
     const wasSaved = saved[qi] ?? false;
-    const hasServerUpload = (exam.questions[qi]?.savedFileUrls?.length ?? 0) > 0;
-    if (hasInput || (wasSaved && !hasServerUpload)) saveCurrentQuestion(go);
+    const origSaved = exam.questions[qi]?.savedFileUrls?.length ?? 0;
+    const curSaved = savedUrls[qi]?.length ?? 0;
+    const savedRemoved = curSaved < origSaved;
+    // Was answered but is now completely empty (text cleared, no files) → save the empty answer
+    // so the server clears it.
+    const nowEmpty = !hasInput && curSaved === 0;
+    if (hasInput || savedRemoved || (wasSaved && nowEmpty)) saveCurrentQuestion(go);
     else go();
   };
 
@@ -1082,6 +1109,10 @@ const SubjectiveFlow = ({
     setFinalizing(true);
     const q = exam.questions[qi];
     const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
+    // A previously-uploaded file removed on this (current) question also needs persisting.
+    const origSaved = exam.questions[qi]?.savedFileUrls?.length ?? 0;
+    const curSaved = savedUrls[qi]?.length ?? 0;
+    const savedRemoved = curSaved < origSaved;
     if (q?.id) {
       // 1. Time spent FIRST — the backend's submit logic keys off updateSubjectiveTimespent.
       //    Through the ledger, so a failure is retried then queued; `report` never throws.
@@ -1091,11 +1122,11 @@ const SubjectiveFlow = ({
       // Drain anything still queued from earlier failures so faculty sees the real per-question
       // totals — the final submit is the last chance to heal them.
       await ledger.flush();
-      // 2. If the student typed/attached anything on this (current) question, run the
-      //    same Save & Next persist and AWAIT it, so the answer reaches faculty BEFORE
-      //    the final submit fires. A failed save still falls through to finalize so the
-      //    test never hangs on an expired timer / auto-submit.
-      if (hasInput) {
+      // 2. If the student typed/attached anything on this (current) question — or removed a
+      //    previously-uploaded file — run the same Save & Next persist and AWAIT it, so the
+      //    final set reaches faculty BEFORE the final submit fires. A failed save still falls
+      //    through to finalize so the test never hangs on an expired timer / auto-submit.
+      if (hasInput || savedRemoved) {
         const savedIdx = qi;
         try {
           const res = await submitQuestion.mutateAsync({
@@ -1103,12 +1134,19 @@ const SubjectiveFlow = ({
             questionId: q.id,
             answer: answers[qi] ?? '',
             files: attachments[qi] ?? [],
+            keepUrls: keepUrlsArg(qi),
           });
           if (res.expired) {
             goReceipt();
             return;
           }
-          setSaved((s) => (s[savedIdx] ? s : s.map((v, i) => (i === savedIdx ? true : v))));
+          const answered =
+            (answers[qi] ?? '').trim().length > 0 ||
+            (attachments[qi]?.length ?? 0) > 0 ||
+            curSaved > 0;
+          setSaved((s) =>
+            s[savedIdx] === answered ? s : s.map((v, i) => (i === savedIdx ? answered : v)),
+          );
         } catch (e) {
           // The per-question save failed — most importantly the backend's similar-answer /
           // conflict detection (400). For a MANUAL "Submit now" / "Review & submit" this must
@@ -1361,13 +1399,13 @@ const SubjectiveFlow = ({
   // "Answered" = typed text OR at least one attachment (freshly picked or already
   // uploaded on a resume). An upload with no text still counts as an answer.
   const ansCount = exam.questions.filter(
-    (q, i) =>
+    (_q, i) =>
       (answers[i] ?? '').trim().length > 0 ||
       (attachments[i]?.length ?? 0) > 0 ||
-      (q.savedFileUrls?.length ?? 0) > 0,
+      (savedUrls[i]?.length ?? 0) > 0,
   ).length;
   const fileCount = exam.questions.reduce(
-    (n, q, i) => n + (attachments[i]?.length ?? 0) + (q.savedFileUrls?.length ?? 0),
+    (n, _q, i) => n + (attachments[i]?.length ?? 0) + (savedUrls[i]?.length ?? 0),
     0,
   );
   // A question counts as completed once it's answered (text, attachment, or a
@@ -1876,8 +1914,8 @@ const SubjectiveFlow = ({
                 </Text>
                 {/* Already-uploaded files from a resumed attempt — view-only (on the server
                   already, so no delete); new files add on top and stay removable. */}
-                {(q.savedFileUrls ?? []).map((url, si) => (
-                  <View key={`saved-${si}`} style={styles.fileChip}>
+                {(savedUrls[qi] ?? []).map((url, si) => (
+                  <View key={`saved-${url}-${si}`} style={styles.fileChip}>
                     <Touchable
                       accessibilityLabel="View uploaded file"
                       onPress={() => openSavedFile(url)}
@@ -1891,9 +1929,19 @@ const SubjectiveFlow = ({
                         <Text style={styles.fileMeta}>Uploaded · tap to view</Text>
                       </View>
                     </Touchable>
-                    <View style={styles.uploadedTag}>
-                      <Text style={styles.uploadedTagText}>UPLOADED</Text>
-                    </View>
+                    {/* Removable on resume: dropping it here shrinks the set the next save sends,
+                      so the backend (replace semantics) drops it. Fixes the reported bug where a
+                      resumed upload could be neither removed nor replaced. */}
+                    <Touchable
+                      accessibilityLabel="Remove uploaded file"
+                      onPress={() =>
+                        setSavedUrls((s) =>
+                          s.map((arr, i) => (i === qi ? arr.filter((_, k) => k !== si) : arr)),
+                        )
+                      }
+                    >
+                      <Icon.x size={14} color={ST.successInk} />
+                    </Touchable>
                   </View>
                 ))}
                 {(attachments[qi] ?? []).map((file, fi) => (
@@ -1923,8 +1971,7 @@ const SubjectiveFlow = ({
                     </Touchable>
                   </View>
                 ))}
-                {(q.savedFileUrls?.length ?? 0) + (attachments[qi]?.length ?? 0) <
-                PERQ_MAX_FILES ? (
+                {(savedUrls[qi]?.length ?? 0) + (attachments[qi]?.length ?? 0) < PERQ_MAX_FILES ? (
                   <Touchable
                     accessibilityLabel="Attach a scan"
                     onPress={() => openAttach('perq')}
@@ -2766,19 +2813,6 @@ const styles = StyleSheet.create({
   fileChipMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 9 },
   fileName: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: ST.successInk },
   fileMeta: { fontSize: 11, color: ST.success },
-  // "UPLOADED" badge replacing the delete (X) on already-submitted files.
-  uploadedTag: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    backgroundColor: ST.successSoft,
-  },
-  uploadedTagText: {
-    fontFamily: FONTS.monoBold,
-    fontSize: 8.5,
-    letterSpacing: 0.4,
-    color: ST.successInk,
-  },
   dropzone: {
     borderWidth: 1.5,
     borderColor: T.line,

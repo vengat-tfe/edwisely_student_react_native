@@ -27,6 +27,10 @@ export type CourseStackParamList = {
     sectionName?: string;
     unitsCount?: number;
     topicsCount?: number;
+    /** Deep-link (from an ImproveLog `dest: 'course_study'`): land on this tab instead of
+     *  Overview, and — with `focusTopicCode` — open the Study unit holding that topic. */
+    initialTab?: 'overview' | 'study' | 'tasks' | 'practice' | 'grades';
+    focusTopicCode?: string;
   };
 };
 
@@ -490,8 +494,11 @@ export interface AnPracticeTrend {
 }
 
 export interface AnTimeWeek {
-  /** period label (the API key is `label`, e.g. "202628" = ISO year+week). */
+  /** period key (the API key is `label`, e.g. "202628" = ISO year+week) — not
+   *  human-readable; use `display` for anything shown to the student. */
   label: string;
+  /** human-readable period label for chart ticks, e.g. "13 Jul". */
+  display?: string;
   reading: number;
   practice: number;
   assignments: number;

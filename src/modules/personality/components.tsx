@@ -17,7 +17,7 @@ import Svg, {
 import { Touchable } from '@core/components';
 
 import { Icon } from './Icons';
-import { FONTS, T, type Tone } from './theme';
+import { FONTS, ST, T, type Tone } from './theme';
 import type { BigFiveTrait, TraitKey } from './types';
 
 /** Rounded card with a measured 135° gradient bg + the decorative rotated hexagon. */
@@ -219,10 +219,13 @@ export const TraitBar = ({
   trait,
   score,
   band,
+  delta,
 }: {
   trait: BigFiveTrait;
   score: number;
   band: string;
+  /** PER-010 — change vs the previous semester (null/undefined when there's no prior report). */
+  delta?: number | null;
 }): JSX.Element => {
   const tone: Tone = trait.tone;
   return (
@@ -236,6 +239,14 @@ export const TraitBar = ({
           <Text style={[styles.bandText, { color: tone.ink }]}>{band}</Text>
         </View>
         <Text style={styles.traitScore}>{score}</Text>
+        {/* PER-010 — increase/decrease vs the previous semester, matching web. Only shown when a
+            prior report exists and the value actually changed. */}
+        {typeof delta === 'number' && delta !== 0 ? (
+          <Text style={[styles.traitDelta, { color: delta > 0 ? ST.success : ST.danger }]}>
+            {delta > 0 ? '▲' : '▼'}
+            {Math.abs(delta)}
+          </Text>
+        ) : null}
       </View>
       <Bar value={score} color={tone.solid} height={7} />
     </View>
@@ -433,4 +444,5 @@ const styles = StyleSheet.create({
     minWidth: 34,
     textAlign: 'right',
   },
+  traitDelta: { fontFamily: FONTS.monoBold, fontSize: 11, minWidth: 30, textAlign: 'right' },
 });

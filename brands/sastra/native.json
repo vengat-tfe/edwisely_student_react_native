@@ -2,10 +2,14 @@
   "appName": "Sastra.ai Student",
   "slug": "sastra-student-v2",
   "scheme": "sastrastudent",
-  "ios": { "bundleIdentifier": "com.sastra.collegestudent", "buildNumber": "1", "version": "2.0" },
+  "ios": {
+    "bundleIdentifier": "com.sastra.collegestudent",
+    "buildNumber": "1",
+    "version": "2.0"
+  },
   "android": {
     "package": "sastra.collegestudent.edwisely.com",
-    "versionCode": 13,
+    "versionCode": 14,
     "version": "2.0"
   },
   "assets": {

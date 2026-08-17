@@ -9,7 +9,7 @@ import type { DiscussionsStackParamList } from './types';
 const Stack = createNativeStackNavigator<DiscussionsStackParamList>();
 
 export const DiscussionsNavigator = (): JSX.Element => (
-  <Stack.Navigator screenOptions={{ headerShown: false }}>
+  <Stack.Navigator screenOptions={{ headerShown: false, gestureEnabled: false }}>
     <Stack.Screen name="DiscussionsHome" component={DiscussionsScreen} />
     <Stack.Screen name="DiscussionThread" component={DiscussionThreadScreen} />
   </Stack.Navigator>

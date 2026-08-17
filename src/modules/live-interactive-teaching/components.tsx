@@ -552,15 +552,13 @@ export const LeaveLiveSheet = ({
   );
 };
 
-/* ── QR join — not enabled yet, shown as a disabled "coming soon" card. ── */
+/* ── QR join — tap the card to open the camera scanner (fires `onScan`). ── */
 const QR_ON = [
   0, 1, 2, 3, 4, 5, 6, 7, 11, 13, 14, 18, 20, 21, 24, 26, 28, 30, 33, 35, 36, 37, 38, 42, 44, 46,
   48,
 ];
-// `onScan` is intentionally unused: QR scanning is not available yet, so the card is inert.
-// Joining still works via the Enter-code path below.
-export const QrPlaceholder = (_props: { onScan: () => void }): JSX.Element => (
-  <View style={[styles.qrCard, { opacity: 0.5 }]}>
+export const QrPlaceholder = ({ onScan }: { onScan: () => void }): JSX.Element => (
+  <Touchable accessibilityLabel="Scan QR" onPress={onScan} style={styles.qrCard}>
     <View style={styles.qrGrid}>
       {Array.from({ length: 49 }).map((_, i) => {
         const on = QR_ON.includes(i) || i % 3 === 0;
@@ -578,9 +576,9 @@ export const QrPlaceholder = (_props: { onScan: () => void }): JSX.Element => (
       })}
     </View>
     <View style={styles.qrHint}>
-      <Text style={styles.qrHintText}>QR scan — coming soon</Text>
+      <Text style={styles.qrHintText}>Tap to scan QR</Text>
     </View>
-  </View>
+  </Touchable>
 );
 
 /* ── Join-by-code panel (shared by the generic join + cold survey/lesson entry) ── */

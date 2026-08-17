@@ -136,6 +136,10 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
   pausedRef.current = paused;
+  // Live countdown mirrored to a ref so the realtime `exam.paused` handler can read the current
+  // remaining time without a stale closure (used to decide whether to honour a pause).
+  const secsRef = useRef<number | null>(null);
+  secsRef.current = secs;
   // Live while the exam is running — gates the realtime subscriptions (they're released the
   // moment we start submitting, so a late exam.* event can't act on a finished test).
   const [live, setLive] = useState(true);
@@ -336,6 +340,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const lastReportRef = useRef<Map<string, number>>(new Map());
   reportRef.current = (rep) => {
     if (doneRef.current) return;
+    // While faculty-PAUSED, proctoring is fully suspended (see exam.paused): no proctor-API updates,
+    // so the student can background / switch / take a call without any of it being logged or counted.
+    if (pausedRef.current) return;
     const eventId = details?.proctorEventIds[rep.eventCode];
     if (eventId == null) return; // not in this test's catalog → not reportable
     // Throttle per event_code so a chatty detector can't flood the API.
@@ -390,7 +397,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const canReenter = details != null && details.attempts - Math.max(details.openedCount, 1) > 0;
   const tabRef = useRef<(v: ViolationType) => void>(() => {});
   tabRef.current = (type) => {
-    if (doneRef.current || awayRef.current) return;
+    if (doneRef.current || awayRef.current || pausedRef.current) return;
     // Grace window (Android): the kiosk-engage "Screen pinning" prompt briefly backgrounds the app
     // → a self-inflicted APP_BACKGROUNDED. Ignore it (on mount AND on each return, when the re-pin
     // prompt appears) so it can't burn a tab-switch and auto-submit. A GENUINE tab-switch outside
@@ -420,6 +427,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   };
   const onViolation = useCallback(
     (v: Violation) => {
+      // Faculty-PAUSED → proctoring suspended: ignore every violation (no log, no count, no report,
+      // no auto-submit) so the student can move around freely until the test resumes.
+      if (pausedRef.current) return;
       logger.info(
         `[SEB][objective] violation: ${v.type}${monitoredRef.current ? '' : ' (open-book → ignored)'}`,
       );
@@ -447,6 +457,10 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const [lockdownLost, setLockdownLost] = useState<LockdownLostReason | null>(null);
   const onLockdownLost = useCallback(
     (reason: LockdownLostReason) => {
+      // Faculty-PAUSED → proctoring suspended: don't block or log lockdown changes (the student is
+      // free to leave the pinned app etc.). If a lockdown is still lost after resume, the guard
+      // re-raises it on the next foreground/re-engage.
+      if (pausedRef.current) return;
       logger.info(
         `[SEB][objective] lockdown lost: ${reason}${reason === 'UNPINNED' ? ' (self-heals)' : ' → blocking'}`,
       );
@@ -476,6 +490,12 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   const [callActive, setCallActive] = useState(false);
   const onCallStateChange = useCallback((s: 'RINGING' | 'OFFHOOK' | 'IDLE') => {
     logger.info(`[SEB][objective] call state: ${s}${s === 'IDLE' ? ' → blur cleared' : ' → blur'}`);
+    // Faculty-PAUSED → proctoring suspended: the student may freely attend a call, so never blur
+    // (the pause overlay already covers the screen).
+    if (pausedRef.current) {
+      setCallActive(false);
+      return;
+    }
     setCallActive(s !== 'IDLE');
   }, []);
 
@@ -484,6 +504,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   // AND log it, like the kiosk lockdown-lost flow. Clears automatically once re-granted.
   const onPermLost = useCallback(
     (perm: ExamPermission) => {
+      // Faculty-PAUSED → proctoring suspended: don't report or log a permission change (the block
+      // overlay is also gated off while paused). Re-checked by the watchdog after resume.
+      if (pausedRef.current) return;
       // No dedicated catalog code → warningIssued (faculty still sees it; metadata carries which).
       reportRef.current({ action: 'warningIssued', eventCode: 'warningIssued' });
       appendObjProctorLog(
@@ -625,9 +648,15 @@ export const ObjectiveExamScreen = (): JSX.Element => {
             showToast(`Your faculty extended the test by ${Math.round(extra / 60)} min.`);
             break;
           }
-          case 'exam.paused':
-            setPaused(true);
+          case 'exam.paused': {
+            // Only HONOUR the pause when the test window still has more time left than the student's
+            // own remaining answering time — i.e. there's buffer to absorb the pause without pushing
+            // past the window close (`doe`). `(endtime − now) > remaining` → pause; otherwise ignore
+            // (the window is the binding constraint, so pausing would eat into the student's time).
+            const windowLeft = secondsUntil(doeRef.current);
+            if (secsRef.current != null && windowLeft > secsRef.current) setPaused(true);
             break;
+          }
           // Faculty moved the WINDOW's close time. Verified on device: the backend sends this as
           // its OWN event (the web handoff wrongly described it as exam.resumed + new_doe) and
           // the new deadline is in the payload — so re-cap locally, no REST read needed. Faculty
@@ -734,7 +763,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
   useEffect(() => {
     const parent = navigation.getParent();
     parent?.setOptions({ gestureEnabled: false });
-    return () => parent?.setOptions({ gestureEnabled: true });
+    // GC_015 — swipe-back is disabled app-wide, so leave the parent's gesture OFF on unmount
+    // (don't restore it to true).
+    return () => parent?.setOptions({ gestureEnabled: false });
   }, [navigation]);
 
   // Disarm the tab-switch grace for the initial kiosk-engage pin prompt on mount (Android). The
@@ -1342,7 +1373,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
             clears itself via onLockdownRestored once the guard sees it back in force.
             ⚠️ PLATFORM: Android can re-grant in-app (Device Admin dialog); iOS Guided Access
             is user-only, so there we can only instruct. */}
-        {lockdownLost ? (
+        {lockdownLost && !paused ? (
           <View style={styles.pauseOverlay}>
             <View style={styles.pauseCard}>
               <View style={[styles.pauseIcon, { backgroundColor: ST.dangerSoft }]}>
@@ -1367,8 +1398,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
           </View>
         ) : null}
 
-        {/* PHONE CALL active — blocking, no dismiss. Clears itself when the call ends (IDLE). */}
-        {callActive ? (
+        {/* PHONE CALL active — blocking, no dismiss. Clears itself when the call ends (IDLE).
+            Suppressed while faculty-paused (proctoring suspended → the pause overlay covers it). */}
+        {callActive && !paused ? (
           <View style={styles.pauseOverlay}>
             <View style={styles.pauseCard}>
               <View style={[styles.pauseIcon, { backgroundColor: ST.dangerSoft }]}>
@@ -1383,8 +1415,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
           </View>
         ) : null}
 
-        {/* REQUIRED PERMISSION revoked mid-test — blocking + re-grant, clears once restored. */}
-        {permWatch.lost ? (
+        {/* REQUIRED PERMISSION revoked mid-test — blocking + re-grant, clears once restored.
+            Suppressed while faculty-paused (proctoring suspended → the pause overlay covers it). */}
+        {permWatch.lost && !paused ? (
           <View style={styles.pauseOverlay}>
             <View style={styles.pauseCard}>
               <View style={[styles.pauseIcon, { backgroundColor: ST.dangerSoft }]}>
@@ -1410,7 +1443,8 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         {/* full-screen image viewer (above the sheets) */}
         {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
       </View>
-      <ViolationBanner />
+      {/* Faculty-PAUSED → proctoring suspended: hide the guard's warning banner too. */}
+      {paused ? null : <ViolationBanner />}
     </ExamSessionGuard>
   );
 };

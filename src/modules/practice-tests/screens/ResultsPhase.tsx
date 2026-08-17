@@ -33,6 +33,7 @@ import {
   DIFF_META,
   fmtDuration,
   fmtDurationShort,
+  fmtT,
   FONTS,
   inkOn,
   ST,
@@ -176,7 +177,7 @@ const OverviewTab = ({ a, tone }: { a: QuizAnalysis; tone: Tone }): JSX.Element 
         cells={[
           { v: `${o.correct}/${o.total}`, l: 'Correct' },
           { v: `${Math.round(o.accuracy)}%`, l: 'Accuracy' },
-          { v: fmtDurationShort(o.avg_time_per_question), l: 'Avg / Q' },
+          { v: fmtT(o.avg_time_per_question), l: 'Avg / Q' },
         ]}
       />
       <View style={styles.card}>
@@ -378,7 +379,7 @@ const TimeTab = ({ a, tone }: { a: QuizAnalysis; tone: Tone }): JSX.Element => {
         vSize={13.5}
         cells={[
           { v: fmtDurationShort(a.time.total), l: 'Total time' },
-          { v: fmtDurationShort(a.time.avg_per_question), l: 'Avg / Q' },
+          { v: fmtT(a.time.avg_per_question), l: 'Avg / Q' },
           { v: fmtDurationShort(a.time.fastest), l: 'Fastest' },
           { v: fmtDurationShort(a.time.slowest), l: 'Slowest' },
         ]}

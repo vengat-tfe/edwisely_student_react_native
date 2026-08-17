@@ -21,6 +21,7 @@ import {
   KeyboardEvents,
 } from 'react-native-keyboard-controller';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
@@ -40,6 +41,7 @@ import { MentionPickerSheet } from '../components/MentionPickerSheet';
 import { MessageActionSheet } from '../components/MessageActionSheet';
 import { MessageBubble } from '../components/MessageBubble';
 import { MessageContextMenu, type ContextAnchor } from '../components/MessageContextMenu';
+import { PinnedBar } from '../components/PinnedBar';
 import { ReadReceiptsSheet } from '../components/ReadReceiptsSheet';
 import { Icon } from '../Icons';
 import { dayKey, dayLabel, KIND_META, withinEditWindow } from '../constants';
@@ -65,9 +67,11 @@ import type {
   EvMessageEdited,
   EvMessageNew,
   EvReactionChanged,
+  EvRead,
   EvTyping,
   Member,
   Message,
+  MessagesPage,
   PickedFile,
   Reaction,
   SendMessageInput,
@@ -120,7 +124,7 @@ const applyRemote = (
 export const DiscussionThreadScreen = (): JSX.Element => {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
-  const navigation = useNavigation();
+  const navigation = useNavigation<NativeStackNavigationProp<DiscussionsStackParamList>>();
   const { params } = useRoute<RouteProp<DiscussionsStackParamList, 'DiscussionThread'>>();
   const { channelId, channelName } = params;
   const qc = useQueryClient();
@@ -150,8 +154,14 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   const [ready, setReady] = useState(false);
   const seededRef = useRef<number | null>(null);
   const seededAtRef = useRef(0);
-  // S9: locks each reply's nested/flow decision so pagination doesn't re-shuffle it.
-  const nestLockRef = useRef<Map<number, boolean>>(new Map());
+  // DSC_046: mirror the live array + paging flags into refs so the leave-snapshot effect
+  // (below) can persist them on unmount without re-subscribing on every message change.
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const hasMoreBeforeRef = useRef(hasMoreBefore);
+  hasMoreBeforeRef.current = hasMoreBefore;
+  const lastReadRef = useRef(lastReadId);
+  lastReadRef.current = lastReadId;
 
   // Composer state.
   const [draft, setDraft] = useState('');
@@ -173,8 +183,10 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   const [sheetId, setSheetId] = useState<number | null>(null);
   const [receiptsId, setReceiptsId] = useState<number | null>(null);
   const [previewAtt, setPreviewAtt] = useState<Attachment | null>(null);
-  // Which messages have their inline reply thread expanded.
-  const [expandedReplies, setExpandedReplies] = useState<Set<number>>(new Set());
+  // DSC_037: ref mirror so the realtime delete handler can check the currently-open
+  // preview without re-subscribing the room whenever the preview changes.
+  const previewAttRef = useRef(previewAtt);
+  previewAttRef.current = previewAtt;
   // Long-press context menu (Edit / Copy) anchored to the pressed bubble.
   const [ctxId, setCtxId] = useState<number | null>(null);
   const [ctxAnchor, setCtxAnchor] = useState<ContextAnchor | null>(null);
@@ -241,12 +253,27 @@ export const DiscussionThreadScreen = (): JSX.Element => {
 
   const markRead = useCallback(
     (upTo?: number): void => {
+      // Never mark an archived channel or a removed viewer read — markChannelRead is a
+      // write, blocked/pointless in a read-only channel (handoff §5). Skip the local
+      // badge clear too, so an archived channel's unread count isn't silently zeroed.
+      if (archived || removed) return;
       // Clear the list badge locally — the thread must NOT trigger a getChannels fetch.
       markChannelReadInList(qc, channelId);
       void discussionsApi.markChannelRead(channelId, upTo).catch(() => undefined);
     },
-    [channelId, qc],
+    [channelId, qc, archived, removed],
   );
+
+  // ── live read receipts (handoff §6) ─────────────────────────────────────────
+  // Per-reader high-water mark: the last message id already credited to each
+  // reader. Seeded from the snapshot's max id on (re)load, so replaying the socket
+  // never re-counts reads already baked into the fetched `read_by`. Reset on
+  // channel (re)open.
+  const readerHighWater = useRef<Record<number, number>>({});
+  const seedMaxIdRef = useRef(0);
+  // Armed when a channel's page first seeds; consumed once the detail query settles,
+  // so the on-open markChannelRead can check archived/removed BEFORE firing.
+  const markOnOpenRef = useRef(false);
 
   // Seed the live array from the fetched latest page. Reseed on a channel change OR when a
   // FRESHER page arrives (reopen refetch / realtime-gap refetch) — but never mid-session
@@ -278,24 +305,98 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     setLastReadId(initialQ.data.lastReadMessageId);
     seededRef.current = channelId;
     seededAtRef.current = initialQ.dataUpdatedAt;
+    // Re-baseline live read-receipt tracking to the freshly-fetched page: its
+    // `read_by` already reflects every read up to this max id, so only reads
+    // beyond it should increment live (handoff §6).
+    seedMaxIdRef.current = page.reduce((mx, m) => Math.max(mx, m.id), 0);
+    readerHighWater.current = {};
     wantEndRef.current = true;
     setReady(true);
-    if (newChannel) markRead();
-  }, [initialQ.data, initialQ.dataUpdatedAt, channelId, markRead]);
+    // Defer the on-open mark-read to the effect below — it must wait until channel
+    // detail has settled so an archived/removed channel is never marked read.
+    if (newChannel) markOnOpenRef.current = true;
+  }, [initialQ.data, initialQ.dataUpdatedAt, channelId]);
 
+  // On-open mark-read, deferred until the channel detail has SETTLED. Reads
+  // `archived`/`isRemoved` straight off the fresh query data (not the derived state,
+  // which updates a render later), so an archived channel or a removed viewer never
+  // calls markChannelRead (handoff §5). A failed detail (removed/403) → no data → skip.
   useEffect(() => {
-    if (detailQ.data) setArchived(detailQ.data.isArchived);
-  }, [detailQ.data]);
+    if (!markOnOpenRef.current || !ready || detailQ.isFetching) return;
+    markOnOpenRef.current = false;
+    const d = detailQ.data;
+    if (!d || d.isArchived || d.isRemoved) return;
+    markRead();
+  }, [ready, detailQ.isFetching, detailQ.data, markRead]);
 
-  // S9: forget locked nesting decisions when switching channels.
+  // Membership + archived state, driven by the channel-detail query. DSC_042/DSC_043: the
+  // decision is made ONLY once the fetch has SETTLED (`!isFetching`). Reacting to a stale
+  // cached 403/404 while a refetch is still in flight is what made the "you're no longer a
+  // member" banner appear randomly (DSC_042) or stick after being re-added (DSC_043). On a
+  // successful fetch you ARE a member → clear `removed` (keyed on `dataUpdatedAt` so it
+  // re-runs on every successful refetch, even when structural sharing keeps the same data
+  // ref on re-add); only a settled 403/404 marks you removed.
+  useEffect(() => {
+    if (detailQ.isFetching) return;
+    if (detailQ.isSuccess && detailQ.data) {
+      setArchived(detailQ.data.isArchived);
+      // Reads are OPEN for a removed member now (handoff §5): getChannelDetail
+      // succeeds instead of 403-ing, so the read-only lock is derived from the
+      // `is_removed` flag rather than an error. Opening an already-removed channel
+      // to browse history must NOT pop the removal dialog — pre-arm the "shown once"
+      // guard so only a LIVE removal (realtime `channel.removed` / a 403) alerts;
+      // the banner alone conveys the read-only state on a deliberate open.
+      if (detailQ.data.isRemoved) {
+        setRemoved(true);
+        removalAlertedRef.current = true;
+      } else {
+        setRemoved(false);
+      }
+      // NOTE: do NOT reset `removalAlertedRef` on the not-removed path. It's reset only
+      // on a channel switch (below). Resetting it on every successful fetch reopened the
+      // "show once" guard, so a remove→re-add→(stale 403) sequence fired the "Removed
+      // from Channel" alert twice.
+    } else if (
+      detailQ.error instanceof ApiError &&
+      (detailQ.error.kind === 'notFound' || detailQ.error.kind === 'forbidden')
+    ) {
+      setRemoved(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detailQ.isFetching, detailQ.isSuccess, detailQ.dataUpdatedAt, detailQ.error]);
+
+  // DSC_046: on leaving the channel, snapshot the latest messages into the query cache so
+  // re-entering paints them immediately. Without this the cached page predates anything
+  // sent/received this session, so the newest messages only appear once refetchOnMount
+  // lands — a visible "catch-up" delay. The always-refetch still reconciles in the
+  // background; this just makes the FIRST paint on re-entry complete.
+  useEffect(
+    () => () => {
+      const live = messagesRef.current.filter((m) => m.id > 0); // drop optimistic temp ids
+      if (live.length === 0) return;
+      const CAP = 50;
+      const truncated = live.length > CAP;
+      const page = truncated ? live.slice(-CAP) : live;
+      qc.setQueryData<MessagesPage>(discussionsKeys.messages(channelId), (prev) => ({
+        channelId,
+        messages: page,
+        hasMoreBefore: truncated || hasMoreBeforeRef.current || (prev?.hasMoreBefore ?? false),
+        lastReadMessageId: lastReadRef.current ?? prev?.lastReadMessageId ?? null,
+      }));
+    },
+    [channelId, qc],
+  );
+
   // S7: a fresh channel is not "removed" until proven otherwise; S10 resets too.
   useEffect(() => {
-    nestLockRef.current.clear();
     setRemoved(false);
     removalAlertedRef.current = false;
     setOlderError(false);
     setMentioned([]);
     setMentionOpen(false);
+    // Reset live read-receipt tracking (re-baselined once the new page seeds).
+    readerHighWater.current = {};
+    seedMaxIdRef.current = 0;
   }, [channelId]);
 
   // DISC_027: removal is signalled by whichever comes first — the realtime `channel.removed`
@@ -307,15 +408,9 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     showAlert(t('discussions.removedAlertBody'), undefined, t('discussions.removedAlertTitle'));
   }, [removed, t]);
 
-  // S7: getChannelDetail 404s / forbids once you're no longer a member — treat that
-  // as "removed" so the composer + per-message React/Reply are hidden and a banner
-  // is shown. (membership.changed refetches detail, so this fires right after.)
-  useEffect(() => {
-    const err = detailQ.error;
-    if (err instanceof ApiError && (err.kind === 'notFound' || err.kind === 'forbidden')) {
-      setRemoved(true);
-    }
-  }, [detailQ.error]);
+  // (Membership from getChannelDetail 403/404 is handled by the settled-state effect above —
+  // S7/DSC_042/DSC_043. membership.changed refetches detail, so re-add/removal both flow
+  // through that once the refetch resolves.)
 
   // ── realtime ROOM subscription ─────────────────────────────────────────────
   const onEvent = useCallback(
@@ -394,6 +489,13 @@ export const DiscussionThreadScreen = (): JSX.Element => {
         }
         case 'chat.message.deleted': {
           const p = e.payload as EvMessageDeleted;
+          // DSC_037: if the deleted message's attachment is the one currently open in the
+          // full-screen preview, close it — a removed image must not stay viewable.
+          const del = messagesRef.current.find((m) => m.id === p.message_id);
+          const openId = previewAttRef.current?.id;
+          if (del && openId != null && del.attachments.some((a) => a.id === openId)) {
+            setPreviewAtt(null);
+          }
           patch(p.message_id, (m) => ({
             ...m,
             isDeleted: true,
@@ -418,6 +520,26 @@ export const DiscussionThreadScreen = (): JSX.Element => {
             ...m,
             isPinned: p.is_pinned === 1 || p.is_pinned === true,
           }));
+          break;
+        }
+        case 'chat.read': {
+          // S — live read receipts (handoff §6). A reader advanced their last-read
+          // to `last_read_message_id`; credit each of OUR messages newly covered by
+          // that jump (id in (their previous high-water, last_read]). The per-reader
+          // high-water — seeded from the snapshot max — makes replays idempotent and
+          // keeps REST reads, already baked into `read_by`, from double-counting.
+          const p = e.payload as EvRead;
+          if (p.user_id === selfId) break; // your own read never bumps your read_by
+          const prev = readerHighWater.current[p.user_id] ?? seedMaxIdRef.current;
+          if (p.last_read_message_id <= prev) break;
+          setMessages((ms) =>
+            ms.map((m) => {
+              if (!m.isOwn || m.readBy == null || m.totalRecipients == null) return m;
+              if (m.id <= prev || m.id > p.last_read_message_id) return m;
+              return { ...m, readBy: Math.min(m.readBy + 1, m.totalRecipients) };
+            }),
+          );
+          readerHighWater.current[p.user_id] = p.last_read_message_id;
           break;
         }
         case 'chat.typing': {
@@ -800,6 +922,13 @@ export const DiscussionThreadScreen = (): JSX.Element => {
         cancelText: t('discussions.cancel'),
         destructive: true,
         onConfirm: () => {
+          // DSC_037: if this message's attachment is currently open in the full-screen
+          // preview, close it too — the message becomes a "deleted" tombstone, so its
+          // attachment must not stay viewable (mirrors the realtime-delete handler).
+          const openId = previewAttRef.current?.id;
+          if (openId != null && target.attachments.some((a) => a.id === openId)) {
+            setPreviewAtt(null);
+          }
           patch(target.id, (m) => ({
             ...m,
             isDeleted: true,
@@ -881,6 +1010,25 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   };
   useEffect(() => () => (flashTimer.current ? clearTimeout(flashTimer.current) : undefined), []);
 
+  // Pinned-bar source (handoff §Client): the channel's live pinned messages.
+  const pinned = useMemo(() => messages.filter((m) => m.isPinned && !m.isDeleted), [messages]);
+
+  // DSC_046 (Android): with the cache warmed on tap, the list can lay out its content WHILE
+  // the push transition is still running. Android drops a `scrollToEnd` issued against a
+  // ScrollView that isn't fully presented yet, so `onContentSizeChange`'s mid-transition
+  // scroll is lost and the thread stays stuck at the top (iOS honours it, so it's fine).
+  // `transitionEnd` (closing:false) fires exactly when the incoming push animation finishes
+  // — re-assert the bottom then. Still gated by `wantEndRef`, so a user who dragged up
+  // during the transition isn't yanked back down.
+  useEffect(() => {
+    const unsub = navigation.addListener('transitionEnd', (e) => {
+      if (!e.data.closing && wantEndRef.current) {
+        requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: false }));
+      }
+    });
+    return unsub;
+  }, [navigation]);
+
   // Open the React/emoji action sheet smoothly: if the keyboard is up (e.g. a reply
   // is in progress), close it FIRST and present the sheet only as it hides —
   // otherwise the sheet and the keyboard fight for the bottom of the screen and the
@@ -927,73 +1075,52 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     };
   }, []);
 
-  // Threaded view (prototype): a reply nests under its parent when that parent is a LOADED
-  // TOP-LEVEL message (1 level deep); nested replies are pulled OUT of the main flow and
-  // shown indented under the parent (expand/collapse). Anything else stays in the flow.
+  // DSC_038/039/040: replies are shown flat (WhatsApp / Faculty model) — every message
+  // stays in strict chronological order and a reply simply renders a quoted preview of its
+  // parent inside its own bubble (see MessageBubble). No nesting, no "N replies" thread, so
+  // faculty replies appear in-flow (039) and reactions show on reply-bearing messages (040).
+  // `byId` still backs the tap-to-jump from a quote to its parent.
   const byId = useMemo(() => {
     const m = new Map<number, Message>();
     for (const x of messages) m.set(x.id, x);
     return m;
   }, [messages]);
-  const isNested = useCallback(
-    (m: Message): boolean => {
-      // S9: decide once and lock it. A reply whose parent isn't loaded yet stays in
-      // the flow and stays there even after the parent paginates in — so replies
-      // don't suddenly jump under a parent (position churn). Normal threading (parent
-      // already loaded when the reply appears) is unaffected.
-      const cached = nestLockRef.current.get(m.id);
-      if (cached !== undefined) return cached;
-      const pid = m.replyTo?.id;
-      const parent = pid != null ? byId.get(pid) : undefined;
-      const nested = !!parent && parent.replyTo == null; // parent must itself be top-level
-      nestLockRef.current.set(m.id, nested);
-      return nested;
-    },
-    [byId],
-  );
-  const repliesByParent = useMemo(() => {
-    const map: Record<number, Message[]> = {};
-    for (const m of messages) if (isNested(m)) (map[m.replyTo!.id] ??= []).push(m);
-    return map;
-  }, [messages, isNested]);
-  const flowMessages = useMemo(() => messages.filter((m) => !isNested(m)), [messages, isNested]);
 
   // Long-press → anchor the Edit/Copy menu above the bubble when it sits low on screen,
   // below it otherwise (so the menu never opens off-screen).
-  const openContextMenu = useCallback((m: Message): void => {
-    Keyboard.dismiss();
-    // Edit + Delete are author-only within the 15-minute window (the backend enforces both).
-    const own = m.isOwn && !m.isDeleted && !m.isSystem && !m.pending && !m.failed;
-    const inWindow = withinEditWindow(m.createdAt);
-    const canEdit = own && inWindow;
-    const canDelete = own && inWindow;
-    const el = rowRefs.current[m.id];
-    if (!el) {
-      setCtxId(m.id);
-      setCtxAnchor({ y: Dimensions.get('window').height * 0.5, above: true, canEdit, canDelete });
-      return;
-    }
-    el.measureInWindow((_x, y, _w, h) => {
-      const screenH = Dimensions.get('window').height;
-      const above = y + h > screenH * 0.6;
-      setCtxId(m.id);
-      setCtxAnchor({ y: above ? y : y + h, above, canEdit, canDelete });
-    });
-  }, []);
+  const openContextMenu = useCallback(
+    (m: Message): void => {
+      Keyboard.dismiss();
+      // Edit + Delete are author-only within the 15-minute window (the backend enforces both).
+      // A read-only channel (archived, or the viewer was removed) blocks them in the UI too —
+      // the menu then offers only Copy (handoff §5); the composer is hidden, so there's no
+      // edit surface anyway.
+      const writable = !removed && !archived;
+      const own = m.isOwn && !m.isDeleted && !m.isSystem && !m.pending && !m.failed;
+      const inWindow = withinEditWindow(m.createdAt);
+      const canEdit = own && inWindow && writable;
+      const canDelete = own && inWindow && writable;
+      const el = rowRefs.current[m.id];
+      if (!el) {
+        setCtxId(m.id);
+        setCtxAnchor({ y: Dimensions.get('window').height * 0.5, above: true, canEdit, canDelete });
+        return;
+      }
+      el.measureInWindow((_x, y, _w, h) => {
+        const screenH = Dimensions.get('window').height;
+        const above = y + h > screenH * 0.6;
+        setCtxId(m.id);
+        setCtxAnchor({ y: above ? y : y + h, above, canEdit, canDelete });
+      });
+    },
+    [removed, archived],
+  );
 
   const ctxMessage = messages.find((m) => m.id === ctxId) ?? null;
   const closeContextMenu = (): void => {
     setCtxId(null);
     setCtxAnchor(null);
   };
-
-  const toggleReplies = (id: number): void =>
-    setExpandedReplies((s) => {
-      const next = new Set(s);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
 
   // ── derived header/display ────────────────────────────────────────────────────
   const detail = detailQ.data;
@@ -1006,6 +1133,10 @@ export const DiscussionThreadScreen = (): JSX.Element => {
       (initialQ.error.kind === 'forbidden' || initialQ.error.kind === 'notFound'));
   // Roster names drive "@Name" highlighting in bubbles (getMessages returns no mentions).
   const mentionNames = useMemo(() => (detail?.members ?? []).map((mem) => mem.name), [detail]);
+  // Issue A: the name a system line ("… removed EDWISELY214") should render as "You". Prefer
+  // the roster's own name (same source the backend builds system_payload.subjects from) so
+  // the match is exact; fall back to the profile name.
+  const systemSelfName = detail?.members.find((mem) => mem.userId === selfId)?.name ?? selfName;
   const kind = detail?.kind ?? 'course';
   const tone = toneOf(detail?.tone ?? 'orange');
   const KindIcon = KIND_META[kind].icon;
@@ -1029,53 +1160,52 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     return t('discussions.typingMany', { count: names.length });
   })();
 
-  // One message row — reused for top-level messages and (indented) for nested replies.
-  // `alignRight` mirrors a reply thread to the right when its parent is an own message.
-  const renderRow = (m: Message, nested: boolean, alignRight = false): JSX.Element => {
-    const replies = nested ? [] : (repliesByParent[m.id] ?? []);
-    return (
-      <View
-        key={m.clientMsgId ?? m.id}
-        ref={(el) => {
-          rowRefs.current[m.id] = el;
-        }}
-        onLayout={(e) => {
-          rowY.current[m.id] = e.nativeEvent.layout.y;
-        }}
-        style={flashId === m.id ? styles.flashRow : undefined}
-      >
-        {!nested && dividerId === m.id ? (
-          <View style={styles.divider}>
-            <View style={styles.dividerLine} />
-            <Text style={styles.dividerText}>{t('discussions.newMessages')}</Text>
-            <View style={styles.dividerLine} />
-          </View>
-        ) : null}
-        <View>
-          <MessageBubble
-            message={m}
-            replyCount={replies.length}
-            repliesExpanded={expandedReplies.has(m.id)}
-            mentionNames={mentionNames}
-            compact={nested}
-            compactAlignRight={alignRight}
-            onOpenActions={() => openActionsFor(m.id)}
-            onToggleReaction={(emoji) => toggleReaction(m, emoji)}
-            onReply={() => beginReply(m)}
-            onToggleReplies={() => toggleReplies(m.id)}
-            onLongPress={() => openContextMenu(m)}
-            onOpenAttachment={setPreviewAtt}
-            onOpenReceipts={() => setReceiptsId(m.id)}
-            onPressReplyRef={
-              m.replyTo && byId.has(m.replyTo.id) ? () => scrollToMessage(m.replyTo!.id) : undefined
-            }
-            onRetry={m.failed ? () => retrySend(m) : undefined}
-            locked={removed}
-          />
+  // One message row — every message renders the same way (flat, chronological). A reply
+  // shows its parent as a quoted preview inside its bubble (DSC_038/039/040).
+  const renderRow = (m: Message): JSX.Element => (
+    <View
+      key={m.clientMsgId ?? m.id}
+      ref={(el) => {
+        rowRefs.current[m.id] = el;
+      }}
+      onLayout={(e) => {
+        rowY.current[m.id] = e.nativeEvent.layout.y;
+      }}
+      style={flashId === m.id ? styles.flashRow : undefined}
+    >
+      {dividerId === m.id ? (
+        <View style={styles.divider}>
+          <View style={styles.dividerLine} />
+          <Text style={styles.dividerText}>{t('discussions.newMessages')}</Text>
+          <View style={styles.dividerLine} />
         </View>
+      ) : null}
+      <View>
+        <MessageBubble
+          message={m}
+          mentionNames={mentionNames}
+          selfName={systemSelfName}
+          onOpenActions={() => openActionsFor(m.id)}
+          // Tapping a reaction chip toggles it — a write, so it's a no-op in a
+          // read-only channel (archived / removed) (handoff §5).
+          onToggleReaction={
+            removed || archived ? () => undefined : (emoji) => toggleReaction(m, emoji)
+          }
+          onReply={() => beginReply(m)}
+          onLongPress={() => openContextMenu(m)}
+          onOpenAttachment={setPreviewAtt}
+          onOpenReceipts={() => setReceiptsId(m.id)}
+          onPressReplyRef={
+            m.replyTo && byId.has(m.replyTo.id) ? () => scrollToMessage(m.replyTo!.id) : undefined
+          }
+          onRetry={m.failed ? () => retrySend(m) : undefined}
+          // Read-only when archived OR the viewer was removed: hides the React/Reply
+          // action row and disables swipe-to-reply (handoff §5).
+          locked={removed || archived}
+        />
       </View>
-    );
-  };
+    </View>
+  );
 
   return (
     <View style={styles.screen}>
@@ -1108,6 +1238,10 @@ export const DiscussionThreadScreen = (): JSX.Element => {
             <Icon.info size={18} color={T.muted} />
           </Touchable>
         </View>
+
+        {/* Pinned bar — read-only strip that jumps to the pinned message on tap.
+            Renders null when nothing is pinned (handoff §Client). */}
+        <PinnedBar pinned={pinned} onJump={scrollToMessage} />
 
         {!ready && !initialQ.isError ? (
           <View style={styles.center}>
@@ -1191,12 +1325,10 @@ export const DiscussionThreadScreen = (): JSX.Element => {
               </View>
             ) : null}
 
-            {flowMessages.map((m, i) => {
+            {messages.map((m, i) => {
               // Day divider whenever the calendar day changes (client-computed from created_at).
-              const prev = i > 0 ? flowMessages[i - 1] : null;
+              const prev = i > 0 ? messages[i - 1] : null;
               const showDay = !prev || dayKey(m.createdAt) !== dayKey(prev.createdAt);
-              const replies = repliesByParent[m.id] ?? [];
-              const expanded = expandedReplies.has(m.id);
               return (
                 <Fragment key={m.clientMsgId ?? m.id}>
                   {showDay ? (
@@ -1206,12 +1338,7 @@ export const DiscussionThreadScreen = (): JSX.Element => {
                       <View style={styles.dayLine} />
                     </View>
                   ) : null}
-                  {renderRow(m, false)}
-                  {expanded && replies.length > 0 ? (
-                    <View style={m.isOwn ? styles.replyThreadRight : styles.replyThread}>
-                      {replies.map((r) => renderRow(r, true, m.isOwn))}
-                    </View>
-                  ) : null}
+                  {renderRow(m)}
                 </Fragment>
               );
             })}
@@ -1495,24 +1622,6 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     marginHorizontal: -6,
     paddingHorizontal: 6,
-  },
-  // The whole reply thread shares ONE continuous rail + indent (prototype reply style):
-  // left rail under an incoming parent, right rail (mirrored) under an own parent.
-  replyThread: {
-    marginLeft: 20,
-    paddingLeft: 12,
-    borderLeftWidth: 2,
-    borderLeftColor: T.lineSoft,
-    gap: 12,
-    marginTop: 2,
-  },
-  replyThreadRight: {
-    marginRight: 20,
-    paddingRight: 12,
-    borderRightWidth: 2,
-    borderRightColor: T.lineSoft,
-    gap: 12,
-    marginTop: 2,
   },
   olderRow: { alignItems: 'center', paddingVertical: 6 },
   olderBtn: {

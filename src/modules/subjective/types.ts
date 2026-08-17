@@ -21,8 +21,9 @@ export interface Question {
   /** Previously-submitted text answer (resume) — from getSubjectiveTest.answer. */
   savedAnswer?: string;
   /** Previously-uploaded answer file URLs (resume) — from getSubjectiveTest.answer_url.
-   *  Shown READ-ONLY on the test screen (already on the server, can't be deleted);
-   *  newly picked files add on top and stay deletable. */
+   *  Seeds the EDITABLE `savedUrls` state on the test screen: shown as removable chips, and
+   *  re-sent on each per-question save as the submit's `existing_s3_urls` (the backend keeps
+   *  them and appends new uploads), so a resumed upload can be removed or replaced. */
   savedFileUrls?: string[];
 }
 
@@ -351,7 +352,9 @@ export interface ResultQuestion {
   topic: string;
   question: string;
   answer: string;
-  answerUrl: string | null;
+  /** Student's uploaded answer file URLs. The backend joins multiple files with a backslash run
+   *  in one column, so this is a split list (empty when none). */
+  answerUrls: string[];
   marks: number;
   /** null = not graded yet. */
   score: number | null;

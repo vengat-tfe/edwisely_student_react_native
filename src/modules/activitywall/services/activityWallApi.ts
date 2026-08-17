@@ -56,6 +56,8 @@ interface RawActivity {
   results_released?: boolean;
   seen_results?: boolean;
   faculty_name?: string | null;
+  // Case Study (feature 34): false while the faculty is still forming groups for an ongoing case.
+  all_groups_allocated?: boolean;
   // Announcement (feature 26) fields.
   description?: string | null;
   priority?: number | string | null;
@@ -159,9 +161,12 @@ const map = (a: RawActivity): FacultyItem => {
     buttonPhase,
     action,
     priority: a.priority ?? null,
-    isRead: !!a.is_read,
+    // Announcement (feature 26) read status is tracked in `seen_results` (the backend's canonical
+    // read flag for notifications), not the generic `is_read`. Other features don't use isRead.
+    isRead: a.feature_id === 26 ? !!a.seen_results : !!a.is_read,
     description: a.description ?? '',
     attachments: (a.attachments ?? []).filter((f) => f && f.url),
+    allGroupsAllocated: a.all_groups_allocated !== false, // default true for non-case-study feeds
   };
 };
 

@@ -37,8 +37,10 @@ export const useCodingAssessmentDetail = (id: string) =>
     // getTestDetails counts toward the student's attempt limit server-side, so those
     // screens re-mounting the same query must NOT silently refire it. Instructions is
     // the only screen that deliberately refreshes this query — via an explicit
-    // `invalidateQueries` on focus (see CodingAssessmentInstructionsScreen), not this
-    // staleTime — so every genuine re-entry from Activity Wall still gets fresh data.
+    // `invalidateQueries` on focus, gated on the CACHE already holding data for this id
+    // (see CodingAssessmentInstructionsScreen), not this staleTime — so a genuine
+    // first-ever visit never double-calls getTestDetails, but every re-entry from
+    // Activity Wall (e.g. after a faculty duration/end-time change) gets fresh data.
     staleTime: Infinity,
   });
 

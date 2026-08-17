@@ -23,7 +23,10 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
+import { useRealtimeSubscription } from '@core/realtime';
 import { hideLoader, logger, showConfirm, showLoader, showToast } from '@core/utils';
+import { selectAuthProfile } from '@modules/auth';
+import { useAppSelector } from '@store/hooks';
 
 import {
   Bar,
@@ -40,6 +43,7 @@ import {
   useGradeQuestion,
   useSubmitCuriosity,
 } from '../hooks/useStuCuriosityAssessment';
+import { stuCuriosityAssessmentApi } from '../services/stuCuriosityAssessmentApi';
 import { Icon } from '../Icons';
 import { FONTS, PRIMARY, ST, T } from '../theme';
 import type {
@@ -50,6 +54,13 @@ import type {
 
 type Nav = NativeStackNavigationProp<StuCuriosityAssessmentStackParamList, 'Assessment'>;
 type Route = RouteProp<StuCuriosityAssessmentStackParamList, 'Assessment'>;
+
+/** Which 409s from gradeCuriosityQuestion mean the ASSESSMENT IS OVER (leave) rather than
+ *  just "no more questions allowed" (stay, so the student can still submit). Per the handoff's
+ *  409 table the three messages are "This assessment is closed." / "You have already
+ *  submitted." / "You have reached the question limit for this assessment." — only the first
+ *  two end the attempt. */
+const ASSESSMENT_OVER_409 = /clos(ed|ing)|already submitted/i;
 
 const fmtClock = (totalSec: number): string =>
   `${String(Math.floor(totalSec / 60)).padStart(2, '0')}:${String(totalSec % 60).padStart(2, '0')}`;
@@ -90,6 +101,8 @@ export const AssessmentScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Route>();
   const insets = useSafeAreaInsets();
+  // Needed to tell whether an `exam.student_removed` broadcast names US (shared channel).
+  const myUserId = useAppSelector(selectAuthProfile)?.user_id;
   const { data, isError, error } = useCuriosityAttemptLive(params.assessmentId);
   const gradeQuestion = useGradeQuestion();
   const submitCuriosity = useSubmitCuriosity();
@@ -159,6 +172,49 @@ export const AssessmentScreen = (): JSX.Element => {
     }
   }, [asked.length]);
 
+  // ── Removed by faculty mid-attempt ───────────────────────────────────────
+  // Leave the attempt immediately with the server's own wording. Deliberately does NOT
+  // submit: the student is no longer assigned, so submitCuriosity would just 403 again.
+  // `finishedRef` is set so the countdown's auto-submit can't fire on the way out.
+  const removedRef = useRef(false);
+  const exitRemoved = useCallback(
+    // `silent` = the caller's own error path already surfaces this message (the submit
+    // mutation isn't meta:silent, so the GLOBAL popup shows it) — toasting too would
+    // double-message the same sentence.
+    (message: string, opts?: { silent?: boolean }): void => {
+      // Guarded ONLY on removedRef — `finish()` sets finishedRef before its request, so a 403
+      // coming back from that very submit must still be able to exit through here.
+      if (removedRef.current) return;
+      removedRef.current = true;
+      finishedRef.current = true;
+      if (!opts?.silent) showToast(message);
+      navigation.getParent()?.goBack();
+    },
+    [navigation],
+  );
+
+  // ── Faculty ended the assessment ─────────────────────────────────────────
+  // Unlike a removal, the student IS still assigned, so their work is finalized first with
+  // `reason: 'flag'` — the API's own auto-submit reason (matches what the web client sends
+  // after an endTest). Fire-and-forget on the raw api (NOT the mutation) so a failure can't
+  // raise the global error popup over the Activity Wall we're already leaving for.
+  const closedRef = useRef(false);
+  const exitClosed = useCallback(
+    (message: string): void => {
+      if (closedRef.current || removedRef.current) return;
+      closedRef.current = true;
+      finishedRef.current = true; // stops the countdown's auto-submit path
+      if (data) {
+        void stuCuriosityAssessmentApi.submitCuriosity(data.id, 'flag').catch(() => {});
+      }
+      showToast(message);
+      // Back to Activity Wall — the assessment is over, so there's nothing to acknowledge on
+      // a Submitted screen (the student didn't choose to submit).
+      navigation.getParent()?.goBack();
+    },
+    [data, navigation],
+  );
+
   const finish = (reason: 'time' | 'ended'): void => {
     if (finishedRef.current || !data) return;
     finishedRef.current = true;
@@ -183,10 +239,25 @@ export const AssessmentScreen = (): JSX.Element => {
             reason,
           });
         },
-        // A real submit can genuinely fail (network/server) — let the student retry
-        // instead of getting stuck (finishedRef would otherwise block every retry).
-        // The global error popup shows the server message (no meta:silent here).
-        onError: () => {
+        onError: (error) => {
+          // 403 = the faculty removed this student mid-attempt. Retrying can never succeed,
+          // so leave the assessment instead of showing "Something went wrong. You are not
+          // assigned to this assessment." over a screen that stays fully usable — which
+          // previously needed a force-close of the app to clear.
+          if (error.status === 403) {
+            // silent: this mutation is NOT meta:silent, so the global popup already shows
+            // the server's message — we only need to leave the assessment.
+            exitRemoved(
+              typeof error.details === 'string'
+                ? error.details
+                : 'You are not assigned to this assessment.',
+              { silent: true },
+            );
+            return;
+          }
+          // A real submit can genuinely fail (network/server) — let the student retry
+          // instead of getting stuck (finishedRef would otherwise block every retry).
+          // The global error popup shows the server message (no meta:silent here).
           finishedRef.current = false;
         },
         onSettled: () => {
@@ -216,6 +287,37 @@ export const AssessmentScreen = (): JSX.Element => {
       setShowTimeWarning(true);
     }
   }, [sec]);
+
+  // Faculty's removeStudentFromOngoingTest publishes on the assessment's ACTIVITY channel
+  // (its response returns `realtime_channel: "curiosity:{env}.{college}.activity.{id}"`,
+  // which is exactly this intent). Without this the student kept reading and answering until
+  // a grade call happened to 403 — the reported bug.
+  //
+  // This channel is a shared room, so `student_ids` must be checked against our own user id.
+  // Same broadcast convention as the objective exam: an absent/empty list means EVERYONE.
+  useRealtimeSubscription<{ student_ids?: number[] }>(
+    { featureId: 44, scope: 'activity', activityId: Number(params.assessmentId) },
+    {
+      onEvent: (e) => {
+        switch (e.type) {
+          // Faculty pressed End (common/assessment/endTest, which returns this very channel
+          // as `realtime_channel`). Everyone in the room is done — finalize and leave.
+          case 'exam.ended':
+          case 'exam.force_submit':
+            exitClosed('This assessment has closed.');
+            break;
+          case 'exam.student_removed': {
+            const ids = e.payload?.student_ids;
+            const mine = !ids || ids.length === 0 || (myUserId != null && ids.includes(myUserId));
+            if (mine) exitRemoved('You are not assigned to this assessment.');
+            break;
+          }
+          default:
+            break; // monitor.* / faculty-grid signals → ignore
+        }
+      },
+    },
+  );
 
   // ── Proctoring (exam-guard / "SEB") ──────────────────────────────────────
   // Same wiring as assessments/screens/ObjectiveExamScreen: <ExamSessionGuard> engages
@@ -404,8 +506,23 @@ export const AssessmentScreen = (): JSX.Element => {
         },
         onError: (error) => {
           const message = typeof error.details === 'string' ? error.details : null;
-          if (error.status === 409) {
-            // Question limit reached / assessment closed / already submitted — stop input.
+          if (error.status === 403) {
+            // No longer assigned — the faculty removed this student. Leave the attempt with
+            // the server's message instead of stranding them on a dead assessment behind an
+            // inline error. This is the REST backstop for the realtime handler above (it
+            // covers a missed/undelivered event).
+            exitRemoved(message ?? 'You are not assigned to this assessment.');
+          } else if (error.status === 409 && ASSESSMENT_OVER_409.test(message ?? '')) {
+            // The assessment itself is over (faculty ended it / already submitted) — REST
+            // backstop for the realtime handler above, covering a missed event. Leave, so the
+            // student isn't left staring at a live timer on a dead assessment.
+            // NOTE: matched on the message because 409 also covers "You have reached the
+            // question limit", which must NOT exit — that student still has work to submit
+            // (see the handoff's 409 table). A message we don't recognise falls through to
+            // the stop-input banner below, which is the safe default.
+            exitClosed(message ?? 'This assessment has closed.');
+          } else if (error.status === 409) {
+            // Question limit reached — stop input but keep them here so they can submit.
             setClosed(true);
             setQuestionError(message ?? 'This assessment is closed.');
           } else {

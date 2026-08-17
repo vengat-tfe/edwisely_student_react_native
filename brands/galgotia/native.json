@@ -1,12 +1,16 @@
 {
-  "appName": "Galgotia.ai Student",
+  "appName": "Galgotias.ai Student",
   "slug": "galgotia-student-v2",
   "scheme": "galgotiastudent",
-  "ios": { "bundleIdentifier": "com.sastra.collegestudent", "buildNumber": "1", "version": "1.0" },
-  "android": {
-    "package": "sastra.collegestudent.edwisely.com",
-    "versionCode": 1,
+  "ios": {
+    "bundleIdentifier": "com.edwisely.galgotias.collegestudent",
+    "buildNumber": "1",
     "version": "1.0"
+  },
+  "android": {
+    "package": "gait.collegestudent.edwisely.com",
+    "versionCode": 4,
+    "version": "2.0"
   },
   "assets": {
     "icon": "./assets/icon.png",

@@ -36,9 +36,19 @@ export interface FindingBlock {
   items: string[];
 }
 
+/** One labelled contribution dimension (web "Your contribution" / "Key contributions"). */
+export interface ContributionDim {
+  label: string;
+  value: number;
+}
+
 export interface CaseReport {
   individualScore: number;
   dimensions: number[]; // [participation, reasoning, roleFidelity, coverage]
+  // IOS_009: labelled contribution dimensions from key_contributions (Participation Frequency /
+  // Content Quality / Role Effectiveness / Collaboration Skills) — the web "Your contribution".
+  contribution?: ContributionDim[];
+  contentQuality?: number; // the "Content Quality: N" hero badge value
   strengths: string[];
   improve: string[];
   rubric: RubricRow[];
@@ -49,6 +59,10 @@ export interface CaseReport {
     improve: string[];
     rubric: RubricRow[];
     contributions: Record<string, number[]>;
+    // IOS_009: category labels for the per-member contribution arrays above, and the group
+    // "Key findings" blocks (Solution Highlights / Discussion Quality / Case Completion).
+    contributionLabels: string[];
+    findings?: FindingBlock[];
   };
 }
 

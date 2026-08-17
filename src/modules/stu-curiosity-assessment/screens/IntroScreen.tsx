@@ -23,6 +23,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
+import { env } from '@core/config/env';
 import { logger, showToast } from '@core/utils';
 
 import { Eyebrow, HeroBackground, cardStyle } from '../components';
@@ -130,6 +131,15 @@ export const IntroScreen = (): JSX.Element => {
   // legitimately ask for Device Admin (EXAM_GUARD.md §8).
   const start = (): void => {
     if (!agreed || preflightChecking) return;
+    // ⚠️ ENV: pre-flight is skipped entirely on staging (APP_ENV=staging) so QA/testing can run
+    // this module on an emulator — the library's EMULATOR_DETECTED / no-secure-lock / Device
+    // Admin failures otherwise block entry outright on every emulator, staging or not. Real
+    // devices are unaffected either way. Production always runs the full check below — this
+    // branch must never widen to include it. Mirrors the coding-assessment gate.
+    if (env.appEnv !== 'production') {
+      enterAssessment();
+      return;
+    }
     setPreflightChecking(true);
     void runPreFlightCheck()
       .then(async (result) => {

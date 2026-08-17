@@ -74,6 +74,13 @@ export interface ProblemResult {
   mode: 'run' | 'submit' | 'custom';
   ran?: TestCaseOutcome[];
   custom?: CustomResult;
+  /** The REAL judge0 verdict — "Accepted" · "Wrong Answer" · "Compilation Error" ·
+   *  "Runtime Error" · "Time Limit Exceeded" … Without this the UI could only derive a
+   *  generic passed/total label and every failure looked the same. */
+  verdict?: string;
+  /** Compiler/runtime output for a failed run (judge0 `result.system_error`). This is the
+   *  only place a student can see WHY their code didn't compile. */
+  errorMessage?: string;
 }
 
 export interface SubmissionRecord {
@@ -81,8 +88,12 @@ export interface SubmissionRecord {
   lang: Language;
   passed: number;
   total: number;
-  runtimeMs: number;
-  memMb: number;
+  /** Real judge0 verdict for this attempt (see ProblemResult.verdict). */
+  verdict?: string;
+  /** Judge0 doesn't report runtime/memory — undefined means "not measured" (shown as a
+   *  shorter meta line), NOT zero. */
+  runtimeMs?: number;
+  memMb?: number;
   code: string;
 }
 

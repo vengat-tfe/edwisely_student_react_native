@@ -7,7 +7,7 @@ const Stack = createNativeStackNavigator<ProfileStackParamList>();
 
 export const ProfileNavigator = (): JSX.Element => (
   // Full-screen flow (no native header — the screen draws its own hero).
-  <Stack.Navigator screenOptions={{ headerShown: false }}>
+  <Stack.Navigator screenOptions={{ headerShown: false, gestureEnabled: false }}>
     <Stack.Screen name="ProfileHome" component={ProfileScreen} />
   </Stack.Navigator>
 );

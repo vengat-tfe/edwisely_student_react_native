@@ -15,6 +15,8 @@ import type {
   SubjectiveResult,
 } from '../types';
 
+import { toUrlList } from './exam';
+
 /** Split a multiline faculty string into bullet lines (empty → []). */
 const toLines = (s?: string): string[] =>
   (s ?? '')
@@ -57,7 +59,7 @@ const toResultQuestion = (q: ApiResultQuestion, sectionName: string): ResultQues
   topic: sectionName,
   question: q.question ?? '',
   answer: q.questionnaire_answer ?? '',
-  answerUrl: q.questionnaire_answer_url ?? null,
+  answerUrls: toUrlList(q.questionnaire_answer_url),
   marks: q.total_marks ?? 0,
   score: q.marks_scored ?? null,
   feedback: q.faculty_comments ?? '',

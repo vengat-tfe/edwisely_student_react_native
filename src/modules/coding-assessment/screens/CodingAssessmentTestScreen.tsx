@@ -32,18 +32,19 @@ import { useSelector } from 'react-redux';
 import { EmptyState, Loader, Screen, Touchable, type FacultyEndedVariant } from '@core/components';
 import { useTranslation } from '@core/i18n';
 import { useRealtimeSubscription } from '@core/realtime';
-import { showToast } from '@core/utils';
+import { logger, showToast } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { Icon } from '../components/icons';
 import { codingAssessmentKeys, useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
 import {
-  COMPILER_IDS,
+  JUDGE0_LANGUAGES,
   codingAssessmentApi,
   mapSubmitResult,
   type TestSubmissionType,
 } from '../services/codingAssessmentApi';
+import { runCodeAndAwaitResult } from '../services/judge0Execution';
 import {
   addSubmission,
   clearSession,
@@ -52,7 +53,6 @@ import {
   setCode,
   setCustomInput,
   setLang,
-  setRemainingSecs,
   setResult,
   setRunning,
   tick,
@@ -648,8 +648,16 @@ const TestResultSection = ({
       {!session.runningMode && r && (
         <>
           <Text style={[resStyles.passedNote, { marginTop: 4 }]}>
+            {r.verdict ? `${r.verdict} · ` : ''}
             {passed} passed · {total - passed} failed
           </Text>
+          {/* Compiler / runtime output. Without this a compile error showed as a bare
+              "0 passed · N failed" with no way to see what was actually wrong. */}
+          {r.errorMessage ? (
+            <ScrollView horizontal style={resStyles.errorBox}>
+              <Text style={resStyles.errorText}>{r.errorMessage.trim()}</Text>
+            </ScrollView>
+          ) : null}
           {r.submitted && r.runtimeMs != null && (
             <View style={resStyles.metaRow}>
               <View>
@@ -797,11 +805,14 @@ const ResultPane = ({
                 // "Accepted" requires tests to have actually run — a 0/0 submission
                 // (gibberish that evaluated no cases) must NOT read as passed (SGC-11).
                 const ok = sub.total > 0 && sub.passed === sub.total;
-                const subLabel = ok
-                  ? 'Accepted'
-                  : sub.passed > 0
-                    ? 'Partially correct'
-                    : 'Not accepted';
+                // Prefer judge0's REAL verdict ("Wrong Answer" / "Compilation Error" /
+                // "Runtime Error" / "Time Limit Exceeded" …). Every failure used to collapse
+                // into a flat "Not accepted", which is why the history looked like it only
+                // ever recorded Accepted attempts. Fall back to the derived label for older
+                // records saved before the verdict was captured.
+                const subLabel =
+                  sub.verdict ||
+                  (ok ? 'Accepted' : sub.passed > 0 ? 'Partially correct' : 'Not accepted');
                 const open = openSubId === sub.id;
                 return (
                   <View key={sub.id} style={[resStyles.subCard, open && resStyles.subCardOpen]}>
@@ -823,8 +834,17 @@ const ResultPane = ({
                           {subLabel}
                         </Text>
                         <Text style={resStyles.subMeta}>
-                          Attempt {subs.length - i} · {sub.lang} · {sub.runtimeMs} ms · {sub.memMb}{' '}
-                          MB
+                          {/* Runtime/memory are only present on older Sphere Engine records —
+                              judge0 doesn't report them, so drop them rather than print
+                              "undefined ms". */}
+                          {[
+                            `Attempt ${subs.length - i}`,
+                            sub.lang,
+                            sub.runtimeMs != null ? `${sub.runtimeMs} ms` : null,
+                            sub.memMb != null ? `${sub.memMb} MB` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
                         </Text>
                       </View>
                       <Text style={resStyles.subScore}>
@@ -1037,81 +1057,102 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   // channel is a shared room, its `{student_ids}` payload must be checked against
   // our own user id before acting; unlike the student channel below, receiving it
   // here does NOT automatically mean it's about us.
-  useRealtimeSubscription<{ student_ids?: number[] }>(
+  // ACTIVITY channel (Channel 1 — the shared test room). Confirmed against
+  // HANDOFF_CODING_REALTIME.md §2/§3.2 AND live testing: `exam.duration_extended` and
+  // `exam.end_time_extended` are published HERE, not on the per-student channel below — the
+  // earlier "hedge both shapes" version listened for them on the wrong channel, so a faculty
+  // extend never reached the student without a manual refresh/reattempt.
+  useRealtimeSubscription<{
+    student_ids?: number[];
+    extra_seconds?: number;
+    new_doe?: string;
+  }>(
     { featureId: 4, scope: 'activity', activityId: Number(id) },
     {
       onEvent: (e) => {
-        if (e.type === 'exam.ended' || e.type === 'exam.force_submit') {
-          forceFacultyEnd(
-            'Your faculty ended this assessment for everyone.',
-            'timeout_submission',
-            'ended',
-          );
-        } else if (e.type === 'exam.student_removed') {
-          const ids = e.payload?.student_ids ?? [];
-          if (myUserId != null && ids.includes(myUserId)) {
-            forceFacultyEnd(
-              'Your faculty removed you from this assessment.',
-              'interrupted_submission',
-              'removed',
-            );
-          }
-        }
-      },
-      onGap: reconcile,
-    },
-  );
-
-  // PER-STUDENT channel (scope 'student' — the backend pins it to the authenticated
-  // student; no student_id needed, any event here is about us).
-  //
-  // NOTE — event-name hedge: the coding-specific doc documents `exam.duration_extended`
-  // `{extra_seconds}` and `exam.end_time_extended` `{new_doe}` as TWO separate events on
-  // the ACTIVITY channel, plus `exam.student_removed` there too. But `subjective`'s real
-  // mobile backend unified both duration changes into ONE `exam.time_updated`
-  // `{remaining_seconds}` event and moved `student_removed` to the STUDENT channel
-  // instead. Since coding's mobile contract hasn't been confirmed independently, both
-  // shapes are handled — whichever one the backend actually sends will work; the other
-  // branch is simply dead code until the real contract is confirmed. `student_removed`
-  // is handled on BOTH channels for the same reason (see the activity channel above) —
-  // here, no `student_ids` check is needed since this channel is already ours alone.
-  useRealtimeSubscription<{
-    extra_seconds?: number;
-    remaining_seconds?: number;
-    new_doe?: string;
-  }>(
-    { featureId: 4, scope: 'student', activityId: Number(id) },
-    {
-      onEvent: (e) => {
+        // [RT][coding] trace EVERY event this channel delivers — the previous bug (duration
+        // extend silently not applying) turned out to be a wrong-channel subscription, not a
+        // handler bug, and the only way to tell those apart on-device is seeing whether the
+        // event arrives at all. Grep the Metro log for "[RT][coding]" while faculty acts.
+        logger.info(`[RT][coding] activity event: ${e.type}`);
         switch (e.type) {
-          case 'exam.duration_extended': {
-            const extra = Number(e.payload?.extra_seconds);
-            if (Number.isFinite(extra) && extra > 0) dispatch(extendTimer(extra));
+          case 'exam.ended':
+          case 'exam.force_submit':
+            forceFacultyEnd(
+              'Your faculty ended this assessment for everyone.',
+              'timeout_submission',
+              'ended',
+            );
+            break;
+          case 'exam.student_removed': {
+            const ids = e.payload?.student_ids ?? [];
+            if (myUserId != null && ids.includes(myUserId)) {
+              forceFacultyEnd(
+                'Your faculty removed you from this assessment.',
+                'interrupted_submission',
+                'removed',
+              );
+            }
             break;
           }
-          case 'exam.time_updated': {
-            const rem = Number(e.payload?.remaining_seconds);
-            if (Number.isFinite(rem) && rem >= 0) dispatch(setRemainingSecs(rem));
+          case 'exam.duration_extended': {
+            const extra = Number(e.payload?.extra_seconds);
+            if (Number.isFinite(extra) && extra > 0) {
+              dispatch(extendTimer(extra));
+              // Same toast objective's ObjectiveExamScreen shows for the identical event —
+              // otherwise the countdown just silently jumps with no explanation.
+              showToast(`Your faculty extended the test by ${Math.round(extra / 60)} min.`);
+            }
             break;
           }
           case 'exam.end_time_extended':
-            // Only a `new_doe` timestamp, not a ready-to-use remaining-seconds
-            // value — simplest correct move is a silent REST resync.
+            // Only a `new_doe` timestamp, not a ready-to-use remaining-seconds value —
+            // simplest correct move is a silent REST resync.
             reconcile();
             break;
-          case 'exam.student_removed':
-            // This channel is ours → receiving it means WE were removed.
-            forceFacultyEnd(
-              'Your faculty removed you from this assessment.',
-              'interrupted_submission',
-              'removed',
-            );
-            break;
           default:
-            break; // student.detail_update etc. (faculty-monitor) → ignore
+            break; // monitor.student_update / monitor.activity (faculty-monitor) → ignore
         }
       },
-      onGap: reconcile,
+      onGap: () => {
+        logger.info('[RT][coding] activity channel gap → reconcile');
+        reconcile();
+      },
+      onError: (err) => logger.warn('[RT][coding] activity channel error', err),
+    },
+  );
+
+  // PER-STUDENT channel (Channel 2, scope 'student' — the backend pins it to the
+  // authenticated student; no student_id needed, any event here is about us). Per the doc,
+  // this channel currently only carries `exam.state_changed` (reopen) for coding — nothing
+  // else is expected here yet, so anything else is ignored rather than assumed.
+  useRealtimeSubscription<Record<string, unknown>>(
+    { featureId: 4, scope: 'student', activityId: Number(id) },
+    {
+      onEvent: (e) => {
+        logger.info(`[RT][coding] student event: ${e.type}`);
+        // ⚠️ NEVER blanket-reconcile here. This channel's main traffic is
+        // `student.detail_update`, a FACULTY-MONITOR signal the backend publishes on every
+        // run/submit (HANDOFF_CODING_REALTIME.md §3.1/§4). Reconciling on it re-fetched
+        // getTestDetails — which COUNTS AN ATTEMPT server-side — so every Run and Submit
+        // silently burned one of the student's attempts. Filter strictly by type and ignore
+        // monitor/detail events, exactly as REALTIME.md requires.
+        switch (e.type) {
+          case 'exam.state_changed':
+            // Faculty reopened this attempt for us — REST is truth, so resync. This is a
+            // deliberate, faculty-initiated event, not per-submission chatter.
+            reconcile();
+            break;
+          default:
+            break; // student.detail_update / monitor.* → faculty-monitor only, ignore
+        }
+      },
+      // A real gap still warrants one resync — gaps are rare and mean we genuinely missed
+      // ordered events, unlike the per-submit detail_update above.
+      onGap: () => {
+        logger.info('[RT][coding] student channel gap → reconcile');
+        reconcile();
+      },
     },
   );
 
@@ -1198,15 +1239,17 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       })
       .catch(() => {});
     try {
-      // API 4: run test cases (submission_type=2)
-      const result = await codingAssessmentApi.submitCode({
+      // API 4: run. Sends submission_type 1 to MATCH THE WEB APP (verified against its
+      // network trace — web sends 1 on Run and the backend echoes back "2" in the submitCode
+      // response, so it remaps server-side). Don't "correct" this to 2 without checking the
+      // web client first. Async via judge0 — resolves when the realtime `result` event lands
+      // (or throws on the 90s timeout, caught below as a retryable failure).
+      const result = await runCodeAndAwaitResult({
         testId: session.numericTestId,
         problemId: parseInt(prob.id, 10),
-        sphereEngineProblemId: prob.sphereEngineProblemId,
+        language: JUDGE0_LANGUAGES[selectedLang],
         sourceCode: src,
-        compilerId: COMPILER_IDS[selectedLang] ?? prob.languageId,
         submissionType: 1,
-        collegeSubjectMappingId: session.collegeSubjectMappingId,
       });
       dispatch(setResult({ pi: capturedPi, result: mapSubmitResult(result, 'run') }));
     } catch (e) {
@@ -1246,15 +1289,13 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       })
       .catch(() => {});
     try {
-      // API 4: full submit (submission_type=1)
-      const result = await codingAssessmentApi.submitCode({
+      // API 4: full submit (submission_type=1), async via judge0.
+      const result = await runCodeAndAwaitResult({
         testId: session.numericTestId,
         problemId: parseInt(prob.id, 10),
-        sphereEngineProblemId: prob.sphereEngineProblemId,
+        language: JUDGE0_LANGUAGES[selectedLang],
         sourceCode: src,
-        compilerId: COMPILER_IDS[selectedLang] ?? prob.languageId,
         submissionType: 1,
-        collegeSubjectMappingId: session.collegeSubjectMappingId,
       });
       const mapped = mapSubmitResult(result, 'submit');
       dispatch(setResult({ pi: capturedPi, result: mapped }));
@@ -1262,10 +1303,14 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         addSubmission({
           pi: capturedPi,
           sub: {
-            id: String(result.submissionId),
+            // Judge0 returns no numeric submission id, so key on the TICKET — it's unique per
+            // run. Using `submissionId` here gave every judge0 submission the id "0", which
+            // collided as a React key AND made expanding one attempt expand all of them.
+            id: result.ticketId || String(result.submissionId),
             lang: selectedLang,
             passed: mapped.passed,
             total: mapped.total,
+            verdict: mapped.verdict,
             runtimeMs: result.runtimeMs,
             memMb: result.memMb,
             code: src,
@@ -1314,16 +1359,14 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       })
       .catch(() => {});
     try {
-      // API 4: run custom input (submission_type=3)
-      const result = await codingAssessmentApi.submitCode({
+      // API 4: run custom input (submission_type=3), async via judge0.
+      const result = await runCodeAndAwaitResult({
         testId: session.numericTestId,
         problemId: parseInt(prob.id, 10),
-        sphereEngineProblemId: prob.sphereEngineProblemId,
+        language: JUDGE0_LANGUAGES[selectedLang],
         sourceCode: src,
-        compilerId: COMPILER_IDS[selectedLang] ?? prob.languageId,
         submissionType: 3,
         inputData: input,
-        collegeSubjectMappingId: session.collegeSubjectMappingId,
       });
       const existing = session.results[capturedPi];
       dispatch(
@@ -1392,7 +1435,18 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   })();
 
   return (
-    <ExamSessionGuard examId={id} candidateId={String(session.numericTestId)} config={{}}>
+    // Kiosk (app-pin / screen-pin) is what actually forces the app fullscreen and blocks
+    // leaving it — it must engage ONLY when this test LOCKS the app to itself
+    // (proctoring_config.lock_tab), same rule as subjective/objective. `config={{}}` here
+    // left `disableKiosk` unset (falsy), so kiosk engaged on EVERY test regardless of mode —
+    // which is why open_book still forced fullscreen. `parseProctoringConfig` already forces
+    // `lockTab` false whenever mode is open_book, so this alone fixes it for that mode; it also
+    // keeps working correctly for a standard/monitored test that legitimately sets lock_tab.
+    <ExamSessionGuard
+      examId={id}
+      candidateId={String(session.numericTestId)}
+      config={{ disableKiosk: !test.proctoringConfig?.lockTab }}
+    >
       <SafeAreaView style={testStyles.root} edges={['top', 'bottom']}>
         <ExamBanner
           testId={session.numericTestId}
@@ -2087,6 +2141,21 @@ const resStyles = StyleSheet.create({
     justifyContent: 'center',
   },
   passedNote: { fontSize: 11.5, fontFamily: FONTS.mono, color: T.mutedSoft },
+  // Compiler/runtime output — monospaced on a tinted danger surface, horizontally
+  // scrollable so long compiler lines aren't wrapped into noise.
+  errorBox: {
+    marginTop: 10,
+    maxHeight: 140,
+    borderRadius: 10,
+    backgroundColor: T.dangerSoft,
+  },
+  errorText: {
+    fontFamily: FONTS.mono,
+    fontSize: 11,
+    lineHeight: 17,
+    color: T.danger,
+    padding: 11,
+  },
   metaRow: { flexDirection: 'row', gap: 26, marginTop: 14 },
   metaLabel: {
     fontSize: 10.5,
