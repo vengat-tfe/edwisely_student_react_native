@@ -187,12 +187,17 @@ export const uploadTakeVideo = async (args: {
   questionId: number;
   attemptNumber: number;
   videoUri: string;
+  /** Fired as soon as the multipart upload is INITIATED (before the PUT completes), so a
+   *  caller can track {upload_id, video_s3_key} and abortUpload it if a newer take supersedes
+   *  this one before the PUT finishes (e.g. a fast retake on a slow connection). */
+  onInitiated?: (keys: { upload_id: string; video_s3_key: string }) => void;
 }): Promise<{ upload_id: string; video_s3_key: string; thumbnail_s3_key: string }> => {
   const init = await videoassessmentRemote.initiateUpload({
     questionnaire_id: args.questionnaireId,
     question_id: args.questionId,
     attempt_number: args.attemptNumber,
   });
+  args.onInitiated?.({ upload_id: init.upload_id, video_s3_key: init.video_s3_key });
   const url = init.parts[0]?.upload_url;
   if (!url) throw new Error('initiateUploadV2 returned no upload URL');
   const clip = await (await fetch(args.videoUri)).blob();

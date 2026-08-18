@@ -49,6 +49,8 @@ export interface Question {
   eval: QuestionEval;
   summary: string;
   transcript: string[];
+  /** The recorded answer's playable URL (results only — absent from the take flow). */
+  videoUrl?: string;
   /** Per-segment confidence 0..1 (drives the confidence-arc chart). */
   confidence: number[];
   insights: Insight[];
@@ -83,6 +85,30 @@ export interface Assessment {
   /** event_code → proctoring_event_id (from getTest.proctoring_events), for recordProctorAction.
    *  Absent in fake data / results. */
   proctoringEvents?: Record<string, number>;
+  /** Malpractice thresholds from getTest.restrictive_config — absent in fake data / results.
+   *  `enabled: false` (or absent) means no limit enforcement for this test. */
+  restrictiveConfig?: {
+    enabled: boolean;
+    tabSwitchLimit: number;
+    multiFaceLimit: number;
+    currentViolations: { tabSwitches: number; multiFace: number };
+  };
+  /** Overall test time budget, in MINUTES (getTest.timelimit/remaining_test_duration — the
+   *  doc labels timelimit "(min)" explicitly). Absent in fake data / results. */
+  timeLimitMin?: number;
+  remainingMin?: number;
+  /** ISO timestamp — the test is inaccessible past this regardless of remainingMin. */
+  expiryAt?: string;
+  /** getTest.resume_test → which question index to land on directly (skipping
+   *  Instructions/System Check). `null`/absent = fresh start at Instructions. Prior takes
+   *  aren't reconstructed here — getTest's per-question `recordings` shape is undocumented
+   *  (typed `unknown[]`), so only the RESUME POSITION is restored, not take history; a
+   *  question already answered just shows no local takes if revisited via question-nav. */
+  resumeAt?: number | null;
+  /** getTest.proctoring — session-lock flags. lock_tab drives ExamSessionGuard's kiosk
+   *  lockdown (screen-pinning / Guided Access) via react-native-exam-guard — see
+   *  AssessmentFlowScreen's `beginAssessment`/`<ExamSessionGuard>` wiring. */
+  proctoring?: { forceFullscreen: boolean; disableCopyPaste: boolean; lockTab: boolean };
 }
 
 /** A single recorded take (simulated — only its duration is kept). */

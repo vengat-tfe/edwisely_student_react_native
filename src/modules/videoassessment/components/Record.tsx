@@ -27,6 +27,9 @@ export interface RecActions {
   choose: (k: number) => void;
   useAnswer: () => void;
   onPlay: () => void;
+  /** Live camera detected more than one face — counted toward restrictive_config's
+   *  multi_face_limit (auto-submit when hit). */
+  onMultiFace: () => void;
   // sheet handlers
   submitDismiss: () => void;
   submitKeep: () => void;
@@ -314,12 +317,23 @@ const TakesPicker = ({ s, a }: { s: FlowState; a: RecActions }): JSX.Element => 
   );
 };
 
-const QuestionPanel = ({ s, q }: { s: FlowState; q: Question }): JSX.Element => (
+const QuestionPanel = ({
+  s,
+  q,
+  disableCopyPaste,
+}: {
+  s: FlowState;
+  q: Question;
+  disableCopyPaste?: boolean;
+}): JSX.Element => (
   <>
     <Label style={{ marginBottom: 8 }}>
       Question {s.idx + 1} of {s.cfg.n} · {q.topics.join(' · ')}
     </Label>
-    <Text style={{ fontFamily: F.sans400, fontSize: 14, color: C.ink, lineHeight: lh(14, 1.55) }}>
+    <Text
+      selectable={!disableCopyPaste}
+      style={{ fontFamily: F.sans400, fontSize: 14, color: C.ink, lineHeight: lh(14, 1.55) }}
+    >
       {q.q}
     </Text>
     <InstructionsBlock q={q} />
@@ -379,6 +393,8 @@ interface Props {
   actions: RecActions;
   /** Real test id — drives real recording + upload; absent → live preview only (demo). */
   testId?: number;
+  /** Overall test time remaining (seconds) — null when the test carries no time limit. */
+  remainingSec?: number | null;
 }
 
 /* ── normal record screen ── */
@@ -389,6 +405,7 @@ export const Record = ({
   bottomInset,
   actions: a,
   testId,
+  remainingSec,
 }: Props): JSX.Element => {
   const q = assessment.questions[s.idx];
   const r = s.rec;
@@ -410,6 +427,19 @@ export const Record = ({
           mono
           style={{ paddingVertical: 5, paddingHorizontal: 9, alignSelf: 'center' }}
         />
+        {remainingSec != null ? (
+          <Chip
+            label={mmss(remainingSec)}
+            mono
+            style={{
+              paddingVertical: 5,
+              paddingHorizontal: 9,
+              alignSelf: 'center',
+              backgroundColor: remainingSec <= 60 ? C.dangerSoft : undefined,
+            }}
+            textStyle={remainingSec <= 60 ? { color: C.danger } : undefined}
+          />
+        ) : null}
         {r.stage === 'prep' ? (
           <View style={vs.timerPill}>
             <Icon name="clock" size={13} color={C.muted} />
@@ -444,6 +474,7 @@ export const Record = ({
           questionId={q.qid}
           attemptNumber={attempts(s, s.idx) + 1}
           proctoringEvents={assessment.proctoringEvents}
+          onMultiFace={a.onMultiFace}
         />
         <CamInner s={s} a={a} />
         <Touchable style={vs.fsbtn} onPress={() => a.setFs(true)}>
@@ -457,7 +488,7 @@ export const Record = ({
         showsVerticalScrollIndicator={false}
       >
         {review ? <TakesPicker s={s} a={a} /> : null}
-        <QuestionPanel s={s} q={q} />
+        <QuestionPanel s={s} q={q} disableCopyPaste={assessment.proctoring?.disableCopyPaste} />
       </ScrollView>
 
       <View style={[vs.recfoot, { paddingBottom: 12 + bottomInset }]}>
@@ -476,6 +507,7 @@ export const RecordFS = ({
   topInset,
   bottomInset,
   actions: a,
+  remainingSec,
 }: Props): JSX.Element => {
   const q = assessment.questions[s.idx];
   const r = s.rec;
@@ -485,6 +517,15 @@ export const RecordFS = ({
     <View style={[vs.view, { backgroundColor: '#000' }]}>
       <View style={[vs.fsTop, { paddingTop: topInset + 14 }]}>
         <DarkPill label={`Q ${s.idx + 1}/${s.cfg.n}`} style={{ alignSelf: 'center' }} />
+        {remainingSec != null ? (
+          <DarkPill
+            label={mmss(remainingSec)}
+            style={{
+              alignSelf: 'center',
+              backgroundColor: remainingSec <= 60 ? 'rgba(216,58,42,0.85)' : undefined,
+            }}
+          />
+        ) : null}
         {r.stage === 'prep' ? (
           <DarkPill
             label={`${mmss(r.prepLeft)} prep`}
@@ -505,19 +546,23 @@ export const RecordFS = ({
           />
         )}
         <View style={{ flex: 1 }} />
-        <Touchable
-          style={{
-            width: 34,
-            height: 34,
-            borderRadius: 9,
-            backgroundColor: 'rgba(0,0,0,0.45)',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-          onPress={() => a.setFs(false)}
-        >
-          <Icon name="minimize" size={16} color="#fff" />
-        </Touchable>
+        {/* proctoring.force_fullscreen: no way back to the windowed view while it's set —
+            the whole point of forcing fullscreen is that the student can't leave it. */}
+        {!assessment.proctoring?.forceFullscreen ? (
+          <Touchable
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 9,
+              backgroundColor: 'rgba(0,0,0,0.45)',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+            onPress={() => a.setFs(false)}
+          >
+            <Icon name="minimize" size={16} color="#fff" />
+          </Touchable>
+        ) : null}
       </View>
 
       <View style={vs.fsCam}>
@@ -582,6 +627,7 @@ export const RecordFS = ({
                 Question {s.idx + 1} · {q.topics.join(' · ')}
               </Text>
               <Text
+                selectable={!assessment.proctoring?.disableCopyPaste}
                 style={{
                   fontFamily: F.sans400,
                   fontSize: 13.5,

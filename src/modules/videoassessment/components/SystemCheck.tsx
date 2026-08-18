@@ -321,12 +321,14 @@ interface Props {
   s: FlowState;
   topInset: number;
   actions: Actions;
+  /** A device pre-flight check (proctoring.lock_tab) is running against "Start". */
+  checking?: boolean;
 }
 
-export const SystemCheck = ({ assessment, s, topInset, actions }: Props): JSX.Element => {
+export const SystemCheck = ({ assessment, s, topInset, actions, checking }: Props): JSX.Element => {
   const allPass = CHECKS.every((c) => s.checks[c.key] === 'pass');
   const anyFail = CHECKS.some((c) => s.checks[c.key] === 'fail');
-  const ready = s.testDone && allPass;
+  const ready = s.testDone && allPass && !checking;
   const startLabel = !s.testDone
     ? 'Record a test clip to verify camera & mic'
     : s.checks.speaker === 'action'
@@ -335,7 +337,9 @@ export const SystemCheck = ({ assessment, s, topInset, actions }: Props): JSX.El
         ? 'Running checks…'
         : !allPass
           ? 'Complete all checks to start'
-          : 'Start the assessment';
+          : checking
+            ? 'Checking device…'
+            : 'Start the assessment';
 
   return (
     <View style={vs.view}>

@@ -12,7 +12,9 @@ import { useCallback, useRef } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import type { VideoFile } from 'react-native-vision-camera';
 
+import { isOfflineError } from '@core/api';
 import { FaceProctorCamera, useProctorLog, type ProctorEvent } from '@core/faceproctor';
+import { showConfirm } from '@core/utils';
 
 import { F } from '../theme';
 import type { RecStage } from './flowState';
@@ -37,6 +39,7 @@ export const RecordCamera = ({
   questionId,
   attemptNumber,
   proctoringEvents,
+  onMultiFace,
 }: {
   stage: RecStage;
   testId?: number;
@@ -44,10 +47,16 @@ export const RecordCamera = ({
   attemptNumber: number;
   /** event_code → proctoring_event_id, from getTest.proctoring_events (real tests only). */
   proctoringEvents?: Record<string, number>;
+  /** Fired on each multipleFaces detection, for restrictive_config.multi_face_limit counting. */
+  onMultiFace?: () => void;
 }): JSX.Element => {
   // Snapshot the take's identity when recording starts, so the async upload after stop
   // isn't affected by the flow advancing (attempts increment / next question).
   const takeRef = useRef<{ questionId: number; attemptNumber: number } | null>(null);
+  // In-flight uploads keyed by attempt number — an upload can still be running (slow
+  // connection) when the student starts a NEW take before it finishes. Tracked so that
+  // superseded attempt's multipart upload gets cancelled instead of left dangling on S3.
+  const inFlightRef = useRef(new Map<number, { upload_id: string; video_s3_key: string }>());
 
   // Report every detection to the backend proctoring log (real tests only). Lifecycle
   // markers (monitoringStarted/Stopped) send a null id so they don't inflate the flag count;
@@ -64,42 +73,76 @@ export const RecordCamera = ({
           proctoring_event_id: id,
         })
         .catch(() => {});
+      if (e.code === 'multipleFaces') onMultiFace?.();
     },
-    [testId, questionId, proctoringEvents],
+    [testId, questionId, proctoringEvents, onMultiFace],
   );
 
   const log = useProctorLog(report);
+
+  // Upload + finalize one take, retrying in place on failure — the video file stays on
+  // disk at `video.path` regardless of outcome, so a retry re-sends the SAME recording
+  // rather than forcing the student to redo the take. Distinguishes a dropped connection
+  // (retry once back online) from any other failure (server error, etc.) so the message
+  // is accurate either way — previously this whole chain failed completely silently.
+  const runUpload = useCallback(
+    (meta: { questionId: number; attemptNumber: number; video: VideoFile }): void => {
+      if (testId == null) return;
+      void (async () => {
+        const keys = await uploadTakeVideo({
+          questionnaireId: testId,
+          questionId: meta.questionId,
+          attemptNumber: meta.attemptNumber,
+          videoUri: `file://${meta.video.path}`,
+          onInitiated: (k) => inFlightRef.current.set(meta.attemptNumber, k),
+        });
+        inFlightRef.current.delete(meta.attemptNumber);
+        await videoassessmentRemote.submitQuestion({
+          questionnaire_id: testId,
+          question_id: meta.questionId,
+          attempt_number: meta.attemptNumber,
+          duration: Math.round(meta.video.duration),
+          is_selected: 1,
+          total_time: Math.round(meta.video.duration),
+          timetaken: '[]',
+          ...keys,
+        });
+      })().catch((err: unknown) => {
+        inFlightRef.current.delete(meta.attemptNumber);
+        showConfirm({
+          title: 'Upload failed',
+          message: isOfflineError(err)
+            ? "Your connection dropped before this take could be saved. The recording is kept — retry once you're back online."
+            : 'This take could not be uploaded. Retry now, or check your connection and try again.',
+          confirmText: 'Retry',
+          cancelText: 'Later',
+          onConfirm: () => runUpload(meta),
+        });
+      });
+    },
+    [testId],
+  );
 
   const onRecordingFinished = useCallback(
     (video: VideoFile): void => {
       const meta = takeRef.current;
       takeRef.current = null;
       if (!meta || testId == null) return;
-      void (async () => {
-        const keys = await uploadTakeVideo({
-          questionnaireId: testId,
-          questionId: meta.questionId,
-          attemptNumber: meta.attemptNumber,
-          videoUri: `file://${video.path}`,
-        });
-        await videoassessmentRemote.submitQuestion({
-          questionnaire_id: testId,
-          question_id: meta.questionId,
-          attempt_number: meta.attemptNumber,
-          duration: Math.round(video.duration),
-          is_selected: 1,
-          total_time: Math.round(video.duration),
-          timetaken: '[]',
-          ...keys,
-        });
-      })().catch(() => {});
+      runUpload({ ...meta, video });
     },
-    [testId],
+    [testId, runUpload],
   );
 
   // Capture take identity right as recording begins.
   if (stage === 'recording' && takeRef.current == null && questionId != null) {
     takeRef.current = { questionId, attemptNumber };
+    // A prior attempt's upload may still be in flight (slow connection) — this new take
+    // supersedes it, so cancel the dangling multipart upload instead of leaving it on S3.
+    inFlightRef.current.forEach((keys, attempt) => {
+      if (attempt === attemptNumber) return;
+      void videoassessmentRemote.abortUpload(keys).catch(() => {});
+      inFlightRef.current.delete(attempt);
+    });
   }
 
   return (

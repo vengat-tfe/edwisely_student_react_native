@@ -82,33 +82,41 @@ export interface FlowState {
 
 const allPending = (): Record<CheckKey, CheckStatus> =>
   CHECKS.reduce((acc, c) => ({ ...acc, [c.key]: 'pending' }), {} as Record<CheckKey, CheckStatus>);
+const allPass = (): Record<CheckKey, CheckStatus> =>
+  CHECKS.reduce((acc, c) => ({ ...acc, [c.key]: 'pass' }), {} as Record<CheckKey, CheckStatus>);
 
-/** freshState() — build the initial flow state for an assessment. */
-export const initFlow = (a: Assessment): FlowState => ({
-  cfg: {
-    prepSec: a.prepSec,
-    maxRecordSec: a.maxRecordSec,
-    minRecordSec: a.minRecordSec,
-    maxAttempts: a.maxAttempts,
-    n: a.questions.length,
-  },
-  view: 'instructions',
-  agreed: false,
-  practice: { stage: 'idle', elapsed: 0, playPct: 0 },
-  testDone: false,
-  idx: 0,
-  takes: a.questions.map(() => []),
-  chosen: a.questions.map(() => -1),
-  rec: { stage: 'prep', prepLeft: a.prepSec, elapsed: 0, savePct: 0 },
-  fs: false,
-  qpeek: false,
-  submitOpen: false,
-  endOpen: false,
-  qnavOpen: false,
-  checks: allPending(),
-  checkRunning: false,
-  speakerPlaying: false,
-});
+/** freshState() — build the initial flow state for an assessment. `resumeAt` (from
+ *  getTest.resume_test) skips straight to Record at that question — Instructions/System
+ *  Check were already done in the prior session, so re-showing them would be pure friction. */
+export const initFlow = (a: Assessment): FlowState => {
+  const idx = a.resumeAt ?? 0;
+  const resuming = a.resumeAt != null;
+  return {
+    cfg: {
+      prepSec: a.prepSec,
+      maxRecordSec: a.maxRecordSec,
+      minRecordSec: a.minRecordSec,
+      maxAttempts: a.maxAttempts,
+      n: a.questions.length,
+    },
+    view: resuming ? 'record' : 'instructions',
+    agreed: resuming,
+    practice: { stage: 'idle', elapsed: 0, playPct: 0 },
+    testDone: resuming,
+    idx,
+    takes: a.questions.map(() => []),
+    chosen: a.questions.map(() => -1),
+    rec: { stage: 'prep', prepLeft: a.prepSec, elapsed: 0, savePct: 0 },
+    fs: false,
+    qpeek: false,
+    submitOpen: false,
+    endOpen: false,
+    qnavOpen: false,
+    checks: resuming ? allPass() : allPending(),
+    checkRunning: false,
+    speakerPlaying: false,
+  };
+};
 
 /** setupRecFor(i) — a fresh prep clock, or straight to review if takes already exist. */
 const recFor = (s: FlowState, i: number): FlowState['rec'] =>

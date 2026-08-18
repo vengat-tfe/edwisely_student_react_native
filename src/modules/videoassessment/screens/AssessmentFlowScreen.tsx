@@ -5,17 +5,26 @@
 // the answer and runs face proctoring. This screen only fires the extra "no-camera"
 // telemetry (prep time / seen / app-background). Face ENROLL at system check is still
 // simulated (see the registration gap — separate task).
-import { useCallback, useEffect, useReducer, useRef } from 'react';
-import { AppState, BackHandler, Platform, View } from 'react-native';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { AppState, BackHandler, Modal, Platform, ScrollView, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SystemBars } from 'react-native-edge-to-edge';
+import { setAudioModeAsync, useAudioPlayer } from 'expo-audio';
+import {
+  ExamSessionGuard,
+  requestExamAdmin,
+  runPreFlightCheck,
+  type PreFlightFailure,
+} from 'react-native-exam-guard';
 
-import { Loader } from '@core/components';
-import { showToast } from '@core/utils';
+import { ErrorState, Loader, Touchable } from '@core/components';
+import { env } from '@core/config/env';
+import { isOnline, showAlert, showToast } from '@core/utils';
 
 import { Done } from '../components/Done';
+import { Icon } from '../components/Icon';
 import { Instructions } from '../components/Instructions';
 import { Record, RecordFS, type RecActions } from '../components/Record';
 import { SystemCheck } from '../components/SystemCheck';
@@ -29,8 +38,10 @@ import {
   type CheckStatus,
 } from '../components/flowState';
 import { useAssessment } from '../hooks/useVideoassessment';
+import { clearPersistedViolations, useViolationLimits } from '../hooks/useViolationLimits';
 import { videoassessmentRemote } from '../services/videoassessmentRemote';
-import { C } from '../theme';
+import { TEST_TONE_DURATION_SEC, TEST_TONE_URI } from '../services/testTone';
+import { C, F } from '../theme';
 import type { Assessment, VideoassessmentStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<VideoassessmentStackParamList, 'VideoAssessmentFlow'>;
@@ -45,6 +56,14 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
   useEffect(() => {
     viewRef.current = s.view;
   }, [s.view]);
+
+  // Bridges the violation-limit recorders (defined below, after goDone) to the effects
+  // above them — safe because effects only ever FIRE later (async), by which point this
+  // render has already run the assignment further down.
+  const violationsRef = useRef<{ recordTabSwitch: () => void; recordMultiFace: () => void }>({
+    recordTabSwitch: () => {},
+    recordMultiFace: () => {},
+  });
 
   // ── Real-API telemetry (the "no-camera" endpoints). Fire-and-forget, ONLY for real tests
   // (testId present) — purely additive. Record/upload + camera proctoring are handled in
@@ -87,6 +106,26 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
     }
   }, [testId, curQid, s.rec.stage]);
 
+  // §2 recordQuestionTimer — recording stopped (stage → 'saving') → accrue the answer-time
+  // window, mirroring recordPrepTime's start/end bookkeeping above (optional endpoint).
+  const recStartRef = useRef(Date.now());
+  useEffect(() => {
+    if (s.rec.stage === 'recording') recStartRef.current = Date.now();
+  }, [s.rec.stage, s.idx]);
+  useEffect(() => {
+    if (testId != null && curQid != null && s.rec.stage === 'saving') {
+      const start = Math.floor(recStartRef.current / 1000);
+      const end = Math.floor(Date.now() / 1000);
+      void videoassessmentRemote
+        .recordQuestionTimer({
+          test_id: testId,
+          question_id: curQid,
+          timetaken: [[start, end, Math.max(0, end - start)]],
+        })
+        .catch(() => {});
+    }
+  }, [testId, curQid, s.rec.stage]);
+
   // §3 recordProctorAction — app backgrounded while recording = a tab/app switch.
   useEffect(() => {
     if (testId == null) return undefined;
@@ -103,6 +142,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
           proctoring_event_id: evId,
         })
         .catch(() => {});
+      violationsRef.current.recordTabSwitch();
     });
     return () => sub.remove();
   }, [testId, assessment]);
@@ -115,11 +155,27 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
   // Tracks the last 'face' status we pushed from the live camera, so the per-frame
   // onFaceCount only dispatches on an actual change (not every ~700ms sample).
   const faceStatusRef = useRef<CheckStatus | null>(null);
+  // Has the live camera seen a face at all since the check screen mounted? 'lighting' rides on
+  // this SAME signal (a real one — ML Kit genuinely can't detect a face in poor light or with
+  // the camera obstructed) rather than a raw brightness/frame-processor analysis: writing a new
+  // per-frame worklet is real native-pipeline risk that can't be verified without an iterative
+  // on-device test cycle, whereas this reuses the camera pipeline that's already proven working.
+  const hasSeenFaceRef = useRef(false);
 
-  // startChecks() — stagger the SIMULATED readiness checks (speaker/network/lighting) from
-  // pending → checking → pass (speaker goes to 'action' so the student runs the sound test).
-  // 'face' is verified for REAL by the live camera (SystemCheck's FaceProctorCamera →
-  // onFaceCount), so it is EXCLUDED here and stays pending until a face is actually detected.
+  // Speaker test — a short synthesized tone (see services/testTone.ts), not a bare timer, so
+  // "Sound confirmed" only follows an actual audio play. playsInSilentMode: without it iOS
+  // silences the tone under its default (ambient) audio category, so a muted phone would still
+  // show "pass" despite the student never actually hearing anything.
+  const tonePlayer = useAudioPlayer(TEST_TONE_URI);
+  useEffect(() => {
+    setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
+  }, []);
+
+  // startChecks() — stagger speaker/network/lighting from pending → checking → result.
+  // Network + lighting resolve against REAL signals (see below); speaker goes to 'action' so the
+  // student runs the sound test manually. 'face' is verified for REAL by the live camera
+  // (SystemCheck's FaceProctorCamera → onFaceCount), so it is EXCLUDED here and stays pending
+  // until a face is actually detected.
   const runChecks = useCallback(() => {
     clearCheckTimers();
     dispatch({ type: 'resetChecks' });
@@ -139,11 +195,19 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
         setTimeout(
           () => {
             if (viewRef.current !== 'check') return;
-            dispatch({
-              type: 'setCheck',
-              key: c.key,
-              status: c.key === 'speaker' ? 'action' : 'pass',
-            });
+            const status: CheckStatus =
+              c.key === 'speaker'
+                ? 'action'
+                : c.key === 'network'
+                  ? isOnline()
+                    ? 'pass'
+                    : 'fail'
+                  : c.key === 'lighting'
+                    ? hasSeenFaceRef.current
+                      ? 'pass'
+                      : 'fail'
+                    : 'pass';
+            dispatch({ type: 'setCheck', key: c.key, status });
             if (i === simulated.length - 1) dispatch({ type: 'checkRunning', v: false });
           },
           360 * i + 1050,
@@ -153,6 +217,14 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
   }, [clearCheckTimers]);
 
   useEffect(() => clearCheckTimers, [clearCheckTimers]);
+
+  // §1 proctoring.force_fullscreen — enter fullscreen the moment recording starts and stay
+  // there; the minimize button itself is hidden in RecordFS when this flag is set (see its
+  // props below), so this only needs to force ENTRY, never re-force after a manual exit.
+  useEffect(() => {
+    if (s.view === 'record' && assessment.proctoring?.forceFullscreen && !s.fs)
+      dispatch({ type: 'setFs', v: true });
+  }, [s.view, s.fs, assessment.proctoring?.forceFullscreen]);
 
   // ── record clock (1s): prep countdown, then recording elapsed ──
   useEffect(() => {
@@ -198,6 +270,34 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
   }, [s.view, s.fs]);
   useEffect(() => () => SystemBars.setStyle({ statusBar: 'light' }), []);
 
+  // §1 proctoring.lock_tab — kiosk lockdown (screen-pinning / Guided Access), gated by a
+  // pre-flight device check before entry (mirrors coding-assessment's Instructions screen —
+  // see EXAM_GUARD.md §5a). Skipped entirely outside production so an emulator/staging build
+  // can still run this module for QA — the library's EMULATOR_DETECTED / no-secure-lock /
+  // Device Admin failures would otherwise block entry on every non-prod device, locked or not.
+  const [preflightChecking, setPreflightChecking] = useState(false);
+  const [preflightFailures, setPreflightFailures] = useState<PreFlightFailure[]>([]);
+  const lockTab = testId != null && !!assessment.proctoring?.lockTab;
+  const beginAssessment = useCallback(async () => {
+    if (!lockTab || env.appEnv !== 'production') {
+      dispatch({ type: 'startAssessment' });
+      return;
+    }
+    setPreflightChecking(true);
+    try {
+      const result = await runPreFlightCheck();
+      // SIRI_CHECK (iOS) is unconditional and never clearable — dropped for the same reason
+      // the coding-assessment gate drops it (an honor-system reminder, not a verifiable gate).
+      const failures = result.failures.filter((f) => f.code !== 'SIRI_CHECK');
+      if (failures.length === 0) dispatch({ type: 'startAssessment' });
+      else setPreflightFailures(failures);
+    } catch {
+      dispatch({ type: 'startAssessment' });
+    } finally {
+      setPreflightChecking(false);
+    }
+  }, [lockTab]);
+
   const exit = useCallback(() => nav.goBack(), [nav]);
 
   // ⚠️ PLATFORM: Android-only — hardware back. Closes the top-most layer first
@@ -209,13 +309,26 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
       if (s.submitOpen) return (dispatch({ type: 'setSheet', which: 'submit', v: false }), true);
       if (s.endOpen) return (dispatch({ type: 'setSheet', which: 'end', v: false }), true);
       if (s.qnavOpen) return (dispatch({ type: 'setSheet', which: 'qnav', v: false }), true);
-      if (s.fs) return (dispatch({ type: 'setFs', v: false }), true);
+      // proctoring.force_fullscreen: hardware back must NOT be a bypass for the same lock the
+      // minimize button is hidden for (RecordFS) — consume the press instead of exiting.
+      if (s.fs)
+        return assessment.proctoring?.forceFullscreen
+          ? true
+          : (dispatch({ type: 'setFs', v: false }), true);
       if (s.view === 'check') return (dispatch({ type: 'setView', v: 'instructions' }), true);
       if (s.view === 'record') return (dispatch({ type: 'setSheet', which: 'end', v: true }), true);
       return false;
     });
     return () => sub.remove();
-  }, [s.qpeek, s.submitOpen, s.endOpen, s.qnavOpen, s.fs, s.view]);
+  }, [
+    s.qpeek,
+    s.submitOpen,
+    s.endOpen,
+    s.qnavOpen,
+    s.fs,
+    s.view,
+    assessment.proctoring?.forceFullscreen,
+  ]);
 
   const goDone = useCallback(() => {
     dispatch({ type: 'setSheet', which: 'submit', v: false });
@@ -223,11 +336,56 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
     dispatch({ type: 'setFs', v: false });
     dispatch({ type: 'setView', v: 'done' });
     // §4 testSubmission — finalize the whole test (real tests only).
-    if (testId != null)
+    if (testId != null) {
+      clearPersistedViolations(testId);
       void videoassessmentRemote
         .submitTest({ questionnaire_id: testId, test_submission_type: 1 })
         .catch(() => {});
+    }
   }, [testId]);
+
+  // §3 restrictive_config — tab-switch / multi-face malpractice limits. recordTabSwitch()
+  // is fed by the tabHidden effect above (via violationsRef); recordMultiFace() is fed by
+  // RecordCamera's live face detection (via recActions.onMultiFace below). Hitting either
+  // limit auto-submits through the SAME path as a manual "Submit & end" (goDone).
+  const violationLimits = useViolationLimits(testId, assessment.restrictiveConfig, () => {
+    showAlert(
+      "You've exceeded the allowed violations for this proctored test. Your test is being submitted automatically.",
+    );
+    goDone();
+  });
+  violationsRef.current = violationLimits;
+
+  // §1 timelimit/remaining_test_duration/date_of_expiry — overall test time budget (both
+  // fields are MINUTES per the doc's landing-tile annotation). Seeded once from the server's
+  // remainingMin (kept internally as seconds for a smooth per-second countdown display) and
+  // ticks down only while actually recording — NOT during prep/review, matching how the
+  // per-question timers are already gated. Hits 0 → auto-submit through the same goDone path
+  // as a manual submit. expiryAt is a hard backstop checked on the same tick, for a student who
+  // resumes after the absolute deadline has already passed even with time nominally left.
+  const [remainingSec, setRemainingSec] = useState(() =>
+    assessment.remainingMin != null ? Math.round(assessment.remainingMin * 60) : null,
+  );
+  const timeUpRef = useRef(false);
+  useEffect(() => {
+    if (assessment.remainingMin == null || s.view !== 'record' || timeUpRef.current)
+      return undefined;
+    const expiryMs = assessment.expiryAt ? new Date(assessment.expiryAt).getTime() : null;
+    const id = setInterval(() => {
+      const expired = expiryMs != null && Date.now() >= expiryMs;
+      setRemainingSec((prev) => {
+        if (prev == null) return prev;
+        const next = expired ? 0 : prev - 1;
+        if (next <= 0 && !timeUpRef.current) {
+          timeUpRef.current = true;
+          showAlert("Time's up for this assessment — your test is being submitted automatically.");
+          goDone();
+        }
+        return Math.max(0, next);
+      });
+    }, 1000);
+    return () => clearInterval(id);
+  }, [assessment.remainingMin, assessment.expiryAt, s.view, goDone]);
 
   const recActions: RecActions = {
     openEnd: () => dispatch({ type: 'setSheet', which: 'end', v: true }),
@@ -245,6 +403,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
         ? dispatch({ type: 'setSheet', which: 'submit', v: true })
         : dispatch({ type: 'nextQuestion' }),
     onPlay: () => showToast('Playback is simulated in this demo'),
+    onMultiFace: () => violationLimits.recordMultiFace(),
     submitDismiss: () => dispatch({ type: 'setSheet', which: 'submit', v: false }),
     submitKeep: () => dispatch({ type: 'setSheet', which: 'submit', v: false }),
     submitNow: goDone,
@@ -295,10 +454,15 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
             pracAgain: () => dispatch({ type: 'pracAgain' }),
             speakerTest: () => {
               dispatch({ type: 'speakerPlaying', v: true });
-              setTimeout(() => {
-                dispatch({ type: 'speakerPlaying', v: false });
-                dispatch({ type: 'setCheck', key: 'speaker', status: 'pass' });
-              }, 1300);
+              tonePlayer.seekTo(0);
+              tonePlayer.play();
+              setTimeout(
+                () => {
+                  dispatch({ type: 'speakerPlaying', v: false });
+                  dispatch({ type: 'setCheck', key: 'speaker', status: 'pass' });
+                },
+                Math.round(TEST_TONE_DURATION_SEC * 1000) + 400,
+              );
             },
             retry: (key) => {
               // 'face' is real: just re-arm it — the live camera drives it back to pass/fail.
@@ -308,12 +472,26 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
                 return;
               }
               dispatch({ type: 'setCheck', key, status: 'checking' });
-              setTimeout(() => dispatch({ type: 'setCheck', key, status: 'pass' }), 800);
+              setTimeout(() => {
+                const status: CheckStatus =
+                  key === 'network'
+                    ? isOnline()
+                      ? 'pass'
+                      : 'fail'
+                    : key === 'lighting'
+                      ? hasSeenFaceRef.current
+                        ? 'pass'
+                        : 'fail'
+                      : 'pass';
+                dispatch({ type: 'setCheck', key, status });
+              }, 800);
             },
             rerun: runChecks,
             // Live face detection from the system-check camera → the 'face' readiness check.
             // Exactly one face = pass; otherwise keep it 'checking' ("looking for your face").
+            // Also seeds hasSeenFaceRef, which the 'lighting' check reads (see runChecks/retry).
             onFaceCount: (n) => {
+              if (n >= 1) hasSeenFaceRef.current = true;
               const status: CheckStatus = n === 1 ? 'pass' : 'checking';
               if (faceStatusRef.current === status) return;
               faceStatusRef.current = status;
@@ -326,29 +504,63 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
             },
             startAssess: () => {
               const allPass = CHECKS.every((c) => s.checks[c.key] === 'pass');
-              if (s.testDone && allPass) dispatch({ type: 'startAssessment' });
+              if (s.testDone && allPass && !preflightChecking) void beginAssessment();
             },
           }}
+          checking={preflightChecking}
         />
       ) : s.view === 'record' ? (
-        s.fs ? (
-          <RecordFS
-            assessment={assessment}
-            s={s}
-            topInset={insets.top}
-            bottomInset={insets.bottom}
-            actions={recActions}
-          />
-        ) : (
-          <Record
-            assessment={assessment}
-            s={s}
-            topInset={insets.top}
-            bottomInset={insets.bottom}
-            actions={recActions}
-            testId={testId}
-          />
-        )
+        // Kiosk (screen-pin / Guided Access) engages only when THIS test sets proctoring.lock_tab
+        // (disableKiosk otherwise) — same rule coding-assessment uses. examId/candidateId reuse the
+        // numeric testId (no separate candidate id is threaded into this module today).
+        <ExamSessionGuard
+          examId={String(testId ?? 'demo')}
+          candidateId={String(testId ?? 'demo')}
+          config={{
+            disableKiosk: !lockTab,
+            // Forward the guard's own detections (screenshot/screen-record/VOIP call/emulator/
+            // physical keyboard/…) into the SAME backend log as the camera + tab-switch events.
+            // None of these have a dedicated proctoring_events code today, so — mirroring the
+            // convention this app already uses for pure lifecycle markers (monitoringStarted/
+            // Stopped send a null id) — they log as 'warningIssued' with a null id: visible to
+            // the faculty proctoring trail, but not counted toward the tab-switch flag threshold.
+            onViolation: (v) => {
+              if (testId == null) return;
+              const qid = assessment.questions[idxRef.current]?.qid;
+              if (qid == null) return;
+              const knownId = assessment.proctoringEvents?.[v.type];
+              void videoassessmentRemote
+                .recordProctorAction({
+                  questionnaire_id: testId,
+                  question_id: qid,
+                  action: knownId != null ? v.type : 'warningIssued',
+                  proctoring_event_id: knownId ?? null,
+                })
+                .catch(() => {});
+            },
+          }}
+        >
+          {s.fs ? (
+            <RecordFS
+              assessment={assessment}
+              s={s}
+              topInset={insets.top}
+              bottomInset={insets.bottom}
+              actions={recActions}
+              remainingSec={remainingSec}
+            />
+          ) : (
+            <Record
+              assessment={assessment}
+              s={s}
+              topInset={insets.top}
+              bottomInset={insets.bottom}
+              actions={recActions}
+              testId={testId}
+              remainingSec={remainingSec}
+            />
+          )}
+        </ExamSessionGuard>
       ) : (
         <Done
           assessment={assessment}
@@ -358,14 +570,153 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
           onResults={() => nav.navigate('VideoAssessmentResults', { testId })}
         />
       )}
+
+      <Modal
+        visible={preflightFailures.length > 0}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreflightFailures([])}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'flex-end' }}>
+          <View
+            style={{
+              backgroundColor: C.surface,
+              borderTopLeftRadius: 20,
+              borderTopRightRadius: 20,
+              padding: 20,
+              paddingBottom: 32 + insets.bottom,
+              maxHeight: '80%',
+            }}
+          >
+            <Text style={{ fontFamily: F.sans700, fontSize: 17, color: C.ink, marginBottom: 6 }}>
+              Device check failed
+            </Text>
+            <Text style={{ fontFamily: F.sans400, fontSize: 13, color: C.muted, marginBottom: 14 }}>
+              Resolve the issues below before starting this proctored test.
+            </Text>
+            <ScrollView style={{ maxHeight: 300 }} showsVerticalScrollIndicator={false}>
+              {preflightFailures.map((f) => (
+                <View
+                  key={f.code}
+                  style={{
+                    flexDirection: 'row',
+                    gap: 10,
+                    paddingVertical: 10,
+                    borderBottomWidth: 1,
+                    borderBottomColor: C.line,
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: 4,
+                      backgroundColor: C.danger,
+                      marginTop: 5,
+                    }}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontFamily: F.sans600, fontSize: 13, color: C.ink }}>
+                      {f.message}
+                    </Text>
+                    <Text
+                      style={{
+                        fontFamily: F.sans400,
+                        fontSize: 12,
+                        color: C.muted,
+                        lineHeight: 17,
+                        marginTop: 2,
+                      }}
+                    >
+                      {f.instruction}
+                    </Text>
+                    {f.code === 'DEVICE_ADMIN_OFF' ? (
+                      <Touchable
+                        onPress={requestExamAdmin}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          alignSelf: 'flex-start',
+                          gap: 7,
+                          marginTop: 9,
+                          backgroundColor: C.primary,
+                          borderRadius: 9,
+                          paddingVertical: 8,
+                          paddingHorizontal: 12,
+                        }}
+                      >
+                        <Text style={{ fontFamily: F.sans600, fontSize: 12.5, color: '#fff' }}>
+                          Grant Device Admin
+                        </Text>
+                      </Touchable>
+                    ) : null}
+                  </View>
+                </View>
+              ))}
+            </ScrollView>
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 18 }}>
+              <Touchable
+                onPress={() => setPreflightFailures([])}
+                style={{
+                  flex: 1,
+                  borderRadius: 12,
+                  height: 46,
+                  borderWidth: 1,
+                  borderColor: C.line,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Text style={{ fontFamily: F.sans600, fontSize: 14, color: C.muted }}>Dismiss</Text>
+              </Touchable>
+              <Touchable
+                onPress={() => {
+                  setPreflightFailures([]);
+                  void beginAssessment();
+                }}
+                style={{
+                  flex: 1,
+                  borderRadius: 12,
+                  height: 46,
+                  backgroundColor: C.primary,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Text style={{ fontFamily: F.sans700, fontSize: 14, color: '#fff' }}>
+                  Retry check
+                </Text>
+              </Touchable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 };
 
 export const AssessmentFlowScreen = (): JSX.Element => {
   const route = useRoute<RouteProp<VideoassessmentStackParamList, 'VideoAssessmentFlow'>>();
-  const { data, isPending } = useAssessment(route.params?.testId);
+  const nav = useNavigation<Nav>();
+  const { data, isPending, isError, error, refetch } = useAssessment(route.params?.testId);
   const insets = useSafeAreaInsets();
+  // getTest can genuinely fail server-side (a real test has 500'd with a null-datetime crash) —
+  // without this, isPending goes false with no data and the student was stuck on an infinite
+  // "Loading assessment…" spinner with no way out.
+  if (isError) {
+    return (
+      <View style={[vs.screen, { paddingTop: insets.top }]}>
+        <Touchable
+          style={{ padding: 13 + insets.top, alignSelf: 'flex-start' }}
+          onPress={() => nav.goBack()}
+          accessibilityLabel="Back"
+        >
+          <Icon name="back" size={16} color={C.muted} />
+        </Touchable>
+        <ErrorState error={error} onRetry={() => void refetch()} />
+      </View>
+    );
+  }
   if (isPending || !data) {
     return (
       <View style={[vs.screen, { paddingTop: insets.top }]}>

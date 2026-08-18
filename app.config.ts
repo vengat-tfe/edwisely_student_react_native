@@ -165,6 +165,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       'expo-secure-store',
       'expo-localization',
       'expo-asset',
+      'expo-video',
       // Firebase (FCM push). Added ONLY when the brand ships Firebase config files, so a
       // brand without Firebase prebuilds cleanly. `useFrameworks: static` is REQUIRED by
       // @react-native-firebase on iOS. Prebuild wires google-services.json (Android) +

@@ -1,15 +1,19 @@
 // Per-question result — score ring + evaluation, then a Video Response tab (player
 // with confidence arc, summary/transcript) and an AI Insights tab (insights, concept
 // pacing, delivery radar, vocab, feedback). 1:1 with the prototype's ResultQ() +
-// VideoTab()/InsightsTab()/PlayerFS(). Playback is simulated.
+// VideoTab()/InsightsTab()/PlayerFS(). Plays the real recorded answer (expo-video)
+// when q.videoUrl is present; falls back to the demo "simulated" toast otherwise
+// (fake/demo questions carry no real video).
 import { useEffect, useState } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { StyleSheet, ScrollView, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { useCallback } from 'react';
 import { SystemBars } from 'react-native-edge-to-edge';
+import { useEvent, useEventListener } from 'expo';
+import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
 
 import { Loader, Touchable } from '@core/components';
 import { showToast } from '@core/utils';
@@ -36,34 +40,78 @@ const ITYPE: Record<InsightType, { l: string; c: string }> = {
 
 const simulate = (): void => showToast('Playback is simulated in this demo');
 
+/** Playback position (seconds), kept in sync via expo-video's timeUpdate event. */
+const usePlaybackTime = (player: VideoPlayer): number => {
+  const [t, setT] = useState(0);
+  useEventListener(player, 'timeUpdate', ({ currentTime }) => setT(currentTime));
+  return t;
+};
+
 /* ── Video Response tab ── */
-const VideoTab = ({ q, onFs }: { q: Question; onFs: () => void }): JSX.Element => {
+const VideoTab = ({
+  q,
+  player,
+  onFs,
+}: {
+  q: Question;
+  player: VideoPlayer;
+  onFs: () => void;
+}): JSX.Element => {
   const [vtab, setVtab] = useState<'summary' | 'transcript'>('summary');
+  const hasVideo = !!q.videoUrl;
+  const { isPlaying } = useEvent(player, 'playingChange', { isPlaying: player.playing });
+  const currentTime = usePlaybackTime(player);
+  const pct = q.dur > 0 ? Math.min(100, Math.round((currentTime / q.dur) * 100)) : 0;
+  const togglePlay = (): void => {
+    if (!hasVideo) return simulate();
+    if (player.playing) player.pause();
+    else player.play();
+  };
   return (
     <View style={{ gap: 12 }}>
       <View style={vs.player}>
+        {hasVideo ? (
+          <VideoView
+            player={player}
+            style={StyleSheet.absoluteFill}
+            nativeControls={false}
+            contentFit="cover"
+          />
+        ) : null}
         <Text style={vs.arcLabel}>CONFIDENCE ARC</Text>
         <Touchable style={vs.fsbtn} onPress={onFs}>
           <Icon name="expand" size={15} color="#fff" />
         </Touchable>
-        <View
-          style={{ position: 'absolute', top: '50%', left: '50%', marginTop: -25, marginLeft: -25 }}
-        >
-          <Touchable style={vs.play} onPress={simulate}>
-            <Icon name="play" size={22} color={C.primary} />
-          </Touchable>
-        </View>
-        <View style={vs.arcwrap}>
+        {!isPlaying ? (
+          <View
+            style={{
+              position: 'absolute',
+              top: '50%',
+              left: '50%',
+              marginTop: -25,
+              marginLeft: -25,
+            }}
+          >
+            <Touchable style={vs.play} onPress={togglePlay}>
+              <Icon name="play" size={22} color={C.primary} />
+            </Touchable>
+          </View>
+        ) : null}
+        <View style={vs.arcwrap} pointerEvents="none">
           <ConfidenceArc values={q.confidence} />
         </View>
-        <View style={vs.ptime}>
+        <Touchable
+          style={[vs.ptime, { right: 0 }]}
+          onPress={togglePlay}
+          accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
+        >
           <Text style={vs.ptimeTx}>
-            {mmss(0)} / {mmss(q.dur)}
+            {mmss(currentTime)} / {mmss(q.dur)}
           </Text>
           <View style={vs.ptimeBar}>
-            <View style={vs.ptimeBarf} />
+            <View style={[vs.ptimeBarf, { width: `${pct}%` }]} />
           </View>
-        </View>
+        </Touchable>
       </View>
 
       <View style={{ flexDirection: 'row', gap: 7 }}>
@@ -235,65 +283,91 @@ const InsightsTab = ({ q }: { q: Question }): JSX.Element => {
 /* ── fullscreen player ── */
 const PlayerFS = ({
   q,
+  player,
   topInset,
   bottomInset,
   onClose,
 }: {
   q: Question;
+  player: VideoPlayer;
   topInset: number;
   bottomInset: number;
   onClose: () => void;
-}): JSX.Element => (
-  <View
-    style={[
-      {
-        position: 'absolute',
-        top: 0,
-        right: 0,
-        bottom: 0,
-        left: 0,
-        backgroundColor: '#000',
-        zIndex: 40,
-      },
-    ]}
-  >
-    <View style={[vs.fsTop, { paddingTop: topInset + 14 }]}>
-      <View style={vs.pillDark}>
-        <Text style={vs.pillDarkTx}>{q.id} · video response</Text>
+}): JSX.Element => {
+  const hasVideo = !!q.videoUrl;
+  const { isPlaying } = useEvent(player, 'playingChange', { isPlaying: player.playing });
+  const currentTime = usePlaybackTime(player);
+  const togglePlay = (): void => {
+    if (!hasVideo) return simulate();
+    if (player.playing) player.pause();
+    else player.play();
+  };
+  return (
+    <View
+      style={[
+        {
+          position: 'absolute',
+          top: 0,
+          right: 0,
+          bottom: 0,
+          left: 0,
+          backgroundColor: '#000',
+          zIndex: 40,
+        },
+      ]}
+    >
+      <View style={[vs.fsTop, { paddingTop: topInset + 14 }]}>
+        <View style={vs.pillDark}>
+          <Text style={vs.pillDarkTx}>{q.id} · video response</Text>
+        </View>
+        <View style={{ flex: 1 }} />
+        <Touchable
+          style={{
+            width: 34,
+            height: 34,
+            borderRadius: 9,
+            backgroundColor: 'rgba(0,0,0,0.45)',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+          onPress={onClose}
+        >
+          <Icon name="minimize" size={16} color="#fff" />
+        </Touchable>
       </View>
-      <View style={{ flex: 1 }} />
-      <Touchable
-        style={{
-          width: 34,
-          height: 34,
-          borderRadius: 9,
-          backgroundColor: 'rgba(0,0,0,0.45)',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-        onPress={onClose}
-      >
-        <Icon name="minimize" size={16} color="#fff" />
-      </Touchable>
-    </View>
-    <View style={vs.fsCam}>
-      <Text style={[vs.arcLabel, { top: 6 }]}>CONFIDENCE ARC</Text>
-      <Touchable style={vs.play} onPress={simulate}>
-        <Icon name="play" size={24} color={C.primary} />
-      </Touchable>
-      <View style={[vs.arcwrap, { height: '48%' }]}>
-        <ConfidenceArc values={q.confidence} />
+      <View style={vs.fsCam}>
+        {hasVideo ? (
+          <VideoView
+            player={player}
+            style={StyleSheet.absoluteFill}
+            nativeControls={false}
+            contentFit="contain"
+          />
+        ) : null}
+        <Text style={[vs.arcLabel, { top: 6 }]}>CONFIDENCE ARC</Text>
+        {!isPlaying ? (
+          <Touchable style={vs.play} onPress={togglePlay}>
+            <Icon name="play" size={24} color={C.primary} />
+          </Touchable>
+        ) : null}
+        <View style={[vs.arcwrap, { height: '48%' }]} pointerEvents="none">
+          <ConfidenceArc values={q.confidence} />
+        </View>
+      </View>
+      <View style={[vs.fsFoot, { paddingBottom: 14 + bottomInset }]}>
+        <Touchable
+          style={[vs.pillDark, { alignSelf: 'center' }]}
+          onPress={togglePlay}
+          accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
+        >
+          <Text style={vs.pillDarkTx}>
+            {mmss(currentTime)} / {mmss(q.dur)}
+          </Text>
+        </Touchable>
       </View>
     </View>
-    <View style={[vs.fsFoot, { paddingBottom: 14 + bottomInset }]}>
-      <View style={[vs.pillDark, { alignSelf: 'center' }]}>
-        <Text style={vs.pillDarkTx}>
-          {mmss(0)} / {mmss(q.dur)}
-        </Text>
-      </View>
-    </View>
-  </View>
-);
+  );
+};
 
 const TabBtn = ({
   label,
@@ -351,13 +425,38 @@ export const ResultQScreen = (): JSX.Element => {
     }, [pfs]),
   );
 
-  // §5 getStudentVideoAiEval — exercise the AI-insights endpoint when its tab opens (real tests).
-  // The blob isn't mapped to the UI yet, so this keeps the endpoint live/verifiable meanwhile.
+  // §5 getStudentVideoAiEval — pilot-gated: fetch as soon as the question loads (not just when
+  // the tab opens) so the AI Insights tab can be HIDDEN outright for a 'not_generated' question
+  // instead of showing an always-empty panel. The blob itself isn't mapped to the UI yet
+  // (undocumented shape), so a 'generated' status still renders empty insight lists — only the
+  // gate (show/hide the tab) is real. `null` (fetch failed / demo data) keeps the tab visible,
+  // matching the pre-existing demo behaviour, rather than hiding it on a network hiccup.
   const aiQid = a?.questions[rq]?.qid;
+  const [aiStatus, setAiStatus] = useState<'generated' | 'not_generated' | null>(null);
   useEffect(() => {
-    if (route.params.testId != null && aiQid != null && tab === 'insights')
-      void videoassessmentRemote.getVideoAiEval(route.params.testId, aiQid).catch(() => {});
-  }, [route.params.testId, aiQid, tab]);
+    setAiStatus(null);
+    if (route.params.testId == null || aiQid == null) return undefined;
+    let cancelled = false;
+    videoassessmentRemote
+      .getVideoAiEval(route.params.testId, aiQid)
+      .then((r) => {
+        if (!cancelled) setAiStatus(r.status);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [route.params.testId, aiQid]);
+  const aiHidden = aiStatus === 'not_generated';
+  useEffect(() => {
+    if (aiHidden && tab === 'insights') setTab('video');
+  }, [aiHidden, tab]);
+
+  // One shared player per question — the inline (VideoTab) and fullscreen (PlayerFS) views
+  // both render a <VideoView> against it, so switching to fullscreen doesn't restart playback.
+  // Must be called unconditionally (before the loading/missing-question early returns) since
+  // it's a hook; `null` source is valid (demo/fake questions have no real videoUrl).
+  const player = useVideoPlayer(a?.questions[rq]?.videoUrl ?? null);
 
   if (isPending || !a) {
     return (
@@ -488,15 +587,21 @@ export const ResultQScreen = (): JSX.Element => {
             on={tab === 'video'}
             onPress={() => setTab('video')}
           />
-          <TabBtn
-            label="AI Insights"
-            icon="sparkles"
-            on={tab === 'insights'}
-            onPress={() => setTab('insights')}
-          />
+          {aiHidden ? null : (
+            <TabBtn
+              label="AI Insights"
+              icon="sparkles"
+              on={tab === 'insights'}
+              onPress={() => setTab('insights')}
+            />
+          )}
         </View>
 
-        {tab === 'video' ? <VideoTab q={q} onFs={() => setPfs(true)} /> : <InsightsTab q={q} />}
+        {tab === 'video' ? (
+          <VideoTab q={q} player={player} onFs={() => setPfs(true)} />
+        ) : (
+          <InsightsTab q={q} />
+        )}
 
         <View style={{ flexDirection: 'row', gap: 9 }}>
           <Btn
@@ -533,6 +638,7 @@ export const ResultQScreen = (): JSX.Element => {
       {pfs ? (
         <PlayerFS
           q={q}
+          player={player}
           topInset={insets.top}
           bottomInset={insets.bottom}
           onClose={() => setPfs(false)}
