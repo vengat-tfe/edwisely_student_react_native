@@ -41,6 +41,7 @@ import { MentionPickerSheet } from '../components/MentionPickerSheet';
 import { MessageActionSheet } from '../components/MessageActionSheet';
 import { MessageBubble } from '../components/MessageBubble';
 import { MessageContextMenu, type ContextAnchor } from '../components/MessageContextMenu';
+import { PinnedBar } from '../components/PinnedBar';
 import { ReadReceiptsSheet } from '../components/ReadReceiptsSheet';
 import { Icon } from '../Icons';
 import { dayKey, dayLabel, KIND_META, withinEditWindow } from '../constants';
@@ -66,6 +67,7 @@ import type {
   EvMessageEdited,
   EvMessageNew,
   EvReactionChanged,
+  EvRead,
   EvTyping,
   Member,
   Message,
@@ -251,12 +253,27 @@ export const DiscussionThreadScreen = (): JSX.Element => {
 
   const markRead = useCallback(
     (upTo?: number): void => {
+      // Never mark an archived channel or a removed viewer read — markChannelRead is a
+      // write, blocked/pointless in a read-only channel (handoff §5). Skip the local
+      // badge clear too, so an archived channel's unread count isn't silently zeroed.
+      if (archived || removed) return;
       // Clear the list badge locally — the thread must NOT trigger a getChannels fetch.
       markChannelReadInList(qc, channelId);
       void discussionsApi.markChannelRead(channelId, upTo).catch(() => undefined);
     },
-    [channelId, qc],
+    [channelId, qc, archived, removed],
   );
+
+  // ── live read receipts (handoff §6) ─────────────────────────────────────────
+  // Per-reader high-water mark: the last message id already credited to each
+  // reader. Seeded from the snapshot's max id on (re)load, so replaying the socket
+  // never re-counts reads already baked into the fetched `read_by`. Reset on
+  // channel (re)open.
+  const readerHighWater = useRef<Record<number, number>>({});
+  const seedMaxIdRef = useRef(0);
+  // Armed when a channel's page first seeds; consumed once the detail query settles,
+  // so the on-open markChannelRead can check archived/removed BEFORE firing.
+  const markOnOpenRef = useRef(false);
 
   // Seed the live array from the fetched latest page. Reseed on a channel change OR when a
   // FRESHER page arrives (reopen refetch / realtime-gap refetch) — but never mid-session
@@ -288,10 +305,29 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     setLastReadId(initialQ.data.lastReadMessageId);
     seededRef.current = channelId;
     seededAtRef.current = initialQ.dataUpdatedAt;
+    // Re-baseline live read-receipt tracking to the freshly-fetched page: its
+    // `read_by` already reflects every read up to this max id, so only reads
+    // beyond it should increment live (handoff §6).
+    seedMaxIdRef.current = page.reduce((mx, m) => Math.max(mx, m.id), 0);
+    readerHighWater.current = {};
     wantEndRef.current = true;
     setReady(true);
-    if (newChannel) markRead();
-  }, [initialQ.data, initialQ.dataUpdatedAt, channelId, markRead]);
+    // Defer the on-open mark-read to the effect below — it must wait until channel
+    // detail has settled so an archived/removed channel is never marked read.
+    if (newChannel) markOnOpenRef.current = true;
+  }, [initialQ.data, initialQ.dataUpdatedAt, channelId]);
+
+  // On-open mark-read, deferred until the channel detail has SETTLED. Reads
+  // `archived`/`isRemoved` straight off the fresh query data (not the derived state,
+  // which updates a render later), so an archived channel or a removed viewer never
+  // calls markChannelRead (handoff §5). A failed detail (removed/403) → no data → skip.
+  useEffect(() => {
+    if (!markOnOpenRef.current || !ready || detailQ.isFetching) return;
+    markOnOpenRef.current = false;
+    const d = detailQ.data;
+    if (!d || d.isArchived || d.isRemoved) return;
+    markRead();
+  }, [ready, detailQ.isFetching, detailQ.data, markRead]);
 
   // Membership + archived state, driven by the channel-detail query. DSC_042/DSC_043: the
   // decision is made ONLY once the fetch has SETTLED (`!isFetching`). Reacting to a stale
@@ -304,10 +340,22 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     if (detailQ.isFetching) return;
     if (detailQ.isSuccess && detailQ.data) {
       setArchived(detailQ.data.isArchived);
-      setRemoved(false);
-      // NOTE: do NOT reset `removalAlertedRef` here. It's reset only on a channel switch
-      // (below). Resetting it on every successful fetch reopened the "show once" guard, so
-      // a remove→re-add→(stale 403) sequence fired the "Removed from Channel" alert twice.
+      // Reads are OPEN for a removed member now (handoff §5): getChannelDetail
+      // succeeds instead of 403-ing, so the read-only lock is derived from the
+      // `is_removed` flag rather than an error. Opening an already-removed channel
+      // to browse history must NOT pop the removal dialog — pre-arm the "shown once"
+      // guard so only a LIVE removal (realtime `channel.removed` / a 403) alerts;
+      // the banner alone conveys the read-only state on a deliberate open.
+      if (detailQ.data.isRemoved) {
+        setRemoved(true);
+        removalAlertedRef.current = true;
+      } else {
+        setRemoved(false);
+      }
+      // NOTE: do NOT reset `removalAlertedRef` on the not-removed path. It's reset only
+      // on a channel switch (below). Resetting it on every successful fetch reopened the
+      // "show once" guard, so a remove→re-add→(stale 403) sequence fired the "Removed
+      // from Channel" alert twice.
     } else if (
       detailQ.error instanceof ApiError &&
       (detailQ.error.kind === 'notFound' || detailQ.error.kind === 'forbidden')
@@ -346,6 +394,9 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     setOlderError(false);
     setMentioned([]);
     setMentionOpen(false);
+    // Reset live read-receipt tracking (re-baselined once the new page seeds).
+    readerHighWater.current = {};
+    seedMaxIdRef.current = 0;
   }, [channelId]);
 
   // DISC_027: removal is signalled by whichever comes first — the realtime `channel.removed`
@@ -469,6 +520,26 @@ export const DiscussionThreadScreen = (): JSX.Element => {
             ...m,
             isPinned: p.is_pinned === 1 || p.is_pinned === true,
           }));
+          break;
+        }
+        case 'chat.read': {
+          // S — live read receipts (handoff §6). A reader advanced their last-read
+          // to `last_read_message_id`; credit each of OUR messages newly covered by
+          // that jump (id in (their previous high-water, last_read]). The per-reader
+          // high-water — seeded from the snapshot max — makes replays idempotent and
+          // keeps REST reads, already baked into `read_by`, from double-counting.
+          const p = e.payload as EvRead;
+          if (p.user_id === selfId) break; // your own read never bumps your read_by
+          const prev = readerHighWater.current[p.user_id] ?? seedMaxIdRef.current;
+          if (p.last_read_message_id <= prev) break;
+          setMessages((ms) =>
+            ms.map((m) => {
+              if (!m.isOwn || m.readBy == null || m.totalRecipients == null) return m;
+              if (m.id <= prev || m.id > p.last_read_message_id) return m;
+              return { ...m, readBy: Math.min(m.readBy + 1, m.totalRecipients) };
+            }),
+          );
+          readerHighWater.current[p.user_id] = p.last_read_message_id;
           break;
         }
         case 'chat.typing': {
@@ -939,6 +1010,9 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   };
   useEffect(() => () => (flashTimer.current ? clearTimeout(flashTimer.current) : undefined), []);
 
+  // Pinned-bar source (handoff §Client): the channel's live pinned messages.
+  const pinned = useMemo(() => messages.filter((m) => m.isPinned && !m.isDeleted), [messages]);
+
   // DSC_046 (Android): with the cache warmed on tap, the list can lay out its content WHILE
   // the push transition is still running. Android drops a `scrollToEnd` issued against a
   // ScrollView that isn't fully presented yet, so `onContentSizeChange`'s mid-transition
@@ -1014,26 +1088,33 @@ export const DiscussionThreadScreen = (): JSX.Element => {
 
   // Long-press → anchor the Edit/Copy menu above the bubble when it sits low on screen,
   // below it otherwise (so the menu never opens off-screen).
-  const openContextMenu = useCallback((m: Message): void => {
-    Keyboard.dismiss();
-    // Edit + Delete are author-only within the 15-minute window (the backend enforces both).
-    const own = m.isOwn && !m.isDeleted && !m.isSystem && !m.pending && !m.failed;
-    const inWindow = withinEditWindow(m.createdAt);
-    const canEdit = own && inWindow;
-    const canDelete = own && inWindow;
-    const el = rowRefs.current[m.id];
-    if (!el) {
-      setCtxId(m.id);
-      setCtxAnchor({ y: Dimensions.get('window').height * 0.5, above: true, canEdit, canDelete });
-      return;
-    }
-    el.measureInWindow((_x, y, _w, h) => {
-      const screenH = Dimensions.get('window').height;
-      const above = y + h > screenH * 0.6;
-      setCtxId(m.id);
-      setCtxAnchor({ y: above ? y : y + h, above, canEdit, canDelete });
-    });
-  }, []);
+  const openContextMenu = useCallback(
+    (m: Message): void => {
+      Keyboard.dismiss();
+      // Edit + Delete are author-only within the 15-minute window (the backend enforces both).
+      // A read-only channel (archived, or the viewer was removed) blocks them in the UI too —
+      // the menu then offers only Copy (handoff §5); the composer is hidden, so there's no
+      // edit surface anyway.
+      const writable = !removed && !archived;
+      const own = m.isOwn && !m.isDeleted && !m.isSystem && !m.pending && !m.failed;
+      const inWindow = withinEditWindow(m.createdAt);
+      const canEdit = own && inWindow && writable;
+      const canDelete = own && inWindow && writable;
+      const el = rowRefs.current[m.id];
+      if (!el) {
+        setCtxId(m.id);
+        setCtxAnchor({ y: Dimensions.get('window').height * 0.5, above: true, canEdit, canDelete });
+        return;
+      }
+      el.measureInWindow((_x, y, _w, h) => {
+        const screenH = Dimensions.get('window').height;
+        const above = y + h > screenH * 0.6;
+        setCtxId(m.id);
+        setCtxAnchor({ y: above ? y : y + h, above, canEdit, canDelete });
+      });
+    },
+    [removed, archived],
+  );
 
   const ctxMessage = messages.find((m) => m.id === ctxId) ?? null;
   const closeContextMenu = (): void => {
@@ -1105,7 +1186,11 @@ export const DiscussionThreadScreen = (): JSX.Element => {
           mentionNames={mentionNames}
           selfName={systemSelfName}
           onOpenActions={() => openActionsFor(m.id)}
-          onToggleReaction={(emoji) => toggleReaction(m, emoji)}
+          // Tapping a reaction chip toggles it — a write, so it's a no-op in a
+          // read-only channel (archived / removed) (handoff §5).
+          onToggleReaction={
+            removed || archived ? () => undefined : (emoji) => toggleReaction(m, emoji)
+          }
           onReply={() => beginReply(m)}
           onLongPress={() => openContextMenu(m)}
           onOpenAttachment={setPreviewAtt}
@@ -1114,7 +1199,9 @@ export const DiscussionThreadScreen = (): JSX.Element => {
             m.replyTo && byId.has(m.replyTo.id) ? () => scrollToMessage(m.replyTo!.id) : undefined
           }
           onRetry={m.failed ? () => retrySend(m) : undefined}
-          locked={removed}
+          // Read-only when archived OR the viewer was removed: hides the React/Reply
+          // action row and disables swipe-to-reply (handoff §5).
+          locked={removed || archived}
         />
       </View>
     </View>
@@ -1151,6 +1238,10 @@ export const DiscussionThreadScreen = (): JSX.Element => {
             <Icon.info size={18} color={T.muted} />
           </Touchable>
         </View>
+
+        {/* Pinned bar — read-only strip that jumps to the pinned message on tap.
+            Renders null when nothing is pinned (handoff §Client). */}
+        <PinnedBar pinned={pinned} onJump={scrollToMessage} />
 
         {!ready && !initialQ.isError ? (
           <View style={styles.center}>

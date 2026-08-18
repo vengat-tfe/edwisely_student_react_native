@@ -9,7 +9,7 @@
   },
   "android": {
     "package": "stmary.collegestudent.edwisely.com",
-    "versionCode": 24,
+    "versionCode": 25,
     "version": "2.0"
   },
   "assets": {

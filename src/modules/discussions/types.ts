@@ -52,6 +52,10 @@ export interface Channel {
   isPinned: boolean;
   isMuted: boolean;
   isArchived: boolean;
+  /** Viewer was removed and is now read-only (handoff §4). Frozen at removal —
+   *  unread=0, no mentions, history capped — but the row stays in the list and
+   *  history stays readable. Absent on older backends → treated as false. */
+  isRemoved: boolean;
   /** UI gates from the server — never recompute role logic client-side. */
   canManage: boolean;
   unreadCount: number;

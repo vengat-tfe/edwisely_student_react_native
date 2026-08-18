@@ -17,6 +17,10 @@
          = full ringer silencing (DND). Both need a runtime/settings grant — see requestDndAccess. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- ANSWER_PHONE_CALLS = auto-DECLINE an incoming call during the exam via
+         TelecomManager.endCall() (see ExamGuardModule.rejectRingingCall). Dangerous runtime
+         permission — granted at pre-flight (ANSWER_PHONE_CALLS_MISSING). -->
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
 
     <application>
         <!--

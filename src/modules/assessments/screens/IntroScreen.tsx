@@ -88,6 +88,19 @@ const requestReadPhoneState = (): void => {
   void PermissionsAndroid.request(READ_PHONE_STATE);
 };
 
+// ANSWER_PHONE_CALLS — powers auto-DECLINING incoming calls during the exam (native
+// TelecomManager.endCall via exam-guard). Dangerous runtime permission the app requests directly,
+// same pattern as READ_PHONE_STATE. Android-only; endCall() itself is API 28+.
+const ANSWER_PHONE_CALLS = PermissionsAndroid.PERMISSIONS.ANSWER_PHONE_CALLS;
+const hasAnswerPhoneCalls = async (): Promise<boolean> => {
+  if (Platform.OS !== 'android' || !ANSWER_PHONE_CALLS) return true;
+  return PermissionsAndroid.check(ANSWER_PHONE_CALLS);
+};
+const requestAnswerPhoneCalls = (): void => {
+  if (Platform.OS !== 'android' || !ANSWER_PHONE_CALLS) return;
+  void PermissionsAndroid.request(ANSWER_PHONE_CALLS);
+};
+
 interface IntroView {
   kindLabel: string;
   course: string;
@@ -389,6 +402,16 @@ export const IntroScreen = (): JSX.Element => {
               'Needed to detect incoming calls during the exam so they can be flagged. Tap Allow.',
           });
         }
+        // Auto-decline incoming calls during the exam needs ANSWER_PHONE_CALLS (endCall). Fold it
+        // into the same gate so the student grants it up front. Android-only.
+        if (Platform.OS === 'android' && !(await hasAnswerPhoneCalls())) {
+          failures.push({
+            code: 'ANSWER_PHONE_CALLS_MISSING',
+            message: 'Call permission is not granted',
+            instruction:
+              'Needed to automatically decline incoming calls during the exam. Tap Allow.',
+          });
+        }
         if (failures.length === 0) enterExam();
         else setPreflightFailures(failures);
       })
@@ -406,11 +429,13 @@ export const IntroScreen = (): JSX.Element => {
     DEVICE_ADMIN_OFF: requestExamAdmin, // Device Admin activation dialog
     DND_ACCESS_MISSING: requestDndAccess, // DND / notification-policy access settings
     PHONE_STATE_MISSING: requestReadPhoneState, // runtime phone-state permission dialog
+    ANSWER_PHONE_CALLS_MISSING: requestAnswerPhoneCalls, // runtime answer-calls permission dialog
   };
   const grantLabel: Record<string, string> = {
     DEVICE_ADMIN_OFF: 'Grant Device Admin',
     DND_ACCESS_MISSING: 'Allow Do Not Disturb access',
     PHONE_STATE_MISSING: 'Allow phone access',
+    ANSWER_PHONE_CALLS_MISSING: 'Allow call access',
   };
 
   return (

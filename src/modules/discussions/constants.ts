@@ -17,6 +17,19 @@ export const REACTIONS = ['👍', '❤️', '🙏', '🎉', '😂', '💯'] as c
 /** Own message can be edited/deleted only within this window (server enforces it too). */
 export const EDIT_WINDOW_MS = 15 * 60 * 1000;
 
+/**
+ * Strip emoji (and their variation selectors / ZWJ / keycap / regional-indicator
+ * parts) from a string — a channel name must not contain emojis. Targeted so normal
+ * letters, numbers and punctuation survive; only pictographic codepoints are removed.
+ */
+export const stripEmoji = (value: string): string =>
+  value
+    // Pictographs, dingbats, misc symbols and regional-indicator (flag) letters.
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{1F1E6}-\u{1F1FF}]/gu, '')
+    // Then any emoji joiners left dangling: variation selectors, ZWJ, enclosing keycap.
+    // (Kept out of a character class — combining marks there trip the linter.)
+    .replace(/\u{FE0F}|\u{FE0E}|\u{200D}|\u{20E3}/gu, '');
+
 export interface KindMeta {
   icon: IconCmp;
   tone: Tone;

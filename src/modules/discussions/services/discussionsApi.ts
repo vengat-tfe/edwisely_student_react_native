@@ -111,6 +111,7 @@ const mapChannel = (c: Record<string, unknown>): Channel => {
     isPinned: toBool(c.is_pinned),
     isMuted: toBool(c.is_muted),
     isArchived: toBool(c.is_archived),
+    isRemoved: toBool(c.is_removed),
     canManage: toBool(c.can_edit) || toBool(c.can_manage),
     unreadCount: toNum(c.unread_count),
     hasMention: toBool(c.has_mention),
