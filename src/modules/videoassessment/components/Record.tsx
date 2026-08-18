@@ -395,6 +395,9 @@ interface Props {
   testId?: number;
   /** Overall test time remaining (seconds) — null when the test carries no time limit. */
   remainingSec?: number | null;
+  /** QA-only: every camera/noise violation, by type — feeds the test-mode gate's end report.
+   *  Only wired in `Record` (below) — RecordFS renders no camera, see its own note. */
+  onViolation?: (type: string) => void;
 }
 
 /* ── normal record screen ── */
@@ -406,12 +409,17 @@ export const Record = ({
   actions: a,
   testId,
   remainingSec,
+  onViolation,
 }: Props): JSX.Element => {
   const q = assessment.questions[s.idx];
   const r = s.rec;
   if (!q) return <View style={vs.view} />;
   const canNav = r.stage === 'prep' || r.stage === 'review';
   const review = r.stage === 'review';
+  // A live take is the one moment a fullscreen toggle must NOT be allowed — RecordCamera is
+  // rendered separately in Record vs RecordFS, so swapping between them remounts it and would
+  // orphan an in-progress recording. Safe at prep/review (nothing is actually being captured).
+  const canToggleFs = r.stage !== 'recording';
   return (
     <View style={vs.view}>
       <View style={[vs.rectop, { paddingTop: topInset + 10 }]}>
@@ -461,7 +469,12 @@ export const Record = ({
             <Icon name="list" size={16} color={C.muted} />
           </Touchable>
         ) : null}
-        <Touchable style={vs.iconbtn} onPress={() => a.setFs(true)} accessibilityLabel="Fullscreen">
+        <Touchable
+          style={[vs.iconbtn, !canToggleFs && { opacity: 0.4 }]}
+          onPress={() => canToggleFs && a.setFs(true)}
+          disabled={!canToggleFs}
+          accessibilityLabel="Fullscreen"
+        >
           <Icon name="expand" size={16} color={C.muted} />
         </Touchable>
       </View>
@@ -475,11 +488,14 @@ export const Record = ({
           attemptNumber={attempts(s, s.idx) + 1}
           proctoringEvents={assessment.proctoringEvents}
           onMultiFace={a.onMultiFace}
+          onViolation={onViolation}
         />
         <CamInner s={s} a={a} />
-        <Touchable style={vs.fsbtn} onPress={() => a.setFs(true)}>
-          <Icon name="expand" size={15} color="#fff" />
-        </Touchable>
+        {canToggleFs ? (
+          <Touchable style={vs.fsbtn} onPress={() => a.setFs(true)}>
+            <Icon name="expand" size={15} color="#fff" />
+          </Touchable>
+        ) : null}
       </View>
 
       <ScrollView
@@ -507,12 +523,16 @@ export const RecordFS = ({
   topInset,
   bottomInset,
   actions: a,
+  testId,
   remainingSec,
+  onViolation,
 }: Props): JSX.Element => {
   const q = assessment.questions[s.idx];
   const r = s.rec;
   if (!q) return <View style={[vs.view, { backgroundColor: '#000' }]} />;
   const review = r.stage === 'review';
+  // Same rule as Record's own toggle — never remount the camera out from under a live take.
+  const canToggleFs = r.stage !== 'recording';
   return (
     <View style={[vs.view, { backgroundColor: '#000' }]}>
       <View style={[vs.fsTop, { paddingTop: topInset + 14 }]}>
@@ -547,8 +567,9 @@ export const RecordFS = ({
         )}
         <View style={{ flex: 1 }} />
         {/* proctoring.force_fullscreen: no way back to the windowed view while it's set —
-            the whole point of forcing fullscreen is that the student can't leave it. */}
-        {!assessment.proctoring?.forceFullscreen ? (
+            the whole point of forcing fullscreen is that the student can't leave it. Also
+            hidden mid-take (canToggleFs) for the same remount-safety reason as Record's button. */}
+        {!assessment.proctoring?.forceFullscreen && canToggleFs ? (
           <Touchable
             style={{
               width: 34,
@@ -566,6 +587,16 @@ export const RecordFS = ({
       </View>
 
       <View style={vs.fsCam}>
+        <CameraGradient />
+        <RecordCamera
+          stage={r.stage}
+          testId={testId}
+          questionId={q.qid}
+          attemptNumber={attempts(s, s.idx) + 1}
+          proctoringEvents={assessment.proctoringEvents}
+          onMultiFace={a.onMultiFace}
+          onViolation={onViolation}
+        />
         <CamInner s={s} a={a} />
       </View>
 

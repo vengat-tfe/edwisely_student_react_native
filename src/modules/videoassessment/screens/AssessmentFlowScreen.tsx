@@ -46,6 +46,9 @@ import type { Assessment, VideoassessmentStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<VideoassessmentStackParamList, 'VideoAssessmentFlow'>;
 
+/** How recently the camera must have seen a face for the 'lighting' check to still read "good". */
+const RECENT_FACE_WINDOW_MS = 3000;
+
 const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number }): JSX.Element => {
   const insets = useSafeAreaInsets();
   const nav = useNavigation<Nav>();
@@ -64,6 +67,14 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
     recordTabSwitch: () => {},
     recordMultiFace: () => {},
   });
+
+  // QA-only local violations tally (type → count) — runs for EVERY test, real or demo, purely
+  // client-side. Backs the test-mode gate's end-of-run report; has no bearing on any real
+  // backend call. Not reactive (a ref) since it's only ever READ once, at submit.
+  const tallyRef = useRef<Record<string, number>>({});
+  const tally = useCallback((type: string): void => {
+    tallyRef.current[type] = (tallyRef.current[type] ?? 0) + 1;
+  }, []);
 
   // ── Real-API telemetry (the "no-camera" endpoints). Fire-and-forget, ONLY for real tests
   // (testId present) — purely additive. Record/upload + camera proctoring are handled in
@@ -126,12 +137,46 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
     }
   }, [testId, curQid, s.rec.stage]);
 
-  // §3 recordProctorAction — app backgrounded while recording = a tab/app switch.
+  // Permission-prompt grace (both platforms): requesting camera/mic permission — which happens
+  // right on entering the record view — raises a SYSTEM dialog that briefly steals focus, which
+  // AppState reports as the app backgrounding. Without this, that dialog alone counts as a
+  // tab-switch violation the student never actually committed. Same pattern (and reasoning) as
+  // coding-assessment's kiosk pin-prompt grace, generalized to cover permission dialogs too,
+  // which apply on iOS as well as Android (unlike that module's Android-only kiosk prompt).
+  const armed = useRef(false);
+  const graceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const disarmGrace = useCallback((ms: number): void => {
+    armed.current = false;
+    if (graceTimer.current) clearTimeout(graceTimer.current);
+    graceTimer.current = setTimeout(() => {
+      armed.current = true;
+    }, ms);
+  }, []);
   useEffect(() => {
-    if (testId == null) return undefined;
+    // BUG FIXED: this must re-arm when entering 'record' specifically, not just once on Flow's
+    // mount. The camera/mic permission dialogs fire when RecordCamera mounts, inside the record
+    // view — by then, Instructions + System Check have usually taken far longer than the grace
+    // window to click through, so a mount-time-only timer had already expired and did nothing.
+    if (s.view !== 'record') return undefined;
+    disarmGrace(3000); // initial camera/mic permission prompts (+ kiosk pin prompt if lock_tab)
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') disarmGrace(2500); // a re-shown prompt on return
+    });
+    return () => {
+      sub.remove();
+      if (graceTimer.current) clearTimeout(graceTimer.current);
+    };
+  }, [s.view, disarmGrace]);
+
+  // §3 recordProctorAction — app backgrounded while recording = a tab/app switch. The tally +
+  // limit-counting run for EVERY test (real or demo); only the backend call needs a real testId.
+  useEffect(() => {
     const evId = assessment.proctoringEvents?.tabHidden ?? null;
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active' || viewRef.current !== 'record') return;
+      if (state === 'active' || viewRef.current !== 'record' || !armed.current) return;
+      tally('tabHidden');
+      violationsRef.current.recordTabSwitch();
+      if (testId == null) return;
       const qid = assessment.questions[idxRef.current]?.qid;
       if (qid == null) return;
       void videoassessmentRemote
@@ -142,10 +187,9 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
           proctoring_event_id: evId,
         })
         .catch(() => {});
-      violationsRef.current.recordTabSwitch();
     });
     return () => sub.remove();
-  }, [testId, assessment]);
+  }, [testId, assessment, tally]);
 
   const clearCheckTimers = useCallback(() => {
     checkTimers.current.forEach(clearTimeout);
@@ -155,12 +199,19 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
   // Tracks the last 'face' status we pushed from the live camera, so the per-frame
   // onFaceCount only dispatches on an actual change (not every ~700ms sample).
   const faceStatusRef = useRef<CheckStatus | null>(null);
-  // Has the live camera seen a face at all since the check screen mounted? 'lighting' rides on
-  // this SAME signal (a real one — ML Kit genuinely can't detect a face in poor light or with
-  // the camera obstructed) rather than a raw brightness/frame-processor analysis: writing a new
-  // per-frame worklet is real native-pipeline risk that can't be verified without an iterative
-  // on-device test cycle, whereas this reuses the camera pipeline that's already proven working.
-  const hasSeenFaceRef = useRef(false);
+  // When did the live camera last see a face? 'lighting' rides on this SAME signal (a real
+  // one — ML Kit genuinely can't detect a face in poor light or with the camera obstructed)
+  // rather than a raw brightness/frame-processor analysis: writing a new per-frame worklet is
+  // real native-pipeline risk that can't be verified without an iterative on-device test cycle,
+  // whereas this reuses the camera pipeline that's already proven working.
+  // ⚠️ Tracked as a TIMESTAMP, not a sticky boolean — real-device testing found a room that was
+  // genuinely dark at check-time still showing "Lighting looks good", because an earlier
+  // (brighter) moment had set a one-way flag that never got re-evaluated. RECENT_FACE_WINDOW_MS
+  // below is how "current" the last detection must be to still count as good lighting now.
+  const lastFaceSeenAtRef = useRef<number | null>(null);
+  const hasSeenFaceRecently = (): boolean =>
+    lastFaceSeenAtRef.current != null &&
+    Date.now() - lastFaceSeenAtRef.current < RECENT_FACE_WINDOW_MS;
 
   // Speaker test — a short synthesized tone (see services/testTone.ts), not a bare timer, so
   // "Sound confirmed" only follows an actual audio play. playsInSilentMode: without it iOS
@@ -203,7 +254,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
                     ? 'pass'
                     : 'fail'
                   : c.key === 'lighting'
-                    ? hasSeenFaceRef.current
+                    ? hasSeenFaceRecently()
                       ? 'pass'
                       : 'fail'
                     : 'pass';
@@ -330,17 +381,23 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
     assessment.proctoring?.forceFullscreen,
   ]);
 
+  // QA-only — snapshot of tallyRef at submit time, shown on Done as the violations report.
+  const [violationReport, setViolationReport] = useState<Record<string, number> | null>(null);
+
   const goDone = useCallback(() => {
     dispatch({ type: 'setSheet', which: 'submit', v: false });
     dispatch({ type: 'setSheet', which: 'end', v: false });
     dispatch({ type: 'setFs', v: false });
     dispatch({ type: 'setView', v: 'done' });
+    setViolationReport({ ...tallyRef.current });
     // §4 testSubmission — finalize the whole test (real tests only).
     if (testId != null) {
       clearPersistedViolations(testId);
       void videoassessmentRemote
         .submitTest({ questionnaire_id: testId, test_submission_type: 1 })
         .catch(() => {});
+    } else {
+      clearPersistedViolations('demo');
     }
   }, [testId]);
 
@@ -479,7 +536,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
                       ? 'pass'
                       : 'fail'
                     : key === 'lighting'
-                      ? hasSeenFaceRef.current
+                      ? hasSeenFaceRecently()
                         ? 'pass'
                         : 'fail'
                       : 'pass';
@@ -489,9 +546,9 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
             rerun: runChecks,
             // Live face detection from the system-check camera → the 'face' readiness check.
             // Exactly one face = pass; otherwise keep it 'checking' ("looking for your face").
-            // Also seeds hasSeenFaceRef, which the 'lighting' check reads (see runChecks/retry).
+            // Also stamps lastFaceSeenAtRef, which the 'lighting' check reads (see runChecks/retry).
             onFaceCount: (n) => {
-              if (n >= 1) hasSeenFaceRef.current = true;
+              if (n >= 1) lastFaceSeenAtRef.current = Date.now();
               const status: CheckStatus = n === 1 ? 'pass' : 'checking';
               if (faceStatusRef.current === status) return;
               faceStatusRef.current = status;
@@ -525,6 +582,13 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
             // Stopped send a null id) — they log as 'warningIssued' with a null id: visible to
             // the faculty proctoring trail, but not counted toward the tab-switch flag threshold.
             onViolation: (v) => {
+              // APP_BACKGROUNDED duplicates our OWN tabHidden detection (both fire off the exact
+              // same AppState 'background' transition) — tabHidden is the one the backend
+              // actually recognizes (getTest.proctoring_events) and the one that drives real
+              // tab_switch_limit enforcement, so it's kept; this generic, unresolvable-to-any-
+              // real-event-id duplicate is dropped rather than double-counted.
+              if (v.type === 'APP_BACKGROUNDED') return;
+              tally(v.type);
               if (testId == null) return;
               const qid = assessment.questions[idxRef.current]?.qid;
               if (qid == null) return;
@@ -547,7 +611,9 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
               topInset={insets.top}
               bottomInset={insets.bottom}
               actions={recActions}
+              testId={testId}
               remainingSec={remainingSec}
+              onViolation={tally}
             />
           ) : (
             <Record
@@ -558,6 +624,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
               actions={recActions}
               testId={testId}
               remainingSec={remainingSec}
+              onViolation={tally}
             />
           )}
         </ExamSessionGuard>
@@ -568,6 +635,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
           topInset={insets.top}
           onExit={exit}
           onResults={() => nav.navigate('VideoAssessmentResults', { testId })}
+          violations={testId == null ? violationReport : undefined}
         />
       )}
 
@@ -698,8 +766,10 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
 export const AssessmentFlowScreen = (): JSX.Element => {
   const route = useRoute<RouteProp<VideoassessmentStackParamList, 'VideoAssessmentFlow'>>();
   const nav = useNavigation<Nav>();
-  const { data, isPending, isError, error, refetch } = useAssessment(route.params?.testId);
+  const testId = route.params?.testId;
+  const { data, isPending, isError, error, refetch } = useAssessment(testId);
   const insets = useSafeAreaInsets();
+
   // getTest can genuinely fail server-side (a real test has 500'd with a null-datetime crash) —
   // without this, isPending goes false with no data and the student was stuck on an infinite
   // "Loading assessment…" spinner with no way out.
@@ -724,5 +794,5 @@ export const AssessmentFlowScreen = (): JSX.Element => {
       </View>
     );
   }
-  return <Flow assessment={data} testId={route.params?.testId} />;
+  return <Flow assessment={data} testId={testId} />;
 };

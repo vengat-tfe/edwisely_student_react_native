@@ -10,10 +10,10 @@ import { storage } from '@core/storage';
 
 import type { Assessment } from '../types';
 
-const key = (testId: number, kind: 'tabSwitch' | 'multiFace'): string =>
+const key = (testId: number | 'demo', kind: 'tabSwitch' | 'multiFace'): string =>
   `videoassessment.violation.${kind}.${testId}`;
 
-export const clearPersistedViolations = (testId: number): void => {
+export const clearPersistedViolations = (testId: number | 'demo'): void => {
   storage.remove(key(testId, 'tabSwitch'));
   storage.remove(key(testId, 'multiFace'));
 };
@@ -41,13 +41,18 @@ export const useViolationLimits = (
   onLimitReachedRef.current = onLimitReached;
   const doneRef = useRef(false); // fire onLimitReached at most once
 
+  // testId is 'demo' (a fixed, shared key) when there's no real test — used by the test-mode
+  // gate's "Restriction" preview so limit enforcement is genuinely exercisable without a
+  // backend test, not just cosmetically configured.
+  const storageKey = testId ?? 'demo';
+
   const ensureSeeded = useCallback((): void => {
-    if (testId == null || tabRef.current != null) return;
-    const persistedTab = storage.getNumber(key(testId, 'tabSwitch')) ?? 0;
-    const persistedFace = storage.getNumber(key(testId, 'multiFace')) ?? 0;
+    if (tabRef.current != null) return;
+    const persistedTab = storage.getNumber(key(storageKey, 'tabSwitch')) ?? 0;
+    const persistedFace = storage.getNumber(key(storageKey, 'multiFace')) ?? 0;
     tabRef.current = Math.max(persistedTab, cfg?.currentViolations.tabSwitches ?? 0);
     faceRef.current = Math.max(persistedFace, cfg?.currentViolations.multiFace ?? 0);
-  }, [testId, cfg]);
+  }, [storageKey, cfg]);
 
   const bump = useCallback(
     (
@@ -55,16 +60,16 @@ export const useViolationLimits = (
       ref: React.MutableRefObject<number | null>,
       limit?: number,
     ): void => {
-      if (testId == null || !cfg?.enabled || doneRef.current) return;
+      if (!cfg?.enabled || doneRef.current) return;
       ensureSeeded();
       ref.current = (ref.current ?? 0) + 1;
-      storage.setNumber(key(testId, kind), ref.current);
+      storage.setNumber(key(storageKey, kind), ref.current);
       if (limit && limit > 0 && ref.current >= limit) {
         doneRef.current = true;
         onLimitReachedRef.current();
       }
     },
-    [testId, cfg, ensureSeeded],
+    [storageKey, cfg, ensureSeeded],
   );
 
   const recordTabSwitch = useCallback((): void => {

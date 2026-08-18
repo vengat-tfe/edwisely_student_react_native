@@ -16,7 +16,6 @@ import { isOfflineError } from '@core/api';
 import { FaceProctorCamera, useProctorLog, type ProctorEvent } from '@core/faceproctor';
 import { showConfirm } from '@core/utils';
 
-import { useNoiseDetector } from '../hooks/useNoiseDetector';
 import { F } from '../theme';
 import type { RecStage } from './flowState';
 import { uploadTakeVideo, videoassessmentRemote } from '../services/videoassessmentRemote';
@@ -41,6 +40,7 @@ export const RecordCamera = ({
   attemptNumber,
   proctoringEvents,
   onMultiFace,
+  onViolation,
 }: {
   stage: RecStage;
   testId?: number;
@@ -50,6 +50,10 @@ export const RecordCamera = ({
   proctoringEvents?: Record<string, number>;
   /** Fired on each multipleFaces detection, for restrictive_config.multi_face_limit counting. */
   onMultiFace?: () => void;
+  /** QA-only: every real (non-lifecycle) camera/noise event, by type — for the test-mode
+   *  gate's violations report. Fires for BOTH real tests and demo, unlike the backend log
+   *  below (which needs a real testId + questionId). */
+  onViolation?: (type: string) => void;
 }): JSX.Element => {
   // Snapshot the take's identity when recording starts, so the async upload after stop
   // isn't affected by the flow advancing (attempts increment / next question).
@@ -64,7 +68,10 @@ export const RecordCamera = ({
   // faceReturned is a positive UI signal and isn't logged.
   const report = useCallback(
     (e: ProctorEvent): void => {
-      if (testId == null || questionId == null || e.code === 'faceReturned') return;
+      if (e.code === 'faceReturned') return;
+      if (!e.lifecycle) onViolation?.(e.code);
+      if (e.code === 'multipleFaces') onMultiFace?.();
+      if (testId == null || questionId == null) return;
       const id = e.lifecycle ? null : (proctoringEvents?.[ACTION[e.code] ?? e.code] ?? null);
       void videoassessmentRemote
         .recordProctorAction({
@@ -74,28 +81,11 @@ export const RecordCamera = ({
           proctoring_event_id: id,
         })
         .catch(() => {});
-      if (e.code === 'multipleFaces') onMultiFace?.();
     },
-    [testId, questionId, proctoringEvents, onMultiFace],
+    [testId, questionId, proctoringEvents, onMultiFace, onViolation],
   );
 
   const log = useProctorLog(report);
-
-  // §3 backgroundNoise — best-effort mic-level proxy (see useNoiseDetector's own risk notes).
-  // No dedicated proctoring_events code exists for this yet, so — same convention as the
-  // exam-guard forwarding — it logs as 'warningIssued' with a null id if unmatched.
-  useNoiseDetector(stage === 'recording' && testId != null && questionId != null, () => {
-    if (testId == null || questionId == null) return;
-    const knownId = proctoringEvents?.backgroundNoise;
-    void videoassessmentRemote
-      .recordProctorAction({
-        questionnaire_id: testId,
-        question_id: questionId,
-        action: knownId != null ? 'backgroundNoise' : 'warningIssued',
-        proctoring_event_id: knownId ?? null,
-      })
-      .catch(() => {});
-  });
 
   // Upload + finalize one take, retrying in place on failure — the video file stays on
   // disk at `video.path` regardless of outcome, so a retry re-sends the SAME recording
@@ -172,7 +162,13 @@ export const RecordCamera = ({
         onRecordingFinished={onRecordingFinished}
         // detectGaze defaults to false in @core/faceproctor (opt-in) — without this, lookingAway
         // never fires during the actual exam recording, regardless of real gaze angle.
-        config={{ detectGaze: true }}
+        // sustainMs shortened from the 1500ms default — real-device testing found multipleFaces
+        // never triggering at all: with a 700ms sample rate, 1500ms sustain needs ~3 CONSECUTIVE
+        // samples all reading 2+ faces with zero misses, which a live, naturally-moving second
+        // person (or dim lighting reducing detection confidence) can easily fail to hold. 900ms
+        // needs only ~2 consecutive good samples — still enough to reject a single-frame glitch,
+        // but far more likely to actually catch a real second person.
+        config={{ detectGaze: true, sustainMs: 900 }}
         style={StyleSheet.absoluteFill}
       />
       {log.banner ? (

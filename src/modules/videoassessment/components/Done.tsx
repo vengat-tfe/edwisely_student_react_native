@@ -15,7 +15,54 @@ interface Props {
   topInset: number;
   onExit: () => void;
   onResults: () => void;
+  /** QA test-mode only: violation type → count for this run. Never set for a real test. */
+  violations?: Record<string, number> | null;
 }
+
+/** QA-only violations report card — plain local counts, no backend involved. */
+const ViolationsReport = ({ violations }: { violations: Record<string, number> }): JSX.Element => {
+  const entries = Object.entries(violations).sort((x, y) => y[1] - x[1]);
+  return (
+    <View
+      style={{
+        backgroundColor: C.surface,
+        borderWidth: 1,
+        borderColor: C.line,
+        borderRadius: 14,
+        padding: 15,
+        gap: 10,
+      }}
+    >
+      <Text style={{ fontFamily: F.mono700, fontSize: 10.5, letterSpacing: 0.5, color: C.primary }}>
+        QA TEST MODE · VIOLATIONS REPORT
+      </Text>
+      {entries.length === 0 ? (
+        <Text style={{ fontFamily: F.sans400, fontSize: 12.5, color: C.muted }}>
+          No violations detected during this run.
+        </Text>
+      ) : (
+        entries.map(([type, count]) => (
+          <View
+            key={type}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              paddingVertical: 6,
+              borderBottomWidth: 1,
+              borderBottomColor: C.line,
+            }}
+          >
+            <Text style={{ fontFamily: F.sans600, fontSize: 13, color: C.ink }}>{type}</Text>
+            <Text style={{ fontFamily: F.mono700, fontSize: 14, color: C.primaryInk }}>
+              ×{count}
+            </Text>
+          </View>
+        ))
+      )}
+    </View>
+  );
+};
 
 export const Done = ({
   assessment: a,
@@ -23,6 +70,7 @@ export const Done = ({
   topInset,
   onExit,
   onResults,
+  violations,
 }: Props): JSX.Element => (
   <View style={vs.view}>
     <View style={[vs.head, { paddingTop: topInset + 13 }]}>
@@ -104,6 +152,8 @@ export const Done = ({
           delivery, pacing and per-question feedback.
         </Text>
       </View>
+
+      {violations ? <ViolationsReport violations={violations} /> : null}
 
       <Btn label="Back to dashboard" variant="ghost" size="lg" onPress={onExit} />
       <Btn
