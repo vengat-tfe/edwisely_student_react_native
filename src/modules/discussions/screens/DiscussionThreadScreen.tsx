@@ -19,7 +19,9 @@ import {
   KeyboardAvoidingView,
   KeyboardController,
   KeyboardEvents,
+  useReanimatedKeyboardAnimation,
 } from 'react-native-keyboard-controller';
+import Reanimated, { interpolate, useAnimatedStyle } from 'react-native-reanimated';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -172,8 +174,18 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   // S19: @-mention picker. `mentioned` records members picked from the sheet so the
   // send can carry `mentions` (a typed "@" with no pick stays plain text).
   const [mentionOpen, setMentionOpen] = useState(false);
-  // DISC_024: keyboard visibility drives the composer's bottom padding (see effect below).
-  const [kbVisible, setKbVisible] = useState(false);
+  // DISC_024 / #1 / #15: the composer's bottom padding tracks the keyboard's animated
+  // progress (0 = down, 1 = up) so it shrinks IN STEP with the keyboard rising, instead
+  // of snapping on the keyboardDidShow/Hide event. The old boolean toggle only flipped at
+  // the END of the animation (Android fires did-show late), so through the whole open the
+  // bar kept its full safe-area inset — the visible gap above the keyboard (#1) that then
+  // snapped shut, and the height step that nudged the scroll position (#15). Driving it off
+  // the shared `progress` value fixes both, identically on iOS and Android.
+  const { progress: kbProgress } = useReanimatedKeyboardAnimation();
+  const composerPadStyle = useAnimatedStyle(
+    () => ({ paddingBottom: interpolate(kbProgress.value, [0, 1], [insets.bottom + 10, 8]) }),
+    [insets.bottom],
+  );
   const [mentioned, setMentioned] = useState<Member[]>([]);
   // Controlled ONLY for the frame that prefills an edit — a permanently controlled
   // selection would fight the user's own caret moves (mirrors Faculty's Composer).
@@ -1105,23 +1117,6 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     return () => sub.remove();
   }, []);
 
-  // DISC_024: the composer keeps a safe-area bottom inset so it clears the home
-  // indicator when the keyboard is DOWN. With the keyboard UP, KeyboardAvoidingView
-  // already lifts the bar to sit on the keyboard, so that inset only opens a big gap
-  // between the input and the keyboard — drop it then so the gap below the input
-  // matches the padding above it. iOS `will*` events animate in step with the keyboard
-  // (smooth); Android fires `did*` reliably.
-  useEffect(() => {
-    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
-    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
-    const showSub = KeyboardEvents.addListener(showEvt, () => setKbVisible(true));
-    const hideSub = KeyboardEvents.addListener(hideEvt, () => setKbVisible(false));
-    return () => {
-      showSub.remove();
-      hideSub.remove();
-    };
-  }, []);
-
   // DSC_038/039/040: replies are shown flat (WhatsApp / Faculty model) — every message
   // stays in strict chronological order and a reply simply renders a quoted preview of its
   // parent inside its own bubble (see MessageBubble). No nesting, no "N replies" thread, so
@@ -1415,14 +1410,11 @@ export const DiscussionThreadScreen = (): JSX.Element => {
             <Text style={styles.readOnlyText}>{t('discussions.archivedBanner')}</Text>
           </View>
         ) : (
-          <View
-            style={[
-              styles.composerWrap,
-              // DISC_024: keyboard up → match the 8px padding above the input; keyboard
-              // down → keep the safe-area inset so the bar clears the home indicator.
-              { paddingBottom: kbVisible ? 8 : insets.bottom + 10 },
-            ]}
-          >
+          // DISC_024 / #1 / #15: paddingBottom is animated off the keyboard's progress
+          // (composerPadStyle) — keyboard up → ~8px above the input; keyboard down → the
+          // safe-area inset so the bar clears the home indicator — tracked continuously so
+          // it never lags into a gap or snaps (see composerPadStyle where it's defined).
+          <Reanimated.View style={[styles.composerWrap, composerPadStyle]}>
             {/* reply / edit banner */}
             {replyTarget || editing ? (
               <View style={styles.contextBar}>
@@ -1531,7 +1523,7 @@ export const DiscussionThreadScreen = (): JSX.Element => {
                 <Icon.send size={17} color={inkOn(PRIMARY)} />
               </Touchable>
             </View>
-          </View>
+          </Reanimated.View>
         )}
       </KeyboardAvoidingView>
 
