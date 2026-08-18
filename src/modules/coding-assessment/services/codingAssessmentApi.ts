@@ -71,6 +71,13 @@ interface TestDetailsData {
   // Sphere Engine compiler ids this specific test allows (see COMPILER_IDS below) —
   // absent/empty means no restriction, so every language stays available.
   allowed_language_ids?: number[];
+  /** The same allowed languages with the backend's own display names ("Python 3.x", "C").
+   *  Documented for completeness but deliberately NOT rendered — the names carry compiler
+   *  versions. `allowed_language_ids` → COMPILER_IDS → our own `Language` labels is the
+   *  single source for what a student sees (see languagesFromAllowedIds). */
+  allowed_languages?: { id: number; name: string }[];
+  attempts_used?: number;
+  max_attempts?: number;
   proctoring_config?: {
     mode: string;
     disable_copy_paste: number | boolean;
@@ -348,12 +355,17 @@ export const codingAssessmentApi = {
     ];
   },
 
-  // API 1 + API 2: load test metadata and problems in parallel
+  // API 1 ONLY — test metadata for the Instructions screen.
+  //
+  // ⚠️ Deliberately does NOT fetch getTestProblems (API 2). That endpoint OPENS the test
+  // server-side (it publishes `in_progress` and counts against the student's attempts), so
+  // pairing it with the details call meant merely LOOKING at the instructions burned an
+  // attempt. Problems are fetched once the student actually taps Start (see getTestProblems
+  // below, which seeds them into this same query's cache) — so `problems` is [] here.
   detail: async (id: string): Promise<CodingTest> => {
-    const [detailsEnv, problemsEnv] = await Promise.all([
-      api.get<ApiEnvelope<TestDetailsData>>(`/codingAssessment/getTestDetails?test_id=${id}`),
-      api.get<ApiEnvelope<ProblemsData>>(`/codingAssessment/getTestProblems?test_id=${id}`),
-    ]);
+    const detailsEnv = await api.get<ApiEnvelope<TestDetailsData>>(
+      `/codingAssessment/getTestDetails?test_id=${id}`,
+    );
 
     // When the student has already started, getTestDetails returns the full
     // TestDetailsData with already_started: true (data is never emptied). A response
@@ -370,18 +382,11 @@ export const codingAssessmentApi = {
       rawData?.message === 'Student has already started this test!';
     const details = rawData;
 
-    const problemsData = problemsEnv.data;
-    if (problemsData?.status && problemsData.status !== '200') {
-      throw new Error(problemsData.message ?? 'Failed to load problems');
-    }
-    const problems = problemsData?.problems ?? [];
-
     const languages = languagesFromAllowedIds(details?.allowed_language_ids);
     const proctoringConfig = parseProctoringConfig(details?.proctoring_config);
 
     const testId = details?.id != null ? String(details.id) : id;
     const durationMin = durationMinFromTimeLimit(details?.timeLimit);
-    const totalMarks = details?.total_marks ?? problems.reduce((s, p) => s + p.marks, 0);
 
     return {
       id: testId,
@@ -389,9 +394,11 @@ export const codingAssessmentApi = {
       course: details?.subject_name ?? 'Assessment',
       code: `TEST-${testId}`,
       durationMin,
-      totalMarks,
-      totalProblems: details?.no_of_questions ?? problems.length,
+      totalMarks: details?.total_marks ?? 0,
+      totalProblems: details?.no_of_questions ?? 0,
       languages,
+      attemptsUsed: details?.attempts_used,
+      maxAttempts: details?.max_attempts,
       collegeSubjectMappingId: details?.college_subject_mapping_id,
       alreadyStarted,
       remainingTimeSecs: details?.remaining_time_seconds,
@@ -400,7 +407,8 @@ export const codingAssessmentApi = {
         proctoringConfig?.mode === 'open_book'
           ? CORE_INSTRUCTIONS
           : [...CORE_INSTRUCTIONS, MONITORED_INSTRUCTION],
-      problems: parseProblems(problems),
+      // Populated by getTestProblems when the student taps Start — see the note above.
+      problems: [],
     };
   },
 
