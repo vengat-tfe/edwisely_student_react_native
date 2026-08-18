@@ -25,12 +25,17 @@ import Pdf from 'react-native-pdf';
 import { WebView } from 'react-native-webview';
 
 import { LoaderHost, Skeleton, Touchable } from '@core/components';
+import { env } from '@core/config/env';
 import { downloadToDevice } from '@core/utils';
 
 import { Avatar, Bar } from '../components';
 import { mentorAllowed, mIni } from '../data/projects';
 import { Icon } from '../Icons';
 import { colorForName, FONTS, inkOn, PT, ST, T } from '../theme';
+
+// College label for a claimed member's affiliation — from the ACTIVE brand (not hardcoded), so a
+// non-SASTRA brand shows its own college name. `login.displayName` is the brand's short name.
+const COLLEGE = env.flavor.login.displayName;
 import type {
   Classmate,
   FacultyDir,
@@ -792,7 +797,7 @@ export const MentorSheet = ({
                           choose({
                             name: m.name,
                             role: m.role,
-                            affiliation: `${m.dept} · SASTRA`,
+                            affiliation: `${m.dept} · ${COLLEGE}`,
                             email: m.email,
                             source: 'pool',
                             poolId: m.id,
@@ -853,7 +858,7 @@ export const MentorSheet = ({
                     choose({
                       name: f.name,
                       role: f.role,
-                      affiliation: `${f.dept} · SASTRA`,
+                      affiliation: `${f.dept} · ${COLLEGE}`,
                       email: f.email,
                       source: 'college',
                     })

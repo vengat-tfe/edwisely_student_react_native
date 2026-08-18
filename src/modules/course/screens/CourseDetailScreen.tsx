@@ -3018,11 +3018,15 @@ const AnalyticsTab = ({
           <>
             <View style={[styles.chart, { height: 58, marginBottom: 13, alignItems: 'flex-end' }]}>
               {weeks.map((wk, i) => {
-                // Daily buckets carry an ISO date ("2026-07-16"). The phone column is too narrow
-                // for the full "07-16", so the tick shows the DAY only ("16") — every day still
-                // gets a label and it fits without truncating. Weekly → W1, W2, ….
+                // Daily buckets carry an ISO date ("2026-07-16") in `label`. The phone column is
+                // too narrow for the full display string, so the tick shows the DAY only ("16"),
+                // sliced from the ISO date — every day still gets a label and it fits without
+                // truncating. Every other granularity (weekly, …) shows the API's own
+                // human-readable `display` string ("13 Jul") instead of the raw period key
+                // (`label` alone is an ISO year+week code like "202629" — meaningless to a
+                // student; matches the web app's Time Spent chart labels).
                 const tickLabel = wk.label && wk.label.length === 10 ? wk.label.slice(8) : null;
-                const periodLabel = wk.label ?? `${timeTick}${i + 1}`;
+                const periodLabel = wk.display ?? wk.label ?? `${timeTick}${i + 1}`;
                 return (
                   <View key={i} style={styles.chartCol}>
                     {/* Web shows the value on hover; there's no hover on mobile, so a tap floats
