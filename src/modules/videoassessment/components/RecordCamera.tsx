@@ -16,6 +16,7 @@ import { isOfflineError } from '@core/api';
 import { FaceProctorCamera, useProctorLog, type ProctorEvent } from '@core/faceproctor';
 import { showConfirm } from '@core/utils';
 
+import { useNoiseDetector } from '../hooks/useNoiseDetector';
 import { F } from '../theme';
 import type { RecStage } from './flowState';
 import { uploadTakeVideo, videoassessmentRemote } from '../services/videoassessmentRemote';
@@ -79,6 +80,22 @@ export const RecordCamera = ({
   );
 
   const log = useProctorLog(report);
+
+  // §3 backgroundNoise — best-effort mic-level proxy (see useNoiseDetector's own risk notes).
+  // No dedicated proctoring_events code exists for this yet, so — same convention as the
+  // exam-guard forwarding — it logs as 'warningIssued' with a null id if unmatched.
+  useNoiseDetector(stage === 'recording' && testId != null && questionId != null, () => {
+    if (testId == null || questionId == null) return;
+    const knownId = proctoringEvents?.backgroundNoise;
+    void videoassessmentRemote
+      .recordProctorAction({
+        questionnaire_id: testId,
+        question_id: questionId,
+        action: knownId != null ? 'backgroundNoise' : 'warningIssued',
+        proctoring_event_id: knownId ?? null,
+      })
+      .catch(() => {});
+  });
 
   // Upload + finalize one take, retrying in place on failure — the video file stays on
   // disk at `video.path` regardless of outcome, so a retry re-sends the SAME recording
@@ -153,6 +170,9 @@ export const RecordCamera = ({
         onEvent={log.onEvent}
         onUnavailable={() => log.onEvent({ code: 'cameraUnavailable', at: Date.now() })}
         onRecordingFinished={onRecordingFinished}
+        // detectGaze defaults to false in @core/faceproctor (opt-in) — without this, lookingAway
+        // never fires during the actual exam recording, regardless of real gaze angle.
+        config={{ detectGaze: true }}
         style={StyleSheet.absoluteFill}
       />
       {log.banner ? (

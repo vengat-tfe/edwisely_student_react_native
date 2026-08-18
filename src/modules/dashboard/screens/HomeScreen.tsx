@@ -319,17 +319,9 @@ export const HomeScreen = (): JSX.Element => {
     const route = ROUTE[target];
     if (route) {
       (ROUTE_SECTION[target] ?? []).forEach((k) => pendingRef.current.add(k));
-      // TEMP (API testing only — remove once Activity Wall surfaces real featureId:36 items):
-      // no real video-assessment activity exists in the wall yet to deep-link from, so the
-      // drawer opens a known staging test_id directly instead of the no-params demo fallback.
       (
         navigation.getParent() as { navigate: (n: string, p?: unknown) => void } | undefined
-      )?.navigate(
-        route,
-        target === 'videoassessment'
-          ? { screen: 'VideoAssessmentFlow', params: { testId: 1228 } }
-          : undefined,
-      );
+      )?.navigate(route);
     } else showToast(msg ?? 'Coming soon');
   };
 
