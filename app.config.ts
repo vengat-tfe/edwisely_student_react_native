@@ -204,6 +204,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Pins Android ABIs to arm64-v8a on every prebuild (smaller/faster builds;
       // no need to pass -PreactNativeArchitectures by hand). See plugins/withAbiFilter.js.
       './plugins/withAbiFilter',
+      // Pins the Android NDK version on every prebuild — see plugins/withNdkVersion.js
+      // for why the generic expo-build-properties `android.ndkVersion` override doesn't
+      // take effect on this project's generated template.
+      './plugins/withNdkVersion',
       // Re-applies Android release signing on every prebuild (creds come from
       // Gradle properties; safe/no-op for debug builds). See LOCAL_BUILD.md.
       './plugins/withReleaseSigning',

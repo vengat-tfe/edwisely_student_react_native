@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import {
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -19,7 +20,7 @@ import Svg, { Defs, G, LinearGradient, Polygon, Rect, Stop } from 'react-native-
 import { Touchable } from '@core/components';
 
 import { Icon } from '../Icons';
-import { C, FONTS, T, type Tone } from '../theme';
+import { C, FONTS, ST, T, type Tone } from '../theme';
 
 export { Icon };
 
@@ -465,8 +466,16 @@ export const Sheet = ({
   <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
     {/* Every sheet with a footer also has a text input in its body (reason,
         note, update composer) — without this, the keyboard covers the
-        footer's buttons instead of the sheet shifting up above it. */}
-    <KeyboardAvoidingView style={sheetStyles.overlay} behavior="padding">
+        footer's buttons instead of the sheet shifting up above it.
+        'padding' is an iOS-shaped behavior; on Android, react-native-keyboard-
+        controller's 'padding' can mis-measure inside this nested (auto-height,
+        flex-end-justified) overlay and collapse the body — 'height' is the
+        correct behavior there (matches the same working overlay pattern in
+        FacultyCounsellingMobilefe's BottomSheet). */}
+    <KeyboardAvoidingView
+      style={sheetStyles.overlay}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+    >
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
       {/* Bottom safe-area clearance lives in exactly ONE place: the footer when
           there is one (the buttons sit right above the home indicator/gesture
@@ -485,12 +494,16 @@ export const Sheet = ({
             <Icon.x size={15} color="#fff" />
           </Touchable>
         </View>
-        {/* flex: 1 is load-bearing — without it the ScrollView sizes itself to
-            its full content height instead of yielding space to the footer, so
-            once a sheet's content is tall enough, `sheet`'s maxHeight+overflow
-            clip the footer's buttons off-screen instead of just scrolling. */}
+        {/* flexShrink (NOT flex/flexGrow) is load-bearing: `sheet`'s own height is
+            intrinsic (maxHeight caps it, nothing sets it), so a flex:1 ScrollView
+            here — flexBasis 0% with nothing definite to grow from — collapses to
+            near-zero on this RN/Fabric combo instead of taking its content size.
+            flexShrink:1 starts from the content's natural height (so a short body
+            renders in full) and only shrinks once the sheet actually hits
+            maxHeight (so a tall body scrolls instead of pushing the footer off
+            past the bottom) — matches FacultyCounsellingMobilefe's BottomSheet. */}
         <ScrollView
-          style={[sheetStyles.body, { flex: 1 }]}
+          style={[sheetStyles.body, { flexShrink: 1 }]}
           contentContainerStyle={{ paddingBottom: 20 }}
           showsVerticalScrollIndicator={false}
         >
@@ -501,6 +514,44 @@ export const Sheet = ({
         ) : null}
       </View>
     </KeyboardAvoidingView>
+  </View>
+);
+
+// ── StepDots: wizard progress (prototype StepDots) ────────────────────
+export const StepDots = ({ steps, current }: { steps: string[]; current: number }): JSX.Element => (
+  <View style={styles.stepDotsRow}>
+    {steps.flatMap((label, i) => {
+      const done = i < current;
+      const on = i === current;
+      const dot = (
+        <View
+          key={`dot-${label}`}
+          style={[
+            styles.stepDotBase,
+            on ? styles.stepDotActive : styles.stepDotInactive,
+            { backgroundColor: done ? ST.successSoft : on ? C.plum.solid : T.chip },
+          ]}
+        >
+          {done ? (
+            <Icon.check size={11} color={ST.success} />
+          ) : on ? (
+            <Text style={styles.stepDotLabel} numberOfLines={1}>
+              {label}
+            </Text>
+          ) : (
+            <Text style={styles.stepDotIndex}>{i + 1}</Text>
+          )}
+        </View>
+      );
+      if (i === 0) return [dot];
+      return [
+        <View
+          key={`line-${label}`}
+          style={[styles.stepConnector, { backgroundColor: done || on ? C.plum.solid : T.line }]}
+        />,
+        dot,
+      ];
+    })}
   </View>
 );
 
@@ -624,6 +675,19 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.85)',
     marginTop: 1,
   },
+  stepDotsRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 14 },
+  stepConnector: { flex: 1, height: 2, borderRadius: 2 },
+  stepDotBase: {
+    height: 22,
+    minWidth: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepDotInactive: { width: 22 },
+  stepDotActive: { paddingHorizontal: 9 },
+  stepDotLabel: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: '#fff' },
+  stepDotIndex: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: T.mutedSoft },
 });
 
 const sheetStyles = StyleSheet.create({

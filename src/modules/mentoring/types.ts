@@ -198,3 +198,152 @@ export interface RescheduleMeetingInput {
   sel: SlotSelection;
   note?: string;
 }
+
+// ── Counselling / Wellbeing Cell (separate + confidential from mentoring) ──
+// Backed by StudentmentoringBE's real `/studentMentoring/counselling/*`
+// blueprint (api/views/student_counselling.py) — this is a live feature, not
+// fake data. Field names/enums mirror that backend 1:1 so the mapper layer in
+// services/counsellingApi.ts stays a thin passthrough.
+
+export type ConcernType =
+  | 'academic'
+  | 'stress'
+  | 'mood'
+  | 'sleep'
+  | 'family'
+  | 'peer'
+  | 'career'
+  | 'other';
+
+export type UrgencyLevel = 'routine' | 'soon' | 'priority';
+
+/** 'reschedule' = the counsellor proposed a new time; the student must accept
+ * it, counter-propose (which flips it back to 'requested'), or cancel. */
+export type CounsellingSessionStatus =
+  | 'requested'
+  | 'reschedule'
+  | 'confirmed'
+  | 'completed'
+  | 'cancelled'
+  | 'no-show';
+
+export interface Counsellor {
+  id: string;
+  name: string;
+  avatar: string;
+  title: string | null;
+  focusAreas: string | null;
+  languages: string | null;
+  location: string | null;
+  /** Only present on the directory list endpoint. */
+  openSlotsThisWeek?: number;
+  nextOpen?: { day: string; time: string } | null;
+}
+
+export interface CounselSlotTime {
+  time: string;
+  /** 'HH:MM' 24-hour — what booking/rescheduling actually submits. */
+  time24: string;
+  taken: boolean;
+}
+
+export interface CounselSlotDay {
+  /** The ISO 'YYYY-MM-DD' date — also what a booking submits as `date`. */
+  id: string;
+  day: string;
+  slots: CounselSlotTime[];
+}
+
+export interface Phq9Info {
+  score: number;
+  /** Item 9 (self-harm ideation) answer, 0-3 — `> 0` auto-escalates urgency. */
+  item9: number;
+  completedOn: string;
+}
+
+export interface SessionOutcome {
+  points: string[];
+  takeaways: string[];
+}
+
+export interface CounsellingSession {
+  id: string;
+  counsellorId: string;
+  date: string;
+  time: string;
+  status: CounsellingSessionStatus;
+  concern: ConcernType;
+  urgency: UrgencyLevel;
+  note?: string;
+  isFirstVisit: boolean;
+  phq: Phq9Info | null;
+  progress?: 'improving' | 'steady' | 'watch' | 'resolved' | null;
+  /** Whether the counsellor chose to share the outcome with the student —
+   * `outcome` is only ever populated when this is true. */
+  outcomeShared: boolean | null;
+  outcome: SessionOutcome | null;
+  cancelReason?: string;
+}
+
+export interface WaitlistOffer {
+  date: string;
+  time: string;
+  expiresAt: string;
+}
+
+export type WaitlistStatus = 'waiting' | 'offered' | 'booked' | 'removed';
+
+export interface WaitlistEntry {
+  id: string;
+  counsellorId: string;
+  concern: ConcernType;
+  urgency: UrgencyLevel;
+  note?: string;
+  status: WaitlistStatus;
+  /** Only present while `status === 'waiting'`. */
+  position?: number | null;
+  joinedOn: string;
+  offer?: WaitlistOffer | null;
+}
+
+/** A referral from a mentor that a counsellor has already actioned into an
+ * invitation — an invitation, never an instruction; declining changes nothing. */
+export interface CounsellingInvite {
+  id: string;
+  from: string;
+  note: string;
+  when: string;
+}
+
+export interface RequestCounsellingInput {
+  counsellorId: string;
+  /** ISO 'YYYY-MM-DD'. */
+  date: string;
+  /** 'HH:MM' 24-hour. */
+  time24: string;
+  concern: ConcernType;
+  urgency: UrgencyLevel;
+  note?: string;
+  phq?: { score: number; item9: number } | null;
+}
+
+export interface RescheduleCounsellingInput {
+  id: string;
+  date: string;
+  time24: string;
+  note?: string;
+}
+
+export interface JoinWaitlistInput {
+  counsellorId: string;
+  concern: ConcernType;
+  urgency: UrgencyLevel;
+  note?: string;
+}
+
+export interface SubmitPhq9Input {
+  id: string;
+  skipped: boolean;
+  score?: number;
+  item9?: number;
+}

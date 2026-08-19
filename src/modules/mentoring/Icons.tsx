@@ -156,6 +156,21 @@ export const Icon = {
       {s('M10 13l4 4M14 13l-4 4', c, sw)}
     </>
   )),
+  heart: make(p('M12 20s-7-4.6-7-9.5A3.9 3.9 0 0112 8a3.9 3.9 0 017 2.5C19 15.4 12 20 12 20z')),
+  lock: make((c, sw) => (
+    <>
+      <Rect x={4} y={10} width={16} height={11} rx={2} stroke={c} strokeWidth={sw} />
+      {s('M8 10V7a4 4 0 018 0v3', c, sw)}
+    </>
+  )),
+  search: make((c, sw) => (
+    <>
+      <Circle cx={11} cy={11} r={7} stroke={c} strokeWidth={sw} />
+      {s('M21 21l-5-5', c, sw)}
+    </>
+  )),
+  phone: make(p('M5 4h4l2 5-3 2a12 12 0 005 5l2-3 5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z')),
+  list: make(p('M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01')),
 };
 
 export type IconName = keyof typeof Icon;

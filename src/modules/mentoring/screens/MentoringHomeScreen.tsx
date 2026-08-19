@@ -10,18 +10,41 @@ import { EmptyState, ErrorState, Loader, Screen, Touchable } from '@core/compone
 import { showToast } from '@core/utils';
 
 import { addToDeviceCalendar } from '../calendarExport';
+import {
+  useAcceptReschedule,
+  useAcceptWaitlistOffer,
+  useCancelCounsellingSession,
+  useCounsellingInvite,
+  useCounsellingMe,
+  useCounsellingSessions,
+  useCounsellingWaitlist,
+  useCounsellors,
+  useDeclineWaitlistOffer,
+  useDismissCounsellingInvite,
+  useJoinWaitlist,
+  useLeaveWaitlist,
+  useRequestCounsellingSession,
+  useRescheduleCounsellingSession,
+  useSubmitPhq9,
+} from '../hooks/useCounselling';
 import type { PickedFile } from '../pickers';
 import {
+  CancelSessionSheet,
   Card,
   Chip,
+  CounselRescheduleSheet,
   Header,
   Icon,
   inputStyle,
+  JoinWaitlistSheet,
   MentorCard,
   MentorHistorySheet,
   MeetingCard,
+  Phq9Sheet,
+  RequestCounsellingSheet,
   RequestSheet,
   RescheduleSheet,
+  SessionDetailSheet,
   SubHead,
   TaskRow,
   TaskSheet,
@@ -49,21 +72,39 @@ import {
   useUnreadMessageCount,
 } from '../hooks/useMentoring';
 import { C, FONTS, ST, T, feedMeta } from '../theme';
+import { CounsellingTab, type RequestSheetTarget } from './CounsellingTab';
 import type {
+  Counsellor,
+  CounsellingSession,
   FeedItem,
   FeedKind,
   GrowthSummary,
+  JoinWaitlistInput,
   Meeting,
   MentorProfile,
   MentoringStackParamList,
   MentoringTask,
+  RequestCounsellingInput,
   RequestMeetingInput,
+  RescheduleCounsellingInput,
   SlotSelection,
+  SubmitPhq9Input,
   Term,
+  WaitlistEntry,
 } from '../types';
 
+const FALLBACK_COUNSELLOR = (id: string): Counsellor => ({
+  id,
+  name: 'Counsellor',
+  avatar: '?',
+  title: null,
+  focusAreas: null,
+  languages: null,
+  location: null,
+});
+
 type Nav = NativeStackNavigationProp<MentoringStackParamList>;
-type TabKey = 'overview' | 'tasks' | 'meetings' | 'growth';
+type TabKey = 'overview' | 'tasks' | 'meetings' | 'growth' | 'counselling';
 type MeetingModeFilter = 'all' | '1:1' | 'group' | 'parent';
 
 const HIST_TYPES: { id: MeetingModeFilter; label: string }[] = [
@@ -95,6 +136,19 @@ export const MentoringHomeScreen = (): JSX.Element => {
   // blocking, and NOT the same thing as `unreadFeed` (unread nudges) below.
   const unreadMessagesQ = useUnreadMessageCount();
 
+  // Counselling / Wellbeing Cell — own query set, fetched here (not lazily
+  // inside CounsellingTab) so its 6 sheets can be rendered as SIBLINGS of the
+  // hub's <ScrollView> (screen-fixed), matching how every other tab's sheets
+  // already work. A sheet rendered from *inside* a tab component mounted in
+  // the ScrollView measures its absolute-fill overlay against that tab's own
+  // (very tall, scrolling) content column instead of the viewport — it looks
+  // like a plain dim with the actual panel stuck off past the bottom.
+  const counsellingMeQ = useCounsellingMe();
+  const counsellorsQ = useCounsellors();
+  const counsellingSessionsQ = useCounsellingSessions();
+  const counsellingWaitlistQ = useCounsellingWaitlist();
+  const counsellingInviteQ = useCounsellingInvite();
+
   const markDone = useMarkTaskDone();
   const addUpdate = useAddTaskUpdate();
   const submitTask = useSubmitTask();
@@ -104,6 +158,17 @@ export const MentoringHomeScreen = (): JSX.Element => {
   const addToCalendar = useAddMeetingToCalendar();
   const removeFromCalendar = useRemoveMeetingFromCalendar();
 
+  const requestCounsellingSession = useRequestCounsellingSession();
+  const rescheduleCounsellingSession = useRescheduleCounsellingSession();
+  const acceptCounsellingReschedule = useAcceptReschedule();
+  const cancelCounsellingSession = useCancelCounsellingSession();
+  const submitCounsellingPhq9 = useSubmitPhq9();
+  const joinCounsellingWaitlist = useJoinWaitlist();
+  const leaveCounsellingWaitlist = useLeaveWaitlist();
+  const acceptCounsellingWaitlistOffer = useAcceptWaitlistOffer();
+  const declineCounsellingWaitlistOffer = useDeclineWaitlistOffer();
+  const dismissCounsellingInviteMutation = useDismissCounsellingInvite();
+
   const [tab, setTab] = useState<TabKey>('overview');
   const [histOpen, setHistOpen] = useState(false);
   const [term, setTerm] = useState('all');
@@ -112,6 +177,13 @@ export const MentoringHomeScreen = (): JSX.Element => {
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const [requestOpen, setRequestOpen] = useState(false);
   const [rescheduleMt, setRescheduleMt] = useState<Meeting | null>(null);
+
+  const [counselRequestOpen, setCounselRequestOpen] = useState<RequestSheetTarget | null>(null);
+  const [counselDetailSess, setCounselDetailSess] = useState<CounsellingSession | null>(null);
+  const [counselCancelSess, setCounselCancelSess] = useState<CounsellingSession | null>(null);
+  const [counselMoveSess, setCounselMoveSess] = useState<CounsellingSession | null>(null);
+  const [counselPhqSess, setCounselPhqSess] = useState<CounsellingSession | null>(null);
+  const [counselWaitForId, setCounselWaitForId] = useState<string | null>(null);
 
   // The list only carries a thread COUNT, not real content — the sheet needs
   // the real detail (correct thread attribution, note, resources, attachments).
@@ -215,6 +287,28 @@ export const MentoringHomeScreen = (): JSX.Element => {
     meetings.find((m: Meeting) => m.status === 'ongoing') ??
     meetings.find((m: Meeting) => m.status === 'scheduled');
   const unreadFeed = feed.filter((f: FeedItem) => f.kind === 'nudge' && !f.ack).length;
+
+  const counsellingReady =
+    counsellingMeQ.data !== undefined &&
+    counsellorsQ.data !== undefined &&
+    counsellingSessionsQ.data !== undefined &&
+    counsellingWaitlistQ.data !== undefined;
+  const counsellingErroredQuery = [
+    counsellingMeQ,
+    counsellorsQ,
+    counsellingSessionsQ,
+    counsellingWaitlistQ,
+  ].find((q) => q.isError);
+  const counsellors = counsellorsQ.data ?? [];
+  const counsellingSessions = counsellingSessionsQ.data ?? [];
+  const counsellingWaitlist = counsellingWaitlistQ.data ?? [];
+  const counsellingInvite = counsellingInviteQ.data ?? null;
+  const counsellingDefaultId = counsellingMeQ.data?.defaultCounsellorId ?? null;
+  const counsellorFor = (id: string): Counsellor =>
+    counsellors.find((c) => c.id === id) ?? FALLBACK_COUNSELLOR(id);
+  const counsellingActiveCount = counsellingSessions.filter(
+    (s) => s.status === 'requested' || s.status === 'confirmed' || s.status === 'reschedule',
+  ).length;
   const lastChange = history[0];
   // Real detail once it's loaded; until then, an instant preview from the list
   // item (correct title/status/due) with an EMPTY thread — never the list's
@@ -324,6 +418,85 @@ export const MentoringHomeScreen = (): JSX.Element => {
       onError: () => showToast('Could not add to calendar'),
     });
   };
+
+  const openCounselRequest = (target?: RequestSheetTarget): void =>
+    setCounselRequestOpen(target ?? {});
+  const handleCounselRequestSubmit = (input: RequestCounsellingInput): void => {
+    requestCounsellingSession.mutate(input, {
+      onSuccess: () => {
+        setCounselRequestOpen(null);
+        showToast(
+          input.phq && input.phq.item9 > 0
+            ? 'Sent as priority · your counsellor notified'
+            : 'Request sent · awaiting confirmation',
+        );
+      },
+      onError: () => showToast('That slot just got taken — pick another time'),
+    });
+  };
+  const handleCounselCancel = (session: CounsellingSession, reason: string): void => {
+    cancelCounsellingSession.mutate(
+      { id: session.id, reason },
+      {
+        onSuccess: () => {
+          setCounselCancelSess(null);
+          showToast('Session cancelled · slot released');
+        },
+      },
+    );
+  };
+  const handleCounselReschedule = (input: RescheduleCounsellingInput): void => {
+    rescheduleCounsellingSession.mutate(input, {
+      onSuccess: () => {
+        setCounselMoveSess(null);
+        showToast('New time requested');
+      },
+      onError: () => showToast('That slot just got taken — pick another time'),
+    });
+  };
+  const handleCounselAcceptTime = (session: CounsellingSession): void => {
+    acceptCounsellingReschedule.mutate(session.id, {
+      onSuccess: () => showToast('Confirmed — see you then'),
+    });
+  };
+  const handleCounselPhq = (input: SubmitPhq9Input): void => {
+    submitCounsellingPhq9.mutate(input, {
+      onSuccess: (res) => {
+        setCounselPhqSess(null);
+        showToast(res.flagged ? 'Check-in saved · counsellor notified' : 'Check-in saved');
+      },
+    });
+  };
+  const handleCounselJoinWaitlist = (input: JoinWaitlistInput): void => {
+    joinCounsellingWaitlist.mutate(input, {
+      onSuccess: () => {
+        setCounselWaitForId(null);
+        showToast("You're on the list · we'll tell you when a slot frees");
+      },
+    });
+  };
+  const handleCounselLeaveWaitlist = (w: WaitlistEntry): void => {
+    leaveCounsellingWaitlist.mutate(w.id, {
+      onSuccess: () => showToast('Removed from the waitlist'),
+    });
+  };
+  const handleCounselAcceptOffer = (w: WaitlistEntry): void => {
+    acceptCounsellingWaitlistOffer.mutate(w.id, {
+      onSuccess: () => showToast('Booked — the slot is yours'),
+    });
+  };
+  const handleCounselDeclineOffer = (w: WaitlistEntry): void => {
+    declineCounsellingWaitlistOffer.mutate(w.id, {
+      onSuccess: () => showToast('No problem — you keep your place'),
+    });
+  };
+  const handleCounselDismissInvite = (): void => {
+    if (!counsellingInvite) return;
+    dismissCounsellingInviteMutation.mutate(counsellingInvite.id, {
+      onSuccess: () => showToast('Nothing has been shared with your mentor'),
+    });
+  };
+
   return (
     <View style={styles.root}>
       <Header
@@ -350,6 +523,12 @@ export const MentoringHomeScreen = (): JSX.Element => {
           { k: 'tasks', label: 'To-dos', icon: Icon.flag, count: open.length },
           { k: 'meetings', label: 'Meetings', icon: Icon.calendar, count: upcoming.length },
           { k: 'growth', label: 'Growth', icon: Icon.trend },
+          {
+            k: 'counselling',
+            label: 'Counselling',
+            icon: Icon.heart,
+            count: counsellingActiveCount || undefined,
+          },
         ]}
       />
       <ScrollView
@@ -406,6 +585,42 @@ export const MentoringHomeScreen = (): JSX.Element => {
           />
         ) : null}
         {tab === 'growth' ? <GrowthTab growth={growth} /> : null}
+        {tab === 'counselling' ? (
+          counsellingErroredQuery ? (
+            <ErrorState
+              error={counsellingErroredQuery.error}
+              onRetry={() => {
+                counsellingMeQ.refetch();
+                counsellorsQ.refetch();
+                counsellingSessionsQ.refetch();
+                counsellingWaitlistQ.refetch();
+              }}
+            />
+          ) : !counsellingReady ? (
+            <View style={styles.counsellingLoading}>
+              <Loader label="Loading the Wellbeing Cell…" color={C.plum.solid} />
+            </View>
+          ) : (
+            <CounsellingTab
+              counsellors={counsellors}
+              sessions={counsellingSessions}
+              waitlist={counsellingWaitlist}
+              invite={counsellingInvite}
+              defaultCounsellorId={counsellingDefaultId}
+              onOpenRequest={openCounselRequest}
+              onOpenDetail={setCounselDetailSess}
+              onOpenCancel={setCounselCancelSess}
+              onOpenMove={setCounselMoveSess}
+              onOpenPhq={setCounselPhqSess}
+              onOpenWaitlistJoin={setCounselWaitForId}
+              onAcceptTime={handleCounselAcceptTime}
+              onAcceptOffer={handleCounselAcceptOffer}
+              onDeclineOffer={handleCounselDeclineOffer}
+              onLeaveWaitlist={handleCounselLeaveWaitlist}
+              onDismissInvite={handleCounselDismissInvite}
+            />
+          )
+        ) : null}
       </ScrollView>
 
       {openTask ? (
@@ -440,6 +655,65 @@ export const MentoringHomeScreen = (): JSX.Element => {
       ) : null}
       {histOpen ? (
         <MentorHistorySheet history={history} insets={insets} onClose={() => setHistOpen(false)} />
+      ) : null}
+
+      {counselRequestOpen ? (
+        <RequestCounsellingSheet
+          counsellors={counsellors}
+          defaultCounsellorId={counsellingDefaultId}
+          initialCounsellorId={counselRequestOpen.counsellorId}
+          initialDate={counselRequestOpen.date}
+          initialTime24={counselRequestOpen.time24}
+          insets={insets}
+          onClose={() => setCounselRequestOpen(null)}
+          onSubmit={handleCounselRequestSubmit}
+        />
+      ) : null}
+      {counselDetailSess ? (
+        <SessionDetailSheet
+          session={counselDetailSess}
+          counsellor={counsellorFor(counselDetailSess.counsellorId)}
+          insets={insets}
+          onClose={() => setCounselDetailSess(null)}
+          onReschedule={setCounselMoveSess}
+          onCancel={setCounselCancelSess}
+          onPhq={setCounselPhqSess}
+        />
+      ) : null}
+      {counselCancelSess ? (
+        <CancelSessionSheet
+          session={counselCancelSess}
+          counsellor={counsellorFor(counselCancelSess.counsellorId)}
+          insets={insets}
+          onClose={() => setCounselCancelSess(null)}
+          onSubmit={handleCounselCancel}
+        />
+      ) : null}
+      {counselMoveSess ? (
+        <CounselRescheduleSheet
+          session={counselMoveSess}
+          counsellor={counsellorFor(counselMoveSess.counsellorId)}
+          insets={insets}
+          onClose={() => setCounselMoveSess(null)}
+          onSubmit={handleCounselReschedule}
+        />
+      ) : null}
+      {counselPhqSess ? (
+        <Phq9Sheet
+          session={counselPhqSess}
+          counsellorName={counsellorFor(counselPhqSess.counsellorId).name}
+          insets={insets}
+          onClose={() => setCounselPhqSess(null)}
+          onSubmit={handleCounselPhq}
+        />
+      ) : null}
+      {counselWaitForId ? (
+        <JoinWaitlistSheet
+          counsellor={counsellorFor(counselWaitForId)}
+          insets={insets}
+          onClose={() => setCounselWaitForId(null)}
+          onSubmit={handleCounselJoinWaitlist}
+        />
       ) : null}
     </View>
   );
@@ -1057,6 +1331,7 @@ const GrowthTab = ({ growth }: { growth: GrowthSummary | null }): JSX.Element =>
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: T.bg },
+  counsellingLoading: { paddingVertical: 60, alignItems: 'center' },
   body: { padding: 16, paddingBottom: 26 },
   msgBtn: {
     width: 36,
