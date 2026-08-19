@@ -17,7 +17,13 @@ import { useQuestionDetails, useSubmitQuestion } from '../hooks/useGoCode';
 import { selectGoCodeState, selectRunResult } from '../store/slice';
 import { FONTS, ST, T, TONE } from '../theme';
 import type { GoCodeStackParamList } from '../types';
-import { buildSubmitBody, resolveLanguage, verdictMeta } from '../utils';
+import {
+  buildSubmitBody,
+  formatMemory,
+  formatRuntime,
+  resolveLanguage,
+  verdictMeta,
+} from '../utils';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
 type Rt = RouteProp<GoCodeStackParamList, 'RunOutput'>;
@@ -192,7 +198,7 @@ export const RunOutputScreen = (): JSX.Element => {
                 <Text style={[styles.verdict, { color: runMeta.fg }]}>{runMeta.label}</Text>
               </View>
               <Text style={styles.metrics}>
-                {result.time_taken}s · {result.memory}KB
+                {formatRuntime(result)} · {formatMemory(result)}
               </Text>
             </View>
 

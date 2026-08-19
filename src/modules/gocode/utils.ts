@@ -1,5 +1,8 @@
 // Small display helpers shared by GoCode screens.
-import { ASSIGNMENT_TYPE_ID } from './constants';
+import { logger } from '@core/utils';
+
+import { ASSIGNMENT_TYPE_ID, STARTER_TEMPLATES, STATUS_ACCEPTED } from './constants';
+import { ST, T } from './theme';
 import type {
   DashboardTrack,
   Difficulty,
@@ -8,6 +11,7 @@ import type {
   GoCodeLanguage,
   GoCodeLevel,
   GoCodeQuestionDetails,
+  RunResult,
   SubmissionTypeValue,
   SubmitGoCodeBody,
 } from './types';
@@ -58,6 +62,48 @@ export const resolveLanguage = (
   const preferred =
     selectedSe ?? details.last_submitted_language_id ?? details.languages[0]?.se_language_id;
   return details.languages.find((l) => l.se_language_id === preferred) ?? details.languages[0];
+};
+
+/**
+ * Language name → `STARTER_TEMPLATES` key. Version noise is stripped so every shape the API
+ * has been seen to use resolves: "Java 8", "Python 3.11", "C++ 14 (gcc 9)" → java / python /
+ * c++. `+` and `#` survive (they're part of the name, not a version).
+ */
+const templateKey = (name: string): string =>
+  name
+    .trim()
+    .toLowerCase()
+    .replace(/\([^)]*\)/gu, '')
+    .replace(/[\d.]+/gu, '')
+    .trim();
+
+/**
+ * The starter code an editor opens on for a language (GC_036). The question's own
+ * `boiler_plate` wins when it has one — it is faculty-authored and question-specific — but
+ * a GoCode question without starter code sends the literal string "None", and sometimes just
+ * WHITESPACE, which passes a truthiness check yet renders as an empty editor. Both count as
+ * "no template", so the module stub takes over. Neither available (an exotic language) → an
+ * empty editor, never the word "None". Used by the initial seed, the language switcher and
+ * Reset, so all three agree on what "the template" is.
+ */
+export const starterCode = (language: GoCodeLanguage | undefined): string => {
+  const authored = language?.boiler_plate ?? '';
+  const meaningful = authored.trim();
+  if (meaningful && meaningful.toLowerCase() !== 'none') return authored;
+  const stub = STARTER_TEMPLATES[templateKey(language?.language ?? '')];
+  if (!stub) {
+    // Only reached from the seed / language switch / Reset (never per render). An empty
+    // editor is legitimate for a language we ship no stub for, but it is also what a
+    // name-matching miss looks like — so say which, with the raw name, instead of leaving
+    // the next report to guesswork.
+    logger.warn(
+      `[gocode] no starter template for language "${language?.language ?? '(none)'}"` +
+        ` (key "${templateKey(language?.language ?? '')}", boiler_plate ${JSON.stringify(
+          authored.slice(0, 40),
+        )})`,
+    );
+  }
+  return stub ?? '';
 };
 
 /** Numeric difficulty_level → label (1 Easy, 2 Medium, 3 Hard). */
@@ -146,6 +192,93 @@ export const verdictMeta = (
   if (/time|tle/i.test(name)) return { label, fg: '#C2810C', bg: '#FBF0DC' };
   if (/compil|error|runtime/i.test(name)) return { label, fg: '#D83A2A', bg: '#FBE7E2' };
   return { label, fg: '#6A6A65', bg: '#F2EFE8' };
+};
+
+/**
+ * Normalise judge output for comparison: CRLF → LF, per-line trailing whitespace and
+ * trailing blank lines dropped, then trimmed. Whitespace-only differences are never a
+ * wrong answer, so they must not read as one.
+ */
+export const normalizeOutput = (s?: string | null): string =>
+  (s ?? '')
+    .replace(/\r\n/gu, '\n')
+    .split('\n')
+    .map((l) => l.replace(/[ \t]+$/gu, ''))
+    .join('\n')
+    .replace(/\n+$/gu, '')
+    .trim();
+
+/**
+ * Runtime/memory units differ by execution engine: judge0 reports MILLISECONDS and MEGABYTES
+ * for the run as a whole (GOCODE_JUDGE0_HANDOFF.md §5.2), where Sphere Engine reported
+ * seconds and KB. `ticket_id` exists only on a judge0 result, so it is the discriminator.
+ * Null means nothing executed (a compile error runs no code) — shown as "—", never as 0.
+ */
+export const formatRuntime = (r: { time_taken: number | null; ticket_id?: string }): string =>
+  r.time_taken == null ? '—' : r.ticket_id ? `${r.time_taken} ms` : `${r.time_taken}s`;
+
+export const formatMemory = (r: { memory: number | null; ticket_id?: string }): string =>
+  r.memory == null ? '—' : r.ticket_id ? `${r.memory} MB` : `${r.memory} KB`;
+
+/**
+ * Same problem for a HISTORY row, which has no `ticket_id` field to discriminate on: a
+ * judge0-era submission is identified by having no `sphere_engine_submission_id` (judge0
+ * stores a UUID ticket in its own column instead). Inferred, not guaranteed — worth
+ * confirming against a real judge0-era row before relying on the units.
+ */
+export const historyMetrics = (item: {
+  sphere_engine_submission_id: number;
+  execution_time: number;
+  execution_memory: number;
+}): string[] => {
+  const judge0 = !item.sphere_engine_submission_id;
+  return [
+    item.execution_time ? (judge0 ? `${item.execution_time} ms` : `${item.execution_time}s`) : '',
+    item.execution_memory
+      ? judge0
+        ? `${item.execution_memory} MB`
+        : `${item.execution_memory} KB`
+      : '',
+  ].filter(Boolean);
+};
+
+export interface RunVerdictMeta {
+  /** Compiled + executed with no compile/runtime error (Sphere-Engine status 15). */
+  ran: boolean;
+  errored: boolean;
+  /** We know the expected output, so pass/fail is a real comparison. */
+  canCompare: boolean;
+  matches: boolean;
+  label: string;
+  fg: string;
+}
+
+/**
+ * A RUN (submission_type 1) only executes the code against the input it was given — it is
+ * NOT graded on the hidden test cases (that happens on Submit). Sphere-Engine status 15 for
+ * a run means "executed without a compile/runtime error", NOT "correct output", so a run can
+ * never be reported as "Accepted" (bug #8). When the expected output is known we compare it;
+ * otherwise (a custom-input run) the run is presented neutrally. Shared by the Editor's
+ * Result tab and the Run-output screen so both label a run identically.
+ */
+export const runVerdict = (
+  result: RunResult | null | undefined,
+  expectedRaw: string | null | undefined,
+): RunVerdictMeta => {
+  const ran = result?.status_code === STATUS_ACCEPTED;
+  const errored = !!result && !ran;
+  const expected = normalizeOutput(expectedRaw);
+  const canCompare = ran && expected.length > 0;
+  const matches = canCompare && normalizeOutput(result?.output) === expected;
+  const label = matches
+    ? 'Matches sample output'
+    : errored
+      ? verdictMeta(result?.status_name ?? '', false).label
+      : canCompare
+        ? 'Differs from sample output'
+        : 'Executed';
+  const fg = matches ? ST.success : errored ? ST.danger : canCompare ? ST.warning : T.ink;
+  return { ran, errored, canCompare, matches, label, fg };
 };
 
 /** Find the language category type group. */

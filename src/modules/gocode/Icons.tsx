@@ -27,6 +27,10 @@ const s = (d: string, c: string, sw: number): JSX.Element => (
 
 export const Icon = {
   code: make(p('M8 8l-4 4 4 4M16 8l4 4-4 4M13 5l-2 14')),
+  // Result tab / submission glyphs — same path data as the coding-assessment test screen's
+  // icon set, so both modules' Code|Result tab bars and submission cards read identically.
+  terminal: make(p('M5 5h14v14H5zM8 9l3 3-3 3M13 15h3')),
+  flag: make(p('M5 21V4h11l-1.5 4L16 12H5')),
   play: make(p('M7 4l13 8-13 8V4z')),
   check: make(p('M5 12l4 4 10-10')),
   x: make(p('M6 6l12 12M18 6L6 18')),

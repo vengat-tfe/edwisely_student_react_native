@@ -18,7 +18,7 @@ import { useCategoryQuestions } from '../hooks/useGoCode';
 import { selectSubmitResult } from '../store/slice';
 import { FONTS, ST, T } from '../theme';
 import type { GoCodeStackParamList } from '../types';
-import { verdictMeta } from '../utils';
+import { formatMemory, formatRuntime, verdictMeta } from '../utils';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
 type Rt = RouteProp<GoCodeStackParamList, 'SubmitSuccess'>;
@@ -135,13 +135,14 @@ export const SubmitSuccessScreen = (): JSX.Element => {
             <View style={{ flex: 1 }}>
               <View style={styles.perfHead}>
                 <Text style={styles.perfLabel}>RUNTIME</Text>
-                <Text style={styles.perfValue}>{result.time_taken}s</Text>
+                {/* Units follow the engine that graded this run (ms/MB on judge0). */}
+                <Text style={styles.perfValue}>{formatRuntime(result)}</Text>
               </View>
               {/* GC_020 — the bar is a relative indicator (there's no absolute scale from
-                  the judge). Show it EMPTY when the value is 0 (e.g. a compile error), so a
-                  0s runtime no longer renders as a partly-filled bar. */}
+                  the judge). Show it EMPTY when nothing executed (e.g. a compile error), so a
+                  0 runtime no longer renders as a partly-filled bar. */}
               <Bar
-                value={result.time_taken > 0 ? 70 : 0}
+                value={(result.time_taken ?? 0) > 0 ? 70 : 0}
                 color={ST.success}
                 style={{ marginTop: 6 }}
               />
@@ -149,10 +150,14 @@ export const SubmitSuccessScreen = (): JSX.Element => {
             <View style={{ flex: 1 }}>
               <View style={styles.perfHead}>
                 <Text style={styles.perfLabel}>MEMORY</Text>
-                <Text style={styles.perfValue}>{result.memory}KB</Text>
+                <Text style={styles.perfValue}>{formatMemory(result)}</Text>
               </View>
-              {/* GC_020 — empty when memory is 0 (no execution). */}
-              <Bar value={result.memory > 0 ? 64 : 0} color={ST.warning} style={{ marginTop: 6 }} />
+              {/* GC_020 — empty when nothing executed. */}
+              <Bar
+                value={(result.memory ?? 0) > 0 ? 64 : 0}
+                color={ST.warning}
+                style={{ marginTop: 6 }}
+              />
             </View>
           </View>
         </View>

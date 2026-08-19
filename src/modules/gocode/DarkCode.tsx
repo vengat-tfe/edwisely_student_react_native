@@ -1,34 +1,38 @@
-// Dark monospace code surface (the prototype's DarkCode). Editable multiline
-// TextInput or read-only view, with a line-number gutter and window chrome.
+// Dark monospace code surface (the prototype's DarkCode).
 //
-// Line numbers (GC_031): faculty/students write long lines that soft-wrap. A wrapped
-// line still occupies ONE logical line, so it gets ONE number, aligned to the top of
-// the block — continuation rows stay blank. We can't get per-line offsets out of an
-// editable TextInput, so an invisible mirror (one <Text> per logical line, same width
-// and font as the input) is measured with onLayout; the cumulative heights give each
-// number's y-offset.
+// EDITABLE (GC_037) — the EXACT editor the coding-assessment test screen uses:
+// `@rivascva/react-native-code-editor`, a transparent-text TextInput over a
+// react-syntax-highlighter layer, both fed by ONE piece of state inside the library. That
+// single state is the whole point: goCode's own editor drove the input from a prop, so a
+// keystroke had to travel native text → onChange → Redux → parent render → child render
+// before the colouring caught up, and the caret visibly ran ahead of the glyphs. Anything
+// that re-renders this component per keystroke brings that back — see `EditorScreen`'s
+// `liveCodeRef`, which keeps typing out of Redux exactly as `CodingAssessmentTestScreen` does.
 //
-// Scrolling (GC_019) — iOS flicker fix. The EDITABLE input scrolls ITSELF
-// (scrollEnabled, the RN default) and the gutter is translated in lockstep from the
-// input's own onScroll. The previous design put a `scrollEnabled={false}` input inside an
-// outer ScrollView; on iOS, UIKit then auto-scrolled that outer ScrollView to "reveal the
-// caret" and briefly landed at the top (y=0) on every soft-wrap — the flicker (Android's
-// EditText doesn't do this, so Android was fine). A self-scrolling input has no outer view
-// to yank and its native caret-follow doesn't jump. The READ-ONLY view is a plain <Text>
-// (can't self-scroll), so it keeps the outer ScrollView — harmless, it never types/wraps.
-import { useMemo, useRef, useState, type RefObject } from 'react';
-import { Animated, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import type {
-  LayoutChangeEvent,
-  NativeSyntheticEvent,
-  TextInputScrollEventData,
-  TextInputSelectionChangeEventData,
-} from 'react-native';
+// Three props here are edwisely patches on that library (patches/@rivascva+…+1.2.2.patch):
+//   • `value`            — replace the text without a remount (template / switch / Reset /
+//                          toolbar insert). Applied only when it differs from what the
+//                          editor holds, so echoing back `onChange` costs nothing.
+//   • `selection`        — transiently controlled caret, for the symbol toolbar.
+//   • `onSelectionChange`— report the caret so the toolbar can splice a token at it.
+// Without them the library is uncontrolled and the Tab / {} / [] / () / ← → ↑ bar has
+// nowhere to write or read.
+//
+// READ-ONLY ("My code" / a reference solution) keeps this module's own rendering: a coloured
+// <Text> per logical line inside a ScrollView, with the wrap-aware line-number gutter
+// (GC_031 — one number per LOGICAL line, positioned from the measured height of each line,
+// so a soft-wrapped line still gets exactly one number). Nothing types there, so there is no
+// caret to chase, and the text stays selectable.
+import { useMemo, useState, type ComponentProps, type ReactNode, type RefObject } from 'react';
+import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import type { LayoutChangeEvent, TextStyle } from 'react-native';
+import Highlighter from 'react-syntax-highlighter';
+import CodeEditor, { CodeEditorSyntaxStyles } from '@rivascva/react-native-code-editor';
 
 import { Touchable } from '@core/components';
 
 import { EDITOR_KEYS } from './constants';
-import { EDITOR, FONTS, T, TONE } from './theme';
+import { EDITOR, FONTS, T } from './theme';
 
 export interface Selection {
   start: number;
@@ -40,36 +44,101 @@ const PAD_H = 14;
 const LINE_H = 20;
 const GUTTER_W = 44;
 
+// hast node as react-syntax-highlighter hands it to a custom renderer.
+interface HastNode {
+  children?: HastNode[];
+  properties?: { className?: string[] };
+  value?: string;
+}
+
+/**
+ * Token class → colour ONLY. Everything else in the web stylesheet is dropped: `display`,
+ * `overflowX`, `background` and the `em`-unit padding are not React Native styles, and
+ * `fontStyle`/`fontWeight` would change the glyph metrics away from the input above (see
+ * the header note). The `hljs` root entry is emptied so the wrapper Views get a clean
+ * style object and the editor keeps GoCode's own surface colour.
+ */
+const SYNTAX_COLORS: Record<string, TextStyle> = Object.fromEntries(
+  Object.entries(CodeEditorSyntaxStyles.atomOneDark as Record<string, { color?: string }>).map(
+    ([cls, style]) => [cls, cls === 'hljs' || !style?.color ? {} : { color: style.color }],
+  ),
+);
+
+/**
+ * The stylesheet handed to the LIBRARY editor. Same rules as above, but its highlighter reads
+ * `stylesheet.hljs.color` as the base text colour (and would paint atomOneDark's own
+ * background), so that entry carries GoCode's editor ink and nothing else.
+ */
+const EDITOR_SYNTAX = {
+  ...SYNTAX_COLORS,
+  hljs: { color: EDITOR.text },
+} as unknown as typeof CodeEditorSyntaxStyles;
+
+/**
+ * Editor metrics. `inputLineHeight` and `highlighterLineHeight` MUST match: the input is
+ * transparent and sits on top of the highlighted text, so any difference shows up as a caret
+ * that drifts away from the glyphs (this is what those two props exist for). Colours keep
+ * GoCode's dark panel — only the editing surface came from the other module, not its look.
+ */
+const EDITOR_STYLE = {
+  fontFamily: FONTS.mono,
+  fontSize: 12.5,
+  inputLineHeight: LINE_H,
+  highlighterLineHeight: LINE_H,
+  padding: PAD_V,
+  backgroundColor: EDITOR.bg,
+  lineNumbersColor: EDITOR.lineNo,
+  lineNumbersBackgroundColor: EDITOR.gutter,
+  // '100%' (not a measured height) so Yoga resizes it in the same native layout pass as the
+  // keyboard-driven padding above it — a React round trip lags a frame and flashes a gap.
+  height: '100%',
+};
+
+/** hast → nested <Text>. Newlines are stripped: each logical line is its own block. */
+const renderTokens = (nodes: HastNode[], key: string): ReactNode[] =>
+  nodes.map((node, i) => {
+    if (node.children?.length) {
+      return (
+        <Text
+          key={`${key}.${i}`}
+          style={(node.properties?.className ?? []).map((c) => SYNTAX_COLORS[c])}
+        >
+          {renderTokens(node.children, `${key}.${i}`)}
+        </Text>
+      );
+    }
+    return (node.value ?? '').replace(/\n/gu, '');
+  });
+
 export const DarkCodeEditor = ({
   code,
+  language,
   readOnly = false,
   locked = false,
-  fileName = 'solution.txt',
-  footer,
   selection,
   inputRef,
   onChangeCode,
   onSelectionChange,
+  onPasteBlocked,
 }: {
   code: string;
+  /** highlight.js language id (see `highlightLanguage`) — drives the token colours. */
+  language: string;
   readOnly?: boolean;
   // GC_023 — freeze typing while a run/submit is in flight WITHOUT swapping to the
   // read-only static render (which would flicker the layout for a 1–2s request).
   locked?: boolean;
-  fileName?: string;
-  footer?: string;
   selection?: Selection;
-  // GC_016 — a handle to the underlying TextInput so a rejected paste can be reverted
-  // imperatively (setNativeProps), which stops the pasted text flashing on Android.
+  /** The library forwards its underlying TextInput here. */
   inputRef?: RefObject<TextInput | null>;
   onChangeCode?: (v: string) => void;
   onSelectionChange?: (s: Selection) => void;
+  /** Fired when the editor rejects a multi-character insert (a paste). */
+  onPasteBlocked?: () => void;
 }): JSX.Element => {
   const [viewportH, setViewportH] = useState(0);
-  // Measured pixel height of each logical line (accounts for soft-wrapping).
+  // Measured pixel height of each logical line (accounts for soft-wrapping) — READ-ONLY only.
   const [heights, setHeights] = useState<number[]>([]);
-  // The editable input's own scroll offset, driving the gutter translate (GC_031).
-  const scrollY = useRef(new Animated.Value(0)).current;
 
   const lines = useMemo(() => (code.length ? code.split('\n') : ['']), [code]);
 
@@ -100,30 +169,38 @@ export const DarkCodeEditor = ({
     </Text>
   ));
 
-  // Invisible measurement mirror: one <Text> per logical line, same width and font as the
-  // code, so each line's wrapped height feeds the gutter (GC_031).
-  const mirror = (
-    <View style={styles.mirror} pointerEvents="none">
-      {lines.map((ln, i) => (
-        <Text
-          key={i}
-          style={styles.codeText}
-          onLayout={(e: LayoutChangeEvent) => setLineHeight(i, e.nativeEvent.layout.height)}
-        >
-          {ln.length ? ln : ' '}
-        </Text>
-      ))}
-    </View>
-  );
-
-  const chrome = (
-    <View style={styles.chrome}>
-      <View style={[styles.dot, { backgroundColor: EDITOR.dot1 }]} />
-      <View style={[styles.dot, { backgroundColor: EDITOR.dot2 }]} />
-      <View style={[styles.dot, { backgroundColor: EDITOR.dot3 }]} />
-      <Text style={styles.fileName}>{fileName}</Text>
-      {footer ? <Text style={styles.footer}>{footer}</Text> : null}
-    </View>
+  // The coloured code layer: one <Text> per logical line, same width and font as the input,
+  // measured with onLayout so each line's wrapped height feeds the gutter (GC_031/GC_036).
+  // Built inside the highlighter's renderer so a row's tokens and its line number come from
+  // the same pass; a line the highlighter didn't produce falls back to its plain text.
+  const codeLayer = (
+    <Highlighter
+      language={language}
+      style={SYNTAX_COLORS}
+      customStyle={{}}
+      PreTag={View}
+      CodeTag={View}
+      renderer={({ rows }: { rows: HastNode[] }) => (
+        <>
+          {lines.map((ln, i) => {
+            const row = rows[i];
+            return (
+              <Text
+                key={i}
+                style={styles.codeText}
+                selectable={readOnly}
+                onLayout={(e: LayoutChangeEvent) => setLineHeight(i, e.nativeEvent.layout.height)}
+              >
+                {/* A blank line still needs a glyph's height, hence the space. */}
+                {ln.length === 0 ? ' ' : row ? renderTokens([row], `l${i}`) : ln}
+              </Text>
+            );
+          })}
+        </>
+      )}
+    >
+      {code}
+    </Highlighter>
   );
 
   // READ-ONLY — static content, so keep the simple outer ScrollView (gutter scrolls in
@@ -131,7 +208,6 @@ export const DarkCodeEditor = ({
   if (readOnly) {
     return (
       <View style={styles.wrap}>
-        {chrome}
         <ScrollView
           style={{ flex: 1 }}
           onLayout={(e: LayoutChangeEvent) => setViewportH(e.nativeEvent.layout.height)}
@@ -139,68 +215,44 @@ export const DarkCodeEditor = ({
         >
           <View style={styles.gutter}>{gutterNumbers}</View>
           <View style={styles.codeCol}>
-            <Text style={[styles.codeText, styles.readInput]} selectable>
-              {code}
-            </Text>
-            {mirror}
+            <View style={styles.readBody}>{codeLayer}</View>
           </View>
         </ScrollView>
       </View>
     );
   }
 
-  // EDITABLE — the TextInput scrolls itself; the gutter is translated by the input's own
-  // scroll offset so the numbers track the code without any outer ScrollView to jump.
+  // EDITABLE — the coding-assessment editor, inside GoCode's own panel. Everything around it
+  // (panel, symbol bar, header, action bar) is unchanged; only the editing surface is theirs.
   return (
     <View style={styles.wrap}>
-      {chrome}
-      <View style={[styles.bodyRow, styles.bodyFill]}>
-        <View style={[styles.gutter, styles.gutterClip]}>
-          <Animated.View style={{ transform: [{ translateY: Animated.multiply(scrollY, -1) }] }}>
-            {gutterNumbers}
-          </Animated.View>
-        </View>
-        <View style={styles.codeCol}>
-          <TextInput
-            ref={inputRef}
-            value={code}
-            onChangeText={onChangeCode}
-            // Selection is CONTROLLED only transiently (toolbar token / arrow keys / reset);
-            // `undefined` while typing so the native caret stands on its own.
-            selection={selection}
-            onSelectionChange={(e: NativeSyntheticEvent<TextInputSelectionChangeEventData>) =>
-              onSelectionChange?.(e.nativeEvent.selection)
-            }
-            multiline
-            // GC_023 — no edits while a run/submit is in flight.
-            editable={!locked}
-            // Self-scroll (GC_019) — the input keeps its own caret visible natively; no outer
-            // ScrollView for iOS to yank to the top on a soft-wrap. Gutter follows via onScroll.
-            onScroll={(e: NativeSyntheticEvent<TextInputScrollEventData>) =>
-              scrollY.setValue(e.nativeEvent.contentOffset.y)
-            }
-            spellCheck={false}
-            autoCapitalize="none"
-            autoCorrect={false}
-            autoComplete="off"
-            // Anti-cheat (#13): tell Android's IME NOT to learn/autofill this field, which
-            // also drops the keyboard's clipboard/paste SUGGESTION chip. NOTE: we deliberately
-            // do NOT use `secureTextEntry` (the classic "strip clipboard" trick) — it masks the
-            // code as •••• and forces the input single-line, breaking this multiline editor.
-            // The keyboard's clipboard TOOLBAR button can't be removed by any field prop (it's
-            // the keyboard's own UI); the real guarantee is the paste reject in EditorScreen.
-            importantForAutofill="no"
-            textAlignVertical="top"
-            selectionColor={TONE.solid}
-            // Anti-cheat (#13): hide the selection context menu (Cut/Copy/Paste). Works on
-            // iOS, but is unreliable on Android multiline inputs — the real paste block is the
-            // multi-char reject in EditorScreen.onChangeCode.
-            contextMenuHidden
-            style={[styles.codeText, styles.editInput]}
-          />
-          {mirror}
-        </View>
-      </View>
+      <CodeEditor
+        ref={inputRef}
+        // The library types this as its own union of hljs language names; ours is the same
+        // id resolved at runtime by `highlightLanguage` (which falls back to 'plaintext').
+        language={language as ComponentProps<typeof CodeEditor>['language']}
+        syntaxStyle={EDITOR_SYNTAX}
+        showLineNumbers
+        // Seeds the very first mount; every LATER change comes through `value` (patched), so
+        // a template / language switch / Reset / toolbar insert never remounts the editor
+        // and never loses focus or the caret.
+        initialValue={code}
+        value={code}
+        // Transiently controlled: set for one render by the toolbar, undefined while typing.
+        selection={selection}
+        onSelectionChange={onSelectionChange}
+        onChange={onChangeCode}
+        // GC_023 — no edits while a run/submit is in flight.
+        readOnly={locked}
+        // The editor must not steal focus when the screen opens (the library defaults to true).
+        autoFocus={false}
+        // Anti-cheat (#13): no Cut/Copy/Paste bubble, and reject any change that inserts more
+        // than one character at once — the library's own guard, the same one the
+        // coding-assessment test screen relies on.
+        contextMenuHidden
+        onPasteBlocked={onPasteBlocked}
+        style={EDITOR_STYLE}
+      />
     </View>
   );
 };
@@ -248,32 +300,9 @@ const styles = StyleSheet.create({
     borderColor: EDITOR.border,
     backgroundColor: EDITOR.bg,
   },
-  chrome: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: EDITOR.border,
-    backgroundColor: EDITOR.chrome,
-  },
-  dot: { width: 10, height: 10, borderRadius: 5 },
-  fileName: { marginLeft: 6, fontFamily: FONTS.mono, fontSize: 11, color: EDITOR.label },
-  footer: {
-    marginLeft: 'auto',
-    fontFamily: FONTS.mono,
-    fontSize: 10,
-    color: EDITOR.label,
-    letterSpacing: 0.4,
-  },
+  // Below here: the READ-ONLY view only (the editable surface is the library's own layout).
   bodyRow: { flexDirection: 'row' },
-  // Editable body fills the space below the chrome so the input has a bounded height to
-  // scroll within (self-scroll needs a fixed frame, not a growing one).
-  bodyFill: { flex: 1 },
   gutter: { width: GUTTER_W, backgroundColor: EDITOR.gutter },
-  // Clip the translated numbers to the gutter viewport so they don't spill past the fold.
-  gutterClip: { overflow: 'hidden' },
   lineNo: {
     position: 'absolute',
     right: 10,
@@ -288,12 +317,8 @@ const styles = StyleSheet.create({
   // past its bounds on Android.
   codeCol: { flex: 1, minWidth: 0, position: 'relative' },
   codeText: { fontFamily: FONTS.mono, fontSize: 12.5, lineHeight: LINE_H, color: EDITOR.text },
-  // Editable input fills the code column and scrolls its own content.
-  editInput: { flex: 1, paddingVertical: PAD_V, paddingHorizontal: PAD_H },
-  // Read-only text grows with content inside the outer ScrollView.
-  readInput: { flexGrow: 1, paddingVertical: PAD_V, paddingHorizontal: PAD_H },
-  // Same box as the code text (top+sides), zero opacity — measured, never seen.
-  mirror: { position: 'absolute', top: PAD_V, left: PAD_H, right: PAD_H, opacity: 0 },
+  // Read-only coloured text grows with content inside the outer ScrollView.
+  readBody: { flexGrow: 1, paddingVertical: PAD_V, paddingHorizontal: PAD_H },
   toolbar: { flexDirection: 'row', gap: 6, paddingVertical: 4 },
   toolbarDisabled: { opacity: 0.45 },
   // Light surfaceAlt keys (prototype) — the previous dark chrome made the strip
