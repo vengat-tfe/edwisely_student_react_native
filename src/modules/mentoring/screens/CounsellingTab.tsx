@@ -29,6 +29,7 @@ import {
   SupportPanel,
   WaitlistCard,
 } from '../components';
+import { fallbackCounsellor } from '../counsellingConstants';
 import { C, FONTS, T } from '../theme';
 import type { Counsellor, CounsellingInvite, CounsellingSession, WaitlistEntry } from '../types';
 
@@ -78,15 +79,7 @@ export const CounsellingTab = ({
     : undefined;
 
   const counsellorFor = (id: string): Counsellor =>
-    counsellors.find((c) => c.id === id) ?? {
-      id,
-      name: 'Counsellor',
-      avatar: '?',
-      title: null,
-      focusAreas: null,
-      languages: null,
-      location: null,
-    };
+    counsellors.find((c) => c.id === id) ?? fallbackCounsellor(id);
 
   const activeSessions = sessions.filter(
     (s) => s.status === 'requested' || s.status === 'confirmed' || s.status === 'reschedule',

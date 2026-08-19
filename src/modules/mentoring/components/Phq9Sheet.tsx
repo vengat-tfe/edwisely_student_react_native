@@ -10,7 +10,7 @@ import { PHQ9_ITEMS } from '../counsellingConstants';
 import { C, FONTS, T } from '../theme';
 import type { CounsellingSession, SubmitPhq9Input } from '../types';
 import { Icon, Sheet } from './atoms';
-import { Phq9Form, type Phq9Answers } from './Phq9Form';
+import { isPhq9Complete, Phq9Form, type Phq9Answers } from './Phq9Form';
 
 export const Phq9Sheet = ({
   session,
@@ -28,7 +28,7 @@ export const Phq9Sheet = ({
   const [answers, setAnswers] = useState<Phq9Answers>({});
   const [skipped, setSkipped] = useState(false);
   const answered = PHQ9_ITEMS.filter((it) => answers[it.id] != null).length;
-  const complete = answered === PHQ9_ITEMS.length;
+  const complete = isPhq9Complete(answers);
   const canSubmit = complete || skipped;
 
   const submit = (): void => {

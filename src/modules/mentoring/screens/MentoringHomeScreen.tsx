@@ -7,9 +7,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiError } from '@core/api';
 import { EmptyState, ErrorState, Loader, Screen, Touchable } from '@core/components';
-import { showToast } from '@core/utils';
+import { hideLoader, showLoader, showToast } from '@core/utils';
 
 import { addToDeviceCalendar } from '../calendarExport';
+import { fallbackCounsellor } from '../counsellingConstants';
 import {
   useAcceptReschedule,
   useAcceptWaitlistOffer,
@@ -92,16 +93,6 @@ import type {
   Term,
   WaitlistEntry,
 } from '../types';
-
-const FALLBACK_COUNSELLOR = (id: string): Counsellor => ({
-  id,
-  name: 'Counsellor',
-  avatar: '?',
-  title: null,
-  focusAreas: null,
-  languages: null,
-  location: null,
-});
 
 type Nav = NativeStackNavigationProp<MentoringStackParamList>;
 type TabKey = 'overview' | 'tasks' | 'meetings' | 'growth' | 'counselling';
@@ -305,7 +296,7 @@ export const MentoringHomeScreen = (): JSX.Element => {
   const counsellingInvite = counsellingInviteQ.data ?? null;
   const counsellingDefaultId = counsellingMeQ.data?.defaultCounsellorId ?? null;
   const counsellorFor = (id: string): Counsellor =>
-    counsellors.find((c) => c.id === id) ?? FALLBACK_COUNSELLOR(id);
+    counsellors.find((c) => c.id === id) ?? fallbackCounsellor(id);
   const counsellingActiveCount = counsellingSessions.filter(
     (s) => s.status === 'requested' || s.status === 'confirmed' || s.status === 'reschedule',
   ).length;
@@ -422,6 +413,7 @@ export const MentoringHomeScreen = (): JSX.Element => {
   const openCounselRequest = (target?: RequestSheetTarget): void =>
     setCounselRequestOpen(target ?? {});
   const handleCounselRequestSubmit = (input: RequestCounsellingInput): void => {
+    showLoader('Sending request…');
     requestCounsellingSession.mutate(input, {
       onSuccess: () => {
         setCounselRequestOpen(null);
@@ -432,9 +424,11 @@ export const MentoringHomeScreen = (): JSX.Element => {
         );
       },
       onError: () => showToast('That slot just got taken — pick another time'),
+      onSettled: () => hideLoader(),
     });
   };
   const handleCounselCancel = (session: CounsellingSession, reason: string): void => {
+    showLoader('Cancelling…');
     cancelCounsellingSession.mutate(
       { id: session.id, reason },
       {
@@ -442,58 +436,75 @@ export const MentoringHomeScreen = (): JSX.Element => {
           setCounselCancelSess(null);
           showToast('Session cancelled · slot released');
         },
+        onSettled: () => hideLoader(),
       },
     );
   };
   const handleCounselReschedule = (input: RescheduleCounsellingInput): void => {
+    showLoader('Requesting new time…');
     rescheduleCounsellingSession.mutate(input, {
       onSuccess: () => {
         setCounselMoveSess(null);
         showToast('New time requested');
       },
       onError: () => showToast('That slot just got taken — pick another time'),
+      onSettled: () => hideLoader(),
     });
   };
   const handleCounselAcceptTime = (session: CounsellingSession): void => {
+    showLoader('Confirming…');
     acceptCounsellingReschedule.mutate(session.id, {
       onSuccess: () => showToast('Confirmed — see you then'),
+      onSettled: () => hideLoader(),
     });
   };
   const handleCounselPhq = (input: SubmitPhq9Input): void => {
+    showLoader('Saving your check-in…');
     submitCounsellingPhq9.mutate(input, {
       onSuccess: (res) => {
         setCounselPhqSess(null);
         showToast(res.flagged ? 'Check-in saved · counsellor notified' : 'Check-in saved');
       },
+      onSettled: () => hideLoader(),
     });
   };
   const handleCounselJoinWaitlist = (input: JoinWaitlistInput): void => {
+    showLoader('Joining the waitlist…');
     joinCounsellingWaitlist.mutate(input, {
       onSuccess: () => {
         setCounselWaitForId(null);
         showToast("You're on the list · we'll tell you when a slot frees");
       },
+      onSettled: () => hideLoader(),
     });
   };
   const handleCounselLeaveWaitlist = (w: WaitlistEntry): void => {
+    showLoader('Leaving the waitlist…');
     leaveCounsellingWaitlist.mutate(w.id, {
       onSuccess: () => showToast('Removed from the waitlist'),
+      onSettled: () => hideLoader(),
     });
   };
   const handleCounselAcceptOffer = (w: WaitlistEntry): void => {
+    showLoader('Booking…');
     acceptCounsellingWaitlistOffer.mutate(w.id, {
       onSuccess: () => showToast('Booked — the slot is yours'),
+      onSettled: () => hideLoader(),
     });
   };
   const handleCounselDeclineOffer = (w: WaitlistEntry): void => {
+    showLoader('Declining…');
     declineCounsellingWaitlistOffer.mutate(w.id, {
       onSuccess: () => showToast('No problem — you keep your place'),
+      onSettled: () => hideLoader(),
     });
   };
   const handleCounselDismissInvite = (): void => {
     if (!counsellingInvite) return;
+    showLoader('Please wait…');
     dismissCounsellingInviteMutation.mutate(counsellingInvite.id, {
       onSuccess: () => showToast('Nothing has been shared with your mentor'),
+      onSettled: () => hideLoader(),
     });
   };
 

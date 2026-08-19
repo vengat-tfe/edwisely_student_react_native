@@ -27,6 +27,11 @@ const shortDayLabel = (day: string): string => {
   return weekday && dayNum ? `${weekday} ${dayNum}` : day;
 };
 
+// Stable reference for the "no data yet" fallback — `slotsQ.data ?? []` would
+// otherwise create a brand-new array every render while the query is pending,
+// which would make the effect below re-run on every render (unstable dep).
+const EMPTY_DAYS: CounselSlotDay[] = [];
+
 export const CounselSlotGrid = ({
   counsellorId,
   counsellorName,
@@ -45,15 +50,17 @@ export const CounselSlotGrid = ({
   autoSelect?: { date: string; time24: string };
 }): JSX.Element => {
   const slotsQ = useCounsellorSlots(counsellorId);
-  const days = slotsQ.data ?? [];
+  const days = slotsQ.data ?? EMPTY_DAYS;
+  const firstDayId = days[0]?.id ?? null;
   const [dayId, setDayId] = useState<string | null>(null);
 
   useEffect(() => {
-    setDayId(days[0]?.id ?? null);
-    // Only reset the selected day when the counsellor (or the fetched set of
-    // days) actually changes — not on every render.
+    setDayId(firstDayId);
+    // Only reset the selected day when the counsellor changes or the actual
+    // first day on offer shifts (e.g. a refetch rolls the window forward) —
+    // `days.length` alone would miss that shift when the count stays the same.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [counsellorId, days.length]);
+  }, [counsellorId, firstDayId]);
 
   useEffect(() => {
     if (!autoSelect || value) return;

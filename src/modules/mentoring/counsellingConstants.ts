@@ -4,7 +4,31 @@
 // vocabulary is only used inside the mentoring module's Counselling tab.
 import type { IconName } from './Icons';
 import { ST } from './theme';
-import type { ConcernType, UrgencyLevel } from './types';
+import type { ConcernType, Counsellor, UrgencyLevel } from './types';
+
+/** Placeholder shown when a session/waitlist entry references a counsellor
+ * that isn't in the current `counsellors` list (e.g. cache still settling). */
+export const fallbackCounsellor = (id: string): Counsellor => ({
+  id,
+  name: 'Counsellor',
+  avatar: '?',
+  title: null,
+  focusAreas: null,
+  languages: null,
+  location: null,
+});
+
+/** Shared name/focus/language search-match used by the directory and the
+ * request-wizard's counsellor lookup. */
+export const counsellorMatches = (c: Counsellor, query: string): boolean => {
+  const t = query.trim().toLowerCase();
+  if (!t) return true;
+  return (
+    c.name.toLowerCase().includes(t) ||
+    (c.focusAreas ?? '').toLowerCase().includes(t) ||
+    (c.languages ?? '').toLowerCase().includes(t)
+  );
+};
 
 export interface ConcernTypeDef {
   id: ConcernType;

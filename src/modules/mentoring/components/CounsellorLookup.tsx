@@ -6,21 +6,12 @@ import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Touchable } from '@core/components';
 
+import { counsellorMatches } from '../counsellingConstants';
 import { Icon } from '../Icons';
 import { FONTS, T } from '../theme';
 import type { Counsellor } from '../types';
 import { inputStyle } from './atoms';
 import { CounsellorRow } from './CounsellorRow';
-
-const matches = (c: Counsellor, q: string): boolean => {
-  const t = q.trim().toLowerCase();
-  if (!t) return true;
-  return (
-    c.name.toLowerCase().includes(t) ||
-    (c.focusAreas ?? '').toLowerCase().includes(t) ||
-    (c.languages ?? '').toLowerCase().includes(t)
-  );
-};
 
 export const CounsellorLookup = ({
   counsellors,
@@ -41,7 +32,7 @@ export const CounsellorLookup = ({
   const [q, setQ] = useState('');
 
   if (!hasDefault) {
-    const filtered = counsellors.filter((c) => matches(c, q));
+    const filtered = counsellors.filter((c) => counsellorMatches(c, q));
     return (
       <View style={{ gap: 9 }}>
         <Text style={styles.intro}>
@@ -63,7 +54,7 @@ export const CounsellorLookup = ({
   }
 
   const others = counsellors.filter((c) => c.id !== defaultCounsellor.id);
-  const filteredOthers = others.filter((c) => matches(c, q));
+  const filteredOthers = others.filter((c) => counsellorMatches(c, q));
   return (
     <View style={{ gap: 9 }}>
       <CounsellorRow

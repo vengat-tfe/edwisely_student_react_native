@@ -5,7 +5,7 @@ import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Touchable } from '@core/components';
 
-import { concernLabel } from '../counsellingConstants';
+import { concernLabel, fallbackCounsellor } from '../counsellingConstants';
 import { formatCounsellingDate } from '../services/counsellingApi';
 import { C, FONTS, T } from '../theme';
 import type { Counsellor, CounsellingSession } from '../types';
@@ -69,15 +69,7 @@ export const SessionHistory = ({
     ).length;
 
   const counsellorFor = (id: string): Counsellor =>
-    counsellors.find((c) => c.id === id) ?? {
-      id,
-      name: 'Counsellor',
-      avatar: '?',
-      title: null,
-      focusAreas: null,
-      languages: null,
-      location: null,
-    };
+    counsellors.find((c) => c.id === id) ?? fallbackCounsellor(id);
 
   return (
     <View style={{ gap: 10 }}>

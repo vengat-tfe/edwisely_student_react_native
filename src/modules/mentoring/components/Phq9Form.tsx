@@ -13,6 +13,11 @@ export interface Phq9Answers {
   [itemId: string]: number;
 }
 
+/** Every item answered — shared by the standalone check-in sheet and the
+ * request wizard's check-in step so both agree on "complete" identically. */
+export const isPhq9Complete = (answers: Phq9Answers): boolean =>
+  PHQ9_ITEMS.every((it) => answers[it.id] != null);
+
 export const Phq9Form = ({
   answers,
   onAnswer,

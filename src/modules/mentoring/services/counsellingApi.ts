@@ -4,6 +4,7 @@
 // Cell) — its own service file so it never shares a query-key root or an
 // invalidation path with the mentoring queries above.
 import { api } from '@core/api';
+import { logger } from '@core/utils/logger';
 
 import type {
   ConcernType,
@@ -11,13 +12,44 @@ import type {
   CounselSlotDay,
   CounsellingInvite,
   CounsellingSession,
+  CounsellingSessionStatus,
   JoinWaitlistInput,
   RequestCounsellingInput,
   RescheduleCounsellingInput,
   SubmitPhq9Input,
   UrgencyLevel,
   WaitlistEntry,
+  WaitlistStatus,
 } from '../types';
+
+const SESSION_STATUSES: readonly CounsellingSessionStatus[] = [
+  'requested',
+  'reschedule',
+  'confirmed',
+  'completed',
+  'cancelled',
+  'no-show',
+];
+const WAITLIST_STATUSES: readonly WaitlistStatus[] = ['waiting', 'offered', 'booked', 'removed'];
+
+/** Backend statuses drive every list filter in the counselling UI (active vs.
+ * past sessions, waitlist offers) — an unrecognized value would silently make
+ * a session/entry vanish from every section instead of erroring loudly, so
+ * this at least surfaces it in the dev logs rather than failing silent. */
+const asSessionStatus = (status: string): CounsellingSessionStatus => {
+  if ((SESSION_STATUSES as string[]).includes(status)) {
+    return status as CounsellingSessionStatus;
+  }
+  logger.warn(`[counselling] unrecognized session status "${status}"`);
+  return status as CounsellingSessionStatus;
+};
+const asWaitlistStatus = (status: string): WaitlistStatus => {
+  if ((WAITLIST_STATUSES as string[]).includes(status)) {
+    return status as WaitlistStatus;
+  }
+  logger.warn(`[counselling] unrecognized waitlist status "${status}"`);
+  return status as WaitlistStatus;
+};
 
 interface Envelope<T> {
   status: number;
@@ -130,7 +162,7 @@ const mapSession = (d: SessionDTO): CounsellingSession => ({
   counsellorId: String(d.counsellorId),
   date: d.date ?? '',
   time: formatTime24(d.time),
-  status: d.status as CounsellingSession['status'],
+  status: asSessionStatus(d.status),
   concern: d.concern as ConcernType,
   urgency: d.urgency as UrgencyLevel,
   note: d.note ?? undefined,
@@ -150,7 +182,7 @@ const mapWaitlist = (d: WaitlistDTO): WaitlistEntry => ({
   concern: d.concern as ConcernType,
   urgency: d.urgency as UrgencyLevel,
   note: d.note ?? undefined,
-  status: d.status as WaitlistEntry['status'],
+  status: asWaitlistStatus(d.status),
   position: d.position,
   joinedOn: d.joinedOn ?? '',
   offer: d.offer

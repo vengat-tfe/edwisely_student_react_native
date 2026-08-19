@@ -1,7 +1,7 @@
 // The 4-step "Request counselling" wizard — 1:1 with the prototype's
 // RequestCounsellingSheet(): Request (concern/note/urgency/counsellor) ->
 // Slot -> Check-in -> Review & submit.
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import type { EdgeInsets } from 'react-native-safe-area-context';
 
@@ -21,7 +21,7 @@ import { Avatar, Card, Icon, Sheet, StepDots, inputStyle } from './atoms';
 import { ConfidentialNote } from './ConfidentialNote';
 import { CounsellorLookup } from './CounsellorLookup';
 import { CounselSlotGrid, type SlotValue } from './CounselSlotGrid';
-import { Phq9Form, type Phq9Answers } from './Phq9Form';
+import { isPhq9Complete, Phq9Form, type Phq9Answers } from './Phq9Form';
 import { SupportPanel } from './SupportPanel';
 
 const STEPS = ['Request', 'Slot', 'Check-in', 'Submit'];
@@ -58,10 +58,20 @@ export const RequestCounsellingSheet = ({
 
   const flagged = (answers.q9 ?? 0) > 0;
   const effUrgency: UrgencyLevel = flagged ? 'priority' : urgency;
-  const phqComplete =
-    PHQ9_ITEMS.filter((it) => answers[it.id] != null).length === PHQ9_ITEMS.length;
+  const phqComplete = isPhq9Complete(answers);
   const counsellor = counsellors.find((c) => c.id === counsellorId);
   const canNext = step === 0 ? !!concern && !!counsellorId : step === 1 ? !!slot : true;
+
+  // Stable reference so CounselSlotGrid's auto-select effect only re-runs when
+  // one of these primitives actually changes, not on every unrelated re-render
+  // of this sheet (e.g. typing in the note field on step 0).
+  const autoSelect = useMemo(
+    () =>
+      initialCounsellorId === counsellorId && initialDate && initialTime24
+        ? { date: initialDate, time24: initialTime24 }
+        : undefined,
+    [initialCounsellorId, counsellorId, initialDate, initialTime24],
+  );
 
   const pickCounsellor = (cid: string): void => {
     setCounsellorId(cid);
@@ -224,11 +234,7 @@ export const RequestCounsellingSheet = ({
             counsellorName={counsellor.name}
             value={slot}
             onChange={setSlot}
-            autoSelect={
-              initialCounsellorId === counsellor.id && initialDate && initialTime24
-                ? { date: initialDate, time24: initialTime24 }
-                : undefined
-            }
+            autoSelect={autoSelect}
           />
         </View>
       ) : null}

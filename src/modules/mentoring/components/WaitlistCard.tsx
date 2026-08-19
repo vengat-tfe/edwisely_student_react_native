@@ -11,10 +11,13 @@ import { C, FONTS, ST, T } from '../theme';
 import type { Counsellor, WaitlistEntry } from '../types';
 import { Card, Chip } from './atoms';
 
-const hoursUntil = (iso: string): number => {
+/** Returns `null` once the offer has actually expired (or its timestamp is
+ * unparseable) rather than clamping to a false "1 hour left". */
+const hoursUntil = (iso: string): number | null => {
   const ms = new Date(iso).getTime();
-  if (Number.isNaN(ms)) return 24;
-  return Math.max(1, Math.round((ms - Date.now()) / 3_600_000));
+  if (Number.isNaN(ms)) return null;
+  const hours = Math.round((ms - Date.now()) / 3_600_000);
+  return hours > 0 ? hours : null;
 };
 
 export const WaitlistCard = ({
@@ -80,15 +83,26 @@ export const WaitlistCard = ({
             </Text>{' '}
             has come free and is being held for you.
           </Text>
-          <Text style={styles.offerSub}>
-            Yours for the next {hoursUntil(entry.offer.expiresAt)} hours. If it doesn&apos;t suit,
-            say so and you keep your place.
-          </Text>
+          {(() => {
+            const hours = hoursUntil(entry.offer.expiresAt);
+            return (
+              <Text style={styles.offerSub}>
+                {hours == null
+                  ? 'This offer has expired — decline it to keep your place on the list.'
+                  : `Yours for the next ${hours} hours. If it doesn't suit, say so and you keep your place.`}
+              </Text>
+            );
+          })()}
           <View style={styles.rowGap7}>
             <Touchable
               accessibilityLabel="Take this slot"
+              disabled={hoursUntil(entry.offer.expiresAt) == null}
               onPress={() => onAccept(entry)}
-              style={[styles.smallBtn, styles.smallBtnPrimary, { flex: 1 }]}
+              style={[
+                styles.smallBtn,
+                styles.smallBtnPrimary,
+                { flex: 1, opacity: hoursUntil(entry.offer.expiresAt) == null ? 0.5 : 1 },
+              ]}
             >
               <Icon.check size={12} color="#fff" />
               <Text style={styles.smallBtnPrimaryText}>Take this slot</Text>

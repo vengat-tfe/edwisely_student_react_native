@@ -148,6 +148,9 @@ export const useRequestMeeting = () => {
   return useMutation({
     mutationFn: (input: RequestMeetingInput) => mentoringApi.requestMeeting(input),
     onSuccess: () => qc.invalidateQueries({ queryKey: mentoringKeys.meetings() }),
+    // The screen shows its own tailored message for every failure here (slot
+    // taken / mentor changed) — skip the global popup so it isn't double-messaged.
+    meta: { silent: true },
   });
 };
 

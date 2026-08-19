@@ -5,21 +5,12 @@ import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Touchable } from '@core/components';
 
+import { counsellorMatches } from '../counsellingConstants';
 import { useCounsellorSlots } from '../hooks/useCounselling';
 import { Icon } from '../Icons';
 import { C, FONTS, ST, T } from '../theme';
 import type { Counsellor, WaitlistEntry } from '../types';
 import { Avatar, Card, inputStyle } from './atoms';
-
-const matches = (c: Counsellor, q: string): boolean => {
-  const t = q.trim().toLowerCase();
-  if (!t) return true;
-  return (
-    c.name.toLowerCase().includes(t) ||
-    (c.focusAreas ?? '').toLowerCase().includes(t) ||
-    (c.languages ?? '').toLowerCase().includes(t)
-  );
-};
 
 const DirectoryCard = ({
   counsellor,
@@ -128,7 +119,7 @@ export const CounsellorDirectory = ({
   onJoinWaitlist: (id: string) => void;
 }): JSX.Element => {
   const [q, setQ] = useState('');
-  const list = counsellors.filter((c) => matches(c, q));
+  const list = counsellors.filter((c) => counsellorMatches(c, q));
 
   return (
     <View style={{ gap: 10 }}>
