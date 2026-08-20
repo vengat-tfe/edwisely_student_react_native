@@ -21,6 +21,14 @@ export interface FeatureFlags {
    *  `attendance_enabled`) overrides this; this value is the fallback before/without the API.
    *  Resolve + read via `useFeature('attendance')`. */
   needAttendance: boolean;
+  /** Brand DEFAULT for course registration. Same contract as `needAttendance`: the
+   *  runtime API value (`should_display_course_registration`) overrides this, and this
+   *  is only the fallback before/without the API. Resolve + read via
+   *  `useFeature('courseRegistration')`.
+   *
+   *  NOTE the feature is iOS-only today (a UIKit port — see nativefeatures/README.md);
+   *  turning this on for a brand does not make it appear on Android. */
+  needCourseRegistration: boolean;
   /** Open module ids gate further flags as the product grows. */
   [flag: string]: boolean;
 }

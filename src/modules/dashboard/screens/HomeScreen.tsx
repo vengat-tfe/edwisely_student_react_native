@@ -18,6 +18,7 @@ import { ensurePushDeviceSynced } from '@core/push';
 import { ensureOnline, showAlert, showConfirm, showToast, withLoader } from '@core/utils';
 import { DeadlineChooser, planDeadline } from '@modules/activitywall';
 import { selectAuthProfile, useLogout } from '@modules/auth';
+import { CourseRegistrationSection } from '@modules/course-registration';
 import { plannerApi } from '@modules/planner';
 
 import {
@@ -1018,7 +1019,13 @@ export const HomeScreen = (): JSX.Element => {
         </ScrollView>
 
         <View style={styles.sections}>
-          {/* Quick stats — pinned at the top, NOT customizable (backend: fixed, not in layout). */}
+          {/* Course registration — sits between the quick actions and Quick stats, matching
+              the legacy iOS dashboard's placement. PINNED: not part of the customizable
+              layout, so it can't be reordered or removed. The card renders null (heading
+              included) unless the runtime gate is on AND there's a registration window, so it
+              costs nothing for colleges that don't use it. */}
+          <CourseRegistrationSection />
+          {/* Quick stats — pinned, NOT customizable (backend: fixed, not in layout). */}
           {renderSection('stats')}
           {/* While the layout is still loading, the sections below are unknown — show a few
               placeholder skeletons (header + quick actions + stats above already render). */}
