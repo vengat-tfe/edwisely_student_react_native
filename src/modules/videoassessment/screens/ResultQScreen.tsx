@@ -18,12 +18,15 @@ import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
 import { Loader, Touchable } from '@core/components';
 import { showToast } from '@core/utils';
 
+import type { VideoAiEvalBlob } from '../apiTypes';
 import { ConfidenceArc, RadarChart, ScoreRing } from '../components/charts';
 import { mmss } from '../components/flowState';
 import { Icon } from '../components/Icon';
+import { ResultsGate } from '../components/ResultsGate';
 import { vs } from '../components/styles';
 import { Btn, Card, CardEyebrow, Chip } from '../components/ui';
 import { useResults } from '../hooks/useVideoassessment';
+import { mapAiEvalBlob } from '../services/adapters';
 import { videoassessmentRemote } from '../services/videoassessmentRemote';
 import { C, F, lh } from '../theme';
 import type { InsightType, Question, VideoassessmentStackParamList } from '../types';
@@ -411,7 +414,7 @@ const TabBtn = ({
 
 export const ResultQScreen = (): JSX.Element => {
   const route = useRoute<Rt>();
-  const { data: a, isPending } = useResults(route.params.testId);
+  const { data: a, isPending, isError, error, refetch } = useResults(route.params.testId);
   const insets = useSafeAreaInsets();
   const nav = useNavigation<Nav>();
   const [rq, setRq] = useState(route.params.index);
@@ -427,20 +430,24 @@ export const ResultQScreen = (): JSX.Element => {
 
   // §5 getStudentVideoAiEval — pilot-gated: fetch as soon as the question loads (not just when
   // the tab opens) so the AI Insights tab can be HIDDEN outright for a 'not_generated' question
-  // instead of showing an always-empty panel. The blob itself isn't mapped to the UI yet
-  // (undocumented shape), so a 'generated' status still renders empty insight lists — only the
-  // gate (show/hide the tab) is real. `null` (fetch failed / demo data) keeps the tab visible,
-  // matching the pre-existing demo behaviour, rather than hiding it on a network hiccup.
+  // instead of showing an always-empty panel. The confidently-shaped parts of the blob are
+  // mapped onto the displayed question below (see mapAiEvalBlob) once status === 'generated'.
+  // `null` (fetch failed / demo data) keeps the tab visible, matching the pre-existing demo
+  // behaviour, rather than hiding it on a network hiccup.
   const aiQid = a?.questions[rq]?.qid;
   const [aiStatus, setAiStatus] = useState<'generated' | 'not_generated' | null>(null);
+  const [aiBlob, setAiBlob] = useState<VideoAiEvalBlob | undefined>(undefined);
   useEffect(() => {
     setAiStatus(null);
+    setAiBlob(undefined);
     if (route.params.testId == null || aiQid == null) return undefined;
     let cancelled = false;
     videoassessmentRemote
       .getVideoAiEval(route.params.testId, aiQid)
       .then((r) => {
-        if (!cancelled) setAiStatus(r.status);
+        if (cancelled) return;
+        setAiStatus(r.status);
+        if (r.status === 'generated') setAiBlob(r.data);
       })
       .catch(() => {});
     return () => {
@@ -458,6 +465,10 @@ export const ResultQScreen = (): JSX.Element => {
   // it's a hook; `null` source is valid (demo/fake questions have no real videoUrl).
   const player = useVideoPlayer(a?.questions[rq]?.videoUrl ?? null);
 
+  if (isError) {
+    return <ResultsGate error={error} onRetry={() => void refetch()} topInset={insets.top} />;
+  }
+
   if (isPending || !a) {
     return (
       <View style={[vs.screen, { paddingTop: insets.top }]}>
@@ -466,8 +477,9 @@ export const ResultQScreen = (): JSX.Element => {
     );
   }
 
-  const q = a.questions[rq];
-  if (!q) return <View style={vs.screen} />;
+  const baseQ = a.questions[rq];
+  if (!baseQ) return <View style={vs.screen} />;
+  const q: Question = { ...baseQ, ...mapAiEvalBlob(aiBlob) };
   const first = rq === 0;
   const last = rq === a.questions.length - 1;
 

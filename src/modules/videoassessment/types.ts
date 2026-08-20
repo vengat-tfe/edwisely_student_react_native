@@ -61,6 +61,11 @@ export interface Question {
   vocab: string[];
   strengths: string[];
   improve: string[];
+  /** Prior takes for THIS question, from getTest.questions[].recordings[] — used to seed
+   *  FlowState.takes on resume (absent for a demo/fake question, or a question with none yet). */
+  priorTakes?: Take[];
+  /** Index into priorTakes that was is_selected — seeds FlowState.chosen on resume. */
+  priorSelectedIndex?: number;
 }
 
 /** The whole video assessment (header meta + config + questions). */
@@ -100,10 +105,9 @@ export interface Assessment {
   /** ISO timestamp — the test is inaccessible past this regardless of remainingMin. */
   expiryAt?: string;
   /** getTest.resume_test → which question index to land on directly (skipping
-   *  Instructions/System Check). `null`/absent = fresh start at Instructions. Prior takes
-   *  aren't reconstructed here — getTest's per-question `recordings` shape is undocumented
-   *  (typed `unknown[]`), so only the RESUME POSITION is restored, not take history; a
-   *  question already answered just shows no local takes if revisited via question-nav. */
+   *  Instructions/System Check). `null`/absent = fresh start at Instructions. Prior takes ARE
+   *  reconstructed — see Question.priorTakes/priorSelectedIndex, seeded from each question's
+   *  own getTest.recordings[]. */
   resumeAt?: number | null;
   /** getTest.proctoring — session-lock flags. lock_tab drives ExamSessionGuard's kiosk
    *  lockdown (screen-pinning / Guided Access) via react-native-exam-guard — see
@@ -111,9 +115,12 @@ export interface Assessment {
   proctoring?: { forceFullscreen: boolean; disableCopyPaste: boolean; lockTab: boolean };
 }
 
-/** A single recorded take (simulated — only its duration is kept). */
+/** A single recorded take. `videoUrl` is only set for a take restored from the backend
+ *  (getTest.recordings[]) — a take recorded THIS session has none (playback stays simulated,
+ *  same as the rest of the take-flow's review stage). */
 export interface Take {
   dur: number;
+  videoUrl?: string | null;
 }
 
 export type VideoassessmentStackParamList = {

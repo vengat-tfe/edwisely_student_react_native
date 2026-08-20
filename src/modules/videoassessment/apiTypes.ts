@@ -13,6 +13,19 @@ export interface ApiEnvelope<T> {
   data: T;
 }
 
+/** A prior take, as returned in getTest.questions[].recordings[]. A skipped question gets its
+ *  own row with `status: 'skipped'` and null urls/zeroed duration rather than being omitted. */
+export interface RawRecording {
+  recording_id: number;
+  video_url: string | null;
+  thumbnail_url: string | null;
+  duration: number;
+  attempt_number: number;
+  is_selected: number;
+  time_spent: number;
+  status?: 'skipped';
+}
+
 /* ── getTest (FLAT response) ─────────────────────────────────────────────── */
 export interface RawTestQuestion {
   id: number;
@@ -25,7 +38,7 @@ export interface RawTestQuestion {
   max_duration: number;
   attempts_used: number;
   attempts_remaining: number;
-  recordings: unknown[];
+  recordings: RawRecording[];
 }
 
 export interface RawRestrictiveConfig {
@@ -81,9 +94,14 @@ export interface GetTestResponse {
 }
 
 /* ── getStudentAssessmentResults (enveloped: data) ───────────────────────── */
+// A newer sample response shows `score_percent` at the criteria level and `marks` on the
+// overview, instead of `percent` / `final_marks` seen before — both kept optional so either
+// shape reads correctly without knowing for certain if it's a real rename or an abbreviated
+// example.
 export interface RawResultCriteria {
   name: string;
-  percent: number;
+  percent?: number;
+  score_percent?: number;
 }
 
 export interface RawTranscriptLine {
@@ -100,13 +118,23 @@ export interface RawResultQuestion {
   band: string;
   criteria: RawResultCriteria[];
   video_url: string;
+  thumbnail_url?: string;
   summary: string;
   transcript: RawTranscriptLine[];
   feedback: { strengths: string[]; areas_of_improvement: string[] };
+  /** e.g. "Part 1". */
+  part?: string;
+  topics?: string[];
+  /** e.g. "Remember"/"Understand". */
+  blooms_level?: string;
+  /** e.g. "Easy"/"Medium"/"Hard". */
+  difficulty_level?: string;
 }
 
 export interface RawAssessmentOverview {
-  final_marks: string; // "80/100"
+  final_marks?: string; // "80/100" — see marks below
+  /** A newer sample uses this name instead of final_marks. */
+  marks?: string;
   band: string;
   score_percent: number;
   released: string;
@@ -119,17 +147,63 @@ export interface RawAssessmentOverview {
 export interface StudentAssessmentResults {
   test_name: string;
   subject_name: string;
+  /** e.g. "BACSE106". */
+  subject_code?: string;
+  /** e.g. "Edwisely-SectionA". */
+  section_name?: string;
   assessment_overview: RawAssessmentOverview;
   questions: RawResultQuestion[];
 }
 
 /* ── getStudentVideoAiEval (enveloped, nested) ───────────────────────────── */
-// data.status gates the panel; data.data is the (undocumented) AI blob — delivery radar,
-// confidence arc, key insights, concept pacing, vocabulary. Typed loosely until the blob
-// shape is documented.
+// data.status gates the panel; data.data is the AI blob. Its top-level keys are documented,
+// but several are arrays/objects whose INNER shape was never specified (no item shape for
+// key_insights/concept_map/per_frame/key_moments, no field list for content_vs_delivery/
+// reading_behaviour/visual_summary) — those stay `unknown` rather than a guessed shape.
+export interface VideoAiEvalBlob {
+  overall_score?: number;
+  content_score?: number;
+  delivery_score?: number;
+  topic_identified?: string;
+  /** Item shape not specified. */
+  key_insights?: unknown[];
+  /** Assumed number[] (0..1) — matches the confidence-arc chart's existing shape. */
+  confidence_arc?: number[];
+  arc_narrative?: string;
+  /** Item shape not specified. */
+  concept_map?: unknown[];
+  pacing_verdict?: string;
+  visual_scores?: {
+    eye_engagement?: number;
+    body_language?: number;
+    delivery_confidence?: number;
+    energy_and_engagement?: number;
+    presentation_professionalism?: number;
+  };
+  speech_quality?: {
+    clarity_score?: number;
+    filler_words?: unknown;
+    /** Assumed string[] of terms — shape not confirmed. */
+    technical_vocabulary_used?: unknown;
+    notes?: string;
+  };
+  what_worked?: string[];
+  what_to_improve?: string[];
+  /** Field list not specified. */
+  content_vs_delivery?: Record<string, unknown>;
+  /** Field list not specified. */
+  reading_behaviour?: Record<string, unknown>;
+  /** Field list not specified. */
+  visual_summary?: Record<string, unknown>;
+  /** Item shape not specified. */
+  per_frame?: unknown[];
+  /** Item shape not specified. */
+  key_moments?: unknown[];
+}
+
 export interface VideoAiEval {
   status: 'generated' | 'not_generated';
-  data?: Record<string, unknown>;
+  data?: VideoAiEvalBlob;
 }
 
 /* ── write endpoints (Phase 2 — record/upload/proctor/submit) ────────────── */
@@ -169,4 +243,15 @@ export interface FileRef {
 export interface MultipartResult {
   is_valid: boolean;
   message: string;
+}
+
+/** GET /videoAssess/getFacialFeatures's confirmed real response (checked directly against a
+ *  live call). 404 (thrown as an ApiError by this app's standard in-body-status handling,
+ *  not a normal resolve) when nothing has been captured yet for this student/test. */
+export interface FacialFeaturesResult {
+  questionnaire_id: number;
+  student_id: number;
+  facial_features: number[] | null;
+  features_count: number;
+  stored_at: string | null;
 }

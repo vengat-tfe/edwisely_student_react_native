@@ -1,17 +1,76 @@
 // Instructions view — purple gradient header + stat grid + "how this works" list +
 // monitored-session warning + agree checkbox + sticky CTA. 1:1 with the prototype's
 // Instructions().
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ScrollView, Text, View } from 'react-native';
 import Svg, { Polygon } from 'react-native-svg';
 
 import { Touchable } from '@core/components';
 
+import { videoassessmentRemote } from '../services/videoassessmentRemote';
 import { C, F } from '../theme';
 import type { Assessment } from '../types';
 import { Icon, type IconName } from './Icon';
 import { vs } from './styles';
 import { GradientFill } from './ui';
+
+type FaceStatus = 'checking' | 'registered' | 'unregistered';
+
+/** getFacialFeatures — was called nowhere in the app before; this is its first real UI use.
+ *  Purely informational: nothing here blocks starting the test, since enrollment
+ *  (uploadFacialFeaturesV2) isn't wired yet either — this just tells the student what the
+ *  backend currently has on file. */
+const FaceRegistrationBadge = ({ testId }: { testId?: number }): JSX.Element | null => {
+  const [status, setStatus] = useState<FaceStatus>('checking');
+  useEffect(() => {
+    if (testId == null) return; // demo path — no real registration to check
+    let cancelled = false;
+    videoassessmentRemote
+      .getFacialFeatures(testId)
+      .then((r) => {
+        if (!cancelled) setStatus(r.features_count > 0 ? 'registered' : 'unregistered');
+      })
+      .catch(() => {
+        if (!cancelled) setStatus('unregistered');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [testId]);
+
+  if (testId == null || status === 'checking') return null;
+  const registered = status === 'registered';
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 7,
+        alignSelf: 'flex-start',
+        backgroundColor: registered ? C.successSoft : C.warningSoft,
+        borderRadius: 999,
+        paddingVertical: 6,
+        paddingHorizontal: 12,
+        marginTop: 11,
+      }}
+    >
+      <Icon
+        name={registered ? 'check' : 'user'}
+        size={12}
+        color={registered ? C.success : C.warning}
+      />
+      <Text
+        style={{
+          fontFamily: F.sans600,
+          fontSize: 11.5,
+          color: registered ? C.success : C.warning,
+        }}
+      >
+        {registered ? 'Face registered' : 'Face not registered yet'}
+      </Text>
+    </View>
+  );
+};
 
 /** The `.hex` watermark — a translucent hexagon bleeding off the header's top-right. */
 const Hex = (): JSX.Element => (
@@ -46,6 +105,8 @@ interface Props {
   onExit: () => void;
   onToggleAgree: () => void;
   onContinue: () => void;
+  /** Real test id — drives the face-registration status badge (real tests only). */
+  testId?: number;
 }
 
 export const Instructions = ({
@@ -56,6 +117,7 @@ export const Instructions = ({
   onExit,
   onToggleAgree,
   onContinue,
+  testId,
 }: Props): JSX.Element => {
   const n = a.questions.length;
   const scrollRef = useRef<ScrollView>(null);
@@ -107,6 +169,8 @@ export const Instructions = ({
               <Stat icon="refresh" label="Takes / Q" value={`Up to ${a.maxAttempts}`} />
             </View>
           </View>
+
+          <FaceRegistrationBadge testId={testId} />
 
           <View style={vs.insHead}>
             <Text style={vs.insHeadH2}>How this works</Text>

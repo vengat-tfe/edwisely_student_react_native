@@ -11,6 +11,7 @@ import { env } from '@core/config/env';
 
 import type {
   ApiEnvelope,
+  FacialFeaturesResult,
   FileRef,
   GetTestResponse,
   InitiateUploadResult,
@@ -70,9 +71,31 @@ export const videoassessmentRemote = {
     return vc.post<MultipartResult>('/videoAssess/uploadFacialFeaturesV2', fd);
   },
 
-  /** GET /videoAssess/getFacialFeatures?test_id= — read back the stored enrolled face. */
-  getFacialFeatures: (testId: number): Promise<unknown> =>
-    vc.get('/videoAssess/getFacialFeatures', { params: { test_id: testId } }),
+  /** GET /videoAssess/getFacialFeatures?test_id= — read back the stored enrolled face. Rejects
+   *  (a thrown ApiError, kind 'notFound') when nothing's been captured yet — that's an expected
+   *  outcome for a student who hasn't reached postFacialFeatures yet, not a real failure. */
+  getFacialFeatures: (testId: number): Promise<FacialFeaturesResult> =>
+    vc
+      .get<ApiEnvelope<FacialFeaturesResult>>('/videoAssess/getFacialFeatures', {
+        params: { test_id: testId },
+      })
+      .then(unwrap),
+
+  /** POST /videoAssess/postFacialFeatures (multipart) — live in-exam face capture. The
+   *  POST-EXAM AWS Rekognition match + impersonation penalty both read from this — without
+   *  it, that integrity check silently does nothing. Call at system-check and periodically
+   *  while recording, using a webcam frame already being captured.
+   *  ⚠️ `facial_features` (a live face descriptor) is deliberately OMITTED — we have no way
+   *  to compute one yet. It's Rekognition's job to compare `screenshot` (the actual JPEG)
+   *  against the registered photo server-side; `facial_features` only matters for a SEPARATE
+   *  client-side system-check gate (not implemented — needs a model/threshold spec from
+   *  backend first), which this call's core purpose doesn't depend on. */
+  postFacialFeatures: (testId: number, screenshot: FileRef): Promise<MultipartResult> => {
+    const fd = new FormData();
+    fd.append('test_id', String(testId));
+    fd.append('screenshot', screenshot as unknown as Blob);
+    return vc.post<MultipartResult>('/videoAssess/postFacialFeatures', fd);
+  },
 
   // ── §2 take the exam (Phase 2 — record/upload) ─────────────────────────
   /** POST /videoAssess/recordPrepTime — accrue prep time for a question. */

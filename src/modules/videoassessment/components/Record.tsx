@@ -180,9 +180,11 @@ const CamInner = ({ s, a }: { s: FlowState; a: RecActions }): JSX.Element => {
       <View style={{ position: 'absolute', bottom: 10, left: 10 }}>
         <DarkPill label={`Take ${ti + 1} of ${n} · ${mmss(tk ? tk.dur : 0)}`} />
       </View>
-      <View style={{ position: 'absolute', bottom: 10, right: 10 }}>
-        <DarkPill label="uploading…" icon="arrowUp" iconSize={11} />
-      </View>
+      {tk?.videoUrl == null ? (
+        <View style={{ position: 'absolute', bottom: 10, right: 10 }}>
+          <DarkPill label="uploading…" icon="arrowUp" iconSize={11} />
+        </View>
+      ) : null}
     </>
   );
 };

@@ -15,29 +15,32 @@
 //
 // It cannot record, so `onRecordingFinished` never fires. The take flow still advances: its
 // "saving" stage is driven by the flow reducer's own timer, not by the camera.
-import { useEffect, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 // Type-only import — erased at compile time, so this file never pulls in the real module
 // (and therefore never pulls in the face-detector package).
-import type { FaceProctorCameraProps } from './FaceProctorCamera';
+import type { FaceProctorCameraHandle, FaceProctorCameraProps } from './FaceProctorCamera';
 
-export const FaceProctorCameraStub = ({
-  active,
-  onUnavailable,
-  style,
-}: FaceProctorCameraProps): JSX.Element => {
-  // Report once per active episode, so a consumer that re-arms the check doesn't get spammed.
-  const reported = useRef(false);
-  useEffect(() => {
-    if (!active) {
-      reported.current = false;
-      return;
-    }
-    if (reported.current) return;
-    reported.current = true;
-    onUnavailable?.();
-  }, [active, onUnavailable]);
+export const FaceProctorCameraStub = forwardRef<FaceProctorCameraHandle, FaceProctorCameraProps>(
+  ({ active, onUnavailable, style }, ref) => {
+    // Report once per active episode, so a consumer that re-arms the check doesn't get spammed.
+    const reported = useRef(false);
+    useEffect(() => {
+      if (!active) {
+        reported.current = false;
+        return;
+      }
+      if (reported.current) return;
+      reported.current = true;
+      onUnavailable?.();
+    }, [active, onUnavailable]);
 
-  return <View style={[StyleSheet.absoluteFill, style]} />;
-};
+    // No real camera to capture from — always null, same "never rejects" contract as the real
+    // handle so a caller never needs a simulator-specific branch.
+    useImperativeHandle(ref, () => ({ takePhoto: async () => null }), []);
+
+    return <View style={[StyleSheet.absoluteFill, style]} />;
+  },
+);
+FaceProctorCameraStub.displayName = 'FaceProctorCameraStub';

@@ -11,6 +11,7 @@ import { SystemBars } from 'react-native-edge-to-edge';
 import { Loader, Touchable } from '@core/components';
 
 import { Icon } from '../components/Icon';
+import { ResultsGate } from '../components/ResultsGate';
 import { vs } from '../components/styles';
 import { Chip, GradientFill, Pill } from '../components/ui';
 import { useResults } from '../hooks/useVideoassessment';
@@ -22,7 +23,7 @@ type Nav = NativeStackNavigationProp<VideoassessmentStackParamList, 'VideoAssess
 export const ResultsListScreen = (): JSX.Element => {
   const route = useRoute<RouteProp<VideoassessmentStackParamList, 'VideoAssessmentResults'>>();
   const testId = route.params?.testId;
-  const { data: a, isPending } = useResults(testId);
+  const { data: a, isPending, isError, error, refetch } = useResults(testId);
   const insets = useSafeAreaInsets();
   const nav = useNavigation<Nav>();
 
@@ -32,6 +33,10 @@ export const ResultsListScreen = (): JSX.Element => {
       return () => SystemBars.setStyle({ statusBar: 'light' });
     }, []),
   );
+
+  if (isError) {
+    return <ResultsGate error={error} onRetry={() => void refetch()} topInset={insets.top} />;
+  }
 
   if (isPending || !a) {
     return (

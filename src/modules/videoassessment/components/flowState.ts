@@ -85,28 +85,42 @@ const allPending = (): Record<CheckKey, CheckStatus> =>
 const allPass = (): Record<CheckKey, CheckStatus> =>
   CHECKS.reduce((acc, c) => ({ ...acc, [c.key]: 'pass' }), {} as Record<CheckKey, CheckStatus>);
 
+/** setupRecFor(i) — a fresh prep clock, or straight to review if takes already exist. Takes
+ *  `takes`/`cfg` directly (not the whole FlowState) so initFlow can call it too, before there's
+ *  a FlowState yet to read from. */
+const recFor = (takes: Take[][], cfg: Cfg, i: number): FlowState['rec'] =>
+  (takes[i]?.length ?? 0) > 0
+    ? { stage: 'review', prepLeft: 0, elapsed: 0, savePct: 100 }
+    : { stage: 'prep', prepLeft: cfg.prepSec, elapsed: 0, savePct: 0 };
+
 /** freshState() — build the initial flow state for an assessment. `resumeAt` (from
  *  getTest.resume_test) skips straight to Record at that question — Instructions/System
- *  Check were already done in the prior session, so re-showing them would be pure friction. */
+ *  Check were already done in the prior session, so re-showing them would be pure friction.
+ *  Each question's own priorTakes/priorSelectedIndex (from getTest.recordings[]) seed `takes`/
+ *  `chosen`, so a resumed question lands on 'review' with its real prior takes, not a blank
+ *  'prep' as if nothing had been recorded. */
 export const initFlow = (a: Assessment): FlowState => {
   const idx = a.resumeAt ?? 0;
   const resuming = a.resumeAt != null;
+  const cfg: Cfg = {
+    prepSec: a.prepSec,
+    maxRecordSec: a.maxRecordSec,
+    minRecordSec: a.minRecordSec,
+    maxAttempts: a.maxAttempts,
+    n: a.questions.length,
+  };
+  const takes = a.questions.map((q) => q.priorTakes ?? []);
+  const chosen = a.questions.map((q) => q.priorSelectedIndex ?? -1);
   return {
-    cfg: {
-      prepSec: a.prepSec,
-      maxRecordSec: a.maxRecordSec,
-      minRecordSec: a.minRecordSec,
-      maxAttempts: a.maxAttempts,
-      n: a.questions.length,
-    },
+    cfg,
     view: resuming ? 'record' : 'instructions',
     agreed: resuming,
     practice: { stage: 'idle', elapsed: 0, playPct: 0 },
     testDone: resuming,
     idx,
-    takes: a.questions.map(() => []),
-    chosen: a.questions.map(() => -1),
-    rec: { stage: 'prep', prepLeft: a.prepSec, elapsed: 0, savePct: 0 },
+    takes,
+    chosen,
+    rec: recFor(takes, cfg, idx),
     fs: false,
     qpeek: false,
     submitOpen: false,
@@ -117,12 +131,6 @@ export const initFlow = (a: Assessment): FlowState => {
     speakerPlaying: false,
   };
 };
-
-/** setupRecFor(i) — a fresh prep clock, or straight to review if takes already exist. */
-const recFor = (s: FlowState, i: number): FlowState['rec'] =>
-  (s.takes[i]?.length ?? 0) > 0
-    ? { stage: 'review', prepLeft: 0, elapsed: 0, savePct: 100 }
-    : { stage: 'prep', prepLeft: s.cfg.prepSec, elapsed: 0, savePct: 0 };
 
 export type FlowAction =
   | { type: 'setAgreed'; v: boolean }
@@ -198,7 +206,14 @@ export const flowReducer = (s: FlowState, a: FlowAction): FlowState => {
     case 'pracAgain':
       return { ...s, practice: { stage: 'idle', elapsed: 0, playPct: 0 } };
     case 'startAssessment':
-      return { ...s, view: 'record', idx: 0, rec: recFor(s, 0), fs: false, qpeek: false };
+      return {
+        ...s,
+        view: 'record',
+        idx: 0,
+        rec: recFor(s.takes, s.cfg, 0),
+        fs: false,
+        qpeek: false,
+      };
     case 'recBegin':
       return { ...s, rec: { ...s.rec, stage: 'recording', elapsed: 0 } };
     case 'recPrepTick': {
@@ -227,10 +242,10 @@ export const flowReducer = (s: FlowState, a: FlowAction): FlowState => {
       return { ...s, takes, chosen, rec: { ...s.rec, stage: 'review', savePct: 100 } };
     }
     case 'goQuestion':
-      return { ...s, idx: a.idx, rec: recFor(s, a.idx), qpeek: false };
+      return { ...s, idx: a.idx, rec: recFor(s.takes, s.cfg, a.idx), qpeek: false };
     case 'nextQuestion': {
       const idx = s.idx + 1;
-      return { ...s, idx, rec: recFor(s, idx), qpeek: false };
+      return { ...s, idx, rec: recFor(s.takes, s.cfg, idx), qpeek: false };
     }
     case 'choose':
       return { ...s, chosen: s.chosen.map((c, i) => (i === s.idx ? a.take : c)) };

@@ -1,12 +1,14 @@
 // System-check view — a practice camera/mic clip (TestClip) plus four animated
 // readiness checks, then "Start the assessment". 1:1 with the prototype's
 // SystemCheck() + TestClip().
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ScrollView, Text, View } from 'react-native';
 
 import { Touchable } from '@core/components';
-import { FaceProctorCamera } from '@core/faceproctor';
+import { FaceProctorCamera, type FaceProctorCameraHandle } from '@core/faceproctor';
 
+import type { FileRef } from '../apiTypes';
+import { videoassessmentRemote } from '../services/videoassessmentRemote';
 import { C, F } from '../theme';
 import type { Assessment } from '../types';
 import { CHECKS, mmss, type CheckKey, type CheckStatus, type FlowState } from './flowState';
@@ -65,13 +67,42 @@ const ctlBtn = (
   </Touchable>
 );
 
-const TestClip = ({ s, a }: { s: FlowState; a: Actions }): JSX.Element => {
+const TestClip = ({
+  s,
+  a,
+  testId,
+}: {
+  s: FlowState;
+  a: Actions;
+  /** Real test id — drives the §1 postFacialFeatures capture below (real tests only). */
+  testId?: number;
+}): JSX.Element => {
   const p = s.practice;
   const faceOk = s.checks.face === 'pass';
   // The live camera is producing frames once onFaceCount has fired at least once.
   const [cameraLive, setCameraLive] = useState(false);
   let cam: JSX.Element;
   let ctrl: JSX.Element;
+
+  // §1 postFacialFeatures — one capture at system-check, per the doc's "call at system-check
+  // and while recording". Fires once, the first time the 'face' readiness check passes — not
+  // on every render. Best-effort: a failed capture/upload never blocks system-check itself.
+  const camHandleRef = useRef<FaceProctorCameraHandle>(null);
+  const capturedRef = useRef(false);
+  useEffect(() => {
+    if (!faceOk || capturedRef.current || testId == null) return;
+    capturedRef.current = true;
+    void (async () => {
+      const photo = await camHandleRef.current?.takePhoto();
+      if (!photo) return;
+      const screenshot: FileRef = {
+        uri: `file://${photo.path}`,
+        type: 'image/jpeg',
+        name: 'screenshot.jpg',
+      };
+      await videoassessmentRemote.postFacialFeatures(testId, screenshot);
+    })().catch(() => {});
+  }, [faceOk, testId]);
 
   if (p.stage === 'idle') {
     cam = (
@@ -181,8 +212,10 @@ const TestClip = ({ s, a }: { s: FlowState; a: Actions }): JSX.Element => {
       <View style={vs.pcam}>
         <CameraGradient />
         <FaceProctorCamera
+          ref={camHandleRef}
           active
           facing="front"
+          enablePhotoCapture
           onFaceCount={(n) => {
             setCameraLive(true);
             a.onFaceCount(n);
@@ -323,9 +356,18 @@ interface Props {
   actions: Actions;
   /** A device pre-flight check (proctoring.lock_tab) is running against "Start". */
   checking?: boolean;
+  /** Real test id — drives TestClip's §1 postFacialFeatures capture (real tests only). */
+  testId?: number;
 }
 
-export const SystemCheck = ({ assessment, s, topInset, actions, checking }: Props): JSX.Element => {
+export const SystemCheck = ({
+  assessment,
+  s,
+  topInset,
+  actions,
+  checking,
+  testId,
+}: Props): JSX.Element => {
   const allPass = CHECKS.every((c) => s.checks[c.key] === 'pass');
   const anyFail = CHECKS.some((c) => s.checks[c.key] === 'fail');
   const ready = s.testDone && allPass && !checking;
@@ -360,7 +402,7 @@ export const SystemCheck = ({ assessment, s, topInset, actions, checking }: Prop
         contentContainerStyle={[vs.pad, { gap: 14 }]}
         showsVerticalScrollIndicator={false}
       >
-        <TestClip s={s} a={actions} />
+        <TestClip s={s} a={actions} testId={testId} />
 
         <View>
           <Text

@@ -15,11 +15,13 @@
 // Native deps (added to the app, not authored here):
 //   react-native-vision-camera, react-native-vision-camera-face-detector,
 //   react-native-worklets-core. Requires a config-plugin + `expo prebuild` (native change).
+import type { ForwardRefExoticComponent, PropsWithoutRef, RefAttributes } from 'react';
+
 import { env } from '@core/config/env';
 
 import { FaceProctorCamera as FaceProctorCameraReal } from './FaceProctorCamera';
 import { FaceProctorCameraStub } from './FaceProctorCamera.stub';
-import type { FaceProctorCameraProps } from './FaceProctorCamera';
+import type { FaceProctorCameraHandle, FaceProctorCameraProps } from './FaceProctorCamera';
 
 /**
  * The live proctoring camera — REAL when ML Kit is linked, a no-op when it isn't.
@@ -35,10 +37,11 @@ import type { FaceProctorCameraProps } from './FaceProctorCamera';
  * package touches nothing native at import time (`initFrameProcessorPlugin` runs inside the
  * hook), so only RENDERING it would fail — and that is exactly what this switch prevents.
  */
-export const FaceProctorCamera: (props: FaceProctorCameraProps) => JSX.Element =
-  env.faceProctorEnabled ? FaceProctorCameraReal : FaceProctorCameraStub;
+export const FaceProctorCamera: ForwardRefExoticComponent<
+  PropsWithoutRef<FaceProctorCameraProps> & RefAttributes<FaceProctorCameraHandle>
+> = env.faceProctorEnabled ? FaceProctorCameraReal : FaceProctorCameraStub;
 
-export type { FaceProctorCameraProps };
+export type { FaceProctorCameraProps, FaceProctorCameraHandle };
 export { createProctorEngine, type ProctorEngine } from './engine';
 export { useProctorLog, type ProctorLog, type ProctorFlagCode } from './useProctorLog';
 export {

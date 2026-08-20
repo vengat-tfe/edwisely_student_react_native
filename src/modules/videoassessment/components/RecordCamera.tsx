@@ -8,27 +8,41 @@
 //
 // ⚠️ PLATFORM: cross-platform — VisionCamera recording + ML Kit detection run on iOS and
 // Android alike (see @core/faceproctor). No platform branch here.
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import type { VideoFile } from 'react-native-vision-camera';
 
 import { isOfflineError } from '@core/api';
-import { FaceProctorCamera, useProctorLog, type ProctorEvent } from '@core/faceproctor';
+import {
+  FaceProctorCamera,
+  useProctorLog,
+  type FaceProctorCameraHandle,
+  type ProctorEvent,
+} from '@core/faceproctor';
 import { showConfirm } from '@core/utils';
 
+import type { FileRef } from '../apiTypes';
 import { F } from '../theme';
 import type { RecStage } from './flowState';
 import { uploadTakeVideo, videoassessmentRemote } from '../services/videoassessmentRemote';
 
+/** How often to post a live face capture while recording — a guess pending a real cadence
+ *  answer from backend on what "while recording" actually means. */
+const FACIAL_CAPTURE_INTERVAL_MS = 30_000;
+
 /** Semantic proctor code → the backend `action` string logged in recordProctorAction.
  *  The matching `proctoring_event_id` is resolved from getTest.proctoring_events by this
- *  same string. ⚠️ TODO: reconcile these with the real proctoring_events vocabulary once a
- *  live getTest is captured — unknown codes log with a null id (not flag-counted). */
+ *  same string. Real codes are UPPERCASE_SNAKE_CASE — `TAB_SWITCH` and `MULTI_FACE` are
+ *  confirmed examples from the real 21-row catalogue.
+ *  ⚠️ noFace/lookingAway/cameraUnavailable are NOT explicitly confirmed — extrapolated from
+ *  the same naming convention, pending the real full 21-code list. monitoringStarted/Stopped
+ *  are pure lifecycle markers (always sent with a null id, never resolved against this map),
+ *  so their string doesn't need to match a real code. */
 const ACTION: Record<string, string> = {
-  noFace: 'noFace',
-  multipleFaces: 'multipleFaces',
-  lookingAway: 'lookingAway',
-  cameraUnavailable: 'cameraUnavailable',
+  noFace: 'NO_FACE', // ⚠ extrapolated, not explicitly confirmed
+  multipleFaces: 'MULTI_FACE', // confirmed
+  lookingAway: 'LOOKING_AWAY', // ⚠ extrapolated, not explicitly confirmed
+  cameraUnavailable: 'CAMERA_UNAVAILABLE', // ⚠ extrapolated, not explicitly confirmed
   monitoringStarted: 'monitoringStarted',
   monitoringStopped: 'monitoringStopped',
 };
@@ -86,6 +100,30 @@ export const RecordCamera = ({
   );
 
   const log = useProctorLog(report);
+
+  // §1 postFacialFeatures — live in-exam face capture, powers the POST-EXAM AWS Rekognition
+  // impersonation check (see videoassessmentRemote.postFacialFeatures's own notes on why
+  // facial_features is omitted here). Best-effort: a failed capture/upload never blocks or
+  // interrupts the actual answer recording — this is a SEPARATE, non-critical side channel.
+  const camHandleRef = useRef<FaceProctorCameraHandle>(null);
+  useEffect(() => {
+    if (stage !== 'recording' || testId == null) return undefined;
+    const capture = (): void => {
+      void (async () => {
+        const photo = await camHandleRef.current?.takePhoto();
+        if (!photo) return;
+        const screenshot: FileRef = {
+          uri: `file://${photo.path}`,
+          type: 'image/jpeg',
+          name: 'screenshot.jpg',
+        };
+        await videoassessmentRemote.postFacialFeatures(testId, screenshot);
+      })().catch(() => {});
+    };
+    capture();
+    const id = setInterval(capture, FACIAL_CAPTURE_INTERVAL_MS);
+    return () => clearInterval(id);
+  }, [stage, testId]);
 
   // Upload + finalize one take, retrying in place on failure — the video file stays on
   // disk at `video.path` regardless of outcome, so a retry re-sends the SAME recording
@@ -155,8 +193,10 @@ export const RecordCamera = ({
   return (
     <>
       <FaceProctorCamera
+        ref={camHandleRef}
         active
         recording={stage === 'recording'}
+        enablePhotoCapture
         onEvent={log.onEvent}
         onUnavailable={() => log.onEvent({ code: 'cameraUnavailable', at: Date.now() })}
         onRecordingFinished={onRecordingFinished}

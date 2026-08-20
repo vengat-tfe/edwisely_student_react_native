@@ -171,10 +171,12 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
   // §3 recordProctorAction — app backgrounded while recording = a tab/app switch. The tally +
   // limit-counting run for EVERY test (real or demo); only the backend call needs a real testId.
   useEffect(() => {
-    const evId = assessment.proctoringEvents?.tabHidden ?? null;
+    // TAB_SWITCH is the confirmed real event_code (was guessed as camelCase 'tabHidden'
+    // before, which never matched a real proctoring_event_id).
+    const evId = assessment.proctoringEvents?.TAB_SWITCH ?? null;
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active' || viewRef.current !== 'record' || !armed.current) return;
-      tally('tabHidden');
+      tally('tabHidden'); // local QA report label only — unrelated to the backend action string
       violationsRef.current.recordTabSwitch();
       if (testId == null) return;
       const qid = assessment.questions[idxRef.current]?.qid;
@@ -183,7 +185,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
         .recordProctorAction({
           questionnaire_id: testId,
           question_id: qid,
-          action: 'tabHidden',
+          action: 'TAB_SWITCH',
           proctoring_event_id: evId,
         })
         .catch(() => {});
@@ -497,6 +499,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
             dispatch({ type: 'setView', v: 'check' });
             runChecks();
           }}
+          testId={testId}
         />
       ) : s.view === 'check' ? (
         <SystemCheck
@@ -565,6 +568,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
             },
           }}
           checking={preflightChecking}
+          testId={testId}
         />
       ) : s.view === 'record' ? (
         // Kiosk (screen-pin / Guided Access) engages only when THIS test sets proctoring.lock_tab
