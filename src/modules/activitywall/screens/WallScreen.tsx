@@ -49,7 +49,7 @@ const ALL_TYPES = 'All types';
 
 // Parse the wall's "YYYY-MM-DD HH:MM:SS" (local, no timezone) start into epoch ms. Used only to
 // know WHEN an upcoming activity is due, so the wall can auto-refresh at that boundary (#4).
-const parseStartMs = (s: string | null): number | null => {
+const parseMs = (s: string | null): number | null => {
   if (!s) return null;
   const [datePart, timePart] = s.split(' ');
   const [y, mo, d] = (datePart ?? '').split('-').map(Number);
@@ -145,9 +145,40 @@ export function WallScreen(): JSX.Element {
     staleTime: 0,
   });
 
-  // Render in the exact server order — no client-side reordering (getActivityWall already
-  // orders the list; we don't float upcoming to the top).
-  const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
+  // Ordering. getActivityWall returns no meaningful order (it sent an activity that ended 4 days
+  // ago above one that ended today) and the request carries no sort param, so the wall orders
+  // what it has — by what the student can DO with it, then by date within each group:
+  //   0. still open (upcoming / ongoing) — Start / Resume / Join. Soonest deadline first, because
+  //      this is the only group with a deadline left to miss.
+  //   1. results available ("View Results") — most recently ended first.
+  //   2. everything else (awaiting results, missed, no CTA) — most recently ended first.
+  // Undated activities keep server order at the bottom of their group rather than jumping around.
+  //
+  // ⚠️ This can only order the pages ALREADY FETCHED (PAGE_SIZE at a time). If the server's own
+  // order is arbitrary, a later page can hold an item that belongs higher up, so the list
+  // re-orders as it pages in. The durable fix is an `order_by` on getActivityWall.
+  const items = useMemo(() => {
+    const all = query.data?.pages.flatMap((p) => p.items) ?? [];
+    const open = (a: FacultyItem): boolean => a.status === 'upcoming' || a.status === 'ongoing';
+    const rank = (a: FacultyItem): 0 | 1 | 2 =>
+      open(a) ? 0 : a.buttonPhase === 'view_results' ? 1 : 2;
+    // The moment that matters: when an open activity closes, or when a finished one ended.
+    const at = (a: FacultyItem): number | null => parseMs(a.end) ?? parseMs(a.start);
+    return all
+      .map((a, i) => ({ a, i })) // index keeps the sort stable for equal/absent dates
+      .sort((x, y) => {
+        const rx = rank(x.a);
+        const ry = rank(y.a);
+        if (rx !== ry) return rx - ry;
+        const tx = at(x.a);
+        const ty = at(y.a);
+        if (tx == null || ty == null)
+          return tx == null && ty == null ? x.i - y.i : tx == null ? 1 : -1;
+        // Open activities count UP to their deadline; finished ones count back from it.
+        return rx === 0 ? tx - ty : ty - tx;
+      })
+      .map((e) => e.a);
+  }, [query.data]);
 
   // #4 — auto-refresh when an upcoming activity reaches its start time. The card's status and CTA
   // come straight from the backend `activity_phase`; a student sitting on the wall when a test's
@@ -160,7 +191,7 @@ export function WallScreen(): JSX.Element {
     const now = Date.now();
     const future = items
       .filter((a) => a.status === 'upcoming')
-      .map((a) => parseStartMs(a.start))
+      .map((a) => parseMs(a.start))
       .filter((t): t is number => t != null && t > now);
     if (!future.length) return undefined;
     const delay = Math.min(...future) - now + 2000;
@@ -436,7 +467,8 @@ export function WallScreen(): JSX.Element {
   const addToPlan = (a: FacultyItem, target: string): void => {
     if (isPlanned(a)) return; // already in the planner → no duplicate insert
     if (!ensureOnline()) return;
-    const { dueISO, bucketHint } = planDeadline(target);
+    // Clamped to the activity's end — on its last day, 23:59 would be past the close time.
+    const { dueISO, bucketHint } = planDeadline(target, a.end);
     void withLoader('Adding…', () =>
       plannerApi.insertTask({
         title: a.title.slice(0, 250),
