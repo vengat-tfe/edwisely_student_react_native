@@ -1,0 +1,94 @@
+apply plugin: 'com.android.library'
+apply plugin: 'kotlin-android'
+apply plugin: 'kotlin-parcelize'
+
+android {
+    // namespace is DISTINCT from the RN host app's applicationId (com.edwisely_ai.student)
+    // so the merged build has no duplicate R / BuildConfig. The flow's source imports
+    // `com.edwisely.coursereg.R` + databinding classes, which resolve against this namespace.
+    namespace 'com.edwisely.coursereg'
+    compileSdk 35
+
+    defaultConfig {
+        // A library's minSdk must be <= the host app's. Inherit the RN app's minSdk (Expo exposes
+        // rootProject.ext.minSdkVersion), falling back to 24 for the standalone build. The flow has
+        // no API-29-only calls (only a Build.VERSION >= LOLLIPOP guard), so this is safe. Mirrors
+        // the faculty app's attendance library. (Was a conservative minSdk 29.)
+        minSdkVersion rootProject.ext.has('minSdkVersion') ? rootProject.ext.minSdkVersion : 24
+        targetSdkVersion 35
+        // Rules shipped to whatever app consumes this library (so the host's R8 keeps Firestore/gson models).
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+
+    buildTypes {
+        release {
+            // A library is not minified itself; the consuming app minifies and applies our consumer rules.
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+    buildFeatures {
+        dataBinding = true
+        viewBinding true
+        buildConfig = true
+    }
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk8'
+
+    implementation 'androidx.core:core-ktx:1.13.1'
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'com.google.android.material:material:1.12.0'
+    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
+    implementation 'androidx.recyclerview:recyclerview:1.3.2'
+    implementation 'androidx.cardview:cardview:1.0.0'
+    implementation 'androidx.activity:activity-ktx:1.8.0'
+    implementation 'androidx.fragment:fragment-ktx:1.6.2'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.6.2'
+    implementation 'androidx.lifecycle:lifecycle-livedata-ktx:2.6.2'
+    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.6.2'
+
+    // Networking
+    implementation 'com.squareup.retrofit2:retrofit:2.9.0'
+    implementation 'com.squareup.retrofit2:converter-gson:2.9.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'com.squareup.okhttp3:logging-interceptor:4.12.0'
+    implementation 'com.google.code.gson:gson:2.10.1'
+
+    // RxJava (adapter click streams)
+    implementation 'io.reactivex.rxjava2:rxjava:2.2.21'
+    implementation 'io.reactivex.rxjava2:rxandroid:2.1.1'
+
+    // Coroutines (lifecycleScope + delay in the flow activities)
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
+
+    // Firebase Firestore — the host app provides google-services.json AND its own Firebase BOM (via
+    // @react-native-firebase). Depend on the plain `firebase-firestore` (NOT the deprecated `-ktx`
+    // artifact, which newer BOMs — the host's 34.x — no longer publish, causing an empty-version
+    // "could not find firebase-firestore-ktx" resolve). The flow only uses the classic
+    // FirebaseFirestore.getInstance() API, all in the main artifact. Our BOM stays as a fallback for
+    // the standalone build; in the merged app the host's higher BOM supplies the version.
+    implementation platform('com.google.firebase:firebase-bom:32.7.0')
+    implementation 'com.google.firebase:firebase-firestore'
+
+    // Lottie (success animation)
+    implementation 'com.airbnb.android:lottie:6.1.0'
+
+    // React Native bridge — compileOnly: the host RN app provides this at runtime; NOT bundled,
+    // and it resolves from mavenCentral so the standalone (testapp) build still compiles.
+    compileOnly 'com.facebook.react:react-android:0.74.0'
+
+    testImplementation 'junit:junit:4.13.2'
+}

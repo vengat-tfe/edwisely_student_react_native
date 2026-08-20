@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    tools:ignore="HardcodedText"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:id="@+id/ll_view_all"
+        android:layout_width="match_parent"
+        android:foreground="?attr/selectableItemBackground"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="20dp"
+        android:background="@drawable/bg_attendance_frame_2_15dp"
+        android:orientation="vertical"
+        android:padding="15dp"
+        tools:targetApi="m"
+        tools:ignore="UnusedAttribute">
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:id="@+id/tv_group_name"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="@font/poppins_regular"
+            android:gravity="start|center_vertical"
+            android:includeFontPadding="false"
+            android:text="Group"
+            android:textColor="#212B36"
+            android:textSize="16sp" />
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:id="@+id/tv_subjects"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="15dp"
+            android:fontFamily="@font/poppins_regular"
+            android:gravity="start|center_vertical"
+            android:includeFontPadding="false"
+            android:text="Python, Physics, Mathematics, Design, UIUX,  +3 subjects"
+            android:textColor="#212B36"
+            android:textSize="14sp" />
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:backgroundTint="#6138FF"
+            android:drawableEnd="@drawable/ic_attend_arrow_right"
+            android:drawablePadding="5dp"
+            android:fontFamily="@font/poppins_regular"
+            android:includeFontPadding="false"
+            android:text="View all subjects"
+            android:textColor="#1076D4"
+            android:textSize="14sp"
+            app:drawableTint="#1076D4" />
+
+    </LinearLayout>
+</LinearLayout>

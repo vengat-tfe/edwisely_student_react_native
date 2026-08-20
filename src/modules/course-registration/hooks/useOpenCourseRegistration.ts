@@ -66,7 +66,10 @@ export const useOpenCourseRegistration = (): OpenCourseRegistrationState => {
       }
 
       if (!isCourseRegistrationNativeAvailable()) {
-        return fail('Course registration is available on iOS only right now.');
+        // Native module absent → the installed binary predates the course-registration port.
+        return fail(
+          'Course registration isn’t available in this app version. Please update the app.',
+        );
       }
 
       setIsOpening(true);
@@ -97,6 +100,33 @@ export const useOpenCourseRegistration = (): OpenCourseRegistrationState => {
         const collegeId = legacy.collegeId;
         const semesterId = legacy.semesterId;
         const { academicYearId, divisionId, performanceBand } = window;
+
+        // DEBUG: dump every id resolved for this enroll tap so a "division missing" (or any other
+        // gate) is diagnosable — shows what the legacy token + the dashboard window actually returned.
+        // Token is not logged (only its presence). Visible in Metro / `adb logcat`.
+        logger.info('[course-registration] enroll — resolved ids', {
+          legacy: {
+            userId: legacy.userId,
+            collegeId,
+            semesterId,
+            name: legacy.name,
+            rollNumber: legacy.rollNumber,
+            departmentName: legacy.departmentName,
+            hasToken: !!legacy.token,
+          },
+          window: {
+            academicYearId,
+            divisionId,
+            performanceBand,
+            startTime: window.startTime,
+            endTime: window.endTime,
+            enrollmentStatus: window.enrollmentStatus,
+            shouldDisplay: window.shouldDisplay,
+            dataPopulated: window.dataPopulated,
+            registrationsClosed: window.registrationsClosed,
+            individuallyReopened: window.individuallyReopened,
+          },
+        });
 
         if (!academicYearId) {
           return fail('Course registration isn’t set up for your college yet.');
