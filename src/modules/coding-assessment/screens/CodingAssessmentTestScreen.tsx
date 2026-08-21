@@ -29,7 +29,14 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 
-import { EmptyState, Loader, Screen, Touchable, type FacultyEndedVariant } from '@core/components';
+import {
+  EmptyState,
+  Loader,
+  Screen,
+  SymbolBar,
+  Touchable,
+  type FacultyEndedVariant,
+} from '@core/components';
 import { useTranslation } from '@core/i18n';
 import { useRealtimeSubscription } from '@core/realtime';
 import { logger, showToast } from '@core/utils';
@@ -345,6 +352,16 @@ const ProblemPane = ({ pi, problem, hintOpen, onToggleHint }: ProblemPaneProps) 
   );
 };
 
+// SGC-14 — this module's palette for the shared symbol strip (the core component takes its
+// colours as tokens so each module keeps its own prototype-exact values).
+const SYMBOL_COLORS = {
+  surface: T.surface,
+  surfaceAlt: T.surfaceAlt,
+  line: T.line,
+  ink: T.ink,
+  muted: T.muted,
+};
+
 const LANG_TO_HIGHLIGHT = {
   JavaScript: 'javascript',
   Python: 'python',
@@ -366,6 +383,8 @@ interface CodePaneProps {
   // From getTestDetails' proctoring_config.disable_copy_paste — an open-book test
   // genuinely allows pasting in reference material, not just stops flagging it.
   allowCopyPaste?: boolean;
+  /** SGC-14 — the symbol strip only exists while there's a keyboard to sit above. */
+  keyboardUp: boolean;
 }
 
 // Wrapped in memo() so the parent's per-second countdown re-render (and any other
@@ -385,9 +404,47 @@ const CodePane = memo(function CodePane({
   onRun,
   onSubmit,
   allowCopyPaste,
+  keyboardUp,
 }: CodePaneProps) {
   const [showResetTip, setShowResetTip] = useState(false);
   const [resetKey, setResetKey] = useState(0);
+  // SGC-14 — inserting a symbol at the caret needs three things the editor doesn't give up by
+  // default: the live text, the caret, and a way to write text back. The live text is mirrored
+  // here (the editor is uncontrolled while typing — that's what keeps the caret glued to the
+  // glyphs); the caret comes from `onSelectionChange`; and the write goes through the `value`
+  // prop, which the vendored patch applies ONLY when it differs from what the editor holds, so
+  // typing is untouched.
+  const liveRef = useRef(code);
+  const caret = useRef({ start: code.length, end: code.length });
+  const [external, setExternal] = useState(code);
+  const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(undefined);
+
+  // The parent replaced the source (Reset, or a flush of this very text) — adopt it so a later
+  // insert splices against what's actually on screen.
+  useEffect(() => {
+    liveRef.current = code;
+    setExternal(code);
+  }, [code]);
+
+  const handleChange = (v: string): void => {
+    liveRef.current = v;
+    onChangeCode(v);
+  };
+
+  const insert = (token: string): void => {
+    const cur = liveRef.current;
+    const { start, end } = caret.current;
+    const next = cur.slice(0, start) + token + cur.slice(end);
+    const pos = start + token.length;
+    liveRef.current = next;
+    onChangeCode(next);
+    setExternal(next);
+    caret.current = { start: pos, end: pos };
+    // Controlled for ONE render to move the caret, then released below so the native caret
+    // stands on its own again (a permanently-controlled selection fights every keystroke).
+    setSelection({ start: pos, end: pos });
+  };
+
   return (
     <View style={codeStyles.pane}>
       <View style={codeStyles.langRow}>
@@ -410,36 +467,52 @@ const CodePane = memo(function CodePane({
           ))}
         </ScrollView>
       </View>
-      <View style={{ flex: 1 }}>
-        <CodeEditor
-          key={resetKey}
-          language={LANG_TO_HIGHLIGHT[selectedLang] ?? 'javascript'}
-          syntaxStyle={UPRIGHT_SYNTAX_STYLE}
-          showLineNumbers
-          initialValue={code}
-          onChange={onChangeCode}
-          // Anti-cheating: no copy/cut/paste/select-all bubble during a timed test —
-          // unless this specific test's proctoring_config allows it (open-book).
-          contextMenuHidden={!allowCopyPaste}
-          // Catches paste routes contextMenuHidden can't reach (e.g. the keyboard's
-          // own clipboard-suggestion strip).
-          onPasteBlocked={
-            allowCopyPaste ? undefined : () => showToast('Pasting is disabled during the test')
-          }
-          style={{
-            fontSize: 13,
-            backgroundColor: T.editorBg,
-            padding: 4,
-            fontFamily: FONTS.mono,
-            // '100%' (not a JS-measured onLayout height) so Yoga resizes it in the
-            // same native layout pass as the parent's keyboard-driven paddingBottom
-            // animation — a React-state round trip lagged a frame behind, flashing a
-            // gap between the editor and the action bar while the keyboard opened/closed.
-            height: '100%',
-            inputLineHeight: 20,
-            highlighterLineHeight: 20,
-          }}
-        />
+      {/* SGC-15 — the editor is inset from the screen edges and rounded, instead of running
+          full-bleed into them (geometry from GoCode's `editorWrap` + `DarkCode`'s panel, so
+          both editors sit in the page the same way). `overflow: 'hidden'` is what makes the
+          radius clip the editor's own dark background and gutter. */}
+      <View style={codeStyles.edPad}>
+        <View style={codeStyles.edPanel}>
+          <CodeEditor
+            key={resetKey}
+            language={LANG_TO_HIGHLIGHT[selectedLang] ?? 'javascript'}
+            syntaxStyle={UPRIGHT_SYNTAX_STYLE}
+            showLineNumbers
+            initialValue={code}
+            onChange={handleChange}
+            // SGC-14 — vendored-patch props (patches/@rivascva+react-native-code-editor…): `value`
+            // lets the symbol bar write at the caret without remounting the editor, and
+            // `selection`/`onSelectionChange` are how the caret is read and moved.
+            value={external}
+            selection={selection}
+            onSelectionChange={(s) => {
+              caret.current = s;
+              // Release the controlled selection once the native input reports its own.
+              setSelection((cur) => (cur ? undefined : cur));
+            }}
+            // Anti-cheating: no copy/cut/paste/select-all bubble during a timed test —
+            // unless this specific test's proctoring_config allows it (open-book).
+            contextMenuHidden={!allowCopyPaste}
+            // Catches paste routes contextMenuHidden can't reach (e.g. the keyboard's
+            // own clipboard-suggestion strip).
+            onPasteBlocked={
+              allowCopyPaste ? undefined : () => showToast('Pasting is disabled during the test')
+            }
+            style={{
+              fontSize: 13,
+              backgroundColor: T.editorBg,
+              padding: 4,
+              fontFamily: FONTS.mono,
+              // '100%' (not a JS-measured onLayout height) so Yoga resizes it in the
+              // same native layout pass as the parent's keyboard-driven paddingBottom
+              // animation — a React-state round trip lagged a frame behind, flashing a
+              // gap between the editor and the action bar while the keyboard opened/closed.
+              height: '100%',
+              inputLineHeight: 20,
+              highlighterLineHeight: 20,
+            }}
+          />
+        </View>
       </View>
       <View style={codeStyles.acts}>
         <View>
@@ -477,6 +550,16 @@ const CodePane = memo(function CodePane({
           <Text style={codeStyles.primaryBtnTx}>Submit</Text>
         </Touchable>
       </View>
+      {/* SGC-14 — sits BELOW the action bar so it lands directly on top of the keyboard, the
+          way editor keyboards do it. Unmounted with the keyboard, so nothing eats height
+          while the student is reading. */}
+      {keyboardUp ? (
+        <SymbolBar
+          colors={SYMBOL_COLORS}
+          onKey={insert}
+          onHideKeyboard={() => Keyboard.dismiss()}
+        />
+      ) : null}
     </View>
   );
 });
@@ -1546,6 +1629,9 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
               langs={test.languages as Language[]}
               selectedLang={selectedLang}
               running={session.runningMode !== null}
+              // SGC-14 — drives the symbol strip above the keyboard. Changes only on
+              // keyboard open/close, so it costs the memoized pane nothing while typing.
+              keyboardUp={kbHeight > 0}
               onChangeCode={onChangeCodeStable}
               onChangeLang={onChangeLangStable}
               onReset={onResetStable}
@@ -2014,6 +2100,13 @@ const codeStyles = StyleSheet.create({
     marginLeft: 8,
     flexShrink: 0,
   },
+  // SGC-15 — the gap around the editor. 14px sides + a 10px top gap under the language row
+  // are GoCode's numbers (`editorWrap`), and like GoCode the bottom sits flush against the
+  // action bar. `pane`'s cream shows through, so the dark panel reads as a card on the page.
+  edPad: { flex: 1, paddingHorizontal: 14, paddingTop: 10 },
+  // Radius 12 as on GoCode's `DarkCode` panel. No border: GoCode's is #2A2733 on a #1E1B26
+  // fill — invisible at a glance — so only the radius is doing visible work here.
+  edPanel: { flex: 1, borderRadius: 12, overflow: 'hidden', backgroundColor: T.editorBg },
   edWrap: { flex: 1, backgroundColor: T.editorBg, overflow: 'hidden' },
   gutter: {
     paddingVertical: 12,

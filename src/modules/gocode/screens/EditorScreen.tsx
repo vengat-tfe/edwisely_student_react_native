@@ -17,14 +17,14 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Loader, Touchable } from '@core/components';
+import { Loader, SymbolBar, Touchable } from '@core/components';
 import { showConfirm, showToast } from '@core/utils';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { BottomSheet } from '../BottomSheet';
 import { DescriptionDrawer, openDescription } from '../DescriptionDrawer';
 import { Chip, Diff, Eyebrow, SearchBox } from '../components';
-import { CodeToolbar, DarkCodeEditor, type Selection } from '../DarkCode';
+import { DarkCodeEditor, type Selection } from '../DarkCode';
 import { EditorResultPane, type ResultSubTab } from '../EditorResult';
 import { Icon } from '../Icons';
 import { SUBMISSION_TYPE, highlightLanguage, langMeta } from '../constants';
@@ -46,8 +46,15 @@ type Rt = RouteProp<GoCodeStackParamList, 'Editor'>;
 type EditorTab = 'code' | 'result';
 
 const PAIRS: Record<string, number> = { '{}': 1, '[]': 1, '()': 1 };
-// GC_024 — the ← → ↑ ↓ toolbar keys move the caret; every other key inserts its text.
-const ARROW_KEYS = ['←', '→', '↑', '↓'] as const;
+// GC_042 — this module's palette for the shared symbol strip (@core/components takes its
+// colours as tokens, so the prototype's exact values stay here).
+const SYMBOL_COLORS = {
+  surface: T.surface,
+  surfaceAlt: T.surfaceAlt,
+  line: T.line,
+  ink: T.ink,
+  muted: T.muted,
+};
 // GC_015 — the API sends the literal string "None" where there is no source; treat that (and
 // blank) as empty rather than showing the word "None". This is for a PAST SUBMISSION's source
 // in read-only "My code" only — an editor template goes through `starterCode`, which adds the
@@ -292,12 +299,6 @@ export const EditorScreen = (): JSX.Element => {
     for (let i = 0; i < target; i++) start += (lines[i] ?? '').length + 1;
     const next = start + Math.min(col, (lines[target] ?? '').length);
     setCaret(next);
-  };
-
-  // Toolbar key → caret move for arrows, insert for everything else (GC_024).
-  const onKey = (k: string): void => {
-    if ((ARROW_KEYS as readonly string[]).includes(k)) return moveCaret(k as '←' | '→' | '↑' | '↓');
-    insert(k);
   };
 
   // GC_025 — reset the editor (confirm first so a mis-tap can't wipe real work). GC_036 —
@@ -667,15 +668,6 @@ export const EditorScreen = (): JSX.Element => {
                     onSelectionChange={onSelectionChange}
                   />
                 </View>
-
-                {/* GC_035 — the symbol/Tab key bar stays exactly where it was, directly
-                    above the action bar (the CONSOLE strip that used to sit between them is
-                    gone — its status now reads on the Result tab). */}
-                {!readOnly ? (
-                  <View style={styles.toolbarWrap}>
-                    <CodeToolbar onKey={onKey} disabled={busy} />
-                  </View>
-                ) : null}
               </View>
             </TouchableWithoutFeedback>
 
@@ -717,7 +709,21 @@ export const EditorScreen = (): JSX.Element => {
                   </Text>
                 </Touchable>
               </View>
-            ) : (
+            ) : null}
+            {/* GC_042 — the shared symbol strip (@core/components), directly on top of the
+                keyboard and below the action bar, exactly as on the coding-assessment test
+                screen. It replaces the always-visible CodeToolbar: same Tab key, the symbols
+                grouped into two-tap tiles, and the ← → ↑ ↓ caret keys as their own tile
+                (`onMoveCaret`), so nothing this module had is lost. */}
+            {!readOnly && kb > 0 ? (
+              <SymbolBar
+                colors={SYMBOL_COLORS}
+                onKey={insert}
+                onMoveCaret={moveCaret}
+                onHideKeyboard={() => Keyboard.dismiss()}
+              />
+            ) : null}
+            {readOnly ? (
               // Read-only "My code" — the past submission's result strip (#28).
               <View style={{ paddingBottom: insets.bottom + 16 }}>
                 {params.totalTests != null && params.totalTests > 0 ? (
@@ -746,7 +752,7 @@ export const EditorScreen = (): JSX.Element => {
                   </View>
                 ) : null}
               </View>
-            )}
+            ) : null}
           </>
         )}
       </View>

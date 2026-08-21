@@ -25,6 +25,11 @@ export { GuidedAccessExitNote } from './GuidedAccessExitNote';
 export { WebViewScreen } from './WebViewScreen';
 export { DateTimeModal } from './DateTimeModal';
 
+// Code-editor symbol strip for above the keyboard. Theme-agnostic — the palette is passed in,
+// so each module keeps its own exact colours. Used by coding-assessment and gocode.
+export { SymbolBar } from './SymbolBar';
+export type { SymbolBarColors, SymbolBarFonts, CaretDirection } from './SymbolBar';
+
 // Rich text: Froala WebView editor (authoring) + react-native-render-html renderer
 // (display). Theme-agnostic — palettes/fonts are passed IN as tokens.
 export { RichTextEditor, RichTextField, RichTextFieldGroup, BridgeEvent } from './RichTextEditor';

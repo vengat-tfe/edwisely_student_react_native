@@ -29,10 +29,7 @@ import type { LayoutChangeEvent, TextStyle } from 'react-native';
 import Highlighter from 'react-syntax-highlighter';
 import CodeEditor, { CodeEditorSyntaxStyles } from '@rivascva/react-native-code-editor';
 
-import { Touchable } from '@core/components';
-
-import { EDITOR_KEYS } from './constants';
-import { EDITOR, FONTS, T } from './theme';
+import { EDITOR, FONTS } from './theme';
 
 export interface Selection {
   start: number;
@@ -257,36 +254,10 @@ export const DarkCodeEditor = ({
   );
 };
 
-export const CodeToolbar = ({
-  onKey,
-  disabled = false,
-}: {
-  onKey: (token: string) => void;
-  // GC_023 — dim + block the whole symbol bar while a run/submit is in flight.
-  disabled?: boolean;
-}): JSX.Element => (
-  <ScrollView
-    horizontal
-    showsHorizontalScrollIndicator={false}
-    contentContainerStyle={styles.toolbar}
-    scrollEnabled={!disabled}
-    // GC_016 — tapping a symbol must NOT dismiss the keyboard.
-    keyboardShouldPersistTaps="always"
-    style={disabled ? styles.toolbarDisabled : undefined}
-  >
-    {EDITOR_KEYS.map((k) => (
-      <Touchable
-        key={k}
-        accessibilityLabel={`Insert ${k === '\t' ? 'tab' : k}`}
-        disabled={disabled}
-        onPress={() => onKey(k)}
-        style={styles.key}
-      >
-        <Text style={styles.keyText}>{k === '\t' ? 'Tab' : k}</Text>
-      </Touchable>
-    ))}
-  </ScrollView>
-);
+// GC_042 — the always-visible `CodeToolbar` that used to live here is gone: the Editor now uses
+// the shared `SymbolBar` from @core/components (keyboard-gated, symbols grouped into two-tap
+// tiles, with the ← → ↑ ↓ caret keys as their own tile), the same strip the coding-assessment
+// test screen shows.
 
 const styles = StyleSheet.create({
   wrap: {
@@ -319,17 +290,4 @@ const styles = StyleSheet.create({
   codeText: { fontFamily: FONTS.mono, fontSize: 12.5, lineHeight: LINE_H, color: EDITOR.text },
   // Read-only coloured text grows with content inside the outer ScrollView.
   readBody: { flexGrow: 1, paddingVertical: PAD_V, paddingHorizontal: PAD_H },
-  toolbar: { flexDirection: 'row', gap: 6, paddingVertical: 4 },
-  toolbarDisabled: { opacity: 0.45 },
-  // Light surfaceAlt keys (prototype) — the previous dark chrome made the strip
-  // below the editor look like a second panel (#11).
-  key: {
-    paddingVertical: 7,
-    paddingHorizontal: 11,
-    borderRadius: 8,
-    backgroundColor: T.surfaceAlt,
-    borderWidth: 1,
-    borderColor: T.line,
-  },
-  keyText: { fontFamily: FONTS.mono, fontSize: 12, color: T.muted },
 });
