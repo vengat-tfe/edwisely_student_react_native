@@ -85,16 +85,15 @@ export const videoassessmentRemote = {
    *  POST-EXAM AWS Rekognition match + impersonation penalty both read from this — without
    *  it, that integrity check silently does nothing. Call at system-check and periodically
    *  while recording, using a webcam frame already being captured.
-   *  ⚠️ Backend contract still unresolved for `facial_features`: omitting it is rejected
-   *  ("The facial_features parameter is required"); sending the same JPEG under that field
-   *  (to satisfy the required check) instead 500s ("Failed to process request") — the
-   *  backend appears to actually parse/use that field's content, not just check presence,
-   *  and a raw image isn't the format it expects. We have no separate face descriptor to
-   *  compute client-side. Left omitted (the clean, non-crashing failure) until backend
-   *  specifies the real expected shape/content for this field. */
+   *  `facial_features` is required but must be a plain text field the backend JSON-parses —
+   *  sending it as a file part (even a real image) 500s. We have no client-side face
+   *  descriptor to compute, so an empty array is sent as a valid, non-fabricated placeholder;
+   *  confirmed against a live test that this stores successfully and still uploads the real
+   *  `screenshot` Rekognition compares against. */
   postFacialFeatures: (testId: number, screenshot: FileRef): Promise<MultipartResult> => {
     const fd = new FormData();
     fd.append('test_id', String(testId));
+    fd.append('facial_features', '[]');
     fd.append('screenshot', screenshot as unknown as Blob);
     return vc.post<MultipartResult>('/videoAssess/postFacialFeatures', fd);
   },
