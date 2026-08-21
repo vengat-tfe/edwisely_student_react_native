@@ -79,7 +79,6 @@ export interface GetTestResponse {
   timelimit: number; // minutes
   collect_feedback: number;
   max_attempts_per_question: number;
-  prep_time_duration: number;
   subject_name: string;
   questions: RawTestQuestion[];
   start_time: string;

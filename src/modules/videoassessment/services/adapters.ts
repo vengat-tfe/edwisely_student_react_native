@@ -94,7 +94,9 @@ export const assessmentFromTest = (t: GetTestResponse): Assessment => {
     section: '', // ⚠ not in API
     totalMarks: t.questions.reduce((sum, q) => sum + (q.marks ?? 0), 0),
     scored: 0,
-    prepSec: t.prep_time_duration,
+    // prep_time is per-question in the real API (no top-level prep_time_duration exists) —
+    // take the largest, matching how maxRecordSec is derived below.
+    prepSec: Math.max(0, ...t.questions.map((q) => q.prep_time ?? 0)),
     maxRecordSec: Math.max(0, ...t.questions.map((q) => q.max_duration ?? 0)),
     minRecordSec: Math.min(...t.questions.map((q) => q.min_duration ?? 0).filter((n) => n > 0), 0),
     maxAttempts: t.max_attempts_per_question,

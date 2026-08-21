@@ -6,7 +6,16 @@
 // telemetry (prep time / seen / app-background). Face ENROLL at system check is still
 // simulated (see the registration gap — separate task).
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { AppState, BackHandler, Modal, Platform, ScrollView, Text, View } from 'react-native';
+import {
+  AppState,
+  BackHandler,
+  Modal,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -16,7 +25,9 @@ import {
   ExamSessionGuard,
   requestExamAdmin,
   runPreFlightCheck,
+  type LockdownLostReason,
   type PreFlightFailure,
+  type ViolationType,
 } from 'react-native-exam-guard';
 
 import { ErrorState, Loader, Touchable } from '@core/components';
@@ -48,6 +59,43 @@ type Nav = NativeStackNavigationProp<VideoassessmentStackParamList, 'VideoAssess
 
 /** How recently the camera must have seen a face for the 'lighting' check to still read "good". */
 const RECENT_FACE_WINDOW_MS = 3000;
+
+/** exam-guard SDK violation → proctoring_events catalog code for recordProctorAction, mirroring
+ *  the subjective module's VIOLATION_EVENT so nothing the SDK detects is silently dropped.
+ *  APP_BACKGROUNDED (tab switch) and KIOSK_DISABLED (Guided Access / kiosk unpin) are handled
+ *  specially where they're detected, so they're intentionally absent here. Anything with no
+ *  dedicated catalog code falls back to 'warningIssued' (faculty still sees it in the log). */
+const VIOLATION_EVENT: Partial<Record<ViolationType, string>> = {
+  BACK_BUTTON_PRESSED: 'navigationAttempted',
+  SCREENSHOT_TAKEN: 'screenCaptureAttempted',
+  SCREEN_RECORD_STARTED: 'screenCaptureAttempted',
+  SCREEN_MIRROR_DETECTED: 'screenCaptureAttempted',
+  SCREEN_SHARING_DETECTED: 'screenCaptureAttempted',
+  EXTERNAL_DISPLAY_DETECTED: 'multiMonitorDetected',
+  WIFI_DISABLED_DURING_EXAM: 'networkDisconnected',
+  SUSPICIOUS_APP_FOREGROUND: 'warningIssued',
+  AI_APP_DETECTED: 'warningIssued',
+  AI_API_CALL_DETECTED: 'warningIssued',
+  AI_CLIPBOARD_CONTENT: 'warningIssued',
+  AI_ACCESSIBILITY_SERVICE: 'warningIssued',
+  USB_DEBUG_ENABLED: 'warningIssued',
+  ADB_CONNECTION_DETECTED: 'warningIssued',
+  DEVELOPER_OPTIONS_ENABLED: 'warningIssued',
+  MULTI_TOUCH_SUSPICIOUS: 'warningIssued',
+  DEVICE_NOT_SECURE: 'warningIssued',
+  VOICE_ASSISTANT_TRIGGERED: 'warningIssued',
+  PHONE_CALL_DETECTED: 'warningIssued',
+  OVERLAY_APP_DETECTED: 'warningIssued',
+  VPN_DETECTED: 'warningIssued',
+  BLUETOOTH_DEVICE_CONNECTED: 'warningIssued',
+  PHYSICAL_KEYBOARD_DETECTED: 'warningIssued',
+  MOCK_LOCATION_DETECTED: 'warningIssued',
+  APP_CLONER_DETECTED: 'warningIssued',
+  HOTSPOT_SHARING_DETECTED: 'warningIssued',
+  EMULATOR_DETECTED: 'warningIssued',
+  APP_INTEGRITY_COMPROMISED: 'warningIssued',
+  VOIP_CALL_DETECTED: 'warningIssued',
+};
 
 const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number }): JSX.Element => {
   const insets = useSafeAreaInsets();
@@ -171,9 +219,10 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
   // §3 recordProctorAction — app backgrounded while recording = a tab/app switch. The tally +
   // limit-counting run for EVERY test (real or demo); only the backend call needs a real testId.
   useEffect(() => {
-    // TAB_SWITCH is the confirmed real event_code (was guessed as camelCase 'tabHidden'
-    // before, which never matched a real proctoring_event_id).
-    const evId = assessment.proctoringEvents?.TAB_SWITCH ?? null;
+    // tabHidden is the real catalog event_code (confirmed against a live getTest response) —
+    // it was previously sent as 'TAB_SWITCH', which matches no entry in the test's
+    // proctoring_events, so proctoring_event_id was always null.
+    const evId = assessment.proctoringEvents?.tabHidden ?? null;
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active' || viewRef.current !== 'record' || !armed.current) return;
       tally('tabHidden'); // local QA report label only — unrelated to the backend action string
@@ -185,7 +234,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
         .recordProctorAction({
           questionnaire_id: testId,
           question_id: qid,
-          action: 'TAB_SWITCH',
+          action: 'tabHidden',
           proctoring_event_id: evId,
         })
         .catch(() => {});
@@ -331,6 +380,32 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
   const [preflightChecking, setPreflightChecking] = useState(false);
   const [preflightFailures, setPreflightFailures] = useState<PreFlightFailure[]>([]);
   const lockTab = testId != null && !!assessment.proctoring?.lockTab;
+
+  // Kiosk lockdown lost mid-exam (unpinned / Device Admin revoked / Guided Access ended) —
+  // mirrors the subjective module's handling. UNPINNED self-heals (the guard re-pins
+  // immediately) so it's only logged, never blocks; the other two need the student to act.
+  const [lockdownLost, setLockdownLost] = useState<LockdownLostReason | null>(null);
+  const reportLockdownLost = useCallback(
+    (reason: LockdownLostReason) => {
+      if (testId != null) {
+        const code = reason === 'GUIDED_ACCESS_OFF' ? 'guidedAccessExited' : 'warningIssued';
+        const qid = assessment.questions[idxRef.current]?.qid;
+        if (qid != null) {
+          const knownId = assessment.proctoringEvents?.[code];
+          void videoassessmentRemote
+            .recordProctorAction({
+              questionnaire_id: testId,
+              question_id: qid,
+              action: code,
+              proctoring_event_id: knownId ?? null,
+            })
+            .catch(() => {});
+        }
+      }
+      if (reason !== 'UNPINNED') setLockdownLost(reason);
+    },
+    [testId, assessment],
+  );
   const beginAssessment = useCallback(async () => {
     if (!lockTab || env.appEnv !== 'production') {
       dispatch({ type: 'startAssessment' });
@@ -580,11 +655,10 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
           config={{
             disableKiosk: !lockTab,
             // Forward the guard's own detections (screenshot/screen-record/VOIP call/emulator/
-            // physical keyboard/…) into the SAME backend log as the camera + tab-switch events.
-            // None of these have a dedicated proctoring_events code today, so — mirroring the
-            // convention this app already uses for pure lifecycle markers (monitoringStarted/
-            // Stopped send a null id) — they log as 'warningIssued' with a null id: visible to
-            // the faculty proctoring trail, but not counted toward the tab-switch flag threshold.
+            // physical keyboard/…) into the SAME backend log as the camera + tab-switch events,
+            // via the same violation → catalog-code mapping the subjective module uses. Anything
+            // with no dedicated code falls back to 'warningIssued' with a null id: visible to the
+            // faculty proctoring trail, but not counted toward any specific flag threshold.
             onViolation: (v) => {
               // APP_BACKGROUNDED duplicates our OWN tabHidden detection (both fire off the exact
               // same AppState 'background' transition) — tabHidden is the one the backend
@@ -596,16 +670,19 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
               if (testId == null) return;
               const qid = assessment.questions[idxRef.current]?.qid;
               if (qid == null) return;
-              const knownId = assessment.proctoringEvents?.[v.type];
+              const code = VIOLATION_EVENT[v.type] ?? 'warningIssued';
+              const knownId = assessment.proctoringEvents?.[code];
               void videoassessmentRemote
                 .recordProctorAction({
                   questionnaire_id: testId,
                   question_id: qid,
-                  action: knownId != null ? v.type : 'warningIssued',
+                  action: code,
                   proctoring_event_id: knownId ?? null,
                 })
                 .catch(() => {});
             },
+            onLockdownLost: reportLockdownLost,
+            onLockdownRestored: () => setLockdownLost(null),
           }}
         >
           {s.fs ? (
@@ -762,6 +839,88 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
           </View>
         </View>
       </Modal>
+
+      {/* Kiosk lockdown lost — blocking, no dismiss. Clears itself via onLockdownRestored once
+          the guard sees the lockdown back in force. */}
+      {lockdownLost ? (
+        <View
+          style={{
+            ...StyleSheet.absoluteFillObject,
+            zIndex: 50,
+            backgroundColor: 'rgba(20,18,16,0.92)',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 28,
+          }}
+        >
+          <View
+            style={{
+              width: '100%',
+              maxWidth: 340,
+              backgroundColor: C.surface,
+              borderRadius: 20,
+              padding: 22,
+              alignItems: 'center',
+            }}
+          >
+            <View
+              style={{
+                width: 54,
+                height: 54,
+                borderRadius: 16,
+                backgroundColor: C.dangerSoft,
+                alignItems: 'center',
+                justifyContent: 'center',
+                marginBottom: 14,
+              }}
+            >
+              <Icon name="shield" size={26} color={C.danger} />
+            </View>
+            <Text
+              style={{
+                fontFamily: F.sans700,
+                fontSize: 17,
+                color: C.ink,
+                marginBottom: 6,
+                textAlign: 'center',
+              }}
+            >
+              Exam lock removed
+            </Text>
+            <Text
+              style={{
+                fontFamily: F.sans400,
+                fontSize: 13,
+                color: C.muted,
+                textAlign: 'center',
+                lineHeight: 20,
+                marginBottom:
+                  lockdownLost === 'DEVICE_ADMIN_OFF' && Platform.OS === 'android' ? 18 : 0,
+              }}
+            >
+              {lockdownLost === 'GUIDED_ACCESS_OFF'
+                ? 'Guided Access was turned off. Triple-click the side button to turn it back on — your test stays paused until then.'
+                : 'Screen pinning permission was removed, so this test can no longer be locked. Enable it to continue — your test stays paused until then.'}
+            </Text>
+            {Platform.OS === 'android' && lockdownLost === 'DEVICE_ADMIN_OFF' ? (
+              <Touchable
+                accessibilityLabel="Enable screen pinning"
+                onPress={() => requestExamAdmin()}
+                style={{
+                  height: 46,
+                  alignSelf: 'stretch',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: C.primary,
+                  borderRadius: 12,
+                }}
+              >
+                <Text style={{ fontFamily: F.sans700, fontSize: 14, color: '#fff' }}>Enable</Text>
+              </Touchable>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
     </View>
   );
 };
