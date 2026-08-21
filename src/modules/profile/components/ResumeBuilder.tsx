@@ -16,6 +16,7 @@ import {
 import * as FileSystem from 'expo-file-system';
 import * as Print from 'expo-print';
 import Pdf from 'react-native-pdf';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Skeleton, Touchable } from '@core/components';
 import { showConfirm, showToast } from '@core/utils';
@@ -92,6 +93,7 @@ export const ResumeBuilder = ({
   onClose: () => void;
 }): JSX.Element => {
   const P = profile;
+  const insets = useSafeAreaInsets();
   // Guard every array — a live profile may omit a whole section, and accessing
   // `.map`/`.flatMap` on an undefined field would throw the moment the builder mounts
   // (the reported freeze-on-open). Fall back to empty so the builder always opens.
@@ -999,7 +1001,7 @@ export const ResumeBuilder = ({
 
             {/* footer — hidden on the list step (the "Create a new resume" card covers it) */}
             {step !== 'list' ? (
-              <View style={styles.footer}>
+              <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
                 {step === 'template' ? (
                   <SolidButton
                     label="Choose what to include"
@@ -1474,7 +1476,7 @@ const styles = StyleSheet.create({
   pvBullet: { fontSize: 11.5, color: '#33303B', lineHeight: 17 },
   footer: {
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingTop: 12,
     borderTopWidth: 1,
     borderTopColor: T.line,
     backgroundColor: T.surface,
