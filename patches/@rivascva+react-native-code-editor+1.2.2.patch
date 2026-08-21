@@ -209,7 +209,7 @@ index fc44a54..6ad78e1 100644
                  multiline
              />
 diff --git a/node_modules/@rivascva/react-native-code-editor/src/SyntaxHighlighter.tsx b/node_modules/@rivascva/react-native-code-editor/src/SyntaxHighlighter.tsx
-index fb5d53c..240bc85 100644
+index fb5d53c..a5eceff 100644
 --- a/node_modules/@rivascva/react-native-code-editor/src/SyntaxHighlighter.tsx
 +++ b/node_modules/@rivascva/react-native-code-editor/src/SyntaxHighlighter.tsx
 @@ -1,3 +1,4 @@
@@ -217,3 +217,51 @@ index fb5d53c..240bc85 100644
  import React from 'react';
  import { View, ScrollView, Text, Platform, ColorValue, TextStyle } from 'react-native';
  import Highlighter, { SyntaxHighlighterProps as HighlighterProps } from 'react-syntax-highlighter';
+@@ -119,8 +120,26 @@ const SyntaxHighlighter = (props: PropsWithForwardRef): JSX.Element => {
+     } = addedStyle || {};
+ 
+     // Only when line numbers are showing
+-    const lineNumbersPadding = showLineNumbers ? 1.75 * fontSize : undefined;
+     const lineNumbersFontSize = 0.7 * fontSize;
++    // PATCH (edwisely): the column was a fixed 1.75 * fontSize wide regardless of how many
++    // digits it had to hold — 21.9px at fontSize 12.5, and the number itself was drawn in a box
++    // 5px narrower with 5px of padding on BOTH sides, i.e. ~6.9px of usable width against the
++    // ~10.5px a two-digit number needs. Every line from 10 up was clipped.
++    //
++    // Size the column from the widest number the code actually reaches. The floor of two digits
++    // means crossing line 9 doesn't nudge the code sideways mid-typing (a file passing 99 lines
++    // shifts once, which is the honest cost of not clipping). 0.62em is a monospace digit
++    // advance; the constant is the left inset plus the gap before the code.
++    //
++    // NOTE: read `children` BEFORE the '\n\n' this component appends below, so the count is the
++    // real line count.
++    const lineNumberDigits = Math.max(
++        2,
++        String((String(highlighterProps.children ?? '').match(/\n/gu) ?? []).length + 1).length
++    );
++    const lineNumbersPadding = showLineNumbers
++        ? lineNumberDigits * 0.62 * lineNumbersFontSize + 12
++        : undefined;
+ 
+     // Prevents the last line from clipping when scrolling
+     highlighterProps.children += '\n\n';
+@@ -184,12 +203,16 @@ const SyntaxHighlighter = (props: PropsWithForwardRef): JSX.Element => {
+                                 position: 'absolute',
+                                 top: 5,
+                                 bottom: 0,
+-                                paddingHorizontal: nodes.length - 2 < 100 ? 5 : 0,
+-                                textAlign: 'center',
++                                // PATCH (edwisely): use the FULL column width and right-align,
++                                // so multi-digit numbers have room and every number lines up in
++                                // a column against the code. `paddingRight` is the gap to the
++                                // code; the old symmetric 5px padding is what squeezed the box.
++                                paddingRight: 8,
++                                textAlign: 'right',
+                                 color: lineNumbersColor,
+                                 fontFamily,
+                                 fontSize: lineNumbersFontSize,
+-                                width: lineNumbersPadding ? lineNumbersPadding - 5 : 0,
++                                width: lineNumbersPadding ?? 0,
+                             }}
+                         >
+                             {index + 1}

@@ -63,7 +63,7 @@ export const EditorScreen = (): JSX.Element => {
   const readOnly = Boolean(params.readOnly);
 
   const details = useQuestionDetails(params.categoryLevelId, params.questionId);
-  const draft = useAppSelector(selectGoCodeState).draftByQuestion[params.questionId];
+  const draftsByLanguage = useAppSelector(selectGoCodeState).draftByQuestion[params.questionId];
   const selectedSe = useAppSelector(selectGoCodeState).languageByQuestion[params.questionId];
   const startedAt = useAppSelector(selectGoCodeState).editorStartedAt[params.questionId];
   const submit = useSubmitQuestion(params.categoryLevelId, params.questionId);
@@ -121,9 +121,6 @@ export const EditorScreen = (): JSX.Element => {
   // Tracks which question we last seeded, so a NEW question always re-seeds even
   // if this screen instance is reused (#21 — previous challenge code persisting).
   const seededFor = useRef<number | null>(null);
-  // The language the student tapped in the picker, awaiting the sheet's close animation
-  // before we raise the "Switch language?" confirm (see confirmPendingLanguage).
-  const pendingLangRef = useRef<GoCodeLanguage | null>(null);
 
   useEffect(() => {
     // iOS fires Will* in step with its animation; Android only fires Did* reliably.
@@ -179,21 +176,34 @@ export const EditorScreen = (): JSX.Element => {
       ? d?.languages.find((l) => l.se_language_id === params.sourceCompilerId)
       : undefined;
   const fileLanguage = viewLanguage ?? language;
+  // GC_039 — the draft of the language CURRENTLY selected. Every other language's work stays
+  // in the store untouched, so switching back restores it.
+  const seLanguageId = language?.se_language_id;
+  const draft = seLanguageId != null ? draftsByLanguage?.[seLanguageId] : undefined;
 
-  // Seed the editor draft + start timer once details load (editable mode only).
+  // Seed the editor draft + start timer once details load, and again for any language opened
+  // for the FIRST time (editable mode only).
   useEffect(() => {
-    if (readOnly || !d || seededFor.current === params.questionId) return;
+    if (readOnly || !d || seLanguageId == null) return;
+    const firstMount = seededFor.current !== params.questionId;
     seededFor.current = params.questionId;
-    dispatch(markEditorStarted({ questionId: params.questionId, at: Date.now() }));
-    // GC_036 — a fresh editor opens on the selected language's PREDEFINED TEMPLATE, the same
-    // way switching language does, so the student starts from the expected stub instead of an
-    // empty file. (This replaces GC_007's always-blank editor.) `starterCode` prefers the
-    // question's own `boiler_plate` and falls back to the module stub when it is "None". The
-    // last submission is never preloaded; it stays viewable via read-only "My code".
-    if (params.fresh || draft === undefined) {
-      dispatch(setDraft({ questionId: params.questionId, source: starterCode(language) }));
+    if (firstMount) dispatch(markEditorStarted({ questionId: params.questionId, at: Date.now() }));
+    // GC_036 — an editor opens on the selected language's PREDEFINED TEMPLATE, so the student
+    // starts from the expected stub instead of an empty file (this replaced GC_007's
+    // always-blank editor). `starterCode` prefers the question's own `boiler_plate` and falls
+    // back to the module stub when it is "None". The last submission is never preloaded; it
+    // stays viewable via read-only "My code".
+    //
+    // GC_039 — `draft === undefined` now means "this LANGUAGE has never been opened", which is
+    // what seeds a freshly-picked language with its own template. A language that already has
+    // a draft keeps it, so switching away and back is lossless. `params.fresh` (Start coding /
+    // Try again) still re-seeds, but only the language being shown.
+    if (draft === undefined || (firstMount && params.fresh)) {
+      dispatch(
+        setDraft({ questionId: params.questionId, seLanguageId, source: starterCode(language) }),
+      );
     }
-  }, [readOnly, d, draft, dispatch, params.questionId, params.fresh, language]);
+  }, [readOnly, d, draft, dispatch, params.questionId, params.fresh, language, seLanguageId]);
 
   if (details.isLoading || !d) {
     return (
@@ -230,10 +240,12 @@ export const EditorScreen = (): JSX.Element => {
     liveCodeRef.current = normalizeSmartPunctuation(stripEmoji(raw));
   };
 
-  /** Push the editor's live text into Redux (the draft that survives navigation). */
+  /** Push the editor's live text into Redux, under the language it was written in (GC_039). */
   const flush = (): string => {
     const v = liveCodeRef.current;
-    if (v !== draft) dispatch(setDraft({ questionId: params.questionId, source: v }));
+    if (v !== draft && seLanguageId != null) {
+      dispatch(setDraft({ questionId: params.questionId, seLanguageId, source: v }));
+    }
     return v;
   };
   // Keep the freshest flush available to the unmount effect below without re-running it.
@@ -247,7 +259,9 @@ export const EditorScreen = (): JSX.Element => {
     // A toolbar token is an EXTERNAL edit: it has to go through the draft, which the editor
     // adopts via its `value` prop (patched) without remounting or losing focus.
     liveCodeRef.current = next;
-    dispatch(setDraft({ questionId: params.questionId, source: next }));
+    if (seLanguageId != null) {
+      dispatch(setDraft({ questionId: params.questionId, seLanguageId, source: next }));
+    }
     const caret = selRef.current.start + (PAIRS[token] ?? token.length);
     setCaret(caret);
   };
@@ -302,7 +316,10 @@ export const EditorScreen = (): JSX.Element => {
       destructive: true,
       onConfirm: () => {
         liveCodeRef.current = starter;
-        dispatch(setDraft({ questionId: params.questionId, source: starter }));
+        // Resets only the CURRENT language — the others keep their own drafts (GC_039).
+        if (seLanguageId != null) {
+          dispatch(setDraft({ questionId: params.questionId, seLanguageId, source: starter }));
+        }
         setCaret(0);
       },
     });
@@ -413,58 +430,36 @@ export const EditorScreen = (): JSX.Element => {
     );
   };
 
-  // Switching language reloads that language's starter code (#16); confirm first
-  // if the user has unsaved edits so we don't silently discard their work.
+  // GC_039 — switching language is now LOSSLESS: each language keeps its own draft, so the
+  // work in the language being left is saved and the one being opened comes back exactly as it
+  // was (or on its own starter template the first time). That is why there is no longer a
+  // destructive "Switching language replaces your current code" confirm — it would be untrue,
+  // and it stood between the student and a one-tap switch.
   const switchLanguage = (l: GoCodeLanguage): void => {
     // GC_002 — compare against the language actually SHOWN (preferredSe), not just an
     // explicit pick / languages[0]. Otherwise, when the editor is preselected to the
     // last-submitted language (e.g. Java) and the student taps a different first-listed
-    // language (e.g. C), it read as "same language" and skipped the Switch alert.
+    // language (e.g. C), it read as "same language" and did nothing.
     if (l.se_language_id === preferredSe) {
       setShowLang(false);
       return;
     }
-    // Confirm on EVERY language change — switching always replaces the editor with the new
-    // language's starter code, so the student should never lose work without a heads-up.
-    // Stash the pick and close the sheet; the confirm is raised from the sheet's onClosed
-    // (confirmPendingLanguage) so it lands ON TOP of the dismissed native Modal
-    // deterministically — no setTimeout race (the old approach missed on slower devices).
-    pendingLangRef.current = l;
-    setShowLang(false);
-  };
-
-  // Raised once the language sheet has fully closed. Acts only on a real language pick
-  // (pendingLangRef) — a plain X / backdrop dismiss leaves it null and does nothing.
-  const confirmPendingLanguage = (): void => {
-    const l = pendingLangRef.current;
-    pendingLangRef.current = null;
-    if (!l) return;
-    // GC_002 — make sure the editor keyboard is down so the "Switch language?" alert
-    // isn't shown over an open keyboard (and the background editor can't be typed into).
+    // Save what's in the editor UNDER THE LANGUAGE IT WAS WRITTEN IN before switching away —
+    // typing only lives in `liveCodeRef` (GC_037), so without this the outgoing language would
+    // keep whatever the draft last held.
+    flush();
+    // The incoming language's own draft, or its template if it has never been opened. Seeding
+    // it here (rather than leaving it to the seed effect) means the editor's `value` prop is
+    // already correct on the very next render — no frame showing the previous language's code.
+    const next = draftsByLanguage?.[l.se_language_id] ?? starterCode(l);
+    liveCodeRef.current = next;
+    dispatch(setLanguage({ questionId: params.questionId, seLanguageId: l.se_language_id }));
+    dispatch(
+      setDraft({ questionId: params.questionId, seLanguageId: l.se_language_id, source: next }),
+    );
+    // GC_002 — drop the keyboard so it isn't left up over the closing sheet.
     Keyboard.dismiss();
-    // GC_003/GC_036 — the new language's template, resolved the SAME way the initial seed and
-    // Reset resolve it: the question's own `boiler_plate` when it has one, else the module
-    // stub for that language. Must not be `cleanSource` — that maps "None"/blank to an empty
-    // string with no fallback, which is what left the editor blank after every switch.
-    const starter = starterCode(l);
-    const apply = (): void => {
-      liveCodeRef.current = starter;
-      dispatch(setLanguage({ questionId: params.questionId, seLanguageId: l.se_language_id }));
-      dispatch(setDraft({ questionId: params.questionId, source: starter }));
-    };
-    // The new language may ship no starter code (empty / "None") — say plainly the editor
-    // will be cleared instead of promising starter code we won't deliver.
-    const hasStarter = starter.length > 0;
-    showConfirm({
-      title: 'Switch language?',
-      message: hasStarter
-        ? 'Switching language replaces your current code with the starter code for the new language.'
-        : `Switching language clears your current code so you can start fresh in ${l.language}.`,
-      confirmText: 'Switch',
-      cancelText: 'Cancel',
-      destructive: true,
-      onConfirm: apply,
-    });
+    setShowLang(false);
   };
 
   const renderLangOption = (l: GoCodeLanguage): JSX.Element => {
@@ -516,8 +511,12 @@ export const EditorScreen = (): JSX.Element => {
   const runDot = !readOnly && sampleRun && !busy ? runVerdict(sampleRun, d.sample_output) : null;
 
   return (
-    <View style={[styles.fill, { paddingTop: insets.top }]}>
-      <View style={styles.topBar}>
+    <View style={styles.fill}>
+      {/* GC_038 — the status-bar strip takes the NAVBAR's colour, not the page's: the top inset
+          is padding on the header itself (T.surface) rather than on the root (T.bg), which is
+          what made the strip read as a slightly different shade. Same approach as this module's
+          PageHeader (`paddingTop: 14 + topInset`). */}
+      <View style={[styles.topBar, { paddingTop: insets.top + 12 }]}>
         <Touchable
           accessibilityLabel="Back"
           disabled={busy}
@@ -568,7 +567,15 @@ export const EditorScreen = (): JSX.Element => {
               <Touchable
                 key={k}
                 accessibilityLabel={label}
-                onPress={() => setTab(k)}
+                onPress={() => {
+                  // GC_037 — leaving the Code tab UNMOUNTS the editor (one tab renders at a
+                  // time), and it re-seeds from the draft when it comes back. Typing only
+                  // writes `liveCodeRef`, so without this flush a visit to Result reset the
+                  // editor to whatever the draft last held — the reported bug. Same flush the
+                  // coding-assessment test screen does on its tab switch.
+                  if (tab === 'code') flush();
+                  setTab(k);
+                }}
                 style={[styles.tabBtn, on && styles.tabBtnOn]}
               >
                 <TabIcon size={14} color={on ? T.ink : T.muted} />
@@ -749,7 +756,6 @@ export const EditorScreen = (): JSX.Element => {
         title="Choose language"
         subtitle="Search and pick — same problem, your syntax."
         onClose={() => setShowLang(false)}
-        onClosed={confirmPendingLanguage}
         bottomInset={insets.bottom}
       >
         <View style={styles.langSearch}>

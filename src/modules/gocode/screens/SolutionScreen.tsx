@@ -44,9 +44,14 @@ export const SolutionScreen = (): JSX.Element => {
   // tab) and returns the last ACCEPTED solution, i.e. the wrong language, instead of the
   // latest submission (GC_021). Prefer the client-known values; fall back to the server
   // copy only if the draft is somehow gone.
-  const myDraft = draftByQuestion[params.questionId];
+  // GC_039 — drafts are per question AND per language; take the one for the language they
+  // submitted in (the same `resolveLanguage` the editor and Run use).
+  const myLanguage = resolveLanguage(details.data, languageByQuestion[params.questionId]);
+  const myDraft = myLanguage
+    ? draftByQuestion[params.questionId]?.[myLanguage.se_language_id]
+    : undefined;
   const mySource = myDraft && myDraft.trim().length > 0 ? myDraft : undefined;
-  const myLang = resolveLanguage(details.data, languageByQuestion[params.questionId])?.language;
+  const myLang = myLanguage?.language;
   const submittedSource = mySource ?? sub?.source;
   const submittedLang = myLang ?? sub?.compiler_name?.split(/[\s\d.]+/)[0] ?? '';
 
