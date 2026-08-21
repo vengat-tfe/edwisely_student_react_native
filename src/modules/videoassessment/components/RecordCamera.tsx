@@ -102,9 +102,8 @@ export const RecordCamera = ({
   const log = useProctorLog(report);
 
   // §1 postFacialFeatures — live in-exam face capture, powers the POST-EXAM AWS Rekognition
-  // impersonation check (see videoassessmentRemote.postFacialFeatures's own notes on why
-  // facial_features is omitted here). Best-effort: a failed capture/upload never blocks or
-  // interrupts the actual answer recording — this is a SEPARATE, non-critical side channel.
+  // impersonation check. Best-effort: a failed capture/upload never blocks or interrupts the
+  // actual answer recording — this is a SEPARATE, non-critical side channel.
   const camHandleRef = useRef<FaceProctorCameraHandle>(null);
   useEffect(() => {
     if (stage !== 'recording' || testId == null) return undefined;

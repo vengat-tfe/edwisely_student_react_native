@@ -85,14 +85,14 @@ export const videoassessmentRemote = {
    *  POST-EXAM AWS Rekognition match + impersonation penalty both read from this — without
    *  it, that integrity check silently does nothing. Call at system-check and periodically
    *  while recording, using a webcam frame already being captured.
-   *  ⚠️ `facial_features` (a live face descriptor) is deliberately OMITTED — we have no way
-   *  to compute one yet. It's Rekognition's job to compare `screenshot` (the actual JPEG)
-   *  against the registered photo server-side; `facial_features` only matters for a SEPARATE
-   *  client-side system-check gate (not implemented — needs a model/threshold spec from
-   *  backend first), which this call's core purpose doesn't depend on. */
+   *  The backend rejects the call outright ("The facial_features parameter is required")
+   *  if that field is missing, even though Rekognition's actual match runs against
+   *  `screenshot`. We have no separate client-side face descriptor to compute, so the same
+   *  captured frame is sent under both field names to satisfy the required field. */
   postFacialFeatures: (testId: number, screenshot: FileRef): Promise<MultipartResult> => {
     const fd = new FormData();
     fd.append('test_id', String(testId));
+    fd.append('facial_features', screenshot as unknown as Blob);
     fd.append('screenshot', screenshot as unknown as Blob);
     return vc.post<MultipartResult>('/videoAssess/postFacialFeatures', fd);
   },
