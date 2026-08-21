@@ -35,6 +35,19 @@ class CourseRegGroupVC: UIViewController {
     
     var groupListener: ListenerRegistration?
     
+    // PORT EDIT (leak/crash-safety): the legacy VC never detached its Firestore listener
+    // or timers. A snapshot listener outlives the screen, so it keeps firing after the
+    // flow is dismissed and drives UI on a table that is no longer in a window — the
+    // "UITableView was told to layout its visible cells ... without being in the view
+    // hierarchy" warning. In the legacy app the screen was pushed on a tab bar that
+    // stayed alive, so it was merely wasteful; here the flow is dismissed outright.
+    deinit {
+        groupListener?.remove()
+        groupListener = nil
+        countdownTimer?.invalidate()
+        countdownTimer = nil
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         
@@ -91,35 +104,43 @@ class CourseRegGroupVC: UIViewController {
             .collection("groups")
             // .order(by: "group_name") // Uncomment if ordering is needed
             .addSnapshotListener { [weak self] snapshot, error in
-                guard let self = self else { return }
+                // PORT EDIT (threading): Firestore callbacks land on a BACKGROUND queue in this
+                // app. @react-native-firebase sets `settings.dispatchQueue` to its own serial queue
+                // on the shared FIRFirestore instance (RNFBFirestoreCommon.m), and this pod uses that
+                // same instance. The legacy app left the default (main), so its completions could
+                // touch UIKit directly — here that crashes with "Modifications to the layout engine
+                // must not be performed from a background thread". Hop to main for the whole body.
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
 
-                if let error = error {
-                    print("❌ Error listening to groups: \(error.localizedDescription)")
-                    return
-                }
-
-                if let documents = snapshot?.documents {
-                    let groups = documents.compactMap { CRGroup(document: $0, divisionID: divisionID) }
-                    self.groupModels = groups.filter { group in
-                        !(allowedIDs.contains(group.id))
+                    if let error = error {
+                        print("❌ Error listening to groups: \(error.localizedDescription)")
+                        return
                     }
-                    print("🔄 Realtime update: Loaded \(groups.count) groups for division \(divisionID)")
 
-                    // UI Updates
-                    ProgressView.shared.hideProgressView()
-                    self.tableView_height.constant = CGFloat.greatestFiniteMagnitude
-                    self.tableView.reloadData {
-                        self.tableView.layoutIfNeeded()
-                        self.tableView_height.constant = self.tableView.contentSize.height
-                    }
+                    if let documents = snapshot?.documents {
+                        let groups = documents.compactMap { CRGroup(document: $0, divisionID: divisionID) }
+                        self.groupModels = groups.filter { group in
+                            !(allowedIDs.contains(group.id))
+                        }
+                        print("🔄 Realtime update: Loaded \(groups.count) groups for division \(divisionID)")
+
+                        // UI Updates
+                        ProgressView.shared.hideProgressView()
+                        self.tableView_height.constant = CGFloat.greatestFiniteMagnitude
+                        self.tableView.reloadData {
+                            self.tableView.layoutIfNeeded()
+                            self.tableView_height.constant = self.tableView.contentSize.height
+                        }
                     
-                    if self.groupModels.isEmpty {
-                        self.navigationController?.popViewController(animated: true)
-                        Utils.sharedInstance.showToast("No groups available for your division!")
-                    }
+                        if self.groupModels.isEmpty {
+                            self.navigationController?.popViewController(animated: true)
+                            Utils.sharedInstance.showToast("No groups available for your division!")
+                        }
                     
-                } else {
-                    print("⚠️ No groups found in realtime for division \(divisionID)")
+                    } else {
+                        print("⚠️ No groups found in realtime for division \(divisionID)")
+                    }
                 }
             }
     }
@@ -132,38 +153,46 @@ class CourseRegGroupVC: UIViewController {
             .collection("groups")
 //            .order(by: "group_name")
             .getDocuments { [weak self] snapshot, error in
-                guard let self = self else { return }
+                // PORT EDIT (threading): Firestore callbacks land on a BACKGROUND queue in this
+                // app. @react-native-firebase sets `settings.dispatchQueue` to its own serial queue
+                // on the shared FIRFirestore instance (RNFBFirestoreCommon.m), and this pod uses that
+                // same instance. The legacy app left the default (main), so its completions could
+                // touch UIKit directly — here that crashes with "Modifications to the layout engine
+                // must not be performed from a background thread". Hop to main for the whole body.
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
                 
-                if let error = error {
-                    print("❌ Error fetching groups: \(error.localizedDescription)")
-                    return
-                }
+                    if let error = error {
+                        print("❌ Error fetching groups: \(error.localizedDescription)")
+                        return
+                    }
                 
-                if let documents = snapshot?.documents {
-                    let groups = documents.compactMap { CRGroup(document: $0, divisionID: divisionID) }
-                    // Build a Set<String> from the comma-separated restricted IDs string (if provided)
-                    let allowedIDs: Set<String> = {
-                        guard let raw = self.CRRestrictedGroupIds, !raw.isEmpty else { return [] }
-                        let strings = raw
-                            .split(separator: ",")
-                            .map { $0.trimmingCharacters(in: .whitespaces) }
-                        return Set(strings)
-                    }()
+                    if let documents = snapshot?.documents {
+                        let groups = documents.compactMap { CRGroup(document: $0, divisionID: divisionID) }
+                        // Build a Set<String> from the comma-separated restricted IDs string (if provided)
+                        let allowedIDs: Set<String> = {
+                            guard let raw = self.CRRestrictedGroupIds, !raw.isEmpty else { return [] }
+                            let strings = raw
+                                .split(separator: ",")
+                                .map { $0.trimmingCharacters(in: .whitespaces) }
+                            return Set(strings)
+                        }()
 
-                    self.groupModels = groups.filter { group in
-                        allowedIDs.contains(group.id)
-                    }
-                    print("✅ Loaded \(groups.count) groups for division \(divisionID)")
+                        self.groupModels = groups.filter { group in
+                            allowedIDs.contains(group.id)
+                        }
+                        print("✅ Loaded \(groups.count) groups for division \(divisionID)")
                     
-                    // UI Updates
-                    ProgressView.shared.hideProgressView()
-                    self.tableView_height.constant = CGFloat.greatestFiniteMagnitude
-                    self.tableView.reloadData {
-                        self.tableView.layoutIfNeeded()
-                        self.tableView_height.constant = self.tableView.contentSize.height
+                        // UI Updates
+                        ProgressView.shared.hideProgressView()
+                        self.tableView_height.constant = CGFloat.greatestFiniteMagnitude
+                        self.tableView.reloadData {
+                            self.tableView.layoutIfNeeded()
+                            self.tableView_height.constant = self.tableView.contentSize.height
+                        }
+                    } else {
+                        print("⚠️ No groups found for division \(divisionID)")
                     }
-                } else {
-                    print("⚠️ No groups found for division \(divisionID)")
                 }
             }
     }

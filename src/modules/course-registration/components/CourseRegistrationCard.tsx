@@ -16,6 +16,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Touchable } from '@core/components';
 
 import { CRIcon } from '../Icons';
+import type { CourseRegistrationWindow } from '../types';
 import { useCourseRegistrationCard } from '../hooks/useCourseRegistrationCard';
 import { useLaunchCourseRegistration } from '../hooks/useLaunchCourseRegistration';
 import { CR_FONTS, CR_T, CR_TONE } from '../theme';
@@ -23,103 +24,110 @@ import { CR_FONTS, CR_T, CR_TONE } from '../theme';
 const DESCRIPTION =
   'Please choose your preferred subjects and select faculty members of your choice';
 
-export const CourseRegistrationCard = memo((): JSX.Element | null => {
-  const {
-    visible,
-    phase,
-    countdown,
-    canEnroll,
-    window: win,
-    subjects,
-  } = useCourseRegistrationCard();
-  // Same launch path as every other entry point: global blocking loader, errors via
-  // showAlert. The window is already loaded here, so pass it through to skip a refetch.
-  const { launch } = useLaunchCourseRegistration();
-  const [expanded, setExpanded] = useState(false);
+export const CourseRegistrationCard = memo(
+  ({ window: incoming }: { window: CourseRegistrationWindow | null }): JSX.Element | null => {
+    const {
+      visible,
+      phase,
+      countdown,
+      canEnroll,
+      window: win,
+      subjects,
+    } = useCourseRegistrationCard(incoming);
+    // Same launch path as every other entry point: global blocking loader, errors via
+    // showAlert. It refetches the window itself — the card's copy is for DISPLAY only and
+    // may be stale by the time the student taps.
+    const { launch } = useLaunchCourseRegistration();
+    const [expanded, setExpanded] = useState(false);
 
-  if (!visible || !win) return null;
+    if (!visible || !win) return null;
 
-  // Legacy status copy, driven by the same three phases the old card used.
-  const status =
-    phase === 'starts-in' ? 'Starts in' : phase === 'closes-in' ? 'Closes in' : 'Closed';
+    // Legacy status copy, driven by the same three phases the old card used.
+    const status =
+      phase === 'starts-in' ? 'Starts in' : phase === 'closes-in' ? 'Closes in' : 'Closed';
 
-  return (
-    <View style={styles.card}>
-      <View style={styles.head}>
-        <View style={styles.icon}>
-          <CRIcon.cap size={17} color={CR_TONE.solid} />
+    return (
+      <View style={styles.card}>
+        <View style={styles.head}>
+          <View style={styles.icon}>
+            <CRIcon.cap size={17} color={CR_TONE.solid} />
+          </View>
+
+          {phase !== 'enrolled' ? (
+            <View style={styles.statusRow}>
+              <Text style={[styles.status, phase === 'closed' && styles.statusClosed]}>
+                {status}
+              </Text>
+              <CRIcon.clock size={13} color={CR_T.muted} />
+              <Text style={styles.countdown}>{countdown}</Text>
+            </View>
+          ) : null}
         </View>
 
-        {phase !== 'enrolled' ? (
-          <View style={styles.statusRow}>
-            <Text style={[styles.status, phase === 'closed' && styles.statusClosed]}>{status}</Text>
-            <CRIcon.clock size={13} color={CR_T.muted} />
-            <Text style={styles.countdown}>{countdown}</Text>
-          </View>
-        ) : null}
-      </View>
+        <Text style={styles.title}>Course Registration</Text>
 
-      <Text style={styles.title}>Course Registration</Text>
+        {phase === 'enrolled' ? (
+          <>
+            <View style={styles.enrolledPill}>
+              <Text style={styles.enrolledText}>Enrollment completed successfully</Text>
+            </View>
 
-      {phase === 'enrolled' ? (
-        <>
-          <View style={styles.enrolledPill}>
-            <Text style={styles.enrolledText}>Enrollment completed successfully</Text>
-          </View>
+            {subjects.length > 0 ? (
+              <>
+                <Touchable
+                  onPress={() => setExpanded((prev) => !prev)}
+                  accessibilityLabel={
+                    expanded ? 'Hide enrolled subjects' : 'Show enrolled subjects'
+                  }
+                >
+                  <Text style={styles.action}>
+                    {expanded ? 'Hide subjects' : `View subjects (${subjects.length})`}
+                  </Text>
+                </Touchable>
 
-          {subjects.length > 0 ? (
-            <>
-              <Touchable
-                onPress={() => setExpanded((prev) => !prev)}
-                accessibilityLabel={expanded ? 'Hide enrolled subjects' : 'Show enrolled subjects'}
-              >
-                <Text style={styles.action}>
-                  {expanded ? 'Hide subjects' : `View subjects (${subjects.length})`}
-                </Text>
-              </Touchable>
+                {expanded ? (
+                  <View style={styles.subjectList}>
+                    {subjects.map((subject, index) => (
+                      <View
+                        // Firestore gives no stable client id here and subject names can
+                        // repeat across sections, so name+section plus the index is the
+                        // most stable key available.
+                        key={`${subject.subjectName}-${subject.sectionName}-${index}`}
+                        style={styles.subjectRow}
+                      >
+                        <Text style={styles.subjectName}>{subject.subjectName}</Text>
+                        <Text style={styles.subjectMeta}>
+                          {[subject.facultyName, subject.sectionName].filter(Boolean).join(' · ')}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <Text style={styles.desc}>{DESCRIPTION}</Text>
 
-              {expanded ? (
-                <View style={styles.subjectList}>
-                  {subjects.map((subject, index) => (
-                    <View
-                      // Firestore gives no stable client id here and subject names can
-                      // repeat across sections, so name+section plus the index is the
-                      // most stable key available.
-                      key={`${subject.subjectName}-${subject.sectionName}-${index}`}
-                      style={styles.subjectRow}
-                    >
-                      <Text style={styles.subjectName}>{subject.subjectName}</Text>
-                      <Text style={styles.subjectMeta}>
-                        {[subject.facultyName, subject.sectionName].filter(Boolean).join(' · ')}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              ) : null}
-            </>
-          ) : null}
-        </>
-      ) : (
-        <>
-          <Text style={styles.desc}>{DESCRIPTION}</Text>
-
-          {/* A closed window (and a not-yet-open one) is display-only, exactly as in the
+            {/* A closed window (and a not-yet-open one) is display-only, exactly as in the
               legacy card, which set mainView.isUserInteractionEnabled = false. */}
-          {canEnroll ? (
-            <Touchable
-              onPress={() => void launch(win)}
-              accessibilityLabel="Enroll in courses"
-              style={styles.actionRow}
-            >
-              <Text style={styles.action}>Enroll now</Text>
-              <CRIcon.arrowRight size={14} color={CR_TONE.solid} />
-            </Touchable>
-          ) : null}
-        </>
-      )}
-    </View>
-  );
-});
+            {canEnroll ? (
+              <Touchable
+                onPress={() => void launch()}
+                accessibilityLabel="Enroll in courses"
+                style={styles.actionRow}
+              >
+                <Text style={styles.action}>Enroll now</Text>
+                <CRIcon.arrowRight size={14} color={CR_TONE.solid} />
+              </Touchable>
+            ) : null}
+          </>
+        )}
+      </View>
+    );
+  },
+);
 
 CourseRegistrationCard.displayName = 'CourseRegistrationCard';
 

@@ -18,13 +18,81 @@ import UIKit
 import React
 
 @objc(CourseRegistrationNative)
-final class CourseRegistrationNativeModule: NSObject {
+final class CourseRegistrationNativeModule: RCTEventEmitter {
+
+    /// Fired when the flow is dismissed and control returns to React Native.
+    ///
+    /// `open` resolves as soon as the flow is PRESENTED (so the JS loader can come
+    /// down), which means RN otherwise never learns the student finished. Without this
+    /// event the dashboard card keeps its pre-enrolment state until something else
+    /// happens to refetch.
+    static let closedEvent = "courseRegistrationClosed"
+
+    /// RN owns the module's lifetime, so the dismiss handler reaches it through this
+    /// rather than holding a reference of its own.
+    ///
+    /// NOT weak: under the New Architecture's legacy-module interop the instance RN hands
+    /// JS is not guaranteed to be the one still retained elsewhere, and a nil here fails
+    /// silently — the student just never sees the dashboard refresh.
+    private static var current: CourseRegistrationNativeModule?
+
+    override init() {
+        super.init()
+        Self.current = self
+    }
+
+    /// Promises handed out by `whenClosed`, resolved the moment the flow is dismissed.
+    ///
+    /// A promise, not only an event: the event depends on JS's `addListener` having been
+    /// routed to THIS instance, and when it isn't the event is dropped with nothing but a
+    /// console warning. A promise is resolved directly by the bridge that created it, so
+    /// it cannot be lost that way. The event is still emitted for parity with Android.
+    private var closeResolvers: [RCTPromiseResolveBlock] = []
 
     /// UIKit work must happen on the main thread; RN would otherwise call us on its
     /// own module queue and the first view access would trip the main-thread checker.
-    @objc static func requiresMainQueueSetup() -> Bool { true }
+    ///
+    /// Both are `override`: RCTEventEmitter already supplies them (they are NOT visible
+    /// in RCTEventEmitter.m, so grepping that file suggests otherwise — the compiler is
+    /// the authority here and rejects them without the keyword). `class func`, not
+    /// `static func`: `static` implies final, which cannot override.
+    @objc override class func requiresMainQueueSetup() -> Bool { true }
 
-    @objc var methodQueue: DispatchQueue { DispatchQueue.main }
+    override var methodQueue: DispatchQueue { DispatchQueue.main }
+
+    override func supportedEvents() -> [String]! { [Self.closedEvent] }
+
+    /// Resolves once the flow is dismissed. JS calls this straight after `open`.
+    ///
+    /// Resolving rather than rejecting on teardown: the caller only uses it to trigger a
+    /// refetch, and a rejection there would surface as an error the student can't act on.
+    @objc(whenClosed:rejecter:)
+    func whenClosed(_ resolve: @escaping RCTPromiseResolveBlock,
+                    rejecter reject: @escaping RCTPromiseRejectBlock) {
+        closeResolvers.append(resolve)
+    }
+
+    private func flushCloseResolvers() {
+        let pending = closeResolvers
+        closeResolvers.removeAll()
+        pending.forEach { $0(nil) }
+    }
+
+    /// Called by the host navigation controller once the flow has actually gone away.
+    static func emitClosed() {
+        guard let module = Self.current else {
+            #if DEBUG
+            print("[course-registration] emitClosed: no module instance — event dropped")
+            #endif
+            return
+        }
+        #if DEBUG
+        print("[course-registration] emitClosed -> \(Self.closedEvent)")
+        #endif
+        // Promise first: it is the path that cannot be silently dropped.
+        module.flushCloseResolvers()
+        module.sendEvent(withName: Self.closedEvent, body: nil)
+    }
 
     // MARK: - Session
 
@@ -180,6 +248,19 @@ final class CourseRegistrationNativeModule: NSObject {
             individually_reopened: int("individuallyReopened")
         )
 
+        #if DEBUG
+        print("""
+        [course-registration] opening flow
+          academicId       : \(CRSession.shared.academicIdKey)
+          divisionId       : \(CRSession.shared.divisionId)
+          enrollmentStatus : \(root.CREnrollStatus ?? -1)
+          restrictedGroups : \(root.CRRestrictedGroupIds ?? "-")
+          endTime          : \(root.endTime ?? "-")
+          groups path      : course_registration_division_group_students/\
+        \(CRSession.shared.academicIdKey)/divisions/\(CRSession.shared.divisionId)/groups
+        """)
+        #endif
+
         let nav = CRHostNavigationController(rootViewController: root)
         nav.modalPresentationStyle = .fullScreen
         // The ported screens draw their own headers and hide the bar themselves.
@@ -249,7 +330,7 @@ final class CRHostNavigationController: UINavigationController {
     /// handing control back — otherwise the feature's header colour stays over RN.
     private func dismissFlow(animated: Bool) {
         Utils.sharedInstance.clearStatusBarBackground()
-        dismiss(animated: animated, completion: nil)
+        dismiss(animated: animated) { CourseRegistrationNativeModule.emitClosed() }
     }
 
     /// Ends the whole flow from any screen inside it.
@@ -264,6 +345,6 @@ final class CRHostNavigationController: UINavigationController {
         // Dismiss the navigation controller itself, not the child — dismissing a
         // pushed child is a no-op, which would leave the student stuck on the screen.
         let flow = viewController.navigationController ?? viewController
-        flow.dismiss(animated: true, completion: nil)
+        flow.dismiss(animated: true) { CourseRegistrationNativeModule.emitClosed() }
     }
 }

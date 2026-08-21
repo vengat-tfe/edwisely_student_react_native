@@ -11,16 +11,21 @@
  * clear, catchable error instead of the confusing "null is not an object" crash, so
  * shared JS (the dashboard card, feature gates) can keep referencing the module safely.
  */
-import { NativeModules } from 'react-native';
+import { NativeEventEmitter, NativeModules } from 'react-native';
 
 import { logger } from '@core/utils';
 
 import type { CourseRegistrationOpenParams, CourseRegistrationSession } from '../types';
 
+/** Event the native side fires once the flow is dismissed. */
+const CLOSED_EVENT = 'courseRegistrationClosed';
+
 interface CourseRegistrationNativeSpec {
   setSession: (session: CourseRegistrationSession & Record<string, unknown>) => Promise<void>;
   clearSession: () => Promise<void>;
   open: (params: CourseRegistrationOpenParams) => Promise<void>;
+  /** Resolves when the flow is dismissed. Absent on a binary predating that method. */
+  whenClosed?: () => Promise<void>;
 }
 
 const native = NativeModules.CourseRegistrationNative as CourseRegistrationNativeSpec | undefined;
@@ -81,5 +86,52 @@ export const courseRegistrationNative = {
   open: async (params: CourseRegistrationOpenParams): Promise<void> => {
     if (!native) throw unavailable('open course registration');
     await native.open(params);
+  },
+
+  /**
+   * Resolves once the flow is dismissed — the primary "student is back" signal.
+   *
+   * Preferred over the event because a promise is settled by the bridge that created it
+   * and so cannot be dropped, whereas an event depends on the JS listener still being
+   * mounted and (on iOS) on `addListener` having reached the same module instance.
+   *
+   * Never rejects: callers use it only to trigger a refetch. Resolves immediately on a
+   * binary that predates the method, so the caller falls through to its own handling
+   * rather than hanging forever.
+   */
+  whenClosed: async (): Promise<void> => {
+    if (!native?.whenClosed) return;
+    try {
+      await native.whenClosed();
+    } catch (error) {
+      logger.error(error, { scope: 'courseRegistrationNative.whenClosed' });
+    }
+  },
+
+  /** True when the binary exposes the promise-based close signal. */
+  supportsWhenClosed: (): boolean => typeof native?.whenClosed === 'function',
+
+  /**
+   * Subscribes to the "flow dismissed" event. Returns an unsubscribe.
+   *
+   * `open` resolves when the flow is PRESENTED, not when it closes, so this is the only
+   * signal that the student is back — and the only way to know their enrolment may have
+   * changed (it's a Firestore write made by the native side).
+   *
+   * Neither platform gives JS this for free: on iOS the flow is a modal presented OVER
+   * the RN root, so React Navigation's focus events never fire; on Android it is a
+   * separate Activity started without a result. Each bridge derives the moment its own
+   * way — iOS from the dismiss completion, Android from the host activity resuming —
+   * and emits the same event name.
+   *
+   * No-ops on a pre-port binary so callers need no platform branch.
+   */
+  onClosed: (listener: () => void): (() => void) => {
+    if (!native) return () => {};
+    const emitter = new NativeEventEmitter(
+      native as unknown as ConstructorParameters<typeof NativeEventEmitter>[0],
+    );
+    const sub = emitter.addListener(CLOSED_EVENT, listener);
+    return () => sub.remove();
   },
 };

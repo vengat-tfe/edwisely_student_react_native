@@ -148,6 +148,22 @@ export const useOpenCourseRegistration = (): OpenCourseRegistrationState => {
         // The doc is absent until the student first enrols — a normal state, so `null`
         // falls back to "not enrolled, nothing restricted" exactly like the legacy app.
         const regId = academicId(collegeId, academicYearId, semesterId);
+
+        // The single most useful line when the flow shows no groups: every Firestore
+        // path in the feature hangs off this key, and a wrong segment resolves to a
+        // document that simply doesn't exist rather than erroring.
+        logger.info('[course-registration] cohort', {
+          academicId: regId,
+          collegeId,
+          academicYearId,
+          semesterId,
+          divisionId,
+          performanceBand,
+          studentId: legacy.userId,
+          groupsPath: `course_registration_division_group_students/${regId}/divisions/${divisionId}/groups`,
+          studentPath: `course_registration_students/${regId}/students/${legacy.userId}`,
+        });
+
         const enrollment = await fetchEnrollmentInfo(regId, legacy.userId);
 
         // ── 3. Hand the session over. Identity comes from the LEGACY response, not the

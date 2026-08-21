@@ -12,8 +12,11 @@
 //
 
 #import <React/RCTBridgeModule.h>
+#import <React/RCTEventEmitter.h>
 
-@interface RCT_EXTERN_MODULE (CourseRegistrationNative, NSObject)
+// RCTEventEmitter (not NSObject) so the module can push the "flow dismissed"
+// event to JS — addListener/removeListeners come from that superclass.
+@interface RCT_EXTERN_MODULE (CourseRegistrationNative, RCTEventEmitter)
 
 RCT_EXTERN_METHOD(setSession:(NSDictionary *)session
                   resolver:(RCTPromiseResolveBlock)resolve
@@ -24,6 +27,9 @@ RCT_EXTERN_METHOD(clearSession:(RCTPromiseResolveBlock)resolve
 
 RCT_EXTERN_METHOD(open:(NSDictionary *)params
                   resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(whenClosed:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
 + (BOOL)requiresMainQueueSetup

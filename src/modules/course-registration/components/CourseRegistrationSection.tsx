@@ -16,24 +16,31 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { useCourseRegistrationCard } from '../hooks/useCourseRegistrationCard';
 import { CR_FONTS, CR_T } from '../theme';
+import type { CourseRegistrationWindow } from '../types';
 import { CourseRegistrationCard } from './CourseRegistrationCard';
 
-export const CourseRegistrationSection = memo((): JSX.Element | null => {
-  // Cheap: this hook's queries are shared with the card's via the query cache, so
-  // asking here costs no extra fetch — it just avoids rendering an orphan heading.
-  const { visible, window: win } = useCourseRegistrationCard();
+/**
+ * @param window `stats.course_registration` from the dashboard's stats query — this
+ *               module no longer fetches it itself. See useCourseRegistrationCard.
+ */
+export const CourseRegistrationSection = memo(
+  ({ window: incoming }: { window: CourseRegistrationWindow | null }): JSX.Element | null => {
+    // Asking here costs no extra fetch — the window is passed in and the enrolment query
+    // is shared through the cache. It just avoids rendering an orphan heading.
+    const { visible, window: win } = useCourseRegistrationCard(incoming);
 
-  if (!visible || !win) return null;
+    if (!visible || !win) return null;
 
-  return (
-    <View>
-      <View style={styles.subHead}>
-        <Text style={styles.subLabel}>Course registration</Text>
+    return (
+      <View>
+        <View style={styles.subHead}>
+          <Text style={styles.subLabel}>Course registration</Text>
+        </View>
+        <CourseRegistrationCard window={incoming} />
       </View>
-      <CourseRegistrationCard />
-    </View>
-  );
-});
+    );
+  },
+);
 
 CourseRegistrationSection.displayName = 'CourseRegistrationSection';
 

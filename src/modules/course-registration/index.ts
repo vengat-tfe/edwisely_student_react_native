@@ -38,7 +38,12 @@ export {
   courseRegistrationNative,
   isCourseRegistrationNativeAvailable,
 } from './services/courseRegistrationNative';
-export { courseRegistrationApi } from './services/courseRegistrationApi';
+export {
+  courseRegistrationApi,
+  readCourseRegistrationWindow,
+  COURSE_REGISTRATION_STATS_KEY,
+} from './services/courseRegistrationApi';
+export { refreshCourseRegistration } from './queries';
 export {
   CourseRegistrationSessionError,
   fetchLegacySession,
@@ -47,6 +52,7 @@ export {
 export type { LegacySession } from './services/legacySessionApi';
 export { useOpenCourseRegistration } from './hooks/useOpenCourseRegistration';
 export { useLaunchCourseRegistration } from './hooks/useLaunchCourseRegistration';
+export { useCourseRegistrationClosed } from './hooks/useCourseRegistrationClosed';
 export { useCourseRegistrationCard } from './hooks/useCourseRegistrationCard';
 export { CourseRegistrationSection } from './components/CourseRegistrationSection';
 export type {

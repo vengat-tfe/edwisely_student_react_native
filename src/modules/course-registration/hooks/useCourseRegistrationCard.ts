@@ -10,10 +10,11 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 
 import { mirrorFeature, useFeature } from '@core/hooks';
+import { logger } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 
-import { courseRegistrationApi } from '../services/courseRegistrationApi';
+import { crQueryKeys } from '../queries';
 import {
   academicId,
   fetchEnrolledSubjects,
@@ -68,29 +69,32 @@ export interface CourseRegistrationCardState {
   isLoading: boolean;
 }
 
-export const useCourseRegistrationCard = (): CourseRegistrationCardState => {
+/**
+ * @param win `stats.course_registration`, already mapped, from the DASHBOARD's stats
+ *            query. Passed in rather than fetched here so the endpoint is requested
+ *            once per home load instead of twice. Null = no registration for this
+ *            college, or stats not loaded yet.
+ */
+export const useCourseRegistrationCard = (
+  win: CourseRegistrationWindow | null,
+): CourseRegistrationCardState => {
   const profile = useAppSelector(selectAuthProfile);
   const featureOn = useFeature('courseRegistration');
 
-  const windowQ = useQuery({
-    queryKey: ['course-registration', 'window'],
-    queryFn: courseRegistrationApi.getWindow,
-    // A transient failure here must not nag on the home screen — the card simply
-    // doesn't render, exactly like the dashboard's own sections, which swallow their
-    // section errors rather than popping the global alert.
-    meta: { silent: true },
-  });
-
-  // The window query OWNS this flag: `should_display_course_registration` is the
-  // runtime source of truth and the brand default is only the pre-API fallback.
-  // See FEATURE_HANDLING.md.
+  // The window query OWNS this flag: the API value is the runtime source of truth and
+  // the brand default is only the pre-API fallback. See FEATURE_HANDLING.md.
+  //
+  // `individually_reopened` counts as ON. A student re-opened after the window closed
+  // has `should_display_course_registration: 0` but MUST still reach the flow — mirroring
+  // only `shouldDisplay` would write false, and the gate would then hide the feature from
+  // exactly the student it was re-opened for.
   useEffect(() => {
-    if (windowQ.data) mirrorFeature('courseRegistration', windowQ.data.shouldDisplay === 1);
-  }, [windowQ.data]);
-
-  // Null when the backend reports no registration for this college
-  // (`course_registration: null`) — the card then renders nothing.
-  const win = windowQ.data ?? null;
+    if (win)
+      mirrorFeature(
+        'courseRegistration',
+        win.shouldDisplay === 1 || win.individuallyReopened === 1,
+      );
+  }, [win]);
 
   const collegeId = profile?.college_id ?? 0;
   const studentId = profile?.user_id ?? 0;
@@ -99,7 +103,7 @@ export const useCourseRegistrationCard = (): CourseRegistrationCardState => {
     win && collegeId && semesterId ? academicId(collegeId, win.academicYearId, semesterId) : null;
 
   const enrollmentQ = useQuery({
-    queryKey: ['course-registration', 'enrollment', regId, studentId],
+    queryKey: crQueryKeys.enrollment(regId, studentId),
     queryFn: () => fetchEnrollmentInfo(regId as string, studentId),
     enabled: Boolean(regId) && studentId > 0,
   });
@@ -107,7 +111,7 @@ export const useCourseRegistrationCard = (): CourseRegistrationCardState => {
   const enrolled = (enrollmentQ.data?.enrollmentStatus ?? 0) > 0;
 
   const subjectsQ = useQuery({
-    queryKey: ['course-registration', 'subjects', regId, studentId],
+    queryKey: crQueryKeys.subjects(regId, studentId),
     queryFn: () => fetchEnrolledSubjects(regId as string, studentId),
     // Only the enrolled card lists subjects — don't read the subcollection otherwise.
     enabled: Boolean(regId) && studentId > 0 && enrolled,
@@ -152,16 +156,36 @@ export const useCourseRegistrationCard = (): CourseRegistrationCardState => {
   const canEnroll =
     phase === 'closes-in' || (phase === 'closed' && win?.individuallyReopened === 1);
 
+  const visible =
+    featureOn && Boolean(win) && (win?.shouldDisplay === 1 || win?.individuallyReopened === 1);
+
+  // Dev-only: the card renders nothing when ANY term is false, and from the outside all
+  // three failure modes look identical (no card). Print the decision so it is one glance
+  // rather than a bisect.
+  if (__DEV__) {
+    logger.info('[course-registration] card gate', {
+      visible,
+      featureOn,
+      hasWindow: Boolean(win),
+      shouldDisplay: win?.shouldDisplay,
+      individuallyReopened: win?.individuallyReopened,
+      phase,
+      enrolled,
+    });
+  }
+
   return {
-    // `featureOn` is the resolved gate (mirror ?? brand default), so the card stays
-    // hidden for colleges the backend has turned it off for even before the query
-    // lands. `shouldDisplay` is re-checked because the mirror is written async.
-    visible: featureOn && Boolean(win) && (win?.shouldDisplay === 1 || enrolled),
+    // Matches the legacy dashboard's gate exactly (MainDashBoardVC.swift):
+    //     shouldDisplayCourseRegistration == 1 || individually_reopened == 1
+    // `featureOn` is the resolved runtime gate (mirror ?? brand default) so the card
+    // stays hidden for colleges the backend turned it off for even before the query
+    // lands; the payload is re-checked because the mirror is written asynchronously.
+    visible,
     phase,
     countdown,
     canEnroll,
     window: win,
     subjects: subjectsQ.data ?? [],
-    isLoading: windowQ.isPending || enrollmentQ.isPending,
+    isLoading: enrollmentQ.isPending,
   };
 };

@@ -18,6 +18,7 @@ import { Button, Loader, Screen } from '@core/components';
 import { useTheme } from '@core/theme';
 
 import { useOpenCourseRegistration } from '../hooks/useOpenCourseRegistration';
+import { crQueryKeys } from '../queries';
 import { courseRegistrationApi } from '../services/courseRegistrationApi';
 
 export const CourseRegistrationLauncherScreen = (): JSX.Element => {
@@ -26,7 +27,7 @@ export const CourseRegistrationLauncherScreen = (): JSX.Element => {
   const { open, isOpening, error } = useOpenCourseRegistration();
 
   const windowQ = useQuery({
-    queryKey: ['course-registration', 'window'],
+    queryKey: crQueryKeys.window,
     queryFn: courseRegistrationApi.getWindow,
     // This screen renders its own message, so keep it out of the global error popup.
     meta: { silent: true },

@@ -59,6 +59,35 @@ class CourseRegChooseFaultyVC: UIViewController {
     var isFirstTime = true
     
     var isPartiallyUpdate : Bool?
+
+    /// PORT EDIT (duplicate-submit guard).
+    ///
+    /// Submit is not instant: it claims Redis slots, then runs a multi-document Firestore
+    /// transaction, and only then shows the success overlay — seconds in which the button
+    /// stayed live. Each extra tap ran the WHOLE thing again, claiming another seat and
+    /// writing the student's enrolment a second time.
+    ///
+    /// A loader alone does not fix this: taps queued in the same run loop are delivered
+    /// before the overlay window is on screen. This flag is the actual guard; the loader
+    /// is the feedback.
+    private var isSubmitting = false
+
+    /// Enters the submitting state: blocks re-entry, dims the button, shows the loader.
+    private func beginSubmitting() {
+        isSubmitting = true
+        vsubmit?.isUserInteractionEnabled = false
+        vsubmit?.alpha = 0.6
+        ProgressView.shared.showProgressView()
+    }
+
+    /// Leaves it. Called on EVERY failure path — a stuck flag would leave the student
+    /// unable to retry a submit that legitimately failed.
+    private func endSubmitting() {
+        isSubmitting = false
+        vsubmit?.isUserInteractionEnabled = true
+        vsubmit?.alpha = 1
+        ProgressView.shared.hideProgressView()
+    }
     
     @IBOutlet var view_success: UIView!
     @IBOutlet weak var view_success_subView: UIView!
@@ -74,6 +103,20 @@ class CourseRegChooseFaultyVC: UIViewController {
     
     var timer: Timer?
     
+    // PORT EDIT (leak/crash-safety): see CourseRegGroupVC.deinit. This screen holds the
+    // 5-second slot-refresh timer AND the countdown; a timer that outlives the VC keeps
+    // firing getAllData against a dismissed screen.
+    deinit {
+        subjectListener?.remove()
+        subjectListener = nil
+        sectionListeners.forEach { $0.remove() }
+        sectionListeners.removeAll()
+        timer?.invalidate()
+        timer = nil
+        countdownTimer?.invalidate()
+        countdownTimer = nil
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         
@@ -153,39 +196,47 @@ class CourseRegChooseFaultyVC: UIViewController {
                             .collection("subjects")
 
         subjectsRef.getDocuments { (querySnapshot, error) in
-            if let error = error {
-                print("Error fetching subjects: \(error)")
-                completion([])
-                return
+            // PORT EDIT (threading): Firestore callbacks land on a BACKGROUND queue in this
+            // app. @react-native-firebase sets `settings.dispatchQueue` to its own serial queue
+            // on the shared FIRFirestore instance (RNFBFirestoreCommon.m), and this pod uses that
+            // same instance. The legacy app left the default (main), so its completions could
+            // touch UIKit directly — here that crashes with "Modifications to the layout engine
+            // must not be performed from a background thread". Hop to main for the whole body.
+            DispatchQueue.main.async {
+                if let error = error {
+                    print("Error fetching subjects: \(error)")
+                    completion([])
+                    return
+                }
+
+                var result: [StudentSubject] = []
+
+                for document in querySnapshot?.documents ?? [] {
+                    // PORT EDIT: the legacy lines were
+                    //     guard let data = (document as AnyObject).data() else { continue }
+                    //     let subjectId = (document as AnyObject).documentID
+                    // The `as AnyObject` cast dropped the static type and relied on ObjC
+                    // dynamic member lookup. That compiled in the legacy app but is
+                    // AMBIGUOUS here ("ambiguous use of 'documentID'"): this target links
+                    // several modules that declare a `documentID`, and dynamic lookup has
+                    // no way to choose between them.
+                    //
+                    // `document` is already a QueryDocumentSnapshot, which types both
+                    // members precisely — `data()` returns a non-optional [String: Any] and
+                    // `documentID` a non-optional String, so the guard and the `?? "0"`
+                    // fallback are both gone as dead code rather than changed behaviour.
+                    let data = document.data()
+                    let subjectId = document.documentID
+                    let csmId = data["csm_id"] as? String ?? ""
+                    let subjectName = data["subject_name"] as? String ?? ""
+                    let facultyName = data["faculty_name"] as? String ?? ""
+
+                    let subject = StudentSubject(subjectId: subjectId, csmId: csmId, subjectName: subjectName, facultyName: facultyName)
+                    result.append(subject)
+                }
+
+                completion(result)
             }
-
-            var result: [StudentSubject] = []
-
-            for document in querySnapshot?.documents ?? [] {
-                // PORT EDIT: the legacy lines were
-                //     guard let data = (document as AnyObject).data() else { continue }
-                //     let subjectId = (document as AnyObject).documentID
-                // The `as AnyObject` cast dropped the static type and relied on ObjC
-                // dynamic member lookup. That compiled in the legacy app but is
-                // AMBIGUOUS here ("ambiguous use of 'documentID'"): this target links
-                // several modules that declare a `documentID`, and dynamic lookup has
-                // no way to choose between them.
-                //
-                // `document` is already a QueryDocumentSnapshot, which types both
-                // members precisely — `data()` returns a non-optional [String: Any] and
-                // `documentID` a non-optional String, so the guard and the `?? "0"`
-                // fallback are both gone as dead code rather than changed behaviour.
-                let data = document.data()
-                let subjectId = document.documentID
-                let csmId = data["csm_id"] as? String ?? ""
-                let subjectName = data["subject_name"] as? String ?? ""
-                let facultyName = data["faculty_name"] as? String ?? ""
-
-                let subject = StudentSubject(subjectId: subjectId, csmId: csmId, subjectName: subjectName, facultyName: facultyName)
-                result.append(subject)
-            }
-
-            completion(result)
         }
     }
 
@@ -471,129 +522,153 @@ class CourseRegChooseFaultyVC: UIViewController {
         let baseRef = db.collection("course_registration_subjects").document(academicID ?? "")
         
         baseRef.collection("subjects").getDocuments { [weak self] (subjectSnapshot, error) in
-            guard let self = self else { return }
-            guard let subjectDocs = subjectSnapshot?.documents else {
-                print("❌ No subjects found.")
-                ProgressView.shared.hideProgressView()
-                return
-            }
-            
-            let sortedSubjectDocs = subjectDocs.sorted { $0.documentID < $1.documentID }
-            
-            for subjectDoc in sortedSubjectDocs {
-                
-                if let csmIdArray = csmIds?.components(separatedBy: ","),
-                   !csmIdArray.contains(subjectDoc.documentID) {
-                    continue
+            // PORT EDIT (threading): Firestore callbacks land on a BACKGROUND queue in this
+            // app. @react-native-firebase sets `settings.dispatchQueue` to its own serial queue
+            // on the shared FIRFirestore instance (RNFBFirestoreCommon.m), and this pod uses that
+            // same instance. The legacy app left the default (main), so its completions could
+            // touch UIKit directly — here that crashes with "Modifications to the layout engine
+            // must not be performed from a background thread". Hop to main for the whole body.
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                guard let subjectDocs = subjectSnapshot?.documents else {
+                    print("❌ No subjects found.")
+                    ProgressView.shared.hideProgressView()
+                    return
                 }
+            
+                let sortedSubjectDocs = subjectDocs.sorted { $0.documentID < $1.documentID }
+            
+                for subjectDoc in sortedSubjectDocs {
                 
-                let student_ids = subjectDoc.get("student_ids") as? String ?? ""
-                let studentIdArray = student_ids.components(separatedBy: ",")
-                if studentIdArray.contains("\(UserManager.shared.session?.userId ?? 0)") {
-                    continue
-                }
-                
-                let subjectID = subjectDoc.documentID
-                let subjectName = subjectDoc.get("subject_name") as? String ?? "Unknown Subject"
-                let subjectRef = baseRef.collection("subjects").document(subjectID)
-                let groupRef = subjectRef.collection("groups").document(targetGroupID ?? "")
-                
-                let outerGroup = DispatchGroup()
-                outerGroup.enter()
-                
-                var bucket_available: Int = 0
-                var bucket_id: String = ""
-                var bucket_is_elective: Int = 0
-                var bucket_rule_max: Int = 0
-                var bucket_rule_min: Int = 0
-                var group_slots: Int = 0
-                var group_id: String = ""
-                var section_selection: String = ""
-                
-                groupRef.getDocument { (document, error) in
-                    if let document = document, document.exists {
-                        let data = document.data()
-                        bucket_available = data?["bucket_available"] as? Int ?? 0
-                        bucket_id = data?["bucket_id"] as? String ?? "0"
-                        bucket_is_elective = data?["bucket_is_elective"] as? Int ?? 0
-                        bucket_rule_max = data?["bucket_rule_max"] as? Int ?? 0
-                        bucket_rule_min = data?["bucket_rule_min"] as? Int ?? 0
-                        group_slots = data?["group_slots"] as? Int ?? 0
-                        group_id = data?["group_id"] as? String ?? "0"
-                        section_selection = data?["section_selection"] as? String ?? ""
-                    } else {
-                        print("⚠️ Group doc error for \(subjectName): \(error?.localizedDescription ?? "nil")")
-                        ProgressView.shared.hideProgressView()
+                    if let csmIdArray = self.csmIds?.components(separatedBy: ","),
+                       !csmIdArray.contains(subjectDoc.documentID) {
+                        continue
                     }
-                    outerGroup.leave()
-                }
                 
-                outerGroup.notify(queue: .main) {
-                    groupRef.collection("sections").getDocuments { sectionSnapshot, error in
-                        guard let sectionDocs = sectionSnapshot?.documents else {
-                            print("⚠️ No sections in group \(self.targetGroupID ?? "") of subject \(subjectName)")
-                            return
-                        }
-                        
-                        var allFaculty = [ChooseFaulty]()
-                        
-                        for sectionDoc in sectionDocs {
-                            let sectionID = sectionDoc.documentID
-                            let sectionName = sectionDoc.get("section_name") as? String ?? ""
-                            let totalSlots = sectionDoc.get("band_1_total_slots") as? Int ?? 0
-                            let bandOccupiedSlots = sectionDoc.get("band_1_occupied_slots") as? Int ?? 0
-                            let occupiedSlots = sectionDoc.get("occupied_slots") as? Int ?? 0
-                            let facultyName = sectionDoc.get("faculty_names") as? String ?? ""
-                            let facultyID = sectionDoc.get("faculty_ids") as? String ?? ""
-                            
-                            let key: String
-                            if bucket_available == 1 && bucket_is_elective == 0  {
-                                if group_slots > 0 {
-                                    key = "\(subjectID)_\(group_id)"
-                                }else {
-                                    key = "\(subjectID)"
-                                }
+                    let student_ids = subjectDoc.get("student_ids") as? String ?? ""
+                    let studentIdArray = student_ids.components(separatedBy: ",")
+                    if studentIdArray.contains("\(UserManager.shared.session?.userId ?? 0)") {
+                        continue
+                    }
+                
+                    let subjectID = subjectDoc.documentID
+                    let subjectName = subjectDoc.get("subject_name") as? String ?? "Unknown Subject"
+                    let subjectRef = baseRef.collection("subjects").document(subjectID)
+                    let groupRef = subjectRef.collection("groups").document(self.targetGroupID ?? "")
+                
+                    let outerGroup = DispatchGroup()
+                    outerGroup.enter()
+                
+                    var bucket_available: Int = 0
+                    var bucket_id: String = ""
+                    var bucket_is_elective: Int = 0
+                    var bucket_rule_max: Int = 0
+                    var bucket_rule_min: Int = 0
+                    var group_slots: Int = 0
+                    var group_id: String = ""
+                    var section_selection: String = ""
+                
+                    groupRef.getDocument { (document, error) in
+                        // PORT EDIT (threading): Firestore callbacks land on a BACKGROUND queue in this
+                    // app. @react-native-firebase sets `settings.dispatchQueue` to its own serial queue
+                    // on the shared FIRFirestore instance (RNFBFirestoreCommon.m), and this pod uses that
+                    // same instance. The legacy app left the default (main), so its completions could
+                    // touch UIKit directly — here that crashes with "Modifications to the layout engine
+                    // must not be performed from a background thread". Hop to main for the whole body.
+                        DispatchQueue.main.async {
+                            if let document = document, document.exists {
+                                let data = document.data()
+                                bucket_available = data?["bucket_available"] as? Int ?? 0
+                                bucket_id = data?["bucket_id"] as? String ?? "0"
+                                bucket_is_elective = data?["bucket_is_elective"] as? Int ?? 0
+                                bucket_rule_max = data?["bucket_rule_max"] as? Int ?? 0
+                                bucket_rule_min = data?["bucket_rule_min"] as? Int ?? 0
+                                group_slots = data?["group_slots"] as? Int ?? 0
+                                group_id = data?["group_id"] as? String ?? "0"
+                                section_selection = data?["section_selection"] as? String ?? ""
                             } else {
-                                key = "\(sectionID)_\(subjectID)_\(UserDefaults.standard.performanceBand ?? 1)"
+                                print("⚠️ Group doc error for \(subjectName): \(error?.localizedDescription ?? "nil")")
+                                ProgressView.shared.hideProgressView()
                             }
-                            
-                            let model = ChooseFaulty(
-                                facultyName: facultyName,
-                                facultyID: facultyID,
-                                slots: totalSlots - bandOccupiedSlots,
-                                occupiedSlots: occupiedSlots,
-                                bandOccupiedSlots: bandOccupiedSlots,
-                                sectionId: sectionID,
-                                sectionName: sectionName,
-                                redis_key: key
-                            )
-                            allFaculty.append(model)
+                            outerGroup.leave()
                         }
+                    }
+                
+                    outerGroup.notify(queue: .main) {
+                        groupRef.collection("sections").getDocuments { sectionSnapshot, error in
+                            // PORT EDIT (threading): Firestore callbacks land on a BACKGROUND queue in this
+                        // app. @react-native-firebase sets `settings.dispatchQueue` to its own serial queue
+                        // on the shared FIRFirestore instance (RNFBFirestoreCommon.m), and this pod uses that
+                        // same instance. The legacy app left the default (main), so its completions could
+                        // touch UIKit directly — here that crashes with "Modifications to the layout engine
+                        // must not be performed from a background thread". Hop to main for the whole body.
+                            DispatchQueue.main.async {
+                                guard let sectionDocs = sectionSnapshot?.documents else {
+                                    print("⚠️ No sections in group \(self.targetGroupID ?? "") of subject \(subjectName)")
+                                    return
+                                }
                         
-                        let sectionOrder = section_selection.components(separatedBy: ",")
+                                var allFaculty = [ChooseFaulty]()
+                        
+                                for sectionDoc in sectionDocs {
+                                    let sectionID = sectionDoc.documentID
+                                    let sectionName = sectionDoc.get("section_name") as? String ?? ""
+                                    let totalSlots = sectionDoc.get("band_1_total_slots") as? Int ?? 0
+                                    let bandOccupiedSlots = sectionDoc.get("band_1_occupied_slots") as? Int ?? 0
+                                    let occupiedSlots = sectionDoc.get("occupied_slots") as? Int ?? 0
+                                    let facultyName = sectionDoc.get("faculty_names") as? String ?? ""
+                                    let facultyID = sectionDoc.get("faculty_ids") as? String ?? ""
+                            
+                                    let key: String
+                                    if bucket_available == 1 && bucket_is_elective == 0  {
+                                        if group_slots > 0 {
+                                            key = "\(subjectID)_\(group_id)"
+                                        }else {
+                                            key = "\(subjectID)"
+                                        }
+                                    } else {
+                                        key = "\(sectionID)_\(subjectID)_\(UserDefaults.standard.performanceBand ?? 1)"
+                                    }
+                            
+                                    let model = ChooseFaulty(
+                                        facultyName: facultyName,
+                                        facultyID: facultyID,
+                                        slots: totalSlots - bandOccupiedSlots,
+                                        occupiedSlots: occupiedSlots,
+                                        bandOccupiedSlots: bandOccupiedSlots,
+                                        sectionId: sectionID,
+                                        sectionName: sectionName,
+                                        redis_key: key
+                                    )
+                                    allFaculty.append(model)
+                                }
+                        
+                                let sectionOrder = section_selection.components(separatedBy: ",")
 
-                        allFaculty = self.reorderFaculty(
-                            original: allFaculty,
-                            sectionOrder: sectionOrder
-                        )
+                                allFaculty = self.reorderFaculty(
+                                    original: allFaculty,
+                                    sectionOrder: sectionOrder
+                                )
                         
-                        let subjectModel = SubjectsList(
-                            subjects: subjectName,
-                            subjectId: subjectID,
-                            faulty: allFaculty,
-                            isexpend: false,
-                            isEntrolled: false,
-                            bucket_available: bucket_available,
-                            bucket_id: bucket_id,
-                            bucket_is_elective: bucket_is_elective,
-                            bucket_rule_max: bucket_rule_max,
-                            bucket_rule_min: bucket_rule_min,
-                            section_selection: section_selection
-                        )
+                                let subjectModel = SubjectsList(
+                                    subjects: subjectName,
+                                    subjectId: subjectID,
+                                    faulty: allFaculty,
+                                    isexpend: false,
+                                    isEntrolled: false,
+                                    bucket_available: bucket_available,
+                                    bucket_id: bucket_id,
+                                    bucket_is_elective: bucket_is_elective,
+                                    bucket_rule_max: bucket_rule_max,
+                                    bucket_rule_min: bucket_rule_min,
+                                    section_selection: section_selection
+                                )
                         
-                        self.subjectsList.append(subjectModel)
-                        self.getAllData()
-                        self.startTimer()
+                                self.subjectsList.append(subjectModel)
+                                self.getAllData()
+                                self.startTimer()
+                            }
+                        }
                     }
                 }
             }
@@ -684,8 +759,8 @@ class CourseRegChooseFaultyVC: UIViewController {
             case .success(_):
                 let dic = response.result.value as? NSDictionary
                 if dic != nil{
-                    if dic!["statusCode"] as! Int == 200{
-                        let getModel = try? JSONDecoder().decode(CRCacheData.self, from: response.data!)
+                    if (dic?["statusCode"] as? Int) == 200 {
+                        let getModel = response.data.flatMap { try? JSONDecoder().decode(CRCacheData.self, from: $0) }
                         
 //                        subjectsList.sort {
 //                            (Int($0.subjectId ?? "") ?? 0) < (Int($1.subjectId ?? "") ?? 0)
@@ -741,7 +816,7 @@ class CourseRegChooseFaultyVC: UIViewController {
                 break
             case .failure(_):
                 let error = response.result.error as NSError?
-                print("error"+(error?.localizedDescription)!)
+                print("error " + (error?.localizedDescription ?? "unknown"))
                 ProgressView.shared.hideProgressView()
                 ShowAlertMessage(ErrorMessage:error?.localizedDescription ?? kSomethingWentWrong, title:kError, view:self)
                 break
@@ -1436,11 +1511,18 @@ class CourseRegChooseFaultyVC: UIViewController {
             
             return nil
         }) { (_, error) in
-            if let error = error {
-                print("❌ Transaction failed: \(error.localizedDescription)")
-                ProgressView.shared.hideProgressView()
-                Utils.sharedInstance.showToast("\(error.localizedDescription)")
-            } else {
+            // PORT EDIT (threading): Firestore callbacks land on a BACKGROUND queue in this
+            // app. @react-native-firebase sets `settings.dispatchQueue` to its own serial queue
+            // on the shared FIRFirestore instance (RNFBFirestoreCommon.m), and this pod uses that
+            // same instance. The legacy app left the default (main), so its completions could
+            // touch UIKit directly — here that crashes with "Modifications to the layout engine
+            // must not be performed from a background thread". Hop to main for the whole body.
+            DispatchQueue.main.async {
+                if let error = error {
+                    print("❌ Transaction failed: \(error.localizedDescription)")
+                    self.endSubmitting()
+                    Utils.sharedInstance.showToast("\(error.localizedDescription)")
+                } else {
                 print("✅ Successfully registered student in a single transaction.")
                 ProgressView.shared.hideProgressView()
 //                Utils.sharedInstance.showToast("Successfully updated.")
@@ -1456,9 +1538,7 @@ class CourseRegChooseFaultyVC: UIViewController {
                     if self.courseRegistrationData?.individually_reopened == 1 {
                         self.callAPIForIndividuallyOpened()
                     }else {
-                        self.configureGif()
-                        self.ContainerView.addSubview(self.view_success)
-                        self.view.addSubview(self.ContainerView)
+                        self.showSuccessOverlay()
                     }
                 }else{
                     
@@ -1470,6 +1550,7 @@ class CourseRegChooseFaultyVC: UIViewController {
                     
                 }
                 
+                }
             }
         }
     }
@@ -1490,7 +1571,11 @@ class CourseRegChooseFaultyVC: UIViewController {
     }
     
     @IBAction func bsubmit(_ sender: Any) {
-        
+
+        // Ignore taps while a submit is already in flight — see `isSubmitting`.
+        guard !isSubmitting else { return }
+        beginSubmitting()
+
         subjectsList1 = subjectsList
         
         subjectsList = subjectsList.filter { subject in
@@ -1594,8 +1679,8 @@ class CourseRegChooseFaultyVC: UIViewController {
             case .success(_):
                 let dic = response.result.value as? NSDictionary
                 if dic != nil{
-                    if dic!["statusCode"] as! Int == 200{
-                        let getModel = try? JSONDecoder().decode(CRUpdate.self, from: response.data!)
+                    if (dic?["statusCode"] as? Int) == 200 {
+                        let getModel = response.data.flatMap { try? JSONDecoder().decode(CRUpdate.self, from: $0) }
                         
                         
                         ProgressView.shared.showProgressView()
@@ -1646,28 +1731,71 @@ class CourseRegChooseFaultyVC: UIViewController {
                             self.tableView.layoutIfNeeded()
                             self.tableView_height.constant = self.tableView.contentSize.height
                             
+                            self.endSubmitting()
                             ShowAlertMessage(ErrorMessage: "The selected faculty slots are full.Please select another option.", title:kError, view:self)
                             
                         }
                         
                         
                     }else{
-                        ProgressView.shared.hideProgressView()
+                        // Slot claim rejected — nothing was committed, so let them retry.
+                        self.endSubmitting()
                     }
+                } else {
+                    // Unparseable body: same as above, nothing was committed.
+                    self.endSubmitting()
                 }
                 
                 break
             case .failure(_):
                 let error = response.result.error as NSError?
-                print("error"+(error?.localizedDescription)!)
-                ProgressView.shared.hideProgressView()
+                print("error " + (error?.localizedDescription ?? "unknown"))
+                self.endSubmitting()
                 ShowAlertMessage(ErrorMessage:error?.localizedDescription ?? kSomethingWentWrong, title:kError, view:self)
                 break
             }
         }
     }
     
+    /// Shows the enrolment success overlay (the CRSuccess GIF + "view timetable" panel).
+    ///
+    /// Factored out of the two places that used to inline it so EVERY completed-enrolment
+    /// path ends here — see callAPIForIndividuallyOpened.
+    func showSuccessOverlay() {
+        DispatchQueue.main.async {
+            // Enrolment is committed. Drop the loader but deliberately do NOT release
+            // `isSubmitting`: from here the only way out is closing the overlay, and a
+            // re-enabled Submit behind it would let a stray tap enrol a second time.
+            ProgressView.shared.hideProgressView()
+            self.configureGif()
+            self.ContainerView.addSubview(self.view_success)
+            self.view.addSubview(self.ContainerView)
+        }
+    }
+
+    /// Migrates an individually-reopened student back into RDS after they enrol.
+    ///
+    /// ⚠️ NEVER BLOCKS THE STUDENT. By the time this runs the Firestore transaction has
+    /// already committed — they ARE enrolled, and their seats are taken. This call is
+    /// backend housekeeping, so whatever it returns (non-200, unparseable body, network
+    /// failure) the flow still shows the success overlay and lets them out.
+    ///
+    /// The legacy version only continued on `status == 200`; every other outcome left the
+    /// student on a dead screen with no success UI and no way forward, despite a
+    /// successful enrolment. Failures are logged for the backend rather than shown,
+    /// because there is nothing the student can do about them.
     func callAPIForIndividuallyOpened() {
+        // WebServices bails BEFORE invoking the completion handler when offline (see its
+        // `failOffline`), so without this the student would be stranded on a dead screen
+        // exactly as in the non-200 case — enrolled, with no way forward. Short-circuit
+        // to the same continue-anyway path.
+        guard WebServices.shared.isNetworkReachable() else {
+            print("⚠️ migrate_reopened_student_to_rds skipped: offline "
+                  + "— enrolment already committed, continuing.")
+            showSuccessOverlay()
+            return
+        }
+
         ProgressView.shared.showProgressView()
         let perams = [
             "function_name": "migrate_reopened_student_to_rds",
@@ -1677,34 +1805,30 @@ class CourseRegChooseFaultyVC: UIViewController {
             "semester_id": "\(UserManager.shared.session?.semesterId ?? 0)",
             "env": APIs.lamdaBaseURL
         ] as [String : Any]
-  
-        WebServices.shared.apiPostJSONEncoding(serviceName:APIs.updateCourseRegistrationForIndividuallyOpened, parameters:perams) { (response) in
-            switch(response.result) {
-            case .success(_):
-                print("Response :: \n \(response.result.value!)")
+
+        WebServices.shared.apiPostJSONEncoding(serviceName:APIs.updateCourseRegistrationForIndividuallyOpened, parameters:perams) { [weak self] (response) in
+            ProgressView.shared.hideProgressView()
+
+            switch response.result {
+            case .success:
                 let dic = response.result.value as? NSDictionary
-                if dic != nil{
-                    ProgressView.shared.hideProgressView()
-                    if dic!["status"] as! Int == 200{
-        
-                        DispatchQueue.main.async {
-                            self.configureGif()
-                            self.ContainerView.addSubview(self.view_success)
-                            self.view.addSubview(self.ContainerView)
-                        }
-                    }
-                }else{
-                    ProgressView.shared.hideProgressView()
-                    ShowAlertMessage(ErrorMessage:kSomethingWentWrong, title:kError, view:self.navigationController!)
+                // Accepts BOTH spellings: the two sibling Lambdas answer with `statusCode`,
+                // only this one was coded against `status`.
+                let statusValue = (dic?["status"] as? Int) ?? (dic?["statusCode"] as? Int)
+                if statusValue != 200 {
+                    print("⚠️ migrate_reopened_student_to_rds returned \(String(describing: statusValue)) "
+                          + "— enrolment already committed, continuing. Body: "
+                          + "\(String(describing: response.result.value))")
                 }
-                ProgressView.shared.hideProgressView()
-                break
-            case .failure(_):
-                ProgressView.shared.hideProgressView()
+            case .failure:
                 let error = response.result.error as NSError?
-                print("error"+(error?.localizedDescription)!)
-                break
+                print("⚠️ migrate_reopened_student_to_rds failed: "
+                      + (error?.localizedDescription ?? "unknown")
+                      + " — enrolment already committed, continuing.")
             }
+
+            // Every path continues.
+            self?.showSuccessOverlay()
         }
     }
     

@@ -48,6 +48,12 @@ open class ProgressView {
             // Reuse an existing window rather than stacking a second one.
             let window = overlayWindow ?? UIWindow(windowScene: scene)
             overlayWindow = window
+            // Give the window a real frame BEFORE anything is measured against it. A
+            // freshly created, still-hidden window can report zero bounds, which sized the
+            // dimming container to nothing — so it neither dimmed nor, more importantly,
+            // swallowed touches, leaving the button underneath tappable while a request
+            // was in flight.
+            window.frame = scene.coordinateSpace.bounds
             window.windowLevel = .alert
             window.backgroundColor = .clear
             // Blocks interaction while a request is in flight — matching the legacy
@@ -59,7 +65,16 @@ open class ProgressView {
                 window.rootViewController = host
             }
 
+            // Un-hide BEFORE measuring: the root view only takes the window's size once
+            // the window is part of the scene.
+            //
+            // NOT makeKeyAndVisible — taking key status away from the app window would
+            // dismiss the keyboard and break first-responder state on the screen below.
+            window.isHidden = false
+
             guard let host = window.rootViewController?.view else { return }
+            host.frame = window.bounds
+            host.layoutIfNeeded()
 
             containerView.removeFromSuperview()
             containerView.frame = host.bounds
@@ -85,10 +100,6 @@ open class ProgressView {
             progressView.addSubview(activityIndicator)
             containerView.addSubview(progressView)
             host.addSubview(containerView)
-
-            // NOT makeKeyAndVisible — taking key status away from the app window would
-            // dismiss the keyboard and break first-responder state on the screen below.
-            window.isHidden = false
 
             activityIndicator.startAnimating()
         }

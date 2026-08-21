@@ -5,16 +5,21 @@ import android.content.Context;
 
 import androidx.annotation.NonNull;
 
+import com.facebook.react.bridge.LifecycleEventListener;
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReactContextBaseJavaModule;
 import com.facebook.react.bridge.ReactMethod;
 import com.facebook.react.bridge.ReadableMap;
 import com.facebook.react.bridge.ReadableType;
+import com.facebook.react.modules.core.DeviceEventManagerModule;
 
 import com.edwisely.coursereg.api.CourseRegModule;
 
 import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * React Native bridge for Course Registration.
@@ -30,10 +35,99 @@ import org.json.JSONObject;
  *
  * Compiled against React Native via {@code compileOnly} — RN is provided by the host app at runtime.
  */
-public class CourseRegReactModule extends ReactContextBaseJavaModule {
+public class CourseRegReactModule extends ReactContextBaseJavaModule
+        implements LifecycleEventListener {
+
+    /** Must match the iOS event name and CLOSED_EVENT in courseRegistrationNative.ts. */
+    private static final String CLOSED_EVENT = "courseRegistrationClosed";
+
+    /** True between {@link #open} and the host activity coming back to the foreground. */
+    private boolean flowOpen = false;
+
+    /**
+     * Promises handed out by {@link #whenClosed}, resolved when the flow ends.
+     *
+     * A promise alongside the event because an event can be dropped silently — on iOS if
+     * JS's addListener was routed to a different module instance, here if the JS listener
+     * is torn down mid-flow. A promise is resolved by the bridge that created it.
+     */
+    private final List<Promise> closePromises = new ArrayList<>();
 
     public CourseRegReactModule(ReactApplicationContext reactContext) {
         super(reactContext);
+        reactContext.addLifecycleEventListener(this);
+    }
+
+    // ── "flow dismissed" event ───────────────────────────────────────────────────
+    //
+    // iOS emits this from the dismiss completion of its presented navigation controller.
+    // Android has no equivalent callback: the flow is a separate ACTIVITY, started with
+    // startActivity and given no result. What we do get is the RN host activity resuming
+    // once that activity finishes — which is exactly the moment JS needs to refetch,
+    // because the student may have just enrolled (a Firestore write the JS side cannot
+    // otherwise observe).
+    //
+    // Gated on `flowOpen` so an ordinary app-switch resume — backgrounding the dashboard
+    // and coming back — does not fire a spurious refresh.
+
+    @Override
+    public void onHostResume() {
+        if (!flowOpen) return;
+        flowOpen = false;
+        // Promise first: it is the path that cannot be silently dropped.
+        flushClosePromises();
+        emitClosed();
+    }
+
+    /** Resolves once the flow ends. JS calls this straight after {@link #open}. */
+    @ReactMethod
+    public void whenClosed(Promise promise) {
+        closePromises.add(promise);
+    }
+
+    private void flushClosePromises() {
+        List<Promise> pending = new ArrayList<>(closePromises);
+        closePromises.clear();
+        for (Promise p : pending) {
+            // Resolve, never reject: the caller only uses this to trigger a refetch, and a
+            // rejection would surface as an error the student cannot act on.
+            p.resolve(null);
+        }
+    }
+
+    @Override
+    public void onHostPause() {
+        // no-op: the flow starting is what pauses us, and `flowOpen` already records that.
+    }
+
+    @Override
+    public void onHostDestroy() {
+        flowOpen = false;
+        // Don't leave JS awaiting a promise that can never settle.
+        flushClosePromises();
+    }
+
+    private void emitClosed() {
+        ReactApplicationContext ctx = getReactApplicationContext();
+        // The JS side can be gone during teardown; emitting then throws.
+        if (!ctx.hasActiveReactInstance()) return;
+        ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
+                .emit(CLOSED_EVENT, null);
+    }
+
+    /**
+     * Required by NativeEventEmitter on Android — RN warns ("new NativeEventEmitter()
+     * requires a non-null argument" / missing addListener) without them. The actual
+     * subscription bookkeeping is done by RN itself, so these are intentionally empty.
+     */
+    @ReactMethod
+    public void addListener(String eventName) {
+        // no-op
+    }
+
+    @ReactMethod
+    public void removeListeners(Integer count) {
+        // no-op
     }
 
     @NonNull
@@ -132,6 +226,8 @@ public class CourseRegReactModule extends ReactContextBaseJavaModule {
             Activity current = getCurrentActivity();
             Context ctx = current != null ? current : getReactApplicationContext();
             CourseRegModule.open(ctx, reg.toString());
+            // Arm the close detector — see onHostResume.
+            flowOpen = true;
             promise.resolve(null);
         } catch (Exception e) {
             promise.reject("E_OPEN", e);

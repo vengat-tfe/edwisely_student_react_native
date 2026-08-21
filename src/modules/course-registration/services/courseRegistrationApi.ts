@@ -97,6 +97,23 @@ export const mapCourseRegistrationWindow = (
 /** The `stats` section is a keyed object; the registration payload is one of its keys. */
 type RawStatsSection = Record<string, unknown>;
 
+/** Key carrying the registration payload — exported so the dashboard, which already
+ *  fetches this section, can pull the same field without duplicating the string. */
+export const COURSE_REGISTRATION_STATS_KEY = CR_WINDOW_KEY;
+
+/**
+ * Maps the raw `stats.course_registration` value, whatever it is, to a window or null.
+ *
+ * Exported so the DASHBOARD can map it from its own stats response: that module already
+ * fetches this exact endpoint for Quick stats, and having this module fetch it again was
+ * a duplicate request on every home load.
+ */
+export const readCourseRegistrationWindow = (raw: unknown): CourseRegistrationWindow | null => {
+  if (!raw || typeof raw !== 'object') return null;
+  if (__DEV__) logger.info('[course-registration] window payload', raw);
+  return mapCourseRegistrationWindow(raw as RawCourseRegistrationData);
+};
+
 export const courseRegistrationApi = {
   /**
    * The registration window for the logged-in student, or `null` when this college has

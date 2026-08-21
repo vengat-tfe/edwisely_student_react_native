@@ -81,6 +81,12 @@ import Foundation
 
     // MARK: - Lifecycle
 
+    /// The Firestore cohort key EVERY path in this feature is built from:
+    /// `{collegeId}_{academicYearId}_{semesterId}`. Exposed so the value can be logged
+    /// and compared against what the ported screens compute for themselves — they build
+    /// the same string inline from the UserDefaults mirrors.
+    @objc public var academicIdKey: String { "\(collegeId)_\(academicYearId)_\(semesterId)" }
+
     /// True once RN has pushed a usable session. The bridge refuses to present any
     /// screen before this flips — otherwise every Firestore path would be built from
     /// zeros and the student would see an empty, confusing flow rather than an error.
@@ -120,6 +126,19 @@ import Foundation
         defaults.setValue(self.performanceBand, forKey: "Usr_performanceBand") // Int
         defaults.setValue(academicYearId, forKey: "Usr_academicYearID") // Int
         defaults.setValue(divisionId, forKey: "Usr_divisionID")        // Int
+
+        #if DEBUG
+        print("""
+        [course-registration] CRSession configured
+          academicId  : \(academicIdKey)   (collegeId_academicYearId_semesterId)
+          collegeId   : \(collegeId)
+          academicYear: \(academicYearId)
+          semesterId  : \(semesterId)
+          divisionId  : \(divisionId)      -> .../divisions/\(divisionId)/groups
+          band        : \(self.performanceBand)
+          userId      : \(userId)
+        """)
+        #endif
     }
 
     /// Called from the RN logout path so no student identity survives into the next
