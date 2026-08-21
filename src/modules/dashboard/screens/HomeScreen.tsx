@@ -427,7 +427,9 @@ export const HomeScreen = (): JSX.Element => {
     const activityType = a.featureId;
     if (activityId == null || activityType == null || isFacPlanned(a)) return;
     if (!ensureOnline()) return;
-    const { dueISO, bucketHint } = planDeadline(target);
+    // `endTime` is the raw activity end ("YYYY-MM-DD HH:MM:SS"); a target deadline never goes
+    // past it (the wall's + button behaves the same).
+    const { dueISO, bucketHint } = planDeadline(target, a.endTime);
     void withLoader('Adding…', () =>
       plannerApi.insertTask({
         title: a.title.slice(0, 250),
@@ -1363,6 +1365,8 @@ const FacultyCard = ({
       </View>
       {canPlan && picking && !added ? (
         <DeadlineChooser
+          // A target deadline can't be later than the activity's own close time.
+          maxEnd={a.endTime}
           onPick={(d) => {
             onAdd?.(a, d);
             setPicking(false);

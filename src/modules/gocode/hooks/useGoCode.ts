@@ -7,11 +7,13 @@ import { AppState } from 'react-native';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 
 import { isOfflineError, normalizeError } from '@core/api';
+import { env } from '@core/config/env';
 import { t } from '@core/i18n';
 import { showAlert } from '@core/utils';
 import { useAppDispatch } from '@store/hooks';
 
 import { gocodeApi } from '../services/gocodeApi';
+import { runCodeAndAwaitResult } from '../services/judge0Execution';
 import { fakeGoCode } from '../services/fakeData';
 import { setRunResult, setSubmitResult } from '../store/slice';
 import { SUBMISSION_TYPE } from '../constants';
@@ -86,6 +88,19 @@ export const useRecentActivities = (): UseQueryResult<RecentActivitiesData, Erro
 export const useOverallLeaderboard = (): UseQueryResult<LeaderboardData, Error> =>
   useQuery({ queryKey: gocodeKeys.leaderboard(), queryFn: gocodeApi.getOverallLeaderboard });
 
+/**
+ * ⚠️ DEPLOY GATE — judge0 execution is STAGING-ONLY until the Flask blueprint ships to prod.
+ *
+ * `POST /goCode/judge0/submitCode` lives on the Flask `production` branch, which serves the
+ * STAGING environment; it is NOT on `master_production` (= real prod), where GoCode still runs
+ * on the Sphere Engine lambda — see GOCODE_JUDGE0_HANDOFF.md §0 "Deploy-ordering risk" and §7.
+ * Sending a production build down the judge0 path before then would 404 every Run and Submit.
+ *
+ * When the blueprint lands on `master_production`, delete this constant and call
+ * `runCodeAndAwaitResult` unconditionally — the Sphere Engine path is the rollback.
+ */
+const JUDGE0_EXECUTION = env.appEnv !== 'production';
+
 /** Run (type 1) caches result only; Submit (type 2) records progress everywhere. */
 export const useSubmitQuestion = (categoryLevelId: number, questionId: number) => {
   const queryClient = useQueryClient();
@@ -106,7 +121,8 @@ export const useSubmitQuestion = (categoryLevelId: number, questionId: number) =
     return () => sub.remove();
   }, []);
   return useMutation({
-    mutationFn: (body: SubmitGoCodeBody) => gocodeApi.submitQuestion(body),
+    mutationFn: (body: SubmitGoCodeBody) =>
+      JUDGE0_EXECUTION ? runCodeAndAwaitResult(body) : gocodeApi.submitQuestion(body),
     // GC_022 — own the message for no-response failures (timeout/network) so an app
     // suspension can be told apart from a real outage. Other kinds (server 5xx, validation)
     // are NOT silenced and still flow through the global error popup.

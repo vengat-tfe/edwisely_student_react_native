@@ -14,7 +14,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from 'react';
-import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -342,7 +342,7 @@ export const ProfileScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const attendanceOn = useFeature('attendance');
-  const { data, isFetching } = useProfile();
+  const { data, isFetching, refetch } = useProfile();
   const { data: allLangs } = useAllLanguages();
   const languageOptions = useMemo<string[]>(
     () => (allLangs ?? []).map((l: { id: number; name: string }) => l.name),
@@ -1040,19 +1040,34 @@ export const ProfileScreen = (): JSX.Element => {
   const D = editing && draft ? draft : P;
   const id = P.identity;
   const ac = P.academics;
+  // Two semesters per academic year (standard convention) — web derives the
+  // displayed "Nth Year" the same way, since `academic_year` is often null.
+  const ordinal = (n: number): string => {
+    const rem = n % 100;
+    if (rem >= 11 && rem <= 13) return `${n}th`;
+    switch (n % 10) {
+      case 1:
+        return `${n}st`;
+      case 2:
+        return `${n}nd`;
+      case 3:
+        return `${n}rd`;
+      default:
+        return `${n}th`;
+    }
+  };
+  const yearLabel = id.semester ? `${ordinal(Math.ceil(id.semester / 2))} Year` : null;
   const heroStats = [
     { v: ac.cgpa ? String(ac.cgpa) : '—', l: 'CGPA' },
     { v: ac.points != null ? String(ac.points) : '—', l: 'Points' },
-    // Attendance stat only when the feature is enabled (runtime + brand gate).
-    ...(attendanceOn
-      ? [
-          {
-            v: P.attendance && P.attendance.overall != null ? P.attendance.overall + '%' : '—',
-            l: 'Attend',
-          },
-        ]
-      : []),
-    { v: ac.creditsEarned ? String(ac.creditsEarned) : '—', l: 'Credits' },
+    // Third tile matches web: Attendance when the feature is enabled (runtime + brand
+    // gate), else Credits as a fallback for brands that don't track attendance.
+    attendanceOn
+      ? {
+          v: P.attendance && P.attendance.overall != null ? P.attendance.overall + '%' : '—',
+          l: 'Attend',
+        }
+      : { v: ac.creditsEarned ? String(ac.creditsEarned) : '—', l: 'Credits' },
   ];
 
   return (
@@ -1146,7 +1161,9 @@ export const ProfileScreen = (): JSX.Element => {
             <View style={styles.heroPills}>
               <View style={styles.heroPill}>
                 <Text style={styles.heroPillText}>
-                  Sem {id.semester || '—'} · Sec {id.section}
+                  {[yearLabel, id.semester ? `${ordinal(id.semester)} Sem` : null, id.section]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </Text>
               </View>
               <View style={styles.heroPill}>
@@ -1202,6 +1219,13 @@ export const ProfileScreen = (): JSX.Element => {
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
         bottomOffset={24}
+        refreshControl={
+          // Disabled while editing so a pull doesn't refetch over an in-progress draft.
+          <RefreshControl
+            refreshing={!editing && isFetching}
+            onRefresh={editing ? undefined : refetch}
+          />
+        }
       >
         <AnchorContext.Provider value={anchorRegistry}>
           <View ref={scrollBodyRef} style={styles.body}>
@@ -1781,6 +1805,7 @@ const BasicTab = ({
               <Text style={styles.guardianMeta}>
                 {g.occupation ? `${g.rel} · ${g.occupation}` : g.rel}
               </Text>
+              {g.phone ? <Text style={styles.guardianMeta}>+91 {g.phone}</Text> : null}
               {g.email ? <Text style={styles.guardianMeta}>{g.email}</Text> : null}
             </View>
             {g.phone ? (
@@ -3362,7 +3387,7 @@ const styles = StyleSheet.create({
     borderBottomColor: T.lineSoft,
   },
   guardianName: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: T.ink },
-  guardianMeta: { fontSize: 11, color: T.mutedSoft, fontFamily: FONTS.mono, marginTop: 2 },
+  guardianMeta: { fontSize: 11, color: T.ink, fontFamily: FONTS.mono, marginTop: 2 },
   rowWrap: { flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' },
   callBtn: {
     width: 32,

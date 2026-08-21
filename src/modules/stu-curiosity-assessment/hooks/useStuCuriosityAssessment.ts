@@ -63,10 +63,18 @@ export const useGradeQuestion = () =>
 
 /** Real call — POST /submitCuriosity. Ends the attempt (Submit assessment button
  *  AND End → "Yes, submit" both funnel through the Assessment screen's shared
- *  `finish()`). */
+ *  `finish()`).
+ *
+ *  `silentKinds: ['forbidden']` — a 403 here means the faculty REMOVED this student
+ *  mid-attempt. The screen handles that itself: it leaves the assessment and toasts the
+ *  reason (same as the realtime `exam.student_removed` path), so the global popup would be a
+ *  second, blunter copy of the same sentence ("Something went wrong. You are not assigned to
+ *  this assessment."). Every OTHER failure still raises the popup, because a genuine
+ *  network/server error must not swallow a submit. */
 export const useSubmitCuriosity = () =>
   useMutation<CuriositySubmitResult, ApiError, { id: number; reason: CuriositySubmitReason }>({
     mutationFn: (input) => stuCuriosityAssessmentApi.submitCuriosity(input.id, input.reason),
+    meta: { silentKinds: ['forbidden'] },
   });
 
 /** Real call — GET /getCuriosityResults. `retry: false` + `silent`: a 409
