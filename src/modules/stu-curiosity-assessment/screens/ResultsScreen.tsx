@@ -199,13 +199,15 @@ export const ResultsScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Route>();
   const insets = useSafeAreaInsets();
-  const { data: results, isError, error } = useCuriosityResults(params.assessmentId);
+  const { data: results, isError, error, refetch } = useCuriosityResults(params.assessmentId);
 
   const [tab, setTab] = useState<Tab>('overview');
   // `undefined` = untouched (see showcaseOpenId/listOpenId below); `null` = explicitly all-closed.
   const [openId, setOpenId] = useState<number | null | undefined>(undefined);
   const [reading, setReading] = useState(false);
   const redirectedRef = useRef(false);
+  // All three tabs render inside this one ScrollView, so a tab switch has to reset its offset.
+  const scrollRef = useRef<ScrollView | null>(null);
 
   // 409 "Results are available after you submit." — block the screen and leave
   // the whole assessment flow instead of the global error popup (same pattern
@@ -260,6 +262,15 @@ export const ResultsScreen = (): JSX.Element => {
       : 0;
   const neverAskedTopic = ta?.unexplored_topics.find((t) => t.class_asked_count === 0);
   const UNTOUCHED_PREVIEW = 4;
+  // Switch panels from the top. All three tabs share one ScrollView, so without the reset a
+  // switch made from far down a long panel lands mid-way through the next one — which, for a
+  // link like "+51 more", reads as "nothing happened".
+  const selectTab = (id: Tab): void => {
+    setTab(id);
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  };
+  /** Open Topics, whose "Not explored" section lists every untouched topic. */
+  const goToTopics = (): void => selectTab('topics');
   const tabs: [Tab, string][] = [
     ['overview', 'Overview'],
     ['questions', `Questions · ${asked}`],
@@ -333,7 +344,7 @@ export const ResultsScreen = (): JSX.Element => {
             ) : null}
             <Touchable
               accessibilityLabel="View topic coverage"
-              onPress={() => setTab('topics')}
+              onPress={goToTopics}
               style={styles.heroBadge}
             >
               <Icon.target size={12} color="#fff" />
@@ -349,7 +360,7 @@ export const ResultsScreen = (): JSX.Element => {
         {tabs.map(([id, label]) => (
           <Touchable
             key={id}
-            onPress={() => setTab(id)}
+            onPress={() => selectTab(id)}
             style={[styles.tabBtn, tab === id && styles.tabBtnActive]}
           >
             <Text style={[styles.tabLabel, tab === id && styles.tabLabelActive]}>{label}</Text>
@@ -358,7 +369,11 @@ export const ResultsScreen = (): JSX.Element => {
       </View>
       <View style={styles.tabsDivider} />
 
-      <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        ref={scrollRef}
+        contentContainerStyle={styles.body}
+        showsVerticalScrollIndicator={false}
+      >
         {tab === 'overview' ? (
           <View style={{ gap: 14 }}>
             {bestQ ? (
@@ -419,7 +434,7 @@ export const ResultsScreen = (): JSX.Element => {
                   <View style={{ flex: 1 }} />
                   <Touchable
                     accessibilityLabel="See all topics"
-                    onPress={() => setTab('topics')}
+                    onPress={goToTopics}
                     style={styles.seeAllBtn}
                   >
                     <Text style={styles.seeAllText}>See all</Text>
@@ -454,10 +469,24 @@ export const ResultsScreen = (): JSX.Element => {
                             .slice(0, UNTOUCHED_PREVIEW)
                             .map((t) => t.topic_name)
                             .join(', ')}
-                          {ta.unexplored_topics.length > UNTOUCHED_PREVIEW
-                            ? ` +${ta.unexplored_topics.length - UNTOUCHED_PREVIEW} more`
-                            : ''}
                         </Text>
+                        {/* The overflow count reads as a link, so it behaves like one: it opens
+                            the Topics tab, whose "Not explored" section lists all of them. It was
+                            plain bold text before — tapping it did nothing. */}
+                        {ta.unexplored_topics.length > UNTOUCHED_PREVIEW ? (
+                          <Text
+                            accessibilityRole="link"
+                            accessibilityLabel={`Show all ${ta.unexplored_topics.length} untouched topics`}
+                            onPress={goToTopics}
+                            // Keeps RN's default press highlight: an inline link can't be a
+                            // `Touchable` (a View isn't inline inside a Text), so that highlight
+                            // is the only press feedback available here.
+                            style={styles.topicCoverLink}
+                          >
+                            {' '}
+                            +{ta.unexplored_topics.length - UNTOUCHED_PREVIEW} more
+                          </Text>
+                        ) : null}
                         .
                       </>
                     ) : null}
@@ -622,7 +651,8 @@ export const ResultsScreen = (): JSX.Element => {
             <Icon.x size={16} color={T.muted} />
           </Touchable>
         </View>
-        <PdfReading url={results.reading_url} />
+        {/* Retry refetches the results too — its `reading_url` is presigned and can expire. */}
+        <PdfReading url={results.reading_url} onRetry={() => void refetch()} />
       </ReadingDrawer>
     </View>
   );
@@ -736,6 +766,8 @@ const styles = StyleSheet.create({
   topicCoverRingText: { fontFamily: FONTS.monoBold, fontSize: 12, color: PRIMARY.ink },
   topicCoverText: { flex: 1, fontSize: 12.5, color: T.muted, lineHeight: 19 },
   topicCoverBold: { fontFamily: FONTS.sansBold, color: T.ink },
+  // "+N more" — the accent colour is what tells the student it's tappable (it opens Topics).
+  topicCoverLink: { fontFamily: FONTS.sansBold, color: PRIMARY.solid },
   topicDeltaGrid: { flexDirection: 'row', gap: 10 },
   topicDeltaCard: { flex: 1, borderColor: 'transparent' },
   topicDeltaName: {

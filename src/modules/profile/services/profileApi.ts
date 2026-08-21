@@ -293,8 +293,9 @@ export const profileApi = {
           sp?.college?.college_full_name ?? sp?.college?.college_short_name,
           BASE.identity.school,
         ),
-        // section/batch/status are now top-level getProfile fields.
-        section: pick(sp?.section, pick(add.section, BASE.identity.section)),
+        // additional_details.section is the source web reads — the top-level field can
+        // lag behind it (e.g. "Edwisely-SectionA" vs the current "Edwisely-S").
+        section: pick(add.section, pick(sp?.section, BASE.identity.section)),
         batch: pick(sp?.batch, BASE.identity.batch),
         mode: pick(sp?.mode, BASE.identity.mode), // hidden in UI until backend provides it
         status:

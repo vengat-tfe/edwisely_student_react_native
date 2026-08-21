@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { BackHandler, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import Pdf from 'react-native-pdf';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Skeleton, Touchable } from '@core/components';
 import { showToast } from '@core/utils';
@@ -34,6 +35,7 @@ export const DocPreview = ({
   file: string | null;
   onClose: () => void;
 }): JSX.Element | null => {
+  const insets = useSafeAreaInsets();
   const [loading, setLoading] = useState(true);
   const [slow, setSlow] = useState(false);
   const [localUri, setLocalUri] = useState<string | null>(null);
@@ -223,7 +225,7 @@ export const DocPreview = ({
             ) : null}
           </View>
 
-          <View style={styles.actions}>
+          <View style={[styles.actions, { paddingBottom: insets.bottom + 14 }]}>
             <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.closeBtn}>
               <Text style={styles.closeText}>Close</Text>
             </Touchable>
@@ -337,7 +339,7 @@ const styles = StyleSheet.create({
   loading: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
   slowOverlay: { backgroundColor: '#fff', gap: 10, paddingHorizontal: 24 },
   pageText: { fontSize: 12.5, color: T.muted, textAlign: 'center', lineHeight: 19 },
-  actions: { flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingBottom: 14 },
+  actions: { flexDirection: 'row', gap: 8, paddingHorizontal: 14 },
   closeBtn: {
     flex: 1,
     height: 42,

@@ -15,7 +15,7 @@ import { Icon } from '../components/icons';
 import { codingAssessmentKeys, useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
 import { codingAssessmentApi } from '../services/codingAssessmentApi';
 import { initSession } from '../store/slice';
-import { T, FONTS, diffColor, formatDurationMin } from '../theme';
+import { T, FONTS, formatDurationMin } from '../theme';
 import type { CodingAssessmentStackParamList, CodingTest, Language, Problem } from '../types';
 import type { PreFlightFailure } from 'react-native-exam-guard';
 import { requestExamAdmin, runPreFlightCheck } from 'react-native-exam-guard';
@@ -96,12 +96,13 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
 
   const handleStart = async () => {
     if (!agreed) return;
-    // Re-fetch the problem set right now rather than trusting whatever Instructions
-    // loaded earlier (the student may have sat on this screen a while) — this is the
-    // Test screen's actual source of truth, so it must be current at the moment of
-    // starting. getTestDetails is deliberately NOT re-hit here (see getTestProblems).
+    // FIRST load of the problem set — Instructions deliberately doesn't fetch it, because
+    // getTestProblems opens the test server-side and counts an attempt (see
+    // codingAssessmentApi.detail). Doing it here means an attempt is only spent once the
+    // student actually commits to starting. The result is seeded into the detail query's
+    // cache, which is what the Test screen reads.
     setLoadingProblems(true);
-    let problems = test.problems;
+    let problems: Problem[];
     try {
       problems = await codingAssessmentApi.getTestProblems(id);
       qc.setQueryData<CodingTest>(codingAssessmentKeys.detail(id), (old: CodingTest | undefined) =>
@@ -161,18 +162,49 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     requestExamAdmin();
   };
 
-  const STATS = [
-    { icon: 'code', label: t('codingAssessment.problems'), value: String(test.problems.length) },
-    { icon: 'target', label: t('codingAssessment.totalMarks'), value: String(test.totalMarks) },
+  // `problems` is intentionally empty here (fetching it would count an attempt — see
+  // codingAssessmentApi.detail), so the count comes from the details payload's own
+  // `no_of_questions` via totalProblems.
+  const STATS: { icon: string; label: string; value: string; wide?: boolean }[] = [
     {
-      icon: 'clock',
-      label: t('codingAssessment.duration'),
-      value: formatDurationMin(test.durationMin),
+      icon: 'code',
+      // Singular when there's exactly one — "1 Problems" reads as a bug.
+      label: String(
+        t(test.totalProblems === 1 ? 'codingAssessment.problem' : 'codingAssessment.problems'),
+      ),
+      value: String(test.totalProblems),
     },
     {
+      icon: 'target',
+      label: String(t('codingAssessment.totalMarks')),
+      value: String(test.totalMarks),
+    },
+    {
+      icon: 'clock',
+      label: String(t('codingAssessment.duration')),
+      value: formatDurationMin(test.durationMin),
+    },
+    // Only shown when the backend actually reports a limit.
+    ...(test.maxAttempts != null
+      ? [
+          {
+            icon: 'refresh',
+            label: String(t('codingAssessment.attempts')),
+            value: `${test.attemptsUsed ?? 0}/${test.maxAttempts}`,
+          },
+        ]
+      : []),
+    {
       icon: 'terminal',
-      label: t('codingAssessment.languages'),
-      value: String(test.languages.length),
+      label: String(
+        t(test.languages.length === 1 ? 'codingAssessment.language' : 'codingAssessment.languages'),
+      ),
+      // Names, not a count. `languages` is already the clean internal label set that
+      // languagesFromAllowedIds() derives from `allowed_language_ids` via COMPILER_IDS — so
+      // it reads "Python, C", not the backend's versioned "Python 3.x". Spans the full row:
+      // names are far longer than the numeric stats and would wrap badly in a half cell.
+      value: test.languages.join(', '),
+      wide: true,
     },
   ];
 
@@ -200,46 +232,19 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
         {/* Stats grid */}
         <View style={styles.statGrid}>
           {STATS.map((s) => (
-            <View key={s.label} style={styles.stat}>
+            <View key={s.label} style={[styles.stat, s.wide && styles.statWide]}>
               <View style={styles.statLabel}>
                 <Icon name={s.icon} size={14} color={T.primary} />
                 <Text style={styles.statLabelTx}>{s.label}</Text>
               </View>
-              <Text style={styles.statValue}>{s.value}</Text>
+              <Text style={[styles.statValue, s.wide && styles.statValueWide]}>{s.value}</Text>
             </View>
           ))}
         </View>
 
-        {/* Problems card */}
-        <View style={styles.card}>
-          <Text style={styles.cardEyebrow}>{t('codingAssessment.problems').toUpperCase()}</Text>
-          <View style={{ gap: 10 }}>
-            {test.problems.map((p: Problem, i: number) => (
-              <View key={p.id} style={styles.problemRow}>
-                <View style={styles.problemNum}>
-                  <Text style={styles.problemNumTx}>{i + 1}</Text>
-                </View>
-                <Text style={styles.problemTitle} numberOfLines={1}>
-                  {p.title}
-                </Text>
-                <Text style={[styles.problemDiff, { color: diffColor(p.difficulty) }]}>
-                  {p.difficulty}
-                </Text>
-                <Text style={styles.problemPts}>
-                  {p.marks} {t('codingAssessment.pts')}
-                </Text>
-              </View>
-            ))}
-          </View>
-          <View style={styles.langsRow}>
-            <Text style={styles.langsLabel}>{t('codingAssessment.languages').toUpperCase()}</Text>
-            {test.languages.map((l: Language) => (
-              <View key={l} style={styles.langChip}>
-                <Text style={styles.langChipTx}>{l}</Text>
-              </View>
-            ))}
-          </View>
-        </View>
+        {/* NO problem list here — loading it (getTestProblems) opens the test server-side and
+            counts an attempt, so the student would burn one just by reading the instructions.
+            The problem COUNT is in the stats grid above, from getTestDetails' no_of_questions. */}
 
         {/* How it works */}
         <View style={styles.insHead}>
@@ -446,44 +451,12 @@ const styles = StyleSheet.create({
     marginTop: 7,
     letterSpacing: -0.3,
   },
-  card: {
-    backgroundColor: T.surface,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: T.line,
-    padding: 15,
-    marginBottom: 4,
-  },
-  cardEyebrow: {
-    fontSize: 10.5,
-    fontFamily: FONTS.monoBold,
-    color: T.mutedSoft,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    marginBottom: 11,
-  },
-  problemRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  problemNum: {
-    width: 24,
-    height: 24,
-    borderRadius: 7,
-    backgroundColor: T.primarySoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  problemNumTx: { fontFamily: FONTS.monoBold, fontSize: 12, color: T.primaryInk },
-  problemTitle: { flex: 1, fontSize: 13, fontFamily: FONTS.sansSemiBold, color: T.ink },
-  problemDiff: { fontSize: 10, fontFamily: FONTS.monoBold },
-  problemPts: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
-  langsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: 12 },
-  langsLabel: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: T.muted, letterSpacing: 0.4 },
-  langChip: {
-    backgroundColor: T.primarySoft,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-  },
-  langChipTx: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.primaryInk },
+  // Full-width cell for the language list — `minWidth: 45%` + flex would otherwise pack it
+  // beside another stat and squeeze names like "Python 3.x, C" onto cramped lines.
+  statWide: { minWidth: '100%' },
+  // Language names are words, not a headline number — the 19px mono of statValue is far too
+  // large for a comma list and would wrap on any test with 3+ languages.
+  statValueWide: { fontSize: 13.5, letterSpacing: 0, lineHeight: 19 },
   insHead: {
     flexDirection: 'row',
     alignItems: 'baseline',

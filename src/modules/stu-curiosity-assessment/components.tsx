@@ -735,7 +735,54 @@ const pdfCacheNameFor = (url: string): string => {
   return `curiosity-reading-${hashString(path)}-${clean}`;
 };
 
-export const PdfReading = ({ url }: { url: string }): JSX.Element => {
+/**
+ * ONE download per url per app session, shared by every mount.
+ *
+ * The Reading tab is unmounted the moment the student flips to Questions (the Assessment
+ * screen renders one tab or the other), so flipping back used to start a SECOND
+ * `downloadAsync` writing the SAME cache path while the first was still running — two writers
+ * on one file, a truncated PDF, and the intermittent "Couldn't load the reading." Sharing the
+ * in-flight promise means a re-mount either joins the running download or reuses the finished
+ * file, so a tab flip is now free.
+ *
+ * Memory-only on purpose: a file left half-written by a killed app must be re-downloaded on
+ * the next launch, never trusted because it happens to exist on disk.
+ */
+const pdfDownloads = new Map<string, Promise<string>>();
+
+const downloadReading = (url: string): Promise<string> => {
+  const inFlight = pdfDownloads.get(url);
+  if (inFlight) return inFlight;
+  const started = (async () => {
+    const target = FileSystem.cacheDirectory + pdfCacheNameFor(url);
+    const dl = await FileSystem.downloadAsync(url, target);
+    // ⚠️ downloadAsync RESOLVES on 4xx/5xx — it only rejects on a transport-level failure.
+    // An expired/invalid presigned S3 url returns 403 and the XML error body gets written
+    // INTO the file; react-native-pdf then fails to parse it, which is what surfaced as
+    // "Couldn't load the reading". Check the status explicitly (same pattern as
+    // profile/components/ResumeBuilder.tsx) and bin the poisoned file so a retry — or a
+    // later visit with a fresh presigned url — can't be served the cached error body.
+    if (dl.status !== 200) {
+      await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
+      throw new Error(`reading download failed (HTTP ${dl.status})`);
+    }
+    return dl.uri;
+  })();
+  pdfDownloads.set(url, started);
+  // Never cache a failure — the next mount (or Try again) has to be free to retry.
+  void started.catch(() => pdfDownloads.delete(url));
+  return started;
+};
+
+export const PdfReading = ({
+  url,
+  onRetry,
+}: {
+  url: string;
+  /** Called alongside a "Try again" tap so the caller can refetch a FRESH presigned url —
+   *  re-downloading an expired one only ever 403s again. */
+  onRetry?: () => void;
+}): JSX.Element => {
   const [localUri, setLocalUri] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -752,26 +799,17 @@ export const PdfReading = ({ url }: { url: string }): JSX.Element => {
       setFailed(true);
       return undefined;
     }
-    const target = FileSystem.cacheDirectory + pdfCacheNameFor(url);
-    (async () => {
-      try {
-        const dl = await FileSystem.downloadAsync(url, target);
-        // ⚠️ downloadAsync RESOLVES on 4xx/5xx — it only rejects on a transport-level failure.
-        // An expired/invalid presigned S3 url returns 403 and the XML error body gets written
-        // INTO the file; react-native-pdf then fails to parse it, which is what surfaced as
-        // "Couldn't load the reading". Check the status explicitly (same pattern as
-        // profile/components/ResumeBuilder.tsx) and bin the poisoned file so a retry — or a
-        // later visit with a fresh presigned url — can't be served the cached error body.
-        if (dl.status !== 200) {
-          await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
-          if (!cancelled) setFailed(true);
-          return;
-        }
-        if (!cancelled) setLocalUri(dl.uri);
-      } catch {
+    // A "Try again" must genuinely re-download: drop even a SUCCESSFUL cached download, since
+    // the failure may have come from the renderer choking on a file that arrived with a 200
+    // (an error page served as the PDF, or a corrupt body).
+    if (attempt > 0) pdfDownloads.delete(url);
+    downloadReading(url)
+      .then((uri) => {
+        if (!cancelled) setLocalUri(uri);
+      })
+      .catch(() => {
         if (!cancelled) setFailed(true);
-      }
-    })();
+      });
     return () => {
       cancelled = true;
     };
@@ -796,7 +834,13 @@ export const PdfReading = ({ url }: { url: string }): JSX.Element => {
           {url ? (
             <Touchable
               accessibilityLabel="Try again"
-              onPress={() => setAttempt((a) => a + 1)}
+              onPress={() => {
+                // Ask for a fresh presigned url as well — S3 links expire, and re-downloading
+                // an expired one can only 403 again. The url prop changing re-runs the effect
+                // on its own; `attempt` covers the case where it comes back identical.
+                onRetry?.();
+                setAttempt((a) => a + 1);
+              }}
               style={styles.pdfRetryBtn}
             >
               <Text style={styles.pdfRetryText}>Try again</Text>

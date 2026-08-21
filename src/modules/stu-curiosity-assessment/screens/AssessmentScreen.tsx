@@ -103,7 +103,7 @@ export const AssessmentScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   // Needed to tell whether an `exam.student_removed` broadcast names US (shared channel).
   const myUserId = useAppSelector(selectAuthProfile)?.user_id;
-  const { data, isError, error } = useCuriosityAttemptLive(params.assessmentId);
+  const { data, isError, error, refetch } = useCuriosityAttemptLive(params.assessmentId);
   const gradeQuestion = useGradeQuestion();
   const submitCuriosity = useSubmitCuriosity();
 
@@ -178,17 +178,19 @@ export const AssessmentScreen = (): JSX.Element => {
   // `finishedRef` is set so the countdown's auto-submit can't fire on the way out.
   const removedRef = useRef(false);
   const exitRemoved = useCallback(
-    // `silent` = the caller's own error path already surfaces this message (the submit
-    // mutation isn't meta:silent, so the GLOBAL popup shows it) — toasting too would
-    // double-message the same sentence.
-    (message: string, opts?: { silent?: boolean }): void => {
+    (message: string): void => {
       // Guarded ONLY on removedRef — `finish()` sets finishedRef before its request, so a 403
       // coming back from that very submit must still be able to exit through here.
       if (removedRef.current) return;
       removedRef.current = true;
       finishedRef.current = true;
-      if (!opts?.silent) showToast(message);
+      // ALWAYS say why, whichever path noticed the removal (realtime broadcast, a 403 from
+      // grading, or a 403 from the submit) — being thrown out of a live assessment with no
+      // explanation is what was reported. Toasted AFTER the screen is gone: this one is a
+      // full-screen exam UI (kiosk guard + native sheets), and a JS overlay can render BEHIND
+      // a native Modal, so the message is queued for the screen we land on instead.
       navigation.getParent()?.goBack();
+      requestAnimationFrame(() => showToast(message));
     },
     [navigation],
   );
@@ -207,10 +209,11 @@ export const AssessmentScreen = (): JSX.Element => {
       if (data) {
         void stuCuriosityAssessmentApi.submitCuriosity(data.id, 'flag').catch(() => {});
       }
-      showToast(message);
       // Back to Activity Wall — the assessment is over, so there's nothing to acknowledge on
-      // a Submitted screen (the student didn't choose to submit).
+      // a Submitted screen (the student didn't choose to submit). Toast after the exit, for the
+      // same reason as `exitRemoved`, so both exits announce themselves identically.
       navigation.getParent()?.goBack();
+      requestAnimationFrame(() => showToast(message));
     },
     [data, navigation],
   );
@@ -245,13 +248,13 @@ export const AssessmentScreen = (): JSX.Element => {
           // assigned to this assessment." over a screen that stays fully usable — which
           // previously needed a force-close of the app to clear.
           if (error.status === 403) {
-            // silent: this mutation is NOT meta:silent, so the global popup already shows
-            // the server's message — we only need to leave the assessment.
+            // Removed mid-attempt. `exitRemoved` leaves AND toasts the server's wording; the
+            // mutation silences the global popup for 403 only (see useSubmitCuriosity), so
+            // the student gets exactly one message instead of a "Something went wrong" alert.
             exitRemoved(
               typeof error.details === 'string'
                 ? error.details
                 : 'You are not assigned to this assessment.',
-              { silent: true },
             );
             return;
           }
@@ -621,7 +624,9 @@ export const AssessmentScreen = (): JSX.Element => {
           // react-native-pdf needs an explicit width/height and manages its own
           // multi-page scrolling; nesting it in another ScrollView breaks paging.
           <View style={styles.readingPane}>
-            <PdfReading url={data.reading_url} />
+            {/* A retry also refetches mode=live, so an expired presigned reading_url is
+                replaced rather than re-requested. */}
+            <PdfReading url={data.reading_url} onRetry={() => void refetch()} />
             <View style={[styles.readingFooter, { paddingBottom: insets.bottom + 12 }]}>
               <Touchable onPress={() => setTab('questions')} style={styles.readingCta}>
                 <Text style={styles.readingCtaText}>Back to your questions</Text>

@@ -186,9 +186,16 @@ const fmtDate = (d: Date): string =>
 export function DeadlineChooser({
   onPick,
   onCancel,
+  maxEnd,
 }: {
   onPick: (label: string) => void;
   onCancel: () => void;
+  /**
+   * The activity's own end_time ("YYYY-MM-DD HH:MM:SS"). A target deadline PAST the moment the
+   * activity closes can never be met, so it caps the calendar and hides any quick chip that
+   * would land beyond it. Omit (planner insights, which have no window) for no cap.
+   */
+  maxEnd?: string | null;
 }): JSX.Element {
   const [date, setDate] = useState<Date | null>(null);
   const [showPicker, setShowPicker] = useState(false);
@@ -197,6 +204,17 @@ export function DeadlineChooser({
   // Measure the card and force the picker to that exact width.
   const [cardWidth, setCardWidth] = useState<number | null>(null);
   const today = new Date();
+  const end = parseDT(maxEnd ?? null);
+  // Never hand the picker a maximum BEFORE its minimum — the native Android dialog throws on
+  // that, and an activity whose end has just slipped past (backend phase lag) should still
+  // allow today rather than break the picker.
+  const maxDate = end ? (end.getTime() < today.getTime() ? today : end) : undefined;
+  // The chips are shortcuts, not choices: one that resolves past the end isn't offered at all.
+  const withinEnd = (label: string): boolean => {
+    if (!end) return true;
+    const d = deadlineDateFor(label);
+    return !d || startOfDay(d) <= startOfDay(end);
+  };
 
   // ⚠️ Native date picker — cross-platform: Android shows a dialog (dismisses
   // itself), iOS shows an inline calendar we keep until the user taps Done.
@@ -205,11 +223,12 @@ export function DeadlineChooser({
     if (e.type === 'set' && selected) setDate(selected);
   };
 
-  const Quick = ({ label }: { label: string }): JSX.Element => (
-    <Touchable onPress={() => onPick(label)} style={styles.dcQuick}>
-      <Text style={styles.dcQuickText}>{label}</Text>
-    </Touchable>
-  );
+  const Quick = ({ label }: { label: string }): JSX.Element | null =>
+    withinEnd(label) ? (
+      <Touchable onPress={() => onPick(label)} style={styles.dcQuick}>
+        <Text style={styles.dcQuickText}>{label}</Text>
+      </Touchable>
+    ) : null;
 
   return (
     <View style={styles.dc}>
@@ -231,12 +250,18 @@ export function DeadlineChooser({
           <Text style={styles.dcCancelText}>Cancel</Text>
         </Touchable>
       </View>
+      {end ? (
+        <Text style={styles.dcHint}>
+          Closes {dayLabel(end)} {timeLabel(end)} — your deadline can’t be later.
+        </Text>
+      ) : null}
       {showPicker ? (
         <DateTimePicker
           value={date ?? today}
           mode="date"
           display={Platform.OS === 'ios' ? 'inline' : 'default'}
           minimumDate={today}
+          maximumDate={maxDate}
           onChange={onChange}
           accentColor={PRIMARY}
           style={cardWidth ? { width: cardWidth } : undefined}
@@ -252,37 +277,55 @@ export function DeadlineChooser({
 }
 
 /**
- * A DeadlineChooser label ("Today" / "Tomorrow" / "This weekend") or an explicit "dd/mm/yyyy"
- * date → the planner's { dueDatetime (IST, no Z), bucketHint }. Shared by the Activity Wall and
- * the dashboard faculty feed so "add to plan" behaves identically in both.
+ * A DeadlineChooser label ("Today" / "Tomorrow" / "This weekend" / "dd/mm/yyyy") → the calendar
+ * date it means, at local midnight. One implementation so the chooser hides exactly the chips
+ * that `planDeadline` would place past an activity's end.
+ */
+const deadlineDateFor = (label: string): Date | null => {
+  const now = new Date();
+  const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const dow = today0.getDay();
+  const daysToSun = dow === 0 ? 0 : 7 - dow;
+  if (label === 'Today') return today0;
+  const shifted = (days: number): Date => {
+    const d = new Date(today0);
+    d.setDate(d.getDate() + days);
+    return d;
+  };
+  if (label === 'Tomorrow') return shifted(1);
+  if (label === 'This weekend') return shifted(daysToSun);
+  const [dd, mm, yyyy] = label.split('/').map(Number);
+  return dd && mm && yyyy ? new Date(yyyy, mm - 1, dd) : null;
+};
+
+/**
+ * A DeadlineChooser label → the planner's { dueDatetime (IST, no Z), bucketHint }. Shared by the
+ * Activity Wall and the dashboard faculty feed so "add to plan" behaves identically in both.
+ *
+ * `maxEnd` is the activity's end_time: the target defaults to 23:59 on the chosen day, but on the
+ * activity's LAST day that would fall after it closes (e.g. 23:59 for a test ending 13:00), so
+ * the deadline is clamped to the end itself. The chooser already stops the student picking a
+ * later DAY; this is the same rule applied to the time of day.
  */
 export const planDeadline = (
   label: string,
+  maxEnd?: string | null,
 ): { dueISO: string | null; bucketHint: 'today' | 'tomorrow' | 'this_week' | 'later' } => {
   const now = new Date();
   const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const iso = (d: Date): string =>
-    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(
-      2,
-      '0',
-    )}T23:59`;
+  const end = parseDT(maxEnd ?? null);
+  const iso = (d: Date): string => {
+    const at2359 = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59);
+    const due = end && at2359.getTime() > end.getTime() ? end : at2359;
+    return `${due.getFullYear()}-${pad2(due.getMonth() + 1)}-${pad2(due.getDate())}T${pad2(
+      due.getHours(),
+    )}:${pad2(due.getMinutes())}`;
+  };
   const dow = today0.getDay();
   const daysToSun = dow === 0 ? 0 : 7 - dow;
-  if (label === 'Today') return { dueISO: iso(today0), bucketHint: 'today' };
-  if (label === 'Tomorrow') {
-    const d = new Date(today0);
-    d.setDate(d.getDate() + 1);
-    return { dueISO: iso(d), bucketHint: 'tomorrow' };
-  }
-  if (label === 'This weekend') {
-    const d = new Date(today0);
-    d.setDate(d.getDate() + daysToSun);
-    return { dueISO: iso(d), bucketHint: 'this_week' };
-  }
-  const [dd, mm, yyyy] = label.split('/').map(Number);
-  if (dd && mm && yyyy) {
-    const d = new Date(yyyy, mm - 1, dd);
-    const diff = Math.round((d.getTime() - today0.getTime()) / 86400000);
+  const d = deadlineDateFor(label);
+  if (d) {
+    const diff = Math.round((startOfDay(d) - today0.getTime()) / 86400000);
     const bucketHint =
       diff <= 0 ? 'today' : diff === 1 ? 'tomorrow' : diff <= daysToSun ? 'this_week' : 'later';
     return { dueISO: iso(d), bucketHint };
@@ -745,6 +788,8 @@ export function FacultyActivity({
 
       {picking && !added ? (
         <DeadlineChooser
+          // A target deadline can't be later than the activity's own close time.
+          maxEnd={a.end}
           onPick={(d) => {
             onAdd(a, d);
             setPicking(false);
@@ -857,6 +902,9 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
   },
   dcRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
+  // Says WHY later dates aren't on offer — a calendar that silently greys out half its days
+  // reads as broken.
+  dcHint: { fontSize: 11, fontFamily: FONTS.sans, color: T.mutedSoft, marginTop: 6 },
   dcQuick: {
     borderWidth: 1,
     borderColor: T.line,

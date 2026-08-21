@@ -18,7 +18,7 @@ import {
   cardStyle,
 } from '../components';
 import { Icon } from '../Icons';
-import { langMeta } from '../constants';
+import { langMeta, STATUS_ACCEPTED, SUBMISSION_TYPE } from '../constants';
 import { useCategories, useDashboard, useRecentActivities } from '../hooks/useGoCode';
 import { diffMeta, FONTS, ST, T, TONE, TONE2 } from '../theme';
 import type { GoCodeCategory, GoCodeStackParamList } from '../types';
@@ -256,7 +256,18 @@ export const GoCodeHomeScreen = (): JSX.Element => {
                   {[a.category_name, a.level_name].filter(Boolean).join(' · ')}
                 </Text>
               </View>
-              {a.score > 0 ? <Text style={styles.recentScore}>+{a.score}</Text> : null}
+              {/* GC_041 — "+N" reads as POINTS EARNED, so only a graded submit that was
+                  ACCEPTED may show it. Gating on `score > 0` alone showed a figure for a wrong
+                  answer, because the judge scores per test case: a submission passing 2 of 5
+                  cases comes back with a non-zero score and a Wrong Answer status, and the
+                  backend credits points only on a 100% solve. A RUN (submission_type 1) is
+                  excluded too — its status 15 means "executed", not "correct", and it earns
+                  nothing. */}
+              {a.submission_type === SUBMISSION_TYPE.Submit &&
+              a.status_code === STATUS_ACCEPTED &&
+              a.score > 0 ? (
+                <Text style={styles.recentScore}>+{a.score}</Text>
+              ) : null}
               <Text style={styles.recentWhen}>{a.time_ago}</Text>
               <Icon.chevronRight size={14} color={T.mutedSoft} />
             </Touchable>
