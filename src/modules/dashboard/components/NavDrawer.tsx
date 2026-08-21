@@ -68,7 +68,6 @@ const GROUPS: NavGroup[] = [
     label: 'Engage',
     icon: Icon.play,
     items: [
-      { label: 'Video assessment', icon: Icon.video, k: 'videoassessment' },
       { label: 'Discussions', icon: Icon.chat, k: 'discussions' },
       // All three open Live Interactive Teaching at JoinSession (code/QR entry) — see the ROUTE
       // note in HomeScreen; the entered code decides survey vs. class, not the menu item.

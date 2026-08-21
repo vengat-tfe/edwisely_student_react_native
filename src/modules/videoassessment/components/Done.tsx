@@ -14,7 +14,6 @@ interface Props {
   answered: number;
   topInset: number;
   onExit: () => void;
-  onResults: () => void;
   /** QA test-mode only: violation type → count for this run. Never set for a real test. */
   violations?: Record<string, number> | null;
 }
@@ -69,7 +68,6 @@ export const Done = ({
   answered,
   topInset,
   onExit,
-  onResults,
   violations,
 }: Props): JSX.Element => (
   <View style={vs.view}>
@@ -155,14 +153,7 @@ export const Done = ({
 
       {violations ? <ViolationsReport violations={violations} /> : null}
 
-      <Btn label="Back to dashboard" variant="ghost" size="lg" onPress={onExit} />
-      <Btn
-        label="Preview results (demo)"
-        variant="primary"
-        size="lg"
-        rightIcon="arrowR"
-        onPress={onResults}
-      />
+      <Btn label="Back to dashboard" variant="primary" size="lg" onPress={onExit} />
     </ScrollView>
   </View>
 );

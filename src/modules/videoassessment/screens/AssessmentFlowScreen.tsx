@@ -638,7 +638,6 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
           answered={answeredCount(s)}
           topInset={insets.top}
           onExit={exit}
-          onResults={() => nav.navigate('VideoAssessmentResults', { testId })}
           violations={testId == null ? violationReport : undefined}
         />
       )}
