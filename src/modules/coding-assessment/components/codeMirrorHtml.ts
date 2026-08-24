@@ -85,7 +85,36 @@ const M = {
   java: `${CDN}/@codemirror/lang-java@6.0.2?deps=${SHARED}`,
   javascript: `${CDN}/@codemirror/lang-javascript@6.2.5?deps=${SHARED}`,
   oneDark: `${CDN}/@codemirror/theme-one-dark@6.1.3?deps=${SHARED}`,
+  autocomplete: `${CDN}/@codemirror/autocomplete@6.20.3?deps=${SHARED}`,
 } as const;
+
+/**
+ * Completion words for the languages whose CodeMirror package ships NO completion source.
+ * `lang-python` and `lang-javascript` bring their own (which is why Python was the only
+ * language suggesting anything); `lang-cpp` and `lang-java` are grammar-only — they give
+ * highlighting and indentation, no autocomplete. These lists are what fills that gap.
+ *
+ * Keywords first, then the library calls a student actually reaches for in a coding test, so
+ * the popup is useful rather than just grammatically complete. Space-separated to keep the
+ * generated page small; split at runtime.
+ */
+const COMPLETION_WORDS: Record<'c' | 'cpp' | 'java', { keyword: string; api: string }> = {
+  c: {
+    keyword:
+      'auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while',
+    api: 'printf scanf sprintf snprintf sscanf puts putchar getchar gets fgets fputs malloc calloc realloc free memset memcpy memmove strlen strcpy strncpy strcmp strncmp strcat strstr strtok atoi atof abs fabs pow sqrt qsort exit fopen fclose fread fwrite fprintf fscanf NULL size_t FILE stdin stdout stderr include define',
+  },
+  cpp: {
+    keyword:
+      'alignas alignof and asm auto bool break case catch char char8_t char16_t char32_t class concept const consteval constexpr constinit const_cast continue co_await co_return co_yield decltype default delete do double dynamic_cast else enum explicit export extern false float for friend goto if inline int long mutable namespace new noexcept not nullptr operator or private protected public register reinterpret_cast requires return short signed sizeof static static_assert static_cast struct switch template this thread_local throw true try typedef typeid typename union unsigned using virtual void volatile wchar_t while',
+    api: 'std cout cin cerr endl string vector map unordered_map set unordered_set multiset pair queue priority_queue stack deque array tuple push_back pop_back emplace_back push pop top front back begin end rbegin rend size empty clear insert erase find count sort reverse unique lower_bound upper_bound max min max_element min_element accumulate swap abs pow sqrt gcd to_string stoi stoll stod substr length resize first second make_pair getline printf scanf memset iostream vector algorithm',
+  },
+  java: {
+    keyword:
+      'abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try var void volatile while true false null record yield',
+    api: 'String System out err println print printf Integer Long Double Boolean Character Math Object Arrays Collections List ArrayList LinkedList Map HashMap TreeMap Set HashSet TreeSet Queue Deque ArrayDeque Scanner BufferedReader InputStreamReader StringBuilder Exception RuntimeException IOException length size add get put remove contains containsKey keySet values equals hashCode toString valueOf parseInt parseLong parseDouble charAt substring indexOf split trim toLowerCase toUpperCase append sort nextInt nextLine nextDouble hasNext main args static void',
+  },
+};
 
 export const buildCodeMirrorHtml = ({
   value,
@@ -133,6 +162,7 @@ export const buildCodeMirrorHtml = ({
       { java },
       { javascript },
       { oneDark },
+      { completeFromList, completeAnyWord },
     ] = await Promise.all([
       import('${M.core}'),
       import('${M.state}'),
@@ -141,6 +171,7 @@ export const buildCodeMirrorHtml = ({
       import('${M.java}'),
       import('${M.javascript}'),
       import('${M.oneDark}'),
+      import('${M.autocomplete}'),
     ]);
     // Fail LOUDLY on a bad resolve rather than dying later on \`undefined.theme\` — this is
     // exactly what the mis-published codemirror@6.65.7 did (see the note at the top).
@@ -149,7 +180,36 @@ export const buildCodeMirrorHtml = ({
     }
 
     const LANGS = { python, cpp, c: cpp, java, javascript };
-    const langOf = (id) => (LANGS[id] || javascript)();
+    const WORDS = ${enc(COMPLETION_WORDS)};
+
+    // Suggestions for C / C++ / Java. Python and JavaScript come with their own completion
+    // source inside their language package — which is the whole reason Python was the only
+    // language suggesting anything — so they're left exactly as they are.
+    //
+    // Two sources per language, both attached as language DATA so autocompletion (already in
+    // basicSetup) picks them up for that language only:
+    //   • the keyword/API list below, and
+    //   • completeAnyWord — identifiers already present in the student's own buffer, so their
+    //     own function and variable names complete too, which a fixed list can never do.
+    const completionsFor = (id) => {
+      const w = WORDS[id];
+      if (!w) return [];
+      const list = [
+        ...w.keyword.split(' ').map((label) => ({ label, type: 'keyword' })),
+        ...w.api.split(' ').map((label) => ({ label, type: 'function' })),
+      ];
+      return [{ autocomplete: completeFromList(list) }, { autocomplete: completeAnyWord }];
+    };
+
+    const langOf = (id) => {
+      const support = (LANGS[id] || javascript)();
+      const extra = completionsFor(id);
+      // language.data.of is per-language, so switching language switches the word list with
+      // it — C++ suggestions can't leak into a Java file.
+      return extra.length > 0
+        ? [support, ...extra.map((d) => support.language.data.of(d))]
+        : support;
+    };
 
     // Compartments = the parts we reconfigure later without rebuilding the editor (which would
     // lose the caret, the scroll position and the undo history).
@@ -294,13 +354,23 @@ export const buildCodeMirrorHtml = ({
         if (next === view.state.doc.toString()) return;
         view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: next } });
       },
-      /** Splice text in at the caret (the symbol bar) and leave the caret after it. */
+      /**
+       * Splice text in at the caret (the symbol bar) and leave the caret after it.
+       *
+       * \`userEvent: 'input.type'\` is what makes a symbol-bar \`(\` behave like a typed \`(\`:
+       * autoPairs only acts on typing, so without it the bar inserted a bare opener and no
+       * closer. It is honest — this IS the student entering a character, just from an on-screen
+       * key — and it also gets the bar's keys grouped into undo the way typing is. The
+       * step-over rule comes along with it: tapping \`)\` when a \`)\` already sits at the caret
+       * moves past it instead of doubling it, same as typing that character.
+       */
       insert(text) {
         const sel = view.state.selection.main;
         view.dispatch({
           changes: { from: sel.from, to: sel.to, insert: text },
           selection: { anchor: sel.from + text.length },
           scrollIntoView: true,
+          userEvent: 'input.type',
         });
         view.focus();
       },
