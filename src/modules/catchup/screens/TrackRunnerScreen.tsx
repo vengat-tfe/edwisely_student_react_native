@@ -20,6 +20,7 @@ import { storage } from '@core/storage';
 import { hideLoader, showAlert, showLoader, showToast } from '@core/utils';
 
 import { Celebration } from '../Celebration';
+import { ListenBar, tcsIdOf } from '../components/ListenBar';
 import { MiniQuiz, type QuizItem, type SavedAnswer } from '../components/MiniQuiz';
 import { NotesPanel } from '../components/NotesPanel';
 import { PrimaryButton, Ring } from '../components';
@@ -165,7 +166,11 @@ export const TrackRunnerScreen = (): JSX.Element => {
   // Round-2 §3 — past-due lockout. Seeded from the tracks-list hint (instant), then
   // confirmed by getTrack, and finally forced on if a submit comes back 403.
   const [expiredHit, setExpiredHit] = useState(false);
-  const trackExpired = expiredParam === true || runner?.expired === true || expiredHit;
+  // `status: 'ended'` is how getTrack reports a track whose window has closed — it carries no
+  // `expired` flag at all, so relying on that alone let an ended track open fully interactive
+  // and only fail at the 403 on the first answer.
+  const trackExpired =
+    expiredParam === true || runner?.expired === true || runner?.status === 'ended' || expiredHit;
   const onExpired = (): void => {
     setExpiredHit(true);
     setActive(null);
@@ -443,9 +448,12 @@ export const TrackRunnerScreen = (): JSX.Element => {
           index={active}
           total={steps.length}
           trackId={trackId}
-          // Review mode for a done step, OR §3 past-due: quiz steps become view-only
-          // (reads still submit — markStep stays 200 past the due date).
-          readOnly={isDone(steps[active]!) || (trackExpired && steps[active]!.kind !== 'read')}
+          // Review mode for a done step, OR a past-due/ended track: EVERY step becomes
+          // view-only, reads included. Read steps used to stay actionable here, which left
+          // "Mark as read" live on a closed track — the student could still record progress
+          // against work whose window has shut. Content is still fully readable; only the
+          // footer changes to plain forward navigation.
+          readOnly={isDone(steps[active]!) || trackExpired}
           isLast={active === steps.length - 1}
           tone={tone}
           onBack={() => setActive(null)}
@@ -766,6 +774,12 @@ const ReadStep = ({
       ? (res.body ?? res.note ?? '').split(/\n{2,}/).filter((para) => para.trim().length > 0)
       : null;
 
+  // Listen + language, as on web. Only a concept card has narration to fetch — an ai_note
+  // is generated text and a simulation is interactive, neither backed by a
+  // topic_concept_summary row — so for those tcsIdOf returns null and the bar hides
+  // rather than offering a button that can only fail.
+  const tcsId = tcsIdOf(res);
+
   return (
     <View style={{ flex: 1 }}>
       {resources.length > 1 ? (
@@ -803,6 +817,8 @@ const ReadStep = ({
           </Text>
         </View>
       ) : null}
+
+      {tcsId != null ? <ListenBar tcsId={tcsId} tone={tone} /> : null}
 
       <View style={styles.resourceArea}>
         {res == null ? (

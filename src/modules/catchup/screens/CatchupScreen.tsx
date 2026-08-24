@@ -46,8 +46,13 @@ import type { CatchupStackParamList } from '../types';
 type Nav = NativeStackNavigationProp<CatchupStackParamList>;
 type Rt = RouteProp<CatchupStackParamList, 'CatchupHome'>;
 
-/** Persisted so the Course-insights subject survives leaving/returning (QA BUG_007). */
+/** Persisted so the Course-insights subject survives an app kill + reopen. */
 const SEL_CSM_KEY = 'catchup.insights.selCsm';
+/** Module-level (survives this screen unmounting/remounting on a Home round-trip, unlike a
+ *  component ref) — the stored selection is read back only ONCE per app process, right after
+ *  a real cold start. Any later mount within the same running session (e.g. Home → back,
+ *  which fully unmounts this screen) starts fresh instead of restoring the old chip. */
+let consumedStoredSelCsm = false;
 
 /** Server error message (carried in ApiError.details for in-body errors). */
 const errText = (e: unknown): string => {
@@ -184,7 +189,9 @@ const TrackCard = ({
                   )}
                   <Text style={[styles.liftText, { color: chipColor }]}>
                     {track.lift > 0 ? '+' : ''}
-                    {Math.round(track.lift)}% {declining ? 'drop' : 'lift'}
+                    {/* The API's own value, unrounded — a 27.88% drop must not read as 28%.
+                        A whole number still prints bare (30, not 30.00). */}
+                    {track.lift}% {declining ? 'drop' : 'lift'}
                   </Text>
                 </View>
               );
@@ -250,7 +257,7 @@ const HighlightSection = ({
           instead of one flat "name — headline · %" muted string. */}
       <View style={{ gap: 9 }}>
         {shown.map((h, hi) => {
-          const m = h.mastery != null ? Math.round(h.mastery) : null;
+          const m = h.mastery != null ? h.mastery : null;
           return (
             <View key={`${h.topic.code}-${hi}`} style={styles.focusItem}>
               <View style={styles.focusItemHead}>
@@ -283,6 +290,14 @@ export const CatchupScreen = (): JSX.Element => {
   // A "See related course insights" jump (from Logs & outcomes) lands here with a csm.
   const paramCsm = route.params?.insightsCsm;
   const [sub, setSub] = useState<'insights' | 'tracks'>(paramCsm != null ? 'insights' : 'tracks');
+  // Both tabs' ScrollViews stay mounted (see the render below) — reset both to the top on
+  // every switch so returning to a tab never lands mid-scroll from a previous visit.
+  const insightsScrollRef = useRef<ScrollView>(null);
+  const tracksScrollRef = useRef<ScrollView>(null);
+  useEffect(() => {
+    insightsScrollRef.current?.scrollTo({ y: 0, animated: false });
+    tracksScrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [sub]);
 
   // start-a-new-track picker
   const [picker, setPicker] = useState(false);
@@ -304,30 +319,37 @@ export const CatchupScreen = (): JSX.Element => {
   // SC-046 note: the runner's finalize path already invalidates this key (TrackRunnerScreen
   // finishStep/completeTrack), so returning to this tab refetches and the card progress updates.
   const tracksQ = useTracks(sub === 'tracks');
-  // Order the ACTIVE list by due date: upcoming (not past due) first, soonest deadline at the
-  // top; past-due tracks (the "Past due" label ⇔ `expired`) sink below, most-recent first.
-  // `due_at` is a 'YYYY-MM-DD HH:MM:SS' string (space→'T' for iOS Date.parse); no-due-date
-  // self-practice tracks fall to the end of their group.
-  const activeTracks = useMemo(() => {
-    const list = tracksQ.data?.active ?? [];
+  // The API's `active` array is "unfinished", which mixes work the student can still do with
+  // work whose deadline has gone. Web splits those: only live tracks stay under Active, while
+  // past-due / not-attempted ones sit under Completed (they can be reviewed but not scored, and
+  // the runner already opens them read-only). Inside Completed, web leads with the past-due /
+  // not-attempted ones and puts the genuinely finished tracks — the ones carrying a lift/drop
+  // chip — after them. Then order by due date: Active soonest-first, the closed ones
+  // most-recent-first. `due_at` is 'YYYY-MM-DD HH:MM:SS' (space→'T' for iOS Date.parse);
+  // no-due-date self-practice tracks fall to the end.
+  const { activeTracks, completedTracks } = useMemo(() => {
     const dueMs = (s?: string | null): number | null => {
       if (!s) return null;
       const t = Date.parse(s.replace(' ', 'T'));
       return Number.isNaN(t) ? null : t;
     };
-    return [...list].sort((a, b) => {
-      const aPast = !!a.expired;
-      const bPast = !!b.expired;
-      if (aPast !== bPast) return aPast ? 1 : -1; // upcoming before past due
+    const byDue = (recentFirst: boolean) => (a: TrackSummary, b: TrackSummary) => {
       const am = dueMs(a.due_at);
       const bm = dueMs(b.due_at);
       if (am == null && bm == null) return 0;
-      if (am == null) return 1; // no due date → end of its group
+      if (am == null) return 1; // no due date → end of the group
       if (bm == null) return -1;
-      return aPast ? bm - am : am - bm; // upcoming: soonest first · past due: most recent first
-    });
-  }, [tracksQ.data?.active]);
-  const completedTracks = tracksQ.data?.completed ?? [];
+      return recentFirst ? bm - am : am - bm;
+    };
+    const unfinished = tracksQ.data?.active ?? [];
+    return {
+      activeTracks: unfinished.filter((t) => !t.expired).sort(byDue(false)),
+      completedTracks: [
+        ...unfinished.filter((t) => t.expired).sort(byDue(true)),
+        ...(tracksQ.data?.completed ?? []),
+      ],
+    };
+  }, [tracksQ.data?.active, tracksQ.data?.completed]);
 
   // Subjects (GET /getCourses) — the Course-insights tab only. It is the sole source
   // of sectionId/accountId, which "Open subject" needs; the picker uses the list below.
@@ -367,11 +389,16 @@ export const CatchupScreen = (): JSX.Element => {
   const allTopicsCount = allTopicByCode.size;
 
   // Course insights — like the web app: pick a course chip first, then fetch that
-  // course's GET /getCourseInsights?csm=. The choice is restored from a nav param
-  // (Logs jump) or from MMKV, so it survives leaving and returning (QA BUG_007).
-  const [selCsm, setSelCsmState] = useState<number | null>(
-    () => paramCsm ?? storage.getNumber(SEL_CSM_KEY) ?? null,
-  );
+  // course's GET /getCourseInsights?csm=. The choice is restored from a nav param (Logs
+  // jump) or, once per app process, from MMKV — so an app kill + reopen keeps it, but
+  // leaving to Home and back (which fully unmounts this screen) does NOT; that mount finds
+  // consumedStoredSelCsm already true and starts fresh (see the module-level flag above).
+  const [selCsm, setSelCsmState] = useState<number | null>(() => {
+    if (paramCsm != null) return paramCsm;
+    if (consumedStoredSelCsm) return null;
+    consumedStoredSelCsm = true;
+    return storage.getNumber(SEL_CSM_KEY) ?? null;
+  });
   const setSelCsm = (csm: number | null): void => {
     setSelCsmState(csm);
     if (csm == null) storage.remove(SEL_CSM_KEY);
@@ -662,11 +689,12 @@ export const CatchupScreen = (): JSX.Element => {
       </View>
 
       {/* Both tabs stay mounted, each in its own ScrollView; switching only toggles
-          visibility. This keeps each tab's scroll position independent (QA: scrolling
-          one tab must not move the other) AND makes switching instant — remounting on
-          every switch re-rendered every card and felt like a hang. */}
+          visibility, which keeps switching instant — remounting on every switch
+          re-rendered every card and felt like a hang. Both scroll to the top on every
+          switch (see the effect above) so returning to a tab never lands mid-scroll. */}
       <View style={{ flex: 1 }}>
         <ScrollView
+          ref={insightsScrollRef}
           style={[styles.tabScroll, sub !== 'insights' && styles.hiddenTab]}
           contentContainerStyle={styles.body}
           showsVerticalScrollIndicator={false}
@@ -830,7 +858,7 @@ export const CatchupScreen = (): JSX.Element => {
                           ) : (
                             <View style={{ gap: 9 }}>
                               {data.focus_areas.map((f, fi) => {
-                                const sev = Math.round(f.evidence?.mastery ?? 0);
+                                const mastery = f.evidence?.mastery ?? 0;
                                 return (
                                   // topic.code can repeat → combine with index for a unique key.
                                   <View key={`${f.topic.code}-${fi}`} style={styles.focusItem}>
@@ -844,14 +872,14 @@ export const CatchupScreen = (): JSX.Element => {
                                       {/* Mastery pill — shown only when > 0% (QA), always
                                           red. The reason chip (Declining / Very weak) was
                                           removed per QA. */}
-                                      {sev > 0 ? (
+                                      {mastery > 0 ? (
                                         <Text
                                           style={[
                                             styles.masteryPill,
                                             { color: ST.danger, backgroundColor: ST.dangerSoft },
                                           ]}
                                         >
-                                          {sev}% MASTERY
+                                          {mastery}% MASTERY
                                         </Text>
                                       ) : null}
                                     </View>
@@ -905,6 +933,7 @@ export const CatchupScreen = (): JSX.Element => {
         </ScrollView>
 
         <ScrollView
+          ref={tracksScrollRef}
           style={[styles.tabScroll, sub !== 'tracks' && styles.hiddenTab]}
           contentContainerStyle={styles.body}
           showsVerticalScrollIndicator={false}
@@ -950,7 +979,11 @@ export const CatchupScreen = (): JSX.Element => {
                     <Text style={styles.suggestLabel}>Completed</Text>
                     <View style={{ gap: 10 }}>
                       {completedTracks.map((t) => (
-                        <TrackCard key={t.id} track={t} onPress={() => openTrack(t.id)} />
+                        <TrackCard
+                          key={t.id}
+                          track={t}
+                          onPress={() => openTrack(t.id, t.expired)}
+                        />
                       ))}
                     </View>
                   </View>

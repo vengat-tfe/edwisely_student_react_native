@@ -12,6 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { isRichContent, RichText } from '@modules/assessments';
 import { Skeleton, Touchable } from '@core/components';
+import { useNetwork } from '@core/hooks';
 
 import { Bar, PrimaryButton } from '../components';
 import { QuestionContent } from '../components/QuestionContent';
@@ -69,6 +70,8 @@ export const ExamPhase = ({
   onEnd: () => void;
 }): JSX.Element => {
   const insets = useSafeAreaInsets();
+  // Reactive, so the footer re-enables itself when the connection comes back.
+  const offline = !useNetwork().isConnected;
   const q = runner.question;
   const [selIds, setSelIds] = useState<number[]>([]);
   const [numText, setNumText] = useState('');
@@ -281,10 +284,14 @@ export const ExamPhase = ({
         <Touchable accessibilityLabel="End test" onPress={onEnd} style={styles.endBtn}>
           <Text style={styles.endBtnText}>End</Text>
         </Touchable>
+        {/* Advancing POSTs the answer, so it can't work offline — disable rather than let
+            the tap fail. `useNetwork` is reactive (and delays "offline" through a
+            transport switch), so the button comes back on its own the moment the
+            connection returns; nothing to retry by hand. */}
         <PrimaryButton
-          label={isLast ? 'Finish' : 'Next question'}
+          label={offline ? 'Waiting for network…' : isLast ? 'Finish' : 'Next question'}
           onPress={() => runner.advance(selection)}
-          disabled={selection === undefined || runner.busy || runner.nextFailed}
+          disabled={offline || selection === undefined || runner.busy || runner.nextFailed}
           tone={tone}
           trail={Icon.arrowRight}
           height={48}

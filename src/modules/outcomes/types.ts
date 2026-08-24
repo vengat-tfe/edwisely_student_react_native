@@ -24,10 +24,17 @@ export type TrackOutcome =
   | 'no-change'
   | 'declined'
   | 'pending'
+  /** Under way — the row's linked track has been started but has no measured result yet.
+   *  Sent on both track and insight rows; an insight can carry it while `acted` is still
+   *  false, so the outcome is the authority on status, not the flag (see statusKeyFor). */
+  | 'in_progress'
   /** Round-2 §2.H — a from-faculty insight the student never acted on. */
   | 'not_acted'
   /** Round-2 §2.H — a card-linked practice test the student completed. */
   | 'completed'
+  /** Purely informational insight (`dest: 'none'`) — nothing to act on, so it's terminal.
+   *  Rendered as Completed, same as web. */
+  | 'info'
   /** A from-faculty insight the student explicitly dismissed. */
   | 'dismissed';
 export type TrackProgressStatus =
@@ -125,6 +132,10 @@ export interface ImproveLogRow {
       dest?: string;
       label?: string;
       payload?: { csm?: number; scope_label?: string; topics?: TopicRef[] } | null;
+      mode?: string;
+      /** The linked catch-up track's id — more reliably populated here than the row's own
+       *  top-level remediation_id (see linkedTrackId in OutcomesScreen). */
+      remediation_id?: number | null;
     } | null;
     alternates?: unknown[];
   } | null;
