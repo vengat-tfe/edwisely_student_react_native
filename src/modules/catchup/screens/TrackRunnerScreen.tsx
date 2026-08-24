@@ -20,6 +20,7 @@ import { storage } from '@core/storage';
 import { hideLoader, showAlert, showLoader, showToast } from '@core/utils';
 
 import { Celebration } from '../Celebration';
+import { ListenBar, tcsIdOf } from '../components/ListenBar';
 import { MiniQuiz, type QuizItem, type SavedAnswer } from '../components/MiniQuiz';
 import { NotesPanel } from '../components/NotesPanel';
 import { PrimaryButton, Ring } from '../components';
@@ -766,6 +767,12 @@ const ReadStep = ({
       ? (res.body ?? res.note ?? '').split(/\n{2,}/).filter((para) => para.trim().length > 0)
       : null;
 
+  // Listen + language, as on web. Only a concept card has narration to fetch — an ai_note
+  // is generated text and a simulation is interactive, neither backed by a
+  // topic_concept_summary row — so for those tcsIdOf returns null and the bar hides
+  // rather than offering a button that can only fail.
+  const tcsId = tcsIdOf(res);
+
   return (
     <View style={{ flex: 1 }}>
       {resources.length > 1 ? (
@@ -803,6 +810,8 @@ const ReadStep = ({
           </Text>
         </View>
       ) : null}
+
+      {tcsId != null ? <ListenBar tcsId={tcsId} tone={tone} /> : null}
 
       <View style={styles.resourceArea}>
         {res == null ? (
