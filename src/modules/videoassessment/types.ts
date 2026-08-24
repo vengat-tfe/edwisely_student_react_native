@@ -111,8 +111,16 @@ export interface Assessment {
   resumeAt?: number | null;
   /** getTest.proctoring — session-lock flags. lock_tab drives ExamSessionGuard's kiosk
    *  lockdown (screen-pinning / Guided Access) via react-native-exam-guard — see
-   *  AssessmentFlowScreen's `beginAssessment`/`<ExamSessionGuard>` wiring. */
-  proctoring?: { forceFullscreen: boolean; disableCopyPaste: boolean; lockTab: boolean };
+   *  AssessmentFlowScreen's `beginAssessment`/`<ExamSessionGuard>` wiring. cameraRequired
+   *  gates the face system-check + the periodic identity-photo capture (Open book has none
+   *  of that) — it does NOT affect the answer-recording camera, which every video question
+   *  needs regardless of proctoring level. */
+  proctoring?: {
+    cameraRequired: boolean;
+    forceFullscreen: boolean;
+    disableCopyPaste: boolean;
+    lockTab: boolean;
+  };
 }
 
 /** A single recorded take. `videoUrl` is only set for a take restored from the backend

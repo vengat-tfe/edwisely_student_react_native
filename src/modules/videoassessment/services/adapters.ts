@@ -126,6 +126,7 @@ export const assessmentFromTest = (t: GetTestResponse): Assessment => {
     resumeAt,
     proctoring: t.proctoring
       ? {
+          cameraRequired: t.proctoring.camera_required === 1,
           forceFullscreen: t.proctoring.force_fullscreen === 1,
           disableCopyPaste: t.proctoring.disable_copy_paste === 1,
           lockTab: t.proctoring.lock_tab === 1,

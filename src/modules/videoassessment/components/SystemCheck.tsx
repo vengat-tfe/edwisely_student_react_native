@@ -71,11 +71,15 @@ const TestClip = ({
   s,
   a,
   testId,
+  cameraRequired = true,
 }: {
   s: FlowState;
   a: Actions;
   /** Real test id — drives the §1 postFacialFeatures capture below (real tests only). */
   testId?: number;
+  /** getTest.proctoring.camera_required — Open book has no face monitoring, so the capture
+   *  below never fires. */
+  cameraRequired?: boolean;
 }): JSX.Element => {
   const p = s.practice;
   const faceOk = s.checks.face === 'pass';
@@ -90,7 +94,7 @@ const TestClip = ({
   const camHandleRef = useRef<FaceProctorCameraHandle>(null);
   const capturedRef = useRef(false);
   useEffect(() => {
-    if (!faceOk || capturedRef.current || testId == null) return;
+    if (!faceOk || capturedRef.current || testId == null || !cameraRequired) return;
     capturedRef.current = true;
     void (async () => {
       const photo = await camHandleRef.current?.takePhoto();
@@ -102,7 +106,7 @@ const TestClip = ({
       };
       await videoassessmentRemote.postFacialFeatures(testId, screenshot);
     })().catch(() => {});
-  }, [faceOk, testId]);
+  }, [faceOk, testId, cameraRequired]);
 
   if (p.stage === 'idle') {
     cam = (
@@ -402,7 +406,12 @@ export const SystemCheck = ({
         contentContainerStyle={[vs.pad, { gap: 14 }]}
         showsVerticalScrollIndicator={false}
       >
-        <TestClip s={s} a={actions} testId={testId} />
+        <TestClip
+          s={s}
+          a={actions}
+          testId={testId}
+          cameraRequired={assessment.proctoring?.cameraRequired ?? true}
+        />
 
         <View>
           <Text

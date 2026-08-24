@@ -101,6 +101,9 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
   const insets = useSafeAreaInsets();
   const nav = useNavigation<Nav>();
   const [s, dispatch] = useReducer(flowReducer, assessment, initFlow);
+  // Demo/fake tests keep requiring the face check (existing behavior); a real test defaults
+  // to requiring it too unless the backend explicitly turns it off (Open book).
+  const cameraRequired = testId == null || (assessment.proctoring?.cameraRequired ?? true);
 
   const checkTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const viewRef = useRef(s.view);
@@ -282,6 +285,11 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
     clearCheckTimers();
     dispatch({ type: 'resetChecks' });
     faceStatusRef.current = null;
+    // Open book (proctoring.camera_required: 0) has no face monitoring at all — the live
+    // camera never drives 'face' to pass, so it's set directly, and 'lighting' (which
+    // otherwise depends on a face having been seen) is treated the same as any other
+    // camera-independent check.
+    if (!cameraRequired) dispatch({ type: 'setCheck', key: 'face', status: 'pass' });
     const simulated = CHECKS.filter((c) => c.key !== 'face');
     simulated.forEach((c, i) => {
       checkTimers.current.push(
@@ -305,7 +313,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
                     ? 'pass'
                     : 'fail'
                   : c.key === 'lighting'
-                    ? hasSeenFaceRecently()
+                    ? !cameraRequired || hasSeenFaceRecently()
                       ? 'pass'
                       : 'fail'
                     : 'pass';
@@ -316,7 +324,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
         ),
       );
     });
-  }, [clearCheckTimers]);
+  }, [clearCheckTimers, cameraRequired]);
 
   useEffect(() => clearCheckTimers, [clearCheckTimers]);
 
@@ -614,7 +622,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
                       ? 'pass'
                       : 'fail'
                     : key === 'lighting'
-                      ? hasSeenFaceRecently()
+                      ? !cameraRequired || hasSeenFaceRecently()
                         ? 'pass'
                         : 'fail'
                       : 'pass';
@@ -625,7 +633,10 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
             // Live face detection from the system-check camera → the 'face' readiness check.
             // Exactly one face = pass; otherwise keep it 'checking' ("looking for your face").
             // Also stamps lastFaceSeenAtRef, which the 'lighting' check reads (see runChecks/retry).
+            // Open book (!cameraRequired) forces 'face' to pass in runChecks and never watches
+            // it again — these two no-op so the live camera can't flip it back.
             onFaceCount: (n) => {
+              if (!cameraRequired) return;
               if (n >= 1) lastFaceSeenAtRef.current = Date.now();
               const status: CheckStatus = n === 1 ? 'pass' : 'checking';
               if (faceStatusRef.current === status) return;
@@ -633,6 +644,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
               dispatch({ type: 'setCheck', key: 'face', status });
             },
             onCameraUnavailable: () => {
+              if (!cameraRequired) return;
               if (faceStatusRef.current === 'fail') return;
               faceStatusRef.current = 'fail';
               dispatch({ type: 'setCheck', key: 'face', status: 'fail' });

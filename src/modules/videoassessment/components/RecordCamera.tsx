@@ -53,6 +53,7 @@ export const RecordCamera = ({
   questionId,
   attemptNumber,
   proctoringEvents,
+  cameraRequired = true,
   onMultiFace,
   onViolation,
 }: {
@@ -62,6 +63,10 @@ export const RecordCamera = ({
   attemptNumber: number;
   /** event_code → proctoring_event_id, from getTest.proctoring_events (real tests only). */
   proctoringEvents?: Record<string, number>;
+  /** getTest.proctoring.camera_required — gates the periodic identity-photo capture (Open
+   *  book has no face monitoring at all). Defaults true so every other caller/preset is
+   *  unaffected. */
+  cameraRequired?: boolean;
   /** Fired on each multipleFaces detection, for restrictive_config.multi_face_limit counting. */
   onMultiFace?: () => void;
   /** QA-only: every real (non-lifecycle) camera/noise event, by type — for the test-mode
@@ -106,7 +111,7 @@ export const RecordCamera = ({
   // actual answer recording — this is a SEPARATE, non-critical side channel.
   const camHandleRef = useRef<FaceProctorCameraHandle>(null);
   useEffect(() => {
-    if (stage !== 'recording' || testId == null) return undefined;
+    if (stage !== 'recording' || testId == null || !cameraRequired) return undefined;
     const capture = (): void => {
       void (async () => {
         const photo = await camHandleRef.current?.takePhoto();
@@ -122,7 +127,7 @@ export const RecordCamera = ({
     capture();
     const id = setInterval(capture, FACIAL_CAPTURE_INTERVAL_MS);
     return () => clearInterval(id);
-  }, [stage, testId]);
+  }, [stage, testId, cameraRequired]);
 
   // Upload + finalize one take, retrying in place on failure — the video file stays on
   // disk at `video.path` regardless of outcome, so a retry re-sends the SAME recording

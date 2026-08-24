@@ -489,6 +489,7 @@ export const Record = ({
           questionId={q.qid}
           attemptNumber={attempts(s, s.idx) + 1}
           proctoringEvents={assessment.proctoringEvents}
+          cameraRequired={assessment.proctoring?.cameraRequired ?? true}
           onMultiFace={a.onMultiFace}
           onViolation={onViolation}
         />
@@ -596,6 +597,7 @@ export const RecordFS = ({
           questionId={q.qid}
           attemptNumber={attempts(s, s.idx) + 1}
           proctoringEvents={assessment.proctoringEvents}
+          cameraRequired={assessment.proctoring?.cameraRequired ?? true}
           onMultiFace={a.onMultiFace}
           onViolation={onViolation}
         />
