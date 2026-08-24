@@ -33,6 +33,9 @@ export const Icon = {
   arrowUp: make(p('M12 19V5M6 11l6-6 6 6')),
   arrowDown: make(p('M12 5v14M6 13l6 6 6-6')),
   minus: make(p('M5 12h14')),
+  arrowRight: make(p('M5 12h14M13 6l6 6-6 6')),
+  /** Lightning bolt — web's leading glyph on "Open suggested actions". */
+  zap: make(p('M13 2L4 14h7l-1 8 9-12h-7z')),
   flag: make(p('M5 22V3l8 2 6-1v11l-6 1-6-1v7')),
   trophy: make((c, sw) => (
     <>

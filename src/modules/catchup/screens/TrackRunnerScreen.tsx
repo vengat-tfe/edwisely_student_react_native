@@ -166,7 +166,11 @@ export const TrackRunnerScreen = (): JSX.Element => {
   // Round-2 §3 — past-due lockout. Seeded from the tracks-list hint (instant), then
   // confirmed by getTrack, and finally forced on if a submit comes back 403.
   const [expiredHit, setExpiredHit] = useState(false);
-  const trackExpired = expiredParam === true || runner?.expired === true || expiredHit;
+  // `status: 'ended'` is how getTrack reports a track whose window has closed — it carries no
+  // `expired` flag at all, so relying on that alone let an ended track open fully interactive
+  // and only fail at the 403 on the first answer.
+  const trackExpired =
+    expiredParam === true || runner?.expired === true || runner?.status === 'ended' || expiredHit;
   const onExpired = (): void => {
     setExpiredHit(true);
     setActive(null);
@@ -444,9 +448,12 @@ export const TrackRunnerScreen = (): JSX.Element => {
           index={active}
           total={steps.length}
           trackId={trackId}
-          // Review mode for a done step, OR §3 past-due: quiz steps become view-only
-          // (reads still submit — markStep stays 200 past the due date).
-          readOnly={isDone(steps[active]!) || (trackExpired && steps[active]!.kind !== 'read')}
+          // Review mode for a done step, OR a past-due/ended track: EVERY step becomes
+          // view-only, reads included. Read steps used to stay actionable here, which left
+          // "Mark as read" live on a closed track — the student could still record progress
+          // against work whose window has shut. Content is still fully readable; only the
+          // footer changes to plain forward navigation.
+          readOnly={isDone(steps[active]!) || trackExpired}
           isLast={active === steps.length - 1}
           tone={tone}
           onBack={() => setActive(null)}
