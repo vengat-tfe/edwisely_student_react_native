@@ -102,7 +102,9 @@ export const Celebration = ({
     const tick = (t: number): void => {
       if (!start) start = t;
       const prog = Math.min(1, (t - start) / dur);
-      setN(Math.round(xp * (1 - (1 - prog) ** 3)));
+      // Whole numbers while counting (decimals ticking over would be unreadable), but the
+      // last frame lands on the API's exact value — a 27.88% lift must not settle on 28.
+      setN(prog < 1 ? Math.round(xp * (1 - (1 - prog) ** 3)) : xp);
       if (prog < 1) raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
