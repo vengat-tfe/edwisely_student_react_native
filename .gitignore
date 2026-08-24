@@ -5,8 +5,12 @@ node_modules/
 .expo/
 dist/
 web-build/
-android/
-ios/
+# ⚠️ KEEP THESE ANCHORED with a leading slash. Unanchored (`ios/`) they match a
+# directory at ANY depth, which silently excludes `nativefeatures/ios/` — the
+# committed source of truth for ported native features — and `library/*/ios/`.
+# Only the prebuild-generated project roots are meant to be ignored here.
+/android/
+/ios/
 *.orig.*
 expo-env.d.ts
 

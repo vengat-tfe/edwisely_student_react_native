@@ -18,6 +18,11 @@ import { ensurePushDeviceSynced } from '@core/push';
 import { ensureOnline, showAlert, showConfirm, showToast, withLoader } from '@core/utils';
 import { DeadlineChooser, planDeadline } from '@modules/activitywall';
 import { selectAuthProfile, useLogout } from '@modules/auth';
+import {
+  CourseRegistrationSection,
+  refreshCourseRegistration,
+  useCourseRegistrationClosed,
+} from '@modules/course-registration';
 import { plannerApi } from '@modules/planner';
 
 import {
@@ -250,6 +255,14 @@ export const HomeScreen = (): JSX.Element => {
 
   // Drag-to-refresh — re-fetch the layout (order can change) plus every currently-enabled
   // section, same "one gesture, everything current" behaviour as the Activity Wall's
+  // Coming back out of the native course-registration flow: the student may have just
+  // enrolled. The WINDOW rides on statsQ (same response), and the enrolment doc + subject
+  // list are Firestore reads owned by that module — so refresh both.
+  useCourseRegistrationClosed(() => {
+    void statsQ.refetch();
+    void refreshCourseRegistration();
+  });
+
   // RefreshControl. Sections gated off by the layout (has(k) === false) are cheap no-ops.
   const [refreshing, setRefreshing] = useState(false);
   const onRefresh = useCallback(() => {
@@ -268,6 +281,10 @@ export const HomeScreen = (): JSX.Element => {
       knowledgeQ.refetch(),
       peersQ.refetch(),
       facPlannedQuery.refetch(),
+      // Course registration owns its own queries (window + enrolment), so they are not
+      // in the list above. Without this a pull refreshed everything EXCEPT the
+      // registration card, which then kept rendering a window the backend had changed.
+      refreshCourseRegistration(),
     ]).finally(() => setRefreshing(false));
   }, [
     layoutQ,
@@ -1020,7 +1037,13 @@ export const HomeScreen = (): JSX.Element => {
         </ScrollView>
 
         <View style={styles.sections}>
-          {/* Quick stats — pinned at the top, NOT customizable (backend: fixed, not in layout). */}
+          {/* Course registration — sits between the quick actions and Quick stats, matching
+              the legacy iOS dashboard's placement. PINNED: not part of the customizable
+              layout, so it can't be reordered or removed. The card renders null (heading
+              included) unless the runtime gate is on AND there's a registration window, so it
+              costs nothing for colleges that don't use it. */}
+          <CourseRegistrationSection window={statsQ.data?.courseRegistration ?? null} />
+          {/* Quick stats — pinned, NOT customizable (backend: fixed, not in layout). */}
           {renderSection('stats')}
           {/* While the layout is still loading, the sections below are unknown — show a few
               placeholder skeletons (header + quick actions + stats above already render). */}

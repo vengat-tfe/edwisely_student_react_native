@@ -10,3 +10,4 @@ export { useExamPermissionWatch } from './useExamPermissionWatch';
 export type { ExamPermission } from './useExamPermissionWatch';
 export { useFeature, mirrorFeature, clearFeatureFlags } from './useFeature';
 export type { FeatureKey } from './useFeature';
+export { registerSessionTeardown, runSessionTeardown } from './sessionTeardown';

@@ -1,0 +1,10 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:bottom="10dp"
+        android:top="10dp">
+        <shape android:shape="rectangle">
+            <size android:height=".5dp" />
+            <solid android:color="#C4CDD5" />
+        </shape>
+    </item>
+</layer-list>

@@ -18,6 +18,7 @@ import caseStudyModule from '@modules/casestudy';
 import catchupModule from '@modules/catchup';
 import challengesModule from '@modules/challenges';
 import courseModule from '@modules/course';
+import courseRegistrationModule from '@modules/course-registration';
 import dashboardModule from '@modules/dashboard';
 import discussionsModule from '@modules/discussions';
 import gocodeModule from '@modules/gocode';
@@ -48,6 +49,7 @@ export const ALL_MODULES: ModuleDefinition[] = [
   profileModule,
   attendanceModule,
   courseModule,
+  courseRegistrationModule,
   gocodeModule,
   catchupModule,
   outcomesModule,
