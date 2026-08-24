@@ -94,6 +94,29 @@ const slice = createSlice({
     setResult: (state, action: PayloadAction<{ pi: number; result: ProblemResult }>) => {
       if (state.session) state.session.results[action.payload.pi] = action.payload.result;
     },
+    // Prior submissions loaded from getSubmissionHistory (SGC-16). APPENDED, never assigned:
+    // the fetch is async, so a Submit that lands first must survive it — and since the server
+    // list is newest-first and every in-session record is newer than all of them, "session
+    // records, then server records" is already the right order for the panel.
+    hydrateSubmissions: (
+      state,
+      action: PayloadAction<{ pi: number; subs: SubmissionRecord[] }>,
+    ) => {
+      if (!state.session) return;
+      const { pi, subs } = action.payload;
+      const existing = state.session.submissions[pi] ?? [];
+      // Guard against a double-hydrate (a remount racing the same fetch) — the screen only
+      // fetches once per problem, but ids make it cheap to be certain.
+      const seen = new Set(existing.map((s) => s.id));
+      state.session.submissions[pi] = [...existing, ...subs.filter((s) => !seen.has(s.id))];
+    },
+    // The server's list REPLACES ours, after a Run/Submit re-read (SGC-16). Replace, not
+    // append: a server row is keyed on its numeric submission_id while an in-session record
+    // keys on judge0's ticket, so the same submission is unrecognisable across the two and
+    // appending would list it twice. The server is the record of what was actually stored.
+    setSubmissions: (state, action: PayloadAction<{ pi: number; subs: SubmissionRecord[] }>) => {
+      if (state.session) state.session.submissions[action.payload.pi] = action.payload.subs;
+    },
     addSubmission: (state, action: PayloadAction<{ pi: number; sub: SubmissionRecord }>) => {
       if (state.session) {
         state.session.submissions[action.payload.pi] = [
@@ -115,6 +138,8 @@ export const {
   setCode,
   setCustomInput,
   setResult,
+  hydrateSubmissions,
+  setSubmissions,
   addSubmission,
 } = slice.actions;
 

@@ -4,6 +4,8 @@ import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 're
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useQueryClient } from '@tanstack/react-query';
+import { SystemBars } from 'react-native-edge-to-edge';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
 import { env } from '@core/config/env';
@@ -22,13 +24,44 @@ import { requestExamAdmin, runPreFlightCheck } from 'react-native-exam-guard';
 
 type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentInstructions'>;
 
+/**
+ * Skip pre-flight outside production so QA can run this module on an emulator — the library's
+ * EMULATOR_DETECTED / no-secure-lock / Device Admin failures otherwise block entry outright on
+ * every emulator (see `collectPreflightFailures`). Production always runs the full check: the
+ * env check is still ANDed in, so this flag cannot weaken it.
+ *
+ * Flip to `false` to exercise the real device-check dialog on staging — note an emulator can
+ * never PASS it, so entry stays blocked there while it's off.
+ *
+ * Typed `boolean`, not inferred, so flipping it doesn't make the other branch unreachable code.
+ */
+const SKIP_PREFLIGHT_OUTSIDE_PRODUCTION: boolean = true;
+
+/** Bottom only — the gradient hero handles the top inset itself so it can paint behind the
+ *  status bar. Module-level for a stable identity across renders. */
+const SCREEN_EDGES = ['bottom'] as const;
+
 export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props): JSX.Element => {
   const { id, attempted } = route.params;
   const { data: test, isLoading, error } = useCodingAssessmentDetail(id);
   const dispatch = useAppDispatch();
   const qc = useQueryClient();
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
   const [agreed, setAgreed] = useState(false);
+
+  // Status bar ICON style. The bar is transparent (edge-to-edge) and the gradient hero now
+  // paints behind it, so the default dark icons would sit black-on-plum. Set here rather than
+  // in RootNavigator's PLUM_ROUTES because this is the module's ONLY dark-topped screen (the
+  // same reason `subjective` drives its own — see the note beside PLUM_ROUTES). Gated on the
+  // hero actually being on screen: the loading and empty states are cream-topped, where light
+  // icons would be invisible. Restored on unmount for the white-topped screens either side.
+  const heroVisible = !isLoading && !!test;
+  useEffect(() => {
+    if (!heroVisible) return undefined;
+    SystemBars.setStyle({ statusBar: 'light' });
+    return () => SystemBars.setStyle({ statusBar: 'dark' });
+  }, [heroVisible]);
 
   useEffect(() => {
     if (error) {
@@ -94,44 +127,14 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     navigation.navigate('CodingAssessmentTest', { id: test.id });
   };
 
-  const handleStart = async () => {
-    if (!agreed) return;
-    // FIRST load of the problem set — Instructions deliberately doesn't fetch it, because
-    // getTestProblems opens the test server-side and counts an attempt (see
-    // codingAssessmentApi.detail). Doing it here means an attempt is only spent once the
-    // student actually commits to starting. The result is seeded into the detail query's
-    // cache, which is what the Test screen reads.
-    setLoadingProblems(true);
-    let problems: Problem[];
-    try {
-      problems = await codingAssessmentApi.getTestProblems(id);
-      qc.setQueryData<CodingTest>(codingAssessmentKeys.detail(id), (old: CodingTest | undefined) =>
-        old ? { ...old, problems } : old,
-      );
-    } catch (e) {
-      setLoadingProblems(false);
-      showAlert(
-        e instanceof Error ? e.message : 'Failed to load problems. Please try again.',
-        undefined,
-        'Unable to Start',
-      );
-      return;
-    }
-    setLoadingProblems(false);
+  /** Pre-flight, reduced to the failures that should actually gate entry. Empty ⇒ good to go. */
+  const collectPreflightFailures = async (): Promise<PreFlightFailure[]> => {
     // ⚠️ ENV: pre-flight is skipped entirely on staging (APP_ENV=staging) so QA/testing can run
     // this module on an emulator — the library's EMULATOR_DETECTED / no-secure-lock / Device
     // Admin failures otherwise block entry outright on every emulator, staging or not. Real
-    // devices are unaffected either way. Production always runs the full check below — this
-    // branch must never widen to include it.
-    if (env.appEnv !== 'production') {
-      doStart(problems);
-      return;
-    }
-    // Always run pre-flight so device requirements + permissions are satisfied BEFORE entering the
-    // exam screen (entering first and discovering a missing permission is bad UX). The library
-    // itself relaxes ONLY the USB-debugging / developer-options / ADB checks in dev builds
-    // (isDevBuild) — every real check (secure lock, Device Admin, AI apps, VPN…) still runs in dev
-    // and release alike.
+    // devices are unaffected either way. Production always runs the full check — this branch
+    // must never widen to include it.
+    if (SKIP_PREFLIGHT_OUTSIDE_PRODUCTION && env.appEnv !== 'production') return [];
     setPreflightChecking(true);
     try {
       const result = await runPreFlightCheck();
@@ -141,17 +144,48 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
       // pre-flight can never pass on iOS. It's an honor-system reminder, not a verifiable gate.
       // Mirrors the subjective pre-flight (SubjectiveScreen.collectPreflightFailures). Guided
       // Access — the real, detectable iOS lock — still gates.
-      const failures = result.failures.filter((f) => f.code !== 'SIRI_CHECK');
-      if (failures.length === 0) {
-        doStart(problems);
-      } else {
-        setPreflightFailures(failures);
-      }
+      return result.failures.filter((f) => f.code !== 'SIRI_CHECK');
     } catch {
-      doStart(problems);
+      // The check itself failed to run — fail OPEN rather than locking a student out of an exam
+      // over a broken probe (unchanged behaviour).
+      return [];
     } finally {
       setPreflightChecking(false);
     }
+  };
+
+  const handleStart = async () => {
+    if (!agreed) return;
+    // ORDER MATTERS (SGC-17): the device check runs FIRST, and getTestProblems only after it
+    // passes. That call OPENS the test server-side and spends an attempt (see
+    // codingAssessmentApi.detail), so with the old order every "Retry check" tap on the
+    // proctoring popup burned another one — a student could exhaust the limit without ever
+    // reaching the editor. Nothing before this point costs an attempt, so Retry is now free.
+    const failures = await collectPreflightFailures();
+    if (failures.length > 0) {
+      setPreflightFailures(failures);
+      return;
+    }
+    // Device is clear — commit. The problem set is seeded into the detail query's cache, which
+    // is what the Test screen reads.
+    setLoadingProblems(true);
+    let problems: Problem[];
+    try {
+      problems = await codingAssessmentApi.getTestProblems(id);
+      qc.setQueryData<CodingTest>(codingAssessmentKeys.detail(id), (old: CodingTest | undefined) =>
+        old ? { ...old, problems } : old,
+      );
+    } catch (e) {
+      showAlert(
+        e instanceof Error ? e.message : 'Failed to load problems. Please try again.',
+        undefined,
+        'Unable to Start',
+      );
+      return;
+    } finally {
+      setLoadingProblems(false);
+    }
+    doStart(problems);
   };
 
   // Device Admin is the one pre-flight failure the app can resolve directly. The library's
@@ -209,9 +243,13 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
   ];
 
   return (
-    <Screen scroll={false} padded={false} style={styles.screen}>
-      {/* Gradient header */}
-      <View style={styles.gradHead}>
+    // `edges` drops the TOP inset: Screen's SafeAreaView would otherwise pad the status-bar
+    // strip in the screen's own cream background, which is exactly the mismatch. The hero
+    // absorbs that inset itself (below), so the plum runs to the top of the display.
+    <Screen scroll={false} padded={false} edges={SCREEN_EDGES} style={styles.screen}>
+      {/* Gradient header — `insets.top` is ADDED to the prototype's own 22px padding, so the
+          content sits exactly where it did before; only the paint extends upward. */}
+      <View style={[styles.gradHead, { paddingTop: insets.top + 22 }]}>
         <View style={styles.hex} />
         <View style={styles.headRow}>
           <Touchable onPress={() => navigation.goBack()} style={styles.backBtn}>
@@ -273,6 +311,23 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
               {
                 ' test. Network drops are monitored. Repeated violations flag your attempt for malpractice review and auto-submit it.'
               }
+            </Text>
+          </View>
+        )}
+
+        {/* Last-attempt banner — getTestDetails' `attempts_remaining === 1` means the attempt
+            about to be started is the final one. Sits BELOW the monitored-test warning, in the
+            danger palette, as the last thing read before the agree row. Independent of that
+            warning: it applies to an open-book test too, where the monitored one doesn't show.
+            Exactly 1 (not `<= 1`): 0 means the limit is already spent, so there'd be no attempt
+            to start from this screen. */}
+        {test.attemptsRemaining === 1 && (
+          <View style={styles.lastAttemptBanner}>
+            <Icon name="refresh" size={18} color={T.danger} />
+            <Text style={styles.warnTx}>
+              {'This is your '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>last attempt</Text>
+              {'. Once you submit, you will not be able to enter this assessment again.'}
             </Text>
           </View>
         )}
@@ -376,7 +431,7 @@ const styles = StyleSheet.create({
   screen: { backgroundColor: T.bg, flex: 1 },
   gradHead: {
     backgroundColor: T.gradStart,
-    paddingTop: 22,
+    // paddingTop is set inline (safe-area inset + the prototype's 22) — see the render.
     paddingHorizontal: 18,
     paddingBottom: 22,
     overflow: 'hidden',
@@ -506,6 +561,19 @@ const styles = StyleSheet.create({
     marginBottom: 11,
   },
   warnTx: { flex: 1, fontSize: 12.5, color: T.ink, lineHeight: 19 },
+  // Same geometry as warnBanner (so the two stack as one block when both show) in the danger
+  // palette — T.danger at the same 10%/32% fill+border alphas the warning uses.
+  lastAttemptBanner: {
+    flexDirection: 'row',
+    gap: 11,
+    backgroundColor: 'rgba(216,58,42,0.10)',
+    borderWidth: 1,
+    borderColor: 'rgba(216,58,42,0.32)',
+    borderRadius: 12,
+    padding: 12,
+    marginTop: 6,
+    marginBottom: 11,
+  },
   agreeRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',

@@ -85,7 +85,10 @@ export interface ProblemResult {
 
 export interface SubmissionRecord {
   id: string;
-  lang: Language;
+  /** Display-only. Optional because a record restored from getSubmissionHistory carries the
+   *  server's own compiler name, which may not map to one of our five labels — the history row
+   *  then omits it rather than showing a wrong language. */
+  lang?: Language;
   passed: number;
   total: number;
   /** Real judge0 verdict for this attempt (see ProblemResult.verdict). */
@@ -126,6 +129,8 @@ export interface CodingTest extends CodingTestItem {
   problems: Problem[];
   attemptsUsed?: number;
   maxAttempts?: number;
+  /** Attempts left INCLUDING the one about to be started: `1` ⇒ this is the last attempt. */
+  attemptsRemaining?: number;
   alreadyStarted?: boolean; // true when getTestDetails returns "Student has already started this test!"
   remainingTimeSecs?: number; // from getTestDetails `remaining_time_seconds` — actual time left when resuming
   proctoringConfig?: ProctoringConfig;

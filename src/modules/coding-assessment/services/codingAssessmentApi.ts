@@ -8,6 +8,7 @@ import type {
   Problem,
   ProblemResult,
   ProctoringConfig,
+  SubmissionRecord,
 } from '../types';
 
 // ─── Sphere Engine compiler IDs for endpoint 241fe65b ────────────────────────
@@ -30,6 +31,17 @@ export const JUDGE0_LANGUAGES: Record<Language, string> = {
 };
 
 const ALL_LANGUAGES: Language[] = ['JavaScript', 'Python', 'Java', 'C++', 'C'];
+
+/** JUDGE0_LANGUAGES inverted — getSubmissionHistory reports the compiler by that same lowercase
+ *  name (`"python"`, `"cpp"`), so this turns a stored submission back into our own label. */
+const LANGUAGE_BY_COMPILER_NAME: Record<string, Language> = Object.fromEntries(
+  (Object.entries(JUDGE0_LANGUAGES) as [Language, string][]).map(([lang, name]) => [name, lang]),
+);
+
+/** Undefined for a name we don't recognise — `SubmissionRecord.lang` is display-only and the
+ *  history row simply omits it, which beats mislabelling someone's submission. */
+const languageFromCompilerName = (name: string | undefined): Language | undefined =>
+  name ? LANGUAGE_BY_COMPILER_NAME[name.trim().toLowerCase()] : undefined;
 
 // getTestDetails' `allowed_language_ids` restricts a specific test to a subset of
 // compilers — filters ALL_LANGUAGES down to just those (in our canonical order),
@@ -78,6 +90,9 @@ interface TestDetailsData {
   allowed_languages?: { id: number; name: string }[];
   attempts_used?: number;
   max_attempts?: number;
+  /** Attempts left INCLUDING the one about to be started — so `1` means this is the last
+   *  one (see the last-attempt banner on the Instructions screen). */
+  attempts_remaining?: number;
   proctoring_config?: {
     mode: string;
     disable_copy_paste: number | boolean;
@@ -399,6 +414,14 @@ export const codingAssessmentApi = {
       languages,
       attemptsUsed: details?.attempts_used,
       maxAttempts: details?.max_attempts,
+      // Server's own count when it sends one; otherwise the same arithmetic the attempts stat
+      // chip already displays (max − used), so the last-attempt warning still fires on a
+      // response that predates the field. Left undefined when there's no limit at all.
+      attemptsRemaining:
+        details?.attempts_remaining ??
+        (details?.max_attempts != null
+          ? Math.max(0, details.max_attempts - (details.attempts_used ?? 0))
+          : undefined),
       collegeSubjectMappingId: details?.college_subject_mapping_id,
       alreadyStarted,
       remainingTimeSecs: details?.remaining_time_seconds,
@@ -502,7 +525,73 @@ export const codingAssessmentApi = {
     }>(`/codingAssessment/judge0/getSubmissionStatus/${ticketId}`);
     return { executing: env.executing !== false, data: env.data ?? null };
   },
+
+  /** API 7 — every stored submission for one problem, newest first, as the Submissions panel's
+   *  own record type. Read-only: it neither opens the test nor counts an attempt (unlike
+   *  getTestProblems), and it's only ever called from inside an already-started attempt.
+   *
+   *  A response carries entries the CURRENT session knows nothing about (an earlier attempt, or
+   *  the same attempt before the app was reopened) — which is why the panel used to read "No
+   *  submissions yet" on a resume: nothing ever loaded them (SGC-16). */
+  getSubmissionHistory: async (testId: number, problemId: number): Promise<SubmissionRecord[]> => {
+    const env = await api.get<ApiEnvelope<SubmissionHistoryData>>(
+      `/codingAssessment/getSubmissionHistory?test_id=${testId}&problem_id=${problemId}`,
+    );
+    return (env.data?.submissions ?? []).map(mapHistoryEntry);
+  },
 };
+
+interface SubmissionHistoryEntry {
+  submission_id: number;
+  source: string;
+  compiler_name: string;
+  compiler_version: string;
+  status_code: number;
+  status_name: string;
+  submission_type: string;
+  submitted_at: string;
+  marks_scored: number;
+  score_percentage: number;
+  error: string;
+  compilation_data: string;
+  executing: boolean;
+  input: string;
+  output: string;
+  /** Seconds here (the result API's `total_timetaken` is ms — don't confuse them). */
+  time_taken: number;
+  /** KB, as everywhere else in this API (see the result screen's `memory / 1024`). */
+  memory: number;
+  /** Per-case verdicts. Observed EMPTY on real records even for graded submissions, hence the
+   *  0/0 fallback below. Typed loosely because a populated one hasn't been seen yet. */
+  test_cases: { status_code?: number }[];
+}
+
+interface SubmissionHistoryData {
+  marks_assigned: number;
+  submissions: SubmissionHistoryEntry[];
+}
+
+function mapHistoryEntry(s: SubmissionHistoryEntry): SubmissionRecord {
+  const cases = s.test_cases ?? [];
+  return {
+    // The real numeric id — stable across app restarts, so it can't collide with an in-session
+    // record (those key on judge0's ticket) and the expand/collapse state stays per-attempt.
+    id: String(s.submission_id),
+    lang: languageFromCompilerName(s.compiler_name),
+    // 0/0 when the API sends no per-case detail. The panel already treats 0/0 as NOT accepted
+    // (SGC-11), so an ungraded row can't masquerade as a pass.
+    passed: cases.filter((tc) => tc.status_code === JUDGE0_ACCEPTED).length,
+    total: cases.length,
+    // The server's own verdict ("Wrong Answer", "Compilation Error") — the panel prefers this
+    // over its derived label.
+    verdict: s.status_name || undefined,
+    // 0 means "not measured" (judge0 reports neither), NOT a 0 ms / 0 MB result — so leave both
+    // undefined and let the meta line drop them rather than printing a fake zero.
+    runtimeMs: s.time_taken > 0 ? Math.round(s.time_taken * 1000) : undefined,
+    memMb: s.memory > 0 ? parseFloat((s.memory / 1024).toFixed(1)) : undefined,
+    code: s.source ?? '',
+  };
+}
 
 // ─── Result API types ─────────────────────────────────────────────────────────
 

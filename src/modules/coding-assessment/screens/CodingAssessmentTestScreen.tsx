@@ -43,6 +43,11 @@ import { logger, showToast } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
+import {
+  CodeMirror6Editor,
+  type CodeMirror6Handle,
+  type CodeMirrorLanguage,
+} from '../components/CodeMirror6Editor';
 import { Icon } from '../components/icons';
 import { codingAssessmentKeys, useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
 import {
@@ -56,12 +61,14 @@ import {
   addSubmission,
   clearSession,
   extendTimer,
+  hydrateSubmissions,
   selectCodingAssessmentState,
   setCode,
   setCustomInput,
   setLang,
   setResult,
   setRunning,
+  setSubmissions,
   tick,
 } from '../store/slice';
 import { T, FONTS, diffColor, diffBg, formatTime } from '../theme';
@@ -70,6 +77,7 @@ import type {
   Language,
   Problem,
   ResultSubTab,
+  SubmissionRecord,
   TestTab,
 } from '../types';
 
@@ -370,6 +378,32 @@ const LANG_TO_HIGHLIGHT = {
   C: 'c',
 } as const;
 
+/**
+ * SGC-18 — WHICH EDITOR the Code tab renders in the black panel. Everything else on this screen
+ * (language chips, Run/Submit, symbol bar, timer, proctoring, result panes) is identical either
+ * way; only the editing surface swaps.
+ *
+ *   true  → CodeMirror 6 in a WebView (`components/CodeMirror6`). The editor owns the document,
+ *           caret and painting in one place, so the caret can't drift from the glyphs.
+ *   false → `@rivascva/react-native-code-editor`, the original: a transparent TextInput over a
+ *           syntax-highlighted layer, kept working with the vendored patch + UPRIGHT_SYNTAX_STYLE.
+ *
+ * ⚠️ The CodeMirror page currently loads CodeMirror from a CDN, so it needs network on first
+ * mount — fine for evaluating it, NOT shippable. See the note at the top of `editorHtml.ts`.
+ *
+ * Typed `boolean`, not inferred, so flipping it doesn't make the other branch unreachable code.
+ */
+const USE_CODEMIRROR6: boolean = true;
+
+/** Our language labels → the CodeMirror page's language ids (it maps `c` onto lang-cpp). */
+const LANG_TO_CODEMIRROR: Record<Language, CodeMirrorLanguage> = {
+  JavaScript: 'javascript',
+  Python: 'python',
+  Java: 'java',
+  'C++': 'cpp',
+  C: 'c',
+};
+
 interface CodePaneProps {
   code: string;
   langs: Language[];
@@ -418,12 +452,16 @@ const CodePane = memo(function CodePane({
   const caret = useRef({ start: code.length, end: code.length });
   const [external, setExternal] = useState(code);
   const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(undefined);
+  // SGC-18 — the CodeMirror editor is driven imperatively (it owns the document), so it needs a
+  // handle rather than value/selection props. Unused on the RN-editor path.
+  const cmRef = useRef<CodeMirror6Handle>(null);
 
   // The parent replaced the source (Reset, or a flush of this very text) — adopt it so a later
   // insert splices against what's actually on screen.
   useEffect(() => {
     liveRef.current = code;
     setExternal(code);
+    if (USE_CODEMIRROR6) cmRef.current?.setValue(code);
   }, [code]);
 
   const handleChange = (v: string): void => {
@@ -432,6 +470,12 @@ const CodePane = memo(function CodePane({
   };
 
   const insert = (token: string): void => {
+    // CodeMirror owns its own document and caret, so the splice happens in the page. None of
+    // the mirrored-text/caret bookkeeping below applies to it.
+    if (USE_CODEMIRROR6) {
+      cmRef.current?.insert(token);
+      return;
+    }
     const cur = liveRef.current;
     const { start, end } = caret.current;
     const next = cur.slice(0, start) + token + cur.slice(end);
@@ -473,45 +517,63 @@ const CodePane = memo(function CodePane({
           radius clip the editor's own dark background and gutter. */}
       <View style={codeStyles.edPad}>
         <View style={codeStyles.edPanel}>
-          <CodeEditor
-            key={resetKey}
-            language={LANG_TO_HIGHLIGHT[selectedLang] ?? 'javascript'}
-            syntaxStyle={UPRIGHT_SYNTAX_STYLE}
-            showLineNumbers
-            initialValue={code}
-            onChange={handleChange}
-            // SGC-14 — vendored-patch props (patches/@rivascva+react-native-code-editor…): `value`
-            // lets the symbol bar write at the caret without remounting the editor, and
-            // `selection`/`onSelectionChange` are how the caret is read and moved.
-            value={external}
-            selection={selection}
-            onSelectionChange={(s) => {
-              caret.current = s;
-              // Release the controlled selection once the native input reports its own.
-              setSelection((cur) => (cur ? undefined : cur));
-            }}
-            // Anti-cheating: no copy/cut/paste/select-all bubble during a timed test —
-            // unless this specific test's proctoring_config allows it (open-book).
-            contextMenuHidden={!allowCopyPaste}
-            // Catches paste routes contextMenuHidden can't reach (e.g. the keyboard's
-            // own clipboard-suggestion strip).
-            onPasteBlocked={
-              allowCopyPaste ? undefined : () => showToast('Pasting is disabled during the test')
-            }
-            style={{
-              fontSize: 13,
-              backgroundColor: T.editorBg,
-              padding: 4,
-              fontFamily: FONTS.mono,
-              // '100%' (not a JS-measured onLayout height) so Yoga resizes it in the
-              // same native layout pass as the parent's keyboard-driven paddingBottom
-              // animation — a React-state round trip lagged a frame behind, flashing a
-              // gap between the editor and the action bar while the keyboard opened/closed.
-              height: '100%',
-              inputLineHeight: 20,
-              highlighterLineHeight: 20,
-            }}
-          />
+          {USE_CODEMIRROR6 ? (
+            <CodeMirror6Editor
+              ref={cmRef}
+              // Seeds the document once; every later change is pushed over the bridge (the
+              // `code` effect above), so the page is never rebuilt mid-test.
+              initialValue={code}
+              language={LANG_TO_CODEMIRROR[selectedLang] ?? 'javascript'}
+              allowPaste={!!allowCopyPaste}
+              // Same type scale as the RN editor, so the two are visually comparable.
+              fontSize={13}
+              lineHeight={20}
+              onChange={handleChange}
+              onPasteBlocked={
+                allowCopyPaste ? undefined : () => showToast('Pasting is disabled during the test')
+              }
+            />
+          ) : (
+            <CodeEditor
+              key={resetKey}
+              language={LANG_TO_HIGHLIGHT[selectedLang] ?? 'javascript'}
+              syntaxStyle={UPRIGHT_SYNTAX_STYLE}
+              showLineNumbers
+              initialValue={code}
+              onChange={handleChange}
+              // SGC-14 — vendored-patch props (patches/@rivascva+react-native-code-editor…): `value`
+              // lets the symbol bar write at the caret without remounting the editor, and
+              // `selection`/`onSelectionChange` are how the caret is read and moved.
+              value={external}
+              selection={selection}
+              onSelectionChange={(s) => {
+                caret.current = s;
+                // Release the controlled selection once the native input reports its own.
+                setSelection((cur) => (cur ? undefined : cur));
+              }}
+              // Anti-cheating: no copy/cut/paste/select-all bubble during a timed test —
+              // unless this specific test's proctoring_config allows it (open-book).
+              contextMenuHidden={!allowCopyPaste}
+              // Catches paste routes contextMenuHidden can't reach (e.g. the keyboard's
+              // own clipboard-suggestion strip).
+              onPasteBlocked={
+                allowCopyPaste ? undefined : () => showToast('Pasting is disabled during the test')
+              }
+              style={{
+                fontSize: 13,
+                backgroundColor: T.editorBg,
+                padding: 4,
+                fontFamily: FONTS.mono,
+                // '100%' (not a JS-measured onLayout height) so Yoga resizes it in the
+                // same native layout pass as the parent's keyboard-driven paddingBottom
+                // animation — a React-state round trip lagged a frame behind, flashing a
+                // gap between the editor and the action bar while the keyboard opened/closed.
+                height: '100%',
+                inputLineHeight: 20,
+                highlighterLineHeight: 20,
+              }}
+            />
+          )}
         </View>
       </View>
       <View style={codeStyles.acts}>
@@ -519,6 +581,12 @@ const CodePane = memo(function CodePane({
           <Pressable
             onPress={() => {
               onReset();
+              // `resetKey` remounts the RN editor, which is how THAT path re-seeds itself from
+              // `code`. CodeMirror can't rely on the `code` effect alone: typing never reaches
+              // Redux (liveCodeRef), so after "type then Reset" the prop is ALREADY the starter
+              // and the effect wouldn't fire — the typed text would survive its own reset. Push
+              // it explicitly. Harmless when a Run/Submit did flush: the effect then re-pushes.
+              if (USE_CODEMIRROR6) cmRef.current?.setValue(code);
               setResetKey((k) => k + 1);
             }}
             onLongPress={() => setShowResetTip(true)}
@@ -557,7 +625,15 @@ const CodePane = memo(function CodePane({
         <SymbolBar
           colors={SYMBOL_COLORS}
           onKey={insert}
-          onHideKeyboard={() => Keyboard.dismiss()}
+          // BOTH, because which one does the work depends on which editor is mounted:
+          // Keyboard.dismiss() blurs a native TextInput (the RN editor) and cannot touch a
+          // contenteditable inside a WebView, so the CodeMirror path needs its own blur — which
+          // is why this button did nothing once the editor moved into a WebView. Calling both is
+          // safe: `cmRef` is null on the RN path, and dismiss() is a no-op with nothing focused.
+          onHideKeyboard={() => {
+            Keyboard.dismiss();
+            cmRef.current?.blur();
+          }}
         />
       ) : null}
     </View>
@@ -930,34 +1006,49 @@ const ResultPane = ({
                             .join(' · ')}
                         </Text>
                       </View>
-                      <Text style={resStyles.subScore}>
-                        {sub.passed}/{sub.total}
-                      </Text>
+                      {/* A restored history row can carry no per-case detail (SGC-16) — "0/0"
+                          there would read as "zero cases passed", so show nothing and let the
+                          verdict label speak. */}
+                      {sub.total > 0 ? (
+                        <Text style={resStyles.subScore}>
+                          {sub.passed}/{sub.total}
+                        </Text>
+                      ) : null}
                       <Icon name={open ? 'chevD' : 'chevR'} size={15} color={T.muted} />
                     </Touchable>
                     {open && (
                       <View style={resStyles.subExpanded}>
-                        <View style={resStyles.tGrid}>
-                          {Array.from({ length: sub.total }).map((_, k) => (
-                            <View
-                              key={k}
-                              style={[
-                                resStyles.tCellSm,
-                                { backgroundColor: k < sub.passed ? T.successSoft : T.dangerSoft },
-                              ]}
-                            >
-                              <Icon
-                                name={k < sub.passed ? 'check' : 'x'}
-                                size={9}
-                                color={k < sub.passed ? T.success : T.danger}
-                                strokeWidth={2.6}
-                              />
+                        {/* Same reason as the score above: with no per-case detail the grid is
+                            empty and "0 passed · 0 failed" is misleading, so both are dropped
+                            and the expanded row is just the code that was submitted. */}
+                        {sub.total > 0 ? (
+                          <>
+                            <View style={resStyles.tGrid}>
+                              {Array.from({ length: sub.total }).map((_, k) => (
+                                <View
+                                  key={k}
+                                  style={[
+                                    resStyles.tCellSm,
+                                    {
+                                      backgroundColor:
+                                        k < sub.passed ? T.successSoft : T.dangerSoft,
+                                    },
+                                  ]}
+                                >
+                                  <Icon
+                                    name={k < sub.passed ? 'check' : 'x'}
+                                    size={9}
+                                    color={k < sub.passed ? T.success : T.danger}
+                                    strokeWidth={2.6}
+                                  />
+                                </View>
+                              ))}
                             </View>
-                          ))}
-                        </View>
-                        <Text style={[resStyles.passedNote, { marginTop: 6 }]}>
-                          {sub.passed} passed · {sub.total - sub.passed} failed
-                        </Text>
+                            <Text style={[resStyles.passedNote, { marginTop: 6 }]}>
+                              {sub.passed} passed · {sub.total - sub.passed} failed
+                            </Text>
+                          </>
+                        ) : null}
                         <Text style={[resStyles.sectionLabel, { marginTop: 10, marginBottom: 6 }]}>
                           SUBMITTED CODE
                         </Text>
@@ -1075,6 +1166,32 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       if (timerRef.current) clearInterval(timerRef.current);
     };
   }, [dispatch]);
+
+  // ── Prior submissions (SGC-16) ────────────────────────────────────────────────
+  // The Submissions panel reads Redux, and initSession seeds it EMPTY — so a resumed attempt
+  // (or any re-entry after the app was closed) read "No submissions yet" while the server had
+  // rows all along. Load them ONCE per problem, the first time that problem is opened: the
+  // panel keeps its "never re-fetches" property, and a Submit made later just prepends.
+  //
+  // Keyed on the problem ID, not the index, so the guard survives a problem-list reorder. A
+  // failed load is silent (a history the student can live without must not interrupt a timed
+  // test) but un-marks itself, so simply reopening the problem retries.
+  const historyLoadedRef = useRef(new Set<number>());
+  useEffect(() => {
+    const testId = session?.numericTestId;
+    const problem = test?.problems[pi];
+    const problemId = problem ? parseInt(problem.id, 10) : NaN;
+    if (!testId || !problemId || historyLoadedRef.current.has(problemId)) return;
+    historyLoadedRef.current.add(problemId);
+    codingAssessmentApi
+      .getSubmissionHistory(testId, problemId)
+      .then((subs) => {
+        if (subs.length > 0) dispatch(hydrateSubmissions({ pi, subs }));
+      })
+      .catch(() => {
+        historyLoadedRef.current.delete(problemId);
+      });
+  }, [test?.problems, pi, session?.numericTestId, dispatch]);
 
   // Auto-navigate when timer hits 0 — Submitted, not Results, same as a manual
   // finish (mirrors stu-curiosity-assessment's flow). Reads counts off `session.
@@ -1299,6 +1416,33 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
 
   const getTimeSpent = () => Math.round((Date.now() - problemStartTimeRef.current) / 1000);
 
+  // Re-read the server's submission list for one problem. Called after EVERY execution — Run,
+  // Submit AND custom-input run — because each one creates a stored submission server-side (a
+  // Run comes back in the history as `run_test_cases`). The panel then shows what the backend
+  // actually recorded rather than only what this session did, which is what the web app does.
+  //
+  // `justMade` is the local record for the submission that just finished, used ONLY as a
+  // fallback — when the fetch fails, or when the row isn't in the response yet (the write
+  // hasn't landed). It's matched on the source text, the one field both sides agree on: a
+  // judge0 ticket id and the server's numeric submission_id can never be matched up.
+  const syncSubmissionHistory = async (
+    targetPi: number,
+    problemId: number,
+    justMade?: SubmissionRecord,
+  ): Promise<void> => {
+    const testId = session.numericTestId;
+    try {
+      const subs = await codingAssessmentApi.getSubmissionHistory(testId, problemId);
+      const next =
+        justMade && !subs.some((s) => s.code === justMade.code) ? [justMade, ...subs] : subs;
+      if (next.length > 0) dispatch(setSubmissions({ pi: targetPi, subs: next }));
+    } catch {
+      // The panel is a convenience — never interrupt a timed test over it. Keep the attempt
+      // the student just made visible; the next Run/Submit re-read reconciles the rest.
+      if (justMade) dispatch(addSubmission({ pi: targetPi, sub: justMade }));
+    }
+  };
+
   const handleRun = async () => {
     if (session.runningMode) return;
     const src = liveCodeRef.current;
@@ -1335,6 +1479,10 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         submissionType: 1,
       });
       dispatch(setResult({ pi: capturedPi, result: mapSubmitResult(result, 'run') }));
+      // A Run is stored server-side like a Submit, so the list has a new row to pick up. No
+      // `justMade` record: a Run isn't an attempt this session records on its own — if the
+      // fetch fails there's simply nothing new to show until the next one.
+      void syncSubmissionHistory(capturedPi, parseInt(prob.id, 10));
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Run failed. Please try again.';
       Alert.alert('Run Failed', msg);
@@ -1382,24 +1530,22 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       });
       const mapped = mapSubmitResult(result, 'submit');
       dispatch(setResult({ pi: capturedPi, result: mapped }));
-      dispatch(
-        addSubmission({
-          pi: capturedPi,
-          sub: {
-            // Judge0 returns no numeric submission id, so key on the TICKET — it's unique per
-            // run. Using `submissionId` here gave every judge0 submission the id "0", which
-            // collided as a React key AND made expanding one attempt expand all of them.
-            id: result.ticketId || String(result.submissionId),
-            lang: selectedLang,
-            passed: mapped.passed,
-            total: mapped.total,
-            verdict: mapped.verdict,
-            runtimeMs: result.runtimeMs,
-            memMb: result.memMb,
-            code: src,
-          },
-        }),
-      );
+      // Re-read the stored list, handing over the local record as the fallback (see
+      // syncSubmissionHistory). This used to dispatch `addSubmission` unconditionally, which
+      // is what made a submit show up twice once history loading existed.
+      void syncSubmissionHistory(capturedPi, parseInt(prob.id, 10), {
+        // Judge0 returns no numeric submission id, so key on the TICKET — it's unique per
+        // run. Using `submissionId` here gave every judge0 submission the id "0", which
+        // collided as a React key AND made expanding one attempt expand all of them.
+        id: result.ticketId || String(result.submissionId),
+        lang: selectedLang,
+        passed: mapped.passed,
+        total: mapped.total,
+        verdict: mapped.verdict,
+        runtimeMs: result.runtimeMs,
+        memMb: result.memMb,
+        code: src,
+      });
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Submission failed. Please try again.';
       Alert.alert('Submission Failed', msg);
@@ -1461,6 +1607,10 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
           },
         }),
       );
+      // A custom-input run is stored server-side like any other execution, and the web app
+      // lists it — so re-read the history here too. No `justMade` record: the server's own row
+      // is the only representation of a custom run this screen keeps.
+      void syncSubmissionHistory(capturedPi, parseInt(prob.id, 10));
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Run failed. Please try again.';
       Alert.alert('Run Failed', msg);
