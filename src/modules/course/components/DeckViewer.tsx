@@ -40,6 +40,16 @@ const LANGS = [
 ];
 const RATES = [1, 1.25, 1.5, 0.75];
 
+// Card HTML documents carry their own page-level styling (a purple/violet gradient
+// background, 100vh min-height, flex-centering) meant for a standalone full page — inside
+// our WebView that leaks through around the card content instead of the app's surface
+// color. Appended AFTER the card's own <style>, so this wins on rule order (plus
+// !important) and strips just that page-level styling, leaving the card itself untouched.
+const CARD_RESET =
+  '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+  '<style>html,body{background:transparent !important;margin:0 !important;padding:0 !important;' +
+  'min-height:0 !important;height:auto !important;display:block !important;}</style>';
+
 // Set the playback rate while KEEPING the narrator's pitch (voice) natural at 1.25×/1.5×.
 // expo-audio 0.3.x is asymmetric across platforms, which is why iOS sounded wrong (SGC-36):
 //   • Android — `setPlaybackRate(rate)` takes ONE arg; with `shouldCorrectPitch` it plays
@@ -298,7 +308,8 @@ export const DeckViewer = ({
 
   const langLabel = LANGS.find((l) => l.code === lang)?.label ?? 'English';
   // Simulations / cards without inline html render from their hosted url instead.
-  const webSource = c.html && c.is_simulation !== 1 ? { html: c.html } : { uri: c.card_url };
+  const webSource =
+    c.html && c.is_simulation !== 1 ? { html: c.html + CARD_RESET } : { uri: c.card_url };
 
   return (
     <View

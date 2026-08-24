@@ -36,6 +36,38 @@ type Rt = RouteProp<CatchupStackParamList, 'TrackRunner'>;
 
 // A dropped/flapping connection surfaces as one of these kinds (no HTTP response).
 const CONN_KINDS = new Set<string>(['offline', 'network', 'timeout']);
+
+// Read-step resources (res.url) are hosted "new_css_cards" pages — a fixed template
+// (confirmed against the real card HTML): `body` carries the purple page-gradient +
+// 40px/20px padding + min-height:100vh + flex-centering (the unwanted "card floating on
+// a page" chrome), and `.container` is the actual white card, given rounded corners + a
+// drop shadow + a 750px max-width (all sensible on a full browser page, but exactly what
+// makes it read as a smaller inset card rather than the full-width native look the
+// web/faculty course page uses). `.card-header`'s OWN purple gradient is a separate,
+// intentional title bar — untouched. min-height:100vh is dropped too so the page sizes to
+// its actual content instead of always padding out to a full screen's worth of height.
+// Extra top padding so the body text has breathing room below the purple header bar
+// instead of sitting right against it.
+const STRIP_PAGE_BG_CSS =
+  'body{background:transparent !important;padding:0 !important;min-height:0 !important;}' +
+  '.container{border-radius:0 !important;box-shadow:none !important;' +
+  'max-width:100% !important;width:100% !important;}' +
+  '.card-content{padding-top:24px !important;}';
+// Primary fix: fetched, patched into the HTML, and loaded as `source.html` — the same
+// mechanism the course module's deck cards use (append-after-load ordering wins on
+// specificity), which is proven to actually take effect, unlike a post-load
+// `injectedJavaScript` pass (tried first; kept below only as a defensive fallback).
+const STRIP_PAGE_BG_TAG = `<style>${STRIP_PAGE_BG_CSS}</style>`;
+// Fallback for when the fetch-and-patch above fails and the WebView falls back to loading
+// `res.url` directly — better than nothing, even though it wasn't reliable on its own.
+const STRIP_PAGE_BG_JS = `
+  (function () {
+    var s = document.createElement('style');
+    s.innerHTML = ${JSON.stringify(STRIP_PAGE_BG_CSS)};
+    document.head.appendChild(s);
+  })();
+  true;
+`;
 const isConnErr = (e: unknown): boolean => e instanceof ApiError && CONN_KINDS.has(e.kind);
 
 // Round-2 §3 — a submit on a faculty track whose due date has passed comes back 403
@@ -763,6 +795,32 @@ const ReadStep = ({
   const [seen, setSeen] = useState<number[]>(() => (readOnly ? resources.map((_, i) => i) : [0]));
   const res = resources[ri];
 
+  // Fetch the resource page ourselves and append the background-strip <style> to it before
+  // handing it to the WebView as inline html — appending to a `uri` source isn't possible,
+  // and a post-load injectedJavaScript pass alone didn't reliably take effect. Falls back to
+  // loading res.url directly (with the injectedJavaScript as a weaker safety net) if the
+  // fetch fails, so a broken/CORS'd resource still opens instead of showing nothing.
+  const [patchedHtml, setPatchedHtml] = useState<string | null>(null);
+  const [patchFailed, setPatchFailed] = useState(false);
+  useEffect(() => {
+    setPatchedHtml(null);
+    setPatchFailed(false);
+    const url = res?.url;
+    if (!url) return undefined;
+    let cancelled = false;
+    fetch(url)
+      .then((r) => r.text())
+      .then((html) => {
+        if (!cancelled) setPatchedHtml(html + STRIP_PAGE_BG_TAG);
+      })
+      .catch(() => {
+        if (!cancelled) setPatchFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [res?.url]);
+
   const goTo = (i: number): void => {
     if (i < 0 || i >= resources.length) return;
     setRi(i);
@@ -839,17 +897,24 @@ const ReadStep = ({
             ))}
           </ScrollView>
         ) : res.url ? (
-          <WebView
-            key={res.url}
-            source={{ uri: res.url }}
-            style={{ flex: 1, backgroundColor: T.surface }}
-            startInLoadingState
-            renderLoading={() => (
-              <View style={[StyleSheet.absoluteFill, styles.webLoading]}>
-                <ActivityIndicator color={tone.solid} />
-              </View>
-            )}
-          />
+          patchedHtml || patchFailed ? (
+            <WebView
+              key={res.url}
+              source={patchedHtml ? { html: patchedHtml, baseUrl: res.url } : { uri: res.url }}
+              style={{ flex: 1, backgroundColor: T.surface }}
+              injectedJavaScript={STRIP_PAGE_BG_JS}
+              startInLoadingState
+              renderLoading={() => (
+                <View style={[StyleSheet.absoluteFill, styles.webLoading]}>
+                  <ActivityIndicator color={tone.solid} />
+                </View>
+              )}
+            />
+          ) : (
+            <View style={[StyleSheet.absoluteFill, styles.webLoading]}>
+              <ActivityIndicator color={tone.solid} />
+            </View>
+          )
         ) : (
           <Text style={[styles.readPara, { padding: 16 }]}>{res.note ?? res.label ?? ''}</Text>
         )}
@@ -1051,16 +1116,12 @@ const styles = StyleSheet.create({
   },
   pagerDotText: { fontSize: 11.5, fontFamily: FONTS.monoBold },
   pagerCount: { marginLeft: 4, fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
-  resourceArea: {
-    flex: 1,
-    margin: 16,
-    marginTop: 12,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: T.line,
-    backgroundColor: T.surface,
-    overflow: 'hidden',
-  },
+  // Full-width, no side margin or rounded frame — the resource itself (its own gradient
+  // header, white body) IS the card; a wrapping frame around it just insets it and reads
+  // as a smaller boxed-in card instead of the full-page layout the web/faculty course
+  // page uses. Small top/bottom gaps stay so it doesn't sit flush against the
+  // language/Listen pill row above or the Prev/Next footer below.
+  resourceArea: { flex: 1, marginTop: 12, marginBottom: 12, backgroundColor: T.surface },
   webLoading: { alignItems: 'center', justifyContent: 'center', backgroundColor: T.surface },
   readFooter: {
     paddingHorizontal: 16,
