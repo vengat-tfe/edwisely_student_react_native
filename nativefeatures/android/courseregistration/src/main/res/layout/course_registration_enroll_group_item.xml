@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/ll_root"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginVertical="5dp"
+    android:background="@drawable/bg_white_shadow"
+    android:orientation="vertical"
+    tools:ignore="HardcodedText">
+
+    <androidx.appcompat.widget.AppCompatTextView
+        android:id="@+id/tv_group_linked_course_hint"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginVertical="5dp"
+        android:fontFamily="@font/poppins_medium"
+        android:background="@drawable/bg_view_white_radius_15"
+        android:backgroundTint="#D1E6F9"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="3dp"
+        android:includeFontPadding="false"
+        android:text="Linked Courses"
+        android:textColor="#1076D4"
+        android:textSize="11sp" />
+
+    <androidx.appcompat.widget.AppCompatTextView
+        android:id="@+id/tv_group_hint"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginVertical="5dp"
+        android:ellipsize="end"
+        android:fontFamily="@font/poppins_regular"
+        android:gravity="start|center_vertical"
+        android:includeFontPadding="false"
+        android:text="You can select min. max. subjects"
+        android:textColor="#212B36"
+        android:textSize="12sp" />
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/rv_subjects"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
+        tools:itemCount="2"
+        tools:listitem="@layout/course_registration_enroll_grp_subject_item" />
+
+</LinearLayout>

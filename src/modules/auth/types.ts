@@ -95,6 +95,11 @@ export interface ProfileData {
   batch?: string; // e.g. "2023-2027"
   college?: string; // college.college_short_name, e.g. "SNIST"
   college_full?: string; // college.college_full_name
+  /** college.id — the student's NUMERIC college id. Not the same as `LoginMeta.collegeId`,
+   *  which holds the brand's FIRST configured college and is only used to scope the login
+   *  request. Use this wherever the student's actual college identifies data (e.g. course
+   *  registration keys its Firestore documents on it). */
+  college_id?: number;
   attendance_percentage?: number;
   total_points?: number;
 }

@@ -21,6 +21,7 @@ export type ModuleId =
   | 'outcomes'
   | 'practice-tests'
   | 'attendance'
+  | 'course-registration'
   | 'planner'
   | 'timetable'
   | 'around'
