@@ -10,7 +10,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
-import { useKeepScreenAwake } from '@core/hooks';
+import { useKeepScreenAwake, useNetwork } from '@core/hooks';
 import { ensureOnline, showConfirm } from '@core/utils';
 
 import {
@@ -26,11 +26,11 @@ import {
 import type { TabDef } from '../components';
 import { useLiveAssessment } from '../hooks/useLiveAssessment';
 import { Icon } from '../Icons';
-import { ImageViewer, isRichContent, RichText } from '../RichContent';
+import { ImageViewer, InlineImage, isRichContent, RichText } from '../RichContent';
 import { liveApi } from '../services/liveAssessmentApi';
 import type { LiveOption, LiveResultData, LiveResultQuestion } from '../services/liveTypes';
 import type { Tone } from '../theme';
-import { FONTS, ORANGE, ST, T, TEAL } from '../theme';
+import { FONTS, ST, T, TEAL } from '../theme';
 import type { LiveInteractiveTeachingStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<LiveInteractiveTeachingStackParamList>;
@@ -163,16 +163,16 @@ const OptionRow = ({
       <View style={{ flex: 1 }}>
         {isRichContent(name) ? (
           <RichText value={name} fontSize={13.5} />
-        ) : (
+        ) : name ? (
           <Text style={styles.optText}>{name}</Text>
-        )}
+        ) : null}
+        {/* Option image shown inline (LIT-S-009), tap to zoom — not a "View image" text link. */}
         {opt.option_image ? (
-          <Touchable
-            accessibilityLabel="View option image"
+          <InlineImage
+            uri={opt.option_image}
+            height={130}
             onPress={() => onImage(opt.option_image!)}
-          >
-            <Text style={styles.imgLink}>View image</Text>
-          </Touchable>
+          />
         ) : null}
       </View>
     </Touchable>
@@ -195,6 +195,8 @@ const ReviewCard = ({ q, index }: { q: LiveResultQuestion; index: number }): JSX
     ? plain(q.options.find((o) => o.option_id === q.selected_option_id)?.name) || 'Your choice'
     : 'Not answered';
   const correctLabel = plain(q.options.find((o) => o.is_answer === 1)?.name);
+  const qText = q.question_name ?? '';
+  const hasQ = !!plain(qText);
   return (
     <View style={[styles.revCard, { borderLeftColor: accent }]}>
       <View style={styles.revHead}>
@@ -208,12 +210,24 @@ const ReviewCard = ({ q, index }: { q: LiveResultQuestion; index: number }): JSX
           )}
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
-          {isRichContent(q.question_name ?? '') ? (
-            <RichText value={`${index + 1}. ${q.question_name}`} fontSize={12.5} />
+          {/* LIT-S-011: keep the question number on the SAME line as the text — render it as a
+              leading inline sibling instead of prepending "N. " into the HTML string (which pushes
+              the number onto its own line when the body starts with a block element). LIT-S-010: if
+              the body is missing/empty, still show a stable "Question N" header so the card never
+              renders as bare options. */}
+          {hasQ ? (
+            <View style={styles.revQRow}>
+              <Text style={styles.revQNum}>{index + 1}.</Text>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                {isRichContent(qText) ? (
+                  <RichText value={qText} fontSize={12.5} />
+                ) : (
+                  <Text style={styles.revQ}>{qText}</Text>
+                )}
+              </View>
+            </View>
           ) : (
-            <Text style={styles.revQ}>
-              {index + 1}. {q.question_name}
-            </Text>
+            <Text style={styles.revQ}>Question {index + 1}</Text>
           )}
           <Text style={[styles.revAns, { color: accent }]}>
             Your answer: <Text style={styles.revAnsStrong}>{yourLabel}</Text>
@@ -383,6 +397,10 @@ export const LessonScreen = (): JSX.Element => {
   const { params } = useRoute<Rt>();
   const insets = useSafeAreaInsets();
   const tone = TEAL;
+  // Live network state (LIT-S-007 / LIT-M-S-05): while offline, block option selection AND disable
+  // Submit so the student is told up front — not only when they tap Submit. The @core request
+  // chokepoint still guards the actual write; this is the pre-emptive UI gate the QA asked for.
+  const { isConnected } = useNetwork();
 
   const live = useLiveAssessment({
     testId: params.testId,
@@ -542,14 +560,13 @@ export const LessonScreen = (): JSX.Element => {
             ) : (
               <Text style={styles.qText}>{q.name}</Text>
             )}
+            {/* Question image shown inline (LIT-S-009), tap to zoom — not a "View image" text link. */}
             {q.question_image ? (
-              <Touchable
-                accessibilityLabel="View question image"
+              <InlineImage
+                uri={q.question_image}
+                height={200}
                 onPress={() => setViewer(q.question_image!)}
-                style={styles.qImgBtn}
-              >
-                <Text style={styles.imgLink}>View question image</Text>
-              </Touchable>
+              />
             ) : null}
 
             {live.isReveal ? (
@@ -626,20 +643,22 @@ export const LessonScreen = (): JSX.Element => {
                       index={i}
                       selected={live.selectedId === opt.id}
                       reveal={false}
-                      disabled={live.phase === 'timeout'}
+                      disabled={live.phase === 'timeout' || !isConnected}
                       onPress={() => opt.id != null && live.select(opt.id)}
                       onImage={setViewer}
                     />
                   ))}
                 </View>
                 <Text style={styles.autoLockHint}>
-                  {live.phase === 'timeout'
-                    ? live.pauseLeft != null && live.pauseLeft > 0
-                      ? `Time’s up · next question in ${mmss(live.pauseLeft)}`
-                      : live.autoPaced
-                        ? 'Time’s up · loading the next question…'
-                        : 'Time’s up · waiting for your faculty to move on.'
-                    : 'Locks automatically when the timer ends.'}
+                  {!isConnected
+                    ? 'You’re offline — reconnect to select and submit your answer.'
+                    : live.phase === 'timeout'
+                      ? live.pauseLeft != null && live.pauseLeft > 0
+                        ? `Time’s up · next question in ${mmss(live.pauseLeft)}`
+                        : live.autoPaced
+                          ? 'Time’s up · loading the next question…'
+                          : 'Time’s up · waiting for your faculty to move on.'
+                      : 'Locks automatically when the timer ends.'}
                 </Text>
               </>
             )}
@@ -650,9 +669,10 @@ export const LessonScreen = (): JSX.Element => {
               <PrimaryButton
                 label="Submit answer"
                 tone={tone}
-                disabled={!canSubmit}
-                // Block submission when offline (S-05): ensureOnline() shows the standard offline
-                // alert and returns false, so the answer is never locked in without connectivity.
+                // Disabled while offline (LIT-S-007) so the student sees the blocked state before
+                // tapping. ensureOnline() in onPress stays as a final guard (shows the standard
+                // offline alert) so the answer is never locked in without connectivity (LIT-M-S-05).
+                disabled={!canSubmit || !isConnected}
                 onPress={() => {
                   if (ensureOnline()) live.submit();
                 }}
@@ -691,8 +711,6 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   qText: { fontFamily: FONTS.sans, fontSize: 16, color: T.ink, lineHeight: 24 },
-  qImgBtn: { marginTop: 10 },
-  imgLink: { fontFamily: FONTS.sansSemibold, fontSize: 12, color: ORANGE.solid, marginTop: 6 },
   optRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -877,6 +895,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   revQ: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: T.ink, lineHeight: 18 },
+  // Number + question body on one line (LIT-S-011).
+  revQRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 4 },
+  revQNum: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: T.ink, lineHeight: 18 },
   revDash: { width: 9, height: 2, borderRadius: 1, backgroundColor: T.mutedSoft },
   revAns: { fontFamily: FONTS.sans, fontSize: 11.5, marginTop: 6, lineHeight: 16 },
   revAnsStrong: { fontFamily: FONTS.sansBold },

@@ -10,6 +10,7 @@ export interface ValidateCodeResponse {
   test_id?: number;
   code?: string;
   name?: string; // test title
+  description?: string; // faculty-authored session description (LIT-S-006), when provided
   test_type?: number; // 1 = assessment, 2 = survey
   audience_mode?: string; // 'roster' | 'open' | 'hybrid'
   reveal_correct?: string; // 'on-end' | …

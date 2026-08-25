@@ -52,12 +52,19 @@ export const tsToMillis = (v: unknown): number | null => {
 };
 
 /** Seconds left for a question: timelimit − (now − ques_published_time), clamped to 0.
- *  Returns null when the question has no timelimit (untimed → treat as still running). */
-export const remainingSecFor = (q: LiveQuestionDoc | null | undefined): number | null => {
+ *  Returns null when the question has no timelimit (untimed → treat as still running).
+ *  `nowMs` lets the caller pass a SERVER-synced clock (Date.now() + offset) so two devices whose
+ *  system clocks differ still compute the same remaining time and hit 0 at the same real instant
+ *  (LIT #2 — the Android/iOS ~3s mismatch that let a device submit after the question really ended).
+ *  Defaults to the device clock for callers that don't have an offset (e.g. the coarse lobby gate). */
+export const remainingSecFor = (
+  q: LiveQuestionDoc | null | undefined,
+  nowMs: number = Date.now(),
+): number | null => {
   if (!q || q.timelimit == null) return null;
   const publishedMs = tsToMillis(q.ques_published_time);
   if (publishedMs == null) return q.timelimit; // not published yet → full time
-  const passed = Math.floor((Date.now() - publishedMs) / 1000);
+  const passed = Math.floor((nowMs - publishedMs) / 1000);
   return Math.max(0, q.timelimit - passed);
 };
 
@@ -67,8 +74,7 @@ export const remainingSecFor = (q: LiveQuestionDoc | null | undefined): number |
  *  - completed                                   → enter (results)
  *  - not started (current_question 0)            → wait 'start'
  *  - unanswered & time remaining                 → enter (answer it live)
- *  - answered & answer published for it          → enter (show the reveal)
- *  - answered & not yet published                → wait 'answered'
+ *  - answered (published OR not)                  → enter (locked-in answer, then reveal on publish)
  *  - unanswered & timed out (missed it)          → wait 'timeout' */
 export type LiveEntryGate =
   | { enter: true }
@@ -88,8 +94,12 @@ export const decideEntry = (
     const r = remainingSecFor(q);
     return r == null || r > 0;
   })();
-  const published = (info.auto_result ?? 0) === 1 && (info.publish_answer ?? -1) === n;
-  if (answered) return published ? { enter: true } : { enter: false, reason: 'answered' };
+  // A student who ALREADY answered the current question enters the runner — which shows their
+  // locked-in answer and reveals the correct one when the faculty publishes / moves on. Previously
+  // an answered-but-not-yet-published student was parked on the lobby ('answered' wait), so on a
+  // rejoin they were stuck on the waiting screen and never saw the question or the follow-up reveal
+  // (LIT-S-002). Web enters the runner here, so mobile now matches.
+  if (answered) return { enter: true };
   return running ? { enter: true } : { enter: false, reason: 'timeout' };
 };
 
@@ -168,6 +178,32 @@ export const liveApi = {
   /** One-time read of the student's participation record. */
   readStudent: (id: string, uid: number): Promise<LiveStudentDoc | null> =>
     firebase.firestore.getDoc<LiveStudentDoc>(studentPath(id, uid)),
+
+  /** Measure this device's clock offset from the Firestore SERVER clock (LIT #2). Writes a
+   *  server-stamped ping to the student's own doc (merge — no other field touched) and reads it back,
+   *  estimating offset ≈ serverTime − (t0+t1)/2 (NTP round-trip midpoint, so one-way latency mostly
+   *  cancels). The countdown then runs on `Date.now() + offset`, so an Android and an iOS device whose
+   *  system clocks differ by a few seconds still agree with the server (and each other) on how much
+   *  time is left — closing the window where a lagging device let a student submit after the question
+   *  had really ended. Returns the offset in ms (0 on any failure → safe fall back to the device clock). */
+  measureServerOffset: async (id: string, uid: number): Promise<number> => {
+    const path = studentPath(id, uid);
+    const t0 = Date.now();
+    try {
+      await firebase.firestore.setDoc<{ client_clock_ping: unknown }>(path, {
+        client_clock_ping: firebase.firestore.serverTimestamp(),
+      });
+      const doc = await firebase.firestore.getDoc<{ client_clock_ping?: unknown }>(path);
+      const serverMs = tsToMillis(doc?.client_clock_ping ?? null);
+      if (serverMs == null) return 0;
+      const t1 = Date.now();
+      const offset = Math.round(serverMs - (t0 + t1) / 2);
+      fsLog(`clock offset ← ${id}`, { serverMs, roundTripMs: t1 - t0, offset });
+      return offset;
+    } catch {
+      return 0;
+    }
+  },
 
   /** Live count of students who have ACTUALLY joined. Returns an unsubscribe. Used by the lobby
    *  "N joined" badge. In roster/hybrid the faculty pre-seeds the enrolled roster into this

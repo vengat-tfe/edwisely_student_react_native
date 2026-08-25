@@ -420,6 +420,30 @@ const MathWebView = memo(function MathWebView({
   );
 });
 
+/** Inline question / option image (LIT-S-009). Shown DIRECTLY in the flow (not behind a "View
+ *  image" text link) so students never miss image-bearing content. Rendered in a FIXED-height box
+ *  (per the CLAUDE.md rich-content image rule) so a slow load never reflows the question, and tapping
+ *  opens the full-screen ImageViewer for a closer look. */
+export const InlineImage = memo(function InlineImage({
+  uri,
+  onPress,
+  height = 180,
+}: {
+  uri: string;
+  onPress: () => void;
+  height?: number;
+}): JSX.Element {
+  return (
+    <Touchable
+      accessibilityLabel="View image"
+      onPress={onPress}
+      style={[styles.inlineImgBox, { height }]}
+    >
+      <Image source={{ uri }} style={styles.inlineImg} resizeMode="contain" />
+    </Touchable>
+  );
+});
+
 /** Full-screen image viewer — absolute-fill overlay (NOT a native Modal). Closes only via ✕. */
 export const ImageViewer = ({
   uri,
@@ -447,6 +471,17 @@ export const ImageViewer = ({
 const styles = StyleSheet.create({
   richWrap: { width: '100%', overflow: 'hidden' },
   web: { flex: 1, backgroundColor: 'transparent' },
+  // Inline image (LIT-S-009): fixed-height, full-width, tap to zoom.
+  inlineImgBox: {
+    width: '100%',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surfaceAlt,
+    overflow: 'hidden',
+    marginTop: 10,
+  },
+  inlineImg: { width: '100%', height: '100%' },
   viewerOverlay: {
     ...StyleSheet.absoluteFillObject,
     zIndex: 100,

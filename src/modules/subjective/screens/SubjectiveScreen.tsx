@@ -126,6 +126,24 @@ const EMOJI_RE = new RegExp(
   'g',
 );
 const stripEmoji = (s: string): string => s.replace(EMOJI_RE, '');
+// The contiguous run of characters a change INSERTED, via a common prefix/suffix diff. A paste
+// drops the whole clipboard in as ONE such run (even when it replaces a selection); typing /
+// gesture / autocorrect never insert a run equal to the clipboard in a single change. The paste
+// guard matches this run against the cached clipboard so even a SHORT paste is caught with no
+// length threshold and no false positives.
+const insertedRun = (before: string, after: string): string => {
+  let p = 0;
+  while (p < before.length && p < after.length && before[p] === after[p]) p += 1;
+  let s = 0;
+  while (
+    s < after.length - p &&
+    s < before.length - p &&
+    before[before.length - 1 - s] === after[after.length - 1 - s]
+  ) {
+    s += 1;
+  }
+  return after.slice(p, after.length - s);
+};
 // READ_PHONE_STATE — a standard Android runtime permission powering incoming-call detection
 // during the exam (blur + log). Not one the exam-guard library grants, so it's checked/requested
 // app-side and folded into the same pre-flight gate (mirrors IntroScreen). Android-only.
@@ -218,10 +236,37 @@ export const SubjectiveScreen = (): JSX.Element => {
   // NOTE: mark-seen + tracking-session are fired inside SubjectiveFlow when the student
   // actually STARTS answering (screen → 'test'), not here on the instructions screen.
 
-  // Completed test (wall said view_result) OR getSubjectiveTest 204 (attempt over,
-  // results generating) → go straight to the results screen (fetches its own data).
-  if (viewResult || (isError && error instanceof ApiError && error.status === 204)) {
+  // Explicit "view results" (the activity wall's view_result → the "View result" action) → the
+  // results screen, which fetches its own data.
+  if (viewResult) {
     return <SubjectiveResultsScreen testId={questionnaireId} onExit={() => navigation.goBack()} />;
+  }
+  // getSubjectiveTest in-body 204 = a TERMINAL business message from the backend — e.g. "You have
+  // exceeded the allowed tab switch limit … You cannot continue the test", or the attempt is over.
+  // SHOW that message (error.details) instead of routing to the results screen: routing there fired
+  // getStudentSubjectiveTestResults and replaced the real reason with a generic "results not
+  // available" flow. Results stay reachable from the activity wall (view_result → the branch above)
+  // once released.
+  if (isError && error instanceof ApiError && error.status === 204) {
+    const msg =
+      typeof error.details === 'string' && error.details.trim().length > 0
+        ? error.details
+        : 'You can’t continue this test.';
+    return (
+      <View style={[styles.root, styles.notice]}>
+        <View style={styles.noticeIcon}>
+          <Icon.shield size={26} color={ST.warning} />
+        </View>
+        <Text style={styles.noticeText}>{msg}</Text>
+        <Touchable
+          accessibilityLabel="Back to tests"
+          onPress={() => navigation.goBack()}
+          style={[styles.lgPrimary, { alignSelf: 'stretch', marginTop: 22 }]}
+        >
+          <Text style={styles.lgPrimaryText}>Back to tests</Text>
+        </Touchable>
+      </View>
+    );
   }
   if (isError) {
     return (
@@ -364,9 +409,6 @@ const SubjectiveFlow = ({
   const [secs, setSecs] = useState(exam.remainingSec);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  // "Flag for review" marks in the question palette (local UI aid, not submitted).
-  // Toggled by long-pressing a palette cell.
-  const [flagged, setFlagged] = useState<boolean[]>(() => exam.questions.map(() => false));
   // Which target the attach chooser is open for (null = closed). Per-question files
   // go to the current question; bulk files are validated against the one_go rules.
   const [attachKind, setAttachKind] = useState<'perq' | 'bulk' | null>(null);
@@ -1124,15 +1166,20 @@ const SubjectiveFlow = ({
     // submit that can't complete. Offline manual aborts with an alert; offline auto is deferred
     // to the reconnect effect. Only proceed when we can actually finish.
     if (!canSubmitNow(type)) return;
-    // Cover the whole sequence (time-spent + per-Q save + final submit) with the opaque
-    // "Submitting…" screen, not just the final submit.
-    setFinalizing(true);
     const q = exam.questions[qi];
     const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
     // A previously-uploaded file removed on this (current) question also needs persisting.
     const origSaved = exam.questions[qi]?.savedFileUrls?.length ?? 0;
     const curSaved = savedUrls[qi]?.length ?? 0;
     const savedRemoved = curSaved < origSaved;
+    const manual = type === SubmissionType.manual;
+    // AUTO/timer submit → show the opaque "Submitting…" screen immediately (nothing to validate;
+    // it must submit regardless of any conflict). MANUAL submit → DON'T open it yet: we validate
+    // + persist the current question below while the exam guard is still mounted (pinned), so a
+    // conflict (400) is caught WITHOUT the unpin→re-pin flicker the "Submitting…" screen caused
+    // (SUB-S-015). The quick per-question save shows the dim "Saving…" loader over the still-pinned
+    // test; only once it succeeds do we open the "Submitting…" screen (which unpins) and finalize.
+    if (!manual) setFinalizing(true);
     if (q?.id) {
       // 1. Time spent FIRST — the backend's submit logic keys off updateSubjectiveTimespent.
       //    Through the ledger, so a failure is retried then queued; `report` never throws.
@@ -1171,19 +1218,20 @@ const SubjectiveFlow = ({
           // The per-question save failed — most importantly the backend's similar-answer /
           // conflict detection (400). For a MANUAL "Submit now" / "Review & submit" this must
           // VALIDATE BEFORE SUBMITTING: block the final submit and keep the student on this
-          // question to fix it (previously the error was swallowed and the test submitted
-          // anyway, so the conflict only showed on the receipt). Drop the "Submitting…" screen
-          // and alert. Auto/timer submits can't block (time's up / system-driven) → fall
-          // through and finalize regardless. Offline returns silently (already alerted).
-          if (type === SubmissionType.manual) {
-            setFinalizing(false);
+          // question to fix it. Because we haven't opened the "Submitting…" screen yet (manual
+          // path), the exam guard never unmounted — the app stayed pinned, so the conflict alert
+          // shows with no unpin→re-pin flicker (SUB-S-015). Auto/timer submits can't block (time's
+          // up / system-driven) → fall through and finalize regardless. Offline returns silently.
+          if (manual) {
             alertSubmitFailure(e);
             return;
           }
         }
       }
     }
-    // 3. Only now initiate the final submit (submitSubjectiveTest).
+    // 3. Validation passed (or auto-submit): open the "Submitting…" screen (manual path — this is
+    //    the first unpin, now that we know the answer is accepted) and initiate the final submit.
+    if (manual) setFinalizing(true);
     finalizeTest(type);
   };
 
@@ -1274,20 +1322,20 @@ const SubjectiveFlow = ({
     sendProctorAction('full_screen');
   };
 
-  // Clipboard cache for the paste guard. Refreshed on test entry, when the app returns to the
-  // foreground (student copied in another app), and via the OS clipboard-change listener — NOT
-  // on every keystroke, so we don't fire Android 12's "pasted from clipboard" toast while the
-  // student types. Only maintained for non-open-book tests (open book allows paste).
+  // Clipboard cache for the paste guard. Refreshed on test entry and when the app returns to the
+  // foreground, plus (Android) via the OS clipboard-change listener. Only maintained for
+  // non-open-book tests (open book allows paste).
   //
-  // ⚠️ PLATFORM: ANDROID-ONLY. On iOS 16+, READING the clipboard (getStringAsync / the change
-  // listener) triggers the system "Allow Paste" prompt every single time — and it would fire
-  // during the exam even though paste is already blocked here, which is confusing (nothing can
-  // actually be pasted). So on iOS we never read the clipboard: paste is blocked by
-  // `contextMenuHidden` (hides the edit/paste menu) with the PASTE_CHAR_THRESHOLD length check in
-  // onAnswerChange as the backstop (e.g. an iPad hardware ⌘V) — neither needs a clipboard read.
+  // ⚠️ PLATFORM: on iOS 16+, READING the clipboard (getStringAsync) shows the system "Allow Paste"
+  // prompt, so we must NOT attach the per-change listener there (it would prompt on every clipboard
+  // change). Instead we read only on entry + foreground — the prompt then appears at most once per
+  // entry/return, a bounded cost that lets us actually block SHORT pastes on iOS (SUB-S-013). In a
+  // monitored exam, external clipboard content requires leaving the app (itself a logged
+  // tab-switch), so a fresh read on return covers it. Android reads don't prompt, so it also gets
+  // the live listener. (Open book skips all of this — paste is allowed there.)
   const clipboardRef = useRef('');
   useEffect(() => {
-    if (screen !== 'test' || exam.openBook || Platform.OS !== 'android') return undefined;
+    if (screen !== 'test' || exam.openBook) return undefined;
     let alive = true;
     const refresh = (): void => {
       Clipboard.getStringAsync()
@@ -1297,13 +1345,16 @@ const SubjectiveFlow = ({
         .catch(() => {});
     };
     refresh();
-    // Guard the native listener: if expo-clipboard isn't in the native build yet, this throws —
-    // fall back to the length-based paste check (the getStringAsync above also no-ops via catch).
+    // Live clipboard-change listener: ANDROID ONLY (an iOS read prompts, so we can't read on every
+    // change). Guarded: if expo-clipboard isn't in the native build yet, this throws — the entry /
+    // foreground refresh + the length backstop still guard pastes.
     let clipSub: { remove: () => void } | null = null;
-    try {
-      clipSub = Clipboard.addClipboardListener(refresh);
-    } catch {
-      /* native module unavailable — the PASTE_CHAR_THRESHOLD fallback still guards pastes */
+    if (Platform.OS === 'android') {
+      try {
+        clipSub = Clipboard.addClipboardListener(refresh);
+      } catch {
+        /* native module unavailable — the PASTE_CHAR_THRESHOLD fallback still guards pastes */
+      }
     }
     const appSub = AppState.addEventListener('change', (st) => {
       if (st === 'active') refresh();
@@ -1315,21 +1366,22 @@ const SubjectiveFlow = ({
     };
   }, [screen, exam.openBook]);
 
-  // Answer field change with a PASTE GUARD. Paste is blocked in EVERY mode except open book
-  // (per requirement — only open book allows copy/paste). `contextMenuHidden` hides the
-  // long-press copy/paste menu, but the keyboard clipboard strip (Gboard) and hardware paste
-  // bypass it, so we also detect the paste here: a paste inserts the clipboard's contents in a
-  // single change event, so if this change added a run equal to the cached clipboard text, drop
-  // it. Typing (incl. gesture/autocorrect) never matches the clipboard, so it's untouched. The
-  // length fallback catches a large paste even if the clipboard cache is momentarily stale.
-  // NOTE: the clipboard-content match (`pastedClip`) is ANDROID-ONLY — on iOS `clipboardRef`
-  // stays empty (we never read the clipboard, to avoid the "Allow Paste" prompt), so iOS relies
-  // on `contextMenuHidden` + the `pastedBlock` length check alone.
+  // Answer field change with a PASTE GUARD. Paste is blocked in EVERY mode except open book (per
+  // requirement — only open book allows copy/paste). `contextMenuHidden` hides the long-press
+  // copy/paste menu, but the keyboard clipboard strip (Gboard/QuickType) and hardware paste bypass
+  // it, so we also detect the paste here: a paste inserts a contiguous run equal to the cached
+  // clipboard text in a single change. We compare the EXACT inserted run (prefix/suffix diff)
+  // against the clipboard — so even a SHORT paste, and re-pasting text already in the field, is
+  // caught, with no length threshold and no false positives (typing / gesture / autocorrect never
+  // insert a run equal to the clipboard). The length fallback still catches a large paste when the
+  // clipboard cache is unavailable/stale (e.g. an in-app copy on iOS we didn't read). Both
+  // platforms now maintain the clipboard cache (see above), so the content match applies to iOS too.
   const onAnswerChange = (next: string): void => {
     const prev = answers[qi] ?? '';
-    if (!exam.openBook && next.length > prev.length) {
+    if (!exam.openBook && next !== prev) {
       const clip = clipboardRef.current;
-      const pastedClip = clip.length >= 2 && next.includes(clip) && !prev.includes(clip);
+      const inserted = insertedRun(prev, next).trim();
+      const pastedClip = clip.length >= 2 && inserted === clip;
       const pastedBlock = next.length - prev.length > PASTE_CHAR_THRESHOLD;
       if (pastedClip || pastedBlock) {
         showToast('Pasting is disabled for this test.');
@@ -1579,7 +1631,9 @@ const SubjectiveFlow = ({
       <View style={styles.blur}>
         <View style={styles.blurCard}>
           <ActivityIndicator size="large" color={PRIMARY.solid} style={{ marginBottom: 14 }} />
-          <Text style={styles.blurTitle}>Time&apos;s up</Text>
+          {/* Title was "Time's up" — misleading, since this overlay also covers a proctor
+            auto-submit, and the real blocker is being offline, not the timer (SUB-S-016). */}
+          <Text style={styles.blurTitle}>Waiting for connection</Text>
           <Text style={styles.blurBody}>
             You&apos;re offline. Your assessment will be submitted automatically as soon as the
             connection is back — please stay on this screen.
@@ -2183,7 +2237,6 @@ const SubjectiveFlow = ({
                   {exam.questions.map((_, i) => {
                     const done = saved[i] ?? false;
                     const cur = i === qi;
-                    const isFlagged = flagged[i] ?? false;
                     return (
                       <Touchable
                         key={i}
@@ -2193,7 +2246,6 @@ const SubjectiveFlow = ({
                           goToQuestion(i);
                           setPaletteOpen(false);
                         }}
-                        onLongPress={() => setFlagged((f) => f.map((v, k) => (k === i ? !v : v)))}
                         style={[
                           styles.palCell,
                           cur
@@ -2216,7 +2268,6 @@ const SubjectiveFlow = ({
                         >
                           {i + 1}
                         </Text>
-                        {isFlagged ? <View style={styles.palFlag} /> : null}
                       </Touchable>
                     );
                   })}
@@ -2243,10 +2294,6 @@ const SubjectiveFlow = ({
                   <View style={styles.legItem}>
                     <View style={[styles.legDot, { borderWidth: 1, borderColor: T.line }]} />
                     <Text style={styles.legText}>Not answered</Text>
-                  </View>
-                  <View style={styles.legItem}>
-                    <View style={[styles.legDot, { backgroundColor: ST.warning }]} />
-                    <Text style={styles.legText}>Flagged</Text>
                   </View>
                 </View>
                 <Touchable
@@ -2516,6 +2563,18 @@ const SubjectiveFlow = ({
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: T.bg },
+  // Terminal-message screen (getSubjectiveTest in-body 204, e.g. tab-switch limit exceeded).
+  notice: { alignItems: 'center', justifyContent: 'center', padding: 28 },
+  noticeIcon: {
+    width: 60,
+    height: 60,
+    borderRadius: 18,
+    backgroundColor: ST.warningSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  noticeText: { fontSize: 14.5, color: T.ink, textAlign: 'center', lineHeight: 22 },
   // Exam-guard pre-flight failure sheet.
   pfOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 24 },
   pfSheet: { backgroundColor: T.surface, borderRadius: 18, padding: 18, maxHeight: '80%' },
@@ -2961,16 +3020,6 @@ const styles = StyleSheet.create({
     backgroundColor: T.surface,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  // Amber corner marker on a flagged palette cell (overlays any base state).
-  palFlag: {
-    position: 'absolute',
-    top: 3,
-    right: 3,
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: ST.warning,
   },
   palLegend: { flexDirection: 'row', flexWrap: 'wrap', gap: 14, marginTop: 14 },
   legItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },

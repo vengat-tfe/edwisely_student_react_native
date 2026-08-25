@@ -131,6 +131,10 @@ export const MiniQuiz = ({
   const done = committedAll[qi]; // committed → revealed + locked
   const chosen = done ? done.chosenIdx : sel[qi];
   const isRevealed = done != null;
+  // A view-only set nobody answered has no score, so there is no results screen worth
+  // showing — the last question leads straight out of the step. A step the student DID
+  // complete still ends on its result card, since that's their score to review.
+  const noScore = !!readOnly && !Object.values(committedAll).some((c) => c.chosenIdx > -1);
 
   // Commit the chosen answer → reveal from the server response → lock the question.
   const check = (): void => {
@@ -165,6 +169,26 @@ export const MiniQuiz = ({
   // ── RESULT ──
   if (finished) {
     const perfect = score === total;
+    // Reached only when the payload pre-revealed an answer key, which marks every question
+    // committed and lands here on mount. Walking the questions never gets here — the last one
+    // exits the step. Falling through to the ring would claim "0 of N correct" and cross off
+    // every question, reading as a failed attempt rather than a set never opened in time.
+    if (noScore) {
+      return (
+        <View style={{ gap: 13 }}>
+          <View style={[styles.resultCard, { backgroundColor: T.surfaceAlt, borderColor: T.line }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.resultTitle}>Not attempted</Text>
+              <Text style={styles.resultSub}>
+                {total} question{total === 1 ? '' : 's'} — this set was never taken, so there is no
+                score to show.
+              </Text>
+            </View>
+          </View>
+          <PrimaryButton label={ctaLabel} leftIcon="check" tone={tone} onPress={complete} />
+        </View>
+      );
+    }
     return (
       <View style={{ gap: 13 }}>
         <View
@@ -288,8 +312,10 @@ export const MiniQuiz = ({
               <Touchable
                 key={opt.id}
                 accessibilityLabel={opt.text}
-                // Locked once revealed/committing (answers are immutable).
-                disabled={isRevealed || committing}
+                // Locked once revealed/committing (answers are immutable), and throughout a
+                // view-only step — there's nothing to submit, so an option that highlights on
+                // tap would imply otherwise.
+                disabled={isRevealed || committing || !!readOnly}
                 onPress={() => setSel((sm) => ({ ...sm, [qi]: oi }))}
                 style={[styles.opt, { borderColor: bd, backgroundColor: bg }]}
               >
@@ -359,20 +385,23 @@ export const MiniQuiz = ({
           </Touchable>
         ) : null}
         <View style={{ flex: 1 }}>
-          {!isRevealed ? (
+          {/* A view-only step goes straight to plain forward navigation. It used to fall into
+              the "Check answer" branch, and since answering is disabled that button could never
+              enable — the student reached the question and had no way onward. */}
+          {!isRevealed && !readOnly ? (
             <PrimaryButton
               label={committing ? 'Saving…' : 'Check answer'}
               tone={tone}
               onPress={check}
               loading={committing}
-              disabled={chosen == null || readOnly}
+              disabled={chosen == null}
             />
           ) : (
             <PrimaryButton
-              label={qi < total - 1 ? 'Next question' : 'See results'}
+              label={qi < total - 1 ? 'Next question' : noScore ? ctaLabel : 'See results'}
               rightIcon="arrowRight"
               tone={tone}
-              onPress={next}
+              onPress={qi < total - 1 || !noScore ? next : complete}
             />
           )}
         </View>

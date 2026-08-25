@@ -258,6 +258,10 @@ export function WallScreen(): JSX.Element {
   });
   const phaseCounts = (contentFiltered ? filteredCountsQuery.data : facetsQuery.data)?.counts
     ?.phase ?? { all: 0, to_do: 0, graded: 0 };
+  // The subject-chip "All" shows the UNFILTERED grand total for the semester and must stay STABLE —
+  // it must NOT shrink when a subject/type/search filter is picked (only the All/To-do/Graded TAB
+  // counts below reflect the active filter). Always from the unfiltered facets query.
+  const totalCount = facetsQuery.data?.counts?.phase?.all ?? 0;
 
   // Switching semester resets the course/type selection.
   useEffect(() => {
@@ -532,7 +536,7 @@ export function WallScreen(): JSX.Element {
           contentContainerStyle={styles.courseRow}
         >
           {[
-            { key: 'all' as const, label: 'All', count: phaseCounts.all, sel: 'all' as const },
+            { key: 'all' as const, label: 'All', count: totalCount, sel: 'all' as const },
             ...subjects.map((s) => ({
               key: `s${s.id}`,
               label: s.name.trim(),

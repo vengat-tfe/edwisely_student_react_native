@@ -4,6 +4,7 @@
 // native LVTakeTestViewController (STUDENT_LIVE_ASSESSMENT_FLOW.md §6). See
 // LIVE_ASSESSMENT_IMPLEMENTATION.md.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 
 import { liveApi, docId, remainingSecFor, tsToMillis } from '../services/liveAssessmentApi';
 import type {
@@ -83,16 +84,27 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
   const publishRef = useRef(-1); // highest publish_answer index already revealed (monotonic)
   const remainingSecRef = useRef<number | null>(null);
   remainingSecRef.current = remainingSec;
+  const isRevealRef = useRef(false);
+  isRevealRef.current = isReveal;
+  const completedRef = useRef(false);
+  completedRef.current = completed;
   const revealPendingRef = useRef<number | null>(null); // publish arrived while timer still running
   const curIdxRef = useRef(0);
   const qUnsubRef = useRef<(() => void) | null>(null);
   const endedRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Device→server clock offset (ms), measured once on entry (LIT #2). All remaining-time math runs on
+  // `Date.now() + offset` so devices with differing system clocks agree with the server.
+  const clockOffsetRef = useRef(0);
 
   const currentIndex = info?.current_question ?? 0;
   const autoResult = info?.auto_result ?? 0;
   const question = liveQ;
   const options = question?.questions_options ?? question?.options ?? [];
+
+  // Latest faculty metadata, read imperatively from callbacks/effects (rejoin reveal, catch-up).
+  const infoRef = useRef<LiveMetaInfo | null>(null);
+  infoRef.current = info;
 
   // ── Read the ordered question bank (participation was seeded at Join) ───────
   useEffect(() => {
@@ -139,11 +151,31 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     [id, uid, autoResult],
   );
 
-  // ── Compute remaining time from timelimit − (now − ques_published_time) ────
+  // ── Compute remaining time from timelimit − (serverNow − ques_published_time) ────
+  // serverNow = device clock + measured offset (LIT #2) so the countdown matches the server / other
+  // devices regardless of this device's system-clock skew.
   const computeRemaining = useCallback(
-    (q: LiveQuestionDoc | null): number | null => remainingSecFor(q),
+    (q: LiveQuestionDoc | null): number | null =>
+      remainingSecFor(q, Date.now() + clockOffsetRef.current),
     [],
   );
+
+  // ── Measure the server clock offset once on entry (LIT #2) ──────────────────
+  // Sync this device to the Firestore server clock so the countdown doesn't drift by the device's
+  // system-clock skew (the ~3s Android/iOS mismatch that let a device submit after time was really
+  // up). Once measured, re-derive the current question's remaining time with the corrected clock.
+  useEffect(() => {
+    let alive = true;
+    void liveApi.measureServerOffset(id, uid).then((offset) => {
+      if (!alive || offset === 0) return;
+      clockOffsetRef.current = offset;
+      const q = liveQRef.current;
+      if (q && !isRevealRef.current && !completedRef.current) setRemainingSec(computeRemaining(q));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [id, uid, computeRemaining]);
 
   // ── Load a question into the live slot (reset per-question state + listen) ──
   const loadQuestion = useCallback(
@@ -176,6 +208,19 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
             submittedRef.current = true;
             setSelectedId(ans.selected_option);
             selectedRef.current = ans.selected_option;
+            // Rejoin reveal (LIT-S-002): if the faculty has ALREADY published this question's answer
+            // (auto_result on), show the reveal right away on rejoin instead of a bare "answered"
+            // state — matching web, which shows the correct-answer review for the submitted question
+            // when the faculty moves on. Without this the reveal never fires on the restored question
+            // (the master listener's publish handler already ran for it before we re-entered).
+            const data = infoRef.current;
+            if (data && (data.auto_result ?? 0) === 1) {
+              const idx = bankRef.current.findIndex((b) => b.id === q.id) + 1;
+              if (idx > 0 && (data.publish_answer ?? -1) >= idx) {
+                publishRef.current = Math.max(publishRef.current, data.publish_answer ?? -1);
+                setIsReveal(true);
+              }
+            }
           })
           .catch(() => undefined);
       }
@@ -321,8 +366,6 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
   // (bank still empty) and the screen would be stuck on "waiting". Replay the latest metadata
   // ONCE when the bank arrives — placing the live question (or, if its answer was published, the
   // reveal). Guarded so it never duplicates work the master listener already did.
-  const infoRef = useRef<LiveMetaInfo | null>(null);
-  infoRef.current = info;
   const caughtUpRef = useRef(false);
   useEffect(() => {
     if (caughtUpRef.current || bank.length === 0) return;
@@ -371,8 +414,13 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
+    // `remainingSec === 0` re-arms the interval when the timer is EXTENDED after it already hit 0
+    // (faculty +15/+30s with 1–2s left — LIT-S-008). Once the countdown reaches 0 the interval is
+    // cleared; the extension pushes remainingSec back above 0 via the question listener, and keying
+    // on this boundary boolean (not remainingSec itself) restarts the countdown without recreating
+    // the interval on every per-second tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveQ?.id, isReveal, completed]);
+  }, [liveQ?.id, isReveal, completed, remainingSec === 0]);
 
   // ── Deferred reveal ─────────────────────────────────────────────────────────
   // The faculty published this question's answer while the student's timer was still running, so
@@ -406,6 +454,21 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     }, 1000);
     return () => clearInterval(t);
   }, [revealEndsAt]);
+
+  // ── Re-sync the countdown on foreground (LIT-S-005) ─────────────────────────
+  // JS timers are throttled/paused while the app is backgrounded (or the tab is switched away on
+  // web), so on return the interval would resume ticking from the STALE value it held when we left.
+  // Recompute remainingSec from ques_published_time — the shared session clock — so the timer
+  // reflects the real elapsed time, exactly like the faculty and every other student.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s !== 'active') return;
+      const q = liveQRef.current;
+      if (!q || isReveal || completed) return;
+      setRemainingSec(computeRemaining(q));
+    });
+    return () => sub.remove();
+  }, [computeRemaining, isReveal, completed]);
 
   // Cleanup all listeners on unmount.
   useEffect(

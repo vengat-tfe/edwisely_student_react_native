@@ -34,6 +34,12 @@ const sc = apiFor(STUDENT_BASE_URL);
 const DASH_BASE_URL = `https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`;
 const dash = apiFor(DASH_BASE_URL);
 
+// Concept-summary audio lambda — the read step's "Listen". Same host and endpoint the
+// course page's deck viewer uses; scoped here rather than imported, since modules keep
+// their own clients (CONVENTIONS — no cross-module service imports).
+const AUDIO_BASE_URL = `https://7d22tqyvtf.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`;
+const audio = apiFor(AUDIO_BASE_URL);
+
 interface CoursesEnvelope {
   data: {
     courses?: {
@@ -193,4 +199,20 @@ export const catchupApi = {
   /** POST /saveNotes — upsert the student's note for a track (autosaved from the panel). */
   saveNotes: (body: { track_id: number; body: string }): Promise<TrackNote> =>
     sc.post<ApiEnvelope<TrackNote>>('/saveNotes', body).then(unwrap),
+
+  /**
+   * POST /concept_summary/generateConceptSummaryAudio (audio lambda) → mp3 url for a
+   * concept card's summary in the chosen language. `tcs_id` is the card's own
+   * topic_concept_summary_id. Returns null when the card has no audio to serve.
+   */
+  generateConceptSummaryAudio: (
+    tcsId: number,
+    language: string,
+    forceRegenerate = false,
+  ): Promise<string | null> =>
+    audio
+      .post<
+        ApiEnvelope<{ audio_url?: string | null; url?: string | null }>
+      >('/concept_summary/generateConceptSummaryAudio', { tcs_id: tcsId, force_regenerate: forceRegenerate, language })
+      .then((r) => r.data?.audio_url ?? r.data?.url ?? null),
 };
