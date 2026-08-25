@@ -93,11 +93,19 @@ module.exports = {
                 name: 'centrifuge',
                 message: 'Call @core/realtime (useRealtimeSubscription), never the Centrifugo SDK.',
               },
+              {
+                name: '@datadog/mobile-react-native',
+                message: 'Call @core/datadog wrappers, never the Datadog SDK directly.',
+              },
             ],
             patterns: [
               {
                 group: ['@react-native-firebase/*'],
                 message: 'Call @core/firebase wrappers, never the Firebase SDK directly.',
+              },
+              {
+                group: ['@datadog/mobile-react-native/*'],
+                message: 'Call @core/datadog wrappers, never the Datadog SDK directly.',
               },
               {
                 // Reaching OUT of the module via relative paths (../../core, ../../store...).

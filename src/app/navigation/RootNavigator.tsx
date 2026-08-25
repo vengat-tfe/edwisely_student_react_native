@@ -12,6 +12,7 @@ import { SystemBars } from 'react-native-edge-to-edge';
 import { setUnauthorizedHandler } from '@core/api';
 import { WebViewScreen } from '@core/components';
 import { env } from '@core/config/env';
+import { datadog } from '@core/datadog';
 import { firebase } from '@core/firebase';
 import { resolveEnabledModules } from '@core/module';
 import { useRealtimeLifecycle } from '@core/realtime';
@@ -87,7 +88,8 @@ export const RootNavigator = (): JSX.Element => {
   // the prototype fonts regardless of the native binary. Same family names → nothing else changes.
   const [fontsLoaded, fontError] = useFonts(FONT_MAP);
   const isAuthed = useAppSelector(selectIsAuthenticated);
-  const userId = useAppSelector(selectAuthProfile)?.user_id;
+  const profile = useAppSelector(selectAuthProfile);
+  const userId = profile?.user_id;
   const dispatch = useAppDispatch();
   const theme = useTheme();
 
@@ -98,6 +100,28 @@ export const RootNavigator = (): JSX.Element => {
   useEffect(() => {
     firebase.crashlytics.setUserId(isAuthed && userId ? String(userId) : null);
   }, [isAuthed, userId]);
+
+  // Tag the Datadog RUM session with the signed-in student — driven by the SAME [isAuthed, userId]
+  // signal as the Crashlytics tag above, so login / cold-start restore / logout are all covered.
+  // Cleared to anonymous on logout / guest. (Datadog is one shared RUM app; `user_type:'student'`
+  // is a constant since this is the student app — ProfileData has no user_type field.)
+  useEffect(() => {
+    if (isAuthed && userId) {
+      datadog.rum.setUser({
+        id: String(userId),
+        name: profile?.name,
+        email: profile?.email,
+        extraInfo: {
+          user_type: 'student',
+          ...(profile?.college_id != null ? { college_id: profile.college_id } : {}),
+          ...(profile?.college ? { college: profile.college } : {}),
+          ...(profile?.semester != null ? { semester: profile.semester } : {}),
+        },
+      });
+    } else {
+      datadog.rum.setUser(null);
+    }
+  }, [isAuthed, userId, profile]);
 
   // Realtime (Centrifugo) socket: driven by "authenticated session + app foreground",
   // so it (re)connects on every launch with a valid session and disconnects on logout.
@@ -139,7 +163,11 @@ export const RootNavigator = (): JSX.Element => {
       ref={navigationRef}
       linking={linking}
       theme={navTheme}
-      onReady={syncStatusBar}
+      onReady={() => {
+        // Start RUM view tracking once the container is ready (navigationRef is now attached).
+        datadog.startNavigationTracking(navigationRef);
+        syncStatusBar();
+      }}
       onStateChange={syncStatusBar}
     >
       {/* GC_015 — disable the iOS left→right swipe-back gesture app-wide (module-to-module

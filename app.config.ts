@@ -149,6 +149,11 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       'expo-secure-store',
       'expo-localization',
       'expo-asset',
+      // Datadog (RUM + Logs + Trace). Unconditional — the native Datadog SDK is wired at prebuild;
+      // the @core/datadog seam no-ops until the rebuilt binary contains it. Consumed only via
+      // '@core/datadog' (SDK import is ESLint-banned in src/modules). Enables build-time source-map
+      // upload when DATADOG_API_KEY is set in the build env.
+      'expo-datadog',
       // Firebase (FCM push). Added ONLY when the brand ships Firebase config files, so a
       // brand without Firebase prebuilds cleanly. `useFrameworks: static` is REQUIRED by
       // @react-native-firebase on iOS. Prebuild wires google-services.json (Android) +
