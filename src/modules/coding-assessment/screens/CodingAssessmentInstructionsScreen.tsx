@@ -199,7 +199,14 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
   // `problems` is intentionally empty here (fetching it would count an attempt — see
   // codingAssessmentApi.detail), so the count comes from the details payload's own
   // `no_of_questions` via totalProblems.
-  const STATS: { icon: string; label: string; value: string; wide?: boolean }[] = [
+  const STATS: {
+    icon: string;
+    label: string;
+    value: string;
+    /** Rendered after `value` at a smaller size — the "/ 4" of "2 / 4". */
+    suffix?: string;
+    wide?: boolean;
+  }[] = [
     {
       icon: 'code',
       // Singular when there's exactly one — "1 Problems" reads as a bug.
@@ -223,8 +230,14 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
       ? [
           {
             icon: 'refresh',
-            label: String(t('codingAssessment.attempts')),
-            value: `${test.attemptsUsed ?? 0}/${test.maxAttempts}`,
+            label: String(t('codingAssessment.attemptsUsed')),
+            // Split so the number that matters — how many the student has spent — carries the
+            // full stat size, and the limit trails it as a smaller denominator.
+            value: String(test.attemptsUsed ?? 0),
+            // REOPENED: faculty granted entry past the limit, so `used` exceeds `max` and the
+            // denominator becomes nonsense — "5/4" reads as a bug. Show what actually happened
+            // instead; the count on its own is still the useful half.
+            suffix: test.reopened ? ' · Reopened' : `/${test.maxAttempts}`,
           },
         ]
       : []),
@@ -255,11 +268,14 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
           <Touchable onPress={() => navigation.goBack()} style={styles.backBtn}>
             <Icon name="back" size={18} color="#fff" />
           </Touchable>
-          <View>
-            <Text style={styles.eyebrow}>{t('codingAssessment.codingTest')}</Text>
-            <Text style={styles.eyebrowSub}>
-              {test.course} · {test.code}
+          {/* The column is flexible so a long subject WRAPS onto as many lines as it needs.
+              Without flex it sizes to its content and runs off the right edge instead. */}
+          <View style={styles.headText}>
+            <Text style={styles.eyebrow} numberOfLines={1}>
+              {t('codingAssessment.codingTest')}
             </Text>
+            {/* Never truncated: the full subject name matters more than a fixed header height. */}
+            <Text style={styles.eyebrowSub}>{test.course}</Text>
           </View>
         </View>
         <Text style={styles.gradEyebrow}>{t('codingAssessment.instructionsSubtitle')}</Text>
@@ -275,7 +291,10 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
                 <Icon name={s.icon} size={14} color={T.primary} />
                 <Text style={styles.statLabelTx}>{s.label}</Text>
               </View>
-              <Text style={[styles.statValue, s.wide && styles.statValueWide]}>{s.value}</Text>
+              <Text style={[styles.statValue, s.wide && styles.statValueWide]}>
+                {s.value}
+                {s.suffix ? <Text style={styles.statValueSuffix}>{s.suffix}</Text> : null}
+              </Text>
             </View>
           ))}
         </View>
@@ -447,6 +466,9 @@ const styles = StyleSheet.create({
     transform: [{ rotate: '20deg' }],
   },
   headRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  // minWidth:0 is the half that actually does the work on Android — without it a flex child
+  // still refuses to shrink below its text's intrinsic width.
+  headText: { flex: 1, minWidth: 0 },
   backBtn: {
     width: 38,
     height: 38,
@@ -463,6 +485,9 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.mono,
     color: 'rgba(255,255,255,0.82)',
     marginTop: 2,
+    // Mono at 11.5 has no sensible default leading for wrapped lines — set it explicitly so a
+    // two-line subject doesn't crowd itself.
+    lineHeight: 16,
   },
   gradEyebrow: {
     fontSize: 10.5,
@@ -506,6 +531,10 @@ const styles = StyleSheet.create({
     marginTop: 7,
     letterSpacing: -0.3,
   },
+  // The denominator of a stat ("/ 4" of "2 / 4"). Nested inside statValue, so it shares that
+  // text's baseline; smaller AND muted, because size alone reads like a typo next to the big
+  // number rather than like a limit.
+  statValueSuffix: { fontSize: 13, color: T.muted, letterSpacing: 0 },
   // Full-width cell for the language list — `minWidth: 45%` + flex would otherwise pack it
   // beside another stat and squeeze names like "Python 3.x, C" onto cramped lines.
   statWide: { minWidth: '100%' },

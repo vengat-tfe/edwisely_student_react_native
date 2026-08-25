@@ -1,7 +1,7 @@
 // Editor — write code + Run (submission_type 1) / Submit (2) against the judge.
 // Also serves read-only "My code" (a past submission's source). The
 // language_id/compiler_id trap (both = se_language_id) is encoded in buildBody.
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Keyboard,
   LayoutAnimation,
@@ -12,23 +12,28 @@ import {
   TouchableWithoutFeedback,
   View,
 } from 'react-native';
-import type { TextInput } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Loader, SymbolBar, Touchable } from '@core/components';
+import {
+  Loader,
+  SymbolBar,
+  Touchable,
+  type CaretDirection,
+  type CodeMirrorEditorHandle,
+} from '@core/components';
 import { showConfirm, showToast } from '@core/utils';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { BottomSheet } from '../BottomSheet';
 import { DescriptionDrawer, openDescription } from '../DescriptionDrawer';
 import { Chip, Diff, Eyebrow, SearchBox } from '../components';
-import { DarkCodeEditor, type Selection } from '../DarkCode';
+import { DarkCodeEditor } from '../DarkCode';
 import { EditorResultPane, type ResultSubTab } from '../EditorResult';
 import { Icon } from '../Icons';
 import { SUBMISSION_TYPE, highlightLanguage, langMeta } from '../constants';
-import { useQuestionDetails, useSubmitQuestion } from '../hooks/useGoCode';
+import { useQuestionDetails, useSubmissionHistory, useSubmitQuestion } from '../hooks/useGoCode';
 import { markEditorStarted, selectGoCodeState, setDraft, setLanguage } from '../store/slice';
 import { FONTS, ST, T, TONE } from '../theme';
 import type { GoCodeLanguage, GoCodeStackParamList, RunResult } from '../types';
@@ -45,7 +50,6 @@ type Rt = RouteProp<GoCodeStackParamList, 'Editor'>;
 /** GC_035 — the editor's two top tabs, mirroring the coding-assessment test screen. */
 type EditorTab = 'code' | 'result';
 
-const PAIRS: Record<string, number> = { '{}': 1, '[]': 1, '()': 1 };
 // GC_042 — this module's palette for the shared symbol strip (@core/components takes its
 // colours as tokens, so the prototype's exact values stay here).
 const SYMBOL_COLORS = {
@@ -74,32 +78,22 @@ export const EditorScreen = (): JSX.Element => {
   const selectedSe = useAppSelector(selectGoCodeState).languageByQuestion[params.questionId];
   const startedAt = useAppSelector(selectGoCodeState).editorStartedAt[params.questionId];
   const submit = useSubmitQuestion(params.categoryLevelId, params.questionId);
+  // GC_045 — fetched HERE, on reaching the editor, not inside the Result tab: the source it
+  // restores has to be in hand before the first paint, and the Submissions list would otherwise
+  // only start loading when the student opened that tab. Same TanStack key either way, so the
+  // Result pane reuses this cache rather than issuing a second request.
+  const history = useSubmissionHistory(params.categoryLevelId, params.questionId);
+  const historyItems = history.data;
 
-  // Caret handling (GC_019): the editor's TextInput selection is CONTROLLED only
-  // transiently — when we move the caret programmatically (toolbar token / arrow keys /
-  // reset) — and left UNCONTROLLED during normal typing. A permanently-controlled selection
-  // on a multiline input makes iOS emit a phantom {0,0} on every value-grow (each soft-wrap)
-  // and native-scroll the editor to the top (the wrap glitch). `applySel` is that transient
-  // controlled value (undefined most of the time); `selRef` always holds the live caret so
-  // insert()/moveCaret() can splice at the right place without a controlled selection.
-  const [applySel, setApplySel] = useState<Selection | undefined>(undefined);
-  const selRef = useRef<Selection>({ start: 0, end: 0 });
-  const onSelectionChange = (s: Selection): void => {
-    selRef.current = s;
-    // Release programmatic control once the native input reports its own selection.
-    setApplySel((cur) => (cur ? undefined : cur));
-  };
-  const setCaret = (start: number, end = start): void => {
-    selRef.current = { start, end };
-    setApplySel({ start, end });
-  };
+  // GC_043 — the caret lives INSIDE the editor now. CodeMirror owns the document and the
+  // selection together, so the transient-controlled-selection dance the old RN editor needed
+  // (applySel / selRef, and the iOS phantom-{0,0} wrap glitch behind it) is gone: the symbol bar
+  // asks the editor to splice or to move, through this handle.
+  const editorRef = useRef<CodeMirrorEditorHandle | null>(null);
   // GC_037 — the live text, buffered OUTSIDE React so typing never re-renders this screen.
   // Seeded from the draft and re-seeded whenever the draft changes for a reason other than
   // typing (template, language switch, Reset, toolbar insert).
   const liveCodeRef = useRef('');
-  // The library forwards its TextInput here (kept for focus/blur; the text goes through the
-  // patched `value` prop, never setNativeProps, which would desync its highlighter).
-  const inputRef = useRef<TextInput | null>(null);
   // Holds the current `flush` so the unmount effect can call it without re-subscribing.
   const flushRef = useRef<() => string>(() => '');
   // GC_037 — typing never writes to Redux, so the draft is committed when the screen goes
@@ -188,6 +182,26 @@ export const EditorScreen = (): JSX.Element => {
   const seLanguageId = language?.se_language_id;
   const draft = seLanguageId != null ? draftsByLanguage?.[seLanguageId] : undefined;
 
+  /**
+   * GC_045 — what a language should OPEN on, from the student's own submission history:
+   * their newest real Submit in that language, or failing that their newest run. Reopening a
+   * question to find your accepted solution replaced by a blank stub is what this fixes.
+   *
+   * Sorted explicitly rather than trusting the response order, and a Submit outranks a run
+   * however recent the run is — a scratch run must not bury the work that was submitted.
+   * Returns undefined when that language has nothing, which is what leaves the template in place.
+   */
+  const submittedSourceFor = useCallback(
+    (seId: number): string | undefined => {
+      const rows = (historyItems ?? [])
+        .filter((h) => h.compiler_id === seId && (h.source ?? '').trim().length > 0)
+        .sort((a, b) => b.submission_timestamp.localeCompare(a.submission_timestamp));
+      const submit = rows.find((h) => h.submission_type === SUBMISSION_TYPE.Submit);
+      return (submit ?? rows[0])?.source;
+    },
+    [historyItems],
+  );
+
   // Seed the editor draft + start timer once details load, and again for any language opened
   // for the FIRST time (editable mode only).
   useEffect(() => {
@@ -195,11 +209,10 @@ export const EditorScreen = (): JSX.Element => {
     const firstMount = seededFor.current !== params.questionId;
     seededFor.current = params.questionId;
     if (firstMount) dispatch(markEditorStarted({ questionId: params.questionId, at: Date.now() }));
-    // GC_036 — an editor opens on the selected language's PREDEFINED TEMPLATE, so the student
-    // starts from the expected stub instead of an empty file (this replaced GC_007's
-    // always-blank editor). `starterCode` prefers the question's own `boiler_plate` and falls
-    // back to the module stub when it is "None". The last submission is never preloaded; it
-    // stays viewable via read-only "My code".
+    // GC_036/GC_045 — an editor opens on, in order: the student's own last submission in this
+    // language, else the language's PREDEFINED TEMPLATE (`starterCode` prefers the question's
+    // own `boiler_plate` and falls back to the module stub when it is "None"), so it is never
+    // a blank file.
     //
     // GC_039 — `draft === undefined` now means "this LANGUAGE has never been opened", which is
     // what seeds a freshly-picked language with its own template. A language that already has
@@ -207,10 +220,24 @@ export const EditorScreen = (): JSX.Element => {
     // Try again) still re-seeds, but only the language being shown.
     if (draft === undefined || (firstMount && params.fresh)) {
       dispatch(
-        setDraft({ questionId: params.questionId, seLanguageId, source: starterCode(language) }),
+        setDraft({
+          questionId: params.questionId,
+          seLanguageId,
+          source: submittedSourceFor(seLanguageId) ?? starterCode(language),
+        }),
       );
     }
-  }, [readOnly, d, draft, dispatch, params.questionId, params.fresh, language, seLanguageId]);
+  }, [
+    readOnly,
+    d,
+    draft,
+    dispatch,
+    params.questionId,
+    params.fresh,
+    language,
+    seLanguageId,
+    submittedSourceFor,
+  ]);
 
   if (details.isLoading || !d) {
     return (
@@ -258,47 +285,15 @@ export const EditorScreen = (): JSX.Element => {
   // Keep the freshest flush available to the unmount effect below without re-running it.
   flushRef.current = flush;
 
-  const insert = (token: string): void => {
-    const cur = liveCodeRef.current;
-    const before = cur.slice(0, selRef.current.start);
-    const after = cur.slice(selRef.current.end);
-    const next = before + token + after;
-    // A toolbar token is an EXTERNAL edit: it has to go through the draft, which the editor
-    // adopts via its `value` prop (patched) without remounting or losing focus.
-    liveCodeRef.current = next;
-    if (seLanguageId != null) {
-      dispatch(setDraft({ questionId: params.questionId, seLanguageId, source: next }));
-    }
-    const caret = selRef.current.start + (PAIRS[token] ?? token.length);
-    setCaret(caret);
-  };
+  /** Symbol-bar token — spliced at the caret inside the page. */
+  const insert = (token: string): void => editorRef.current?.insert(token);
 
-  // GC_024 — move the caret with the arrow keys instead of inserting arrow glyphs. Measured
-  // against the LIVE text (GC_037): the draft can be a flush behind what is on screen.
-  const moveCaret = (dir: '←' | '→' | '↑' | '↓'): void => {
-    const cur = liveCodeRef.current;
-    const pos = selRef.current.start;
-    if (dir === '←') return setCaret(Math.max(0, pos - 1));
-    if (dir === '→') return setCaret(Math.min(cur.length, pos + 1));
-    // Up/down: keep the same column on the adjacent line.
-    const lines = cur.split('\n');
-    let row = 0;
-    let acc = 0;
-    for (let i = 0; i < lines.length; i++) {
-      const len = (lines[i] ?? '').length;
-      if (pos <= acc + len) {
-        row = i;
-        break;
-      }
-      acc += len + 1;
-    }
-    const col = pos - acc;
-    const target = dir === '↑' ? row - 1 : row + 1;
-    if (target < 0 || target >= lines.length) return;
-    let start = 0;
-    for (let i = 0; i < target; i++) start += (lines[i] ?? '').length + 1;
-    const next = start + Math.min(col, (lines[target] ?? '').length);
-    setCaret(next);
+  // GC_024 — the arrow keys move the caret instead of inserting arrow glyphs. The arithmetic
+  // (line/column, clamping to the document) is CodeMirror's now, measured against the text it
+  // actually holds, so it can no longer disagree with a draft that is a flush behind.
+  const moveCaret = (dir: CaretDirection): void => {
+    const map = { '←': 'left', '→': 'right', '↑': 'up', '↓': 'down' } as const;
+    editorRef.current?.moveCaret(map[dir]);
   };
 
   // GC_025 — reset the editor (confirm first so a mis-tap can't wipe real work). GC_036 —
@@ -321,7 +316,9 @@ export const EditorScreen = (): JSX.Element => {
         if (seLanguageId != null) {
           dispatch(setDraft({ questionId: params.questionId, seLanguageId, source: starter }));
         }
-        setCaret(0);
+        // Pushed straight into the editor: typing never reaches Redux, so the draft may already
+        // equal `starter` and a prop-driven re-seed would not fire.
+        editorRef.current?.setValue(starter);
       },
     });
   };
@@ -452,7 +449,10 @@ export const EditorScreen = (): JSX.Element => {
     // The incoming language's own draft, or its template if it has never been opened. Seeding
     // it here (rather than leaving it to the seed effect) means the editor's `value` prop is
     // already correct on the very next render — no frame showing the previous language's code.
-    const next = draftsByLanguage?.[l.se_language_id] ?? starterCode(l);
+    const next =
+      draftsByLanguage?.[l.se_language_id] ??
+      submittedSourceFor(l.se_language_id) ??
+      starterCode(l);
     liveCodeRef.current = next;
     dispatch(setLanguage({ questionId: params.questionId, seLanguageId: l.se_language_id }));
     dispatch(
@@ -619,9 +619,14 @@ export const EditorScreen = (): JSX.Element => {
           />
         ) : (
           <>
-            {/* GC_007 — a tap on any non-input area dismisses the keyboard. */}
-            <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
-              <View style={styles.editorArea}>
+            <View style={styles.editorArea}>
+              {/* GC_007 — a tap on the chrome dismisses the keyboard.
+                  GC_044 — this used to wrap the EDITOR too, and that is what made the editor
+                  unscrollable: TouchableWithoutFeedback installs a touch responder on the view
+                  it wraps, so it claimed the drag before the WebView ever saw it and CodeMirror
+                  could not pan. Scoped to the language row, which is all GC_007 needed — and the
+                  symbol bar's chevron dismisses the keyboard from over the editor itself. */}
+              <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
                 <View style={styles.langRow}>
                   <View style={styles.langLeft}>
                     <Touchable
@@ -644,32 +649,31 @@ export const EditorScreen = (): JSX.Element => {
                       ) : null}
                     </Touchable>
                     {/* GC_025 — Reset lives in the bottom action bar now (icon-only, left
-                        of Run/Submit), matching the coding-assessment test screen. */}
+                          of Run/Submit), matching the coding-assessment test screen. */}
                   </View>
                   <View style={styles.langRight}>
                     {/* GC_033 — only the difficulty chip here; no running timer and no
-                        "submitted ago" stamp (the relative time never auto-updated). */}
+                          "submitted ago" stamp (the relative time never auto-updated). */}
                     <Diff d={d.difficulty} />
                   </View>
                 </View>
+              </TouchableWithoutFeedback>
 
-                <View style={styles.editorWrap}>
-                  <DarkCodeEditor
-                    code={code}
-                    // GC_036 — colour the code for the language actually shown (read-only
-                    // shows the submission's language, not the editor's).
-                    language={highlightLanguage(fileLanguage?.language)}
-                    readOnly={readOnly}
-                    locked={busy}
-                    selection={applySel}
-                    onPasteBlocked={() => showToast('Pasting is disabled — type your code')}
-                    inputRef={inputRef}
-                    onChangeCode={onChangeCode}
-                    onSelectionChange={onSelectionChange}
-                  />
-                </View>
+              {/* OUTSIDE the touchable above — the editor owns its own gestures. */}
+              <View style={styles.editorWrap}>
+                <DarkCodeEditor
+                  code={code}
+                  // GC_036 — colour the code for the language actually shown (read-only
+                  // shows the submission's language, not the editor's).
+                  language={highlightLanguage(fileLanguage?.language)}
+                  readOnly={readOnly}
+                  locked={busy}
+                  editorRef={editorRef}
+                  onPasteBlocked={() => showToast('Pasting is disabled — type your code')}
+                  onChangeCode={onChangeCode}
+                />
               </View>
-            </TouchableWithoutFeedback>
+            </View>
 
             {/* Action bar — the LAST child of the tab panel (not an absolute overlay), so the
                 panel's keyboard `paddingBottom` lifts it. Geometry transcribed from the

@@ -26,21 +26,21 @@ import {
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
-import { Touchable } from '@core/components';
 import { logger } from '@core/utils';
 
-import { T, FONTS } from '../theme';
+import { Touchable } from '../Touchable';
 import {
   buildCodeMirrorHtml,
+  type CodeMirrorFonts,
   type CodeMirrorLanguage,
   type CodeMirrorTheme,
 } from './codeMirrorHtml';
 
-// Re-exported so a consumer needs ONE import for the component and its language ids.
-export type { CodeMirrorLanguage } from './codeMirrorHtml';
+// Re-exported so a consumer needs ONE import for the component, its palette and its language ids.
+export type { CodeMirrorLanguage, CodeMirrorTheme, CodeMirrorFonts } from './codeMirrorHtml';
 
 /** Imperative API — the symbol bar and the language chips drive the editor through this. */
-export interface CodeMirror6Handle {
+export interface CodeMirrorEditorHandle {
   /** Replace the whole document (Reset, language switch, restoring saved code). */
   setValue: (value: string) => void;
   /** Splice text in at the caret and leave the caret after it. */
@@ -55,6 +55,9 @@ interface Props {
   /** Seeds the document on mount. Later changes go through the ref, not this prop. */
   initialValue: string;
   language: CodeMirrorLanguage;
+  /** The module's own palette — see CodeMirrorTheme. */
+  theme: CodeMirrorTheme;
+  fonts?: CodeMirrorFonts;
   readOnly?: boolean;
   /** false → paste/drop are cancelled in the page and reported via onPasteBlocked. */
   allowPaste?: boolean;
@@ -64,14 +67,10 @@ interface Props {
   onPasteBlocked?: () => void;
 }
 
-/** Matches the app's own editor (T.editorBg / T.editorInk and the test screen's gutter tints). */
-const THEME: CodeMirrorTheme = {
-  background: T.editorBg,
-  text: T.editorInk,
-  gutter: 'rgba(255,255,255,0.03)',
-  lineNumber: '#5d5870',
-  caret: T.editorInk,
-  selection: 'rgba(154,106,168,0.35)',
+const DEFAULT_FONTS: CodeMirrorFonts = {
+  mono: 'JetBrainsMono_400Regular',
+  sans: 'Inter_400Regular',
+  sansSemiBold: 'Inter_600SemiBold',
 };
 
 /** The page is a data: document; a real https base is what lets its ESM imports resolve. */
@@ -86,11 +85,13 @@ interface Incoming {
   message?: string;
 }
 
-export const CodeMirror6Editor = memo(
-  forwardRef<CodeMirror6Handle, Props>(function CodeMirror6Editor(
+export const CodeMirrorEditor = memo(
+  forwardRef<CodeMirrorEditorHandle, Props>(function CodeMirrorEditor(
     {
       initialValue,
       language,
+      theme,
+      fonts = DEFAULT_FONTS,
       readOnly = false,
       allowPaste = false,
       fontSize = 13,
@@ -138,7 +139,7 @@ export const CodeMirror6Editor = memo(
         html: buildCodeMirrorHtml({
           value: latest.current,
           language,
-          theme: THEME,
+          theme,
           fontSize,
           lineHeight,
           readOnly,
@@ -154,7 +155,7 @@ export const CodeMirror6Editor = memo(
 
     useImperativeHandle(
       ref,
-      (): CodeMirror6Handle => ({
+      (): CodeMirrorEditorHandle => ({
         setValue: (value) => {
           latest.current = value;
           pushed.current = value;
@@ -226,8 +227,11 @@ export const CodeMirror6Editor = memo(
       setReloadKey((k) => k + 1);
     };
 
+    // Colours come from the caller, so they can't live in the static StyleSheet — layout does,
+    // paint doesn't.
+    const surface = { backgroundColor: theme.background };
     return (
-      <View style={styles.wrap}>
+      <View style={[styles.wrap, surface]}>
         <WebView
           key={reloadKey}
           ref={webRef}
@@ -253,26 +257,32 @@ export const CodeMirror6Editor = memo(
           javaScriptCanOpenWindowsAutomatically={false}
           allowsFullscreenVideo={false}
           mediaPlaybackRequiresUserAction
-          style={styles.web}
+          style={[styles.web, surface]}
           // Same background as the page, so the gap before first paint isn't a white flash.
-          containerStyle={styles.web}
+          containerStyle={[styles.web, surface]}
           onError={({ nativeEvent }) => {
             logger.warn(`[codemirror6] webview error: ${nativeEvent.description}`);
             setFailure(nativeEvent.description || 'The editor could not load.');
           }}
         />
         {!ready && !failure ? (
-          <View style={styles.overlay} pointerEvents="none">
-            <ActivityIndicator size="small" color={T.editorInk} />
-            <Text style={styles.overlayTx}>Loading editor…</Text>
+          <View style={[styles.overlay, surface]} pointerEvents="none">
+            <ActivityIndicator size="small" color={theme.text} />
+            <Text style={[styles.overlayTx, { fontFamily: fonts.mono, color: theme.muted }]}>
+              Loading editor…
+            </Text>
           </View>
         ) : null}
         {failure ? (
-          <View style={styles.overlay}>
-            <Text style={styles.failTitle}>Editor unavailable</Text>
-            <Text style={styles.failBody}>{failure}</Text>
-            <Touchable onPress={retry} style={styles.retryBtn}>
-              <Text style={styles.retryTx}>Retry</Text>
+          <View style={[styles.overlay, surface]}>
+            <Text style={[styles.failTitle, { fontFamily: fonts.sansSemiBold, color: theme.text }]}>
+              Editor unavailable
+            </Text>
+            <Text style={[styles.failBody, { fontFamily: fonts.sans, color: theme.muted }]}>
+              {failure}
+            </Text>
+            <Touchable onPress={retry} style={[styles.retryBtn, { backgroundColor: theme.accent }]}>
+              <Text style={[styles.retryTx, { fontFamily: fonts.sansSemiBold }]}>Retry</Text>
             </Touchable>
           </View>
         ) : null}
@@ -281,32 +291,20 @@ export const CodeMirror6Editor = memo(
   }),
 );
 
+// Layout only — every colour and font family is applied inline from the caller's palette.
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: T.editorBg, overflow: 'hidden' },
-  web: { flex: 1, backgroundColor: T.editorBg },
+  wrap: { flex: 1, overflow: 'hidden' },
+  web: { flex: 1 },
   overlay: {
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
     paddingHorizontal: 24,
-    backgroundColor: T.editorBg,
   },
-  overlayTx: { fontFamily: FONTS.mono, fontSize: 11.5, color: T.editorMuted },
-  failTitle: { fontFamily: FONTS.sansSemiBold, fontSize: 14, color: T.editorInk },
-  failBody: {
-    fontFamily: FONTS.sans,
-    fontSize: 12,
-    lineHeight: 18,
-    color: T.editorMuted,
-    textAlign: 'center',
-  },
-  retryBtn: {
-    marginTop: 4,
-    paddingHorizontal: 18,
-    paddingVertical: 9,
-    borderRadius: 10,
-    backgroundColor: T.primary,
-  },
-  retryTx: { fontFamily: FONTS.sansSemiBold, fontSize: 12.5, color: '#fff' },
+  overlayTx: { fontSize: 11.5 },
+  failTitle: { fontSize: 14 },
+  failBody: { fontSize: 12, lineHeight: 18, textAlign: 'center' },
+  retryBtn: { marginTop: 4, paddingHorizontal: 18, paddingVertical: 9, borderRadius: 10 },
+  retryTx: { fontSize: 12.5, color: '#fff' },
 });

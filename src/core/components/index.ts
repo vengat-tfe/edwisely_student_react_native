@@ -29,6 +29,13 @@ export { DateTimeModal } from './DateTimeModal';
 // so each module keeps its own exact colours. Used by coding-assessment and gocode.
 export { SymbolBar } from './SymbolBar';
 export type { SymbolBarColors, SymbolBarFonts, CaretDirection } from './SymbolBar';
+export { CodeMirrorEditor } from './CodeMirror6';
+export type {
+  CodeMirrorEditorHandle,
+  CodeMirrorLanguage,
+  CodeMirrorTheme,
+  CodeMirrorFonts,
+} from './CodeMirror6';
 
 // Rich text: Froala WebView editor (authoring) + react-native-render-html renderer
 // (display). Theme-agnostic — palettes/fonts are passed IN as tokens.

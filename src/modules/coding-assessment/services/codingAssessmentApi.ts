@@ -93,6 +93,10 @@ interface TestDetailsData {
   /** Attempts left INCLUDING the one about to be started — so `1` means this is the last
    *  one (see the last-attempt banner on the Instructions screen). */
   attempts_remaining?: number;
+  /** Faculty reopened the assessment after the student had spent every attempt. Sent on the
+   *  403 refusal as `false`; a reopened test has simply been observed WITHOUT the field, which
+   *  is why the mapping below also infers it (see `reopened`). */
+  is_reopen?: boolean;
   proctoring_config?: {
     mode: string;
     disable_copy_paste: number | boolean;
@@ -417,6 +421,18 @@ export const codingAssessmentApi = {
       // Server's own count when it sends one; otherwise the same arithmetic the attempts stat
       // chip already displays (max − used), so the last-attempt warning still fires on a
       // response that predates the field. Left undefined when there's no limit at all.
+      // REOPENED — faculty granted entry past the limit. Three signals, most authoritative
+      // first:
+      //   • `is_reopen` from the server, when it sends it;
+      //   • used > max — the count only exceeds the limit because entry was granted past it;
+      //   • remaining === 0 on a SUCCESSFUL fetch — without a reopen this endpoint answers 403
+      //     ("max_attempts_reached"), so a 200 that reports nothing left can only be a reopen.
+      reopened:
+        details?.is_reopen === true ||
+        (details?.attempts_used != null &&
+          details?.max_attempts != null &&
+          details.attempts_used > details.max_attempts) ||
+        details?.attempts_remaining === 0,
       attemptsRemaining:
         details?.attempts_remaining ??
         (details?.max_attempts != null
@@ -577,6 +593,10 @@ function mapHistoryEntry(s: SubmissionHistoryEntry): SubmissionRecord {
     // The real numeric id — stable across app restarts, so it can't collide with an in-session
     // record (those key on judge0's ticket) and the expand/collapse state stays per-attempt.
     id: String(s.submission_id),
+    // `submit_code` is the only type that counts as a real Submit — everything else
+    // (run_test_cases / run_code) is the student trying things out.
+    kind: s.submission_type === 'submit_code' ? 'submit' : 'run',
+    scorePercent: typeof s.score_percentage === 'number' ? s.score_percentage : undefined,
     lang: languageFromCompilerName(s.compiler_name),
     // 0/0 when the API sends no per-case detail. The panel already treats 0/0 as NOT accepted
     // (SGC-11), so an ungraded row can't masquerade as a pass.

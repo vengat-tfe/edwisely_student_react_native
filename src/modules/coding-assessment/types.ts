@@ -85,6 +85,12 @@ export interface ProblemResult {
 
 export interface SubmissionRecord {
   id: string;
+  /** What the server recorded this as. `submit_code` is a real Submit; `run_test_cases` /
+   *  `run_code` are the student trying things out. Only present on rows restored from
+   *  getSubmissionHistory — an in-session record has no server label yet. */
+  kind?: 'submit' | 'run';
+  /** Percentage the server graded this submission at (0-100), when it reported one. */
+  scorePercent?: number;
   /** Display-only. Optional because a record restored from getSubmissionHistory carries the
    *  server's own compiler name, which may not map to one of our five labels — the history row
    *  then omits it rather than showing a wrong language. */
@@ -131,6 +137,10 @@ export interface CodingTest extends CodingTestItem {
   maxAttempts?: number;
   /** Attempts left INCLUDING the one about to be started: `1` ⇒ this is the last attempt. */
   attemptsRemaining?: number;
+  /** Faculty reopened this assessment after the student had used every attempt — which is why
+   *  `attemptsUsed` can exceed `maxAttempts`. The attempts card shows "Reopened" instead of a
+   *  nonsensical 5/4. */
+  reopened?: boolean;
   alreadyStarted?: boolean; // true when getTestDetails returns "Student has already started this test!"
   remainingTimeSecs?: number; // from getTestDetails `remaining_time_seconds` — actual time left when resuming
   proctoringConfig?: ProctoringConfig;

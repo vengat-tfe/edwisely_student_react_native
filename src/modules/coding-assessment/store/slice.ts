@@ -91,6 +91,16 @@ const slice = createSlice({
     setCustomInput: (state, action: PayloadAction<{ pi: number; input: string }>) => {
       if (state.session) state.session.customInputs[action.payload.pi] = action.payload.input;
     },
+    // Restore "already submitted" from getSubmissionHistory (SGC-27). Applied ONLY when this
+    // problem has no result yet: a result produced in THIS session carries live per-case detail
+    // that the history rows don't, so it always wins. The check lives here rather than in the
+    // screen so it reads the CURRENT state — the history fetch resolves asynchronously, and a
+    // component-side check would be judging a snapshot taken before it started.
+    restoreSubmitted: (state, action: PayloadAction<{ pi: number; result: ProblemResult }>) => {
+      if (!state.session) return;
+      if (state.session.results[action.payload.pi]) return;
+      state.session.results[action.payload.pi] = action.payload.result;
+    },
     setResult: (state, action: PayloadAction<{ pi: number; result: ProblemResult }>) => {
       if (state.session) state.session.results[action.payload.pi] = action.payload.result;
     },
@@ -138,6 +148,7 @@ export const {
   setCode,
   setCustomInput,
   setResult,
+  restoreSubmitted,
   hydrateSubmissions,
   setSubmissions,
   addSubmission,

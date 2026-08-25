@@ -1,6 +1,6 @@
 // The in-app coding test: timed editor, run/submit, problem navigation.
 // All mutable test state (codes, results, langs, timer) lives in Redux.
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -22,32 +22,30 @@ import {
 // Activity's windowSoftInputMode globally and corrupted every <Modal> sheet's size
 // on this screen once the editor's keyboard had shown at least once.
 import { KeyboardController } from 'react-native-keyboard-controller';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import CodeEditor, { CodeEditorSyntaxStyles } from '@rivascva/react-native-code-editor';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ExamSessionGuard, useExamSession } from 'react-native-exam-guard';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 
 import {
+  CodeMirrorEditor,
   EmptyState,
   Loader,
   Screen,
   SymbolBar,
   Touchable,
+  type CodeMirrorEditorHandle,
+  type CodeMirrorLanguage,
+  type CodeMirrorTheme,
   type FacultyEndedVariant,
 } from '@core/components';
 import { useTranslation } from '@core/i18n';
 import { useRealtimeSubscription } from '@core/realtime';
-import { logger, showToast } from '@core/utils';
+import { logger, showConfirm, showToast } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
-import {
-  CodeMirror6Editor,
-  type CodeMirror6Handle,
-  type CodeMirrorLanguage,
-} from '../components/CodeMirror6Editor';
 import { Icon } from '../components/icons';
 import { codingAssessmentKeys, useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
 import {
@@ -66,6 +64,7 @@ import {
   setCode,
   setCustomInput,
   setLang,
+  restoreSubmitted,
   setResult,
   setRunning,
   setSubmissions,
@@ -82,21 +81,6 @@ import type {
 } from '../types';
 
 type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentTest'>;
-
-// Upright syntax theme: the code editor overlays a TRANSPARENT (upright) TextInput on
-// top of the syntax-highlighted layer. atomOneDark renders comments/quotes in ITALIC,
-// whose glyph advances differ from the upright input on Android — so on a comment line
-// (e.g. `// Your solution here`) a tap lands on the wrong character and edits corrupt the
-// wrong text. Upright code lines align 1:1 and work fine. Stripping `fontStyle: italic`
-// keeps the highlighter metrically identical to the input, so taps/caret land correctly.
-const UPRIGHT_SYNTAX_STYLE = Object.fromEntries(
-  Object.entries(CodeEditorSyntaxStyles.atomOneDark).map(([key, val]) => [
-    key,
-    val && typeof val === 'object' && (val as { fontStyle?: string }).fontStyle
-      ? { ...val, fontStyle: 'normal' as const }
-      : val,
-  ]),
-) as typeof CodeEditorSyntaxStyles.atomOneDark;
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -370,32 +354,19 @@ const SYMBOL_COLORS = {
   muted: T.muted,
 };
 
-const LANG_TO_HIGHLIGHT = {
-  JavaScript: 'javascript',
-  Python: 'python',
-  Java: 'java',
-  'C++': 'cpp',
-  C: 'c',
-} as const;
-
-/**
- * SGC-18 — WHICH EDITOR the Code tab renders in the black panel. Everything else on this screen
- * (language chips, Run/Submit, symbol bar, timer, proctoring, result panes) is identical either
- * way; only the editing surface swaps.
- *
- *   true  → CodeMirror 6 in a WebView (`components/CodeMirror6`). The editor owns the document,
- *           caret and painting in one place, so the caret can't drift from the glyphs.
- *   false → `@rivascva/react-native-code-editor`, the original: a transparent TextInput over a
- *           syntax-highlighted layer, kept working with the vendored patch + UPRIGHT_SYNTAX_STYLE.
- *
- * ⚠️ The CodeMirror page currently loads CodeMirror from a CDN, so it needs network on first
- * mount — fine for evaluating it, NOT shippable. See the note at the top of `editorHtml.ts`.
- *
- * Typed `boolean`, not inferred, so flipping it doesn't make the other branch unreachable code.
- */
-const USE_CODEMIRROR6: boolean = true;
-
 /** Our language labels → the CodeMirror page's language ids (it maps `c` onto lang-cpp). */
+/** This module's editor palette, handed to the shared (theme-agnostic) CodeMirror component. */
+const EDITOR_THEME: CodeMirrorTheme = {
+  background: T.editorBg,
+  text: T.editorInk,
+  gutter: 'rgba(255,255,255,0.03)',
+  lineNumber: '#5d5870',
+  caret: T.editorInk,
+  selection: 'rgba(154,106,168,0.35)',
+  muted: T.editorMuted,
+  accent: T.primary,
+};
+
 const LANG_TO_CODEMIRROR: Record<Language, CodeMirrorLanguage> = {
   JavaScript: 'javascript',
   Python: 'python',
@@ -441,53 +412,17 @@ const CodePane = memo(function CodePane({
   keyboardUp,
 }: CodePaneProps) {
   const [showResetTip, setShowResetTip] = useState(false);
-  const [resetKey, setResetKey] = useState(0);
-  // SGC-14 — inserting a symbol at the caret needs three things the editor doesn't give up by
-  // default: the live text, the caret, and a way to write text back. The live text is mirrored
-  // here (the editor is uncontrolled while typing — that's what keeps the caret glued to the
-  // glyphs); the caret comes from `onSelectionChange`; and the write goes through the `value`
-  // prop, which the vendored patch applies ONLY when it differs from what the editor holds, so
-  // typing is untouched.
-  const liveRef = useRef(code);
-  const caret = useRef({ start: code.length, end: code.length });
-  const [external, setExternal] = useState(code);
-  const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(undefined);
-  // SGC-18 — the CodeMirror editor is driven imperatively (it owns the document), so it needs a
-  // handle rather than value/selection props. Unused on the RN-editor path.
-  const cmRef = useRef<CodeMirror6Handle>(null);
+  // The editor owns its document and caret, so it is driven imperatively through this handle
+  // rather than by value/selection props.
+  const cmRef = useRef<CodeMirrorEditorHandle>(null);
 
-  // The parent replaced the source (Reset, or a flush of this very text) — adopt it so a later
-  // insert splices against what's actually on screen.
+  // The parent replaced the source (Reset, a language switch, or a flush of this very text).
   useEffect(() => {
-    liveRef.current = code;
-    setExternal(code);
-    if (USE_CODEMIRROR6) cmRef.current?.setValue(code);
+    cmRef.current?.setValue(code);
   }, [code]);
 
-  const handleChange = (v: string): void => {
-    liveRef.current = v;
-    onChangeCode(v);
-  };
-
-  const insert = (token: string): void => {
-    // CodeMirror owns its own document and caret, so the splice happens in the page. None of
-    // the mirrored-text/caret bookkeeping below applies to it.
-    if (USE_CODEMIRROR6) {
-      cmRef.current?.insert(token);
-      return;
-    }
-    const cur = liveRef.current;
-    const { start, end } = caret.current;
-    const next = cur.slice(0, start) + token + cur.slice(end);
-    const pos = start + token.length;
-    liveRef.current = next;
-    onChangeCode(next);
-    setExternal(next);
-    caret.current = { start: pos, end: pos };
-    // Controlled for ONE render to move the caret, then released below so the native caret
-    // stands on its own again (a permanently-controlled selection fights every keystroke).
-    setSelection({ start: pos, end: pos });
-  };
+  /** The symbol bar splices at the caret INSIDE the page — CodeMirror owns both. */
+  const insert = (token: string): void => cmRef.current?.insert(token);
 
   return (
     <View style={codeStyles.pane}>
@@ -517,63 +452,21 @@ const CodePane = memo(function CodePane({
           radius clip the editor's own dark background and gutter. */}
       <View style={codeStyles.edPad}>
         <View style={codeStyles.edPanel}>
-          {USE_CODEMIRROR6 ? (
-            <CodeMirror6Editor
-              ref={cmRef}
-              // Seeds the document once; every later change is pushed over the bridge (the
-              // `code` effect above), so the page is never rebuilt mid-test.
-              initialValue={code}
-              language={LANG_TO_CODEMIRROR[selectedLang] ?? 'javascript'}
-              allowPaste={!!allowCopyPaste}
-              // Same type scale as the RN editor, so the two are visually comparable.
-              fontSize={13}
-              lineHeight={20}
-              onChange={handleChange}
-              onPasteBlocked={
-                allowCopyPaste ? undefined : () => showToast('Pasting is disabled during the test')
-              }
-            />
-          ) : (
-            <CodeEditor
-              key={resetKey}
-              language={LANG_TO_HIGHLIGHT[selectedLang] ?? 'javascript'}
-              syntaxStyle={UPRIGHT_SYNTAX_STYLE}
-              showLineNumbers
-              initialValue={code}
-              onChange={handleChange}
-              // SGC-14 — vendored-patch props (patches/@rivascva+react-native-code-editor…): `value`
-              // lets the symbol bar write at the caret without remounting the editor, and
-              // `selection`/`onSelectionChange` are how the caret is read and moved.
-              value={external}
-              selection={selection}
-              onSelectionChange={(s) => {
-                caret.current = s;
-                // Release the controlled selection once the native input reports its own.
-                setSelection((cur) => (cur ? undefined : cur));
-              }}
-              // Anti-cheating: no copy/cut/paste/select-all bubble during a timed test —
-              // unless this specific test's proctoring_config allows it (open-book).
-              contextMenuHidden={!allowCopyPaste}
-              // Catches paste routes contextMenuHidden can't reach (e.g. the keyboard's
-              // own clipboard-suggestion strip).
-              onPasteBlocked={
-                allowCopyPaste ? undefined : () => showToast('Pasting is disabled during the test')
-              }
-              style={{
-                fontSize: 13,
-                backgroundColor: T.editorBg,
-                padding: 4,
-                fontFamily: FONTS.mono,
-                // '100%' (not a JS-measured onLayout height) so Yoga resizes it in the
-                // same native layout pass as the parent's keyboard-driven paddingBottom
-                // animation — a React-state round trip lagged a frame behind, flashing a
-                // gap between the editor and the action bar while the keyboard opened/closed.
-                height: '100%',
-                inputLineHeight: 20,
-                highlighterLineHeight: 20,
-              }}
-            />
-          )}
+          <CodeMirrorEditor
+            ref={cmRef}
+            // Seeds the document once; every later change is pushed over the bridge (the `code`
+            // effect above), so the page is never rebuilt mid-test.
+            initialValue={code}
+            language={LANG_TO_CODEMIRROR[selectedLang] ?? 'javascript'}
+            theme={EDITOR_THEME}
+            allowPaste={!!allowCopyPaste}
+            fontSize={13}
+            lineHeight={20}
+            onChange={onChangeCode}
+            onPasteBlocked={
+              allowCopyPaste ? undefined : () => showToast('Pasting is disabled during the test')
+            }
+          />
         </View>
       </View>
       <View style={codeStyles.acts}>
@@ -581,13 +474,10 @@ const CodePane = memo(function CodePane({
           <Pressable
             onPress={() => {
               onReset();
-              // `resetKey` remounts the RN editor, which is how THAT path re-seeds itself from
-              // `code`. CodeMirror can't rely on the `code` effect alone: typing never reaches
-              // Redux (liveCodeRef), so after "type then Reset" the prop is ALREADY the starter
-              // and the effect wouldn't fire — the typed text would survive its own reset. Push
-              // it explicitly. Harmless when a Run/Submit did flush: the effect then re-pushes.
-              if (USE_CODEMIRROR6) cmRef.current?.setValue(code);
-              setResetKey((k) => k + 1);
+              // Pushed explicitly, not left to the `code` effect: typing never reaches Redux
+              // (liveCodeRef), so after "type then Reset" the prop is ALREADY the starter and
+              // the effect wouldn't fire — the typed text would survive its own reset.
+              cmRef.current?.setValue(code);
             }}
             onLongPress={() => setShowResetTip(true)}
             onPressOut={() => setShowResetTip(false)}
@@ -658,6 +548,8 @@ interface ResultPaneProps {
   onChangeCaseTab: (t: ResultSubTab) => void;
   onChangeCustomInput: (v: string) => void;
   onRunCustom: () => void;
+  /** true ⇒ this exact code+input pair has already been run; re-running would return nothing. */
+  customAlreadyRun: boolean;
   onUseExample: () => void;
   onToggleSub: (id: string) => void;
 }
@@ -840,6 +732,47 @@ const TestResultSection = ({
   );
 };
 
+/** Lines shown before the submitted-code block is clamped and offers to expand. */
+const COLLAPSED_CODE_LINES = 10;
+const CODE_LINE_H = 17;
+const CODE_PAD_V = 11;
+
+/**
+ * One submission's source. Long files are clamped to COLLAPSED_CODE_LINES with a "View full
+ * code" footer INSIDE the panel, because a submission of any real length was silently cut off
+ * at the block's fixed height with nothing to say more existed — the student could not read
+ * back what they had actually submitted.
+ *
+ * Own component, so the expanded flag lives per submission and expanding one row can't
+ * re-render the whole result pane.
+ */
+const SubmittedCode = memo(function SubmittedCode({ code }: { code: string }) {
+  const [open, setOpen] = useState(false);
+  const lines = useMemo(() => code.split(/\r?\n/u).length, [code]);
+  const expandable = lines > COLLAPSED_CODE_LINES;
+
+  return (
+    <View style={resStyles.codePanel}>
+      <ScrollView
+        horizontal
+        // Clamped to whole lines rather than a round pixel height, so the cut never lands
+        // mid-glyph. Uncapped once open: the result pane scrolls, so it can grow freely.
+        style={expandable && !open ? resStyles.codeClamped : undefined}
+        contentContainerStyle={{ paddingHorizontal: 12 }}
+      >
+        <Text style={resStyles.codeBlockTx}>{code}</Text>
+      </ScrollView>
+      {expandable ? (
+        <Touchable onPress={() => setOpen((v) => !v)} style={resStyles.codeMore}>
+          <Text style={resStyles.codeMoreTx}>
+            {open ? 'Show less' : `View full code · ${lines} lines`}
+          </Text>
+        </Touchable>
+      ) : null}
+    </View>
+  );
+});
+
 const ResultPane = ({
   pi,
   problem,
@@ -849,6 +782,7 @@ const ResultPane = ({
   onChangeCaseTab,
   onChangeCustomInput,
   onRunCustom,
+  customAlreadyRun,
   onUseExample,
   onToggleSub,
 }: ResultPaneProps) => {
@@ -915,10 +849,16 @@ const ResultPane = ({
             />
             <Touchable
               onPress={onRunCustom}
-              disabled={!!session.runningMode || !customInput.trim()}
+              // Blocked while a run is in flight, with no input, and — SGC-26 — when this exact
+              // code+input pair was ALREADY run: the backend de-duplicates an identical
+              // submission, so it comes back with no output and the OUTPUT box just went blank,
+              // wiping the result the student was looking at. Editing either the input or the
+              // code re-enables it.
+              disabled={!!session.runningMode || !customInput.trim() || customAlreadyRun}
               style={[
                 resStyles.runCustomBtn,
-                (!!session.runningMode || !customInput.trim()) && resStyles.btnDim,
+                (!!session.runningMode || !customInput.trim() || customAlreadyRun) &&
+                  resStyles.btnDim,
               ]}
             >
               <Icon name="play" size={13} color="#fff" />
@@ -1052,13 +992,7 @@ const ResultPane = ({
                         <Text style={[resStyles.sectionLabel, { marginTop: 10, marginBottom: 6 }]}>
                           SUBMITTED CODE
                         </Text>
-                        <ScrollView
-                          horizontal
-                          style={resStyles.codeBlock}
-                          contentContainerStyle={{ paddingHorizontal: 12 }}
-                        >
-                          <Text style={resStyles.codeBlockTx}>{sub.code}</Text>
-                        </ScrollView>
+                        <SubmittedCode code={sub.code} />
                       </View>
                     )}
                   </View>
@@ -1118,6 +1052,21 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     };
   }, []);
 
+  // How far the panel must lift so the symbol bar sits ON the keyboard rather than above a gap.
+  //
+  // ⚠️ PLATFORM: the two OSes report the keyboard differently, and this screen's root is a
+  // SafeAreaView with a `bottom` edge — so `insets.bottom` is ALREADY reserved below the panel.
+  //   • iOS   — `endCoordinates.height` is measured from the bottom of the WINDOW, so it spans
+  //             the home-indicator strip the safe area just reserved. Adding it whole double-
+  //             counts that strip and leaves exactly `insets.bottom` of dead space between the
+  //             symbol bar and the keyboard (SGC-19). Subtract it back out.
+  //   • Android — the reported height EXCLUDES the bottom inset, so the raw value is already
+  //             right here. (GoCode's `kbLift` adds `insets.bottom` on Android for the mirror
+  //             reason: its root does NOT reserve a bottom inset.)
+  const insets = useSafeAreaInsets();
+  const kbLift =
+    kbHeight > 0 ? Math.max(0, kbHeight - (Platform.OS === 'ios' ? insets.bottom : 0)) : 0;
+
   // ── Editor caret stability ────────────────────────────────────────────────
   // The code editor is UNCONTROLLED (seeded from `initialValue` on mount) and the
   // live text is held here in a ref. We do NOT dispatch setCode on every keystroke:
@@ -1167,31 +1116,111 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     };
   }, [dispatch]);
 
-  // ── Prior submissions (SGC-16) ────────────────────────────────────────────────
-  // The Submissions panel reads Redux, and initSession seeds it EMPTY — so a resumed attempt
-  // (or any re-entry after the app was closed) read "No submissions yet" while the server had
-  // rows all along. Load them ONCE per problem, the first time that problem is opened: the
-  // panel keeps its "never re-fetches" property, and a Submit made later just prepends.
+  // ── Prior submissions (SGC-16 / SGC-27) ───────────────────────────────────────────────────
+  // Fetched for EVERY problem as soon as the test screen opens, not just the one being viewed.
+  // Two things depend on it, and both are wrong until the fetch lands:
+  //   • the Submissions panel, which reads Redux and starts empty; and
+  //   • the "Solved" tick in the problem picker, which reads `results[pi].submitted`.
+  // Per-problem fetching meant a problem showed as unsolved until you happened to OPEN it —
+  // the picker, the whole point of which is to see status without opening anything, was the one
+  // place it never worked.
   //
-  // Keyed on the problem ID, not the index, so the guard survives a problem-list reorder. A
-  // failed load is silent (a history the student can live without must not interrupt a timed
-  // test) but un-marks itself, so simply reopening the problem retries.
+  // Fired in parallel and fire-and-forget: this is a timed test, so nothing here may block the
+  // editor. Keyed on the problem ID, not the index, so the guard survives a list reorder; a
+  // failed load un-marks itself and is retried the next time this effect runs.
   const historyLoadedRef = useRef(new Set<number>());
   useEffect(() => {
     const testId = session?.numericTestId;
-    const problem = test?.problems[pi];
-    const problemId = problem ? parseInt(problem.id, 10) : NaN;
-    if (!testId || !problemId || historyLoadedRef.current.has(problemId)) return;
-    historyLoadedRef.current.add(problemId);
-    codingAssessmentApi
-      .getSubmissionHistory(testId, problemId)
-      .then((subs) => {
-        if (subs.length > 0) dispatch(hydrateSubmissions({ pi, subs }));
-      })
-      .catch(() => {
-        historyLoadedRef.current.delete(problemId);
-      });
-  }, [test?.problems, pi, session?.numericTestId, dispatch]);
+    const problems = test?.problems;
+    if (!testId || !problems) return;
+    problems.forEach((problem, index) => {
+      const problemId = parseInt(problem.id, 10);
+      if (!problemId || historyLoadedRef.current.has(problemId)) return;
+      historyLoadedRef.current.add(problemId);
+      codingAssessmentApi
+        .getSubmissionHistory(testId, problemId)
+        .then((subs) => {
+          if (subs.length === 0) return;
+          dispatch(hydrateSubmissions({ pi: index, subs }));
+          // SGC-27 — a problem the student ALREADY submitted (in any earlier session) reopens as
+          // submitted. `kind === 'submit'` is the server's own `submission_type: "submit_code"`;
+          // a Run is recorded as `run_test_cases` / `run_code` and deliberately does NOT count.
+          const submitted = subs.find((sub) => sub.kind === 'submit');
+          if (!submitted) return;
+          // `restoreSubmitted` applies only when that problem has no result yet — the check is in
+          // the reducer so it sees CURRENT state, not the snapshot this fetch started with.
+          dispatch(
+            restoreSubmitted({
+              pi: index,
+              result: {
+                submitted: true,
+                // History carries no per-case breakdown, so fall back to the graded percentage:
+                // 100% is the only value that can honestly be shown as "all passed".
+                passed:
+                  submitted.total > 0 ? submitted.passed : submitted.scorePercent === 100 ? 1 : 0,
+                total: submitted.total > 0 ? submitted.total : 1,
+                mode: 'submit',
+                verdict: submitted.verdict,
+              },
+            }),
+          );
+        })
+        .catch(() => {
+          historyLoadedRef.current.delete(problemId);
+        });
+    });
+  }, [test?.problems, session?.numericTestId, dispatch]);
+
+  // ── Reopen where the student left off (SGC-25) ────────────────────────────────────────────
+  // If they already submitted this problem IN THIS LANGUAGE, the editor opens on that source
+  // instead of the starter template — reopening a test to find your own work replaced by a blank
+  // stub is the thing that makes a second attempt feel like starting over. No submission in the
+  // selected language ⇒ nothing happens and the template stands.
+  //
+  // NEVER clobbers work. It seeds only when BOTH stores are still pristine:
+  //   • `session.codes[pi][lang]` — unset, or still exactly the starter, and
+  //   • `liveCodeRef` — the live buffer, which is where typing actually lives (it does not reach
+  //     Redux until Run/Submit). Without that second check, history arriving a second after the
+  //     student started typing would wipe what they had just written.
+  // Once per problem+language either way, so a deliberate Reset is never undone by it.
+  // SGC-26 — the code+input the last custom run used, so an identical re-run can be blocked
+  // before it wipes the output it would return nothing for.
+  const lastCustomRun = useRef<{ pi: number; input: string; code: string } | null>(null);
+  /**
+   * What a language should open on, from the server's own history: the newest real SUBMIT, and
+   * only if there is none, the newest run. Now that getSubmissionHistory labels rows
+   * (`submit_code` vs `run_test_cases`), a scratch Run can no longer outrank the work the
+   * student actually submitted just by being more recent.
+   */
+  const historySourceFor = useCallback(
+    (targetPi: number, lang: Language): string | undefined => {
+      const rows = (session?.submissions[targetPi] ?? []).filter(
+        (r) => r.lang === lang && r.code.trim().length > 0,
+      );
+      return (rows.find((r) => r.kind === 'submit') ?? rows[0])?.code;
+    },
+    [session?.submissions],
+  );
+
+  const seededFromHistory = useRef(new Set<string>());
+  useEffect(() => {
+    if (!session || !test) return;
+    const lang = session.langs[pi];
+    if (!lang) return;
+    const key = `${pi}-${lang}`;
+    if (seededFromHistory.current.has(key)) return;
+    const latest = historySourceFor(pi, lang);
+    if (!latest) return;
+    seededFromHistory.current.add(key);
+    const starter = test.problems[pi]?.starter?.[lang] ?? '';
+    const saved = session.codes[pi]?.[lang];
+    const live = liveCodeRef.current;
+    const untouched =
+      (saved === undefined || saved === starter) && (live === '' || live === starter);
+    if (!untouched) return;
+    liveCodeRef.current = latest;
+    dispatch(setCode({ pi, code: latest }));
+  }, [session, test, pi, dispatch, historySourceFor]);
 
   // Auto-navigate when timer hits 0 — Submitted, not Results, same as a manual
   // finish (mirrors stu-curiosity-assessment's flow). Reads counts off `session.
@@ -1401,11 +1430,19 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     // still is, so this must dispatch BEFORE setLang below) — otherwise
     // switching away lost whatever was typed and hadn't hit Run/Submit yet.
     dispatch(setCode({ pi, code: liveCodeRef.current }));
-    // Restore this problem's own saved code for the target language, if any,
-    // instead of always resetting to the starter template.
-    const nextCode = session.codes[pi]?.[lang] ?? prob.starter?.[lang] ?? '';
+    // What the target language opens on, best first (SGC-25):
+    //   1. this session's own code for it — switching away and back is lossless;
+    //   2. the newest SUBMISSION in that language, so a language already attempted comes back
+    //      with the student's own work rather than a blank stub;
+    //   3. the starter template — a language never written in and never submitted.
+    const nextCode =
+      session.codes[pi]?.[lang] ?? historySourceFor(pi, lang) ?? prob.starter?.[lang] ?? '';
     liveCodeRef.current = nextCode;
+    // Marked so the seeding effect above doesn't then treat this language as un-seeded and
+    // race this very decision.
+    seededFromHistory.current.add(`${pi}-${lang}`);
     dispatch(setLang({ pi, lang }));
+    dispatch(setCode({ pi, code: nextCode }));
   };
 
   const handleReset = () => {
@@ -1560,6 +1597,61 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     }
   };
 
+  /** Abandon the attempt: tell the server how it ended, drop the session, leave the module. */
+  const leaveWithoutSubmitting = (): void => {
+    // API 3 — action_type 2 is "Tab switch / EXITED TEST", and this is the exit. Reported here
+    // deliberately rather than left to ExamBanner's violation handler, which only sends it when
+    // the guard happens to raise a tab-switch/backgrounded event: a clean leave raised none, so
+    // the backend saw `interrupted_submission` with no exit row against the problem the student
+    // was actually on. Fired BEFORE the navigation, with this problem's own time spent.
+    codingAssessmentApi
+      .trackActivity({
+        testId: session.numericTestId,
+        problemId: parseInt(prob.id, 10),
+        actionType: 2,
+        timeSpent: getTimeSpent(),
+      })
+      .catch(() => {});
+    codingAssessmentApi
+      .updateTestSubmissionType(session.numericTestId, 'interrupted_submission')
+      .catch(() => {});
+    dispatch(clearSession());
+    // getParent()?.goBack() (not goBack()), which only pops within this module's own stack and
+    // lands back on Instructions instead of leaving the module — same fix as
+    // CodingAssessmentResultScreen (SGC-19).
+    navigation.getParent()?.goBack();
+  };
+
+  /**
+   * "Leave without submitting" — warn FIRST when this is the student's final attempt.
+   *
+   * `attemptsRemaining === 1` counts the attempt in progress, so 1 means there is nothing after
+   * this one: leaving now ends the assessment for good, with whatever is unsubmitted lost. On
+   * any other attempt the action is recoverable, so it stays a single tap (SGC-23).
+   *
+   * The sheet is closed BEFORE the confirm is raised: it's a native <Modal>, and the shared
+   * dialog host is a JS overlay, which renders BEHIND one. `requestAnimationFrame` lets the
+   * dismissal commit first — the same ordering the curiosity module uses for its exit toast.
+   */
+  const handleLeaveWithoutSubmitting = (): void => {
+    setEndSheetOpen(false);
+    if (test.attemptsRemaining !== 1) {
+      leaveWithoutSubmitting();
+      return;
+    }
+    requestAnimationFrame(() =>
+      showConfirm({
+        title: 'This is your last attempt',
+        message:
+          'You have no attempts left after this one. If you leave now, your work will not be evaluated and you will not be able to enter this assessment again.',
+        confirmText: 'Continue',
+        cancelText: 'Cancel',
+        destructive: true,
+        onConfirm: leaveWithoutSubmitting,
+      }),
+    );
+  };
+
   const handleRunCustom = async () => {
     if (session.runningMode) return;
     const input = session.customInputs[pi]?.trim() ?? '';
@@ -1573,6 +1665,9 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       return;
     }
     dispatch(setCode({ pi, code: src }));
+    // What this run consumed — the Run button stays disabled until one of the two changes
+    // (SGC-26). Kept per problem, so switching problems doesn't inherit another one's gate.
+    lastCustomRun.current = { pi, input, code: src };
     const capturedPi = pi;
     dispatch(setRunning('custom'));
     setTab('result');
@@ -1762,8 +1857,8 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
           })}
         </View>
 
-        {/* Tab content */}
-        <View style={{ flex: 1, overflow: 'hidden', paddingBottom: kbHeight }}>
+        {/* Tab content. `kbLift`, NOT `kbHeight` — see the note beside its definition. */}
+        <View style={{ flex: 1, overflow: 'hidden', paddingBottom: kbLift }}>
           {tab === 'problem' && (
             <ProblemPane
               pi={pi}
@@ -1800,6 +1895,16 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
               onChangeCaseTab={setCaseTab}
               onChangeCustomInput={(v) => dispatch(setCustomInput({ pi, input: v }))}
               onRunCustom={handleRunCustom}
+              // Compared against the LIVE buffer, not Redux: typing never reaches Redux until a
+              // Run/Submit, so a Redux comparison would keep the button disabled after the
+              // student edited their code. This screen re-renders on the countdown tick, so an
+              // edit re-enables it within a second.
+              customAlreadyRun={
+                lastCustomRun.current !== null &&
+                lastCustomRun.current.pi === pi &&
+                lastCustomRun.current.input === (session.customInputs[pi]?.trim() ?? '') &&
+                lastCustomRun.current.code === liveCodeRef.current
+              }
               onUseExample={() => {
                 const ex = prob.examples?.[0];
                 if (ex) dispatch(setCustomInput({ pi, input: ex.in }));
@@ -1958,17 +2063,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
                   <Text style={sheetStyles.primaryBtnTx}>Submit &amp; end</Text>
                 </Touchable>
                 <Touchable
-                  onPress={() => {
-                    setEndSheetOpen(false);
-                    codingAssessmentApi
-                      .updateTestSubmissionType(session.numericTestId, 'interrupted_submission')
-                      .catch(() => {});
-                    dispatch(clearSession());
-                    // getParent()?.goBack() (not goBack()), which only pops within this
-                    // module's own stack and lands back on Instructions instead of
-                    // leaving the module — same fix as CodingAssessmentResultScreen (SGC-19).
-                    navigation.getParent()?.goBack();
-                  }}
+                  onPress={handleLeaveWithoutSubmitting}
                   style={[sheetStyles.ghostBtn, { borderColor: 'rgba(216,58,42,0.35)' }]}
                 >
                   <Text style={[sheetStyles.ghostBtnTx, { color: T.danger }]}>
@@ -2497,7 +2592,17 @@ const resStyles = StyleSheet.create({
     backgroundColor: T.surfaceAlt,
     padding: 12,
   },
-  codeBlock: { backgroundColor: T.editorBg, borderRadius: 9, marginTop: 0, maxHeight: 200 },
+  // The panel owns the fill and the radius so the clamped scroller and the "View full code"
+  // footer read as ONE block.
+  codePanel: { backgroundColor: T.editorBg, borderRadius: 9, overflow: 'hidden' },
+  codeClamped: { maxHeight: COLLAPSED_CODE_LINES * CODE_LINE_H + CODE_PAD_V * 2 },
+  codeMore: {
+    paddingVertical: 8,
+    alignItems: 'center',
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255,255,255,0.10)',
+  },
+  codeMoreTx: { fontFamily: FONTS.sansSemiBold, fontSize: 11.5, color: T.editorInk },
   codeBlockTx: {
     fontFamily: FONTS.mono,
     fontSize: 11,

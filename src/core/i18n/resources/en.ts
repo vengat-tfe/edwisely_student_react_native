@@ -88,6 +88,7 @@ export const en = {
     language: 'Language',
     languages: 'Languages',
     attempts: 'Attempts',
+    attemptsUsed: 'Attempts used',
     pts: 'pts',
     codingTest: 'Coding Test',
     instructionsSubtitle: 'Instructions',
