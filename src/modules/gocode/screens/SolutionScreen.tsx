@@ -12,6 +12,7 @@ import { useAppSelector } from '@store/hooks';
 import { PageHeader, Segmented } from '../components';
 import { DarkCodeEditor } from '../DarkCode';
 import { Icon } from '../Icons';
+import { highlightLanguage } from '../constants';
 import { useQuestionDetails, useReferenceSolution } from '../hooks/useGoCode';
 import { selectGoCodeState } from '../store/slice';
 import { FONTS, T, TONE } from '../theme';
@@ -21,19 +22,6 @@ import type { GoCodeStackParamList } from '../types';
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
 type Rt = RouteProp<GoCodeStackParamList, 'Solution'>;
 type Tab = 'reference' | 'submitted';
-
-const EXT: Record<string, string> = {
-  python: 'py',
-  javascript: 'js',
-  typescript: 'ts',
-  java: 'java',
-  'c++': 'cpp',
-  c: 'c',
-  go: 'go',
-  rust: 'rs',
-};
-const fileFor = (base: string, lang: string): string =>
-  `${base}.${EXT[lang.toLowerCase()] ?? 'txt'}`;
 
 export const SolutionScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
@@ -56,18 +44,20 @@ export const SolutionScreen = (): JSX.Element => {
   // tab) and returns the last ACCEPTED solution, i.e. the wrong language, instead of the
   // latest submission (GC_021). Prefer the client-known values; fall back to the server
   // copy only if the draft is somehow gone.
-  const myDraft = draftByQuestion[params.questionId];
+  // GC_039 — drafts are per question AND per language; take the one for the language they
+  // submitted in (the same `resolveLanguage` the editor and Run use).
+  const myLanguage = resolveLanguage(details.data, languageByQuestion[params.questionId]);
+  const myDraft = myLanguage
+    ? draftByQuestion[params.questionId]?.[myLanguage.se_language_id]
+    : undefined;
   const mySource = myDraft && myDraft.trim().length > 0 ? myDraft : undefined;
-  const myLang = resolveLanguage(details.data, languageByQuestion[params.questionId])?.language;
+  const myLang = myLanguage?.language;
   const submittedSource = mySource ?? sub?.source;
   const submittedLang = myLang ?? sub?.compiler_name?.split(/[\s\d.]+/)[0] ?? '';
 
   const source = isRef ? ref?.source : submittedSource;
-  // Filename/label language per tab (reference vs. the student's submission).
+  // Language per tab (reference vs. the student's submission) — drives the highlighting.
   const lang = isRef ? (ref?.language ?? '') : submittedLang;
-  const footer = isRef
-    ? (ref?.language ?? 'reference').toUpperCase()
-    : (submittedLang || 'submitted').toUpperCase();
 
   return (
     <View style={styles.fill}>
@@ -93,12 +83,9 @@ export const SolutionScreen = (): JSX.Element => {
           </View>
           {source ? (
             <View style={[styles.codeWrap, { paddingBottom: insets.bottom + 16 }]}>
-              <DarkCodeEditor
-                code={source}
-                readOnly
-                fileName={fileFor(isRef ? 'reference' : 'solution', lang)}
-                footer={footer}
-              />
+              {/* GC_036 — syntax-coloured for the tab's own language (the reference solution
+                  and the student's submission can be written in different languages). */}
+              <DarkCodeEditor code={source} language={highlightLanguage(lang)} readOnly />
             </View>
           ) : (
             <View style={styles.empty}>

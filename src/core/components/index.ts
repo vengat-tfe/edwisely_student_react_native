@@ -19,6 +19,9 @@ export { LoaderHost } from './LoaderHost';
 export { NotificationBanner } from './NotificationBanner';
 export { FacultyEndedNotice } from './FacultyEndedNotice';
 export type { FacultyEndedVariant } from './FacultyEndedNotice';
+export { ExamCallOverlay } from './ExamCallOverlay';
+export type { ExamCallPhase } from './ExamCallOverlay';
+export { GuidedAccessExitNote } from './GuidedAccessExitNote';
 export { WebViewScreen } from './WebViewScreen';
 export { DateTimeModal } from './DateTimeModal';
 

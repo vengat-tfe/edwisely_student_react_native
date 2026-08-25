@@ -188,6 +188,13 @@ export interface StepResource {
   /** Only on ai_note — render inline. */
   body?: string;
   topic?: TopicRef;
+  /**
+   * Source row this resource came from — e.g. `topic_concept_summary` / 6655. For a
+   * concept card that `ref_id` IS the topic_concept_summary_id, which is what the audio
+   * lambda takes as `tcs_id` for "Listen" (see tcsIdOf in components/ListenBar).
+   */
+  ref_table?: string;
+  ref_id?: number;
 }
 export interface StepQuestionOption {
   id: number;

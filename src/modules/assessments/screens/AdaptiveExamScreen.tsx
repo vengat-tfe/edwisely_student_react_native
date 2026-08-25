@@ -16,7 +16,13 @@ import {
   type ViolationType,
 } from 'react-native-exam-guard';
 
-import { ErrorState, Loader, Touchable } from '@core/components';
+import {
+  ErrorState,
+  ExamCallOverlay,
+  Loader,
+  Touchable,
+  type ExamCallPhase,
+} from '@core/components';
 import { useExamPermissionWatch, useKeepScreenAwake, type ExamPermission } from '@core/hooks';
 import { useRealtimeSubscription } from '@core/realtime';
 import { ensureOnline, hideLoader, logger, showLoader, showToast } from '@core/utils';
@@ -81,7 +87,11 @@ export const AdaptiveExamScreen = (): JSX.Element => {
   // Live while running — gates the realtime subs (released the moment we start submitting).
   const [live, setLive] = useState(true);
   const [lockdownLost, setLockdownLost] = useState<LockdownLostReason | null>(null);
-  const [callActive, setCallActive] = useState(false);
+  // Phone call: 'ringing' = dismissible popup (no penalty; usually auto-declined); 'answered' =
+  // blocking popup + proctoring (counts toward the tab-switch threshold → auto-submit).
+  const [callPhase, setCallPhase] = useState<ExamCallPhase | null>(null);
+  const [ringDismissed, setRingDismissed] = useState(false);
+  const callAnsweredRef = useRef(false);
   // The test's end-time deadline (`doe`) — every countdown value is capped against it.
   const doeRef = useRef<string | null>(meta?.doe ?? null);
   doeRef.current = meta?.doe ?? doeRef.current;
@@ -175,6 +185,9 @@ export const AdaptiveExamScreen = (): JSX.Element => {
   const onViolation = useCallback(
     (v: Violation) => {
       if (!monitoredRef.current) return; // open book → detect nothing (kiosk still off; see config)
+      // Phone calls are handled via onCallStateChange (ring vs answered) — skip the generic
+      // PHONE_CALL_DETECTED violation to avoid double logging.
+      if (v.type === 'PHONE_CALL_DETECTED') return;
       if (AWAY_VIOLATIONS.has(v.type)) tabRef.current(v.type);
       else {
         // No recordProctorAction catalog on adaptive yet, but still surface it in the Submitted log.
@@ -204,8 +217,42 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     [testId],
   );
   const onLockdownRestored = useCallback(() => setLockdownLost(null), []);
+  // Answered-call penalty — fresh closure each render (current threshold), like tabRef.
+  const onCallAnsweredRef = useRef<() => void>(() => {});
+  onCallAnsweredRef.current = () => {
+    if (callAnsweredRef.current || finishingRef.current) return;
+    callAnsweredRef.current = true;
+    runner.logTabSwitch(); // adaptive proctoring log (fire-and-forget)
+    tabCountRef.current += 1;
+    appendAdpProctorLog(testId, `Phone call answered #${tabCountRef.current}`);
+    const threshold = proctoring?.tabSwitchThreshold ?? 0;
+    logger.info(
+      `[SEB][adaptive] phone call answered #${tabCountRef.current}` +
+        (threshold > 0 ? ` / ${threshold}` : ' (unlimited)'),
+    );
+    if (threshold > 0 && tabCountRef.current > threshold) {
+      logger.info('[SEB][adaptive] tab-switch limit exceeded (call answered) → auto-submit');
+      void submitRef.current('tabSwitch');
+    }
+  };
   const onCallStateChange = useCallback((s: 'RINGING' | 'OFFHOOK' | 'IDLE') => {
-    setCallActive(s !== 'IDLE');
+    // Faculty-PAUSED → proctoring suspended: no call popup/penalty.
+    if (pausedRef.current) {
+      setCallPhase(null);
+      return;
+    }
+    if (s === 'IDLE') {
+      setCallPhase(null);
+      setRingDismissed(false);
+      callAnsweredRef.current = false;
+      return;
+    }
+    if (s === 'RINGING') {
+      setCallPhase('ringing'); // dismissible, no penalty
+      return;
+    }
+    setCallPhase('answered'); // OFFHOOK = answered
+    onCallAnsweredRef.current();
   }, []);
   const onPermLost = useCallback(
     (perm: ExamPermission) => {
@@ -593,15 +640,13 @@ export const AdaptiveExamScreen = (): JSX.Element => {
           </View>
         ) : null}
 
-        {/* Incoming call → blur until it ends (IDLE). */}
-        {callActive ? (
-          <View style={styles.overlay}>
-            <View style={styles.overlayCard}>
-              <Icon.bell size={26} color={ST.warning} />
-              <Text style={styles.overlayTitle}>Call in progress</Text>
-              <Text style={styles.overlaySub}>Decline or end the call to return to your test.</Text>
-            </View>
-          </View>
+        {/* PHONE CALL — 'ringing' dismissible via "Continue exam"; 'answered' blocking (clears on
+            IDLE) and penalised above. Suppressed while faculty-paused. */}
+        {callPhase && !paused && !(callPhase === 'ringing' && ringDismissed) ? (
+          <ExamCallOverlay
+            phase={callPhase}
+            onContinue={callPhase === 'ringing' ? () => setRingDismissed(true) : undefined}
+          />
         ) : null}
 
         {/* Exam permission revoked (phone-state / DND) → block + re-grant. */}

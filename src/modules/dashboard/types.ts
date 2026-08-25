@@ -1,3 +1,5 @@
+import type { CourseRegistrationWindow } from '@modules/course-registration';
+
 import type { Icon } from './Icons';
 
 export type DashboardStackParamList = {
@@ -42,6 +44,14 @@ export interface Kpi {
 export interface StatsData {
   kpis: Kpi[];
   attendanceEnabled: boolean;
+  /**
+   * `stats.course_registration`, mapped. Null when this college has no registration.
+   *
+   * Carried here rather than fetched by the course-registration module because this
+   * section's request already returns it — a second identical GET on every home load
+   * was pure waste.
+   */
+  courseRegistration: CourseRegistrationWindow | null;
 }
 
 export type ClassMode = 'Lecture' | 'Lab' | 'Tutorial';

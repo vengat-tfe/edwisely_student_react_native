@@ -11,9 +11,11 @@ import android.app.NotificationManager;
 import android.app.usage.UsageStats;
 import android.app.usage.UsageStatsManager;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.os.Build;
 import android.provider.Settings;
+import android.telecom.TelecomManager;
 import android.telephony.PhoneStateListener;
 import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyManager;
@@ -287,6 +289,7 @@ public class ExamGuardModule extends ReactContextBaseJavaModule {
             case TelephonyManager.CALL_STATE_RINGING:
                 stateName = "RINGING";
                 silenceRinger();
+                rejectRingingCall(); // auto-decline the incoming call during the exam
                 break;
             case TelephonyManager.CALL_STATE_OFFHOOK:
                 stateName = "OFFHOOK";
@@ -299,6 +302,27 @@ public class ExamGuardModule extends ReactContextBaseJavaModule {
         com.facebook.react.bridge.WritableMap map = Arguments.createMap();
         map.putString("state", stateName);
         sendEvent("onPhoneCallStateChange", map);
+    }
+
+    // Auto-decline an incoming (RINGING) cellular call while a proctored exam is on screen. Uses
+    // TelecomManager.endCall(), which rejects the ringing call — the lighter alternative to becoming
+    // the system call-screening app (no "Caller ID & spam" role needed). Best-effort by design:
+    //   • API 28+ only (endCall() was added in Android 9; deprecated-but-functional since 10).
+    //   • Needs the ANSWER_PHONE_CALLS runtime permission (granted at pre-flight) — skip if not held.
+    //   • Reactive: fires on RINGING, so a brief ring may occur before it's cut; not guaranteed on
+    //     every OEM. Wrapped so it can NEVER crash the exam session.
+    @SuppressWarnings("deprecation") // TelecomManager.endCall(): deprecated in API 29, still works.
+    private void rejectRingingCall() {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return; // endCall() is API 28+
+            if (reactContext.checkSelfPermission(android.Manifest.permission.ANSWER_PHONE_CALLS)
+                    != PackageManager.PERMISSION_GRANTED) return; // permission not granted → skip
+            TelecomManager tm =
+                (TelecomManager) reactContext.getSystemService(Context.TELECOM_SERVICE);
+            if (tm != null) tm.endCall(); // rejects the ringing call
+        } catch (Exception e) {
+            // best-effort -- never crash the exam session over call rejection
+        }
     }
 
     private void silenceRinger() {

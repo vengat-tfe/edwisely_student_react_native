@@ -1,8 +1,9 @@
 // Remedial Outcomes & Logs — every insight so far, what you did, and the change it
 // made. Wired to GET /getImproveLog (student remediation Lambda), matching the web app:
-// one fetch of the full log, split client-side into the four source segments (All /
-// From insights / From faculty / My practice). Each row renders the web log card
-// (clock · title · source/category/status chips · subject + topics · outcome + action).
+// one fetch PER source segment (All / From insights / From faculty / My practice) via the
+// endpoint's `tab` param, then the outcome filters (All / Acted on / Improved) narrow that
+// segment client-side. Each row renders the web log card (clock · title · source/severity/
+// status chips · subject + topics · outcome + action).
 import { useCallback, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
@@ -14,17 +15,81 @@ import { showAlert } from '@core/utils';
 import { PageHeader } from '../components';
 import { Icon } from '../Icons';
 import { useCourseRefs, useImproveLog, useLogNotes, useLogTrack } from '../hooks/useImproveLog';
-import type { CourseRef, ImproveLogRow, LogSource } from '../types';
+import type { CourseRef, ImproveLogRow, LogSource, LogTab } from '../types';
 import { C, FONTS, LOG_STATUS, PRIMARY, ST, T, inkOn } from '../theme';
 
-/** Source segments — one client-side filter per web tab. */
+/**
+ * Source segments. Each one is its OWN server fetch (`GET /getImproveLog?tab=`), as on web —
+ * the endpoint both filters the rows and returns that segment's stats. It has to be the
+ * server's job: `source` is present only on faculty rows, so a client-side split can't tell a
+ * self-built track from anything else, and the three stat numbers differ per tab in ways no
+ * row count reproduces (all 119/74/10 vs faculty 54/12/2 on the same account).
+ */
 type Filter = 'all' | 'insights' | 'faculty' | 'practice';
-const FILTERS: { k: Filter; l: string }[] = [
-  { k: 'all', l: 'All' },
-  { k: 'insights', l: 'From insights' },
-  { k: 'faculty', l: 'From faculty' },
-  { k: 'practice', l: 'My practice' },
+const FILTERS: { k: Filter; l: string; tab: LogTab }[] = [
+  { k: 'all', l: 'All', tab: 'all' },
+  { k: 'insights', l: 'From insights', tab: 'from_insights' },
+  { k: 'faculty', l: 'From faculty', tab: 'from_faculty' },
+  { k: 'practice', l: 'My practice', tab: 'my_practice' },
 ];
+const tabFor = (f: Filter): LogTab => FILTERS.find((x) => x.k === f)?.tab ?? 'all';
+
+/**
+ * Outcome filters (web parity) — these narrow whatever the active segment returned, using the
+ * `acted` / `improved` flags every row carries. Client-side on purpose: the endpoint's `tab`
+ * param selects a SOURCE, so outcome is the one axis the server doesn't offer.
+ */
+type Outcome = 'all' | 'acted' | 'improved';
+const OUTCOMES: { k: Outcome; l: string }[] = [
+  { k: 'all', l: 'All' },
+  { k: 'acted', l: 'Acted on' },
+  { k: 'improved', l: 'Improved' },
+];
+
+/**
+ * The insight's kind badge — web prints the API's own `type` in caps (DO_REMEDIATION,
+ * ATTENTION, GOOD), so print exactly that rather than mapping it to friendlier wording. New
+ * types the backend invents therefore show up on their own, with no client change needed.
+ * Colour is the one thing we choose: amber for anything that wants action, green for `good`.
+ */
+const TYPE_COLOR: Record<string, string> = {
+  urgent: ST.danger,
+  attention: ST.warning,
+  do_remediation: ST.warning,
+  opportunity: ST.info,
+  good: ST.success,
+};
+const typeBadge = (row: ImproveLogRow): { label: string; color: string } | null => {
+  const raw = (row.type ?? '').toString().trim();
+  if (!raw) return null;
+  return {
+    label: raw.toUpperCase(),
+    // Sampled from the web capture: URGENT red, ATTENTION and DO_REMEDIATION amber,
+    // OPPORTUNITY teal, GOOD green. A type we don't know yet falls back to amber — it still
+    // reads as "worth a look" rather than disappearing into the card.
+    color: TYPE_COLOR[raw.toLowerCase()] ?? ST.warning,
+  };
+};
+
+/**
+ * The track action web puts on a card: Start / Resume catch-up, or View results once it's done.
+ * Only for rows that actually have a track behind them. An insight names its own action
+ * (`action.primary.label`), so that wins over our wording when the server sends it.
+ */
+const trackAction = (row: ImproveLogRow): string | null => {
+  if (linkedTrackId(row) == null) return null;
+  // "View results" is for a completed PRACTICE TEST (canViewResults, below) — a completed
+  // catch-up track opens the same track detail either way, so it reads "View details".
+  if (row.status === 'completed') return 'View details';
+  const label = row.action?.primary?.label?.trim();
+  if (label) return label;
+  return row.status === 'in_progress' || row.status === 'active'
+    ? 'Resume catch-up'
+    : 'Start catch-up';
+};
+
+/** Topic chips shown before the "+N more" toggle takes over — one, as on web. */
+const TOPIC_CHIPS = 1;
 
 /** Where a row originated → the source badge + which segment it belongs to. */
 const sourceOf = (row: ImproveLogRow): LogSource => {
@@ -43,25 +108,36 @@ const SOURCE_BADGE: Record<LogSource, string> = {
   you: 'You',
 };
 
-/** API row → our status-pill key in LOG_STATUS. */
+/**
+ * API row → our status-pill key in LOG_STATUS.
+ *
+ * `outcome` is the server's verdict and wins over everything — for EVERY kind of row. It used
+ * to be consulted only for a few values, with an insight's `acted` flag checked first, and that
+ * flag disagrees with the outcome in practice: an insight can sit at `outcome: 'in_progress'`
+ * (the student's linked track is under way) while `acted: false`, and it was mislabelled NOT
+ * ACTED. The flags below are now only a fallback for a row that states no outcome at all.
+ */
 const statusKeyFor = (row: ImproveLogRow): string => {
-  // Round-2 §2.H — the API now sends these outcomes explicitly; honour them first
-  // (the older heuristics below stay as a fallback for rows without them).
-  // A dismissed insight is its own terminal state — check before the not-acted fallbacks
-  // below, which would otherwise mislabel it NOT ACTED (a dismissed row also has acted=false).
-  if (row.outcome === 'dismissed') return 'dismissed';
-  if (row.outcome === 'not_acted') return 'not_acted';
-  if (row.outcome === 'completed') return 'completed';
+  const outcome = row.outcome;
+  if (outcome === 'dismissed') return 'dismissed';
+  if (outcome === 'not_acted') return 'not_acted';
+  // 'info' is an insight with nothing to do — `dest: 'none'`, no linked track, no practice.
+  // Web shows these as COMPLETED, which is the honest reading: the student didn't fail to act,
+  // there was never an action. Without this they fell to the `!acted` fallback and read NOT ACTED.
+  if (outcome === 'completed' || outcome === 'info') return 'completed';
+  if (outcome === 'improved') return 'improved';
+  if (outcome === 'declined') return 'declined';
+  if (outcome === 'no-change') return 'no-change';
+  // A track that finished with no clear improved/declined/no-change verdict (outcome:
+  // 'pending') is still COMPLETED — a track's own status is the source of truth for
+  // whether it's done, matching what the "what you did" line (actionFor) already reads.
+  if (outcome === 'pending' && row.status === 'completed') return 'completed';
+  // 'pending' otherwise reads as In progress (requirement): acted on, no measured result yet.
+  if (outcome === 'in_progress' || outcome === 'pending') return 'in_progress';
   if (row.kind === 'insight') {
     if (row.improved) return 'improved';
     if (!row.acted) return 'not_acted';
-    // "Pending" is surfaced as In progress (requirement) — an acted insight with no
-    // measured result yet is still in flight.
-    return row.outcome === 'declined' ? 'declined' : 'in_progress';
   }
-  if (row.outcome === 'improved') return 'improved';
-  if (row.outcome === 'declined') return 'declined';
-  if (row.outcome === 'no-change') return 'no-change';
   return 'in_progress';
 };
 
@@ -103,9 +179,13 @@ const fmtWhen = (w?: string): string => {
   return `${day}, ${String(hh).padStart(2, '0')}:${m[5]} ${ap}`;
 };
 
-/** The catch-up track this row produced, if any (insight rows link via remediation_id). */
+/** The catch-up track this row produced, if any. Insight rows link via remediation_id —
+ *  but that's only reliably populated inside action.primary (row-level remediation_id is
+ *  sometimes null even when the row has a real linked track), so prefer that. */
 const linkedTrackId = (row: ImproveLogRow): number | null => {
   if (row.kind === 'track') return row.id;
+  const primaryId = row.action?.primary?.remediation_id;
+  if (typeof primaryId === 'number') return primaryId;
   return typeof row.remediation_id === 'number' ? row.remediation_id : null;
 };
 
@@ -120,6 +200,7 @@ export const OutcomesScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const [logSrc, setLogSrc] = useState<Filter>('all');
+  const [outcome, setOutcome] = useState<Outcome>('all');
   // The tapped log row → its detail sheet. Web opens a drawer with the full status /
   // topics / what-you-did / outcome + the linked track's progress.
   const [selected, setSelected] = useState<ImproveLogRow | null>(null);
@@ -137,6 +218,16 @@ export const OutcomesScreen = (): JSX.Element => {
 
   const parentNavigate = (name: string, params?: object): void => {
     (navigation.getParent() as { navigate: (n: string, p?: object) => void } | undefined)?.navigate(
+      name,
+      params,
+    );
+  };
+  // push, not navigate: every top-level module shares ONE root stack, so if practice-tests is
+  // already in history (the Home "Quizzes" quick action, say) navigate() would pop back to THAT
+  // entry — Back would then skip this screen entirely. push always stacks a fresh entry on top.
+  // Same reasoning as the course page's viewPracticeResults.
+  const parentPush = (name: string, params?: object): void => {
+    (navigation.getParent() as { push?: (n: string, p?: object) => void } | undefined)?.push?.(
       name,
       params,
     );
@@ -184,6 +275,38 @@ export const OutcomesScreen = (): JSX.Element => {
     const csm = row.action?.primary?.payload?.csm ?? row.csm;
     return csm != null && refByCsm.has(csm);
   };
+  /**
+   * "View results" on a row whose practice set is finished. The practice-tests module already
+   * owns the full results screen — TestRunner boots straight to its 'results' phase for a
+   * completed practiceId (backed by getQuizAnalysis) — so deep-link there rather than growing a
+   * second results view here. Same target the course page's Practice tab uses.
+   */
+  const openResults = (row: ImproveLogRow): void => {
+    setSelected(null);
+    if (row.practice_test_id == null) return;
+    const topics = (row.topics ?? []).map((t) => ({
+      topic_id: 0,
+      topic_code: t.code,
+      topic_name: t.name,
+      topic_type: t.type,
+    }));
+    parentPush('practice-tests', {
+      screen: 'TestRunner',
+      params: {
+        practiceId: row.practice_test_id,
+        csm: row.csm ?? 0,
+        subjectName: row.subject_name ?? '',
+        scopeLabel:
+          row.action?.primary?.payload?.scope_label ??
+          (row.topics.length > 0
+            ? row.topics.map((t) => t.name).join(', ')
+            : (row.subject_name ?? 'Practice')),
+        topics,
+        totalQuestions: row.practice?.total,
+      },
+    });
+  };
+
   // "Start practice" → two paths. When the row already has a bound test (practice_test_id)
   // we boot it directly (the test screen), not the practice dashboard — TestRunner boots
   // from the id via getNextQuestion; topics/scope are passed for the results + retake
@@ -233,9 +356,9 @@ export const OutcomesScreen = (): JSX.Element => {
     });
   };
 
-  // Fetch the full log once; filter by row source client-side so switching segments is
-  // instant (no per-tab refetch), exactly as the web app does.
-  const q = useImproveLog('all');
+  // One fetch per segment, keyed by tab — switching re-queries, and a tab already seen
+  // comes straight back from the query cache.
+  const q = useImproveLog(tabFor(logSrc));
   // Returning from a track/practice (steps completed) → pull fresh stats + card counts.
   const refetchLog = q.refetch;
   useFocusEffect(
@@ -243,26 +366,13 @@ export const OutcomesScreen = (): JSX.Element => {
       void refetchLog();
     }, [refetchLog]),
   );
-  const allRows = q.data?.log ?? [];
-  const bySource =
-    logSrc === 'all'
-      ? allRows
-      : logSrc === 'insights'
-        ? allRows.filter((l) => sourceOf(l) === 'insights')
-        : logSrc === 'faculty'
-          ? allRows.filter((l) => sourceOf(l) === 'faculty')
-          : allRows.filter((l) => sourceOf(l) === 'you');
-  const log = bySource;
-  // "All" uses the server's stats; a filtered segment derives its own from the rows.
-  const stats = !q.data
-    ? undefined
-    : logSrc === 'all'
-      ? q.data.stats
-      : {
-          raised: bySource.length,
-          acted_on: bySource.filter((l) => l.acted).length,
-          improved: bySource.filter((l) => l.improved).length,
-        };
+  // Rows and stats both come from the active tab's own response — no source filtering, and
+  // no deriving the stat strip from what happens to be on screen. The stats describe the whole
+  // segment, so they stay put while the outcome filter narrows the list below them.
+  const rows = q.data?.log ?? [];
+  const log =
+    outcome === 'all' ? rows : rows.filter((l) => (outcome === 'acted' ? l.acted : l.improved));
+  const stats = q.data?.stats;
 
   return (
     <View style={styles.root}>
@@ -307,6 +417,32 @@ export const OutcomesScreen = (): JSX.Element => {
           })}
         </ScrollView>
 
+        {/* Outcome filters (All · Acted on · Improved), as on web. Outlined rather than filled
+            so the two rows read as different axes and not one long list of segments. */}
+        <View style={styles.outcomeFilterRow}>
+          {OUTCOMES.map((o) => {
+            const on = outcome === o.k;
+            return (
+              <Touchable
+                key={o.k}
+                accessibilityLabel={o.l}
+                onPress={() => setOutcome(o.k)}
+                style={[
+                  styles.outcomeFilterChip,
+                  {
+                    borderColor: on ? PRIMARY : T.line,
+                    backgroundColor: on ? C.orange.soft : T.surface,
+                  },
+                ]}
+              >
+                <Text style={[styles.outcomeFilterText, { color: on ? C.orange.ink : T.muted }]}>
+                  {o.l}
+                </Text>
+              </Touchable>
+            );
+          })}
+        </View>
+
         {/* Web's three-column stat strip: raised · acted on · led to improvement. */}
         {stats ? (
           <View style={styles.statRow}>
@@ -346,6 +482,11 @@ export const OutcomesScreen = (): JSX.Element => {
                 onStartPractice={() => openTest(l)}
                 canOpenCourse={courseReady(l)}
                 onOpenCourse={() => openCourseStudy(l)}
+                onOpenTrack={() => {
+                  const id = linkedTrackId(l);
+                  if (id != null) openTrack(id);
+                }}
+                onViewResults={() => openResults(l)}
               />
             ))}
           </View>
@@ -358,6 +499,7 @@ export const OutcomesScreen = (): JSX.Element => {
         onOpenInsights={openInsights}
         onOpenTrack={openTrack}
         onStartPractice={openTest}
+        onViewResults={openResults}
       />
       <NotesPopup row={noteRow} onClose={() => setNoteRow(null)} />
     </View>
@@ -376,6 +518,8 @@ const LogCard = ({
   onStartPractice,
   canOpenCourse,
   onOpenCourse,
+  onOpenTrack,
+  onViewResults,
 }: {
   row: ImproveLogRow;
   onOpen: () => void;
@@ -383,17 +527,15 @@ const LogCard = ({
   onStartPractice: () => void;
   canOpenCourse: boolean;
   onOpenCourse: () => void;
+  onOpenTrack: () => void;
+  onViewResults: () => void;
 }): JSX.Element => {
+  const [showAllTopics, setShowAllTopics] = useState(false);
+  const hiddenTopics = Math.max(0, row.topics.length - TOPIC_CHIPS);
   const st = LOG_STATUS[statusKeyFor(row)] ?? LOG_STATUS.pending!;
   const src = sourceOf(row);
-  const notActed = statusKeyFor(row) === 'not_acted';
-  const clickable = !notActed;
+  const kind = typeBadge(row);
   const hasNote = !!row.note?.trim();
-  // A not-acted row with NO actionable destination is purely informational: hide its
-  // "NOT ACTED" chip and its "Not acted on yet" line (#1). `dest: 'none'` or a missing
-  // primary action both count as no destination.
-  const primaryDest = row.action?.primary?.dest ?? null;
-  const hideNotActed = notActed && (primaryDest == null || primaryDest === 'none');
 
   // Practice: "Start practice" is offered when the row has an actual practice test
   // (practice_test_id) OR its insight action is `dest: 'practice'` (routes to the topic
@@ -403,6 +545,8 @@ const LogCard = ({
     (row.practice_test_id != null || canPickPractice(row)) &&
     !practiceDone &&
     linkedTrackId(row) == null;
+  // A finished practice set has a results page to open — needs the bound test id to boot it.
+  const canViewResults = practiceDone && row.practice_test_id != null;
 
   // The measured lift shown on the tile (web "Lift +2% (38% → 40%)"). Shown EXACTLY as the
   // API sends it — no rounding (#2). Prefer the server's `lift`; fall back to after − before.
@@ -417,9 +561,21 @@ const LogCard = ({
   // just its "Started catch-up track" line and View details.
   const showOutcome = hasResult || practiceDone;
 
-  // Right-side action slot (single element): Start practice > Read up (course_study) >
-  // Notes > View details.
-  const rightAction = canStartPractice ? (
+  // Right-side action slot (single element): the track action web shows on the card
+  // (Start / Resume catch-up, View results) > Start practice > Read up (course_study) >
+  // Notes > View details. A track row can't offer practice, so the two never compete.
+  const track = trackAction(row);
+  const rightAction = track ? (
+    <Touchable accessibilityLabel={track} onPress={onOpenTrack} style={styles.pillBtn}>
+      <Icon.trend size={13} color={C.orange.ink} />
+      <Text style={styles.pillBtnText}>{track}</Text>
+    </Touchable>
+  ) : canViewResults ? (
+    <Touchable accessibilityLabel="View results" onPress={onViewResults} style={styles.pillBtn}>
+      <Icon.trend size={13} color={C.orange.ink} />
+      <Text style={styles.pillBtnText}>View results</Text>
+    </Touchable>
+  ) : canStartPractice ? (
     <Touchable accessibilityLabel="Start practice" onPress={onStartPractice} style={styles.pillBtn}>
       <Icon.book size={13} color={C.orange.ink} />
       <Text style={styles.pillBtnText}>Start practice</Text>
@@ -434,14 +590,12 @@ const LogCard = ({
       <Icon.pencil size={12} color={C.orange.ink} />
       <Text style={styles.pillBtnText}>Notes</Text>
     </Touchable>
-  ) : clickable ? (
+  ) : (
     <View style={styles.detailHint}>
       <Text style={styles.detailHintText}>View details</Text>
       <Icon.chevronRight size={13} color={C.orange.solid} />
     </View>
-  ) : row.topics.length === 0 ? (
-    <Text style={styles.noTopics}>No topics available</Text>
-  ) : null;
+  );
 
   const body = (
     <>
@@ -449,23 +603,26 @@ const LogCard = ({
         {/* Chips flow in a line and wrap together when they run out of room; the date
             stays pinned to the trailing edge and never moves. */}
         <View style={styles.chipsWrap}>
-          <Text
-            style={[
-              styles.sourceBadge,
-              src === 'insights'
-                ? { color: C.orange.ink, backgroundColor: C.orange.soft }
-                : src === 'faculty'
-                  ? { color: C.teal.ink, backgroundColor: C.teal.soft }
-                  : { color: ST.info, backgroundColor: ST.infoSoft },
-            ]}
-          >
-            {SOURCE_BADGE[src]}
-          </Text>
-          {!hideNotActed ? (
-            <View style={[styles.statusPill, { backgroundColor: st.soft }]}>
-              <Text style={[styles.statusText, { color: st.color }]}>{st.label}</Text>
-            </View>
+          {/* Only INSIGHTS gets a source chip, as on web — "From Faculty" and "You" are already
+              implied by which segment you're looking at, so the chips were noise the web card
+              doesn't carry. */}
+          {src === 'insights' ? (
+            <Text
+              style={[styles.sourceBadge, { color: C.orange.ink, backgroundColor: C.orange.soft }]}
+            >
+              {SOURCE_BADGE.insights}
+            </Text>
           ) : null}
+          {/* Order is web's: source, then the API's `type` in caps, then the status pill. The
+              type renders as bare coloured text with no fill, which keeps it distinct from the
+              filled pill beside it. */}
+          {kind ? <Text style={[styles.catBadge, { color: kind.color }]}>{kind.label}</Text> : null}
+          {/* The status pill always shows, NOT ACTED included — web does, and the old
+              "hide it when there's no actionable dest" rule silently swallowed it on every
+              faculty track, since those rows carry no `action` object at all. */}
+          <View style={[styles.statusPill, { backgroundColor: st.soft }]}>
+            <Text style={[styles.statusText, { color: st.color }]}>{st.label}</Text>
+          </View>
         </View>
         <Text style={styles.dateText}>{fmtWhen(row.when)}</Text>
       </View>
@@ -473,12 +630,14 @@ const LogCard = ({
       <Text style={styles.title} numberOfLines={2}>
         {row.title}
       </Text>
-      {!hideNotActed ? (
-        <Text style={styles.action} numberOfLines={2}>
-          {actionFor(row)}
-        </Text>
-      ) : null}
+      <Text style={styles.action} numberOfLines={2}>
+        {actionFor(row)}
+      </Text>
 
+      {/* Subject, then the topics as chips with a count — web parity. Collapsed it shows the
+          first chip and "+N more"; tapping that expands every topic and turns it into "less".
+          The old single joined line hid how many topics a row covers, which is the count the
+          card is meant to carry (a row here can hold 60+). */}
       {row.subject_name || row.topics.length > 0 ? (
         <View style={styles.subjectRow}>
           {row.subject_name ? (
@@ -486,10 +645,22 @@ const LogCard = ({
               {row.subject_name}
             </Text>
           ) : null}
-          {row.topics.length > 0 ? (
-            <Text style={styles.topicsLine} numberOfLines={1}>
-              {row.topics.map((t) => t.name).join(' · ')}
+          {(showAllTopics ? row.topics : row.topics.slice(0, TOPIC_CHIPS)).map((t, i) => (
+            <Text key={`${t.code}-${i}`} style={styles.topicChipSm}>
+              {t.name}
             </Text>
+          ))}
+          {hiddenTopics > 0 ? (
+            <Touchable
+              accessibilityLabel={
+                showAllTopics ? 'Show fewer topics' : `Show ${hiddenTopics} more topics`
+              }
+              onPress={() => setShowAllTopics((v) => !v)}
+            >
+              <Text style={styles.topicMore}>
+                {showAllTopics ? 'less' : `+${hiddenTopics} more`}
+              </Text>
+            </Touchable>
           ) : null}
         </View>
       ) : null}
@@ -541,12 +712,13 @@ const LogCard = ({
     </>
   );
 
-  return clickable ? (
+  // EVERY card opens its detail drawer, as on web. Not-acted rows used to render as a static
+  // View, which is why a faculty track (they arrive `outcome: 'not_acted'` until opened) showed
+  // its action chip — that's its own Touchable — but did nothing when the body was tapped.
+  return (
     <Touchable accessibilityLabel={row.title} onPress={onOpen} style={styles.card}>
       {body}
     </Touchable>
-  ) : (
-    <View style={styles.card}>{body}</View>
   );
 };
 
@@ -566,12 +738,14 @@ const LogDetailSheet = ({
   onOpenInsights,
   onOpenTrack,
   onStartPractice,
+  onViewResults,
 }: {
   row: ImproveLogRow | null;
   onClose: () => void;
   onOpenInsights: (csm?: number) => void;
   onOpenTrack: (trackId: number) => void;
   onStartPractice: (row: ImproveLogRow) => void;
+  onViewResults: (row: ImproveLogRow) => void;
 }): JSX.Element | null => {
   const insets = useSafeAreaInsets();
   // Hooks must run before the early return — `null` keeps the queries idle when closed.
@@ -580,6 +754,9 @@ const LogDetailSheet = ({
   const notesQ = useLogNotes(trackId);
   if (!row) return null;
   const st = LOG_STATUS[statusKeyFor(row)] ?? LOG_STATUS.pending!;
+  // Each status carries its own glyph in LOG_STATUS (clock / check / arrow / minus…). Web's
+  // drawer pills show it; the card's compact pills stay text-only.
+  const StatusIcon = Icon[st.icon];
   const src = sourceOf(row);
   const d = row.outcome_detail;
   const before = d?.before ?? null;
@@ -592,6 +769,9 @@ const LogDetailSheet = ({
     (row.practice_test_id != null || canPickPractice(row)) &&
     !row.practice?.completed &&
     trackId == null;
+  // Finished practice → the drawer offers the results page, matching the card's own chip so
+  // the two never disagree about what this row's action is.
+  const showResults = !!row.practice?.completed && row.practice_test_id != null && trackId == null;
 
   return (
     <View style={styles.overlay}>
@@ -625,6 +805,7 @@ const LogDetailSheet = ({
 
           <Text style={styles.sectionLabel}>Status</Text>
           <View style={[styles.statusPill, styles.sheetStatus, { backgroundColor: st.soft }]}>
+            <StatusIcon size={11} color={st.color} />
             <Text style={[styles.statusText, { color: st.color }]}>{st.label}</Text>
           </View>
 
@@ -644,20 +825,27 @@ const LogDetailSheet = ({
           <Text style={styles.sectionLabel}>What you did</Text>
           <Text style={styles.sheetValue}>{whatYouDid(row)}</Text>
 
+          {/* Outcome — ALWAYS present, as on web. With a measured before/after it's the lift
+              line; until then it's the row's outcome as a pill ("In progress"), because a track
+              under way has an outcome, just not a number yet. It used to be gated on the numbers
+              existing, so the section vanished on every in-progress row. */}
+          <Text style={styles.sectionLabel}>Outcome</Text>
           {hasResult ? (
-            <>
-              <Text style={styles.sectionLabel}>Outcome</Text>
-              <Text
-                style={[
-                  styles.sheetValue,
-                  { color: liftVal < 0 ? ST.danger : liftVal > 0 ? ST.success : T.muted },
-                ]}
-              >
-                {`${liftVal < 0 ? 'Drop' : liftVal > 0 ? 'Lift' : 'No change'} ${liftVal > 0 ? '+' : ''}${fmtPct(liftVal)}% `}
-                ({fmtPct(before as number)}% → {fmtPct(after as number)}%)
-              </Text>
-            </>
-          ) : null}
+            <Text
+              style={[
+                styles.sheetValue,
+                { color: liftVal < 0 ? ST.danger : liftVal > 0 ? ST.success : T.muted },
+              ]}
+            >
+              {`${liftVal < 0 ? 'Drop' : liftVal > 0 ? 'Lift' : 'No change'} ${liftVal > 0 ? '+' : ''}${fmtPct(liftVal)}% `}
+              ({fmtPct(before as number)}% → {fmtPct(after as number)}%)
+            </Text>
+          ) : (
+            <View style={[styles.statusPill, styles.sheetStatus, { backgroundColor: st.soft }]}>
+              <StatusIcon size={11} color={st.color} />
+              <Text style={[styles.statusText, { color: st.color }]}>{st.label}</Text>
+            </View>
+          )}
 
           {/* Round-2 §2.H — practice-test result for a card the student launched
               practice from (rendered like the track outcome block). */}
@@ -770,24 +958,37 @@ const LogDetailSheet = ({
             : null}
         </ScrollView>
 
-        {trackId != null || row.csm != null || isPractice ? (
+        {trackId != null || row.csm != null || isPractice || showResults ? (
           <View style={styles.sheetFooter}>
             {trackId != null ? (
               <>
                 {/* Track rows: open the track (primary), then Close — no "See related
-                    course insights" here (web parity). */}
+                    course insights" here (web parity). The label is the row's own action, so a
+                    faculty track that hasn't been started reads "Start catch-up" here exactly
+                    as it does on the card. */}
                 <Touchable
-                  accessibilityLabel="Open this catch-up track"
+                  accessibilityLabel={trackAction(row) ?? 'Open this catch-up track'}
                   onPress={() => onOpenTrack(trackId)}
                   style={styles.primaryBtn}
                 >
                   <Icon.trend size={14} color={inkOn(C.orange.solid)} />
-                  <Text style={styles.primaryBtnText}>Open this catch-up track</Text>
+                  <Text style={styles.primaryBtnText}>
+                    {trackAction(row) ?? 'Open this catch-up track'}
+                  </Text>
                 </Touchable>
                 <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.secondaryBtn}>
                   <Text style={styles.secondaryBtnText}>Close</Text>
                 </Touchable>
               </>
+            ) : showResults ? (
+              <Touchable
+                accessibilityLabel="View results"
+                onPress={() => onViewResults(row)}
+                style={styles.primaryBtn}
+              >
+                <Icon.trend size={14} color={inkOn(C.orange.solid)} />
+                <Text style={styles.primaryBtnText}>View results</Text>
+              </Touchable>
             ) : isPractice ? (
               <Touchable
                 accessibilityLabel="Start practice"
@@ -902,6 +1103,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   filterText: { fontSize: 12.5, fontFamily: FONTS.sansSemibold },
+  // Outcome filters — a shorter, lighter row under the source segments (three fixed chips, so
+  // no horizontal scroll needed).
+  outcomeFilterRow: { flexDirection: 'row', gap: 7 },
+  outcomeFilterChip: {
+    height: 28,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  outcomeFilterText: { fontSize: 11.5, fontFamily: FONTS.sansSemibold },
   empty: { paddingVertical: 40, paddingHorizontal: 16, alignItems: 'center' },
   emptyText: { fontSize: 13, color: T.muted, textAlign: 'center', lineHeight: 20 },
   card: {
@@ -961,9 +1174,32 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 18 },
   action: { fontSize: 12, color: T.muted, marginTop: 5, lineHeight: 17 },
-  subjectRow: { marginTop: 7, gap: 3 },
+  // Subject + topic chips + the more/less toggle flow on one wrapping row; the chips wrap to
+  // the next line rather than truncating, so a long topic name stays readable.
+  subjectRow: {
+    marginTop: 7,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 5,
+  },
   subjectName: { fontSize: 11.5, fontFamily: FONTS.monoMedium, color: C.orange.solid },
-  topicsLine: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
+  topicChipSm: {
+    fontSize: 10.5,
+    fontFamily: FONTS.mono,
+    color: T.muted,
+    backgroundColor: T.chip,
+    paddingVertical: 2,
+    paddingHorizontal: 7,
+    borderRadius: 5,
+    overflow: 'hidden',
+  },
+  topicMore: {
+    fontSize: 10.5,
+    fontFamily: FONTS.mono,
+    color: T.mutedSoft,
+    textDecorationLine: 'underline',
+  },
   // Category / urgency badge on a log card.
   catBadge: {
     fontSize: 9,

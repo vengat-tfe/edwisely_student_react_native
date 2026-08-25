@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Library permissions merge into the host app. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- Bare <application>: NO android:name/icon/label/launcher — the host app owns those.
+         Only the Course Registration activities are contributed to the merged manifest. -->
+    <application>
+
+        <!-- COURSE-REGISTRATION-MODULE ACTIVITIES : START -->
+        <activity
+            android:name="com.edwisely.coursereg.Activities.course_registration.CourseRegDashboardActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/CourseRegFlowTheme"
+            tools:ignore="LockedOrientationActivity" />
+        <activity
+            android:name="com.edwisely.coursereg.Activities.course_registration.CourseRegistrationActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/CourseRegFlowTheme"
+            tools:ignore="LockedOrientationActivity" />
+        <activity
+            android:name="com.edwisely.coursereg.Activities.course_registration.CourseRegistrationEnrollActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/CourseRegFlowTheme"
+            tools:ignore="LockedOrientationActivity" />
+        <activity
+            android:name="com.edwisely.coursereg.Activities.course_registration.CourseRegistrationFacultySelectionActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/CourseRegFlowTheme"
+            tools:ignore="LockedOrientationActivity" />
+        <!-- COURSE-REGISTRATION-MODULE ACTIVITIES : END -->
+
+    </application>
+
+</manifest>

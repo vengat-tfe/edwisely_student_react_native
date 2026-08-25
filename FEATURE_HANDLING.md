@@ -3,7 +3,8 @@
 How to turn a feature (screens, cards, buttons, nav entries) **on/off at runtime** based on a
 combination of a **brand default** and a **backend flag** — without a rebuild.
 
-The first feature wired this way is **attendance**; this doc is the pattern for the next one.
+The first feature wired this way is **attendance**; **course registration** is the second and
+follows the same pattern (see the worked example at the end).
 
 ---
 
@@ -140,6 +141,29 @@ Say you want to gate `discussions` on a backend flag.
 5. **Verify** — `npx tsc --noEmit` and `npx eslint <files>` clean.
 
 ---
+
+## Course registration gate points (second worked example)
+
+All of these read `useFeature('courseRegistration')`:
+
+- Home **course-registration card** — `CourseRegistrationCard` returns `null` when off
+  (`src/modules/course-registration/hooks/useCourseRegistrationCard.ts`)
+- The **launch hook** — `useOpenCourseRegistration` re-checks the gate before pushing the
+  session into the native layer, so a deep link can't reach the flow for a college that has
+  it switched off. Gate first, native-availability second, so the reported reason is the gate.
+
+Specifics that differ from attendance:
+
+| Concern            | Course registration                                                                                                                    |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Brand-default flag | `needCourseRegistration` — `true` only for `sail` (Sairam, college 107), matching the legacy iOS build                                 |
+| API value          | `should_display_course_registration` from the registration-window endpoint                                                             |
+| Mirror WRITE       | `src/modules/course-registration/hooks/useCourseRegistrationCard.ts` (effect off the window query)                                     |
+| Platform           | **iOS only** — it's a UIKit port (see `nativefeatures/README.md`). Turning the flag on for a brand does NOT make it appear on Android. |
+
+> ⚠️ The window endpoint is **not wired yet** (`CR_WINDOW_PATH` is `null` in
+> `services/courseRegistrationApi.ts`). Until it ships, the query never runs, the mirror is
+> never written, and the card resolves to the brand default and stays hidden.
 
 ## Gotchas
 

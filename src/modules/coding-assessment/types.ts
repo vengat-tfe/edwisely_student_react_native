@@ -121,7 +121,11 @@ export interface CodingTestItem {
 
 export interface CodingTest extends CodingTestItem {
   instructions: string[];
+  /** EMPTY until the student taps Start — fetching problems opens the test server-side and
+   *  counts an attempt, so it's deliberately not loaded on the Instructions screen. */
   problems: Problem[];
+  attemptsUsed?: number;
+  maxAttempts?: number;
   alreadyStarted?: boolean; // true when getTestDetails returns "Student has already started this test!"
   remainingTimeSecs?: number; // from getTestDetails `remaining_time_seconds` — actual time left when resuming
   proctoringConfig?: ProctoringConfig;
