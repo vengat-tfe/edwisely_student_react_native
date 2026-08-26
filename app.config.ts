@@ -260,6 +260,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       appBrand: brand,
       appEnv: process.env.APP_ENV ?? 'staging', // 'staging' | 'production'
       eas: { projectId: process.env.EAS_PROJECT_ID ?? '' },
+      // iOS App Store numeric id (per brand) — used only to build the force-update store link.
+      // Surfaced to runtime via expo-constants (Constants.expoConfig.extra.appStoreId).
+      appStoreId: native.ios.appStoreId,
       // Freshworks (Freshdesk/Freshchat) is NOT wired through .env anymore — it's
       // committed source: @core/config/environments (domain/apiKey/script src) +
       // the brand flavor config (widget id).

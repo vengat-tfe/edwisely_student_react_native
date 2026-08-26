@@ -5,7 +5,8 @@
   "ios": {
     "bundleIdentifier": "com.sastra.collegestudent",
     "buildNumber": "1",
-    "version": "2.0"
+    "version": "2.0",
+    "appStoreId": "6746397735"
   },
   "android": {
     "package": "sastra.collegestudent.edwisely.com",

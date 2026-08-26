@@ -5,7 +5,8 @@
   "ios": {
     "bundleIdentifier": "com.edwisely.takshashila.collegestudent",
     "buildNumber": "1",
-    "version": "1.0.0"
+    "version": "1.0.0",
+    "appStoreId": "6801897729"
   },
   "android": {
     "package": "takshashila.collegestudent.edwisely.com",
