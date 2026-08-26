@@ -70,6 +70,7 @@ import {
   type PresencePayload,
 } from '../hooks/useCaseStudySocket';
 import { Icon } from '../Icons';
+import { insertedRun, useClipboardCache } from '../pasteGuard';
 import { caseStudyApi } from '../services/caseStudyApi';
 import { useDarkStatusBar } from '../useDarkStatusBar';
 import { FONTS, inkOn, ORANGE, ST, T, TONE, type Tone } from '../theme';
@@ -115,11 +116,26 @@ const wordCount = (s: string): number => s.trim().split(/\s+/).filter(Boolean).l
 // gesture/swipe typing commits a whole WORD per change, so the threshold sits above the longest
 // realistic single-word commit (the gocode editor uses 12, but it isn't swipe-typed).
 const PASTE_RUN = 24;
-// IOS_005: chat input accepts only alphanumeric characters plus comma, space and newlines — this
-// regex matches every DISALLOWED character so onChangeInput can strip them (symbols/punctuation
-// like "$#@!"). \n\r are kept so the return/"Next" key can move the cursor to the next line.
-// Unicode-aware so accented letters in non-English names still type.
-const CS_ALLOWED_INPUT = /[^\p{L}\p{N},\n\r ]/gu;
+// CS-STU-060: punctuation and symbols ARE allowed in the chat. IOS_005 originally restricted the
+// field to letters / digits / comma / space to keep out gibberish like "$#@!$@", but that also
+// stripped every character a real answer needs — full stops, question marks, apostrophes, hyphens,
+// %, brackets, quotes, currency — which QA reported as a defect.
+//
+// The one thing still filtered is EMOJI: this text is graded by the AI facilitator, so emoji are
+// not valid answer content, and there is no RN prop to hide the keyboard's emoji key — the same
+// rule (and the same expression) as the subjective answer field. Deliberately Hermes-safe:
+// explicit UTF-16 code-unit ranges, NOT \p{Extended_Pictographic} (Hermes's Unicode-property-escape
+// support is inconsistent and a bad regex would throw mid-chat). Arrows (U+2190–U+21FF) are left
+// in — a student may legitimately write "→" in an answer.
+const CS_EMOJI = new RegExp(
+  // Joiners (variation selectors / ZWJ / keycap) are standalone alternations, NOT class members,
+  // so eslint no-misleading-character-class stays quiet; new RegExp keeps the source free of
+  // invisible characters.
+  '[\\uD83C-\\uD83E][\\uDC00-\\uDFFF]' +
+    '|[\\u2300-\\u23FF\\u2600-\\u27BF\\u2B00-\\u2BFF\\u2122\\u2139\\u3030\\u303D\\u3297\\u3299]' +
+    '|\\uFE0F|\\uFE0E|\\u200D|\\u20E3',
+  'g',
+);
 // IOS_009: the web report's four contribution dimensions (fallback labels) + their stack colours
 // (dark→light plum, matching the web "Key contributions" chart).
 const CONTRIBUTION_LABELS = [
@@ -146,6 +162,23 @@ const appendUnique = (prev: ChatMsg[], next: ChatMsg): ChatMsg[] => {
       (next.from === 'ai' && m.from === 'ai' && m.text === next.text),
   );
   return duplicate ? prev : [...prev, next];
+};
+// CS-STU-052 / 055 / 062: viewGroupDetails is the canonical transcript, but it is NOT the only
+// source — the socket appends AI replies and teammate messages, and a send appends the student's
+// own message optimistically. Every gd refetch (a `status` event, a socket reconnect, the poll)
+// returns a NEW messages array, and REPLACING the local list with it dropped any message the
+// server snapshot didn't carry yet. That's the reported "responses don't update live; they only
+// appear after going back and re-entering".
+//
+// So merge instead of replace: the REST transcript is the base (it owns order + ids) and any
+// local-only message is kept appended after it. Matched by server id when both sides have one,
+// else by sender+text (covers optimistic sends and socket messages that carry no id).
+const msgKey = (m: ChatMsg): string => `${m.from}|${m.who ?? ''}|${m.text}`;
+const mergeTranscript = (rest: ChatMsg[], local: ChatMsg[]): ChatMsg[] => {
+  const ids = new Set(rest.filter((m) => m.id != null).map((m) => m.id));
+  const keys = new Set(rest.map(msgKey));
+  const extra = local.filter((m) => !(m.id != null && ids.has(m.id)) && !keys.has(msgKey(m)));
+  return extra.length ? [...rest, ...extra] : rest;
 };
 const initialsOf = (name: string): string =>
   name
@@ -625,6 +658,9 @@ export const CaseStudyScreen = (): JSX.Element => {
   // Guards create_group_conversation against a double call — a fast double-tap of "Enter group
   // phase" and the force-close handoff both route through startGroup().
   const groupStarting = useRef(false);
+  // CS-STU-050: when the student entered the current chat phase. A faculty close is only acted on
+  // from a viewGroupDetails result fetched AFTER this, so a stale entry snapshot can't kick them.
+  const chatEnteredAt = useRef(0);
 
   // Re-run the dispatcher on every screen focus (incl. re-entry). React Navigation may
   // keep this screen mounted between visits — in that case mount-scoped refs survive and
@@ -677,6 +713,9 @@ export const CaseStudyScreen = (): JSX.Element => {
   }>({ individual: null, group: null });
   // The keyboard covers the home-indicator area, so drop the bottom inset when open.
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  // CS-STU-048: cached clipboard text backing the composer's paste guard. Only maintained while a
+  // chat composer is on screen (see pasteGuard.ts for the iOS "Allow Paste" prompt caveat).
+  const clipboardRef = useClipboardCache(phase === 'individual' || phase === 'group');
   // Blocking loader while a submit→evaluate(→report) sequence runs; also hides the
   // composer. The current screen stays dimmed behind the loader until it resolves.
   const [processing, setProcessing] = useState(false);
@@ -889,11 +928,18 @@ export const CaseStudyScreen = (): JSX.Element => {
   // ── chat transcripts mirror viewGroupDetails (the canonical message source) ──
   const iConvMsgs = me?.individual_conversation?.messages;
   const gConvMsgs = gd?.group_conversation?.messages;
+  // CS-STU-052 / 055 / 062: MERGE the refetched transcript over the local one (see
+  // mergeTranscript) — replacing it wiped socket-appended and optimistic messages whenever a
+  // refetch landed before the server had stored them.
   useEffect(() => {
-    if (iConvMsgs?.length) setIMsgs(adaptMessages(iConvMsgs, myName));
+    if (iConvMsgs?.length) {
+      setIMsgs((prev) => mergeTranscript(adaptMessages(iConvMsgs, myName), prev));
+    }
   }, [iConvMsgs, myName]);
   useEffect(() => {
-    if (gConvMsgs?.length) setGMsgs(adaptMessages(gConvMsgs, myName));
+    if (gConvMsgs?.length) {
+      setGMsgs((prev) => mergeTranscript(adaptMessages(gConvMsgs, myName), prev));
+    }
   }, [gConvMsgs, myName]);
 
   // ── group-phase realtime — socket replaces the recurring poll ──
@@ -974,6 +1020,11 @@ export const CaseStudyScreen = (): JSX.Element => {
         });
         if (Number.isFinite(limit) && Number.isFinite(used)) {
           setLiveCredits((c) => ({ ...c, group: Math.max(0, limit - used) }));
+        } else if (typeof data.remaining_credits === 'number') {
+          // The migration handoff documents a flat `remaining_credits` on this payload instead
+          // of the string-valued `credits` object. Which shape the migrated backend actually
+          // sends is unconfirmed, so accept either — whichever arrives wins.
+          setLiveCredits((c) => ({ ...c, group: Math.max(0, data.remaining_credits as number) }));
         }
         // CS-STU-004: the SAME payload also carries the individual counters (the socket sends
         // `used`, e.g. 4 of 10 — the chip must show the REMAINDER, 6/10). We were ignoring these,
@@ -1108,14 +1159,34 @@ export const CaseStudyScreen = (): JSX.Element => {
         // advance to the report). Status itself stays socket-driven via statusOf().
         void gdQ.refetch();
       },
-      // On (re)connect — revisit, app foreground, network recovery — pull the latest state. The
-      // socket only delivers LIVE events; anything that fired while we were disconnected (a faculty
-      // close, a teammate finishing) is NOT replayed, so we catch up via viewGroupDetails. The
-      // status-driven effect below then resolves a faculty close learned this way.
-      onConnect: () => void gdQ.refetch(),
-      // Presence is only meaningful while the student is actually ON the group chat page —
-      // joining `presence:group:{id}` is what marks them online, leaving it turns the dot off.
-      // The waiting screens (`ireport`) keep the transcript rooms but must NOT claim presence.
+      // Dedicated `credits` event (Centrifugo) — plain numbers, unlike the string-valued block
+      // that rides the `response` payload. `student_id` scopes the INDIVIDUAL counters to one
+      // member, so another student's event must never overwrite our individual chip; the GROUP
+      // counters are shared and always apply.
+      onCredits: (data) => {
+        const mine =
+          typeof data.student_id === 'number' ? data.student_id === me?.student_id : true;
+        const iLeft = Number(data.individual_remaining);
+        const gLeft = Number(data.group_remaining);
+        logger.debug('[cs-credits] credits event', {
+          student_id: data.student_id,
+          mine,
+          individual_remaining: data.individual_remaining,
+          group_remaining: data.group_remaining,
+        });
+        setLiveCredits((c) => ({
+          individual: mine && Number.isFinite(iLeft) ? Math.max(0, iLeft) : c.individual,
+          group: Number.isFinite(gLeft) ? Math.max(0, gLeft) : c.group,
+        }));
+      },
+      // The stream missed publications (gap / unrecoverable reconnect) — viewGroupDetails is the
+      // source of truth, so reconcile from it silently. Replaces the old per-connect refetch:
+      // Centrifugo replays channel history automatically, so we only refetch when it tells us
+      // recovery actually failed.
+      onGap: () => void gdQ.refetch(),
+      // Presence is only meaningful while the student is actually ON the group chat page. Native
+      // Centrifugo presence is Phase 2 — this flag is accepted but inert for now, and the "in the
+      // room" dots stay force-green (see the IN THE ROOM block).
     },
     phase === 'group',
   );
@@ -1267,6 +1338,24 @@ export const CaseStudyScreen = (): JSX.Element => {
   // waiting-only. 15s matches the documented viewGroupDetails cadence.
   useEffect(() => {
     if (phase !== 'ireport') return undefined;
+    const id = setInterval(() => void gdQ.refetch(), 15000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
+  // CS-STU-050: the same poll for the ACTIVE chat screens. A faculty close reaches a chatting
+  // student on the socraticDialogue response — but only when they SEND something. A student
+  // sitting idle produced no request, so nothing ever told them, and the case stayed unsubmitted
+  // until they happened to type ("after trying to chat with AI, then it is submitting"). Polling
+  // here gives the idle case the same 15s detection the waiting screen already had.
+  //
+  // `chatEnteredAt` records when the student entered the chat, so the close is only ever acted on
+  // from data fetched AFTER that moment. React Query serves a CACHED snapshot instantly on entry,
+  // and that snapshot carries its ORIGINAL dataUpdatedAt — so it fails the gate and can never kick
+  // a student on open (the reason the group chat used to skip this check entirely).
+  useEffect(() => {
+    if (phase !== 'individual' && phase !== 'group') return undefined;
+    chatEnteredAt.current = Date.now();
     const id = setInterval(() => void gdQ.refetch(), 15000);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1527,27 +1616,34 @@ export const CaseStudyScreen = (): JSX.Element => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timedOut, closedByFaculty, timeoutEvaluating]);
 
-  // Faculty close learned from viewGroupDetails (revisit / socket reconnect / refetch) rather
+  // Faculty close learned from viewGroupDetails (revisit / socket reconnect / the 15s poll) rather
   // than the live socket event — the socket never replays a close that fired while we were away.
-  // On a group-phase screen this drives the SAME end as the live handler: a waiting screen runs
-  // the report sequence now; the group chat arms doSubmitG so the student's submit runs it. The
-  // timedOutRef guard makes this idempotent with the live socket path, so they never double-run.
+  // Every screen the student can sit on ends the same way here: the waiting screen and an active
+  // chat both run the close sequence (CS-STU-050). The timedOutRef guard makes this idempotent
+  // with the live socket / dialogue-response paths, so they never double-run.
   useEffect(() => {
-    if (isSolo || gd?.is_faculty_closed !== true || timedOutRef.current) return;
+    if (gd?.is_faculty_closed !== true || timedOutRef.current) return;
     // Same rule as the expiry effect: once the result exists, resumeTarget() owns the routing
     // (→ report). Re-running the close sequence here would show "Assessment closed" on re-entry.
     if (alreadyEvaluated) return;
-    // Faculty close learned from viewGroupDetails (revisit / reconnect / a socket event missed
-    // while backgrounded). ONLY the WAITING screen auto-completes here — nothing is left for the
-    // student to do, so run the report sequence for its gate. We deliberately do NOT force-submit
-    // when the student is in the GROUP CHAT: doing that on entry would kick them the instant they
-    // open the chat and tear the socket down (and would misfire if is_faculty_closed is stale).
-    // The in-chat auto-submit is driven by the LIVE socket event (onMemberStatus) while connected;
-    // if that was missed, "Submit group phase" (doSubmitG, guarded on is_faculty_closed) still runs
-    // the full close sequence, and on revisit after a completed close resumeTarget lands the report.
-    if (phase === 'ireport') triggerTimeout('ireport', true);
+    // WAITING screen: nothing is left for the student to do, so run the report sequence for its
+    // gate straight away (group mode only — solo has no waiting screen).
+    if (phase === 'ireport') {
+      if (!isSolo) triggerTimeout('ireport', true);
+      return;
+    }
+    // CS-STU-050: an ACTIVE chat (individual, group, solo or not) now auto-submits too, fed by
+    // the 15s chat poll above. The old comment's objection — "doing that on entry would kick them
+    // the instant they open the chat, and would misfire if is_faculty_closed is stale" — is
+    // answered by the freshness gate: we only act on a result that was fetched AFTER the student
+    // entered this chat, so the close is real and current, never a leftover entry snapshot.
+    // triggerTimeout runs the correct submit → evaluate → report sequence for the phase and shows
+    // the "Assessment closed" screen until the report lands.
+    if (phase === 'individual' || phase === 'group') {
+      if (gdQ.dataUpdatedAt > chatEnteredAt.current) triggerTimeout(phase, true);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gd?.is_faculty_closed, phase, isSolo]);
+  }, [gd?.is_faculty_closed, phase, isSolo, gdQ.dataUpdatedAt]);
 
   // ── individual AI credits ran out ──
   // IOS_007: DO NOT auto-submit. Matching web, the student must tap "Submit individual phase"
@@ -1749,7 +1845,15 @@ export const CaseStudyScreen = (): JSX.Element => {
         triggerTimeout('group', true);
         return;
       }
-      if (res.initial_message) setGMsgs([{ from: 'ai', text: res.initial_message }]);
+      // CS-STU-054: APPEND the welcome, never replace the list. create_group_conversation returns
+      // `initial_message` for an already-existing conversation too (is_new false), so overwriting
+      // wiped a transcript the student had built on ANOTHER device — the reported "chatted on
+      // Android, opened iOS, previous chats missing until I went back and re-entered".
+      // CS-STU-053: appendUnique also drops the welcome when the transcript already carries it,
+      // so re-entering the group phase can't stack a second copy.
+      if (res.initial_message) {
+        setGMsgs((m) => appendUnique(m, { from: 'ai', text: res.initial_message }));
+      }
     } catch (e) {
       groupStarting.current = false; // failed — let the student retry via the button
       setProcessing(false);
@@ -2876,15 +2980,21 @@ export const CaseStudyScreen = (): JSX.Element => {
       const onChangeInput = (v: string): void => {
         const added = v.length - input.length;
         const addsLine = (v.match(/\n/g)?.length ?? 0) > (input.match(/\n/g)?.length ?? 0);
-        if (added > 1 && (addsLine || added >= PASTE_RUN)) {
+        // CS-STU-048: the length rules below only catch a LONG paste, so short clipboard text
+        // slipped through. The primary detector is now a content match — a paste inserts a
+        // contiguous run equal to the clipboard in one change, which typing / gesture-typing /
+        // autocorrect never do — so a paste of any length is rejected. The length rules stay as
+        // the fallback for when the cached clipboard is unavailable or stale.
+        const clip = clipboardRef.current;
+        const pastedClip = clip.length >= 2 && insertedRun(input, v).trim() === clip;
+        if (pastedClip || (added > 1 && (addsLine || added >= PASTE_RUN))) {
           // IOS_003: top-anchored — fired while the keyboard is open.
           showToast('Pasting is disabled — type your answer', { position: 'top' });
           setPasteTick((n) => n + 1);
           return;
         }
-        // IOS_005: accept only alphanumeric characters plus comma and space; silently drop
-        // everything else (symbols/punctuation) so gibberish like "$#@!$@" can't be entered.
-        const cleaned = v.replace(CS_ALLOWED_INPUT, '');
+        // CS-STU-060: punctuation and symbols pass through untouched; only emoji are stripped.
+        const cleaned = v.replace(CS_EMOJI, '');
         setInput(cleaned.slice(0, CS_MAX));
       };
       return (
@@ -3212,7 +3322,13 @@ export const CaseStudyScreen = (): JSX.Element => {
             // No countdown on the waiting/report gate: the prototype omits it here, and once the
             // individual report is on screen a live (or expired 00:00:00) end_time pill is stale.
           />
-          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 13 }}>
+          {/* CS-STU-051: this screen has NO footer, so the scroll content runs to the very bottom
+              of the window — without the safe-area inset the last card ("Facilitator summary")
+              ended up under the home indicator / gesture bar and read as cut off. Every other
+              report screen gets its clearance from its footer, which already adds insets.bottom. */}
+          <ScrollView
+            contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 24, gap: 13 }}
+          >
             <View style={styles.gateCard}>
               <View style={styles.gateTop}>
                 <View style={styles.gateIcon}>
