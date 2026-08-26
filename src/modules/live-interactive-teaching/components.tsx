@@ -601,7 +601,10 @@ export const JoinPanel = ({
 }): JSX.Element => {
   const [code, setCode] = useState('');
   const Glyph = icon === 'bulb' ? Icon.bulb : Icon.chat;
-  const canJoin = code.trim().length >= 4;
+  // Join codes are the full 8 characters (`xxxx0000`); the button stays disabled until all 8 are
+  // entered — matching the required join-code length (LIT-S-001). The input is capped at 8, so this
+  // is effectively "exactly 8".
+  const canJoin = code.trim().length === 8;
   return (
     <View style={styles.joinWrap}>
       <View style={styles.joinIcon}>

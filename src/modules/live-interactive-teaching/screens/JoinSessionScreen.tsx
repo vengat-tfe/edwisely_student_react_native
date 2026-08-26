@@ -32,6 +32,7 @@ const toJoinParams = (res: ValidateCodeResponse, code: string): LiveJoinParams =
     revealCorrect: res.reveal_correct ?? '',
     pacingMode: res.pacing_mode ?? '',
     audienceMode: res.audience_mode ?? '',
+    description: res.description ?? '',
     student: {
       department: res.department_name ?? '',
       id: studentId,

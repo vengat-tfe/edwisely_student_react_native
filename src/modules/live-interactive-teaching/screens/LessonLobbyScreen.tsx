@@ -163,9 +163,13 @@ export const LessonLobbyScreen = (): JSX.Element => {
   // the screen never reads like the pre-start lobby while the assessment is already running.
   const isLive = waitReason !== 'start';
   const autoPaced = params.pacingMode.trim().toLowerCase() === 'auto-paced';
-  // The "N joined" count is only meaningful for a fixed enrolled roster → show it in roster/hybrid
-  // only; hide it in open mode (LIT-M-S-02).
-  const showJoined = ['roster', 'hybrid'].includes(params.audienceMode.trim().toLowerCase());
+  // Show the "N joined" count in EVERY audience mode, including open (LIT-S-004, web parity). The
+  // count only ever includes real joins now (listenStudents filters on status joined/completed/
+  // auto_submitted), so the roster over-report that first hid it in open mode (LIT-M-S-02) is gone.
+  const showJoined = true;
+  // Faculty-authored session description (LIT-S-006). Shown when the backend returns it on
+  // validateCode; falls back to the canned copy otherwise.
+  const description = params.description?.trim();
 
   return (
     <View style={styles.flex}>
@@ -184,6 +188,7 @@ export const LessonLobbyScreen = (): JSX.Element => {
             ? 'This graded concept check is in progress.'
             : 'A graded concept check. Answer fast — each question is timed and scored.'}
         </Text>
+        {description ? <Text style={styles.lobbyDescription}>{description}</Text> : null}
         <View style={styles.pillRow}>
           {isLive ? (
             <Pill
@@ -251,6 +256,21 @@ const styles = StyleSheet.create({
     lineHeight: 19.5,
     maxWidth: 290,
     textAlign: 'center',
+  },
+  // Faculty-authored session description (LIT-S-006) — sits under the canned copy in a soft card.
+  lobbyDescription: {
+    fontFamily: FONTS.sans,
+    fontSize: 12.5,
+    color: T.muted,
+    marginTop: 12,
+    lineHeight: 19,
+    maxWidth: 300,
+    textAlign: 'center',
+    backgroundColor: T.surfaceAlt,
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    overflow: 'hidden',
   },
   pillRow: {
     flexDirection: 'row',
