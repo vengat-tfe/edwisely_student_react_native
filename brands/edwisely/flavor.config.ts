@@ -3,7 +3,9 @@ import { defineFlavor } from '@core/config/flavor';
 
 export const flavorConfig = defineFlavor({
   brandId: 'edwisely', //College Ids of
-  collegeIds: [27, 29, 32, 36, 40, 41, 45, 46, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84],
+  collegeIds: [
+    27, 29, 32, 36, 40, 41, 45, 46, 56, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84,
+  ],
   theme: {
     // Colors are SHARED from @core/theme (baseColors) — not repeated per brand.
     // This brand uses the shared palette as-is, so no overrides here.
@@ -52,7 +54,7 @@ export const flavorConfig = defineFlavor({
     biometricLogin: true,
     offlineBanner: true,
     needAttendance: true,
-    needCourseRegistration: false,
+    needCourseRegistration: true,
   },
   // Freshchat "Chat with us" widget id — pairs with the environment-level loader
   // src in @core/config/environments.
