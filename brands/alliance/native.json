@@ -9,8 +9,8 @@
     "appStoreId": "6749271936"
   },
   "android": {
-    "package": "stmary.collegestudent.edwisely.com",
-    "versionCode": 26,
+    "package": "alliance.collegestudent.edwisely.com",
+    "versionCode": 1,
     "version": "2.0"
   },
   "assets": {

@@ -7,6 +7,44 @@
   "client": [
     {
       "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:f7be717228528e36b156ff",
+        "android_client_info": {
+          "package_name": "alliance.collegeeducator.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:420c80fe68a5e73fb156ff",
+        "android_client_info": {
+          "package_name": "alliance.collegestudent.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
         "mobilesdk_app_id": "1:76006758894:android:5f510dd6a6d4a1e3b156ff",
         "android_client_info": {
           "package_name": "com.edwisely_ai.faculty"
@@ -29,6 +67,82 @@
         "mobilesdk_app_id": "1:76006758894:android:a532ff679b51746db156ff",
         "android_client_info": {
           "package_name": "com.edwisely_ai.student"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:2e9bb061715e0e74b156ff",
+        "android_client_info": {
+          "package_name": "cvr.collegeeducator.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:8c127355cea8570ab156ff",
+        "android_client_info": {
+          "package_name": "cvr.collegestudent.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:677d549c6f1852bdb156ff",
+        "android_client_info": {
+          "package_name": "gait.collegeeducator.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:bf153f74358feab0b156ff",
+        "android_client_info": {
+          "package_name": "gait.collegestudent.edwisely.com"
         }
       },
       "oauth_client": [],
@@ -257,6 +371,44 @@
         "mobilesdk_app_id": "1:76006758894:android:24adda792a821ed3b156ff",
         "android_client_info": {
           "package_name": "stmary.collegestudent.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:d5a79fc4d05cc90cb156ff",
+        "android_client_info": {
+          "package_name": "takshashila.collegeeducator.edwisely.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcZJwnTEFwHoeculcWoFBKNRABslAVXU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:76006758894:android:87a72902393748beb156ff",
+        "android_client_info": {
+          "package_name": "takshashila.collegestudent.edwisely.com"
         }
       },
       "oauth_client": [],
