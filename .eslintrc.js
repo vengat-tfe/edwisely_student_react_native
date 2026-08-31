@@ -93,6 +93,11 @@ module.exports = {
                 name: 'centrifuge',
                 message: 'Call @core/realtime (useRealtimeSubscription), never the Centrifugo SDK.',
               },
+              {
+                name: 'socket.io-client',
+                message:
+                  'Socket.IO is retired — the /app-socket stack was deleted. Use @core/realtime.',
+              },
             ],
             patterns: [
               {

@@ -5,7 +5,8 @@
   "ios": {
     "bundleIdentifier": "com.hits.collegestudent",
     "buildNumber": "1",
-    "version": "1.0.0"
+    "version": "1.0.0",
+    "appStoreId": "6749135356"
   },
   "android": {
     "package": "hits.collegestudent.edwisely.com",

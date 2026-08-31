@@ -5,7 +5,8 @@
   "ios": {
     "bundleIdentifier": "com.vedic.bvrit.collegestudent",
     "buildNumber": "1",
-    "version": "1.0.0"
+    "version": "1.0.0",
+    "appStoreId": "6748309097"
   },
   "android": {
     "package": "vedic.collegestudent.edwisely.com",
