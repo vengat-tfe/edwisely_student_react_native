@@ -134,6 +134,17 @@ export const useSubmitQuestion = (categoryLevelId: number, questionId: number) =
     onSuccess: (result, body) => {
       if (body.submission_type === SUBMISSION_TYPE.Run) {
         dispatch(setRunResult({ questionId, result: result as RunResult }));
+        // GC_050 — a Run is RECORDED server-side too (getQuestionSubmissionHistory returns it
+        // as submission_type 1), and the Submissions panel lists it — so the history has to be
+        // refetched or the panel keeps showing whatever it held when the screen mounted, and a
+        // run the student just made appears to have vanished.
+        //
+        // ONLY the history: a run doesn't grade anything, so solved counts, question details,
+        // the dashboard, recent activity and the leaderboard are all unchanged — invalidating
+        // those on every run would refetch half the module for nothing.
+        void queryClient.invalidateQueries({
+          queryKey: gocodeKeys.history(categoryLevelId, questionId),
+        });
         return;
       }
       dispatch(setSubmitResult({ questionId, result: result as SubmitResult }));

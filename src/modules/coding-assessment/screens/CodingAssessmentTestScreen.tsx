@@ -15,6 +15,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  TouchableWithoutFeedback,
   View,
 } from 'react-native';
 // Used only for its imperative dismiss() (resolves after keyboardDidHide) before
@@ -424,28 +425,47 @@ const CodePane = memo(function CodePane({
   /** The symbol bar splices at the caret INSIDE the page — CodeMirror owns both. */
   const insert = (token: string): void => cmRef.current?.insert(token);
 
+  /**
+   * SGC-28 — the ONLY way to close this keyboard. `Keyboard.dismiss()` blurs a focused native
+   * TextInput; the caret lives in a contenteditable INSIDE a WebView, which RN cannot reach, so
+   * on its own it does nothing. `cmRef.blur()` drops focus in the page, which is what actually
+   * retracts it. The slide is already smooth — the screen's keyboard listeners run
+   * LayoutAnimation.easeInEaseOut, so the panel and bars ease down with it.
+   */
+  const dismissKeyboard = (): void => {
+    Keyboard.dismiss();
+    cmRef.current?.blur();
+  };
+
   return (
     <View style={codeStyles.pane}>
-      <View style={codeStyles.langRow}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={codeStyles.langScroll}
-          contentContainerStyle={codeStyles.langScrollContent}
-        >
-          {langs.map((l) => (
-            <Touchable
-              key={l}
-              onPress={() => onChangeLang(l)}
-              style={[codeStyles.langChip, selectedLang === l && codeStyles.langChipOn]}
-            >
-              <Text style={[codeStyles.langChipTx, selectedLang === l && codeStyles.langChipTxOn]}>
-                {l}
-              </Text>
-            </Touchable>
-          ))}
-        </ScrollView>
-      </View>
+      {/* SGC-28 — tapping the chrome closes the keyboard. Deliberately NOT wrapped around the
+          editor: a touch responder over it swallows the drag and the editor stops scrolling
+          (the same mistake GoCode had to undo — GC_044). */}
+      <TouchableWithoutFeedback onPress={dismissKeyboard} accessible={false}>
+        <View style={codeStyles.langRow}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={codeStyles.langScroll}
+            contentContainerStyle={codeStyles.langScrollContent}
+          >
+            {langs.map((l) => (
+              <Touchable
+                key={l}
+                onPress={() => onChangeLang(l)}
+                style={[codeStyles.langChip, selectedLang === l && codeStyles.langChipOn]}
+              >
+                <Text
+                  style={[codeStyles.langChipTx, selectedLang === l && codeStyles.langChipTxOn]}
+                >
+                  {l}
+                </Text>
+              </Touchable>
+            ))}
+          </ScrollView>
+        </View>
+      </TouchableWithoutFeedback>
       {/* SGC-15 — the editor is inset from the screen edges and rounded, instead of running
           full-bleed into them (geometry from GoCode's `editorWrap` + `DarkCode`'s panel, so
           both editors sit in the page the same way). `overflow: 'hidden'` is what makes the
@@ -520,10 +540,7 @@ const CodePane = memo(function CodePane({
           // contenteditable inside a WebView, so the CodeMirror path needs its own blur — which
           // is why this button did nothing once the editor moved into a WebView. Calling both is
           // safe: `cmRef` is null on the RN path, and dismiss() is a no-op with nothing focused.
-          onHideKeyboard={() => {
-            Keyboard.dismiss();
-            cmRef.current?.blur();
-          }}
+          onHideKeyboard={dismissKeyboard}
         />
       ) : null}
     </View>

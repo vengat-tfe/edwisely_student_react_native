@@ -196,6 +196,11 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     requestExamAdmin();
   };
 
+  // Seconds → whole minutes, FLOORED: a countdown must never round up and promise time the
+  // student doesn't have.
+  const remainingMin = Math.floor((test.remainingTimeSecs ?? 0) / 60);
+  const resuming = test.remainingTimeSecs != null && test.remainingTimeSecs < test.durationMin * 60;
+
   // `problems` is intentionally empty here (fetching it would count an attempt — see
   // codingAssessmentApi.detail), so the count comes from the details payload's own
   // `no_of_questions` via totalProblems.
@@ -222,8 +227,15 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     },
     {
       icon: 'clock',
-      label: String(t('codingAssessment.duration')),
-      value: formatDurationMin(test.durationMin),
+      // An attempt already in progress shows what is LEFT of it, not the test's full length —
+      // "1hr 30m" on a test the student is 40 minutes into is simply wrong, and it is the
+      // number they need to decide whether to resume now. `remaining_time_seconds` is the
+      // server's own countdown; it only means "resuming" when it is BELOW the full duration
+      // (a fresh test reports the whole thing, or nothing at all).
+      label: String(
+        t(resuming ? 'codingAssessment.remainingDuration' : 'codingAssessment.duration'),
+      ),
+      value: formatDurationMin(resuming ? remainingMin : test.durationMin),
     },
     // Only shown when the backend actually reports a limit.
     ...(test.maxAttempts != null

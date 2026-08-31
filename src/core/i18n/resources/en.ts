@@ -84,6 +84,7 @@ export const en = {
     problems: 'Problems',
     totalMarks: 'Total marks',
     duration: 'Duration',
+    remainingDuration: 'Remaining duration',
     min: 'min',
     language: 'Language',
     languages: 'Languages',
