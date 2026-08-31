@@ -350,9 +350,18 @@ export const CourseDetailScreen = (): JSX.Element => {
   // (where_u_left). The backend `unit_analysis.now` flag is intentionally NOT used — every
   // surface must agree on the same current unit (MOB_015). Null until the student opens a card.
   const nowUnitId = resumeUnitId;
-  // Study tab opens on Materials (chip is first); a unit shows once the student
-  // taps a unit chip or uses "Continue where you left off"/syllabus jump (which set studySel).
-  const selUnitId: number | 'materials' | null = studySel ?? 'materials';
+  // Study tab opens on Materials (chip is first) — unless the course has none, in which case
+  // the first unit opens instead so the panel is not an empty state on arrival. The decision
+  // waits for the study query to settle, or the default would flip from unit back to Materials
+  // as soon as the list streams in.
+  const firstUnitId = sylUnits[0]?.unitId ?? null;
+  const studyDefaultSel: number | 'materials' =
+    !studyLoading && (study?.materials?.length ?? 0) === 0 && firstUnitId != null
+      ? firstUnitId
+      : 'materials';
+  // A unit also shows once the student taps a unit chip or uses "Continue where you left
+  // off"/syllabus jump (which set studySel).
+  const selUnitId: number | 'materials' | null = studySel ?? studyDefaultSel;
   // Prefetch the where-you-left unit so "Continue where you left off" opens instantly.
   useUnitStudyContent(ref, resumeUnitId);
 
@@ -404,10 +413,12 @@ export const CourseDetailScreen = (): JSX.Element => {
   );
 
   const goTab = (k: TabKey): void => {
-    // Leaving the Study tab drops the open unit so the next visit lands on the Materials
-    // section (not the last-opened unit). "Continue where you left off" / syllabus jumps set
-    // studySel + setTab directly (not goTab), so they still open their unit.
-    if (tab === 'study' && k !== 'study') setStudySel('materials');
+    // Leaving the Study tab drops the open unit so the next visit lands on the default
+    // section (not the last-opened unit) — clearing to null rather than pinning 'materials'
+    // keeps the "no materials → open the first unit" rule in effect on the way back.
+    // "Continue where you left off" / syllabus jumps set studySel + setTab directly (not
+    // goTab), so they still open their unit.
+    if (tab === 'study' && k !== 'study') setStudySel(null);
     setTab(k);
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   };
