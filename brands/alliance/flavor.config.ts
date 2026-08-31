@@ -18,7 +18,7 @@ export const flavorConfig = defineFlavor({
     // Short name shown UPPERCASE on the login header; first letter fills the logo box.
     displayName: 'Alliance',
     // Shown after the static "Secure sign-in · " text on the login screen.
-    domain: 'alliance.com',
+    domain: 'alliance.ai',
   },
   enabledModules: [
     'auth',

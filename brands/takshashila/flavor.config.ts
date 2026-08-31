@@ -18,7 +18,7 @@ export const flavorConfig = defineFlavor({
     // Short name shown UPPERCASE on the login header; first letter fills the logo box.
     displayName: 'Takshashila',
     // Shown after the static "Secure sign-in · " text on the login screen.
-    domain: 'takshashila.com',
+    domain: 'takshashila.ai',
   },
   enabledModules: [
     'auth',

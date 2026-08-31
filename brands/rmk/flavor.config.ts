@@ -18,7 +18,7 @@ export const flavorConfig = defineFlavor({
     // Short name shown UPPERCASE on the login header; first letter fills the logo box.
     displayName: 'Rmk',
     // Shown after the static "Secure sign-in · " text on the login screen.
-    domain: 'rmk.com',
+    domain: 'rmk.ai',
   },
   enabledModules: [
     'auth',
