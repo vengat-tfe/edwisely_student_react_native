@@ -1,6 +1,14 @@
 // Test overview: stats, problem list, instructions, agree checkbox, start CTA.
-import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useQueryClient } from '@tanstack/react-query';
@@ -61,6 +69,25 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     }, [qc, id]),
   );
 
+  // Auto re-check of the device-check modal — these hooks live ABOVE the loading/empty early
+  // returns so hook order stays stable. `rechecking` guards overlapping re-checks; `recheckRef`
+  // holds the latest recheck fn (defined below, after doStart); `problemsRef` keeps the
+  // already-fetched problem set so a clean re-check enters WITHOUT re-calling getTestProblems
+  // (which would spend another attempt). The listener re-runs the gate whenever the app returns to
+  // the foreground while the modal is open — so Device Admin, granted on its Settings dialog,
+  // drops off the list on return with no "Retry check" tap.
+  const rechecking = useRef(false);
+  const recheckRef = useRef<() => void>(() => {});
+  const problemsRef = useRef<Problem[] | null>(null);
+  const preflightOpen = preflightFailures.length > 0;
+  useEffect(() => {
+    if (!preflightOpen) return;
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') recheckRef.current();
+    });
+    return () => sub.remove();
+  }, [preflightOpen]);
+
   if (isLoading) {
     return (
       <Screen scroll={false} style={styles.screen}>
@@ -94,6 +121,33 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     navigation.navigate('CodingAssessmentTest', { id: test.id });
   };
 
+  // Drop SIRI_CHECK (iOS): the library pushes it unconditionally with no way to read Siri's
+  // state, so it can never be cleared. Shared by the initial gate and the auto re-check.
+  const gateFailures = (result: { failures: PreFlightFailure[] }): PreFlightFailure[] =>
+    result.failures.filter((f) => f.code !== 'SIRI_CHECK');
+
+  // Re-run pre-flight and refresh the modal's list — Device Admin, granted on its Settings dialog,
+  // drops off automatically on return. When nothing is left, enter using the ALREADY-fetched
+  // problems (problemsRef), never a re-fetch — same outcome as tapping Retry on a clean device.
+  const recheck = async (): Promise<void> => {
+    if (rechecking.current || !problemsRef.current) return;
+    rechecking.current = true;
+    try {
+      const failures = gateFailures(await runPreFlightCheck());
+      if (failures.length === 0) {
+        setPreflightFailures([]);
+        doStart(problemsRef.current);
+      } else {
+        setPreflightFailures(failures);
+      }
+    } catch {
+      /* transient check error — leave the current list untouched */
+    } finally {
+      rechecking.current = false;
+    }
+  };
+  recheckRef.current = recheck;
+
   const handleStart = async () => {
     if (!agreed) return;
     // FIRST load of the problem set — Instructions deliberately doesn't fetch it, because
@@ -118,6 +172,9 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
       return;
     }
     setLoadingProblems(false);
+    // Keep the fetched problem set so the auto re-check (on returning from the Device Admin grant)
+    // can enter without re-calling getTestProblems, which would spend another attempt.
+    problemsRef.current = problems;
     // ⚠️ ENV: pre-flight is skipped entirely on staging (APP_ENV=staging) so QA/testing can run
     // this module on an emulator — the library's EMULATOR_DETECTED / no-secure-lock / Device
     // Admin failures otherwise block entry outright on every emulator, staging or not. Real
@@ -134,14 +191,13 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     // and release alike.
     setPreflightChecking(true);
     try {
-      const result = await runPreFlightCheck();
-      // SIRI_CHECK (iOS) is dropped — the library pushes it UNCONDITIONALLY (no API to read Siri's
-      // state), so it always "fails" and could never be cleared: the alert re-appears on every
-      // Retry even after the student has turned Siri off, and (since it's always present) the
-      // pre-flight can never pass on iOS. It's an honor-system reminder, not a verifiable gate.
-      // Mirrors the subjective pre-flight (SubjectiveScreen.collectPreflightFailures). Guided
-      // Access — the real, detectable iOS lock — still gates.
-      const failures = result.failures.filter((f) => f.code !== 'SIRI_CHECK');
+      // SIRI_CHECK (iOS) is dropped in gateFailures — the library pushes it UNCONDITIONALLY (no API
+      // to read Siri's state), so it always "fails" and could never be cleared: the alert would
+      // re-appear on every Retry even after the student turned Siri off, and (since it's always
+      // present) the pre-flight could never pass on iOS. It's an honor-system reminder, not a
+      // verifiable gate. Mirrors the subjective pre-flight. Guided Access — the real, detectable
+      // iOS lock — still gates.
+      const failures = gateFailures(await runPreFlightCheck());
       if (failures.length === 0) {
         doStart(problems);
       } else {
