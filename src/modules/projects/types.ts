@@ -7,11 +7,20 @@ export interface ProjFile {
   uri?: string;
 }
 
+export interface RubricLevel {
+  /** Faculty's level label, e.g. "Meets expectations". */
+  name: string;
+  /** Faculty's per-level descriptor text (may be empty). */
+  description: string;
+  /** 0–100 — the fraction of this criterion's points the level earns. */
+  percentage: number;
+}
 export interface RubricItem {
   id: string;
   criterion: string;
   weight: number;
-  descriptors: string[];
+  /** Performance levels, ordered L1→Ln (index-aligned with grade rubric scores). */
+  levels: RubricLevel[];
 }
 
 export type SubState = 'submitted' | 'graded';
@@ -69,6 +78,19 @@ export interface Mentor {
   source: MentorSource;
   poolId?: string;
   status?: 'pending' | 'confirmed';
+}
+
+/** A student-sourced mentor request as returned by the backend (get_nominations /
+ *  group.mentor_nominations) — the full history the student sees, each with its approval
+ *  status. Distinct from MentorLogEntry (the local, session-only change log). */
+export type MentorNominationStatus = 'pending' | 'approved' | 'rejected';
+export interface MentorNomination {
+  name: string;
+  email?: string;
+  /** Organisation — the backend stores this in `context_note`. */
+  org?: string;
+  role?: string;
+  status: MentorNominationStatus;
 }
 
 export type MentorAction = 'added' | 'changed' | 'removed';
@@ -156,6 +178,9 @@ export interface Project {
   myGroup?: Group | null;
   soloMentor?: Mentor | null;
   mentorLog?: MentorLogEntry[];
+  /** Full student-sourced nomination history (all statuses), shown under the mentor card —
+   *  from group.mentor_nominations (groups) or get_nominations (individual). */
+  mentorNominations?: MentorNomination[];
 }
 
 export interface MentorPoolItem {
