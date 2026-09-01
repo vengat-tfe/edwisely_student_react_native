@@ -350,19 +350,23 @@ export const CourseDetailScreen = (): JSX.Element => {
   // (where_u_left). The backend `unit_analysis.now` flag is intentionally NOT used — every
   // surface must agree on the same current unit (MOB_015). Null until the student opens a card.
   const nowUnitId = resumeUnitId;
-  // Study tab opens on Materials (chip is first) — unless the course has none, in which case a
-  // unit opens instead so the panel is not an empty state on arrival. Preference is the unit the
-  // student left off in (where_u_left), which is already prefetched below, falling back to the
-  // first unit when the backend has no resume point yet or names a unit outside this syllabus
-  // tree. The decision waits for the study query to settle, or the default would flip from unit
-  // back to Materials as soon as the list streams in.
+  // Which section the Study tab opens on, in strict order:
+  //   1. the unit the student left off in (where_u_left) — a student mid-course goes back to
+  //      their own unit, materials or not; it is already prefetched below, so it opens instantly,
+  //   2. Materials, once the course has any — the starting point before any unit is opened,
+  //   3. the first unit, when there are no materials either, so the panel is never an empty
+  //      state on arrival.
+  // The resume unit is only honoured when it exists in this syllabus tree: a unit outside it
+  // could not highlight its chip and would load content the panel cannot render. Step 3 waits
+  // for the study query to settle, or the default would flip from unit back to Materials as
+  // soon as the list streams in.
   const firstUnitId = sylUnits[0]?.unitId ?? null;
   const resumeUnitInSyllabus =
     resumeUnitId != null && sylUnits.some((u) => u.unitId === resumeUnitId) ? resumeUnitId : null;
+  const hasMaterials = (study?.materials?.length ?? 0) > 0;
   const studyDefaultSel: number | 'materials' =
-    !studyLoading && (study?.materials?.length ?? 0) === 0
-      ? (resumeUnitInSyllabus ?? firstUnitId ?? 'materials')
-      : 'materials';
+    resumeUnitInSyllabus ??
+    (hasMaterials || studyLoading ? 'materials' : (firstUnitId ?? 'materials'));
   // A unit also shows once the student taps a unit chip or uses "Continue where you left
   // off"/syllabus jump (which set studySel).
   const selUnitId: number | 'materials' | null = studySel ?? studyDefaultSel;
