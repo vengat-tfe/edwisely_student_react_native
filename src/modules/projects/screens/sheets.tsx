@@ -25,7 +25,7 @@ import Pdf from 'react-native-pdf';
 import { WebView } from 'react-native-webview';
 
 import { LoaderHost, Skeleton, Touchable } from '@core/components';
-import { env } from '@core/config/env';
+import { BRAND_NAME } from '@core/config/brandStrings';
 import { downloadToDevice } from '@core/utils';
 
 import { Avatar, Bar } from '../components';
@@ -34,8 +34,9 @@ import { Icon } from '../Icons';
 import { colorForName, FONTS, inkOn, PT, ST, T } from '../theme';
 
 // College label for a claimed member's affiliation — from the ACTIVE brand (not hardcoded), so a
-// non-SASTRA brand shows its own college name. `login.displayName` is the brand's short name.
-const COLLEGE = env.flavor.login.displayName;
+// non-SASTRA brand shows its own college name. BRAND_NAME is the plain brand name (any ".ai"
+// AI-branding suffix stripped) so a college label never reads "Edwisely.ai".
+const COLLEGE = BRAND_NAME;
 import type {
   Classmate,
   FacultyDir,

@@ -17,7 +17,7 @@ export const flavorConfig = defineFlavor({
   },
   login: {
     // Short name shown UPPERCASE on the login header; first letter fills the logo box.
-    displayName: 'Edwisely',
+    displayName: 'Edwisely.ai',
     // Shown after the static "Secure sign-in · " text on the login screen.
     domain: 'edwisely.ai',
   },

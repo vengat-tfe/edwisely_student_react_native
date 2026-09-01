@@ -1,5 +1,5 @@
 {
-  "appName": "RMK Nextgen",
+  "appName": "RMK NextGen",
   "slug": "rmk-student-v2",
   "scheme": "rmkstudent",
   "ios": {
@@ -10,8 +10,8 @@
   },
   "android": {
     "package": "rmk.collegestudent.edwisely.com",
-    "versionCode": 50,
-    "version": "2.0"
+    "versionCode": 51,
+    "version": "2.1"
   },
   "assets": {
     "icon": "./assets/icon.png",

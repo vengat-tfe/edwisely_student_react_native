@@ -10,8 +10,8 @@
   },
   "android": {
     "package": "alliance.collegestudent.edwisely.com",
-    "versionCode": 1,
-    "version": "2.0"
+    "versionCode": 27,
+    "version": "2.1"
   },
   "assets": {
     "icon": "./assets/icon.png",
