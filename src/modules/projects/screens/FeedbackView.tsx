@@ -82,15 +82,25 @@ export const FeedbackView = ({
             <View style={{ gap: 10 }}>
               {step.rubric.map((r) => {
                 const lvl = sub.rubricScores?.[r.id];
+                // Points this criterion is worth = its weight of the step's max marks; each
+                // level earns its percentage of that (mirrors web's "50% · 10 pts" + per-cell
+                // "4 pts / 7 pts / 10 pts").
+                const critPts = Math.round((r.weight / 100) * step.maxMarks);
                 return (
                   <View key={r.id} style={styles.card}>
                     <View style={styles.rubricHead}>
                       <Text style={styles.rubricCriterion}>{r.criterion}</Text>
-                      <Text style={styles.rubricWeight}>{r.weight}%</Text>
+                      <Text style={styles.rubricWeight}>
+                        {r.weight}% · {critPts} pts
+                      </Text>
                     </View>
                     <View style={styles.levelRow}>
-                      {r.descriptors.map((d, di) => {
+                      {r.levels.map((lv, di) => {
                         const on = di === lvl;
+                        const lvPts = Math.round((lv.percentage / 100) * critPts);
+                        // Web shows the descriptor text; fall back to the level name when a
+                        // descriptor wasn't authored, so a cell is never blank.
+                        const label = lv.description || lv.name;
                         return (
                           <View
                             key={di}
@@ -116,7 +126,10 @@ export const FeedbackView = ({
                                 },
                               ]}
                             >
-                              {d}
+                              {label}
+                            </Text>
+                            <Text style={[styles.levelPts, on ? { color: ST.success } : null]}>
+                              {lvPts} pts
                             </Text>
                           </View>
                         );
@@ -188,4 +201,16 @@ const styles = StyleSheet.create({
   },
   levelTag: { fontSize: 9, fontFamily: FONTS.monoBold, marginBottom: 2 },
   levelDesc: { fontSize: 10.5, textAlign: 'center', lineHeight: 14 },
+  // Per-level points ("4 pts") under a hairline, mirroring web's cell footer.
+  levelPts: {
+    fontSize: 9.5,
+    fontFamily: FONTS.mono,
+    color: T.mutedSoft,
+    textAlign: 'center',
+    marginTop: 6,
+    paddingTop: 5,
+    borderTopWidth: 1,
+    borderTopColor: T.lineSoft,
+    alignSelf: 'stretch',
+  },
 });
