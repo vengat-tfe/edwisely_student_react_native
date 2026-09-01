@@ -350,14 +350,18 @@ export const CourseDetailScreen = (): JSX.Element => {
   // (where_u_left). The backend `unit_analysis.now` flag is intentionally NOT used — every
   // surface must agree on the same current unit (MOB_015). Null until the student opens a card.
   const nowUnitId = resumeUnitId;
-  // Study tab opens on Materials (chip is first) — unless the course has none, in which case
-  // the first unit opens instead so the panel is not an empty state on arrival. The decision
-  // waits for the study query to settle, or the default would flip from unit back to Materials
-  // as soon as the list streams in.
+  // Study tab opens on Materials (chip is first) — unless the course has none, in which case a
+  // unit opens instead so the panel is not an empty state on arrival. Preference is the unit the
+  // student left off in (where_u_left), which is already prefetched below, falling back to the
+  // first unit when the backend has no resume point yet or names a unit outside this syllabus
+  // tree. The decision waits for the study query to settle, or the default would flip from unit
+  // back to Materials as soon as the list streams in.
   const firstUnitId = sylUnits[0]?.unitId ?? null;
+  const resumeUnitInSyllabus =
+    resumeUnitId != null && sylUnits.some((u) => u.unitId === resumeUnitId) ? resumeUnitId : null;
   const studyDefaultSel: number | 'materials' =
-    !studyLoading && (study?.materials?.length ?? 0) === 0 && firstUnitId != null
-      ? firstUnitId
+    !studyLoading && (study?.materials?.length ?? 0) === 0
+      ? (resumeUnitInSyllabus ?? firstUnitId ?? 'materials')
       : 'materials';
   // A unit also shows once the student taps a unit chip or uses "Continue where you left
   // off"/syllabus jump (which set studySel).
