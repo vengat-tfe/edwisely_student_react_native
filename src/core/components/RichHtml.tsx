@@ -22,6 +22,7 @@ import {
 } from 'react-native';
 import RenderHtml, {
   defaultSystemFonts,
+  TNodeChildrenRenderer,
   type CustomBlockRenderer,
   type MixedStyleDeclaration,
   type MixedStyleRecord,
@@ -126,6 +127,11 @@ const HtmlImage = ({ uri, maxWidth }: { uri: string; maxWidth: number }): JSX.El
 // react-native-render-html@6 still uses defaultProps internally, which RN warns about.
 // It's harmless — silence the noise so it doesn't flood LogBox (one per rendered node).
 LogBox.ignoreLogs(['Support for defaultProps will be removed']);
+
+const styles = StyleSheet.create({
+  // A table row: cells flow horizontally and stretch to a shared height (see the `tr` renderer).
+  tableRow: { flexDirection: 'row', alignItems: 'stretch' },
+});
 
 /** Font families for each role (a module passes its own; Inter has no italic file, so
  *  `italic` is typically a serif italic face — omit to fall back to skewed `fontStyle`). */
@@ -269,9 +275,22 @@ export const RichHtml = ({
       ul: { marginTop: 0, marginBottom: blockGap, paddingLeft: 20 },
       ol: { marginTop: 0, marginBottom: blockGap, paddingLeft: 20 },
       li: { marginBottom: 2 },
-      table: { borderWidth: 1, borderColor: colors.line },
-      td: { borderWidth: 1, borderColor: colors.line, padding: 6 },
-      th: { borderWidth: 1, borderColor: colors.line, padding: 6, fontFamily: fonts.bold },
+      // Tables: react-native-render-html gives table elements NO layout of their own — every
+      // <tr>/<td> defaults to a full-width block, so a multi-column table collapses into a single
+      // stacked column (the mobile "table rendering" bug). The `tr` custom renderer below lays each
+      // row's cells out horizontally; here the cells are made to share the row width equally
+      // (flexBasis:0 + flexGrow:1 = equal columns), matching the web app's N-column table. RN uses
+      // border-box, so the cell borders don't add width — no horizontal overflow.
+      table: { borderWidth: 1, borderColor: colors.line, marginTop: 0, marginBottom: blockGap },
+      td: { flexBasis: 0, flexGrow: 1, borderWidth: 1, borderColor: colors.line, padding: 6 },
+      th: {
+        flexBasis: 0,
+        flexGrow: 1,
+        borderWidth: 1,
+        borderColor: colors.line,
+        padding: 6,
+        fontFamily: fonts.bold,
+      },
     }),
     // italicStyle/baseFamily/blockGap derive from the same inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -289,6 +308,15 @@ export const RichHtml = ({
         const src = tnode.attributes?.src;
         return src ? <HtmlImage uri={src} maxWidth={effWidth} /> : null;
       },
+      // Lay a table row's cells out side-by-side. Without this each <td>/<th> renders as its own
+      // full-width block and the columns stack vertically (see the `table`/`td`/`th` note above).
+      // The cells' own equal-flex + border styling comes from tagsStyles; here we only make the row
+      // a horizontal flex container. `alignItems:'stretch'` gives every cell the row's full height.
+      tr: ({ tnode }) => (
+        <View style={styles.tableRow}>
+          <TNodeChildrenRenderer tnode={tnode} />
+        </View>
+      ),
     }),
     [effWidth],
   );

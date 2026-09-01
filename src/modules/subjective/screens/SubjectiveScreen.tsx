@@ -152,10 +152,6 @@ const hasReadPhoneState = async (): Promise<boolean> => {
   if (Platform.OS !== 'android' || !READ_PHONE_STATE) return true;
   return PermissionsAndroid.check(READ_PHONE_STATE);
 };
-const requestReadPhoneState = (): void => {
-  if (Platform.OS !== 'android' || !READ_PHONE_STATE) return;
-  void PermissionsAndroid.request(READ_PHONE_STATE);
-};
 // Per-question upload rules (PERQ_FORMATS / PERQ_MAX_FILES / PERQ_MAX_SIZE_MB) now live in
 // data/exam.ts so the instructions line and the attach UI advertise the SAME rules.
 // Two picks are the "same file" if they share a uri, or the same name + byte size
@@ -552,6 +548,9 @@ const SubjectiveFlow = ({
   const [preflightChecking, setPreflightChecking] = useState(false);
   const [preflightFailures, setPreflightFailures] = useState<PreFlightFailure[]>([]);
   const pendingModeRef = useRef<AnswerMode | null>(null);
+  // Guards overlapping device re-checks — the awaited runtime-permission grant AND the
+  // return-to-foreground listener can both fire for a single grant.
+  const rechecking = useRef(false);
   const reportTabRef = useRef(proctor.reportTabSwitch);
   reportTabRef.current = proctor.reportTabSwitch;
   // Latest telemetry-event reporter (reportProctorEvent, defined below) behind a ref, so the
@@ -681,11 +680,7 @@ const SubjectiveFlow = ({
   // grants, returns, and taps "Retry check". Everything else stays instruction-only. Mirrors the
   // objective IntroScreen. NOTE: CALL_SCREENING_ROLE_MISSING is intentionally NOT handled — the
   // call-screening role is disabled for Play/regular-use reasons, so pre-flight never raises it.
-  const grantActions: Partial<Record<string, () => void>> = {
-    DEVICE_ADMIN_OFF: requestExamAdmin, // Device Admin activation dialog
-    DND_ACCESS_MISSING: requestDndAccess, // DND / notification-policy access settings
-    PHONE_STATE_MISSING: requestReadPhoneState, // runtime phone-state permission dialog
-  };
+  // grantLabel's keys ARE the resolvable set — a code here gets a grant button (see handleGrant).
   const grantLabel: Record<string, string> = {
     DEVICE_ADMIN_OFF: 'Grant Device Admin',
     DND_ACCESS_MISSING: 'Allow Do Not Disturb access',
@@ -961,21 +956,57 @@ const SubjectiveFlow = ({
       .finally(() => setPreflightChecking(false));
   };
 
+  // Re-run the gate and refresh the modal's list so a granted requirement drops off on its own.
+  // When nothing is left, enter the test straight away (using the mode the student chose, held in
+  // pendingModeRef) — same outcome as tapping "Retry check" on a clean device.
+  const recheck = useCallback(async (): Promise<void> => {
+    if (rechecking.current) return;
+    rechecking.current = true;
+    try {
+      const failures = await collectPreflightFailures();
+      if (failures.length === 0) {
+        setPreflightFailures([]);
+        const m = pendingModeRef.current;
+        if (m) enterTest(m);
+      } else {
+        setPreflightFailures(failures);
+      }
+    } catch {
+      /* transient check error — leave the current list untouched */
+    } finally {
+      rechecking.current = false;
+    }
+    // enterTest is a stable in-render closure; collectPreflightFailures is memoized.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collectPreflightFailures]);
+
+  // Fire the OS prompt/settings for a resolvable failure, then re-check so the item disappears on
+  // its own. A RUNTIME permission dialog (phone) resolves its own promise when the student responds
+  // — await THAT (AppState may not fire for an in-task permission dialog, which is why the item
+  // used to linger). SETTINGS-based grants (DND / Device Admin) leave the app, so their re-check is
+  // driven by the AppState 'active' listener below instead.
+  const handleGrant = async (code: string): Promise<void> => {
+    if (code === 'PHONE_STATE_MISSING' && READ_PHONE_STATE) {
+      await PermissionsAndroid.request(READ_PHONE_STATE);
+      await recheck();
+    } else if (code === 'DND_ACCESS_MISSING') {
+      requestDndAccess();
+    } else if (code === 'DEVICE_ADMIN_OFF') {
+      requestExamAdmin();
+    }
+  };
+
   // Auto-refresh the pre-flight failures when the student returns to the app from device Settings
-  // (e.g. after granting Do Not Disturb access or enabling a required setting). Without this a
-  // resolved item lingers in the "Device check failed" popup — and its grant button stays — until
-  // the student manually taps "Retry check". Only active while the popup is showing; a resolved
-  // check drops out of the list, and an empty list closes the popup (its `visible` is length-gated).
+  // (e.g. after granting Do Not Disturb access or enabling Device Admin). Without this a resolved
+  // item lingers in the "Device check failed" popup — and its grant button stays — until the student
+  // manually taps "Retry check". Only active while the popup is showing.
   useEffect(() => {
     if (preflightFailures.length === 0) return undefined;
     const sub = AppState.addEventListener('change', (state) => {
-      if (state !== 'active') return;
-      void collectPreflightFailures()
-        .then(setPreflightFailures)
-        .catch(() => {});
+      if (state === 'active') void recheck();
     });
     return () => sub.remove();
-  }, [preflightFailures.length, collectPreflightFailures]);
+  }, [preflightFailures.length, recheck]);
   const goReceipt = (): void => {
     // Attempt is over — drop the pinned timer deadline AND any queued time-spent so a future
     // (re)attempt starts clean and can't inherit a stale subtraction.
@@ -1882,16 +1913,14 @@ const SubjectiveFlow = ({
                     <View style={{ flex: 1 }}>
                       <Text style={styles.pfMsg}>{f.message}</Text>
                       <Text style={styles.pfInstruction}>{f.instruction}</Text>
-                      {(() => {
-                        const grant = grantActions[f.code];
-                        return grant ? (
-                          <Touchable onPress={grant} style={styles.pfGrantBtn}>
-                            <Text style={styles.pfGrantTx}>
-                              {grantLabel[f.code] ?? 'Open settings'}
-                            </Text>
-                          </Touchable>
-                        ) : null;
-                      })()}
+                      {grantLabel[f.code] ? (
+                        <Touchable
+                          onPress={() => void handleGrant(f.code)}
+                          style={styles.pfGrantBtn}
+                        >
+                          <Text style={styles.pfGrantTx}>{grantLabel[f.code]}</Text>
+                        </Touchable>
+                      ) : null}
                     </View>
                   </View>
                 ))}

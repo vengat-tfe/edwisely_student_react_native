@@ -1,6 +1,14 @@
 // Test overview: stats, problem list, instructions, agree checkbox, start CTA.
-import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useQueryClient } from '@tanstack/react-query';
@@ -94,6 +102,24 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     }, [qc, id]),
   );
 
+  // Auto re-check of the device-check modal — these hooks live ABOVE the loading/empty early
+  // returns so hook order stays stable. `rechecking` guards overlapping re-checks; `recheckRef`
+  // holds the latest recheck fn (defined below, after collectPreflightFailures). The listener
+  // re-runs the gate whenever the app returns to the foreground while the modal is open — so a
+  // requirement granted on its Settings screen (e.g. Device Admin) drops off the list on return
+  // with no "Retry check" tap. The problem fetch stays deferred until the check clears, so this
+  // never spends an attempt on a device that still fails.
+  const rechecking = useRef(false);
+  const recheckRef = useRef<() => void>(() => {});
+  const preflightOpen = preflightFailures.length > 0;
+  useEffect(() => {
+    if (!preflightOpen) return;
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') recheckRef.current();
+    });
+    return () => sub.remove();
+  }, [preflightOpen]);
+
   if (isLoading) {
     return (
       <Screen scroll={false} style={styles.screen}>
@@ -154,20 +180,10 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     }
   };
 
-  const handleStart = async () => {
-    if (!agreed) return;
-    // ORDER MATTERS (SGC-17): the device check runs FIRST, and getTestProblems only after it
-    // passes. That call OPENS the test server-side and spends an attempt (see
-    // codingAssessmentApi.detail), so with the old order every "Retry check" tap on the
-    // proctoring popup burned another one — a student could exhaust the limit without ever
-    // reaching the editor. Nothing before this point costs an attempt, so Retry is now free.
-    const failures = await collectPreflightFailures();
-    if (failures.length > 0) {
-      setPreflightFailures(failures);
-      return;
-    }
-    // Device is clear — commit. The problem set is seeded into the detail query's cache, which
-    // is what the Test screen reads.
+  // Commit path once the device check is clear: fetch the problem set (this OPENS the test and
+  // spends an attempt, so it runs only AFTER the check passes — never on a Retry that fails) and
+  // enter. Shared by handleStart and the auto re-check below.
+  const enterAfterCheck = async (): Promise<void> => {
     setLoadingProblems(true);
     let problems: Problem[];
     try {
@@ -188,10 +204,48 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     doStart(problems);
   };
 
+  // Re-run the gate when the student returns from granting a requirement (e.g. Device Admin on its
+  // Settings dialog) while the modal is open — the resolved item drops off the list on its own, no
+  // "Retry check" tap. When nothing is left, continue straight into the exam (same as a clean
+  // handleStart — the problem fetch still happens only now, so no attempt is spent until the device
+  // is actually clear). `rechecking` guards overlapping runs (the AppState listener can re-fire).
+  const recheck = async (): Promise<void> => {
+    if (rechecking.current) return;
+    rechecking.current = true;
+    try {
+      const failures = await collectPreflightFailures();
+      if (failures.length === 0) {
+        setPreflightFailures([]);
+        await enterAfterCheck();
+      } else {
+        setPreflightFailures(failures);
+      }
+    } finally {
+      rechecking.current = false;
+    }
+  };
+  recheckRef.current = recheck;
+
+  const handleStart = async () => {
+    if (!agreed) return;
+    // ORDER MATTERS (SGC-17): the device check runs FIRST, and getTestProblems only after it
+    // passes. That call OPENS the test server-side and spends an attempt (see
+    // codingAssessmentApi.detail), so with the old order every "Retry check" tap on the
+    // proctoring popup burned another one — a student could exhaust the limit without ever
+    // reaching the editor. Nothing before this point costs an attempt, so Retry is now free.
+    const failures = await collectPreflightFailures();
+    if (failures.length > 0) {
+      setPreflightFailures(failures);
+      return;
+    }
+    await enterAfterCheck();
+  };
+
   // Device Admin is the one pre-flight failure the app can resolve directly. The library's
   // cross-platform seam fires the Android Device Admin activation dialog (no-op on iOS, where
-  // Guided Access is manual). After granting, the user taps "Retry check". Everything else is a
-  // Settings/user action → instruction-only.
+  // Guided Access is manual). After granting, returning to the app auto-re-checks (recheck, via
+  // the AppState listener) so the item clears on its own — no manual "Retry check" needed.
+  // Everything else is a Settings/user action → instruction-only.
   const handleGrantAdmin = () => {
     requestExamAdmin();
   };
