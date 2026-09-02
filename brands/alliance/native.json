@@ -10,8 +10,8 @@
   },
   "android": {
     "package": "stmary.collegestudent.edwisely.com",
-    "versionCode": 27,
-    "version": "2.1"
+    "versionCode": 28,
+    "version": "2.2"
   },
   "assets": {
     "icon": "./assets/icon.png",
