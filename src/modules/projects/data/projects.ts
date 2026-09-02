@@ -366,9 +366,21 @@ export const mentorMode = (p: Project): MentorMode | null =>
 export const mentorOf = (p: Project) =>
   isGroupP(p) ? (p.myGroup?.mentor ?? null) : (p.soloMentor ?? null);
 export const mentorLogOf = (p: Project) => (isGroupP(p) ? p.myGroup?.mentorLog : p.mentorLog) ?? [];
+/** Full student-sourced nomination history (all statuses). */
+export const mentorNominationsOf = (p: Project) => p.mentorNominations ?? [];
+/** The mentor locks the moment ANYONE in the group submits a checkpoint — matching web
+ *  ("Mentor is locked after submission"). Once locked, no add/change is offered. */
+export const mentorLocked = (p: Project): boolean =>
+  p.steps.some((s) => s.sub?.state === 'submitted' || s.sub?.state === 'graded');
 export const canSetMentor = (p: Project): boolean => {
   const md = mentorMode(p);
-  return !!md && md !== 'mapped' && prDerive(p) !== 'closed' && (isGroupP(p) ? !!p.myGroup : true);
+  return (
+    !!md &&
+    md !== 'mapped' &&
+    prDerive(p) !== 'closed' &&
+    !mentorLocked(p) &&
+    (isGroupP(p) ? !!p.myGroup : true)
+  );
 };
 export const mentorAllowed = (mode: MentorMode | null): ('pool' | 'college' | 'external')[] =>
   mode === 'pool'

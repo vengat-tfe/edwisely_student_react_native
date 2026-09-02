@@ -262,7 +262,9 @@ export const SubHeader = ({
       <Text style={styles.subTitle} numberOfLines={1}>
         {title}
       </Text>
-      <Text style={styles.subSub} numberOfLines={1}>
+      {/* Two lines so the full "Step N of M · X marks · due <date> · <time>" is visible —
+          a single line clipped the trailing time on narrow screens (PRJ_STU_027). */}
+      <Text style={styles.subSub} numberOfLines={2}>
         {sub}
       </Text>
     </View>

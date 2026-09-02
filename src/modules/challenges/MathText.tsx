@@ -42,17 +42,50 @@ const buildHtml = (
      font-family:'Inter',-apple-system,Roboto,'Segoe UI',sans-serif;word-wrap:break-word;overflow-wrap:anywhere;}
   img.fig{max-width:100%;height:auto;display:block;margin-top:8px;border-radius:8px;}
   .katex{font-size:1.02em;}
+  /* A formula wider than the screen used to clip off the right edge (the WebView doesn't scroll).
+     Display math ($$…$$) scrolls; a wide INLINE formula is shrunk to fit by fitMath() — reducing
+     the KaTeX font-size reflows it smaller in width AND height (no vertical clip) — falling back to
+     horizontal scroll below a readable floor. */
+  .katex-display{overflow-x:auto;overflow-y:hidden;padding:2px 0;}
+  .katex-fit{display:block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;}
 </style></head>
 <body>
   <div id="c"></div>
   <script>
     var TXT=${JSON.stringify(value)}, IMG=${JSON.stringify(image)};
     function post(){try{window.ReactNativeWebView.postMessage(String(document.body.scrollHeight));}catch(e){}}
+    var MIN_FIT=0.5;
+    function unwrap(k){var p=k.parentNode;if(p&&p.className==='katex-fit'){p.parentNode.insertBefore(k,p);p.parentNode.removeChild(p);}}
+    function fitMath(c){
+      try{
+        var cw=c.clientWidth; if(!cw) return;
+        Array.prototype.forEach.call(c.querySelectorAll('.katex'),function(k){
+          if(k.closest && k.closest('.katex-display')) return;
+          k.style.fontSize='';
+          var r=k.getBoundingClientRect();
+          if(r.width<=cw+1||r.width===0){ unwrap(k); return; }
+          var ratio=cw/r.width;
+          var s=Math.max(ratio,MIN_FIT);
+          var base=parseFloat((window.getComputedStyle(k).fontSize))||16;
+          k.style.fontSize=(base*s)+'px';
+          if(ratio<MIN_FIT){
+            if(!(k.parentNode&&k.parentNode.className==='katex-fit')){
+              var wrap=document.createElement('span');wrap.className='katex-fit';
+              k.parentNode.insertBefore(wrap,k);wrap.appendChild(k);
+            }
+          } else { unwrap(k); }
+        });
+      }catch(e){}
+    }
     function go(){
       var c=document.getElementById('c'); c.textContent=TXT;
       try{renderMathInElement(c,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],throwOnError:false});}catch(e){}
-      if(IMG){var im=document.createElement('img');im.className='fig';im.src=IMG;im.onload=post;im.onerror=post;c.appendChild(im);}
-      post();setTimeout(post,250);setTimeout(post,700);
+      if(IMG){var im=document.createElement('img');im.className='fig';im.src=IMG;im.onload=fp;im.onerror=fp;c.appendChild(im);}
+      function fp(){fitMath(c);post();}
+      fp();
+      if(document.fonts&&document.fonts.ready){try{document.fonts.ready.then(fp);}catch(e){}}
+      setTimeout(fp,250);setTimeout(fp,700);
+      window.addEventListener('resize',fp);
     }
     window.addEventListener('load',go);
   </script>

@@ -25,7 +25,7 @@ import Pdf from 'react-native-pdf';
 import { WebView } from 'react-native-webview';
 
 import { LoaderHost, Skeleton, Touchable } from '@core/components';
-import { env } from '@core/config/env';
+import { BRAND_NAME } from '@core/config/brandStrings';
 import { downloadToDevice } from '@core/utils';
 
 import { Avatar, Bar } from '../components';
@@ -34,8 +34,9 @@ import { Icon } from '../Icons';
 import { colorForName, FONTS, inkOn, PT, ST, T } from '../theme';
 
 // College label for a claimed member's affiliation — from the ACTIVE brand (not hardcoded), so a
-// non-SASTRA brand shows its own college name. `login.displayName` is the brand's short name.
-const COLLEGE = env.flavor.login.displayName;
+// non-SASTRA brand shows its own college name. BRAND_NAME is the plain brand name (any ".ai"
+// AI-branding suffix stripped) so a college label never reads "Edwisely.ai".
+const COLLEGE = BRAND_NAME;
 import type {
   Classmate,
   FacultyDir,
@@ -669,24 +670,45 @@ export const MentorSheet = ({
   const [tab, setTab] = useState<MentorTab>(initialTab);
   const [q, setQ] = useState('');
   const [ext, setExt] = useState({ name: '', role: '', org: '', email: '' });
-  // The sheet stays mounted between opens; reset the tab/search/external-form each time it
-  // reopens so it starts from the right tab and a clean form.
+  // Editing an existing student-sourced nomination (vs. adding a brand-new mentor). In edit
+  // mode the sheet is a single PREFILLED form — no tab switcher, no picker / "Add" list —
+  // matching web's inline nomination edit (PRJ_STU_030).
+  const editing = !!current && mode === 'student-sourced';
+  const activeTab: MentorTab = editing ? 'external' : tab;
+  // Adding a new external mentor needs name + organisation; an edit only needs a name (a
+  // nominated faculty carries no org, exactly as web leaves it blank yet still lets you Save).
+  const okExt = editing ? !!ext.name.trim() : !!ext.name.trim() && !!ext.org.trim();
+  // The sheet stays mounted between opens; reset the tab/search each time it reopens, and
+  // seed the form: prefilled from the current mentor when editing, else blank.
   useEffect(() => {
     if (visible) {
       setTab(initialTab);
       setQ('');
-      setExt({ name: '', role: '', org: '', email: '' });
+      setExt(
+        current && mode === 'student-sourced'
+          ? {
+              // Skip the 'Nominated mentor' placeholder role so the Title field starts empty
+              // (as web does) rather than echoing a synthetic label.
+              name: current.name && current.name !== 'Nominated mentor' ? current.name : '',
+              role: current.role && current.role !== 'Nominated mentor' ? current.role : '',
+              org: current.affiliation ?? '',
+              email: current.email ?? '',
+            }
+          : { name: '', role: '', org: '', email: '' },
+      );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
 
-  const title = current
-    ? 'Change mentor'
-    : mode === 'pool'
-      ? 'Claim a mentor'
-      : mode === 'student-sourced'
-        ? 'Add your mentor'
-        : 'Add a mentor';
+  const title = editing
+    ? 'Edit mentor'
+    : current
+      ? 'Change mentor'
+      : mode === 'pool'
+        ? 'Claim a mentor'
+        : mode === 'student-sourced'
+          ? 'Add your mentor'
+          : 'Add a mentor';
   const choose = (m: Mentor | null): void => {
     onChoose(m);
     onClose();
@@ -734,7 +756,7 @@ export const MentorSheet = ({
             ) : null}
           </View>
         ) : null}
-        {tabs.length > 1 ? (
+        {tabs.length > 1 && !editing ? (
           <View style={styles.tabRow}>
             {tabs.map(([k, l]) => {
               const on = tab === k;
@@ -764,7 +786,7 @@ export const MentorSheet = ({
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
       >
-        {tab === 'pool'
+        {activeTab === 'pool'
           ? pool.map((m) => {
               const rem = m.capacity - m.taken;
               const cur = current?.poolId === m.id;
@@ -826,7 +848,7 @@ export const MentorSheet = ({
             })
           : null}
 
-        {tab === 'college' ? (
+        {activeTab === 'college' ? (
           <>
             <View style={styles.searchBoxAlt}>
               <Icon.search size={15} color={T.muted} />
@@ -879,10 +901,12 @@ export const MentorSheet = ({
           </>
         ) : null}
 
-        {tab === 'external' ? (
+        {activeTab === 'external' ? (
           <>
             <Text style={styles.extHint}>
-              Add an external mentor — industry or another institution. {project.from} reviews them.
+              {editing
+                ? `Edit your mentor request. ${project.from} reviews it.`
+                : `Add an external mentor — industry or another institution. ${project.from} reviews them.`}
             </Text>
             {(
               [
@@ -907,11 +931,10 @@ export const MentorSheet = ({
               </View>
             ))}
             <Touchable
-              accessibilityLabel="Add external mentor"
-              disabled={!ext.name.trim() || !ext.org.trim()}
+              accessibilityLabel={editing ? 'Save mentor' : 'Add external mentor'}
+              disabled={!okExt}
               onPress={() =>
-                ext.name.trim() &&
-                ext.org.trim() &&
+                okExt &&
                 choose({
                   name: ext.name.trim(),
                   role: ext.role.trim() || 'External mentor',
@@ -920,13 +943,16 @@ export const MentorSheet = ({
                   source: 'external',
                 })
               }
-              style={[
-                styles.solidBtn,
-                { marginTop: 2, opacity: ext.name.trim() && ext.org.trim() ? 1 : 0.45 },
-              ]}
+              style={[styles.solidBtn, { marginTop: 2, opacity: okExt ? 1 : 0.45 }]}
             >
-              <Icon.plus size={15} color={inkOn(PT.solid)} />
-              <Text style={styles.solidText}>Add external mentor</Text>
+              {editing ? (
+                <Icon.check size={15} color={inkOn(PT.solid)} />
+              ) : (
+                <Icon.plus size={15} color={inkOn(PT.solid)} />
+              )}
+              <Text style={styles.solidText}>
+                {editing ? 'Save changes' : 'Add external mentor'}
+              </Text>
             </Touchable>
           </>
         ) : null}

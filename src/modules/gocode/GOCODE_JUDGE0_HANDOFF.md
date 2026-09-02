@@ -26,6 +26,15 @@ of those builds goes out against prod Flask before `master_production` gets the 
 live yet (submissions are still flowing through Sphere Engine as of 2026-08-19 04:47), but the
 merge is already sitting on the branch. Backend to prod first, frontend second.
 
+> **UPDATE 2026-09-01 — the frontend gate has been REMOVED.** The React-Native app used to
+> self-gate this with `JUDGE0_EXECUTION = env.appEnv !== 'production'` (staging → judge0, prod →
+> Sphere) in `hooks/useGoCode.ts`. That constant is now deleted and `useSubmitQuestion` calls
+> `runCodeAndAwaitResult` **unconditionally in every environment, prod included**. There is no
+> longer any client-side fallback to Sphere. **This makes backend-first ordering mandatory, not
+> advisory:** the Flask judge0 blueprint MUST be live on `master_production` before (or with) this
+> build reaches prod, or every GoCode Run/Submit 404s with no safety net. The rollback is now a
+> code revert (restore the gate / call `gocodeApi.submitQuestion`), not a config flip.
+
 ---
 
 ## 1. Why execution moved out of the lambda
@@ -182,9 +191,12 @@ text (`_strip_harness_noise`).
 
 ## 5. Behavioural deltas to expect
 
-1. **Mobile is still on Sphere Engine.** The lambda's `/submitGoCodeQuestion` route is
-   unchanged, and `getGoCodeDashboard` → `getMobileGoCodeDashboard` shows there is a mobile
-   consumer. If mobile should move too, it needs to call the Flask endpoint — say the word.
+1. **This React-Native app moved to judge0 (2026-09-01).** `useSubmitQuestion` now calls the Flask
+   `/goCode/judge0/submitCode` path in every environment — the `env.appEnv !== 'production'` gate
+   was removed (see §0 UPDATE). The lambda's `/submitGoCodeQuestion` (Sphere) route is unchanged and
+   kept as the code-revert rollback. NOTE: if a SEPARATE native-mobile consumer exists
+   (`getGoCodeDashboard` → `getMobileGoCodeDashboard`), that one may still be on Sphere — this note
+   only covers this repo's frontend.
 2. **Runtime / memory are now per-submission, not per-test-case.** Judge0's `tc_results`
    carry no timing (`core/output_parser.py: TCResult`); the webhook payload carries
    `time_taken_s` / `memory_kb` for the run as a whole. Stored as ms and MB, which is what
@@ -245,8 +257,13 @@ appears after ~90 s, the push is missing and the HTTP fallback is carrying it.
 
 ## 7. Open items
 
-- Flask blueprint not merged to `master_production` → **prod GoCode still on Sphere Engine**.
-- Mobile still calls the lambda's Sphere Engine route.
+- **Backend is now the ONLY gate.** The frontend gate was removed on 2026-09-01 (see the UPDATE
+  in §0): the app calls judge0 unconditionally in every environment. So the Flask blueprint MUST be
+  live on `master_production` before this build ships to prod — there is no longer a client-side
+  fallback to Sphere. Confirm `/goCode/judge0/*` responds on prod Flask before releasing.
+- ~~Mobile still calls the lambda's Sphere Engine route.~~ **No longer true** — `useSubmitQuestion`
+  now calls `runCodeAndAwaitResult` (judge0) in all envs. The lambda's `/submitGoCodeQuestion`
+  (Sphere) is untouched and remains the manual rollback via a frontend code revert.
 - No staleness cutoff for a GoCode submission stuck in `executing = 1`.
 - Prod-scale judge0 load never exercised for GoCode (staging run was 50 submissions).
 - Docstrings in `api/views/gocode_judge0.py` (~line 9) and `api/core/realtime.py` (~line 11) still

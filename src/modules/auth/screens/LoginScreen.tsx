@@ -15,6 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
 import { appConfig } from '@core/config/appConfig';
+import { AI_BRAND, AI_ENABLED, BRAND_LETTER, BRAND_NAME } from '@core/config/brandStrings';
 import { env } from '@core/config/env';
 import { ensureOnline, secondsUntilIST, showAlert, showToast } from '@core/utils';
 
@@ -78,11 +79,8 @@ export const LoginScreen = (): JSX.Element => {
   const fakeLogin = useFakeLogin();
 
   const brand = env.flavor.login;
-  // Brand name from flavor; the ".ai" suffix is rendered statically in the UI.
-  // Strip a trailing ".ai" in the flavor value so it never doubles up.
-  const baseName = brand.displayName.replace(/\.ai$/i, '');
-  const appName = baseName.toUpperCase();
-  const logoLetter = baseName.charAt(0).toUpperCase();
+  // Brand lockup is data-driven (@core/config/brandStrings): the ".ai" suffix shows
+  // only when the brand opted in via its display name (AI_ENABLED).
 
   const [mode, setMode] = useState<Mode>('password');
   const [resetCtx, setResetCtx] = useState<ResetCtx | null>(null);
@@ -421,12 +419,13 @@ export const LoginScreen = (): JSX.Element => {
             <HeroBg width={heroSize.w} height={heroSize.h} />
             <View style={styles.heroTopRow}>
               <View style={styles.logoBox}>
-                <Text style={styles.logoLetter}>{logoLetter}</Text>
+                <Text style={styles.logoLetter}>{BRAND_LETTER}</Text>
               </View>
               <View>
                 <Text style={styles.appName}>
-                  {appName}
-                  <Text style={styles.appNameSuffix}>.ai</Text>
+                  {/* AI brands: UPPERCASE base + ".ai" (EDWISELY.ai). Plain brands: natural name (Rmk). */}
+                  {AI_ENABLED ? AI_BRAND : BRAND_NAME}
+                  {AI_ENABLED ? <Text style={styles.appNameSuffix}>.ai</Text> : null}
                 </Text>
                 <Text style={styles.poweredBy}>Powered by Edwisely</Text>
               </View>

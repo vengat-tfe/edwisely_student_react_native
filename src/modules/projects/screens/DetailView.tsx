@@ -10,7 +10,9 @@ import {
   canSetMentor,
   isGroupP,
   MENTOR_SCOPE,
+  mentorLocked,
   mentorMode,
+  mentorNominationsOf,
   mentorOf,
   prBufferScopeNote,
   prDerive,
@@ -26,7 +28,15 @@ import {
 } from '../data/projects';
 import { Icon } from '../Icons';
 import { colorForName, FONTS, inkOn, ORANGE, PT, ST, T } from '../theme';
-import type { MentorLogEntry, Project } from '../types';
+import type { MentorLogEntry, MentorNominationStatus, Project } from '../types';
+
+/** Status pill styling for the nomination-history rows (mirrors web's Pending/Approved/
+ *  Rejected badges). */
+const NOM_META: Record<MentorNominationStatus, { l: string; c: string; s: string }> = {
+  pending: { l: 'Pending', c: ST.warning, s: ST.warningSoft },
+  approved: { l: 'Approved', c: ST.success, s: ST.successSoft },
+  rejected: { l: 'Rejected', c: ST.danger, s: ST.dangerSoft },
+};
 
 /** Step-card disclosure chevron that rotates 180° between collapsed/expanded. */
 const AnimatedChevron = ({ open }: { open: boolean }): JSX.Element => {
@@ -74,6 +84,10 @@ const MentorBlock = ({
   const m = mentorOf(p);
   const can = canSetMentor(p);
   const md = mentorMode(p);
+  // Once anyone in the group submits a checkpoint the mentor locks (no add/change) — the
+  // student can still see the full nomination history below (matches web).
+  const locked = mentorLocked(p);
+  const noms = mentorNominationsOf(p);
   const scope = md ? MENTOR_SCOPE[md] : null;
   const srcTone = m && m.source === 'external' ? ORANGE : PT;
   const pending = m?.status === 'pending';
@@ -156,11 +170,51 @@ const MentorBlock = ({
         <Text style={styles.mentorMuted}>
           Your faculty hasn’t assigned a mentor for your group yet.
         </Text>
-      ) : (
+      ) : locked ? null : (
         <Text style={styles.mentorMuted}>
           No mentor assigned. Contact {p.from} if your project needs one.
         </Text>
       )}
+
+      {/* Locked after the first submission — no add/change offered (matches web). */}
+      {locked && md !== 'mapped' ? (
+        <View style={styles.mentorNoteRow}>
+          <Icon.shield size={12} color={T.mutedSoft} style={{ marginTop: 1 }} />
+          <Text style={styles.mentorNote}>
+            Mentor is locked after submission — no changes possible.
+          </Text>
+        </View>
+      ) : null}
+
+      {/* Nomination history — every request the group made, with its approval status. */}
+      {noms.length > 0 ? (
+        <View style={styles.nomHistory}>
+          <Eyebrow style={{ marginBottom: 8 }}>Nomination history · {noms.length}</Eyebrow>
+          {noms.map((n, i) => {
+            const nm = NOM_META[n.status];
+            return (
+              <View key={i} style={[styles.nomRow, i ? styles.nomDivider : null]}>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.nomName} numberOfLines={1}>
+                    {n.name}
+                    {n.email ? <Text style={styles.nomEmail}>{`   ${n.email}`}</Text> : null}
+                  </Text>
+                  {/* Only render meta when role/org actually exist — never the literal
+                      "undefined · undefined" the web shows for an empty nomination. */}
+                  {n.role || n.org ? (
+                    <Text style={styles.nomMeta} numberOfLines={1}>
+                      {[n.role, n.org].filter(Boolean).join(' · ')}
+                    </Text>
+                  ) : null}
+                </View>
+                <View style={[styles.nomPill, { backgroundColor: nm.s }]}>
+                  <Text style={[styles.nomPillText, { color: nm.c }]}>{nm.l}</Text>
+                </View>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
 
       {md === 'mapped' ? (
         <View style={styles.mentorNoteRow}>
@@ -448,7 +502,12 @@ export const DetailView = ({
 
                   {isOpen ? (
                     <View style={styles.stepBody}>
-                      <ClampText text={s.description} lines={3} style={styles.stepDesc} />
+                      {/* Only render the description when there is one — an empty
+                          description otherwise painted a blank line, leaving a gap between
+                          the header meta and the due row. */}
+                      {s.description.trim() ? (
+                        <ClampText text={s.description} lines={3} style={styles.stepDesc} />
+                      ) : null}
                       <View style={styles.stepInfoRow}>
                         <View style={styles.row1}>
                           <Icon.clock size={12} color={late ? ST.danger : T.mutedSoft} />
@@ -475,6 +534,21 @@ export const DetailView = ({
                           </Text>
                         </View>
                       </View>
+
+                      {/* Rubric criteria the step is graded on — shown as chips (criterion ·
+                          weight%), matching web. The data is already on s.rubric from the
+                          checkpoint payload; the detail card just wasn't rendering it. */}
+                      {s.rubric.length > 0 ? (
+                        <View style={styles.stepRubricRow}>
+                          {s.rubric.map((r) => (
+                            <View key={r.id} style={styles.stepRubricChip}>
+                              <Text style={styles.stepRubricChipText}>
+                                {r.criterion} · {r.weight}%
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+                      ) : null}
 
                       {avail === 'graded' ? (
                         <View style={styles.gradedBox}>
@@ -622,7 +696,11 @@ const GroupSection = ({
                 <Text style={styles.rosterName} numberOfLines={2}>
                   {m.name}
                 </Text>
-                {m.lead ? <Text style={styles.rosterRole}>Group creator</Text> : null}
+                {/* The invitation payload only says WHO invited you (invited_by), not who
+                    created the group — so this row is the inviter, who may not be the
+                    creator. Label it accurately as the inviter, not "Group creator"
+                    (the real creator shows once you accept and the group loads). ISS_003. */}
+                {m.lead ? <Text style={styles.rosterRole}>Invited you</Text> : null}
                 {m.pending ? <Text style={styles.rosterRole}>Invite pending</Text> : null}
               </View>
             </View>
@@ -706,7 +784,11 @@ const GroupSection = ({
     const iAmCreator = g.members.some((m) => m.you && m.role === 'Creator');
     const confirmedCount = g.members.filter((m) => !m.pending).length;
     const canLeave = !iAmCreator || confirmedCount > 1;
-    const showMentor = !!mentorOf(p) || canSetMentor(p) || mentorMode(p) === 'mapped';
+    const showMentor =
+      !!mentorOf(p) ||
+      canSetMentor(p) ||
+      mentorMode(p) === 'mapped' ||
+      mentorNominationsOf(p).length > 0;
     return (
       <View style={styles.card}>
         <View style={styles.groupHead}>
@@ -1007,6 +1089,20 @@ const styles = StyleSheet.create({
   mentorMuted: { fontSize: 12, color: T.muted },
   mentorNoteRow: { flexDirection: 'row', gap: 6, marginTop: 9 },
   mentorNote: { flex: 1, fontSize: 11, color: T.mutedSoft, lineHeight: 17 },
+  // nomination history (student-sourced): every request + its approval status
+  nomHistory: { marginTop: 12 },
+  nomRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9 },
+  nomDivider: { borderTopWidth: 1, borderTopColor: T.lineSoft },
+  nomName: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: T.ink },
+  nomEmail: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
+  nomMeta: { fontSize: 10.5, color: T.mutedSoft, marginTop: 2 },
+  nomPill: { flexShrink: 0, paddingVertical: 3, paddingHorizontal: 9, borderRadius: 999 },
+  nomPillText: {
+    fontSize: 9.5,
+    fontFamily: FONTS.monoBold,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
   // group
   inviteHead: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 7 },
   inviteIcon: {
@@ -1228,6 +1324,17 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.mono,
     color: T.mutedSoft,
   },
+  // Rubric criteria chips ("Cr 1 · 50%") on the step card — mirrors web.
+  stepRubricRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 11 },
+  stepRubricChip: {
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surfaceAlt,
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+  },
+  stepRubricChipText: { fontSize: 11, fontFamily: FONTS.mono, color: T.muted },
   gradedBox: {
     flexDirection: 'row',
     alignItems: 'center',

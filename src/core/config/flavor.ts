@@ -35,8 +35,11 @@ export interface FeatureFlags {
 
 /** Per-brand login-screen display config (set when authoring a brand). */
 export interface LoginBranding {
-  /** Short app name shown UPPERCASE on the login header; its first letter fills
-   *  the logo box. NOT the native app name — purely the login display label. */
+  /** Brand display name driving all product / AI branding. A trailing ".ai"
+   *  (case-insensitive) opts the brand INTO AI branding (AI labels + a ".ai" logo,
+   *  e.g. 'Edwisely.ai'); a plain name (e.g. 'Rmk', 'SAIL') turns it off. This is
+   *  the single data toggle — derived strings live in @core/config/brandStrings.
+   *  NOT the native app name — purely the display label. */
   displayName: string;
   /** Domain shown after the static "Secure sign-in · " text (e.g. 'edwisely.com'). */
   domain: string;
