@@ -333,6 +333,7 @@ export interface HintTier {
 // ── Navigation ──────────────────────────────────────────────────────
 export type GoCodeStackParamList = {
   GoCodeHome: undefined;
+  GoCodeExplore: undefined;
   TrackDetail: {
     categoryLevelId: number;
     categoryName?: string;
