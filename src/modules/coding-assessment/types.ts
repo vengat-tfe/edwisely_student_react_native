@@ -144,6 +144,14 @@ export interface CodingTest extends CodingTestItem {
   alreadyStarted?: boolean; // true when getTestDetails returns "Student has already started this test!"
   remainingTimeSecs?: number; // from getTestDetails `remaining_time_seconds` — actual time left when resuming
   proctoringConfig?: ProctoringConfig;
+  /** getTestDetails' `proctoring_enabled` — false ⇒ this test is not proctored and no
+   *  recordProctorAction call is made for it. Defaults to true when the field is absent. */
+  proctoringEnabled: boolean;
+  /** getTestDetails' `proctoring_events` catalog, mapped event_code → id. The REQUIRED
+   *  `proctor_event_id` of every recordProctorAction call is resolved from here at runtime —
+   *  ids are seeded per environment, so they are never hardcoded. `{}` when the test sends no
+   *  catalog, which simply means nothing is reportable. */
+  proctorEventIds: Record<string, number>;
 }
 
 export type CodingAssessmentStackParamList = {

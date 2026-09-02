@@ -49,8 +49,16 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { Icon } from '../components/icons';
 import { codingAssessmentKeys, useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
+import { useCodingProctor, type ProctorReporter } from '../hooks/useCodingProctor';
 import {
   JUDGE0_LANGUAGES,
+  PROCTOR_AUTO_SUBMIT,
+  PROCTOR_FULLSCREEN_ENTERED,
+  PROCTOR_FULLSCREEN_EXITED,
+  PROCTOR_MONITORING_STARTED,
+  PROCTOR_WINDOW_BLURRED,
+  PROCTOR_WINDOW_FOCUSED,
+  VIOLATION_PROCTOR,
   codingAssessmentApi,
   mapSubmitResult,
   type TestSubmissionType,
@@ -122,6 +130,9 @@ interface ExamBannerProps {
   // (e.g. an open-book test disables tab-switch detection entirely).
   disableTabSwitch?: boolean;
   disableCopyPaste?: boolean;
+  /** recordProctorAction reporter (see useCodingProctor). Every SDK violation is logged
+   *  through it — not just the banner-worthy ones. */
+  report: ProctorReporter;
 }
 
 const ExamBanner = ({
@@ -130,6 +141,7 @@ const ExamBanner = ({
   getTimeSpent,
   disableTabSwitch,
   disableCopyPaste,
+  report,
 }: ExamBannerProps) => {
   const { violations } = useExamSession();
   const [message, setMessage] = useState('');
@@ -171,16 +183,23 @@ const ExamBanner = ({
     if (latest.id === lastViolId.current) return;
     const isTabSwitch = TAB_SWITCH_VIOLATIONS.has(latest.type);
     const isCopyPaste = COPY_PASTE_VIOLATIONS.has(latest.type);
-    if (!isTabSwitch && !isCopyPaste && !ALWAYS_WATCHED_VIOLATIONS.has(latest.type)) return;
     if (isTabSwitch && disableTabSwitch) return;
     if (isCopyPaste && disableCopyPaste) return;
-    // Kiosk pin-prompt grace: don't track the self-inflicted APP_BACKGROUNDED as a tab switch.
-    if (isTabSwitch && !armed.current) {
-      lastViolId.current = latest.id;
-      return;
-    }
-
     lastViolId.current = latest.id;
+    // Kiosk pin-prompt grace: don't treat the self-inflicted APP_BACKGROUNDED as a tab switch.
+    if (isTabSwitch && !armed.current) return;
+
+    // recordProctorAction — logged for EVERY violation the SDK raises, mapped onto the
+    // backend's proctoring_events catalog, not only the three families the banner watches. An
+    // external display or a screen-mirror attempt is exactly what faculty need in the log, and
+    // it used to be dropped here because it has no banner message. `null` in the map means the
+    // event is reported elsewhere (the away family → the screen's own AppState listener).
+    const proctorReport = VIOLATION_PROCTOR[latest.type];
+    if (proctorReport) report(proctorReport);
+
+    // Everything below is the on-screen warning + activity tracking, which stay scoped to the
+    // violations this test is actually configured to police.
+    if (!isTabSwitch && !isCopyPaste && !ALWAYS_WATCHED_VIOLATIONS.has(latest.type)) return;
     setMessage(VIOLATION_MESSAGES[latest.type] ?? 'Warning: Violation detected.');
 
     // API 3: fire-and-forget activity tracking — tab switch / exited test
@@ -204,7 +223,16 @@ const ExamBanner = ({
         useNativeDriver: true,
       }).start();
     }, 4000);
-  }, [violations, slideY, testId, problemId, getTimeSpent, disableTabSwitch, disableCopyPaste]);
+  }, [
+    violations,
+    slideY,
+    testId,
+    problemId,
+    getTimeSpent,
+    disableTabSwitch,
+    disableCopyPaste,
+    report,
+  ]);
 
   return (
     <Animated.View
@@ -1133,6 +1161,95 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     };
   }, [dispatch]);
 
+  // ── Proctoring event log (recordProctorAction) ────────────────────────────────────────────
+  // Parity with the web app: every proctoring event is POSTed as { test_id, action,
+  // proctor_event_id }, with the id resolved from THIS test's getTestDetails
+  // `proctoring_events` catalog by event_code (never hardcoded — the ids are seeded per
+  // environment). SDK violations are reported by ExamBanner via this same reporter; the
+  // lifecycle events below are the ones only the screen can see.
+  const reportProctor = useCodingProctor(
+    session?.numericTestId,
+    test?.proctorEventIds,
+    test?.proctoringEnabled,
+  );
+
+  // A test whose proctoring_config turns tab-switch detection off (open book) is not monitored
+  // for leaving — so the window/fullscreen pair isn't logged either.
+  const tabMonitored = !test?.proctoringConfig?.disableTabSwitch;
+  // "Full screen" on mobile is the kiosk lock (screen pinning / Guided Access) — it's what
+  // actually holds the student in the app, so it's the only thing that can honestly be
+  // reported as fullscreenEntered/Exited. A test that doesn't lock the app never reports them.
+  const fullscreenLocked = !!test?.proctoringConfig?.lockTab;
+
+  // monitoringStarted — once per attempt, as soon as the catalog is known. This is the event
+  // the faculty monitor uses to mark the student as being watched, so it must not wait for a
+  // violation.
+  const monitoringReported = useRef(false);
+  useEffect(() => {
+    if (monitoringReported.current) return;
+    if (!session?.numericTestId || !test?.proctorEventIds) return;
+    monitoringReported.current = true;
+    reportProctor(PROCTOR_MONITORING_STARTED, { throttle: false });
+    if (fullscreenLocked) reportProctor(PROCTOR_FULLSCREEN_ENTERED, { throttle: false });
+  }, [session?.numericTestId, test?.proctorEventIds, fullscreenLocked, reportProctor]);
+
+  // windowBlurred / windowFocused — the mobile equivalent of the web's focus events, and the
+  // reason the away-family violations map to `null` in VIOLATION_PROCTOR: the SDK raises
+  // APP_BACKGROUNDED on the way out but nothing on the way back, whereas AppState sees both
+  // edges. Deduped to ONE pair per away-period by `awayRef` (hence `throttle: false` — it is
+  // already exact, and a genuine second tab-switch inside the throttle window must still be
+  // logged).
+  //
+  // ⚠️ PLATFORM: Android's kiosk raises the system "Screen pinning → Got it" prompt on entry AND
+  // on every return after the student unpinned — each briefly backgrounds the app, a
+  // self-inflicted blur. Same grace window ExamBanner uses for the same reason; iOS has no such
+  // prompt, so it's armed from the start.
+  const awayRef = useRef(false);
+  const proctorArmed = useRef(Platform.OS !== 'android');
+  useEffect(() => {
+    if (!tabMonitored) return;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    const disarm = (ms: number): void => {
+      if (Platform.OS !== 'android') return;
+      proctorArmed.current = false;
+      if (graceTimer) clearTimeout(graceTimer);
+      graceTimer = setTimeout(() => {
+        proctorArmed.current = true;
+      }, ms);
+    };
+    disarm(3000); // initial kiosk-engage pin prompt
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        disarm(2500); // return re-pin prompt
+        if (!awayRef.current) return;
+        awayRef.current = false;
+        reportProctor(PROCTOR_WINDOW_FOCUSED, { throttle: false });
+        // Throttled, unlike the window pair: KIOSK_DISABLED can report the same fullscreen
+        // transition a moment earlier, and one log line per transition is what faculty want.
+        if (fullscreenLocked) reportProctor(PROCTOR_FULLSCREEN_ENTERED);
+        return;
+      }
+      // 'inactive' is iOS-only and transient (control centre, an incoming-call banner) — only a
+      // real 'background' counts as leaving.
+      if (state !== 'background') return;
+      if (!proctorArmed.current || awayRef.current) return;
+      awayRef.current = true;
+      reportProctor(PROCTOR_WINDOW_BLURRED, { throttle: false });
+      if (fullscreenLocked) reportProctor(PROCTOR_FULLSCREEN_EXITED);
+    });
+    return () => {
+      sub.remove();
+      if (graceTimer) clearTimeout(graceTimer);
+    };
+  }, [tabMonitored, fullscreenLocked, reportProctor]);
+
+  // Leaving the test screen releases the kiosk — the closing half of the fullscreen pair,
+  // whichever exit path got us here (submit / leave / auto-submit / faculty end).
+  useEffect(() => {
+    if (!fullscreenLocked) return;
+    return () => reportProctor(PROCTOR_FULLSCREEN_EXITED, { throttle: false });
+  }, [fullscreenLocked, reportProctor]);
+
   // ── Prior submissions (SGC-16 / SGC-27) ───────────────────────────────────────────────────
   // Fetched for EVERY problem as soon as the test screen opens, not just the one being viewed.
   // Two things depend on it, and both are wrong until the fetch lands:
@@ -1246,6 +1363,8 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   useEffect(() => {
     if (session?.autoSubmitted) {
       if (timerRef.current) clearInterval(timerRef.current);
+      // The attempt ended itself — logged before we navigate away, same as the web.
+      reportProctor(PROCTOR_AUTO_SUBMIT, { throttle: false });
       codingAssessmentApi
         .updateTestSubmissionType(session.numericTestId, 'timeout_submission')
         .catch(() => {});
@@ -1255,7 +1374,14 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         totalCount: session.results.length,
       });
     }
-  }, [session?.autoSubmitted, session?.numericTestId, session?.results, navigation, id]);
+  }, [
+    session?.autoSubmitted,
+    session?.numericTestId,
+    session?.results,
+    navigation,
+    id,
+    reportProctor,
+  ]);
 
   // ── Faculty control events over Centrifugo (receive-only — every write still
   // goes through REST; see HANDOFF_CODING_REALTIME.md + REALTIME.md) ───────────
@@ -1275,6 +1401,9 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   const forceFacultyEnd = useCallback(
     (message: string, submissionType: TestSubmissionType, variant: FacultyEndedVariant) => {
       if (timerRef.current) clearInterval(timerRef.current);
+      // Faculty ended/force-submitted the attempt — the student didn't submit it, so it goes
+      // into the proctor log as an automatic submission, like the timer path above.
+      reportProctor(PROCTOR_AUTO_SUBMIT, { throttle: false });
       showToast(message);
       codingAssessmentApi
         .updateTestSubmissionType(session?.numericTestId ?? 0, submissionType)
@@ -1286,7 +1415,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         endedByFaculty: variant,
       });
     },
-    [session?.numericTestId, session?.results, navigation, id],
+    [session?.numericTestId, session?.results, navigation, id, reportProctor],
   );
 
   // TEST channel (scope 'activity') — a room every student in the test shares. Also
@@ -1799,6 +1928,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
           getTimeSpent={getTimeSpent}
           disableTabSwitch={test.proctoringConfig?.disableTabSwitch}
           disableCopyPaste={test.proctoringConfig?.disableCopyPaste}
+          report={reportProctor}
         />
         {/* Exam top bar */}
         <View style={testStyles.examTop}>

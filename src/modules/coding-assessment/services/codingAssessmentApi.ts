@@ -1,3 +1,5 @@
+import type { ViolationType } from 'react-native-exam-guard';
+
 import { api } from '@core/api';
 
 import type {
@@ -106,7 +108,161 @@ interface TestDetailsData {
     tab_switch_threshold: number;
     webcam_snapshots: number | boolean;
   };
+  /** 0/false ⇒ this test isn't proctored at all, so nothing is reported (the catalog is still
+   *  sent). Absent on older responses — treated as enabled, since a proctored test that
+   *  predates the field must keep logging. */
+  proctoring_enabled?: number | boolean;
+  /** Canonical proctoring event catalog — `recordProctorAction`'s REQUIRED `proctor_event_id`
+   *  is resolved from this by `event_code` at RUNTIME. Never hardcode an id: the seed values
+   *  differ per environment (staging's `monitoringStarted` is 20 — production's need not be). */
+  proctoring_events?: { id: number; event_code: string; severity?: string; description?: string }[];
 }
+
+// ─── Proctoring event log (recordProctorAction) ──────────────────────────────
+// Same contract the web app uses: POST test_id + action + proctor_event_id, one call per
+// event. `action` is a free string server-side; `proctor_event_id` is what actually links the
+// row to the catalog, so the two must agree (see PROCTOR_* below, where each pairs its own code).
+
+/** The `proctoring_events` catalog codes. Identical union to the objective module's — it's the
+ *  same backend catalog, seeded per test, not a coding-specific list. */
+export type CodingProctorEventCode =
+  | 'fullscreenEntered'
+  | 'fullscreenExited'
+  | 'tabHidden'
+  | 'tabVisible'
+  | 'windowFocused'
+  | 'windowBlurred'
+  | 'navigationAttempted'
+  | 'copyAttempted'
+  | 'pasteAttempted'
+  | 'cutAttempted'
+  | 'rightClickAttempted'
+  | 'networkDisconnected'
+  | 'networkReconnected'
+  | 'sessionExpired'
+  | 'keyboardShortcutBlocked'
+  | 'screenCaptureAttempted'
+  | 'multiMonitorDetected'
+  | 'autoSubmitTriggered'
+  | 'warningIssued'
+  | 'monitoringStarted'
+  | 'windowResized'
+  /** MOBILE-ONLY (id 23; there is no id 22 in the observed catalog). Seeded for the app: the
+   *  student dropped the device lockdown mid-test. Named after iOS Guided Access, but it is
+   *  equally the code for Android's screen-pinning being switched off — the SDK raises one
+   *  KIOSK_DISABLED for both. */
+  | 'guidedAccessExited';
+
+/** `action` sent to recordProctorAction — the catalog code itself, matching what the web sends
+ *  (`action: "windowBlurred"`, `action: "monitoringStarted"`, …). */
+export type CodingProctorAction = CodingProctorEventCode;
+
+/** One reportable event: the `action` string plus the `event_code` its REQUIRED
+ *  proctor_event_id is resolved from (at runtime, via the details catalog). */
+export interface CodingProctorReport {
+  action: CodingProctorAction;
+  eventCode: CodingProctorEventCode;
+  /**
+   * `'once'` — a PERSISTENT device STATE, not a discrete action: no secure lock screen, a VPN
+   * up, developer options on, an external display plugged in. The SDK re-raises these on every
+   * poll for as long as the condition holds, so a time-window throttle doesn't collapse them —
+   * it just spaces the same fact out across the whole test (which is exactly what happened:
+   * `DEVICE_NOT_SECURE` logged itself again and again). Reported once per attempt instead; the
+   * condition either held or it didn't, and repeats tell faculty nothing new.
+   */
+  dedupe?: 'once';
+}
+
+const report = (code: CodingProctorEventCode): CodingProctorReport => ({
+  action: code,
+  eventCode: code,
+});
+
+/** A persistent-state variant of `report` — see CodingProctorReport.dedupe. */
+const stateReport = (code: CodingProctorEventCode): CodingProctorReport => ({
+  action: code,
+  eventCode: code,
+  dedupe: 'once',
+});
+
+/** The catalog has no code for the device-integrity family (VPN, USB debug, app cloner, AI
+ *  apps, overlays…), so they land as the generic `warningIssued` — the specific violation is
+ *  still visible in the log's `action`… which is why THIS one keeps its own action string.
+ *
+ *  All of them are polled device STATE, hence `dedupe: 'once'`. The reporter keys that on
+ *  action + event_code, so a VPN warning still can't be swallowed by an earlier USB-debug one
+ *  just because both are filed under `warningIssued`. */
+const warn = (action: string): CodingProctorReport => ({
+  action: action as CodingProctorAction,
+  eventCode: 'warningIssued',
+  dedupe: 'once',
+});
+
+/**
+ * exam-guard violation → recordProctorAction report, or `null` for events reported elsewhere.
+ *
+ * ⚠️ The APP_BACKGROUNDED family is deliberately `null`: the screen's own AppState listener
+ * owns `windowBlurred`/`windowFocused` because it can see BOTH edges (the SDK raises nothing on
+ * the way back), and reporting from both places would double-log every tab switch.
+ */
+export const VIOLATION_PROCTOR: Record<ViolationType, CodingProctorReport | null> = {
+  // ── left the exam — see the note above; AppState reports these as windowBlurred/Focused ──
+  APP_BACKGROUNDED: null,
+  HOME_BUTTON_PRESSED: null,
+  RECENT_APPS_PRESSED: null,
+  // Split screen doesn't background the app, so AppState never sees it — and shrinking the app
+  // to half the display IS the mobile `windowResized`.
+  SPLIT_SCREEN_DETECTED: report('windowResized'),
+  // ── navigation / capture / display ──
+  BACK_BUTTON_PRESSED: report('navigationAttempted'),
+  SCREENSHOT_TAKEN: report('screenCaptureAttempted'),
+  SCREEN_RECORD_STARTED: report('screenCaptureAttempted'),
+  SCREEN_MIRROR_DETECTED: report('screenCaptureAttempted'),
+  SCREEN_SHARING_DETECTED: report('screenCaptureAttempted'),
+  // Both are polled STATE (a display stays plugged in, Wi-Fi stays off) — once per attempt, or
+  // they repeat for as long as the condition lasts. There's no `networkReconnected` violation
+  // to pair the second one with, so the log records that it happened, not for how long.
+  EXTERNAL_DISPLAY_DETECTED: stateReport('multiMonitorDetected'),
+  WIFI_DISABLED_DURING_EXAM: stateReport('networkDisconnected'),
+  // Kiosk lockdown dropped mid-test (unpinned / Device Admin revoked / Guided Access ended).
+  // The catalog carries a code seeded specifically for this (id 23) — more precise than the
+  // `fullscreenExited` the web would use, and it tells faculty the lock was defeated rather
+  // than merely that the app lost focus.
+  KIOSK_DISABLED: report('guidedAccessExited'),
+  // ── device integrity / environment (no dedicated catalog code → warningIssued) ──
+  AI_CLIPBOARD_CONTENT: warn('AI_CLIPBOARD_CONTENT'),
+  SUSPICIOUS_APP_FOREGROUND: warn('SUSPICIOUS_APP_FOREGROUND'),
+  AI_APP_DETECTED: warn('AI_APP_DETECTED'),
+  AI_API_CALL_DETECTED: warn('AI_API_CALL_DETECTED'),
+  AI_ACCESSIBILITY_SERVICE: warn('AI_ACCESSIBILITY_SERVICE'),
+  USB_DEBUG_ENABLED: warn('USB_DEBUG_ENABLED'),
+  ADB_CONNECTION_DETECTED: warn('ADB_CONNECTION_DETECTED'),
+  DEVELOPER_OPTIONS_ENABLED: warn('DEVELOPER_OPTIONS_ENABLED'),
+  MULTI_TOUCH_SUSPICIOUS: warn('MULTI_TOUCH_SUSPICIOUS'),
+  DEVICE_NOT_SECURE: warn('DEVICE_NOT_SECURE'),
+  VOICE_ASSISTANT_TRIGGERED: warn('VOICE_ASSISTANT_TRIGGERED'),
+  PHONE_CALL_DETECTED: warn('PHONE_CALL_DETECTED'),
+  OVERLAY_APP_DETECTED: warn('OVERLAY_APP_DETECTED'),
+  VPN_DETECTED: warn('VPN_DETECTED'),
+  BLUETOOTH_DEVICE_CONNECTED: warn('BLUETOOTH_DEVICE_CONNECTED'),
+  PHYSICAL_KEYBOARD_DETECTED: warn('PHYSICAL_KEYBOARD_DETECTED'),
+  MOCK_LOCATION_DETECTED: warn('MOCK_LOCATION_DETECTED'),
+  APP_CLONER_DETECTED: warn('APP_CLONER_DETECTED'),
+  HOTSPOT_SHARING_DETECTED: warn('HOTSPOT_SHARING_DETECTED'),
+  EMULATOR_DETECTED: warn('EMULATOR_DETECTED'),
+  APP_INTEGRITY_COMPROMISED: warn('APP_INTEGRITY_COMPROMISED'),
+  VOIP_CALL_DETECTED: warn('VOIP_CALL_DETECTED'),
+};
+
+/** Lifecycle reports the screen fires itself (they are not SDK violations). The web fires the
+ *  same set: monitoringStarted on entering the test, the fullscreen pair around full-screen
+ *  mode, the window pair around focus, autoSubmitTriggered when the attempt ends itself. */
+export const PROCTOR_MONITORING_STARTED = report('monitoringStarted');
+export const PROCTOR_FULLSCREEN_ENTERED = report('fullscreenEntered');
+export const PROCTOR_FULLSCREEN_EXITED = report('fullscreenExited');
+export const PROCTOR_WINDOW_FOCUSED = report('windowFocused');
+export const PROCTOR_WINDOW_BLURRED = report('windowBlurred');
+export const PROCTOR_AUTO_SUBMIT = report('autoSubmitTriggered');
 
 function parseProctoringConfig(
   raw: TestDetailsData['proctoring_config'],
@@ -442,6 +598,16 @@ export const codingAssessmentApi = {
       alreadyStarted,
       remainingTimeSecs: details?.remaining_time_seconds,
       proctoringConfig,
+      proctoringEnabled: details?.proctoring_enabled == null || !!details.proctoring_enabled,
+      // event_code → id, for recordProctorAction. An empty object simply means this test sent
+      // no catalog, and every proctor report is then skipped rather than sent with a guessed id.
+      proctorEventIds: (details?.proctoring_events ?? []).reduce<Record<string, number>>(
+        (acc, e) => {
+          if (e?.event_code && typeof e.id === 'number') acc[e.event_code] = e.id;
+          return acc;
+        },
+        {},
+      ),
       instructions:
         proctoringConfig?.mode === 'open_book'
           ? CORE_INSTRUCTIONS
@@ -481,6 +647,27 @@ export const codingAssessmentApi = {
     form.append('action_type', String(params.actionType));
     form.append('time_spent', String(Math.min(params.timeSpent, 3600)));
     await api.post<ApiEnvelope<unknown>>('/codingAssessment/trackStudentCodingActivity', form, {
+      headers: { 'Content-Type': null },
+    });
+  },
+
+  /** POST recordProctorAction — append ONE proctoring event for this student+test, exactly as
+   *  the web app does (`test_id` / `action` / `proctor_event_id`, multipart like every other
+   *  form endpoint in this module).
+   *
+   *  `proctorEventId` MUST come from the details catalog (`CodingTest.proctorEventIds`) resolved
+   *  by event_code — an id that isn't in this test's catalog is rejected. Best-effort telemetry:
+   *  callers swallow the error, since a proctor log must never interrupt a timed test. */
+  recordProctorAction: async (
+    testId: number,
+    action: CodingProctorAction,
+    proctorEventId: number,
+  ): Promise<void> => {
+    const form = new FormData();
+    form.append('test_id', String(testId));
+    form.append('action', action);
+    form.append('proctor_event_id', String(proctorEventId));
+    await api.post<ApiEnvelope<unknown>>('/codingAssessment/recordProctorAction', form, {
       headers: { 'Content-Type': null },
     });
   },
