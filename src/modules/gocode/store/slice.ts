@@ -10,6 +10,8 @@ import type { Difficulty, RunResult, SubmitResult } from '../types';
 
 export type TrackSort = 'default' | 'accHigh' | 'accLow';
 export type LeaderboardScope = 'Global' | 'Section' | 'Weekly';
+/** Explore-screen filter pill (browse the category catalogue by type). */
+export type ExplorePill = 'all' | 'difficulty' | 'language' | 'interview' | 'company' | 'topic';
 
 export interface GoCodeState {
   /** question_id → selected Sphere Engine compiler id (se_language_id). */
@@ -27,6 +29,7 @@ export interface GoCodeState {
   editorStartedAt: Record<number, number>;
   trackSort: TrackSort;
   trackDiffFilter: Difficulty[];
+  explorePill: ExplorePill;
   leaderboardScope: LeaderboardScope;
   /** question_id → highest revealed hint tier. */
   hintsRevealed: Record<number, number>;
@@ -41,6 +44,7 @@ const initialState: GoCodeState = {
   editorStartedAt: {},
   trackSort: 'default',
   trackDiffFilter: [],
+  explorePill: 'all',
   leaderboardScope: 'Global',
   hintsRevealed: {},
   runResultByQuestion: {},
@@ -70,6 +74,9 @@ const gocodeSlice = createSlice({
     },
     setTrackSort: (state, action: PayloadAction<TrackSort>) => {
       state.trackSort = action.payload;
+    },
+    setExplorePill: (state, action: PayloadAction<ExplorePill>) => {
+      state.explorePill = action.payload;
     },
     toggleTrackDiff: (state, action: PayloadAction<Difficulty>) => {
       const i = state.trackDiffFilter.indexOf(action.payload);
@@ -115,6 +122,7 @@ export const {
   setDraft,
   markEditorStarted,
   setTrackSort,
+  setExplorePill,
   toggleTrackDiff,
   resetTrackFilters,
   setLeaderboardScope,
