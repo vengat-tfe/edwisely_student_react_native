@@ -10,8 +10,8 @@
   },
   "android": {
     "package": "rmk.collegestudent.edwisely.com",
-    "versionCode": 51,
-    "version": "2.1"
+    "versionCode": 52,
+    "version": "2.2"
   },
   "assets": {
     "icon": "./assets/icon.png",

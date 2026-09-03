@@ -10,8 +10,8 @@
   },
   "android": {
     "package": "vedic.collegestudent.edwisely.com",
-    "versionCode": 21,
-    "version": "2.1"
+    "versionCode": 22,
+    "version": "2.2"
   },
   "assets": {
     "icon": "./assets/icon.png",

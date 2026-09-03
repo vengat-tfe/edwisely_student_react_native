@@ -10,8 +10,8 @@
   },
   "android": {
     "package": "sail.collegestudent.edwisely.com",
-    "versionCode": 45,
-    "version": "2.1"
+    "versionCode": 46,
+    "version": "2.2"
   },
   "assets": {
     "icon": "./assets/icon.png",

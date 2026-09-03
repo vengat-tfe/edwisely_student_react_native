@@ -10,8 +10,8 @@
   },
   "android": {
     "package": "sastra.collegestudent.edwisely.com",
-    "versionCode": 15,
-    "version": "2.0"
+    "versionCode": 16,
+    "version": "2.1"
   },
   "assets": {
     "icon": "./assets/icon.png",
