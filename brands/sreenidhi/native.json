@@ -5,7 +5,7 @@
   "ios": {
     "bundleIdentifier": "com.edwisely.snist.collegestudent",
     "buildNumber": "1",
-    "version": "2.0",
+    "version": "3.1",
     "appStoreId": "6749272707"
   },
   "android": {

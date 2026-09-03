@@ -5,7 +5,7 @@
   "ios": {
     "bundleIdentifier": "com.edwisely.cvr.collegestudent",
     "buildNumber": "1",
-    "version": "2.0",
+    "version": "1.1",
     "appStoreId": "6805812684"
   },
   "android": {
