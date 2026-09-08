@@ -128,7 +128,12 @@ export const useMentorPool = (id: string | null, enabled: boolean) =>
     queryKey: id ? projectKeys.pool(id) : [...ROOT, 'pool', 'none'],
     enabled: !!id && enabled,
     queryFn: async (): Promise<MentorPoolItem[]> =>
-      (await projectsApi.mentorPool(id as string)).mentors.map(adaptPoolItem),
+      (await projectsApi.mentorPool(id as string)).mentors
+        .map(adaptPoolItem)
+        // Hide mentors with no configured slots (0/0) — they can't be claimed and only
+        // read as broken to the student (ISS_008). If none remain, the pool tab shows its
+        // empty state.
+        .filter((m) => m.capacity > 0),
   });
 
 /** Mutations for the open project. Each invalidates ONLY the queries it actually
