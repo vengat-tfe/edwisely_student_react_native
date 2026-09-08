@@ -58,7 +58,7 @@ export const ChannelRow = ({
         <KindIcon size={20} color={tone.solid} />
         {channel.isPinned ? (
           <View style={styles.pinBadge}>
-            <Icon.flag size={8} color="#FFFFFF" />
+            <Icon.pinFilled size={9} color="#FFFFFF" />
           </View>
         ) : null}
       </View>

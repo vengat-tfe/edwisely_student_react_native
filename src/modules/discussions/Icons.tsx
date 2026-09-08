@@ -46,6 +46,25 @@ export const Icon = {
   book: make('M4 4h7a4 4 0 014 4v13H8a4 4 0 01-4-4V4z', 'M20 4h-5v17h5z'),
   docs: make('M5 3h11l4 4v14H5z', 'M15 3v5h5', 'M9 13h7M9 17h7M9 9h3'),
   reply: make('M9 14L4 9l5-5', 'M4 9h11a5 5 0 0 1 5 5v3'),
+  // Thumbtack / pin (Lucide "pin"): the needle + the pin body (outline).
+  pin: make(
+    'M12 17v5',
+    'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z',
+  ),
+  // Filled pin for the active/pinned state — the body is filled with `color`, the needle
+  // stays a stroke so it reads at small sizes.
+  pinFilled: ({ size = 16, color = '#000', strokeWidth = 1.6, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      <Path
+        d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
+        fill={color}
+        stroke={color}
+        strokeWidth={strokeWidth}
+        strokeLinejoin="round"
+      />
+      <Path d="M12 17v5" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+    </Svg>
+  ),
   arrowRight: make('M5 12h14M13 6l6 6-6 6'),
   arrowDown: make('M12 5v14M6 13l6 6 6-6'),
   sparkles: make(

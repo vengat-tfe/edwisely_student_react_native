@@ -51,13 +51,16 @@ import {
   bumpChannelInList,
   discussionsKeys,
   markChannelReadInList,
+  setChannelPinnedInList,
   useChannelDetail,
   useChannelFiles,
   useDeleteMessage,
   useEditMessage,
   useInitialMessages,
+  usePinMessage,
   useSendMessage,
   useToggleReaction,
+  useUpdateChannelState,
   useUploadAttachment,
 } from '../hooks/useDiscussions';
 import { DISCUSSIONS_FEATURE_ID, discussionsApi, mapAttachment } from '../services/discussionsApi';
@@ -65,6 +68,7 @@ import { FONTS, inkOn, ORANGE, PRIMARY, ST, T, toneOf } from '../theme';
 import type {
   Attachment,
   Channel,
+  ChannelDetail,
   DiscussionsStackParamList,
   EvMessageDeleted,
   EvMessageEdited,
@@ -124,6 +128,21 @@ const applyRemote = (
     : reactions.map((r) => (r.emoji === emoji ? { ...r, count } : r));
 };
 
+// S7: live room events that add/mutate VISIBLE content. Once the viewer is removed we drop
+// these (a removed student must stop seeing new messages) but keep processing lifecycle
+// events (membership.changed re-add, channel.removed/archived/updated) so a re-add recovers
+// the thread. The durable fix is backend-side — revoke the removed user's channel so it stops
+// publishing — this guard is the client's defense-in-depth.
+const CONTENT_EVENTS = new Set([
+  'chat.message.new',
+  'chat.message.edited',
+  'chat.message.deleted',
+  'reaction.changed',
+  'message.pinned',
+  'chat.read',
+  'chat.typing',
+]);
+
 export const DiscussionThreadScreen = (): JSX.Element => {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
@@ -145,6 +164,8 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   const editMut = useEditMessage();
   const deleteMut = useDeleteMessage();
   const reactMut = useToggleReaction();
+  const pinMut = usePinMessage();
+  const chanStateMut = useUpdateChannelState();
   const uploadMut = useUploadAttachment();
 
   // Live message array (ascending) + pagination + read mark.
@@ -458,6 +479,11 @@ export const DiscussionThreadScreen = (): JSX.Element => {
   // ── realtime ROOM subscription ─────────────────────────────────────────────
   const onEvent = useCallback(
     (e: { type: string; payload: unknown }): void => {
+      // S7: after removal the backend may still deliver room events — ignore content events
+      // so a removed student stops seeing new messages; lifecycle events still fall through
+      // (a `membership.changed` re-add below clears `removed` and recovers the thread). Uses
+      // the ref, not `removed` state, which isn't in this callback's deps (would be stale).
+      if (confirmedRemovedRef.current && CONTENT_EVENTS.has(e.type)) return;
       switch (e.type) {
         case 'chat.message.new': {
           const p = e.payload as EvMessageNew;
@@ -971,6 +997,47 @@ export const DiscussionThreadScreen = (): JSX.Element => {
     [reactMut, patch],
   );
 
+  // ── pin / unpin ────────────────────────────────────────────────────────────────
+  // Optimistic: flip isPinned locally (updates the bubble pill + the PinnedBar at once),
+  // then call the API and revert on failure. The backend's `message.pinned` realtime echo
+  // reconciles to the same value, so applying it here is idempotent.
+  const togglePin = useCallback(
+    (target: Message): void => {
+      if (target.id < 0) return; // optimistic message not yet persisted
+      const next = !target.isPinned;
+      patch(target.id, (m) => ({ ...m, isPinned: next }));
+      pinMut.mutate(
+        { messageId: target.id, pin: next },
+        { onError: () => patch(target.id, (m) => ({ ...m, isPinned: !next })) },
+      );
+    },
+    [pinMut, patch],
+  );
+
+  // ── pin / unpin the CHANNEL (from the details drawer) ──────────────────────────
+  // Per-user channel pin (updateChannelState.is_pinned). Optimistic: flip both the detail
+  // cache (so the drawer icon updates) and the list cache (so the row re-sorts to the top
+  // of its group when the user returns to the list — see DiscussionsScreen); revert on error.
+  const setChannelPinnedCaches = useCallback(
+    (pinned: boolean): void => {
+      qc.setQueryData<ChannelDetail>(discussionsKeys.detail(channelId), (old) =>
+        old ? { ...old, isPinned: pinned } : old,
+      );
+      setChannelPinnedInList(qc, channelId, pinned);
+    },
+    [qc, channelId],
+  );
+  const toggleChannelPin = useCallback((): void => {
+    const cur = detailQ.data;
+    if (!cur) return;
+    const next = !cur.isPinned;
+    setChannelPinnedCaches(next);
+    chanStateMut.mutate(
+      { channelId, isPinned: next },
+      { onError: () => setChannelPinnedCaches(!next) },
+    );
+  }, [detailQ.data, channelId, chanStateMut, setChannelPinnedCaches]);
+
   // ── delete ───────────────────────────────────────────────────────────────────
   const confirmDelete = useCallback(
     (target: Message): void => {
@@ -1237,6 +1304,8 @@ export const DiscussionThreadScreen = (): JSX.Element => {
             removed || archived ? () => undefined : (emoji) => toggleReaction(m, emoji)
           }
           onReply={() => beginReply(m)}
+          // Pin is channel-wide; hidden in a read-only channel (archived / removed).
+          onTogglePin={removed || archived ? undefined : () => togglePin(m)}
           onLongPress={() => openContextMenu(m)}
           onOpenAttachment={setPreviewAtt}
           onOpenReceipts={() => setReceiptsId(m.id)}
@@ -1535,6 +1604,8 @@ export const DiscussionThreadScreen = (): JSX.Element => {
           selfId={selfId}
           visible={detailsVisible}
           onClose={() => setDetailsVisible(false)}
+          // A removed viewer is no longer a member → hide the channel pin/unpin control.
+          onTogglePin={removed ? undefined : toggleChannelPin}
         />
       ) : null}
 

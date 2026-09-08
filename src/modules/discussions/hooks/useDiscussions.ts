@@ -55,6 +55,21 @@ export const markChannelReadInList = (qc: QueryClient, channelId: number): void 
   );
 };
 
+/** Flip a channel's pinned flag in the list cache WITHOUT re-hitting getChannels — so a
+ *  pin/unpin from the channel-details screen is reflected the instant the user returns to
+ *  the list (the row re-sorts to the top of its group; see DiscussionsScreen). */
+export const setChannelPinnedInList = (
+  qc: QueryClient,
+  channelId: number,
+  pinned: boolean,
+): void => {
+  qc.setQueriesData<Channel[]>({ queryKey: CHANNELS_PREFIX }, (old: Channel[] | undefined) =>
+    Array.isArray(old)
+      ? old.map((c) => (c.id === channelId ? { ...c, isPinned: pinned } : c))
+      : old,
+  );
+};
+
 /** Update a channel's last-message preview + activity in the list cache WITHOUT re-fetching —
  *  keeps the list fresh when a message is sent/received in the open room. */
 export const bumpChannelInList = (
@@ -219,6 +234,25 @@ export const useToggleReaction = (): UseMutationResult<
 > =>
   useMutation({
     mutationFn: ({ messageId, emoji }) => discussionsApi.toggleReaction(messageId, emoji),
+  });
+
+export const usePinMessage = (): UseMutationResult<
+  void,
+  Error,
+  { messageId: number; pin: boolean }
+> =>
+  useMutation({
+    mutationFn: ({ messageId, pin }) => discussionsApi.pinMessage(messageId, pin),
+  });
+
+export const useUpdateChannelState = (): UseMutationResult<
+  void,
+  Error,
+  { channelId: number; isPinned?: boolean; isMuted?: boolean }
+> =>
+  useMutation({
+    mutationFn: ({ channelId, isPinned, isMuted }) =>
+      discussionsApi.updateChannelState(channelId, { isPinned, isMuted }),
   });
 
 export const useUploadAttachment = (): UseMutationResult<

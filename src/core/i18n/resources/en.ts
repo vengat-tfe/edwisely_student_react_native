@@ -125,6 +125,14 @@ export const en = {
     kindClub: 'Club',
     kindEvent: 'Event',
 
+    // Channel-list filter chips (All / Unread / Mentions / Pinned / Archived).
+    filterAll: 'All',
+    filterUnread: 'Unread',
+    filterMentions: 'Mentions',
+    filterPinned: 'Pinned',
+    filterArchived: 'Archived',
+    filterEmpty: 'No channels in this filter yet.',
+
     // {{count}} interpolated; the prototype always shows the plural form.
     membersCount: '{{count}} members',
     membersMeta: '{{count}} members · {{when}}',
@@ -137,6 +145,11 @@ export const en = {
     react: 'React',
     reply: 'Reply',
     hide: 'Hide',
+    // Inline action-row pin toggle (short labels; `unpin` below is reused).
+    pin: 'Pin',
+    // Channel pin toggle in the details header (accessibility labels).
+    pinChannel: 'Pin channel',
+    unpinChannel: 'Unpin channel',
     // Message action sheet
     pinToTop: 'Pin to top',
     unpin: 'Unpin',

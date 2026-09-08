@@ -42,6 +42,7 @@ export const MessageBubble = ({
   onOpenActions,
   onToggleReaction,
   onReply,
+  onTogglePin,
   onToggleReplies,
   onPressReplyRef,
   onLongPress,
@@ -68,6 +69,8 @@ export const MessageBubble = ({
   onOpenActions: () => void;
   onToggleReaction: (emoji: string) => void;
   onReply: () => void;
+  /** Pin / unpin this message (channel-wide). Absent → the Pin action is hidden. */
+  onTogglePin?: () => void;
   /** Expand / collapse the inline reply thread. */
   onToggleReplies?: () => void;
   /** Jump to the quoted parent (if it's loaded). */
@@ -385,6 +388,26 @@ export const MessageBubble = ({
                   <Icon.reply size={13} color={T.mutedSoft} />
                   <Text style={styles.actionText}>{t('discussions.reply')}</Text>
                 </Touchable>
+                {onTogglePin ? (
+                  <Touchable
+                    accessibilityLabel={
+                      message.isPinned ? t('discussions.unpin') : t('discussions.pin')
+                    }
+                    onPress={onTogglePin}
+                    style={styles.actionBtn}
+                  >
+                    {message.isPinned ? (
+                      <Icon.pinFilled size={13} color={TEAL.solid} />
+                    ) : (
+                      <Icon.pin size={13} color={T.mutedSoft} />
+                    )}
+                    <Text
+                      style={[styles.actionText, message.isPinned ? { color: TEAL.solid } : null]}
+                    >
+                      {message.isPinned ? t('discussions.unpin') : t('discussions.pin')}
+                    </Text>
+                  </Touchable>
+                ) : null}
                 {replyCount > 0 ? (
                   <Touchable
                     accessibilityLabel={t('discussions.reply')}
