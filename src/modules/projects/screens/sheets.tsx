@@ -786,8 +786,11 @@ export const MentorSheet = ({
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
       >
-        {activeTab === 'pool'
-          ? pool.map((m) => {
+        {activeTab === 'pool' ? (
+          pool.length === 0 ? (
+            <Text style={styles.empty}>No mentors are available in the pool for this project.</Text>
+          ) : (
+            pool.map((m) => {
               const rem = m.capacity - m.taken;
               const cur = current?.poolId === m.id;
               const full = rem <= 0 && !cur;
@@ -846,7 +849,8 @@ export const MentorSheet = ({
                 </View>
               );
             })
-          : null}
+          )
+        ) : null}
 
         {activeTab === 'college' ? (
           <>

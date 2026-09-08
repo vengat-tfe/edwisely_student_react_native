@@ -3,7 +3,7 @@
  * normalized ApiError on failure and unwraps `response.data`. Services define
  * their endpoints as thin wrappers over these.
  */
-import type { AxiosRequestConfig } from 'axios';
+import axios, { type AxiosRequestConfig } from 'axios';
 
 import { getNetworkSnapshot } from '../hooks/useNetwork';
 import { showOfflineAlert } from '../utils/offline';
@@ -15,7 +15,18 @@ import { isOfflineError, normalizeError, offlineError } from './errors';
 // screen's retry/error state already cover screen loads, so we don't popup on every one.
 const ACTION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+// Auto-retry for TRANSPORT failures (the server never answered) right after the network
+// returns. NetInfo commits "connected" the instant the OS reports it — a beat before the
+// socket/DNS path is actually usable — so the first request fired on reconnect fails with a
+// bare "Network Error" and used to need a manual retry (ISS_009). A short bounded backoff
+// rides out that window so recovery is automatic.
+const NO_RESPONSE_RETRIES = 2; // → up to 3 attempts total
+const RETRY_BASE_MS = 700; // 700ms, then 1400ms
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 export const request = async <TResponse>(config: AxiosRequestConfig): Promise<TResponse> => {
+  const isAction = ACTION_METHODS.has((config.method ?? 'GET').toUpperCase());
+
   // Block every call while offline so nothing silently hangs/half-runs. Action calls also
   // alert the user; the thrown offlineError flows through normal error handling so loaders
   // clean up. (`getNetworkSnapshot` is the cheap module-level NetInfo mirror.)
@@ -25,22 +36,42 @@ export const request = async <TResponse>(config: AxiosRequestConfig): Promise<TR
   // requests. A connected-but-no-WAN case falls through and is classified AFTER it fails
   // (see normalizeError).
   if (!net.isConnected) {
-    if (ACTION_METHODS.has((config.method ?? 'GET').toUpperCase())) showOfflineAlert();
+    if (isAction) showOfflineAlert();
     throw offlineError();
   }
-  try {
-    const response = await apiClient.request<TResponse>(config);
-    return response.data;
-  } catch (error) {
-    const normalized = normalizeError(error);
-    // connected-but-no-WAN — the pre-check above passed (isConnected true) but the
-    // request still failed offline. Alert on an ACTION here so the user gets the "no internet"
-    // message, exactly like the pre-request block, instead of a generic "something went wrong"
-    // (the global handler intentionally stays quiet on offline to avoid double-popups).
-    if (isOfflineError(normalized) && ACTION_METHODS.has((config.method ?? 'GET').toUpperCase())) {
-      showOfflineAlert();
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await apiClient.request<TResponse>(config);
+      return response.data;
+    } catch (error) {
+      const normalized = normalizeError(error);
+      // Retry ONLY a transport failure where the server sent no response (a 4xx/5xx has a
+      // response and must not be retried). A connection error means the request never
+      // reached the server, so retrying is safe even for an action; a TIMEOUT may have been
+      // processed server-side, so timeouts are retried for READS only — never for an action
+      // (a retried submit/create could double-write). Stop retrying if we've gone offline.
+      const ax = axios.isAxiosError(error) ? error : null;
+      const noResponse = !!ax && !ax.response;
+      const isTimeout = ax?.code === 'ECONNABORTED';
+      const canRetry =
+        noResponse &&
+        attempt < NO_RESPONSE_RETRIES &&
+        (!isAction || !isTimeout) &&
+        getNetworkSnapshot().isConnected;
+      if (canRetry) {
+        await delay(RETRY_BASE_MS * (attempt + 1));
+        continue;
+      }
+      // connected-but-no-WAN — the pre-check above passed (isConnected true) but the
+      // request still failed offline. Alert on an ACTION here so the user gets the "no internet"
+      // message, exactly like the pre-request block, instead of a generic "something went wrong"
+      // (the global handler intentionally stays quiet on offline to avoid double-popups).
+      if (isOfflineError(normalized) && isAction) {
+        showOfflineAlert();
+      }
+      throw normalized;
     }
-    throw normalized;
   }
 };
 

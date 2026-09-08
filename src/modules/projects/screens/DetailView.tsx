@@ -35,7 +35,9 @@ import type { MentorLogEntry, MentorNominationStatus, Project } from '../types';
 const NOM_META: Record<MentorNominationStatus, { l: string; c: string; s: string }> = {
   pending: { l: 'Pending', c: ST.warning, s: ST.warningSoft },
   approved: { l: 'Approved', c: ST.success, s: ST.successSoft },
-  rejected: { l: 'Rejected', c: ST.danger, s: ST.dangerSoft },
+  // Faculty "declines" a nomination — show "Declined" (not "Rejected") so the student
+  // understands what happened instead of the entry silently disappearing (ISS_013).
+  rejected: { l: 'Declined', c: ST.danger, s: ST.dangerSoft },
 };
 
 /** Step-card disclosure chevron that rotates 180° between collapsed/expanded. */
