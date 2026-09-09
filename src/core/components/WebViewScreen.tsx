@@ -22,6 +22,21 @@ interface WebViewParams {
   url: string;
 }
 
+// Documents (PDF / Office) can't be shown by a bare WebView reliably: Android's system
+// WebView can't render a PDF at all (it just spins), and iOS's WKWebView only renders one
+// when the server sends `Content-Type: application/pdf` — our S3 files come back as
+// octet-stream, so it dumps the raw bytes as text instead. So route every document through
+// Google's document viewer, which renders it regardless of platform or Content-Type. Plain
+// web pages / images still load directly on both.
+// ⚠️ The viewer fetches the file SERVER-SIDE, so the URL must be publicly reachable — an
+// auth'd or short-lived signed URL won't render (offer a download in that case instead).
+const GVIEW = 'https://docs.google.com/viewer?embedded=true&url=';
+const toViewableUrl = (url: string): string => {
+  const path = (url.split('?')[0] ?? '').toLowerCase();
+  const isDoc = /\.(pdf|docx?|pptx?|xlsx?)$/.test(path);
+  return isDoc ? `${GVIEW}${encodeURIComponent(url)}` : url;
+};
+
 const BackIcon = ({ color }: { color: string }): JSX.Element => (
   <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
     <Path
@@ -84,8 +99,11 @@ export const WebViewScreen = (): JSX.Element => {
 
       <View style={styles.body}>
         <WebView
-          source={{ uri: url }}
+          source={{ uri: toViewableUrl(url) }}
           onLoadEnd={() => setLoading(false)}
+          // Clear the spinner on failure too, so a file that can't load never spins forever.
+          onError={() => setLoading(false)}
+          onHttpError={() => setLoading(false)}
           startInLoadingState={false}
           style={styles.web}
         />
