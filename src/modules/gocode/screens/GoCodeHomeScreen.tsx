@@ -238,7 +238,12 @@ export const GoCodeHomeScreen = (): JSX.Element => {
                   {[a.category_name, a.level_name].filter(Boolean).join(' · ')}
                 </Text>
               </View>
-              {a.score > 0 ? <Text style={styles.recentScore}>+{a.score}</Text> : null}
+              {/* ISS_004 — the score (+N) shows only for COMPLETED activities, matching the
+                  web: an in-progress row (▶, not yet solved) has earned no points, so a score
+                  there is misleading. Gated on marked_completed, same signal the row icon uses. */}
+              {a.marked_completed && a.score > 0 ? (
+                <Text style={styles.recentScore}>+{a.score}</Text>
+              ) : null}
               <Text style={styles.recentWhen}>{a.time_ago}</Text>
               <Icon.chevronRight size={14} color={T.mutedSoft} />
             </Touchable>
@@ -427,11 +432,13 @@ export const GoCodeHomeScreen = (): JSX.Element => {
                   <PrimaryButton
                     label="Resume"
                     onPress={() =>
-                      navigation.navigate('ProblemDetail', {
+                      // ISS_006 — Resume jumps STRAIGHT into the editor (the coding part),
+                      // skipping ProblemDetail and its "Start coding" / "best on a larger
+                      // screen" popup. Deliberately NOT `fresh`: the editor restores the draft
+                      // (or last submission) so the student picks up exactly where they left off.
+                      navigation.navigate('Editor', {
                         categoryLevelId: resumeActivity.category_level_id,
                         questionId: resumeActivity.question_id,
-                        categoryName: resumeActivity.category_name,
-                        levelName: resumeActivity.level_name ?? undefined,
                       })
                     }
                     height={32}

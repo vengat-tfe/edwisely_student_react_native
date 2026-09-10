@@ -56,6 +56,10 @@ export const ProblemDetailScreen = (): JSX.Element => {
 
   const d = details.data;
   const subs = history.data ?? [];
+  // ISS_020 — the count reflects graded SUBMITS only; a Run is recorded server-side but is
+  // not a submission, so it must not inflate this number. The list below still shows runs
+  // (each row labelled "run"), so nothing recorded disappears.
+  const submitCount = subs.filter((s) => s.submission_type === SUBMISSION_TYPE.Submit).length;
   const solved = (d?.student_status ?? -1) > 0 || subs.some((s) => s.marked_completed === 1);
   // GC_013 — hints come from the API `hint` field ONLY (newline-separated), never fabricated
   // "sample" placeholders. Empty → the Hints tab shows an empty state.
@@ -141,7 +145,7 @@ export const ProblemDetailScreen = (): JSX.Element => {
               options={[
                 { id: 'desc', label: 'Description' },
                 { id: 'hints', label: `Hints · ${hints.length}` },
-                { id: 'subs', label: `Submissions · ${subs.length}` },
+                { id: 'subs', label: `Submissions · ${submitCount}` },
               ]}
               value={tab}
               onChange={(id) => setTab(id as typeof tab)}
