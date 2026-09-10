@@ -209,7 +209,8 @@ export const MessageBubble = ({
                 ? t('discussions.roleYou').toUpperCase()
                 : message.authorName.slice(0, 2).toUpperCase()
             }
-            size={compact ? 28 : 36}
+            // 32 for a top-level message; a nested reply steps down so the hierarchy reads.
+            size={compact ? 28 : 32}
             tone={avatarTone(role === 'faculty')}
           />
           <View style={[styles.content, { alignItems: alignSelf }]}>

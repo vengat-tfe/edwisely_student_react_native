@@ -132,6 +132,10 @@ export const en = {
     filterPinned: 'Pinned',
     filterArchived: 'Archived',
     filterEmpty: 'No channels in this filter yet.',
+    // The chip counts ignore the search, so a chip can read 5 while the searched
+    // rows under it are empty — say which of the two controls to relax.
+    filterSearchEmpty:
+      'Nothing in this filter matches your search. Try another filter, or clear the search.',
 
     // {{count}} interpolated; the prototype always shows the plural form.
     membersCount: '{{count}} members',
