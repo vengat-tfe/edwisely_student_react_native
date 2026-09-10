@@ -41,7 +41,21 @@ export const SubmitSuccessScreen = (): JSX.Element => {
       .filter((q) => q.question_id !== params.questionId && q.status === 0 && q.is_locked !== 1)
       .sort((a, b) => a.order_index - b.order_index);
   }, [questions.data, params.questionId]);
-  const upNext = upNextList[0];
+  // ISS_018 — the "Next problem" BUTTON advances to the next UNSOLVED, unlocked question in
+  // track order — not only an in-progress one. The problem after this is often a fresh
+  // "to-do" (status < 0), which upNextList (in-progress only, status === 0) excludes, so the
+  // button used to fall straight back to the track ("redirected to the questions page").
+  // Falls back to the earliest unsolved when this was the last in order; only a fully-solved
+  // track returns to the track. Applies across All / language / By-topic tracks alike.
+  const nextProblem = useMemo(() => {
+    const list = questions.data?.questions ?? [];
+    const currentOrder =
+      list.find((q) => q.question_id === params.questionId)?.order_index ?? -Infinity;
+    const unsolved = list
+      .filter((q) => q.question_id !== params.questionId && q.is_locked !== 1 && q.status <= 0)
+      .sort((a, b) => a.order_index - b.order_index);
+    return unsolved.find((q) => q.order_index > currentOrder) ?? unsolved[0];
+  }, [questions.data, params.questionId]);
 
   // GC_021/022 — the submit step resets the stack to [Home, TrackDetail, SubmitSuccess], so
   // SubmitSuccess always sits directly on the track. A plain goBack() pops to it with the
@@ -218,10 +232,10 @@ export const SubmitSuccessScreen = (): JSX.Element => {
           label="Next problem"
           rightIcon="arrowRight"
           onPress={() =>
-            upNext
+            nextProblem
               ? navigation.replace('ProblemDetail', {
                   categoryLevelId: params.categoryLevelId,
-                  questionId: upNext.question_id,
+                  questionId: nextProblem.question_id,
                 })
               : goToTrack()
           }

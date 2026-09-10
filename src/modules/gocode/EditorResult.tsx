@@ -232,7 +232,10 @@ const SubmissionCard = ({
               .join(' · ')}
           </Text>
         </View>
-        {total > 0 ? (
+        {/* ISS_012 — the passed/total count is shown only for graded SUBMITS. A Run isn't
+            graded (its "1/1" was the single sample/custom case, meaningless as a score), so
+            showing it beside "Executed" for some runs and not others read as inconsistent. */}
+        {!isRun && total > 0 ? (
           <Text style={styles.subScore}>
             {passed}/{total}
           </Text>
@@ -245,7 +248,9 @@ const SubmissionCard = ({
       </Touchable>
       {open ? (
         <View style={styles.subExpanded}>
-          {total > 0 ? (
+          {/* ISS_012 — grading (per-case grid + passed/failed) only for graded Submits, so an
+              opened Run card doesn't contradict the hidden header count above. */}
+          {!isRun && total > 0 ? (
             <>
               <View style={styles.tGrid}>
                 {cases.map((c) => {
@@ -272,7 +277,7 @@ const SubmissionCard = ({
               </Text>
             </>
           ) : null}
-          <Text style={[styles.passedNote, { marginTop: total > 0 ? 4 : 0 }]}>
+          <Text style={[styles.passedNote, { marginTop: !isRun && total > 0 ? 4 : 0 }]}>
             {formatSubmissionDate(item.submission_timestamp)} · score {item.score}
           </Text>
           {errorText ? (
@@ -321,7 +326,10 @@ export const EditorResultPane = ({
   // Attempt numbers count SUBMITS only — a run sitting between two submits must not push the
   // numbering along, or "Attempt 4" would stop matching how many times the student submitted.
   // `subs` is newest-first, so the newest submit carries the highest number.
-  let remainingAttempts = subs.filter((x) => x.submission_type === SUBMISSION_TYPE.Submit).length;
+  // ISS_020 — the tab count reflects graded SUBMITS only; a Run is recorded but is not a
+  // submission, so it must not inflate the number. The list still shows runs (labelled).
+  const submitCount = subs.filter((x) => x.submission_type === SUBMISSION_TYPE.Submit).length;
+  let remainingAttempts = submitCount;
   const attemptNumbers = subs.map((x) =>
     x.submission_type === SUBMISSION_TYPE.Submit ? remainingAttempts-- : 0,
   );
@@ -343,7 +351,7 @@ export const EditorResultPane = ({
               ? 'Test Result'
               : k === 'custom'
                 ? 'Custom'
-                : `Submissions${subs.length ? ` (${subs.length})` : ''}`;
+                : `Submissions${submitCount ? ` (${submitCount})` : ''}`;
           const on = subTab === k;
           return (
             <Touchable
@@ -530,6 +538,9 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     padding: 10,
     minHeight: 70,
+    // ISS_014 — cap the auto-grow so a long input scrolls INSIDE the box instead of
+    // expanding it off the screen (a multiline TextInput grows unbounded by default).
+    maxHeight: 160,
     fontFamily: FONTS.mono,
     fontSize: 12.5,
     color: T.ink,

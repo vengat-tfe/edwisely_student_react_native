@@ -125,6 +125,12 @@ export const EditorScreen = (): JSX.Element => {
   // `adjustResize` is a no-op. Everything above the keyboard — editor, symbol bar AND the
   // Run/Submit bar — is lifted by it.
   const [kb, setKb] = useState(0);
+  // ISS_016 — whether the editor is empty, tracked as STATE off the LIVE buffer (see
+  // onChangeCode + the adoption block). Previously derived from the draft, which trails typing
+  // until a flush (GC_037) — so clearing the editor left Run/Submit/Custom enabled until a tab
+  // switch forced a flush. Updated only on the empty↔non-empty flip, so typing still doesn't
+  // re-render per keystroke. Starts true (nothing seeded yet).
+  const [isEmpty, setIsEmpty] = useState(true);
   // Tracks which question we last seeded, so a NEW question always re-seeds even
   // if this screen instance is reused (#21 — previous challenge code persisting).
   const seededFor = useRef<number | null>(null);
@@ -160,13 +166,25 @@ export const EditorScreen = (): JSX.Element => {
     navigation.setOptions({ gestureEnabled: false });
   }, [navigation]);
   useEffect(() => {
-    if (!busy) return;
-    // Block user-initiated back (Android hardware) while in flight, but let our own
-    // programmatic reset on submit success through.
     return navigation.addListener('beforeRemove', (e) => {
-      if (e.data.action.type === 'GO_BACK' || e.data.action.type === 'POP') e.preventDefault();
+      // Only intercept user-initiated back (Android hardware / gesture); our own
+      // programmatic reset on submit success is a RESET, so it passes through.
+      if (e.data.action.type !== 'GO_BACK' && e.data.action.type !== 'POP') return;
+      // GC_023 — block back entirely while a run/submit is in flight.
+      if (busy) {
+        e.preventDefault();
+        return;
+      }
+      // ISS_011 — the Result tab is a sub-view of the editor, not a separate screen, so a
+      // back from it returns to the Code tab instead of leaving the editor (the top-bar
+      // arrow does the same via handleBack). Flush first so nothing typed is lost.
+      if (tab === 'result') {
+        e.preventDefault();
+        flushRef.current();
+        setTab('code');
+      }
     });
-  }, [navigation, busy]);
+  }, [navigation, busy, tab]);
 
   const d = details.data;
   // GC_015 — default to the language of the last submission (its id is an se_language_id),
@@ -307,12 +325,16 @@ export const EditorScreen = (): JSX.Element => {
   if (!readOnly && code !== adoptedRef.current) {
     adoptedRef.current = code;
     liveCodeRef.current = code;
+    // ISS_016 — sync the empty flag whenever the editor is (re)seeded externally (template,
+    // language switch, Reset, restored submission). Typing is handled in onChangeCode instead;
+    // `code` (the draft) doesn't change on a keystroke, so this branch never fires while typing.
+    const seededEmpty = code.trim().length === 0;
+    if (seededEmpty !== isEmpty) setIsEmpty(seededEmpty);
   }
   // GC_003/GC_004 — with no code there is nothing to reset, run, or submit; disable those
-  // controls so we never hit the "missing required parameters source" server error. Measured
-  // at the last flush: typing no longer re-renders, so it can lag by a keystroke — every
-  // action re-checks the live text before it fires.
-  const isEmpty = code.trim().length === 0;
+  // controls so we never hit the "missing required parameters source" server error. `isEmpty`
+  // is now state driven by the LIVE buffer (see the useState above), so it disables the instant
+  // the editor is cleared — it no longer lags a flush behind (ISS_016).
 
   // GC_037 — every keystroke lands HERE, not in Redux. The editor owns the live text (its
   // input and its highlighted layer share one state, which is what keeps the caret glued to
@@ -326,6 +348,12 @@ export const EditorScreen = (): JSX.Element => {
     // is uncontrolled while typing, so a stripped character can't be pulled back out of it
     // mid-keystroke; `buildSubmitBody` normalises again before anything reaches the judge.
     liveCodeRef.current = normalizeSmartPunctuation(stripEmoji(raw));
+    // ISS_016 — reflect emptiness immediately so Run/Submit/Custom/Reset disable the moment the
+    // editor is cleared (not only after a tab switch flushes the draft). The functional update
+    // returns the SAME value when emptiness hasn't flipped, so React bails out and typing still
+    // doesn't re-render per keystroke (GC_037) — only the empty↔non-empty crossing does.
+    const empty = liveCodeRef.current.trim().length === 0;
+    setIsEmpty((prev) => (prev === empty ? prev : empty));
     // Editing the code makes a re-run meaningful again. Guarded so this fires ONCE, on the
     // first keystroke after a custom run — typing must not re-render this screen (GC_037).
     if (lastCustomRun !== null && lastCustomRun.code !== liveCodeRef.current) {
@@ -343,6 +371,18 @@ export const EditorScreen = (): JSX.Element => {
   };
   // Keep the freshest flush available to the unmount effect below without re-running it.
   flushRef.current = flush;
+
+  // ISS_011 — top-bar back. On the Result tab it returns to Code (Result is a sub-view of
+  // the editor); on the Code tab it leaves the editor as before. Mirrors the beforeRemove
+  // handler above, which covers Android hardware/gesture back.
+  const handleBack = (): void => {
+    if (tab === 'result') {
+      flush();
+      setTab('code');
+      return;
+    }
+    navigation.goBack();
+  };
 
   /**
    * GC_046 — the ONLY correct way to close this keyboard. `Keyboard.dismiss()` blurs a focused
@@ -596,7 +636,7 @@ export const EditorScreen = (): JSX.Element => {
         <Touchable
           accessibilityLabel="Back"
           disabled={busy}
-          onPress={() => navigation.goBack()}
+          onPress={handleBack}
           style={[styles.backBtn, busy && styles.controlDisabled]}
         >
           <Icon.chevronLeft size={16} color={T.muted} />
@@ -1050,9 +1090,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  langSearch: { paddingHorizontal: 18, paddingBottom: 8 },
-  // ~3 language rows visible; the rest scroll internally (GC_018).
-  langScroll: { height: 200 },
+  // ISS_005 — keep the search box a fixed size so only the list below it absorbs the shrink.
+  langSearch: { paddingHorizontal: 18, paddingBottom: 8, flexShrink: 0 },
+  // ISS_005 — the list now SHRINKS to whatever height the sheet has (capped at ~220), instead
+  // of a fixed 200. With the keyboard up the sheet shrinks above it; a fixed-height scroller
+  // overflowed the sheet's `overflow: hidden` and clipped the lower rows so they could never be
+  // scrolled to. `flexShrink: 1` lets the list give up space and scroll all rows internally;
+  // the `maxHeight` keeps it compact when the keyboard is down (was GC_018's fixed 200).
+  langScroll: { flexShrink: 1, maxHeight: 220 },
   langGroupHead: { marginTop: 8, marginBottom: 2 },
   langEmpty: { fontSize: 13, color: T.muted, paddingVertical: 16, textAlign: 'center' },
   resultCard: {

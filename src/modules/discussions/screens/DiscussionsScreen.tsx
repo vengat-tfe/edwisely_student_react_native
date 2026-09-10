@@ -25,7 +25,7 @@ import {
 } from '../hooks/useDiscussions';
 import { DISCUSSIONS_FEATURE_ID, discussionsApi } from '../services/discussionsApi';
 import { FONTS, PRIMARY, T } from '../theme';
-import type { DiscussionsStackParamList, EvMessageNew } from '../types';
+import type { Channel, DiscussionsStackParamList, EvMessageNew } from '../types';
 
 type Nav = NativeStackNavigationProp<DiscussionsStackParamList>;
 
@@ -163,13 +163,13 @@ export const DiscussionsScreen = (): JSX.Element => {
   // NOTIFY inbox (back-compat) — some backend versions publish feed events here instead.
   useEffect(() => realtime.onNotify(applyFeed), [applyFeed]);
 
-  const filtered = channels.filter(
-    (c) => !query.trim() || c.name.toLowerCase().includes(query.toLowerCase()),
-  );
   // Active vs archived split. Active channels feed All/Unread/Mentions/Pinned; archived
   // channels are their own chip (they carry no unread/mentions once archived).
-  const activeChannels = filtered.filter((c) => !c.isArchived);
-  const archivedChannels = filtered.filter((c) => c.isArchived);
+  // Deliberately taken from the UNSEARCHED list: the chips and the search are independent
+  // controls, so a chip's number is the full count for that status and typing a search
+  // must not move it. Searching narrows the VISIBLE rows only (see `searched*` below).
+  const activeChannels = channels.filter((c) => !c.isArchived);
+  const archivedChannels = channels.filter((c) => c.isArchived);
   // Per-chip counts (client-computed from the fields already on each row).
   const counts: Record<ChipKey, number> = {
     all: activeChannels.length,
@@ -178,19 +178,25 @@ export const DiscussionsScreen = (): JSX.Element => {
     pinned: activeChannels.filter((c) => c.isPinned).length,
     archived: archivedChannels.length,
   };
+  const matchesSearch = (c: Channel): boolean => {
+    const q = query.trim().toLowerCase();
+    return !q || c.name.toLowerCase().includes(q);
+  };
+  const searchedActive = activeChannels.filter(matchesSearch);
+  const searchedArchived = archivedChannels.filter(matchesSearch);
   // The set the grouped list renders, per the active chip.
   const visible =
     chip === 'archived'
-      ? archivedChannels
+      ? searchedArchived
       : chip === 'unread'
-        ? activeChannels.filter((c) => c.unreadCount > 0)
+        ? searchedActive.filter((c) => c.unreadCount > 0)
         : chip === 'mentions'
-          ? activeChannels.filter((c) => c.hasMention)
+          ? searchedActive.filter((c) => c.hasMention)
           : chip === 'pinned'
-            ? activeChannels.filter((c) => c.isPinned)
-            : activeChannels;
-  // Empty only when the WHOLE list is empty (no search hit) vs the current filter is empty.
-  const noneAtAll = filtered.length === 0;
+            ? searchedActive.filter((c) => c.isPinned)
+            : searchedActive;
+  // Nothing matches anywhere (vs the current chip being empty) — picks the empty copy.
+  const noneAtAll = searchedActive.length === 0 && searchedArchived.length === 0;
 
   const openChannel = (channelId: number, channelName: string): void => {
     prefetchThread(channelId); // DSC_046: warm the cache during the transition
@@ -268,10 +274,13 @@ export const DiscussionsScreen = (): JSX.Element => {
             <View style={styles.emptyBlock}>
               <Text style={styles.emptyTitle}>{t('discussions.noChannelsTitle')}</Text>
               <Text style={styles.emptyBody}>
-                {/* Distinguish "nothing matches your search" from "this filter is empty". */}
-                {query.trim() || noneAtAll
+                {/* Three cases: nothing matches the search at all, the search matched but
+                    not inside this chip, or the chip is simply empty. */}
+                {noneAtAll
                   ? t('discussions.noChannelsBody')
-                  : t('discussions.filterEmpty')}
+                  : query.trim()
+                    ? t('discussions.filterSearchEmpty')
+                    : t('discussions.filterEmpty')}
               </Text>
             </View>
           ) : (

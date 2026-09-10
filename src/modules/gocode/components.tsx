@@ -556,7 +556,9 @@ export const SearchBox = ({
       placeholder={placeholder}
       placeholderTextColor={T.mutedSoft}
       style={styles.searchInput}
-      maxLength={20}
+      // ISS_019 — 20 chars truncated real searches (e.g. long problem/track titles on
+      // Browse All Tracks). Filtering is client-side, so there's no backend reason to cap it low.
+      maxLength={60}
     />
     {value ? (
       <Touchable accessibilityLabel="Clear" onPress={() => onChange('')}>
