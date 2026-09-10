@@ -37,7 +37,8 @@ export const LeaderboardScreen = (): JSX.Element => {
       <PageHeader
         topInset={insets.top}
         title="Leaderboard"
-        subtitle="This season"
+        // ISS_002 — no "This season" subtitle under the title (the app has no real season
+        // scope; the section label lives in the hero eyebrow below instead).
         onBack={() => navigation.goBack()}
       />
       {isLoading ? (
@@ -50,7 +51,8 @@ export const LeaderboardScreen = (): JSX.Element => {
           showsVerticalScrollIndicator={false}
         >
           <View>
-            <Eyebrow>This season</Eyebrow>
+            {/* ISS_002 — "Your section", matching the web's "Your section" label. */}
+            <Eyebrow>Your section</Eyebrow>
             <Text style={styles.heroTitle}>Who’s climbing fastest.</Text>
           </View>
 

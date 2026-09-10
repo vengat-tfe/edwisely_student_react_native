@@ -45,7 +45,17 @@ export const GradientAvatar = ({
         </Defs>
         <Rect width={size} height={size} fill={`url(#${gid})`} />
       </Svg>
-      <Text style={{ color: '#FFFFFF', fontSize: size * 0.38, fontFamily: FONTS.sansBold }}>
+      {/* Scale the label to its LENGTH, not just the circle: two initials ("ED") and the
+          three-letter self label ("YOU") share the same diameter, so a fixed ratio makes the
+          longer one crowd the edges and read as heavier than its neighbours. */}
+      <Text
+        numberOfLines={1}
+        style={{
+          color: '#FFFFFF',
+          fontSize: size * (initials.length > 2 ? 0.29 : 0.38),
+          fontFamily: FONTS.sansBold,
+        }}
+      >
         {initials}
       </Text>
     </View>

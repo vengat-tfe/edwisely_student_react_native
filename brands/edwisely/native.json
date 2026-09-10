@@ -5,7 +5,8 @@
   "ios": {
     "bundleIdentifier": "com.edwisely-ai.student",
     "buildNumber": "1",
-    "version": "1.0.0"
+    "version": "1.0.0",
+    "appStoreId": "6787404883"
   },
   "android": {
     "package": "com.edwisely_ai.student",

@@ -97,6 +97,11 @@ module.exports = {
                 name: '@datadog/mobile-react-native',
                 message: 'Call @core/datadog wrappers, never the Datadog SDK directly.',
               },
+              {
+                name: 'socket.io-client',
+                message:
+                  'Socket.IO is retired — the /app-socket stack was deleted. Use @core/realtime.',
+              },
             ],
             patterns: [
               {

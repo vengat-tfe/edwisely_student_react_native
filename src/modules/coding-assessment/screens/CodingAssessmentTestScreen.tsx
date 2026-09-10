@@ -1,6 +1,6 @@
 // The in-app coding test: timed editor, run/submit, problem navigation.
 // All mutable test state (codes, results, langs, timer) lives in Redux.
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -15,6 +15,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  TouchableWithoutFeedback,
   View,
 } from 'react-native';
 // Used only for its imperative dismiss() (resolves after keyboardDidHide) before
@@ -22,24 +23,42 @@ import {
 // Activity's windowSoftInputMode globally and corrupted every <Modal> sheet's size
 // on this screen once the editor's keyboard had shown at least once.
 import { KeyboardController } from 'react-native-keyboard-controller';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import CodeEditor, { CodeEditorSyntaxStyles } from '@rivascva/react-native-code-editor';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ExamSessionGuard, useExamSession } from 'react-native-exam-guard';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 
-import { EmptyState, Loader, Screen, Touchable, type FacultyEndedVariant } from '@core/components';
+import {
+  CodeMirrorEditor,
+  EmptyState,
+  Loader,
+  Screen,
+  SymbolBar,
+  Touchable,
+  type CodeMirrorEditorHandle,
+  type CodeMirrorLanguage,
+  type CodeMirrorTheme,
+  type FacultyEndedVariant,
+} from '@core/components';
 import { useTranslation } from '@core/i18n';
 import { useRealtimeSubscription } from '@core/realtime';
-import { logger, showToast } from '@core/utils';
+import { logger, showConfirm, showToast } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { Icon } from '../components/icons';
 import { codingAssessmentKeys, useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
+import { useCodingProctor, type ProctorReporter } from '../hooks/useCodingProctor';
 import {
   JUDGE0_LANGUAGES,
+  PROCTOR_AUTO_SUBMIT,
+  PROCTOR_FULLSCREEN_ENTERED,
+  PROCTOR_FULLSCREEN_EXITED,
+  PROCTOR_MONITORING_STARTED,
+  PROCTOR_WINDOW_BLURRED,
+  PROCTOR_WINDOW_FOCUSED,
+  VIOLATION_PROCTOR,
   codingAssessmentApi,
   mapSubmitResult,
   type TestSubmissionType,
@@ -49,12 +68,15 @@ import {
   addSubmission,
   clearSession,
   extendTimer,
+  hydrateSubmissions,
   selectCodingAssessmentState,
   setCode,
   setCustomInput,
   setLang,
+  restoreSubmitted,
   setResult,
   setRunning,
+  setSubmissions,
   tick,
 } from '../store/slice';
 import { T, FONTS, diffColor, diffBg, formatTime } from '../theme';
@@ -63,25 +85,11 @@ import type {
   Language,
   Problem,
   ResultSubTab,
+  SubmissionRecord,
   TestTab,
 } from '../types';
 
 type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentTest'>;
-
-// Upright syntax theme: the code editor overlays a TRANSPARENT (upright) TextInput on
-// top of the syntax-highlighted layer. atomOneDark renders comments/quotes in ITALIC,
-// whose glyph advances differ from the upright input on Android — so on a comment line
-// (e.g. `// Your solution here`) a tap lands on the wrong character and edits corrupt the
-// wrong text. Upright code lines align 1:1 and work fine. Stripping `fontStyle: italic`
-// keeps the highlighter metrically identical to the input, so taps/caret land correctly.
-const UPRIGHT_SYNTAX_STYLE = Object.fromEntries(
-  Object.entries(CodeEditorSyntaxStyles.atomOneDark).map(([key, val]) => [
-    key,
-    val && typeof val === 'object' && (val as { fontStyle?: string }).fontStyle
-      ? { ...val, fontStyle: 'normal' as const }
-      : val,
-  ]),
-) as typeof CodeEditorSyntaxStyles.atomOneDark;
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -122,6 +130,9 @@ interface ExamBannerProps {
   // (e.g. an open-book test disables tab-switch detection entirely).
   disableTabSwitch?: boolean;
   disableCopyPaste?: boolean;
+  /** recordProctorAction reporter (see useCodingProctor). Every SDK violation is logged
+   *  through it — not just the banner-worthy ones. */
+  report: ProctorReporter;
 }
 
 const ExamBanner = ({
@@ -130,6 +141,7 @@ const ExamBanner = ({
   getTimeSpent,
   disableTabSwitch,
   disableCopyPaste,
+  report,
 }: ExamBannerProps) => {
   const { violations } = useExamSession();
   const [message, setMessage] = useState('');
@@ -171,16 +183,23 @@ const ExamBanner = ({
     if (latest.id === lastViolId.current) return;
     const isTabSwitch = TAB_SWITCH_VIOLATIONS.has(latest.type);
     const isCopyPaste = COPY_PASTE_VIOLATIONS.has(latest.type);
-    if (!isTabSwitch && !isCopyPaste && !ALWAYS_WATCHED_VIOLATIONS.has(latest.type)) return;
     if (isTabSwitch && disableTabSwitch) return;
     if (isCopyPaste && disableCopyPaste) return;
-    // Kiosk pin-prompt grace: don't track the self-inflicted APP_BACKGROUNDED as a tab switch.
-    if (isTabSwitch && !armed.current) {
-      lastViolId.current = latest.id;
-      return;
-    }
-
     lastViolId.current = latest.id;
+    // Kiosk pin-prompt grace: don't treat the self-inflicted APP_BACKGROUNDED as a tab switch.
+    if (isTabSwitch && !armed.current) return;
+
+    // recordProctorAction — logged for EVERY violation the SDK raises, mapped onto the
+    // backend's proctoring_events catalog, not only the three families the banner watches. An
+    // external display or a screen-mirror attempt is exactly what faculty need in the log, and
+    // it used to be dropped here because it has no banner message. `null` in the map means the
+    // event is reported elsewhere (the away family → the screen's own AppState listener).
+    const proctorReport = VIOLATION_PROCTOR[latest.type];
+    if (proctorReport) report(proctorReport);
+
+    // Everything below is the on-screen warning + activity tracking, which stay scoped to the
+    // violations this test is actually configured to police.
+    if (!isTabSwitch && !isCopyPaste && !ALWAYS_WATCHED_VIOLATIONS.has(latest.type)) return;
     setMessage(VIOLATION_MESSAGES[latest.type] ?? 'Warning: Violation detected.');
 
     // API 3: fire-and-forget activity tracking — tab switch / exited test
@@ -204,7 +223,16 @@ const ExamBanner = ({
         useNativeDriver: true,
       }).start();
     }, 4000);
-  }, [violations, slideY, testId, problemId, getTimeSpent, disableTabSwitch, disableCopyPaste]);
+  }, [
+    violations,
+    slideY,
+    testId,
+    problemId,
+    getTimeSpent,
+    disableTabSwitch,
+    disableCopyPaste,
+    report,
+  ]);
 
   return (
     <Animated.View
@@ -345,13 +373,36 @@ const ProblemPane = ({ pi, problem, hintOpen, onToggleHint }: ProblemPaneProps) 
   );
 };
 
-const LANG_TO_HIGHLIGHT = {
+// SGC-14 — this module's palette for the shared symbol strip (the core component takes its
+// colours as tokens so each module keeps its own prototype-exact values).
+const SYMBOL_COLORS = {
+  surface: T.surface,
+  surfaceAlt: T.surfaceAlt,
+  line: T.line,
+  ink: T.ink,
+  muted: T.muted,
+};
+
+/** Our language labels → the CodeMirror page's language ids (it maps `c` onto lang-cpp). */
+/** This module's editor palette, handed to the shared (theme-agnostic) CodeMirror component. */
+const EDITOR_THEME: CodeMirrorTheme = {
+  background: T.editorBg,
+  text: T.editorInk,
+  gutter: 'rgba(255,255,255,0.03)',
+  lineNumber: '#5d5870',
+  caret: T.editorInk,
+  selection: 'rgba(154,106,168,0.35)',
+  muted: T.editorMuted,
+  accent: T.primary,
+};
+
+const LANG_TO_CODEMIRROR: Record<Language, CodeMirrorLanguage> = {
   JavaScript: 'javascript',
   Python: 'python',
   Java: 'java',
   'C++': 'cpp',
   C: 'c',
-} as const;
+};
 
 interface CodePaneProps {
   code: string;
@@ -366,6 +417,8 @@ interface CodePaneProps {
   // From getTestDetails' proctoring_config.disable_copy_paste — an open-book test
   // genuinely allows pasting in reference material, not just stops flagging it.
   allowCopyPaste?: boolean;
+  /** SGC-14 — the symbol strip only exists while there's a keyboard to sit above. */
+  keyboardUp: boolean;
 }
 
 // Wrapped in memo() so the parent's per-second countdown re-render (and any other
@@ -385,68 +438,94 @@ const CodePane = memo(function CodePane({
   onRun,
   onSubmit,
   allowCopyPaste,
+  keyboardUp,
 }: CodePaneProps) {
   const [showResetTip, setShowResetTip] = useState(false);
-  const [resetKey, setResetKey] = useState(0);
+  // The editor owns its document and caret, so it is driven imperatively through this handle
+  // rather than by value/selection props.
+  const cmRef = useRef<CodeMirrorEditorHandle>(null);
+
+  // The parent replaced the source (Reset, a language switch, or a flush of this very text).
+  useEffect(() => {
+    cmRef.current?.setValue(code);
+  }, [code]);
+
+  /** The symbol bar splices at the caret INSIDE the page — CodeMirror owns both. */
+  const insert = (token: string): void => cmRef.current?.insert(token);
+
+  /**
+   * SGC-28 — the ONLY way to close this keyboard. `Keyboard.dismiss()` blurs a focused native
+   * TextInput; the caret lives in a contenteditable INSIDE a WebView, which RN cannot reach, so
+   * on its own it does nothing. `cmRef.blur()` drops focus in the page, which is what actually
+   * retracts it. The slide is already smooth — the screen's keyboard listeners run
+   * LayoutAnimation.easeInEaseOut, so the panel and bars ease down with it.
+   */
+  const dismissKeyboard = (): void => {
+    Keyboard.dismiss();
+    cmRef.current?.blur();
+  };
+
   return (
     <View style={codeStyles.pane}>
-      <View style={codeStyles.langRow}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={codeStyles.langScroll}
-          contentContainerStyle={codeStyles.langScrollContent}
-        >
-          {langs.map((l) => (
-            <Touchable
-              key={l}
-              onPress={() => onChangeLang(l)}
-              style={[codeStyles.langChip, selectedLang === l && codeStyles.langChipOn]}
-            >
-              <Text style={[codeStyles.langChipTx, selectedLang === l && codeStyles.langChipTxOn]}>
-                {l}
-              </Text>
-            </Touchable>
-          ))}
-        </ScrollView>
-      </View>
-      <View style={{ flex: 1 }}>
-        <CodeEditor
-          key={resetKey}
-          language={LANG_TO_HIGHLIGHT[selectedLang] ?? 'javascript'}
-          syntaxStyle={UPRIGHT_SYNTAX_STYLE}
-          showLineNumbers
-          initialValue={code}
-          onChange={onChangeCode}
-          // Anti-cheating: no copy/cut/paste/select-all bubble during a timed test —
-          // unless this specific test's proctoring_config allows it (open-book).
-          contextMenuHidden={!allowCopyPaste}
-          // Catches paste routes contextMenuHidden can't reach (e.g. the keyboard's
-          // own clipboard-suggestion strip).
-          onPasteBlocked={
-            allowCopyPaste ? undefined : () => showToast('Pasting is disabled during the test')
-          }
-          style={{
-            fontSize: 13,
-            backgroundColor: T.editorBg,
-            padding: 4,
-            fontFamily: FONTS.mono,
-            // '100%' (not a JS-measured onLayout height) so Yoga resizes it in the
-            // same native layout pass as the parent's keyboard-driven paddingBottom
-            // animation — a React-state round trip lagged a frame behind, flashing a
-            // gap between the editor and the action bar while the keyboard opened/closed.
-            height: '100%',
-            inputLineHeight: 20,
-            highlighterLineHeight: 20,
-          }}
-        />
+      {/* SGC-28 — tapping the chrome closes the keyboard. Deliberately NOT wrapped around the
+          editor: a touch responder over it swallows the drag and the editor stops scrolling
+          (the same mistake GoCode had to undo — GC_044). */}
+      <TouchableWithoutFeedback onPress={dismissKeyboard} accessible={false}>
+        <View style={codeStyles.langRow}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={codeStyles.langScroll}
+            contentContainerStyle={codeStyles.langScrollContent}
+          >
+            {langs.map((l) => (
+              <Touchable
+                key={l}
+                onPress={() => onChangeLang(l)}
+                style={[codeStyles.langChip, selectedLang === l && codeStyles.langChipOn]}
+              >
+                <Text
+                  style={[codeStyles.langChipTx, selectedLang === l && codeStyles.langChipTxOn]}
+                >
+                  {l}
+                </Text>
+              </Touchable>
+            ))}
+          </ScrollView>
+        </View>
+      </TouchableWithoutFeedback>
+      {/* SGC-15 — the editor is inset from the screen edges and rounded, instead of running
+          full-bleed into them (geometry from GoCode's `editorWrap` + `DarkCode`'s panel, so
+          both editors sit in the page the same way). `overflow: 'hidden'` is what makes the
+          radius clip the editor's own dark background and gutter. */}
+      <View style={codeStyles.edPad}>
+        <View style={codeStyles.edPanel}>
+          <CodeMirrorEditor
+            ref={cmRef}
+            // Seeds the document once; every later change is pushed over the bridge (the `code`
+            // effect above), so the page is never rebuilt mid-test.
+            initialValue={code}
+            language={LANG_TO_CODEMIRROR[selectedLang] ?? 'javascript'}
+            theme={EDITOR_THEME}
+            allowPaste={!!allowCopyPaste}
+            fontSize={13}
+            lineHeight={20}
+            onChange={onChangeCode}
+            onPasteBlocked={
+              allowCopyPaste ? undefined : () => showToast('Pasting is disabled during the test')
+            }
+          />
+        </View>
       </View>
       <View style={codeStyles.acts}>
         <View>
           <Pressable
             onPress={() => {
               onReset();
-              setResetKey((k) => k + 1);
+              // Pushed explicitly, not left to the `code` effect: typing never reaches Redux
+              // (liveCodeRef), so after "type then Reset" the prop is ALREADY the starter and
+              // the effect wouldn't fire — the typed text would survive its own reset.
+              cmRef.current?.setValue(code);
             }}
             onLongPress={() => setShowResetTip(true)}
             onPressOut={() => setShowResetTip(false)}
@@ -477,6 +556,21 @@ const CodePane = memo(function CodePane({
           <Text style={codeStyles.primaryBtnTx}>Submit</Text>
         </Touchable>
       </View>
+      {/* SGC-14 — sits BELOW the action bar so it lands directly on top of the keyboard, the
+          way editor keyboards do it. Unmounted with the keyboard, so nothing eats height
+          while the student is reading. */}
+      {keyboardUp ? (
+        <SymbolBar
+          colors={SYMBOL_COLORS}
+          onKey={insert}
+          // BOTH, because which one does the work depends on which editor is mounted:
+          // Keyboard.dismiss() blurs a native TextInput (the RN editor) and cannot touch a
+          // contenteditable inside a WebView, so the CodeMirror path needs its own blur — which
+          // is why this button did nothing once the editor moved into a WebView. Calling both is
+          // safe: `cmRef` is null on the RN path, and dismiss() is a no-op with nothing focused.
+          onHideKeyboard={dismissKeyboard}
+        />
+      ) : null}
     </View>
   );
 });
@@ -499,6 +593,8 @@ interface ResultPaneProps {
   onChangeCaseTab: (t: ResultSubTab) => void;
   onChangeCustomInput: (v: string) => void;
   onRunCustom: () => void;
+  /** true ⇒ this exact code+input pair has already been run; re-running would return nothing. */
+  customAlreadyRun: boolean;
   onUseExample: () => void;
   onToggleSub: (id: string) => void;
 }
@@ -681,6 +777,47 @@ const TestResultSection = ({
   );
 };
 
+/** Lines shown before the submitted-code block is clamped and offers to expand. */
+const COLLAPSED_CODE_LINES = 10;
+const CODE_LINE_H = 17;
+const CODE_PAD_V = 11;
+
+/**
+ * One submission's source. Long files are clamped to COLLAPSED_CODE_LINES with a "View full
+ * code" footer INSIDE the panel, because a submission of any real length was silently cut off
+ * at the block's fixed height with nothing to say more existed — the student could not read
+ * back what they had actually submitted.
+ *
+ * Own component, so the expanded flag lives per submission and expanding one row can't
+ * re-render the whole result pane.
+ */
+const SubmittedCode = memo(function SubmittedCode({ code }: { code: string }) {
+  const [open, setOpen] = useState(false);
+  const lines = useMemo(() => code.split(/\r?\n/u).length, [code]);
+  const expandable = lines > COLLAPSED_CODE_LINES;
+
+  return (
+    <View style={resStyles.codePanel}>
+      <ScrollView
+        horizontal
+        // Clamped to whole lines rather than a round pixel height, so the cut never lands
+        // mid-glyph. Uncapped once open: the result pane scrolls, so it can grow freely.
+        style={expandable && !open ? resStyles.codeClamped : undefined}
+        contentContainerStyle={{ paddingHorizontal: 12 }}
+      >
+        <Text style={resStyles.codeBlockTx}>{code}</Text>
+      </ScrollView>
+      {expandable ? (
+        <Touchable onPress={() => setOpen((v) => !v)} style={resStyles.codeMore}>
+          <Text style={resStyles.codeMoreTx}>
+            {open ? 'Show less' : `View full code · ${lines} lines`}
+          </Text>
+        </Touchable>
+      ) : null}
+    </View>
+  );
+});
+
 const ResultPane = ({
   pi,
   problem,
@@ -690,6 +827,7 @@ const ResultPane = ({
   onChangeCaseTab,
   onChangeCustomInput,
   onRunCustom,
+  customAlreadyRun,
   onUseExample,
   onToggleSub,
 }: ResultPaneProps) => {
@@ -756,10 +894,16 @@ const ResultPane = ({
             />
             <Touchable
               onPress={onRunCustom}
-              disabled={!!session.runningMode || !customInput.trim()}
+              // Blocked while a run is in flight, with no input, and — SGC-26 — when this exact
+              // code+input pair was ALREADY run: the backend de-duplicates an identical
+              // submission, so it comes back with no output and the OUTPUT box just went blank,
+              // wiping the result the student was looking at. Editing either the input or the
+              // code re-enables it.
+              disabled={!!session.runningMode || !customInput.trim() || customAlreadyRun}
               style={[
                 resStyles.runCustomBtn,
-                (!!session.runningMode || !customInput.trim()) && resStyles.btnDim,
+                (!!session.runningMode || !customInput.trim() || customAlreadyRun) &&
+                  resStyles.btnDim,
               ]}
             >
               <Icon name="play" size={13} color="#fff" />
@@ -847,44 +991,53 @@ const ResultPane = ({
                             .join(' · ')}
                         </Text>
                       </View>
-                      <Text style={resStyles.subScore}>
-                        {sub.passed}/{sub.total}
-                      </Text>
+                      {/* A restored history row can carry no per-case detail (SGC-16) — "0/0"
+                          there would read as "zero cases passed", so show nothing and let the
+                          verdict label speak. */}
+                      {sub.total > 0 ? (
+                        <Text style={resStyles.subScore}>
+                          {sub.passed}/{sub.total}
+                        </Text>
+                      ) : null}
                       <Icon name={open ? 'chevD' : 'chevR'} size={15} color={T.muted} />
                     </Touchable>
                     {open && (
                       <View style={resStyles.subExpanded}>
-                        <View style={resStyles.tGrid}>
-                          {Array.from({ length: sub.total }).map((_, k) => (
-                            <View
-                              key={k}
-                              style={[
-                                resStyles.tCellSm,
-                                { backgroundColor: k < sub.passed ? T.successSoft : T.dangerSoft },
-                              ]}
-                            >
-                              <Icon
-                                name={k < sub.passed ? 'check' : 'x'}
-                                size={9}
-                                color={k < sub.passed ? T.success : T.danger}
-                                strokeWidth={2.6}
-                              />
+                        {/* Same reason as the score above: with no per-case detail the grid is
+                            empty and "0 passed · 0 failed" is misleading, so both are dropped
+                            and the expanded row is just the code that was submitted. */}
+                        {sub.total > 0 ? (
+                          <>
+                            <View style={resStyles.tGrid}>
+                              {Array.from({ length: sub.total }).map((_, k) => (
+                                <View
+                                  key={k}
+                                  style={[
+                                    resStyles.tCellSm,
+                                    {
+                                      backgroundColor:
+                                        k < sub.passed ? T.successSoft : T.dangerSoft,
+                                    },
+                                  ]}
+                                >
+                                  <Icon
+                                    name={k < sub.passed ? 'check' : 'x'}
+                                    size={9}
+                                    color={k < sub.passed ? T.success : T.danger}
+                                    strokeWidth={2.6}
+                                  />
+                                </View>
+                              ))}
                             </View>
-                          ))}
-                        </View>
-                        <Text style={[resStyles.passedNote, { marginTop: 6 }]}>
-                          {sub.passed} passed · {sub.total - sub.passed} failed
-                        </Text>
+                            <Text style={[resStyles.passedNote, { marginTop: 6 }]}>
+                              {sub.passed} passed · {sub.total - sub.passed} failed
+                            </Text>
+                          </>
+                        ) : null}
                         <Text style={[resStyles.sectionLabel, { marginTop: 10, marginBottom: 6 }]}>
                           SUBMITTED CODE
                         </Text>
-                        <ScrollView
-                          horizontal
-                          style={resStyles.codeBlock}
-                          contentContainerStyle={{ paddingHorizontal: 12 }}
-                        >
-                          <Text style={resStyles.codeBlockTx}>{sub.code}</Text>
-                        </ScrollView>
+                        <SubmittedCode code={sub.code} />
                       </View>
                     )}
                   </View>
@@ -944,6 +1097,21 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     };
   }, []);
 
+  // How far the panel must lift so the symbol bar sits ON the keyboard rather than above a gap.
+  //
+  // ⚠️ PLATFORM: the two OSes report the keyboard differently, and this screen's root is a
+  // SafeAreaView with a `bottom` edge — so `insets.bottom` is ALREADY reserved below the panel.
+  //   • iOS   — `endCoordinates.height` is measured from the bottom of the WINDOW, so it spans
+  //             the home-indicator strip the safe area just reserved. Adding it whole double-
+  //             counts that strip and leaves exactly `insets.bottom` of dead space between the
+  //             symbol bar and the keyboard (SGC-19). Subtract it back out.
+  //   • Android — the reported height EXCLUDES the bottom inset, so the raw value is already
+  //             right here. (GoCode's `kbLift` adds `insets.bottom` on Android for the mirror
+  //             reason: its root does NOT reserve a bottom inset.)
+  const insets = useSafeAreaInsets();
+  const kbLift =
+    kbHeight > 0 ? Math.max(0, kbHeight - (Platform.OS === 'ios' ? insets.bottom : 0)) : 0;
+
   // ── Editor caret stability ────────────────────────────────────────────────
   // The code editor is UNCONTROLLED (seeded from `initialValue` on mount) and the
   // live text is held here in a ref. We do NOT dispatch setCode on every keystroke:
@@ -993,6 +1161,201 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     };
   }, [dispatch]);
 
+  // ── Proctoring event log (recordProctorAction) ────────────────────────────────────────────
+  // Parity with the web app: every proctoring event is POSTed as { test_id, action,
+  // proctor_event_id }, with the id resolved from THIS test's getTestDetails
+  // `proctoring_events` catalog by event_code (never hardcoded — the ids are seeded per
+  // environment). SDK violations are reported by ExamBanner via this same reporter; the
+  // lifecycle events below are the ones only the screen can see.
+  const reportProctor = useCodingProctor(
+    session?.numericTestId,
+    test?.proctorEventIds,
+    test?.proctoringEnabled,
+  );
+
+  // A test whose proctoring_config turns tab-switch detection off (open book) is not monitored
+  // for leaving — so the window/fullscreen pair isn't logged either.
+  const tabMonitored = !test?.proctoringConfig?.disableTabSwitch;
+  // "Full screen" on mobile is the kiosk lock (screen pinning / Guided Access) — it's what
+  // actually holds the student in the app, so it's the only thing that can honestly be
+  // reported as fullscreenEntered/Exited. A test that doesn't lock the app never reports them.
+  const fullscreenLocked = !!test?.proctoringConfig?.lockTab;
+
+  // monitoringStarted — once per attempt, as soon as the catalog is known. This is the event
+  // the faculty monitor uses to mark the student as being watched, so it must not wait for a
+  // violation.
+  const monitoringReported = useRef(false);
+  useEffect(() => {
+    if (monitoringReported.current) return;
+    if (!session?.numericTestId || !test?.proctorEventIds) return;
+    monitoringReported.current = true;
+    reportProctor(PROCTOR_MONITORING_STARTED, { throttle: false });
+    if (fullscreenLocked) reportProctor(PROCTOR_FULLSCREEN_ENTERED, { throttle: false });
+  }, [session?.numericTestId, test?.proctorEventIds, fullscreenLocked, reportProctor]);
+
+  // windowBlurred / windowFocused — the mobile equivalent of the web's focus events, and the
+  // reason the away-family violations map to `null` in VIOLATION_PROCTOR: the SDK raises
+  // APP_BACKGROUNDED on the way out but nothing on the way back, whereas AppState sees both
+  // edges. Deduped to ONE pair per away-period by `awayRef` (hence `throttle: false` — it is
+  // already exact, and a genuine second tab-switch inside the throttle window must still be
+  // logged).
+  //
+  // ⚠️ PLATFORM: Android's kiosk raises the system "Screen pinning → Got it" prompt on entry AND
+  // on every return after the student unpinned — each briefly backgrounds the app, a
+  // self-inflicted blur. Same grace window ExamBanner uses for the same reason; iOS has no such
+  // prompt, so it's armed from the start.
+  const awayRef = useRef(false);
+  const proctorArmed = useRef(Platform.OS !== 'android');
+  useEffect(() => {
+    if (!tabMonitored) return;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    const disarm = (ms: number): void => {
+      if (Platform.OS !== 'android') return;
+      proctorArmed.current = false;
+      if (graceTimer) clearTimeout(graceTimer);
+      graceTimer = setTimeout(() => {
+        proctorArmed.current = true;
+      }, ms);
+    };
+    disarm(3000); // initial kiosk-engage pin prompt
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        disarm(2500); // return re-pin prompt
+        if (!awayRef.current) return;
+        awayRef.current = false;
+        reportProctor(PROCTOR_WINDOW_FOCUSED, { throttle: false });
+        // Throttled, unlike the window pair: KIOSK_DISABLED can report the same fullscreen
+        // transition a moment earlier, and one log line per transition is what faculty want.
+        if (fullscreenLocked) reportProctor(PROCTOR_FULLSCREEN_ENTERED);
+        return;
+      }
+      // 'inactive' is iOS-only and transient (control centre, an incoming-call banner) — only a
+      // real 'background' counts as leaving.
+      if (state !== 'background') return;
+      if (!proctorArmed.current || awayRef.current) return;
+      awayRef.current = true;
+      reportProctor(PROCTOR_WINDOW_BLURRED, { throttle: false });
+      if (fullscreenLocked) reportProctor(PROCTOR_FULLSCREEN_EXITED);
+    });
+    return () => {
+      sub.remove();
+      if (graceTimer) clearTimeout(graceTimer);
+    };
+  }, [tabMonitored, fullscreenLocked, reportProctor]);
+
+  // Leaving the test screen releases the kiosk — the closing half of the fullscreen pair,
+  // whichever exit path got us here (submit / leave / auto-submit / faculty end).
+  useEffect(() => {
+    if (!fullscreenLocked) return;
+    return () => reportProctor(PROCTOR_FULLSCREEN_EXITED, { throttle: false });
+  }, [fullscreenLocked, reportProctor]);
+
+  // ── Prior submissions (SGC-16 / SGC-27) ───────────────────────────────────────────────────
+  // Fetched for EVERY problem as soon as the test screen opens, not just the one being viewed.
+  // Two things depend on it, and both are wrong until the fetch lands:
+  //   • the Submissions panel, which reads Redux and starts empty; and
+  //   • the "Solved" tick in the problem picker, which reads `results[pi].submitted`.
+  // Per-problem fetching meant a problem showed as unsolved until you happened to OPEN it —
+  // the picker, the whole point of which is to see status without opening anything, was the one
+  // place it never worked.
+  //
+  // Fired in parallel and fire-and-forget: this is a timed test, so nothing here may block the
+  // editor. Keyed on the problem ID, not the index, so the guard survives a list reorder; a
+  // failed load un-marks itself and is retried the next time this effect runs.
+  const historyLoadedRef = useRef(new Set<number>());
+  useEffect(() => {
+    const testId = session?.numericTestId;
+    const problems = test?.problems;
+    if (!testId || !problems) return;
+    problems.forEach((problem, index) => {
+      const problemId = parseInt(problem.id, 10);
+      if (!problemId || historyLoadedRef.current.has(problemId)) return;
+      historyLoadedRef.current.add(problemId);
+      codingAssessmentApi
+        .getSubmissionHistory(testId, problemId)
+        .then((subs) => {
+          if (subs.length === 0) return;
+          dispatch(hydrateSubmissions({ pi: index, subs }));
+          // SGC-27 — a problem the student ALREADY submitted (in any earlier session) reopens as
+          // submitted. `kind === 'submit'` is the server's own `submission_type: "submit_code"`;
+          // a Run is recorded as `run_test_cases` / `run_code` and deliberately does NOT count.
+          const submitted = subs.find((sub) => sub.kind === 'submit');
+          if (!submitted) return;
+          // `restoreSubmitted` applies only when that problem has no result yet — the check is in
+          // the reducer so it sees CURRENT state, not the snapshot this fetch started with.
+          dispatch(
+            restoreSubmitted({
+              pi: index,
+              result: {
+                submitted: true,
+                // History carries no per-case breakdown, so fall back to the graded percentage:
+                // 100% is the only value that can honestly be shown as "all passed".
+                passed:
+                  submitted.total > 0 ? submitted.passed : submitted.scorePercent === 100 ? 1 : 0,
+                total: submitted.total > 0 ? submitted.total : 1,
+                mode: 'submit',
+                verdict: submitted.verdict,
+              },
+            }),
+          );
+        })
+        .catch(() => {
+          historyLoadedRef.current.delete(problemId);
+        });
+    });
+  }, [test?.problems, session?.numericTestId, dispatch]);
+
+  // ── Reopen where the student left off (SGC-25) ────────────────────────────────────────────
+  // If they already submitted this problem IN THIS LANGUAGE, the editor opens on that source
+  // instead of the starter template — reopening a test to find your own work replaced by a blank
+  // stub is the thing that makes a second attempt feel like starting over. No submission in the
+  // selected language ⇒ nothing happens and the template stands.
+  //
+  // NEVER clobbers work. It seeds only when BOTH stores are still pristine:
+  //   • `session.codes[pi][lang]` — unset, or still exactly the starter, and
+  //   • `liveCodeRef` — the live buffer, which is where typing actually lives (it does not reach
+  //     Redux until Run/Submit). Without that second check, history arriving a second after the
+  //     student started typing would wipe what they had just written.
+  // Once per problem+language either way, so a deliberate Reset is never undone by it.
+  // SGC-26 — the code+input the last custom run used, so an identical re-run can be blocked
+  // before it wipes the output it would return nothing for.
+  const lastCustomRun = useRef<{ pi: number; input: string; code: string } | null>(null);
+  /**
+   * What a language should open on, from the server's own history: the newest real SUBMIT, and
+   * only if there is none, the newest run. Now that getSubmissionHistory labels rows
+   * (`submit_code` vs `run_test_cases`), a scratch Run can no longer outrank the work the
+   * student actually submitted just by being more recent.
+   */
+  const historySourceFor = useCallback(
+    (targetPi: number, lang: Language): string | undefined => {
+      const rows = (session?.submissions[targetPi] ?? []).filter(
+        (r) => r.lang === lang && r.code.trim().length > 0,
+      );
+      return (rows.find((r) => r.kind === 'submit') ?? rows[0])?.code;
+    },
+    [session?.submissions],
+  );
+
+  const seededFromHistory = useRef(new Set<string>());
+  useEffect(() => {
+    if (!session || !test) return;
+    const lang = session.langs[pi];
+    if (!lang) return;
+    const key = `${pi}-${lang}`;
+    if (seededFromHistory.current.has(key)) return;
+    const latest = historySourceFor(pi, lang);
+    if (!latest) return;
+    seededFromHistory.current.add(key);
+    const starter = test.problems[pi]?.starter?.[lang] ?? '';
+    const saved = session.codes[pi]?.[lang];
+    const live = liveCodeRef.current;
+    const untouched =
+      (saved === undefined || saved === starter) && (live === '' || live === starter);
+    if (!untouched) return;
+    liveCodeRef.current = latest;
+    dispatch(setCode({ pi, code: latest }));
+  }, [session, test, pi, dispatch, historySourceFor]);
+
   // Auto-navigate when timer hits 0 — Submitted, not Results, same as a manual
   // finish (mirrors stu-curiosity-assessment's flow). Reads counts off `session.
   // results` (sized to the problem count from initSession) rather than `test`,
@@ -1000,6 +1363,8 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   useEffect(() => {
     if (session?.autoSubmitted) {
       if (timerRef.current) clearInterval(timerRef.current);
+      // The attempt ended itself — logged before we navigate away, same as the web.
+      reportProctor(PROCTOR_AUTO_SUBMIT, { throttle: false });
       codingAssessmentApi
         .updateTestSubmissionType(session.numericTestId, 'timeout_submission')
         .catch(() => {});
@@ -1009,7 +1374,14 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         totalCount: session.results.length,
       });
     }
-  }, [session?.autoSubmitted, session?.numericTestId, session?.results, navigation, id]);
+  }, [
+    session?.autoSubmitted,
+    session?.numericTestId,
+    session?.results,
+    navigation,
+    id,
+    reportProctor,
+  ]);
 
   // ── Faculty control events over Centrifugo (receive-only — every write still
   // goes through REST; see HANDOFF_CODING_REALTIME.md + REALTIME.md) ───────────
@@ -1029,6 +1401,9 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   const forceFacultyEnd = useCallback(
     (message: string, submissionType: TestSubmissionType, variant: FacultyEndedVariant) => {
       if (timerRef.current) clearInterval(timerRef.current);
+      // Faculty ended/force-submitted the attempt — the student didn't submit it, so it goes
+      // into the proctor log as an automatic submission, like the timer path above.
+      reportProctor(PROCTOR_AUTO_SUBMIT, { throttle: false });
       showToast(message);
       codingAssessmentApi
         .updateTestSubmissionType(session?.numericTestId ?? 0, submissionType)
@@ -1040,7 +1415,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         endedByFaculty: variant,
       });
     },
-    [session?.numericTestId, session?.results, navigation, id],
+    [session?.numericTestId, session?.results, navigation, id, reportProctor],
   );
 
   // TEST channel (scope 'activity') — a room every student in the test shares. Also
@@ -1201,11 +1576,19 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     // still is, so this must dispatch BEFORE setLang below) — otherwise
     // switching away lost whatever was typed and hadn't hit Run/Submit yet.
     dispatch(setCode({ pi, code: liveCodeRef.current }));
-    // Restore this problem's own saved code for the target language, if any,
-    // instead of always resetting to the starter template.
-    const nextCode = session.codes[pi]?.[lang] ?? prob.starter?.[lang] ?? '';
+    // What the target language opens on, best first (SGC-25):
+    //   1. this session's own code for it — switching away and back is lossless;
+    //   2. the newest SUBMISSION in that language, so a language already attempted comes back
+    //      with the student's own work rather than a blank stub;
+    //   3. the starter template — a language never written in and never submitted.
+    const nextCode =
+      session.codes[pi]?.[lang] ?? historySourceFor(pi, lang) ?? prob.starter?.[lang] ?? '';
     liveCodeRef.current = nextCode;
+    // Marked so the seeding effect above doesn't then treat this language as un-seeded and
+    // race this very decision.
+    seededFromHistory.current.add(`${pi}-${lang}`);
     dispatch(setLang({ pi, lang }));
+    dispatch(setCode({ pi, code: nextCode }));
   };
 
   const handleReset = () => {
@@ -1215,6 +1598,33 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
   };
 
   const getTimeSpent = () => Math.round((Date.now() - problemStartTimeRef.current) / 1000);
+
+  // Re-read the server's submission list for one problem. Called after EVERY execution — Run,
+  // Submit AND custom-input run — because each one creates a stored submission server-side (a
+  // Run comes back in the history as `run_test_cases`). The panel then shows what the backend
+  // actually recorded rather than only what this session did, which is what the web app does.
+  //
+  // `justMade` is the local record for the submission that just finished, used ONLY as a
+  // fallback — when the fetch fails, or when the row isn't in the response yet (the write
+  // hasn't landed). It's matched on the source text, the one field both sides agree on: a
+  // judge0 ticket id and the server's numeric submission_id can never be matched up.
+  const syncSubmissionHistory = async (
+    targetPi: number,
+    problemId: number,
+    justMade?: SubmissionRecord,
+  ): Promise<void> => {
+    const testId = session.numericTestId;
+    try {
+      const subs = await codingAssessmentApi.getSubmissionHistory(testId, problemId);
+      const next =
+        justMade && !subs.some((s) => s.code === justMade.code) ? [justMade, ...subs] : subs;
+      if (next.length > 0) dispatch(setSubmissions({ pi: targetPi, subs: next }));
+    } catch {
+      // The panel is a convenience — never interrupt a timed test over it. Keep the attempt
+      // the student just made visible; the next Run/Submit re-read reconciles the rest.
+      if (justMade) dispatch(addSubmission({ pi: targetPi, sub: justMade }));
+    }
+  };
 
   const handleRun = async () => {
     if (session.runningMode) return;
@@ -1252,6 +1662,10 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
         submissionType: 1,
       });
       dispatch(setResult({ pi: capturedPi, result: mapSubmitResult(result, 'run') }));
+      // A Run is stored server-side like a Submit, so the list has a new row to pick up. No
+      // `justMade` record: a Run isn't an attempt this session records on its own — if the
+      // fetch fails there's simply nothing new to show until the next one.
+      void syncSubmissionHistory(capturedPi, parseInt(prob.id, 10));
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Run failed. Please try again.';
       Alert.alert('Run Failed', msg);
@@ -1299,24 +1713,22 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       });
       const mapped = mapSubmitResult(result, 'submit');
       dispatch(setResult({ pi: capturedPi, result: mapped }));
-      dispatch(
-        addSubmission({
-          pi: capturedPi,
-          sub: {
-            // Judge0 returns no numeric submission id, so key on the TICKET — it's unique per
-            // run. Using `submissionId` here gave every judge0 submission the id "0", which
-            // collided as a React key AND made expanding one attempt expand all of them.
-            id: result.ticketId || String(result.submissionId),
-            lang: selectedLang,
-            passed: mapped.passed,
-            total: mapped.total,
-            verdict: mapped.verdict,
-            runtimeMs: result.runtimeMs,
-            memMb: result.memMb,
-            code: src,
-          },
-        }),
-      );
+      // Re-read the stored list, handing over the local record as the fallback (see
+      // syncSubmissionHistory). This used to dispatch `addSubmission` unconditionally, which
+      // is what made a submit show up twice once history loading existed.
+      void syncSubmissionHistory(capturedPi, parseInt(prob.id, 10), {
+        // Judge0 returns no numeric submission id, so key on the TICKET — it's unique per
+        // run. Using `submissionId` here gave every judge0 submission the id "0", which
+        // collided as a React key AND made expanding one attempt expand all of them.
+        id: result.ticketId || String(result.submissionId),
+        lang: selectedLang,
+        passed: mapped.passed,
+        total: mapped.total,
+        verdict: mapped.verdict,
+        runtimeMs: result.runtimeMs,
+        memMb: result.memMb,
+        code: src,
+      });
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Submission failed. Please try again.';
       Alert.alert('Submission Failed', msg);
@@ -1329,6 +1741,61 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
     } finally {
       dispatch(setRunning(null));
     }
+  };
+
+  /** Abandon the attempt: tell the server how it ended, drop the session, leave the module. */
+  const leaveWithoutSubmitting = (): void => {
+    // API 3 — action_type 2 is "Tab switch / EXITED TEST", and this is the exit. Reported here
+    // deliberately rather than left to ExamBanner's violation handler, which only sends it when
+    // the guard happens to raise a tab-switch/backgrounded event: a clean leave raised none, so
+    // the backend saw `interrupted_submission` with no exit row against the problem the student
+    // was actually on. Fired BEFORE the navigation, with this problem's own time spent.
+    codingAssessmentApi
+      .trackActivity({
+        testId: session.numericTestId,
+        problemId: parseInt(prob.id, 10),
+        actionType: 2,
+        timeSpent: getTimeSpent(),
+      })
+      .catch(() => {});
+    codingAssessmentApi
+      .updateTestSubmissionType(session.numericTestId, 'interrupted_submission')
+      .catch(() => {});
+    dispatch(clearSession());
+    // getParent()?.goBack() (not goBack()), which only pops within this module's own stack and
+    // lands back on Instructions instead of leaving the module — same fix as
+    // CodingAssessmentResultScreen (SGC-19).
+    navigation.getParent()?.goBack();
+  };
+
+  /**
+   * "Leave without submitting" — warn FIRST when this is the student's final attempt.
+   *
+   * `attemptsRemaining === 1` counts the attempt in progress, so 1 means there is nothing after
+   * this one: leaving now ends the assessment for good, with whatever is unsubmitted lost. On
+   * any other attempt the action is recoverable, so it stays a single tap (SGC-23).
+   *
+   * The sheet is closed BEFORE the confirm is raised: it's a native <Modal>, and the shared
+   * dialog host is a JS overlay, which renders BEHIND one. `requestAnimationFrame` lets the
+   * dismissal commit first — the same ordering the curiosity module uses for its exit toast.
+   */
+  const handleLeaveWithoutSubmitting = (): void => {
+    setEndSheetOpen(false);
+    if (test.attemptsRemaining !== 1) {
+      leaveWithoutSubmitting();
+      return;
+    }
+    requestAnimationFrame(() =>
+      showConfirm({
+        title: 'This is your last attempt',
+        message:
+          'You have no attempts left after this one. If you leave now, your work will not be evaluated and you will not be able to enter this assessment again.',
+        confirmText: 'Continue',
+        cancelText: 'Cancel',
+        destructive: true,
+        onConfirm: leaveWithoutSubmitting,
+      }),
+    );
   };
 
   const handleRunCustom = async () => {
@@ -1344,6 +1811,9 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
       return;
     }
     dispatch(setCode({ pi, code: src }));
+    // What this run consumed — the Run button stays disabled until one of the two changes
+    // (SGC-26). Kept per problem, so switching problems doesn't inherit another one's gate.
+    lastCustomRun.current = { pi, input, code: src };
     const capturedPi = pi;
     dispatch(setRunning('custom'));
     setTab('result');
@@ -1378,6 +1848,10 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
           },
         }),
       );
+      // A custom-input run is stored server-side like any other execution, and the web app
+      // lists it — so re-read the history here too. No `justMade` record: the server's own row
+      // is the only representation of a custom run this screen keeps.
+      void syncSubmissionHistory(capturedPi, parseInt(prob.id, 10));
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Run failed. Please try again.';
       Alert.alert('Run Failed', msg);
@@ -1454,6 +1928,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
           getTimeSpent={getTimeSpent}
           disableTabSwitch={test.proctoringConfig?.disableTabSwitch}
           disableCopyPaste={test.proctoringConfig?.disableCopyPaste}
+          report={reportProctor}
         />
         {/* Exam top bar */}
         <View style={testStyles.examTop}>
@@ -1529,8 +2004,8 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
           })}
         </View>
 
-        {/* Tab content */}
-        <View style={{ flex: 1, overflow: 'hidden', paddingBottom: kbHeight }}>
+        {/* Tab content. `kbLift`, NOT `kbHeight` — see the note beside its definition. */}
+        <View style={{ flex: 1, overflow: 'hidden', paddingBottom: kbLift }}>
           {tab === 'problem' && (
             <ProblemPane
               pi={pi}
@@ -1546,6 +2021,9 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
               langs={test.languages as Language[]}
               selectedLang={selectedLang}
               running={session.runningMode !== null}
+              // SGC-14 — drives the symbol strip above the keyboard. Changes only on
+              // keyboard open/close, so it costs the memoized pane nothing while typing.
+              keyboardUp={kbHeight > 0}
               onChangeCode={onChangeCodeStable}
               onChangeLang={onChangeLangStable}
               onReset={onResetStable}
@@ -1564,6 +2042,16 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
               onChangeCaseTab={setCaseTab}
               onChangeCustomInput={(v) => dispatch(setCustomInput({ pi, input: v }))}
               onRunCustom={handleRunCustom}
+              // Compared against the LIVE buffer, not Redux: typing never reaches Redux until a
+              // Run/Submit, so a Redux comparison would keep the button disabled after the
+              // student edited their code. This screen re-renders on the countdown tick, so an
+              // edit re-enables it within a second.
+              customAlreadyRun={
+                lastCustomRun.current !== null &&
+                lastCustomRun.current.pi === pi &&
+                lastCustomRun.current.input === (session.customInputs[pi]?.trim() ?? '') &&
+                lastCustomRun.current.code === liveCodeRef.current
+              }
               onUseExample={() => {
                 const ex = prob.examples?.[0];
                 if (ex) dispatch(setCustomInput({ pi, input: ex.in }));
@@ -1722,17 +2210,7 @@ export const CodingAssessmentTestScreen = ({ route, navigation }: Props): JSX.El
                   <Text style={sheetStyles.primaryBtnTx}>Submit &amp; end</Text>
                 </Touchable>
                 <Touchable
-                  onPress={() => {
-                    setEndSheetOpen(false);
-                    codingAssessmentApi
-                      .updateTestSubmissionType(session.numericTestId, 'interrupted_submission')
-                      .catch(() => {});
-                    dispatch(clearSession());
-                    // getParent()?.goBack() (not goBack()), which only pops within this
-                    // module's own stack and lands back on Instructions instead of
-                    // leaving the module — same fix as CodingAssessmentResultScreen (SGC-19).
-                    navigation.getParent()?.goBack();
-                  }}
+                  onPress={handleLeaveWithoutSubmitting}
                   style={[sheetStyles.ghostBtn, { borderColor: 'rgba(216,58,42,0.35)' }]}
                 >
                   <Text style={[sheetStyles.ghostBtnTx, { color: T.danger }]}>
@@ -2014,6 +2492,13 @@ const codeStyles = StyleSheet.create({
     marginLeft: 8,
     flexShrink: 0,
   },
+  // SGC-15 — the gap around the editor. 14px sides + a 10px top gap under the language row
+  // are GoCode's numbers (`editorWrap`), and like GoCode the bottom sits flush against the
+  // action bar. `pane`'s cream shows through, so the dark panel reads as a card on the page.
+  edPad: { flex: 1, paddingHorizontal: 14, paddingTop: 10 },
+  // Radius 12 as on GoCode's `DarkCode` panel. No border: GoCode's is #2A2733 on a #1E1B26
+  // fill — invisible at a glance — so only the radius is doing visible work here.
+  edPanel: { flex: 1, borderRadius: 12, overflow: 'hidden', backgroundColor: T.editorBg },
   edWrap: { flex: 1, backgroundColor: T.editorBg, overflow: 'hidden' },
   gutter: {
     paddingVertical: 12,
@@ -2254,7 +2739,17 @@ const resStyles = StyleSheet.create({
     backgroundColor: T.surfaceAlt,
     padding: 12,
   },
-  codeBlock: { backgroundColor: T.editorBg, borderRadius: 9, marginTop: 0, maxHeight: 200 },
+  // The panel owns the fill and the radius so the clamped scroller and the "View full code"
+  // footer read as ONE block.
+  codePanel: { backgroundColor: T.editorBg, borderRadius: 9, overflow: 'hidden' },
+  codeClamped: { maxHeight: COLLAPSED_CODE_LINES * CODE_LINE_H + CODE_PAD_V * 2 },
+  codeMore: {
+    paddingVertical: 8,
+    alignItems: 'center',
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255,255,255,0.10)',
+  },
+  codeMoreTx: { fontFamily: FONTS.sansSemiBold, fontSize: 11.5, color: T.editorInk },
   codeBlockTx: {
     fontFamily: FONTS.mono,
     fontSize: 11,

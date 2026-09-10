@@ -4,6 +4,7 @@
 // gate Start on test/student status; the adaptive flow stays on fake data.
 import { useEffect, useRef, useState } from 'react';
 import {
+  AppState,
   Modal,
   PermissionsAndroid,
   Platform,
@@ -83,10 +84,6 @@ const hasReadPhoneState = async (): Promise<boolean> => {
   if (Platform.OS !== 'android' || !READ_PHONE_STATE) return true;
   return PermissionsAndroid.check(READ_PHONE_STATE);
 };
-const requestReadPhoneState = (): void => {
-  if (Platform.OS !== 'android' || !READ_PHONE_STATE) return;
-  void PermissionsAndroid.request(READ_PHONE_STATE);
-};
 
 // ANSWER_PHONE_CALLS — powers auto-DECLINING incoming calls during the exam (native
 // TelecomManager.endCall via exam-guard). Dangerous runtime permission the app requests directly,
@@ -95,10 +92,6 @@ const ANSWER_PHONE_CALLS = PermissionsAndroid.PERMISSIONS.ANSWER_PHONE_CALLS;
 const hasAnswerPhoneCalls = async (): Promise<boolean> => {
   if (Platform.OS !== 'android' || !ANSWER_PHONE_CALLS) return true;
   return PermissionsAndroid.check(ANSWER_PHONE_CALLS);
-};
-const requestAnswerPhoneCalls = (): void => {
-  if (Platform.OS !== 'android' || !ANSWER_PHONE_CALLS) return;
-  void PermissionsAndroid.request(ANSWER_PHONE_CALLS);
 };
 
 interface IntroView {
@@ -289,6 +282,23 @@ export const IntroScreen = (): JSX.Element => {
     showAlert(objErrorMessage(realQ.error), () => navigation.goBack());
   }, [realQ, navigation]);
 
+  // Auto re-check of the device-check modal. These two hooks live ABOVE the loading/error early
+  // return so hook order stays stable. `rechecking` guards overlapping re-checks; `recheckRef`
+  // holds the latest recheck fn (defined further down, after enterExam) so this effect can call
+  // it without depending on definition order. The listener re-runs the gate whenever the app
+  // returns to the foreground while the modal is open — so a requirement granted on a Settings
+  // screen (DND / Device Admin) drops off the list on return, no "Retry check" tap needed.
+  const rechecking = useRef(false);
+  const recheckRef = useRef<() => void>(() => {});
+  const preflightOpen = preflightFailures.length > 0;
+  useEffect(() => {
+    if (!preflightOpen) return;
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') recheckRef.current();
+    });
+    return () => sub.remove();
+  }, [preflightOpen]);
+
   const hero = (
     <GradientHeader
       from={tone.ink}
@@ -388,30 +398,8 @@ export const IntroScreen = (): JSX.Element => {
       return;
     }
     setPreflightChecking(true);
-    void runPreFlightCheck()
-      .then(async (result) => {
-        // READ_PHONE_STATE is a standard runtime permission (not one the library grants), so
-        // check it app-side and fold it into the same device-check gate. It powers incoming-call
-        // detection during the exam (blur + log). Android-only.
-        const failures = [...result.failures];
-        if (Platform.OS === 'android' && !(await hasReadPhoneState())) {
-          failures.push({
-            code: 'PHONE_STATE_MISSING',
-            message: 'Phone permission is not granted',
-            instruction:
-              'Needed to detect incoming calls during the exam so they can be flagged. Tap Allow.',
-          });
-        }
-        // Auto-decline incoming calls during the exam needs ANSWER_PHONE_CALLS (endCall). Fold it
-        // into the same gate so the student grants it up front. Android-only.
-        if (Platform.OS === 'android' && !(await hasAnswerPhoneCalls())) {
-          failures.push({
-            code: 'ANSWER_PHONE_CALLS_MISSING',
-            message: 'Call permission is not granted',
-            instruction:
-              'Needed to automatically decline incoming calls during the exam. Tap Allow.',
-          });
-        }
+    void computeFailures()
+      .then((failures) => {
         if (failures.length === 0) enterExam();
         else setPreflightFailures(failures);
       })
@@ -419,18 +407,88 @@ export const IntroScreen = (): JSX.Element => {
       .finally(() => setPreflightChecking(false));
   };
 
+  // The full device-check gate as ONE list: the library's pre-flight failures plus the two
+  // app-side runtime-permission checks. Reused by the initial Start gate AND by the auto
+  // re-check that drops a failure off the modal the moment the student grants it.
+  const computeFailures = async (): Promise<PreFlightFailure[]> => {
+    const result = await runPreFlightCheck();
+    // READ_PHONE_STATE is a standard runtime permission (not one the library grants), so
+    // check it app-side and fold it into the same device-check gate. It powers incoming-call
+    // detection during the exam (blur + log). Android-only.
+    const failures = [...result.failures];
+    if (Platform.OS === 'android' && !(await hasReadPhoneState())) {
+      failures.push({
+        code: 'PHONE_STATE_MISSING',
+        message: 'Phone permission is not granted',
+        instruction:
+          'Needed to detect incoming calls during the exam so they can be flagged. Tap Allow.',
+      });
+    }
+    // Auto-decline incoming calls during the exam needs ANSWER_PHONE_CALLS (endCall). Fold it
+    // into the same gate so the student grants it up front. Android-only.
+    if (Platform.OS === 'android' && !(await hasAnswerPhoneCalls())) {
+      failures.push({
+        code: 'ANSWER_PHONE_CALLS_MISSING',
+        message: 'Call permission is not granted',
+        instruction: 'Needed to automatically decline incoming calls during the exam. Tap Allow.',
+      });
+    }
+    return failures;
+  };
+
+  // Re-run the whole gate and refresh the modal's list: a granted requirement drops off
+  // automatically (no "Retry check" tap). When nothing is left, enter the exam straight away —
+  // same outcome as tapping Retry with a clean device. `rechecking` (declared above the loading
+  // gate for hook-order safety) guards overlapping runs — the awaited grant promise AND the
+  // AppState listener can both fire for one grant.
+  const recheck = async (): Promise<void> => {
+    if (rechecking.current) return;
+    rechecking.current = true;
+    try {
+      const failures = await computeFailures();
+      if (failures.length === 0) {
+        setPreflightFailures([]);
+        enterExam();
+      } else {
+        setPreflightFailures(failures);
+      }
+    } catch {
+      /* transient check error — leave the current list untouched */
+    } finally {
+      rechecking.current = false;
+    }
+  };
+  // Expose the latest recheck to the AppState effect mounted above (avoids a use-before-define
+  // dependency on this function's position, and keeps the effect off React's hook-order path).
+  recheckRef.current = recheck;
+
+  // Fire the OS prompt/settings for a resolvable failure, then re-check so the item disappears
+  // on its own. A RUNTIME permission dialog resolves its own promise when the student responds —
+  // await THAT (AppState may not fire for an in-task permission dialog, which is why the item
+  // used to linger). SETTINGS-based grants (DND / Device Admin) leave the app, so their re-check
+  // is driven by the AppState 'active' listener (mounted above) instead.
+  const handleGrant = async (code: string): Promise<void> => {
+    if (code === 'PHONE_STATE_MISSING' && READ_PHONE_STATE) {
+      await PermissionsAndroid.request(READ_PHONE_STATE);
+      await recheck();
+    } else if (code === 'ANSWER_PHONE_CALLS_MISSING' && ANSWER_PHONE_CALLS) {
+      await PermissionsAndroid.request(ANSWER_PHONE_CALLS);
+      await recheck();
+    } else if (code === 'DND_ACCESS_MISSING') {
+      requestDndAccess();
+    } else if (code === 'DEVICE_ADMIN_OFF') {
+      requestExamAdmin();
+    }
+  };
+
   // Pre-flight failures the app can resolve in-place by opening the right OS prompt/settings
   // (all Android; the library no-ops them on iOS, and iOS never raises these codes anyway).
-  // The student grants, returns, and taps "Retry check". Everything else stays instruction-only.
+  // The student grants; the item then drops off the list on its own (see handleGrant/recheck) —
+  // no "Retry check" tap needed. Everything else stays instruction-only.
   // NOTE: CALL_SCREENING_ROLE_MISSING is intentionally NOT handled — the call-screening role
   // (default "Caller ID & spam" app) is disabled for Play/regular-use reasons, so pre-flight
   // never raises it. See PreFlightCheck + the commented CallScreeningService in the manifest.
-  const grantActions: Partial<Record<string, () => void>> = {
-    DEVICE_ADMIN_OFF: requestExamAdmin, // Device Admin activation dialog
-    DND_ACCESS_MISSING: requestDndAccess, // DND / notification-policy access settings
-    PHONE_STATE_MISSING: requestReadPhoneState, // runtime phone-state permission dialog
-    ANSWER_PHONE_CALLS_MISSING: requestAnswerPhoneCalls, // runtime answer-calls permission dialog
-  };
+  // grantLabel's keys ARE the resolvable set — a code here gets a grant button.
   const grantLabel: Record<string, string> = {
     DEVICE_ADMIN_OFF: 'Grant Device Admin',
     DND_ACCESS_MISSING: 'Allow Do Not Disturb access',
@@ -628,17 +686,12 @@ export const IntroScreen = (): JSX.Element => {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.pfMsg}>{f.message}</Text>
                     <Text style={styles.pfInstruction}>{f.instruction}</Text>
-                    {(() => {
-                      const grant = grantActions[f.code];
-                      return grant ? (
-                        <Touchable onPress={grant} style={styles.pfGrantBtn}>
-                          <Icon.shield size={13} color="#fff" />
-                          <Text style={styles.pfGrantTx}>
-                            {grantLabel[f.code] ?? 'Open settings'}
-                          </Text>
-                        </Touchable>
-                      ) : null;
-                    })()}
+                    {grantLabel[f.code] ? (
+                      <Touchable onPress={() => void handleGrant(f.code)} style={styles.pfGrantBtn}>
+                        <Icon.shield size={13} color="#fff" />
+                        <Text style={styles.pfGrantTx}>{grantLabel[f.code]}</Text>
+                      </Touchable>
+                    ) : null}
                   </View>
                 </View>
               ))}

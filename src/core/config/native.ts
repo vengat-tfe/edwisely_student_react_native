@@ -16,7 +16,16 @@ export interface NativeBrandConfig {
   // Marketing version is PER-PLATFORM: Expo's single top-level `version` maps to both iOS
   // CFBundleShortVersionString and Android versionName, so to let them diverge each platform
   // carries its own `version` (applied by plugins/withPlatformVersions.js at prebuild).
-  ios: { bundleIdentifier: string; buildNumber: string; version: string };
+  ios: {
+    bundleIdentifier: string;
+    buildNumber: string;
+    version: string;
+    /** App Store NUMERIC id (App Store Connect → App Information → Apple ID). Used ONLY to build the
+     *  "Update Now" store link for the force-update flow — `itms-apps://apps.apple.com/app/id<appStoreId>`.
+     *  iOS update DETECTION uses the bundle id (needs no App Store id), so a placeholder here still
+     *  shows the force screen; fill the real id before release or the button opens the wrong app. */
+    appStoreId: string;
+  };
   android: { package: string; versionCode: number; version: string };
   /** Asset paths are relative to the brand folder root. */
   assets: {

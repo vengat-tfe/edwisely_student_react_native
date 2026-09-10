@@ -65,6 +65,24 @@ const mapLecture = (l: LectureDTO): Lecture => {
     durationMin: l?.lecture_duration ?? 0,
     live: l?.is_active === 1,
     tone: toneForSubject(subj),
+    facultyNames: (l?.faculty_names ?? []).filter((n): n is string => !!n),
+    subjectCode: l?.subject_code ?? null,
+    department: l?.department ?? null,
+    departmentFull: l?.department_full_name ?? null,
+    section: l?.section ?? null,
+    materials: (l?.materials ?? [])
+      .filter((m) => m?.url)
+      .map((m) => ({ url: m.url, name: m.name ?? 'Material', modifiedAt: m.modified_at ?? '' })),
+    // Attendance shows only once marked (is_attendance_submitted === 1); then EXACTLY
+    // student_status 1 = present, 0 = absent. Any other value (or not submitted) → no status.
+    attendance:
+      l?.is_attendance_submitted === 1
+        ? l?.student_status === 1
+          ? 'present'
+          : l?.student_status === 0
+            ? 'absent'
+            : null
+        : null,
   };
 };
 

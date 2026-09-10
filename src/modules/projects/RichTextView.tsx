@@ -28,8 +28,12 @@ import { FONTS, PRIMARY, T } from './theme';
 // Does the response actually contain math? The web wraps equations as
 // `<span class="pr-eq pr-eq-katex" data-latex="…">$…$</span>`; plain `$…$` also counts.
 // When false we skip the KaTeX <link>/<script> entirely — no CDN round-trip, instant load.
+// A backslash-prefixed LaTeX macro (\left, \dfrac, \tan, …) is an UNAMBIGUOUS math signal — more
+// reliable than the `$…$` heuristic and (unlike it) it survives a formula spanning multiple LINES.
+const LATEX_MACRO_RE =
+  /\\(left|right|frac|dfrac|tfrac|cdot|times|div|sqrt|sum|prod|int|lim|infty|pi|theta|alpha|beta|gamma|delta|lambda|sigma|omega|phi|rho|tau|mu|nu|sin|cos|tan|cot|sec|csc|log|ln|exp|leq|geq|neq|approx|equiv|pm|mp|vec|hat|overline|underline|begin|end|binom|partial|nabla|forall|exists|subset|supset|cup|cap|rightarrow|leftarrow|Rightarrow|angle|circ|prime|ldots|cdots|mathbb|mathrm|mathbf|boldsymbol|text)\b/;
 const hasMath = (html: string): boolean =>
-  /data-latex|pr-eq|katex/i.test(html) || /\$[^$\n]+\$/.test(html);
+  /data-latex|pr-eq|katex/i.test(html) || /\$[^$\n]+\$/.test(html) || LATEX_MACRO_RE.test(html);
 
 const buildDoc = (html: string): string => {
   const math = hasMath(html);
@@ -41,8 +45,15 @@ const buildDoc = (html: string): string => {
   // When math is present, re-render it once its (deferred) scripts finish, then re-post the
   // height — the text is already visible by then (via the immediate post below), so math
   // upgrades in place instead of blocking the whole reveal.
+  // Shrink any INLINE formula wider than the viewport to fit (else it clips off the right edge —
+  // the WebView doesn't scroll). Reducing the KaTeX font-size reflows it smaller in width AND
+  // height (no vertical clip); below a readable floor it caps and the box scrolls. Re-fit after the
+  // KaTeX fonts load (a formula reflows wider) and on rotation.
   const mathScript = math
-    ? `window.addEventListener('load',function(){if(window.renderMathInElement){try{renderMathInElement(document.body,{delimiters:[{left:'$',right:'$',display:false}]});}catch(e){}}post();});`
+    ? `var MIN_FIT=0.5;
+function unwrap(k){var p=k.parentNode;if(p&&p.className==='katex-fit'){p.parentNode.insertBefore(k,p);p.parentNode.removeChild(p);}}
+function fitMath(){try{var cw=document.body.clientWidth;if(!cw)return;Array.prototype.forEach.call(document.querySelectorAll('.katex'),function(k){if(k.closest&&k.closest('.katex-display'))return;k.style.fontSize='';var r=k.getBoundingClientRect();if(r.width<=cw+1||r.width===0){unwrap(k);return;}var ratio=cw/r.width;var s=Math.max(ratio,MIN_FIT);var base=parseFloat((window.getComputedStyle(k).fontSize))||16;k.style.fontSize=(base*s)+'px';if(ratio<MIN_FIT){if(!(k.parentNode&&k.parentNode.className==='katex-fit')){var w=document.createElement('span');w.className='katex-fit';k.parentNode.insertBefore(w,k);w.appendChild(k);}}else{unwrap(k);}});}catch(e){}}
+window.addEventListener('load',function(){if(window.renderMathInElement){try{renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false},{left:'\\\\(',right:'\\\\)',display:false},{left:'\\\\[',right:'\\\\]',display:true}]});}catch(e){}}function fp(){fitMath();post();}fp();if(document.fonts&&document.fonts.ready){try{document.fonts.ready.then(fp);}catch(e){}}setTimeout(fp,250);setTimeout(fp,700);window.addEventListener('resize',fp);});`
     : '';
   return `<!doctype html><html><head>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
@@ -65,6 +76,12 @@ ${katexHead}
   blockquote{margin:0;padding-left:12px;border-left:3px solid #E7E3DB;color:#6A6A65}
   pre{margin:0;background:#161614;color:#fff;padding:10px 12px;border-radius:8px;overflow:auto;font-size:13px}
   code{font-family:"SF Mono",Menlo,monospace}
+  /* A formula wider than the screen used to clip off the right edge (the WebView doesn't scroll).
+     Display math ($$…$$) scrolls horizontally; a wide INLINE formula is shrunk to fit by fitMath()
+     — reducing the KaTeX font-size reflows it smaller in width AND height (no vertical clip) — and
+     only falls back to horizontal scroll below a readable floor. */
+  .katex-display{overflow-x:auto;overflow-y:hidden;padding:2px 0}
+  .katex-fit{display:block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
 </style></head>
 <body>${html}
 <script>

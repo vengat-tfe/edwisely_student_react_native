@@ -1,7 +1,7 @@
 // Editor — write code + Run (submission_type 1) / Submit (2) against the judge.
 // Also serves read-only "My code" (a past submission's source). The
 // language_id/compiler_id trap (both = se_language_id) is encoded in buildBody.
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Keyboard,
   LayoutAnimation,
@@ -12,23 +12,28 @@ import {
   TouchableWithoutFeedback,
   View,
 } from 'react-native';
-import type { TextInput } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Loader, Touchable } from '@core/components';
+import {
+  Loader,
+  SymbolBar,
+  Touchable,
+  type CaretDirection,
+  type CodeMirrorEditorHandle,
+} from '@core/components';
 import { showConfirm, showToast } from '@core/utils';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { BottomSheet } from '../BottomSheet';
 import { DescriptionDrawer, openDescription } from '../DescriptionDrawer';
 import { Chip, Diff, Eyebrow, SearchBox } from '../components';
-import { CodeToolbar, DarkCodeEditor, type Selection } from '../DarkCode';
+import { DarkCodeEditor } from '../DarkCode';
 import { EditorResultPane, type ResultSubTab } from '../EditorResult';
 import { Icon } from '../Icons';
 import { SUBMISSION_TYPE, highlightLanguage, langMeta } from '../constants';
-import { useQuestionDetails, useSubmitQuestion } from '../hooks/useGoCode';
+import { useQuestionDetails, useSubmissionHistory, useSubmitQuestion } from '../hooks/useGoCode';
 import { markEditorStarted, selectGoCodeState, setDraft, setLanguage } from '../store/slice';
 import { FONTS, ST, T, TONE } from '../theme';
 import type { GoCodeLanguage, GoCodeStackParamList, RunResult } from '../types';
@@ -45,9 +50,15 @@ type Rt = RouteProp<GoCodeStackParamList, 'Editor'>;
 /** GC_035 — the editor's two top tabs, mirroring the coding-assessment test screen. */
 type EditorTab = 'code' | 'result';
 
-const PAIRS: Record<string, number> = { '{}': 1, '[]': 1, '()': 1 };
-// GC_024 — the ← → ↑ ↓ toolbar keys move the caret; every other key inserts its text.
-const ARROW_KEYS = ['←', '→', '↑', '↓'] as const;
+// GC_042 — this module's palette for the shared symbol strip (@core/components takes its
+// colours as tokens, so the prototype's exact values stay here).
+const SYMBOL_COLORS = {
+  surface: T.surface,
+  surfaceAlt: T.surfaceAlt,
+  line: T.line,
+  ink: T.ink,
+  muted: T.muted,
+};
 // GC_015 — the API sends the literal string "None" where there is no source; treat that (and
 // blank) as empty rather than showing the word "None". This is for a PAST SUBMISSION's source
 // in read-only "My code" only — an editor template goes through `starterCode`, which adds the
@@ -67,34 +78,26 @@ export const EditorScreen = (): JSX.Element => {
   const selectedSe = useAppSelector(selectGoCodeState).languageByQuestion[params.questionId];
   const startedAt = useAppSelector(selectGoCodeState).editorStartedAt[params.questionId];
   const submit = useSubmitQuestion(params.categoryLevelId, params.questionId);
+  // GC_045 — fetched HERE, on reaching the editor, not inside the Result tab: the source it
+  // restores has to be in hand before the first paint, and the Submissions list would otherwise
+  // only start loading when the student opened that tab. Same TanStack key either way, so the
+  // Result pane reuses this cache rather than issuing a second request.
+  const history = useSubmissionHistory(params.categoryLevelId, params.questionId);
+  const historyItems = history.data;
 
-  // Caret handling (GC_019): the editor's TextInput selection is CONTROLLED only
-  // transiently — when we move the caret programmatically (toolbar token / arrow keys /
-  // reset) — and left UNCONTROLLED during normal typing. A permanently-controlled selection
-  // on a multiline input makes iOS emit a phantom {0,0} on every value-grow (each soft-wrap)
-  // and native-scroll the editor to the top (the wrap glitch). `applySel` is that transient
-  // controlled value (undefined most of the time); `selRef` always holds the live caret so
-  // insert()/moveCaret() can splice at the right place without a controlled selection.
-  const [applySel, setApplySel] = useState<Selection | undefined>(undefined);
-  const selRef = useRef<Selection>({ start: 0, end: 0 });
-  const onSelectionChange = (s: Selection): void => {
-    selRef.current = s;
-    // Release programmatic control once the native input reports its own selection.
-    setApplySel((cur) => (cur ? undefined : cur));
-  };
-  const setCaret = (start: number, end = start): void => {
-    selRef.current = { start, end };
-    setApplySel({ start, end });
-  };
+  // GC_043 — the caret lives INSIDE the editor now. CodeMirror owns the document and the
+  // selection together, so the transient-controlled-selection dance the old RN editor needed
+  // (applySel / selRef, and the iOS phantom-{0,0} wrap glitch behind it) is gone: the symbol bar
+  // asks the editor to splice or to move, through this handle.
+  const editorRef = useRef<CodeMirrorEditorHandle | null>(null);
   // GC_037 — the live text, buffered OUTSIDE React so typing never re-renders this screen.
   // Seeded from the draft and re-seeded whenever the draft changes for a reason other than
   // typing (template, language switch, Reset, toolbar insert).
   const liveCodeRef = useRef('');
-  // The library forwards its TextInput here (kept for focus/blur; the text goes through the
-  // patched `value` prop, never setNativeProps, which would desync its highlighter).
-  const inputRef = useRef<TextInput | null>(null);
   // Holds the current `flush` so the unmount effect can call it without re-subscribing.
   const flushRef = useRef<() => string>(() => '');
+  // GC_049 — the last draft value adopted into `liveCodeRef`; see the adoption site below.
+  const adoptedRef = useRef<string | null>(null);
   // GC_037 — typing never writes to Redux, so the draft is committed when the screen goes
   // away: leaving the editor and coming back must show what was typed.
   useEffect(() => () => void flushRef.current(), []);
@@ -113,11 +116,21 @@ export const EditorScreen = (): JSX.Element => {
   const [sampleRun, setSampleRun] = useState<RunResult | null>(null);
   const [customRun, setCustomRun] = useState<{ input: string; result: RunResult } | null>(null);
   const [customInput, setCustomInput] = useState('');
+  // GC_051 — the code+input the last custom run consumed. STATE, not a ref: the button's
+  // disabled prop is rendered from it. Cleared on the first keystroke that changes the code
+  // (see onChangeCode) — that is one re-render when editing resumes, not one per keystroke.
+  const [lastCustomRun, setLastCustomRun] = useState<{ input: string; code: string } | null>(null);
   // GC_016 — measured keyboard height, tracked on BOTH platforms: iOS overlays the keyboard,
   // and on Android (edge-to-edge, SDK 53) the window no longer resizes for it, so
   // `adjustResize` is a no-op. Everything above the keyboard — editor, symbol bar AND the
   // Run/Submit bar — is lifted by it.
   const [kb, setKb] = useState(0);
+  // ISS_016 — whether the editor is empty, tracked as STATE off the LIVE buffer (see
+  // onChangeCode + the adoption block). Previously derived from the draft, which trails typing
+  // until a flush (GC_037) — so clearing the editor left Run/Submit/Custom enabled until a tab
+  // switch forced a flush. Updated only on the empty↔non-empty flip, so typing still doesn't
+  // re-render per keystroke. Starts true (nothing seeded yet).
+  const [isEmpty, setIsEmpty] = useState(true);
   // Tracks which question we last seeded, so a NEW question always re-seeds even
   // if this screen instance is reused (#21 — previous challenge code persisting).
   const seededFor = useRef<number | null>(null);
@@ -153,13 +166,25 @@ export const EditorScreen = (): JSX.Element => {
     navigation.setOptions({ gestureEnabled: false });
   }, [navigation]);
   useEffect(() => {
-    if (!busy) return;
-    // Block user-initiated back (Android hardware) while in flight, but let our own
-    // programmatic reset on submit success through.
     return navigation.addListener('beforeRemove', (e) => {
-      if (e.data.action.type === 'GO_BACK' || e.data.action.type === 'POP') e.preventDefault();
+      // Only intercept user-initiated back (Android hardware / gesture); our own
+      // programmatic reset on submit success is a RESET, so it passes through.
+      if (e.data.action.type !== 'GO_BACK' && e.data.action.type !== 'POP') return;
+      // GC_023 — block back entirely while a run/submit is in flight.
+      if (busy) {
+        e.preventDefault();
+        return;
+      }
+      // ISS_011 — the Result tab is a sub-view of the editor, not a separate screen, so a
+      // back from it returns to the Code tab instead of leaving the editor (the top-bar
+      // arrow does the same via handleBack). Flush first so nothing typed is lost.
+      if (tab === 'result') {
+        e.preventDefault();
+        flushRef.current();
+        setTab('code');
+      }
     });
-  }, [navigation, busy]);
+  }, [navigation, busy, tab]);
 
   const d = details.data;
   // GC_015 — default to the language of the last submission (its id is an se_language_id),
@@ -181,6 +206,64 @@ export const EditorScreen = (): JSX.Element => {
   const seLanguageId = language?.se_language_id;
   const draft = seLanguageId != null ? draftsByLanguage?.[seLanguageId] : undefined;
 
+  /**
+   * GC_045 — what a language should OPEN on, from the student's own submission history:
+   * their newest real Submit in that language, or failing that their newest run. Reopening a
+   * question to find your accepted solution replaced by a blank stub is what this fixes.
+   *
+   * Sorted explicitly rather than trusting the response order, and a Submit outranks a run
+   * however recent the run is — a scratch run must not bury the work that was submitted.
+   * Returns undefined when that language has nothing, which is what leaves the template in place.
+   */
+  const submittedSourceFor = useCallback(
+    (seId: number): string | undefined => {
+      const rows = (historyItems ?? [])
+        .filter((h) => h.compiler_id === seId && (h.source ?? '').trim().length > 0)
+        .sort((a, b) => b.submission_timestamp.localeCompare(a.submission_timestamp));
+      const submit = rows.find((h) => h.submission_type === SUBMISSION_TYPE.Submit);
+      return (submit ?? rows[0])?.source;
+    },
+    [historyItems],
+  );
+
+  // ── Restore the last submission once history ARRIVES (GC_045) ─────────────────────────────
+  // The seed effect below runs the moment details load, which is BEFORE
+  // getQuestionSubmissionHistory answers — so on a cold open it seeds the template, and its
+  // own `draft === undefined` guard then stops it ever revisiting the decision. That is why
+  // reopening a question still showed the stub even though the student had submitted.
+  //
+  // So the restore is retried here when the history lands. It NEVER clobbers work: it acts only
+  // while both the draft and the live buffer are still the untouched template (typing lives in
+  // `liveCodeRef` and does not reach Redux until a flush, so checking the draft alone would
+  // overwrite anything typed in the second before history arrived). Once per question+language,
+  // so a deliberate Reset is never undone.
+  const restoredFromHistory = useRef(new Set<string>());
+  useEffect(() => {
+    if (readOnly || !d || seLanguageId == null || historyItems === undefined) return;
+    const key = `${params.questionId}-${seLanguageId}`;
+    if (restoredFromHistory.current.has(key)) return;
+    const submitted = submittedSourceFor(seLanguageId);
+    if (!submitted) return;
+    restoredFromHistory.current.add(key);
+    const template = starterCode(language);
+    const live = liveCodeRef.current;
+    const untouched =
+      (draft === undefined || draft === template) && (live === '' || live === template);
+    if (!untouched) return;
+    liveCodeRef.current = submitted;
+    dispatch(setDraft({ questionId: params.questionId, seLanguageId, source: submitted }));
+  }, [
+    readOnly,
+    d,
+    draft,
+    dispatch,
+    historyItems,
+    language,
+    params.questionId,
+    seLanguageId,
+    submittedSourceFor,
+  ]);
+
   // Seed the editor draft + start timer once details load, and again for any language opened
   // for the FIRST time (editable mode only).
   useEffect(() => {
@@ -188,11 +271,10 @@ export const EditorScreen = (): JSX.Element => {
     const firstMount = seededFor.current !== params.questionId;
     seededFor.current = params.questionId;
     if (firstMount) dispatch(markEditorStarted({ questionId: params.questionId, at: Date.now() }));
-    // GC_036 — an editor opens on the selected language's PREDEFINED TEMPLATE, so the student
-    // starts from the expected stub instead of an empty file (this replaced GC_007's
-    // always-blank editor). `starterCode` prefers the question's own `boiler_plate` and falls
-    // back to the module stub when it is "None". The last submission is never preloaded; it
-    // stays viewable via read-only "My code".
+    // GC_036/GC_045 — an editor opens on, in order: the student's own last submission in this
+    // language, else the language's PREDEFINED TEMPLATE (`starterCode` prefers the question's
+    // own `boiler_plate` and falls back to the module stub when it is "None"), so it is never
+    // a blank file.
     //
     // GC_039 — `draft === undefined` now means "this LANGUAGE has never been opened", which is
     // what seeds a freshly-picked language with its own template. A language that already has
@@ -200,10 +282,24 @@ export const EditorScreen = (): JSX.Element => {
     // Try again) still re-seeds, but only the language being shown.
     if (draft === undefined || (firstMount && params.fresh)) {
       dispatch(
-        setDraft({ questionId: params.questionId, seLanguageId, source: starterCode(language) }),
+        setDraft({
+          questionId: params.questionId,
+          seLanguageId,
+          source: submittedSourceFor(seLanguageId) ?? starterCode(language),
+        }),
       );
     }
-  }, [readOnly, d, draft, dispatch, params.questionId, params.fresh, language, seLanguageId]);
+  }, [
+    readOnly,
+    d,
+    draft,
+    dispatch,
+    params.questionId,
+    params.fresh,
+    language,
+    seLanguageId,
+    submittedSourceFor,
+  ]);
 
   if (details.isLoading || !d) {
     return (
@@ -214,17 +310,31 @@ export const EditorScreen = (): JSX.Element => {
   }
 
   const code = readOnly ? cleanSource(params.source ?? d.last_submitted_source) : (draft ?? '');
-  // GC_037 — the editor holds the live text, so the draft trails it between flushes. The
-  // draft only ever changes for a reason OTHER than typing (template, language switch, Reset,
-  // toolbar insert) or from a flush that wrote this very value, so adopting it here is either
-  // the external edit or a no-op — and it keeps `liveCodeRef` the single source for Run,
-  // Submit and Reset. (Idempotent ref write; typing doesn't re-render this screen at all.)
-  if (!readOnly && code !== liveCodeRef.current) liveCodeRef.current = code;
+  // GC_037 — the editor holds the live text, so the draft trails it between flushes; an
+  // EXTERNAL change to the draft (template seed, language switch, Reset, restored submission)
+  // has to be adopted into `liveCodeRef`, which is what Run/Submit/Reset read.
+  //
+  // ⚠️ GC_049 — adopt only when `code` ITSELF changes, tracked here. This used to compare
+  // `code !== liveCodeRef.current` on every render, which silently DISCARDED everything typed
+  // since the last flush: mid-typing those two always differ (typing never reaches Redux), so
+  // any unrelated re-render — the keyboard opening, the submission-history query resolving —
+  // reset the buffer to the stale draft. The judge then received the starter template no matter
+  // what the student had written. The old comment claimed typing never re-renders this screen;
+  // that stopped being true once the editor moved into a WebView and this screen gained more
+  // state, and the assumption was never re-checked.
+  if (!readOnly && code !== adoptedRef.current) {
+    adoptedRef.current = code;
+    liveCodeRef.current = code;
+    // ISS_016 — sync the empty flag whenever the editor is (re)seeded externally (template,
+    // language switch, Reset, restored submission). Typing is handled in onChangeCode instead;
+    // `code` (the draft) doesn't change on a keystroke, so this branch never fires while typing.
+    const seededEmpty = code.trim().length === 0;
+    if (seededEmpty !== isEmpty) setIsEmpty(seededEmpty);
+  }
   // GC_003/GC_004 — with no code there is nothing to reset, run, or submit; disable those
-  // controls so we never hit the "missing required parameters source" server error. Measured
-  // at the last flush: typing no longer re-renders, so it can lag by a keystroke — every
-  // action re-checks the live text before it fires.
-  const isEmpty = code.trim().length === 0;
+  // controls so we never hit the "missing required parameters source" server error. `isEmpty`
+  // is now state driven by the LIVE buffer (see the useState above), so it disables the instant
+  // the editor is cleared — it no longer lags a flush behind (ISS_016).
 
   // GC_037 — every keystroke lands HERE, not in Redux. The editor owns the live text (its
   // input and its highlighted layer share one state, which is what keeps the caret glued to
@@ -238,6 +348,17 @@ export const EditorScreen = (): JSX.Element => {
     // is uncontrolled while typing, so a stripped character can't be pulled back out of it
     // mid-keystroke; `buildSubmitBody` normalises again before anything reaches the judge.
     liveCodeRef.current = normalizeSmartPunctuation(stripEmoji(raw));
+    // ISS_016 — reflect emptiness immediately so Run/Submit/Custom/Reset disable the moment the
+    // editor is cleared (not only after a tab switch flushes the draft). The functional update
+    // returns the SAME value when emptiness hasn't flipped, so React bails out and typing still
+    // doesn't re-render per keystroke (GC_037) — only the empty↔non-empty crossing does.
+    const empty = liveCodeRef.current.trim().length === 0;
+    setIsEmpty((prev) => (prev === empty ? prev : empty));
+    // Editing the code makes a re-run meaningful again. Guarded so this fires ONCE, on the
+    // first keystroke after a custom run — typing must not re-render this screen (GC_037).
+    if (lastCustomRun !== null && lastCustomRun.code !== liveCodeRef.current) {
+      setLastCustomRun(null);
+    }
   };
 
   /** Push the editor's live text into Redux, under the language it was written in (GC_039). */
@@ -251,53 +372,42 @@ export const EditorScreen = (): JSX.Element => {
   // Keep the freshest flush available to the unmount effect below without re-running it.
   flushRef.current = flush;
 
-  const insert = (token: string): void => {
-    const cur = liveCodeRef.current;
-    const before = cur.slice(0, selRef.current.start);
-    const after = cur.slice(selRef.current.end);
-    const next = before + token + after;
-    // A toolbar token is an EXTERNAL edit: it has to go through the draft, which the editor
-    // adopts via its `value` prop (patched) without remounting or losing focus.
-    liveCodeRef.current = next;
-    if (seLanguageId != null) {
-      dispatch(setDraft({ questionId: params.questionId, seLanguageId, source: next }));
+  // ISS_011 — top-bar back. On the Result tab it returns to Code (Result is a sub-view of
+  // the editor); on the Code tab it leaves the editor as before. Mirrors the beforeRemove
+  // handler above, which covers Android hardware/gesture back.
+  const handleBack = (): void => {
+    if (tab === 'result') {
+      flush();
+      setTab('code');
+      return;
     }
-    const caret = selRef.current.start + (PAIRS[token] ?? token.length);
-    setCaret(caret);
+    navigation.goBack();
   };
 
-  // GC_024 — move the caret with the arrow keys instead of inserting arrow glyphs. Measured
-  // against the LIVE text (GC_037): the draft can be a flush behind what is on screen.
-  const moveCaret = (dir: '←' | '→' | '↑' | '↓'): void => {
-    const cur = liveCodeRef.current;
-    const pos = selRef.current.start;
-    if (dir === '←') return setCaret(Math.max(0, pos - 1));
-    if (dir === '→') return setCaret(Math.min(cur.length, pos + 1));
-    // Up/down: keep the same column on the adjacent line.
-    const lines = cur.split('\n');
-    let row = 0;
-    let acc = 0;
-    for (let i = 0; i < lines.length; i++) {
-      const len = (lines[i] ?? '').length;
-      if (pos <= acc + len) {
-        row = i;
-        break;
-      }
-      acc += len + 1;
-    }
-    const col = pos - acc;
-    const target = dir === '↑' ? row - 1 : row + 1;
-    if (target < 0 || target >= lines.length) return;
-    let start = 0;
-    for (let i = 0; i < target; i++) start += (lines[i] ?? '').length + 1;
-    const next = start + Math.min(col, (lines[target] ?? '').length);
-    setCaret(next);
+  /**
+   * GC_046 — the ONLY correct way to close this keyboard. `Keyboard.dismiss()` blurs a focused
+   * native TextInput; the caret now lives in a contenteditable INSIDE a WebView, which RN cannot
+   * reach — so on its own it did nothing and the keyboard stayed up (the symbol bar's chevron
+   * appeared dead, and the language picker opened with the keyboard still behind it).
+   * `editorRef.blur()` drops focus in the page, which is what actually retracts it.
+   *
+   * The slide is already smooth: the keyboardWillHide/DidHide listeners above run
+   * LayoutAnimation.easeInEaseOut, so the panel and the bars ease down with it.
+   */
+  const dismissKeyboard = (): void => {
+    Keyboard.dismiss();
+    editorRef.current?.blur();
   };
 
-  // Toolbar key → caret move for arrows, insert for everything else (GC_024).
-  const onKey = (k: string): void => {
-    if ((ARROW_KEYS as readonly string[]).includes(k)) return moveCaret(k as '←' | '→' | '↑' | '↓');
-    insert(k);
+  /** Symbol-bar token — spliced at the caret inside the page. */
+  const insert = (token: string): void => editorRef.current?.insert(token);
+
+  // GC_024 — the arrow keys move the caret instead of inserting arrow glyphs. The arithmetic
+  // (line/column, clamping to the document) is CodeMirror's now, measured against the text it
+  // actually holds, so it can no longer disagree with a draft that is a flush behind.
+  const moveCaret = (dir: CaretDirection): void => {
+    const map = { '←': 'left', '→': 'right', '↑': 'up', '↓': 'down' } as const;
+    editorRef.current?.moveCaret(map[dir]);
   };
 
   // GC_025 — reset the editor (confirm first so a mis-tap can't wipe real work). GC_036 —
@@ -320,7 +430,9 @@ export const EditorScreen = (): JSX.Element => {
         if (seLanguageId != null) {
           dispatch(setDraft({ questionId: params.questionId, seLanguageId, source: starter }));
         }
-        setCaret(0);
+        // Pushed straight into the editor: typing never reaches Redux, so the draft may already
+        // equal `starter` and a prop-driven re-seed would not fire.
+        editorRef.current?.setValue(starter);
       },
     });
   };
@@ -341,7 +453,7 @@ export const EditorScreen = (): JSX.Element => {
     setPending('run');
     setTab('result');
     setSubTab('result');
-    Keyboard.dismiss();
+    dismissKeyboard();
     submit.mutate(
       buildSubmitBody({
         submissionType: SUBMISSION_TYPE.Run,
@@ -369,7 +481,8 @@ export const EditorScreen = (): JSX.Element => {
       return;
     }
     setPending('custom');
-    Keyboard.dismiss();
+    setLastCustomRun({ input: input.trim(), code: source });
+    dismissKeyboard();
     submit.mutate(
       buildSubmitBody({
         submissionType: SUBMISSION_TYPE.Run,
@@ -394,7 +507,7 @@ export const EditorScreen = (): JSX.Element => {
       return;
     }
     setPending('submit');
-    Keyboard.dismiss();
+    dismissKeyboard();
     submit.mutate(
       buildSubmitBody({
         submissionType: SUBMISSION_TYPE.Submit,
@@ -451,14 +564,17 @@ export const EditorScreen = (): JSX.Element => {
     // The incoming language's own draft, or its template if it has never been opened. Seeding
     // it here (rather than leaving it to the seed effect) means the editor's `value` prop is
     // already correct on the very next render — no frame showing the previous language's code.
-    const next = draftsByLanguage?.[l.se_language_id] ?? starterCode(l);
+    const next =
+      draftsByLanguage?.[l.se_language_id] ??
+      submittedSourceFor(l.se_language_id) ??
+      starterCode(l);
     liveCodeRef.current = next;
     dispatch(setLanguage({ questionId: params.questionId, seLanguageId: l.se_language_id }));
     dispatch(
       setDraft({ questionId: params.questionId, seLanguageId: l.se_language_id, source: next }),
     );
     // GC_002 — drop the keyboard so it isn't left up over the closing sheet.
-    Keyboard.dismiss();
+    dismissKeyboard();
     setShowLang(false);
   };
 
@@ -520,7 +636,7 @@ export const EditorScreen = (): JSX.Element => {
         <Touchable
           accessibilityLabel="Back"
           disabled={busy}
-          onPress={() => navigation.goBack()}
+          onPress={handleBack}
           style={[styles.backBtn, busy && styles.controlDisabled]}
         >
           <Icon.chevronLeft size={16} color={T.muted} />
@@ -557,41 +673,47 @@ export const EditorScreen = (): JSX.Element => {
       {/* GC_035 — Code | Result tabs, transcribed from the coding-assessment test screen's
           tab bar (that screen's third tab, Problem, has no counterpart here: GoCode opens the
           description in a drawer). Read-only "My code" has nothing to run, so no tabs. */}
+      {/* GC_046 — tapping the chrome closes the keyboard. Deliberately NOT wrapped around the
+          editor: a touch responder over it swallows the drag and the editor stops scrolling
+          (GC_044). The tab row and the language row are the chrome the student can actually
+          reach while typing; the symbol bar's chevron covers the rest. */}
       {!readOnly ? (
-        <View style={styles.tabs}>
-          {(['code', 'result'] as EditorTab[]).map((k) => {
-            const on = tab === k;
-            const label = k === 'code' ? 'Code' : 'Result';
-            const TabIcon = k === 'code' ? Icon.code : Icon.terminal;
-            return (
-              <Touchable
-                key={k}
-                accessibilityLabel={label}
-                onPress={() => {
-                  // GC_037 — leaving the Code tab UNMOUNTS the editor (one tab renders at a
-                  // time), and it re-seeds from the draft when it comes back. Typing only
-                  // writes `liveCodeRef`, so without this flush a visit to Result reset the
-                  // editor to whatever the draft last held — the reported bug. Same flush the
-                  // coding-assessment test screen does on its tab switch.
-                  if (tab === 'code') flush();
-                  setTab(k);
-                }}
-                style={[styles.tabBtn, on && styles.tabBtnOn]}
-              >
-                <TabIcon size={14} color={on ? T.ink : T.muted} />
-                <Text style={[styles.tabTx, on && styles.tabTxOn]}>{label}</Text>
-                {k === 'result' && runDot ? (
-                  <View
-                    style={[
-                      styles.tabDot,
-                      { backgroundColor: runDot.matches ? ST.success : ST.warning },
-                    ]}
-                  />
-                ) : null}
-              </Touchable>
-            );
-          })}
-        </View>
+        <TouchableWithoutFeedback onPress={dismissKeyboard} accessible={false}>
+          <View style={styles.tabs}>
+            {(['code', 'result'] as EditorTab[]).map((k) => {
+              const on = tab === k;
+              const label = k === 'code' ? 'Code' : 'Result';
+              const TabIcon = k === 'code' ? Icon.code : Icon.terminal;
+              return (
+                <Touchable
+                  key={k}
+                  accessibilityLabel={label}
+                  onPress={() => {
+                    // GC_037 — leaving the Code tab UNMOUNTS the editor (one tab renders at a
+                    // time), and it re-seeds from the draft when it comes back. Typing only
+                    // writes `liveCodeRef`, so without this flush a visit to Result reset the
+                    // editor to whatever the draft last held — the reported bug. Same flush the
+                    // coding-assessment test screen does on its tab switch.
+                    if (tab === 'code') flush();
+                    setTab(k);
+                  }}
+                  style={[styles.tabBtn, on && styles.tabBtnOn]}
+                >
+                  <TabIcon size={14} color={on ? T.ink : T.muted} />
+                  <Text style={[styles.tabTx, on && styles.tabTxOn]}>{label}</Text>
+                  {k === 'result' && runDot ? (
+                    <View
+                      style={[
+                        styles.tabDot,
+                        { backgroundColor: runDot.matches ? ST.success : ST.warning },
+                      ]}
+                    />
+                  ) : null}
+                </Touchable>
+              );
+            })}
+          </View>
+        </TouchableWithoutFeedback>
       ) : null}
 
       {/* Tab content. `paddingBottom: kbLift` is what keeps everything above the keyboard —
@@ -610,6 +732,13 @@ export const EditorScreen = (): JSX.Element => {
             customRun={customRun}
             customInput={customInput}
             codeEmpty={isEmpty}
+            // Compared against the LIVE buffer: typing never reaches the draft, so a draft
+            // comparison would keep the button disabled after the student edited their code.
+            customAlreadyRun={
+              lastCustomRun !== null &&
+              lastCustomRun.input === customInput.trim() &&
+              lastCustomRun.code === liveCodeRef.current
+            }
             bottomInset={insets.bottom}
             onChangeSubTab={setSubTab}
             onChangeCustomInput={setCustomInput}
@@ -618,9 +747,14 @@ export const EditorScreen = (): JSX.Element => {
           />
         ) : (
           <>
-            {/* GC_007 — a tap on any non-input area dismisses the keyboard. */}
-            <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
-              <View style={styles.editorArea}>
+            <View style={styles.editorArea}>
+              {/* GC_007 — a tap on the chrome dismisses the keyboard.
+                  GC_044 — this used to wrap the EDITOR too, and that is what made the editor
+                  unscrollable: TouchableWithoutFeedback installs a touch responder on the view
+                  it wraps, so it claimed the drag before the WebView ever saw it and CodeMirror
+                  could not pan. Scoped to the language row, which is all GC_007 needed — and the
+                  symbol bar's chevron dismisses the keyboard from over the editor itself. */}
+              <TouchableWithoutFeedback onPress={dismissKeyboard} accessible={false}>
                 <View style={styles.langRow}>
                   <View style={styles.langLeft}>
                     <Touchable
@@ -629,7 +763,7 @@ export const EditorScreen = (): JSX.Element => {
                       onPress={() => {
                         // GC_002 — drop the keyboard before the picker opens so it isn't left
                         // up behind the sheet / the Switch alert that follows.
-                        Keyboard.dismiss();
+                        dismissKeyboard();
                         setLangQuery('');
                         setShowLang(true);
                       }}
@@ -643,41 +777,31 @@ export const EditorScreen = (): JSX.Element => {
                       ) : null}
                     </Touchable>
                     {/* GC_025 — Reset lives in the bottom action bar now (icon-only, left
-                        of Run/Submit), matching the coding-assessment test screen. */}
+                          of Run/Submit), matching the coding-assessment test screen. */}
                   </View>
                   <View style={styles.langRight}>
                     {/* GC_033 — only the difficulty chip here; no running timer and no
-                        "submitted ago" stamp (the relative time never auto-updated). */}
+                          "submitted ago" stamp (the relative time never auto-updated). */}
                     <Diff d={d.difficulty} />
                   </View>
                 </View>
+              </TouchableWithoutFeedback>
 
-                <View style={styles.editorWrap}>
-                  <DarkCodeEditor
-                    code={code}
-                    // GC_036 — colour the code for the language actually shown (read-only
-                    // shows the submission's language, not the editor's).
-                    language={highlightLanguage(fileLanguage?.language)}
-                    readOnly={readOnly}
-                    locked={busy}
-                    selection={applySel}
-                    onPasteBlocked={() => showToast('Pasting is disabled — type your code')}
-                    inputRef={inputRef}
-                    onChangeCode={onChangeCode}
-                    onSelectionChange={onSelectionChange}
-                  />
-                </View>
-
-                {/* GC_035 — the symbol/Tab key bar stays exactly where it was, directly
-                    above the action bar (the CONSOLE strip that used to sit between them is
-                    gone — its status now reads on the Result tab). */}
-                {!readOnly ? (
-                  <View style={styles.toolbarWrap}>
-                    <CodeToolbar onKey={onKey} disabled={busy} />
-                  </View>
-                ) : null}
+              {/* OUTSIDE the touchable above — the editor owns its own gestures. */}
+              <View style={styles.editorWrap}>
+                <DarkCodeEditor
+                  code={code}
+                  // GC_036 — colour the code for the language actually shown (read-only
+                  // shows the submission's language, not the editor's).
+                  language={highlightLanguage(fileLanguage?.language)}
+                  readOnly={readOnly}
+                  locked={busy}
+                  editorRef={editorRef}
+                  onPasteBlocked={() => showToast('Pasting is disabled — type your code')}
+                  onChangeCode={onChangeCode}
+                />
               </View>
-            </TouchableWithoutFeedback>
+            </View>
 
             {/* Action bar — the LAST child of the tab panel (not an absolute overlay), so the
                 panel's keyboard `paddingBottom` lifts it. Geometry transcribed from the
@@ -717,7 +841,21 @@ export const EditorScreen = (): JSX.Element => {
                   </Text>
                 </Touchable>
               </View>
-            ) : (
+            ) : null}
+            {/* GC_042 — the shared symbol strip (@core/components), directly on top of the
+                keyboard and below the action bar, exactly as on the coding-assessment test
+                screen. It replaces the always-visible CodeToolbar: same Tab key, the symbols
+                grouped into two-tap tiles, and the ← → ↑ ↓ caret keys as their own tile
+                (`onMoveCaret`), so nothing this module had is lost. */}
+            {!readOnly && kb > 0 ? (
+              <SymbolBar
+                colors={SYMBOL_COLORS}
+                onKey={insert}
+                onMoveCaret={moveCaret}
+                onHideKeyboard={dismissKeyboard}
+              />
+            ) : null}
+            {readOnly ? (
               // Read-only "My code" — the past submission's result strip (#28).
               <View style={{ paddingBottom: insets.bottom + 16 }}>
                 {params.totalTests != null && params.totalTests > 0 ? (
@@ -746,7 +884,7 @@ export const EditorScreen = (): JSX.Element => {
                   </View>
                 ) : null}
               </View>
-            )}
+            ) : null}
           </>
         )}
       </View>
@@ -952,9 +1090,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  langSearch: { paddingHorizontal: 18, paddingBottom: 8 },
-  // ~3 language rows visible; the rest scroll internally (GC_018).
-  langScroll: { height: 200 },
+  // ISS_005 — keep the search box a fixed size so only the list below it absorbs the shrink.
+  langSearch: { paddingHorizontal: 18, paddingBottom: 8, flexShrink: 0 },
+  // ISS_005 — the list now SHRINKS to whatever height the sheet has (capped at ~220), instead
+  // of a fixed 200. With the keyboard up the sheet shrinks above it; a fixed-height scroller
+  // overflowed the sheet's `overflow: hidden` and clipped the lower rows so they could never be
+  // scrolled to. `flexShrink: 1` lets the list give up space and scroll all rows internally;
+  // the `maxHeight` keeps it compact when the keyboard is down (was GC_018's fixed 200).
+  langScroll: { flexShrink: 1, maxHeight: 220 },
   langGroupHead: { marginTop: 8, marginBottom: 2 },
   langEmpty: { fontSize: 13, color: T.muted, paddingVertical: 16, textAlign: 'center' },
   resultCard: {

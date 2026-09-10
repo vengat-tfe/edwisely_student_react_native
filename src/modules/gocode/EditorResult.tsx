@@ -11,7 +11,7 @@
 //     `input_data`), so the evaluation test cases stay hidden.
 //   • Submissions is the real getQuestionSubmissionHistory list — graded submits only;
 //     runs are logged there too but they are not attempts and carry no `testcases`.
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Loader, Touchable } from '@core/components';
@@ -47,6 +47,8 @@ interface Props {
   customInput: string;
   /** The editor is empty — nothing to run (the API rejects a blank `source`). */
   codeEmpty: boolean;
+  /** true ⇒ this exact code+input pair has already been run; re-running returns nothing new. */
+  customAlreadyRun: boolean;
   bottomInset: number;
   onChangeSubTab: (t: ResultSubTab) => void;
   onChangeCustomInput: (v: string) => void;
@@ -147,6 +149,46 @@ const TestResultSection = ({
   );
 };
 
+/** Lines shown before the submitted-code block is clamped and offers to expand. */
+const COLLAPSED_CODE_LINES = 10;
+const CODE_LINE_H = 17;
+const CODE_PAD_V = 11;
+
+/**
+ * GC_048 — one submission's source, clamped to COLLAPSED_CODE_LINES with a "View full code"
+ * footer INSIDE the panel. Anything longer was silently cut off at a fixed height with nothing
+ * to say more existed, so the student could not read back what they had actually sent. Mirrors
+ * the coding-assessment Submissions panel.
+ *
+ * Own component so the expanded flag is per row and expanding one cannot re-render the pane.
+ */
+const SubmittedCode = memo(function SubmittedCode({ code }: { code: string }): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const lines = useMemo(() => code.split(/\r?\n/u).length, [code]);
+  const expandable = lines > COLLAPSED_CODE_LINES;
+
+  return (
+    <View style={styles.codePanel}>
+      <ScrollView
+        horizontal
+        // Clamped to whole LINES, not a round pixel height, so the cut never lands mid-glyph.
+        // Uncapped once open — the result pane scrolls, so it can grow freely.
+        style={expandable && !open ? styles.codeClamped : undefined}
+        contentContainerStyle={{ paddingHorizontal: 12 }}
+      >
+        <Text style={styles.codeBlockTx}>{code}</Text>
+      </ScrollView>
+      {expandable ? (
+        <Touchable onPress={() => setOpen((v) => !v)} style={styles.codeMore}>
+          <Text style={styles.codeMoreTx}>
+            {open ? 'Show less' : `View full code · ${lines} lines`}
+          </Text>
+        </Touchable>
+      ) : null}
+    </View>
+  );
+});
+
 // ── Submissions ─────────────────────────────────────────────────────
 const SubmissionCard = ({
   item,
@@ -160,6 +202,9 @@ const SubmissionCard = ({
   onToggle: () => void;
 }): JSX.Element => {
   const accepted = item.status_code === STATUS_ACCEPTED;
+  // A Run is not an attempt — say so on the row, so "Executed" against a sample can never be
+  // mistaken for a graded submission.
+  const isRun = item.submission_type !== SUBMISSION_TYPE.Submit;
   // Real per-case verdicts (never "the first N passed") — a graded submit carries one
   // `testcases` row per case with its own status.
   const cases = item.testcases ?? [];
@@ -182,12 +227,15 @@ const SubmissionCard = ({
         <View style={{ flex: 1 }}>
           <Text style={[styles.subStatus, { color: m.fg }]}>{m.label}</Text>
           <Text style={styles.subMeta}>
-            {[`Attempt ${attempt}`, item.compiler_name, ...historyMetrics(item)]
+            {[isRun ? 'Run' : `Attempt ${attempt}`, item.compiler_name, ...historyMetrics(item)]
               .filter(Boolean)
               .join(' · ')}
           </Text>
         </View>
-        {total > 0 ? (
+        {/* ISS_012 — the passed/total count is shown only for graded SUBMITS. A Run isn't
+            graded (its "1/1" was the single sample/custom case, meaningless as a score), so
+            showing it beside "Executed" for some runs and not others read as inconsistent. */}
+        {!isRun && total > 0 ? (
           <Text style={styles.subScore}>
             {passed}/{total}
           </Text>
@@ -200,7 +248,9 @@ const SubmissionCard = ({
       </Touchable>
       {open ? (
         <View style={styles.subExpanded}>
-          {total > 0 ? (
+          {/* ISS_012 — grading (per-case grid + passed/failed) only for graded Submits, so an
+              opened Run card doesn't contradict the hidden header count above. */}
+          {!isRun && total > 0 ? (
             <>
               <View style={styles.tGrid}>
                 {cases.map((c) => {
@@ -227,7 +277,7 @@ const SubmissionCard = ({
               </Text>
             </>
           ) : null}
-          <Text style={[styles.passedNote, { marginTop: total > 0 ? 4 : 0 }]}>
+          <Text style={[styles.passedNote, { marginTop: !isRun && total > 0 ? 4 : 0 }]}>
             {formatSubmissionDate(item.submission_timestamp)} · score {item.score}
           </Text>
           {errorText ? (
@@ -238,13 +288,7 @@ const SubmissionCard = ({
           <Text style={[styles.sectionLabel, { marginTop: 10, marginBottom: 6 }]}>
             SUBMITTED CODE
           </Text>
-          <ScrollView
-            horizontal
-            style={styles.codeBlock}
-            contentContainerStyle={{ paddingHorizontal: 12 }}
-          >
-            <Text style={styles.codeBlockTx}>{item.source}</Text>
-          </ScrollView>
+          <SubmittedCode code={item.source} />
         </View>
       ) : null}
     </View>
@@ -262,6 +306,7 @@ export const EditorResultPane = ({
   customRun,
   customInput,
   codeEmpty,
+  customAlreadyRun,
   bottomInset,
   onChangeSubTab,
   onChangeCustomInput,
@@ -270,14 +315,32 @@ export const EditorResultPane = ({
 }: Props): JSX.Element => {
   const history = useSubmissionHistory(categoryLevelId, questionId);
   const [openSubId, setOpenSubId] = useState<number | null>(null);
-  // Graded submits only — a run (type 1) is logged by the same endpoint but is not an
-  // attempt and carries no `testcases`.
-  const subs = (history.data ?? []).filter((s) => s.submission_type === SUBMISSION_TYPE.Submit);
+  // GC_047 — EVERY recorded execution, newest first, not just graded submits. This used to
+  // filter to `submission_type === Submit`, which meant a student who had only ever RUN their
+  // code saw "No submissions yet" while the endpoint was returning their run — the panel is the
+  // only place those rows surface at all. Runs are labelled as such on the card, so nothing here
+  // pretends a run was an attempt.
+  const subs = [...(history.data ?? [])].sort((a, b) =>
+    b.submission_timestamp.localeCompare(a.submission_timestamp),
+  );
+  // Attempt numbers count SUBMITS only — a run sitting between two submits must not push the
+  // numbering along, or "Attempt 4" would stop matching how many times the student submitted.
+  // `subs` is newest-first, so the newest submit carries the highest number.
+  // ISS_020 — the tab count reflects graded SUBMITS only; a Run is recorded but is not a
+  // submission, so it must not inflate the number. The list still shows runs (labelled).
+  const submitCount = subs.filter((x) => x.submission_type === SUBMISSION_TYPE.Submit).length;
+  let remainingAttempts = submitCount;
+  const attemptNumbers = subs.map((x) =>
+    x.submission_type === SUBMISSION_TYPE.Submit ? remainingAttempts-- : 0,
+  );
   const runDot = sampleRun && !running ? runVerdict(sampleRun, details.sample_output) : null;
   // A custom-input run has no expected output to compare against, so it is never labelled
   // "matches"/"differs" — only "Executed" or the compiler/runtime verdict.
   const customVerdict = customRun ? runVerdict(customRun.result, null) : null;
-  const canRunCustom = !running && !codeEmpty && customInput.trim().length > 0;
+  // GC_051 — also blocked when this exact code+input pair was already run: the backend
+  // de-duplicates an identical submission and answers with no output, which blanks the OUTPUT
+  // box the student is looking at. Editing the input OR the code re-enables it.
+  const canRunCustom = !running && !codeEmpty && customInput.trim().length > 0 && !customAlreadyRun;
 
   return (
     <View style={{ flex: 1 }}>
@@ -288,7 +351,7 @@ export const EditorResultPane = ({
               ? 'Test Result'
               : k === 'custom'
                 ? 'Custom'
-                : `Submissions${subs.length ? ` (${subs.length})` : ''}`;
+                : `Submissions${submitCount ? ` (${submitCount})` : ''}`;
           const on = subTab === k;
           return (
             <Touchable
@@ -388,9 +451,9 @@ export const EditorResultPane = ({
                 <View style={styles.noSubsIcon}>
                   <Icon.docs size={20} color={T.mutedSoft} />
                 </View>
-                <Text style={styles.noSubsTitle}>No submissions yet</Text>
+                <Text style={styles.noSubsTitle}>Nothing here yet</Text>
                 <Text style={styles.noSubsBody}>
-                  Use Submit to run the full suite. Every attempt is recorded here.
+                  Every run and submission for this question is recorded here.
                 </Text>
               </View>
             ) : (
@@ -398,7 +461,7 @@ export const EditorResultPane = ({
                 <SubmissionCard
                   key={s.student_submission_id}
                   item={s}
-                  attempt={subs.length - i}
+                  attempt={attemptNumbers[i] ?? 0}
                   open={openSubId === s.student_submission_id}
                   onToggle={() =>
                     setOpenSubId((prev) =>
@@ -475,6 +538,9 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     padding: 10,
     minHeight: 70,
+    // ISS_014 — cap the auto-grow so a long input scrolls INSIDE the box instead of
+    // expanding it off the screen (a multiline TextInput grows unbounded by default).
+    maxHeight: 160,
     fontFamily: FONTS.mono,
     fontSize: 12.5,
     color: T.ink,
@@ -549,7 +615,17 @@ const styles = StyleSheet.create({
     backgroundColor: T.surfaceAlt,
     padding: 12,
   },
-  codeBlock: { backgroundColor: EDITOR.bg, borderRadius: 9, maxHeight: 200 },
+  // The panel owns the fill and the radius so the clamped scroller and the "View full code"
+  // footer read as ONE block.
+  codePanel: { backgroundColor: EDITOR.bg, borderRadius: 9, overflow: 'hidden' },
+  codeClamped: { maxHeight: COLLAPSED_CODE_LINES * CODE_LINE_H + CODE_PAD_V * 2 },
+  codeMore: {
+    paddingVertical: 8,
+    alignItems: 'center',
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255,255,255,0.10)',
+  },
+  codeMoreTx: { fontFamily: FONTS.sansSemibold, fontSize: 11.5, color: EDITOR.text },
   codeBlockTx: {
     fontFamily: FONTS.mono,
     fontSize: 11,

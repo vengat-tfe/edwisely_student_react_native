@@ -4,8 +4,8 @@ import type { ReactNode } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, Defs, G, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
-import { flavorConfig } from '@brand';
 import { Touchable } from '@core/components';
+import { PRODUCT_NAME } from '@core/config/brandStrings';
 
 import { Icon } from './Icons';
 import {
@@ -22,10 +22,6 @@ import {
 } from './theme';
 import type { TestResult } from './types';
 import { stripEmoji } from './utils';
-
-// App name from the active brand (e.g. "Edwisely.ai") — never hardcode a brand here.
-// ".ai" is the shared suffix, matching the nav drawer (dashboard/components/NavDrawer).
-const APP_NAME = `${flavorConfig.login.displayName}.ai`;
 
 // ── card style helper ───────────────────────────────────────────────
 export const cardStyle = {
@@ -492,7 +488,7 @@ export const HeroHeader = ({
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.heroBrand}>GoCode</Text>
-          <Text style={styles.heroBrandSub}>{APP_NAME} · Practice</Text>
+          <Text style={styles.heroBrandSub}>{PRODUCT_NAME} · Practice</Text>
         </View>
       </View>
       {eyebrow ? <Text style={styles.heroEyebrow}>{eyebrow}</Text> : null}
@@ -560,7 +556,9 @@ export const SearchBox = ({
       placeholder={placeholder}
       placeholderTextColor={T.mutedSoft}
       style={styles.searchInput}
-      maxLength={20}
+      // ISS_019 — 20 chars truncated real searches (e.g. long problem/track titles on
+      // Browse All Tracks). Filtering is client-side, so there's no backend reason to cap it low.
+      maxLength={60}
     />
     {value ? (
       <Touchable accessibilityLabel="Clear" onPress={() => onChange('')}>

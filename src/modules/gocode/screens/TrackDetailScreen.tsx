@@ -293,7 +293,7 @@ export const TrackDetailScreen = (): JSX.Element => {
           <Icon.chevronLeft size={17} color="#fff" />
         </Touchable>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={styles.heroEyebrow}>ADAPTIVE TRACK</Text>
+          <Text style={styles.heroEyebrow}>GOCODE · TRACKS</Text>
           <Text style={styles.heroTitle} numberOfLines={1}>
             {headerName}
             {headerLevel ? ` · ${headerLevel}` : ''}

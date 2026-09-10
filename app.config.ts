@@ -55,10 +55,14 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         // installed native pod cover it (nothing to list here).
         [
           'expo-build-properties',
-          // targetSdk 35 (Android 15) for Play Store's target-API requirement. compileSdk stays
-          // at the Expo SDK 52 default (35). The app is already edge-to-edge, so the main API-35
-          // behaviour change is handled. (Bumping to 36 needs an Expo SDK upgrade — not forced here.)
-          { android: { targetSdkVersion: 35 }, ios: { useFrameworks: 'static' } },
+          // targetSdk 36 (Android 16) for Play Store's target-API requirement. compileSdk is
+          // pinned to 36 too (you can't target higher than you compile against). The app is
+          // already edge-to-edge, so the main API-35/36 behaviour change is handled. Requires
+          // Android SDK Platform 36 + build-tools 36 installed and AGP >= 8.6 (here: 8.8.2).
+          {
+            android: { targetSdkVersion: 36, compileSdkVersion: 36 },
+            ios: { useFrameworks: 'static' },
+          },
         ],
       ]
     : [];
@@ -265,6 +269,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       appBrand: brand,
       appEnv: process.env.APP_ENV ?? 'staging', // 'staging' | 'production'
       eas: { projectId: process.env.EAS_PROJECT_ID ?? '' },
+      // iOS App Store numeric id (per brand) — used only to build the force-update store link.
+      // Surfaced to runtime via expo-constants (Constants.expoConfig.extra.appStoreId).
+      appStoreId: native.ios.appStoreId,
       // Freshworks (Freshdesk/Freshchat) is NOT wired through .env anymore — it's
       // committed source: @core/config/environments (domain/apiKey/script src) +
       // the brand flavor config (widget id).

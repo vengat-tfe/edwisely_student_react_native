@@ -17,6 +17,7 @@ import { firebase } from '@core/firebase';
 import { resolveEnabledModules } from '@core/module';
 import { useRealtimeLifecycle } from '@core/realtime';
 import { FONT_MAP, useTheme } from '@core/theme';
+import { ForceUpdateScreen, useAppUpdate } from '@core/update';
 import { ALL_MODULES } from '@modules';
 import {
   authLoggedOut,
@@ -92,6 +93,10 @@ export const RootNavigator = (): JSX.Element => {
   const userId = profile?.user_id;
   const dispatch = useAppDispatch();
   const theme = useTheme();
+  // Always-force store update check (runs once, async, non-blocking). Flips to true when a mandatory
+  // update is live → the blocking ForceUpdateScreen is shown below (Android also launches Play's native
+  // IMMEDIATE flow over it). No-op until a 2nd version is live on both stores.
+  const { forceUpdate, triggerUpdate } = useAppUpdate();
 
   // Tag Crashlytics reports (fatal crashes + ANRs) with the signed-in student so a report
   // is traceable to a user. ONE place: login, cold-start restore, and logout all flow
@@ -156,6 +161,13 @@ export const RootNavigator = (): JSX.Element => {
   // rather than hang forever.
   if (isRestoring || (!fontsLoaded && !fontError)) {
     return <SplashScreen />;
+  }
+
+  // A mandatory store update is available → block the whole app behind the update screen. It's
+  // rendered INSTEAD of the navigator (no route/back to dismiss). On Android it also sits behind Play's
+  // native IMMEDIATE flow, so tapping Play's ✕ lands here instead of the app.
+  if (forceUpdate) {
+    return <ForceUpdateScreen onUpdate={triggerUpdate} />;
   }
 
   return (

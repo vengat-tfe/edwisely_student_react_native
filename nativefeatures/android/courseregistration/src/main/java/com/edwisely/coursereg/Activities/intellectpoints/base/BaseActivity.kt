@@ -6,7 +6,9 @@ import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.databinding.DataBindingUtil
 import androidx.databinding.ViewDataBinding
 import com.edwisely.coursereg.ViewModel.intellectpoints.BaseViewModel
@@ -25,13 +27,21 @@ abstract class BaseActivity<T : BaseViewModel, B : ViewDataBinding> : AppCompatA
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = DataBindingUtil.setContentView(this, layout)
-        // The RN host app runs EDGE-TO-EDGE (targetSdk 35), which these ported activities inherit —
-        // the blue header would draw UNDER the transparent status bar, so the status-bar icons overlap
-        // the title. Opt each activity's window OUT of edge-to-edge so the content is inset below the
-        // status bar. `window.statusBarColor` is a no-op on API 35, so the bar shows the light window
-        // background → dark icons for contrast.
-        WindowCompat.setDecorFitsSystemWindows(window, true)
-        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = true
+        // targetSdk 36 (Android 16) ENFORCES edge-to-edge and removed the opt-out that the old
+        // `WindowCompat.setDecorFitsSystemWindows(window, true)` relied on — so these ported
+        // activities drew UNDER the status + navigation bars (title/content overlap, worst on
+        // 3-button-nav devices). Stay edge-to-edge and inset the root by the system-bar insets so
+        // content sits between the bars. The root's own (light) background fills the bar areas, so
+        // the status bar shows that background with dark icons (set below) for contrast. One
+        // listener here covers every activity that extends BaseActivity.
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, windowInsets ->
+            val bars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            windowInsets
+        }
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        insetsController.isAppearanceLightStatusBars = true
+        insetsController.isAppearanceLightNavigationBars = true
         viewModel.lifecycleOwner = this
         progressDialog = MyProgressDialog(this)
         com = Common_Functions(this)
@@ -40,15 +50,18 @@ abstract class BaseActivity<T : BaseViewModel, B : ViewDataBinding> : AppCompatA
         observe()
     }
 
+    // Kept for the flow activities that call it. Below API 35 the window is NOT force-edge-to-
+    // edge and `window.statusBarColor` still works, so honour the requested colour there (keeps
+    // the coloured status bar these activities ask for on Android <= 14). On API 35+ the setter
+    // is a no-op — the status bar shows the activity's light root background instead (onCreate).
+    // Dark status-bar icons are re-asserted either way.
     fun setStatusBarColor(color: Any?) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            val window = window
+        if (Build.VERSION.SDK_INT < 35) {
             window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-            val finalColor = if (color is String) Color.parseColor(color) else (color as Int)
-            window.statusBarColor = finalColor
-            val controller = WindowCompat.getInsetsController(window, window.decorView)
-            controller.isAppearanceLightStatusBars = true
+            @Suppress("DEPRECATION")
+            window.statusBarColor = if (color is String) Color.parseColor(color) else (color as Int)
         }
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = true
     }
 
     open fun initViews() {}

@@ -1,9 +1,19 @@
 // Test overview: stats, problem list, instructions, agree checkbox, start CTA.
-import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useQueryClient } from '@tanstack/react-query';
+import { SystemBars } from 'react-native-edge-to-edge';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
 import { env } from '@core/config/env';
@@ -22,13 +32,44 @@ import { requestExamAdmin, runPreFlightCheck } from 'react-native-exam-guard';
 
 type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentInstructions'>;
 
+/**
+ * Skip pre-flight outside production so QA can run this module on an emulator — the library's
+ * EMULATOR_DETECTED / no-secure-lock / Device Admin failures otherwise block entry outright on
+ * every emulator (see `collectPreflightFailures`). Production always runs the full check: the
+ * env check is still ANDed in, so this flag cannot weaken it.
+ *
+ * Flip to `false` to exercise the real device-check dialog on staging — note an emulator can
+ * never PASS it, so entry stays blocked there while it's off.
+ *
+ * Typed `boolean`, not inferred, so flipping it doesn't make the other branch unreachable code.
+ */
+const SKIP_PREFLIGHT_OUTSIDE_PRODUCTION: boolean = true;
+
+/** Bottom only — the gradient hero handles the top inset itself so it can paint behind the
+ *  status bar. Module-level for a stable identity across renders. */
+const SCREEN_EDGES = ['bottom'] as const;
+
 export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props): JSX.Element => {
   const { id, attempted } = route.params;
   const { data: test, isLoading, error } = useCodingAssessmentDetail(id);
   const dispatch = useAppDispatch();
   const qc = useQueryClient();
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
   const [agreed, setAgreed] = useState(false);
+
+  // Status bar ICON style. The bar is transparent (edge-to-edge) and the gradient hero now
+  // paints behind it, so the default dark icons would sit black-on-plum. Set here rather than
+  // in RootNavigator's PLUM_ROUTES because this is the module's ONLY dark-topped screen (the
+  // same reason `subjective` drives its own — see the note beside PLUM_ROUTES). Gated on the
+  // hero actually being on screen: the loading and empty states are cream-topped, where light
+  // icons would be invisible. Restored on unmount for the white-topped screens either side.
+  const heroVisible = !isLoading && !!test;
+  useEffect(() => {
+    if (!heroVisible) return undefined;
+    SystemBars.setStyle({ statusBar: 'light' });
+    return () => SystemBars.setStyle({ statusBar: 'dark' });
+  }, [heroVisible]);
 
   useEffect(() => {
     if (error) {
@@ -60,6 +101,24 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
       void qc.invalidateQueries({ queryKey: codingAssessmentKeys.detail(id) });
     }, [qc, id]),
   );
+
+  // Auto re-check of the device-check modal — these hooks live ABOVE the loading/empty early
+  // returns so hook order stays stable. `rechecking` guards overlapping re-checks; `recheckRef`
+  // holds the latest recheck fn (defined below, after collectPreflightFailures). The listener
+  // re-runs the gate whenever the app returns to the foreground while the modal is open — so a
+  // requirement granted on its Settings screen (e.g. Device Admin) drops off the list on return
+  // with no "Retry check" tap. The problem fetch stays deferred until the check clears, so this
+  // never spends an attempt on a device that still fails.
+  const rechecking = useRef(false);
+  const recheckRef = useRef<() => void>(() => {});
+  const preflightOpen = preflightFailures.length > 0;
+  useEffect(() => {
+    if (!preflightOpen) return;
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') recheckRef.current();
+    });
+    return () => sub.remove();
+  }, [preflightOpen]);
 
   if (isLoading) {
     return (
@@ -94,44 +153,14 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     navigation.navigate('CodingAssessmentTest', { id: test.id });
   };
 
-  const handleStart = async () => {
-    if (!agreed) return;
-    // FIRST load of the problem set — Instructions deliberately doesn't fetch it, because
-    // getTestProblems opens the test server-side and counts an attempt (see
-    // codingAssessmentApi.detail). Doing it here means an attempt is only spent once the
-    // student actually commits to starting. The result is seeded into the detail query's
-    // cache, which is what the Test screen reads.
-    setLoadingProblems(true);
-    let problems: Problem[];
-    try {
-      problems = await codingAssessmentApi.getTestProblems(id);
-      qc.setQueryData<CodingTest>(codingAssessmentKeys.detail(id), (old: CodingTest | undefined) =>
-        old ? { ...old, problems } : old,
-      );
-    } catch (e) {
-      setLoadingProblems(false);
-      showAlert(
-        e instanceof Error ? e.message : 'Failed to load problems. Please try again.',
-        undefined,
-        'Unable to Start',
-      );
-      return;
-    }
-    setLoadingProblems(false);
+  /** Pre-flight, reduced to the failures that should actually gate entry. Empty ⇒ good to go. */
+  const collectPreflightFailures = async (): Promise<PreFlightFailure[]> => {
     // ⚠️ ENV: pre-flight is skipped entirely on staging (APP_ENV=staging) so QA/testing can run
     // this module on an emulator — the library's EMULATOR_DETECTED / no-secure-lock / Device
     // Admin failures otherwise block entry outright on every emulator, staging or not. Real
-    // devices are unaffected either way. Production always runs the full check below — this
-    // branch must never widen to include it.
-    if (env.appEnv !== 'production') {
-      doStart(problems);
-      return;
-    }
-    // Always run pre-flight so device requirements + permissions are satisfied BEFORE entering the
-    // exam screen (entering first and discovering a missing permission is bad UX). The library
-    // itself relaxes ONLY the USB-debugging / developer-options / ADB checks in dev builds
-    // (isDevBuild) — every real check (secure lock, Device Admin, AI apps, VPN…) still runs in dev
-    // and release alike.
+    // devices are unaffected either way. Production always runs the full check — this branch
+    // must never widen to include it.
+    if (SKIP_PREFLIGHT_OUTSIDE_PRODUCTION && env.appEnv !== 'production') return [];
     setPreflightChecking(true);
     try {
       const result = await runPreFlightCheck();
@@ -141,31 +170,102 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
       // pre-flight can never pass on iOS. It's an honor-system reminder, not a verifiable gate.
       // Mirrors the subjective pre-flight (SubjectiveScreen.collectPreflightFailures). Guided
       // Access — the real, detectable iOS lock — still gates.
-      const failures = result.failures.filter((f) => f.code !== 'SIRI_CHECK');
-      if (failures.length === 0) {
-        doStart(problems);
-      } else {
-        setPreflightFailures(failures);
-      }
+      return result.failures.filter((f) => f.code !== 'SIRI_CHECK');
     } catch {
-      doStart(problems);
+      // The check itself failed to run — fail OPEN rather than locking a student out of an exam
+      // over a broken probe (unchanged behaviour).
+      return [];
     } finally {
       setPreflightChecking(false);
     }
   };
 
+  // Commit path once the device check is clear: fetch the problem set (this OPENS the test and
+  // spends an attempt, so it runs only AFTER the check passes — never on a Retry that fails) and
+  // enter. Shared by handleStart and the auto re-check below.
+  const enterAfterCheck = async (): Promise<void> => {
+    setLoadingProblems(true);
+    let problems: Problem[];
+    try {
+      problems = await codingAssessmentApi.getTestProblems(id);
+      qc.setQueryData<CodingTest>(codingAssessmentKeys.detail(id), (old: CodingTest | undefined) =>
+        old ? { ...old, problems } : old,
+      );
+    } catch (e) {
+      showAlert(
+        e instanceof Error ? e.message : 'Failed to load problems. Please try again.',
+        undefined,
+        'Unable to Start',
+      );
+      return;
+    } finally {
+      setLoadingProblems(false);
+    }
+    doStart(problems);
+  };
+
+  // Re-run the gate when the student returns from granting a requirement (e.g. Device Admin on its
+  // Settings dialog) while the modal is open — the resolved item drops off the list on its own, no
+  // "Retry check" tap. When nothing is left, continue straight into the exam (same as a clean
+  // handleStart — the problem fetch still happens only now, so no attempt is spent until the device
+  // is actually clear). `rechecking` guards overlapping runs (the AppState listener can re-fire).
+  const recheck = async (): Promise<void> => {
+    if (rechecking.current) return;
+    rechecking.current = true;
+    try {
+      const failures = await collectPreflightFailures();
+      if (failures.length === 0) {
+        setPreflightFailures([]);
+        await enterAfterCheck();
+      } else {
+        setPreflightFailures(failures);
+      }
+    } finally {
+      rechecking.current = false;
+    }
+  };
+  recheckRef.current = recheck;
+
+  const handleStart = async () => {
+    if (!agreed) return;
+    // ORDER MATTERS (SGC-17): the device check runs FIRST, and getTestProblems only after it
+    // passes. That call OPENS the test server-side and spends an attempt (see
+    // codingAssessmentApi.detail), so with the old order every "Retry check" tap on the
+    // proctoring popup burned another one — a student could exhaust the limit without ever
+    // reaching the editor. Nothing before this point costs an attempt, so Retry is now free.
+    const failures = await collectPreflightFailures();
+    if (failures.length > 0) {
+      setPreflightFailures(failures);
+      return;
+    }
+    await enterAfterCheck();
+  };
+
   // Device Admin is the one pre-flight failure the app can resolve directly. The library's
   // cross-platform seam fires the Android Device Admin activation dialog (no-op on iOS, where
-  // Guided Access is manual). After granting, the user taps "Retry check". Everything else is a
-  // Settings/user action → instruction-only.
+  // Guided Access is manual). After granting, returning to the app auto-re-checks (recheck, via
+  // the AppState listener) so the item clears on its own — no manual "Retry check" needed.
+  // Everything else is a Settings/user action → instruction-only.
   const handleGrantAdmin = () => {
     requestExamAdmin();
   };
 
+  // Seconds → whole minutes, FLOORED: a countdown must never round up and promise time the
+  // student doesn't have.
+  const remainingMin = Math.floor((test.remainingTimeSecs ?? 0) / 60);
+  const resuming = test.remainingTimeSecs != null && test.remainingTimeSecs < test.durationMin * 60;
+
   // `problems` is intentionally empty here (fetching it would count an attempt — see
   // codingAssessmentApi.detail), so the count comes from the details payload's own
   // `no_of_questions` via totalProblems.
-  const STATS: { icon: string; label: string; value: string; wide?: boolean }[] = [
+  const STATS: {
+    icon: string;
+    label: string;
+    value: string;
+    /** Rendered after `value` at a smaller size — the "/ 4" of "2 / 4". */
+    suffix?: string;
+    wide?: boolean;
+  }[] = [
     {
       icon: 'code',
       // Singular when there's exactly one — "1 Problems" reads as a bug.
@@ -181,16 +281,29 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     },
     {
       icon: 'clock',
-      label: String(t('codingAssessment.duration')),
-      value: formatDurationMin(test.durationMin),
+      // An attempt already in progress shows what is LEFT of it, not the test's full length —
+      // "1hr 30m" on a test the student is 40 minutes into is simply wrong, and it is the
+      // number they need to decide whether to resume now. `remaining_time_seconds` is the
+      // server's own countdown; it only means "resuming" when it is BELOW the full duration
+      // (a fresh test reports the whole thing, or nothing at all).
+      label: String(
+        t(resuming ? 'codingAssessment.remainingDuration' : 'codingAssessment.duration'),
+      ),
+      value: formatDurationMin(resuming ? remainingMin : test.durationMin),
     },
     // Only shown when the backend actually reports a limit.
     ...(test.maxAttempts != null
       ? [
           {
             icon: 'refresh',
-            label: String(t('codingAssessment.attempts')),
-            value: `${test.attemptsUsed ?? 0}/${test.maxAttempts}`,
+            label: String(t('codingAssessment.attemptsUsed')),
+            // Split so the number that matters — how many the student has spent — carries the
+            // full stat size, and the limit trails it as a smaller denominator.
+            value: String(test.attemptsUsed ?? 0),
+            // REOPENED: faculty granted entry past the limit, so `used` exceeds `max` and the
+            // denominator becomes nonsense — "5/4" reads as a bug. Show what actually happened
+            // instead; the count on its own is still the useful half.
+            suffix: test.reopened ? ' · Reopened' : `/${test.maxAttempts}`,
           },
         ]
       : []),
@@ -209,19 +322,26 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
   ];
 
   return (
-    <Screen scroll={false} padded={false} style={styles.screen}>
-      {/* Gradient header */}
-      <View style={styles.gradHead}>
+    // `edges` drops the TOP inset: Screen's SafeAreaView would otherwise pad the status-bar
+    // strip in the screen's own cream background, which is exactly the mismatch. The hero
+    // absorbs that inset itself (below), so the plum runs to the top of the display.
+    <Screen scroll={false} padded={false} edges={SCREEN_EDGES} style={styles.screen}>
+      {/* Gradient header — `insets.top` is ADDED to the prototype's own 22px padding, so the
+          content sits exactly where it did before; only the paint extends upward. */}
+      <View style={[styles.gradHead, { paddingTop: insets.top + 22 }]}>
         <View style={styles.hex} />
         <View style={styles.headRow}>
           <Touchable onPress={() => navigation.goBack()} style={styles.backBtn}>
             <Icon name="back" size={18} color="#fff" />
           </Touchable>
-          <View>
-            <Text style={styles.eyebrow}>{t('codingAssessment.codingTest')}</Text>
-            <Text style={styles.eyebrowSub}>
-              {test.course} · {test.code}
+          {/* The column is flexible so a long subject WRAPS onto as many lines as it needs.
+              Without flex it sizes to its content and runs off the right edge instead. */}
+          <View style={styles.headText}>
+            <Text style={styles.eyebrow} numberOfLines={1}>
+              {t('codingAssessment.codingTest')}
             </Text>
+            {/* Never truncated: the full subject name matters more than a fixed header height. */}
+            <Text style={styles.eyebrowSub}>{test.course}</Text>
           </View>
         </View>
         <Text style={styles.gradEyebrow}>{t('codingAssessment.instructionsSubtitle')}</Text>
@@ -237,7 +357,10 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
                 <Icon name={s.icon} size={14} color={T.primary} />
                 <Text style={styles.statLabelTx}>{s.label}</Text>
               </View>
-              <Text style={[styles.statValue, s.wide && styles.statValueWide]}>{s.value}</Text>
+              <Text style={[styles.statValue, s.wide && styles.statValueWide]}>
+                {s.value}
+                {s.suffix ? <Text style={styles.statValueSuffix}>{s.suffix}</Text> : null}
+              </Text>
             </View>
           ))}
         </View>
@@ -273,6 +396,23 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
               {
                 ' test. Network drops are monitored. Repeated violations flag your attempt for malpractice review and auto-submit it.'
               }
+            </Text>
+          </View>
+        )}
+
+        {/* Last-attempt banner — getTestDetails' `attempts_remaining === 1` means the attempt
+            about to be started is the final one. Sits BELOW the monitored-test warning, in the
+            danger palette, as the last thing read before the agree row. Independent of that
+            warning: it applies to an open-book test too, where the monitored one doesn't show.
+            Exactly 1 (not `<= 1`): 0 means the limit is already spent, so there'd be no attempt
+            to start from this screen. */}
+        {test.attemptsRemaining === 1 && (
+          <View style={styles.lastAttemptBanner}>
+            <Icon name="refresh" size={18} color={T.danger} />
+            <Text style={styles.warnTx}>
+              {'This is your '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>last attempt</Text>
+              {'. Once you submit, you will not be able to enter this assessment again.'}
             </Text>
           </View>
         )}
@@ -376,7 +516,7 @@ const styles = StyleSheet.create({
   screen: { backgroundColor: T.bg, flex: 1 },
   gradHead: {
     backgroundColor: T.gradStart,
-    paddingTop: 22,
+    // paddingTop is set inline (safe-area inset + the prototype's 22) — see the render.
     paddingHorizontal: 18,
     paddingBottom: 22,
     overflow: 'hidden',
@@ -392,6 +532,9 @@ const styles = StyleSheet.create({
     transform: [{ rotate: '20deg' }],
   },
   headRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  // minWidth:0 is the half that actually does the work on Android — without it a flex child
+  // still refuses to shrink below its text's intrinsic width.
+  headText: { flex: 1, minWidth: 0 },
   backBtn: {
     width: 38,
     height: 38,
@@ -408,6 +551,9 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.mono,
     color: 'rgba(255,255,255,0.82)',
     marginTop: 2,
+    // Mono at 11.5 has no sensible default leading for wrapped lines — set it explicitly so a
+    // two-line subject doesn't crowd itself.
+    lineHeight: 16,
   },
   gradEyebrow: {
     fontSize: 10.5,
@@ -451,6 +597,10 @@ const styles = StyleSheet.create({
     marginTop: 7,
     letterSpacing: -0.3,
   },
+  // The denominator of a stat ("/ 4" of "2 / 4"). Nested inside statValue, so it shares that
+  // text's baseline; smaller AND muted, because size alone reads like a typo next to the big
+  // number rather than like a limit.
+  statValueSuffix: { fontSize: 13, color: T.muted, letterSpacing: 0 },
   // Full-width cell for the language list — `minWidth: 45%` + flex would otherwise pack it
   // beside another stat and squeeze names like "Python 3.x, C" onto cramped lines.
   statWide: { minWidth: '100%' },
@@ -506,6 +656,19 @@ const styles = StyleSheet.create({
     marginBottom: 11,
   },
   warnTx: { flex: 1, fontSize: 12.5, color: T.ink, lineHeight: 19 },
+  // Same geometry as warnBanner (so the two stack as one block when both show) in the danger
+  // palette — T.danger at the same 10%/32% fill+border alphas the warning uses.
+  lastAttemptBanner: {
+    flexDirection: 'row',
+    gap: 11,
+    backgroundColor: 'rgba(216,58,42,0.10)',
+    borderWidth: 1,
+    borderColor: 'rgba(216,58,42,0.32)',
+    borderRadius: 12,
+    padding: 12,
+    marginTop: 6,
+    marginBottom: 11,
+  },
   agreeRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',

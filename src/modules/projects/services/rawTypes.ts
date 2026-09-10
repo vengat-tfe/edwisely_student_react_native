@@ -140,12 +140,31 @@ export interface RawGroupMentor {
   status?: string;
 }
 
+/** A student-sourced mentor request on the GROUP, echoed inside get_project_details →
+ *  group.mentor_nominations. Distinct from the top-level get_nominations shape (`id` here
+ *  vs `nomination_id`, plus college_account_id/affiliation). The approved mentor still lands
+ *  on group.mentor; a still-Pending (or Rejected) request only appears here. */
+export interface RawGroupNomination {
+  id?: number;
+  mentor_name?: string | null;
+  mentor_email?: string | null;
+  mentor_type?: string | null;
+  affiliation?: string | null;
+  college_account_id?: number | null;
+  context_note?: string | null;
+  created_at?: string | null;
+  status?: string; // pending | approved | rejected
+}
+
 export interface RawGroup {
   team_id: number;
   team_name: string | null;
   creator: RawGroupMember;
   members: RawGroupMember[];
   mentor: RawGroupMentor | null;
+  /** Student-sourced nominations for this group (pending/approved/rejected). Present on
+   *  get_project_details; the approved one is also on `mentor`. Absent in older payloads. */
+  mentor_nominations?: RawGroupNomination[] | null;
   pending_invitations: RawGroupMember[]; // UNCONFIRMED shape (empty samples)
 }
 
