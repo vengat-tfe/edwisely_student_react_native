@@ -72,7 +72,7 @@ const OBJ_MONITORED_INSTRUCTION =
 const ADP_INSTRUCTIONS = [
   'This is an adaptive test: the difficulty of each question adjusts to your performance.',
   'The total time is fixed, but the number of questions is not predetermined — they keep coming until time runs out.',
-  'You cannot go back to a previous question. Submit each question to receive the next one.',
+  'Use Previous and Next to move between questions; you can review and change an earlier answer before you submit.',
   'The timer runs continuously and the test auto-submits when it ends.',
   'Do not switch apps or tabs — it is logged and may auto-submit your test.',
 ];
@@ -199,9 +199,11 @@ const viewFromAdaptive = (init: AdaptiveInit): IntroView => ({
   adaptiveNote: true,
   instructions: ADP_INSTRUCTIONS,
   startEnabled: true,
-  startLabel: 'Start assessment',
+  // Resumed in-progress attempt → "Resume assessment" + skip the agree checkbox (already agreed on
+  // the first entry), mirroring the objective resume. A fresh attempt reads "Start assessment".
+  startLabel: init.resume ? 'Resume assessment' : 'Start assessment',
   gate: null,
-  resume: false, // adaptive is forward-only — always a fresh attempt
+  resume: init.resume,
   description: '',
 });
 
@@ -267,9 +269,13 @@ export const IntroScreen = (): JSX.Element => {
       ? initQ.data?.name
       : undefined;
   // OPEN BOOK when the backend turned tab-switch monitoring off — don't claim the attempt is
-  // monitored (nothing is logged) and don't gate Start on Device Admin. Defaults to monitored
-  // for the fake/adaptive flow and until details load, so we never under-promise supervision.
-  const monitored = detailsQ.data?.proctoring.tabMonitored ?? true;
+  // monitored (nothing is logged) and don't gate Start on Device Admin. Reads the proctoring
+  // config of whichever real test this is (adaptive init OR objective details); defaults to
+  // monitored for the fake flow and until the data loads, so we never under-promise supervision.
+  const monitored =
+    (isRealAdaptive
+      ? initQ.data?.proctoring.tabMonitored
+      : detailsQ.data?.proctoring.tabMonitored) ?? true;
 
   // ANY error opening the test (403/404/409/422 — attempts exceeded, closed, not found,
   // …, or offline) is terminal: the student can't proceed. Show the backend/offline
@@ -385,15 +391,17 @@ export const IntroScreen = (): JSX.Element => {
 
   const start = (): void => {
     if (!v.startEnabled || (v.gate == null && !agreed && !v.resume) || preflightChecking) return;
-    // Adaptive is a fake/internal flow → no device lockdown gate. For a REAL objective test,
-    // run the exam-guard pre-flight so device requirements + Device Admin are satisfied BEFORE
-    // entering (same pattern as the coding assessment). The library relaxes only the
-    // USB/dev-options/ADB checks in __DEV__; every real check still runs.
-    // Adaptive is a fake/internal flow, and an OPEN BOOK test (proctoring.tabMonitored false)
-    // needs no lockdown — skipping the pre-flight means the student is never asked to grant
-    // Device Admin, so kiosk never engages. Screenshot-blocking is unaffected: it needs no
-    // permission and applies whenever the exam guard is mounted.
-    if (params.kind === 'adp' || !isRealObjective || !monitored) {
+    // Run the exam-guard pre-flight for ANY real, MONITORED test — objective OR adaptive — so device
+    // requirements + Device Admin + the phone/DND runtime permissions are granted BEFORE entering
+    // (same pattern as the coding assessment). The exam's mid-test permission watchdog
+    // (useExamPermissionWatch) then has something legitimate to watch; skipping this for a monitored
+    // adaptive test is what left students trapped on the "Permission revoked" overlay — the watch
+    // fired for permissions entry never requested. The library relaxes only the USB/dev-options/ADB
+    // checks in __DEV__; every real check still runs.
+    // A fake/internal flow (no testId) or an OPEN BOOK test (proctoring.tabMonitored false) needs no
+    // lockdown — enter straight away. Screenshot-blocking is unaffected: it needs no permission and
+    // applies whenever the exam guard is mounted.
+    if (!((isRealObjective || isRealAdaptive) && monitored)) {
       enterExam();
       return;
     }
@@ -580,7 +588,9 @@ export const IntroScreen = (): JSX.Element => {
             <Text style={styles.adaptiveNoteText}>
               Answer correctly and questions get <Text style={styles.bold}>harder</Text>; miss one
               and they ease off. You&apos;ll see your level adapt live.{' '}
-              <Text style={styles.bold}>You can&apos;t return to a previous question.</Text>
+              <Text style={styles.bold}>
+                You can move between questions and change earlier answers before you submit.
+              </Text>
             </Text>
           </View>
         ) : null}
