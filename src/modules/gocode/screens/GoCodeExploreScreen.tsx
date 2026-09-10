@@ -15,7 +15,7 @@ import { Icon } from '../Icons';
 import { langMeta } from '../constants';
 import { useCategories } from '../hooks/useGoCode';
 import { selectGoCodeState, setExplorePill, type ExplorePill } from '../store/slice';
-import { diffMeta, FONTS, gradeColor, ST, T, TONE, TONE2 } from '../theme';
+import { diffMeta, FONTS, gradeColor, T, TONE, TONE2 } from '../theme';
 import type {
   GoCodeCategory,
   GoCodeCategoryType,
@@ -235,9 +235,10 @@ export const GoCodeExploreScreen = (): JSX.Element => {
                       onPress={() => onPickLang(cat, lvl)}
                       style={[cardStyle, styles.langCard]}
                     >
+                      {/* ISS_015 — no "● ACTIVE" badge on the By-language cards, matching the
+                          web (the "n / n SOLVED" line + progress bar already show activity). */}
                       <View style={styles.cardHeadRow}>
                         <Text style={styles.langEmoji}>{meta.emoji}</Text>
-                        {solved > 0 ? <Text style={styles.activeBadge}>● ACTIVE</Text> : null}
                       </View>
                       <Text style={styles.gridName} numberOfLines={1}>
                         {cat.category_name}
@@ -422,7 +423,6 @@ const styles = StyleSheet.create({
   langGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   langCard: { flexBasis: '30%', flexGrow: 1, minWidth: 0, padding: 10 },
   langEmoji: { fontSize: 20 },
-  activeBadge: { fontSize: 9, fontFamily: FONTS.monoBold, color: ST.success },
   gridName: { fontSize: 14.5, fontFamily: FONTS.sansBold, color: T.ink, marginTop: 8 },
   gridLevel: { fontSize: 11.5, color: T.muted, marginTop: 1 },
   gridMeta: { fontSize: 9.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 3 },

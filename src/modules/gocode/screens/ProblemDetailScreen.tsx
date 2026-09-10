@@ -34,8 +34,6 @@ export const ProblemDetailScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Rt>();
-  // GC_013 — each hint reveals only on its own tap; `revealed` holds the peeked indices.
-  const [revealed, setRevealed] = useState<Set<number>>(new Set());
 
   const details = useQuestionDetails(params.categoryLevelId, params.questionId);
   const history = useSubmissionHistory(params.categoryLevelId, params.questionId);
@@ -225,35 +223,27 @@ export const ProblemDetailScreen = (): JSX.Element => {
                 {hints.length === 0 ? (
                   <Text style={styles.emptyLine}>No hints available</Text>
                 ) : (
-                  hints.map((text, i) => {
-                    const open = revealed.has(i);
-                    return (
-                      <Touchable
-                        key={i}
-                        accessibilityLabel={`Hint ${i + 1}`}
-                        onPress={() => setRevealed((prev) => new Set(prev).add(i))}
-                        style={[
-                          cardStyle,
-                          {
-                            backgroundColor: open ? TONE.soft : T.surface,
-                            borderColor: open ? `${TONE.solid}33` : T.line,
-                          },
-                        ]}
-                      >
-                        <View style={styles.hintRow}>
-                          <Icon.bulb size={18} color={TONE.solid} />
-                          <View style={{ flex: 1, minWidth: 0 }}>
-                            <Eyebrow color={TONE.ink}>
-                              Hint {i + 1} / {hints.length}
-                            </Eyebrow>
-                            <Text style={[styles.hintText, { color: open ? T.ink : T.mutedSoft }]}>
-                              {open ? text : 'Tap to reveal this hint — costs nothing.'}
-                            </Text>
-                          </View>
+                  // ISS_003 — hints are ALWAYS shown (no tap-to-reveal). The card is
+                  // non-interactive; the hint text is visible as soon as the Hints tab opens.
+                  hints.map((text, i) => (
+                    <View
+                      key={i}
+                      style={[
+                        cardStyle,
+                        { backgroundColor: TONE.soft, borderColor: `${TONE.solid}33` },
+                      ]}
+                    >
+                      <View style={styles.hintRow}>
+                        <Icon.bulb size={18} color={TONE.solid} />
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Eyebrow color={TONE.ink}>
+                            Hint {i + 1} / {hints.length}
+                          </Eyebrow>
+                          <Text style={[styles.hintText, { color: T.ink }]}>{text}</Text>
                         </View>
-                      </Touchable>
-                    );
-                  })
+                      </View>
+                    </View>
+                  ))
                 )}
               </View>
             ) : null}

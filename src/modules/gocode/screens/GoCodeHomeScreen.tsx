@@ -176,7 +176,8 @@ export const GoCodeHomeScreen = (): JSX.Element => {
                         {solved} OF {total} SOLVED
                       </Text>
                     </View>
-                    <StatusChip solved={solved} total={total} />
+                    {/* ISS_015 — no "In progress" status pill on the Currently-learning cards,
+                        matching the web (the progress bar + "n OF n SOLVED" already convey state). */}
                     <Icon.chevronRight size={16} color={T.mutedSoft} />
                   </View>
                   <Bar
