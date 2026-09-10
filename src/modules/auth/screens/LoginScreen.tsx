@@ -12,8 +12,9 @@ import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { isOfflineError } from '@core/api';
+import { ApiError, isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
+import { datadog } from '@core/datadog';
 import { appConfig } from '@core/config/appConfig';
 import { AI_BRAND, AI_ENABLED, BRAND_LETTER, BRAND_NAME } from '@core/config/brandStrings';
 import { env } from '@core/config/env';
@@ -274,6 +275,11 @@ export const LoginScreen = (): JSX.Element => {
       await handleLoginResult(res, { userName: roll.trim(), userNameType: 'roll_number' });
     } catch (e) {
       if (isOfflineError(e)) return; // the api layer already showed the offline alert
+      // Datadog custom action — support/debug signal for login failures (offline excluded above).
+      datadog.rum.addAction('auth.login_failed', {
+        method: 'password',
+        reason: e instanceof ApiError ? e.kind : String(e),
+      });
       showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);
@@ -367,6 +373,11 @@ export const LoginScreen = (): JSX.Element => {
       // instead of re-typing all six.
     } catch (e) {
       if (isOfflineError(e)) return; // the api layer already showed the offline alert
+      // Datadog custom action — support/debug signal for login failures (offline excluded above).
+      datadog.rum.addAction('auth.login_failed', {
+        method: 'otp',
+        reason: e instanceof ApiError ? e.kind : String(e),
+      });
       showError('Something went wrong. Please try again.');
     } finally {
       setBusy(false);

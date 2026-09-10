@@ -42,9 +42,15 @@ const getNav = (): DdNav | null => {
 let initStarted = false; // guards against a double initialize() while the async init is in flight
 let initialized = false; // true only after initialize() resolves
 
+// Telemetry is meant for RELEASE builds. Debug/dev (Metro) bundles normally stay silent so local
+// work doesn't pollute RUM / billing. TEMPORARY: kept ON in dev for the initial integration test —
+// flip SEND_IN_DEV to false once verified in a release build, so only release builds report.
+const SEND_IN_DEV = true; // ⬅️ set to false after confirming the integration in a release build
+
 const datadogDdog: DatadogSeam = {
   init: () => {
     if (initStarted) return;
+    if (__DEV__ && !SEND_IN_DEV) return; // debug build + dev-send disabled → seam stays a no-op
     const dd = getSdk();
     if (!dd) return; // native module not in this binary → seam stays a no-op
     initStarted = true;

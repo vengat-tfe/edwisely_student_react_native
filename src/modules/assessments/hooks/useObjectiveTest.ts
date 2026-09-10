@@ -8,7 +8,8 @@
 import { useCallback, useMemo, useRef } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 
-import { ApiError } from '@core/api';
+import { ApiError, isOfflineError } from '@core/api';
+import { datadog } from '@core/datadog';
 import { isOnline } from '@core/utils';
 
 import { objectiveApi } from '../services/objectiveApi';
@@ -188,6 +189,16 @@ export const useObjectiveExam = (testId: number) => {
       reason?: string;
     }): Promise<ObjSubmitResponseDTO> =>
       objectiveApi.submitTest({ questionnaireId: testId, ...input }),
+    // Datadog custom actions — support/debug signal for exam submission outcomes. Fire-and-forget
+    // (the seam swallows); the screen still owns its own loader/alert UX via meta.silent above.
+    onSuccess: () => datadog.rum.addAction('assessment.submit_succeeded', { test_id: testId }),
+    onError: (e) => {
+      if (isOfflineError(e)) return; // offline is handled globally, not a real submit failure
+      datadog.rum.addAction('assessment.submit_failed', {
+        test_id: testId,
+        reason: e instanceof ApiError ? e.kind : String(e),
+      });
+    },
   });
 
   // Proctoring log (recordProctorAction). Best-effort telemetry: never surfaces an error and

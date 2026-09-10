@@ -61,7 +61,7 @@ export const DEFAULT_APP_ENV: AppEnv = 'staging';
  *    exist in this codebase.) CDNs / Google / fonts / third-parties are deliberately excluded.
  */
 export const DATADOG = {
-  applicationId: '07977082-df9f-411e-90bb-26c42caa1c19',
+  applicationId: 'j',
   clientToken: 'pub2512bcbe5d0547fd111f4892f8f9d589',
   site: 'US5',
   service: 'edwisely-student-mobile',

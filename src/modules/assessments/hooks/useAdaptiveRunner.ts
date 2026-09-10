@@ -5,6 +5,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
+import { isOfflineError } from '@core/api';
+import { datadog } from '@core/datadog';
+
 import {
   adaptiveApi,
   type AdaptiveAnswer,
@@ -166,14 +169,24 @@ export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
       const { type, reason } = AdaptiveSubmitReason[trigger];
       try {
         if (!current) return { submissionId: '', submittedCount: 0 };
-        return await adaptiveApi.submitTestFinal(
+        const result = await adaptiveApi.submitTestFinal(
           testId,
           answerOf(current, optionIds),
           type,
           reason,
         );
-      } catch {
+        // Datadog custom action — support/debug signal for adaptive exam submission.
+        datadog.rum.addAction('assessment.submit_succeeded', { test_id: testId, adaptive: true });
+        return result;
+      } catch (e) {
         // Per the handoff: even on a network error the test is done — advance to results.
+        if (!isOfflineError(e)) {
+          datadog.rum.addAction('assessment.submit_failed', {
+            test_id: testId,
+            adaptive: true,
+            reason: String(e),
+          });
+        }
         return { submissionId: '', submittedCount: 0 };
       } finally {
         setSubmitting(false);
