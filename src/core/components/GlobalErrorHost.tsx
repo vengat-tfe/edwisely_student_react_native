@@ -13,8 +13,14 @@ export const GlobalErrorHost = (): null => {
   useEffect(() => {
     const translate = t as (key: string) => string;
     setApiErrorHandler((error) => {
-      const message =
-        typeof error.details === 'string' ? error.details : translate(error.messageKey);
+      // Prefer what the server actually said. `details` is the raw body: sometimes a plain
+      // string, more often an object like { status, message, data } — and its `message` is
+      // written for the student ("Test is already submitted!"), which beats the generic
+      // per-kind translation every time. Falls back to the i18n text when there is none.
+      const body = error.details as { message?: unknown } | string | undefined;
+      const serverMessage =
+        typeof body === 'string' ? body : typeof body?.message === 'string' ? body.message : null;
+      const message = serverMessage?.trim() ? serverMessage : translate(error.messageKey);
       showAlert(message, undefined, translate('errors.boundaryTitle'));
     });
     return () => setApiErrorHandler(null);

@@ -10,7 +10,7 @@ import type { Assessment, Question } from '../types';
 import { attempts, mmss, type FlowState } from './flowState';
 import { Icon } from './Icon';
 import { Md } from './Md';
-import { DarkPill, FrameGuide, RecBadge, RecDot, SilhGlow, Spin, Waveform } from './mediaBits';
+import { DarkPill, FrameGuide, RecBadge, RecDot, Spin, Waveform } from './mediaBits';
 import { EndSheet, QNavSheet, SubmitSheet } from './sheets';
 import { vs } from './styles';
 import { RecordCamera } from './RecordCamera';
@@ -122,7 +122,8 @@ const CamInner = ({ s, a }: { s: FlowState; a: RecActions }): JSX.Element => {
       <>
         <FrameGuide />
         <RecBadge label={`REC ${mmss(r.elapsed)}`} />
-        <SilhGlow iconSize={50} />
+        {/* No silhouette here: the prototype drew one because it had no camera, but this stage
+            now shows the REAL preview, so the icon just sat on top of the student's face. */}
         <Waveform bars={30} />
       </>
     );

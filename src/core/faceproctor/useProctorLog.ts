@@ -28,7 +28,16 @@ export interface ProctorLog {
   flagged: number;
   /** The most recent event (any code). */
   last: ProctorEvent | null;
-  /** A user-facing banner string for the current condition, or null when clear. */
+  /**
+   * Banner for the LAST flag event. ⚠️ It does NOT self-clear for every code: the only event
+   * that clears it is `faceReturned`, which the engine emits solely after a `noFace` episode.
+   * A `multipleFaces` or `lookingAway` banner therefore stays up after the condition ends,
+   * because events alone never say "this stopped" — and it cannot be fixed with a timeout
+   * either, since a sustained condition fires only once (the engine holds it `active`).
+   * For a banner that tracks the CURRENT state, drive the UI from `onFaceMetrics` instead —
+   * that fires every sample and reports what is true right now. Use this one for
+   * event-shaped surfaces (history, counts), not live status.
+   */
   banner: string | null;
   /** Clear all state (e.g. on a new question). */
   reset: () => void;

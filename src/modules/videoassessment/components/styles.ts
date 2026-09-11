@@ -192,7 +192,9 @@ export const vs = StyleSheet.create({
     width: '100%',
     height: 48,
     borderRadius: 13,
-    backgroundColor: C.lav,
+    // Solid brand plum, not the lighter `lav` accent: this is the screen's single primary
+    // action, and the pale tint read as a disabled/secondary control next to white text.
+    backgroundColor: C.primary,
   },
   startBtnTx: { fontFamily: F.sans600, fontSize: 15, color: '#fff' },
 

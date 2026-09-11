@@ -47,8 +47,27 @@ export interface FaceFrame {
   yaw?: number;
   /** primary face head pitch (deg, +up/−down); undefined when no face. */
   pitch?: number;
+  /** Mean luma of the frame, 0 (black) to 1 (white). Undefined when the pixel format has no
+   *  readable luma plane. */
+  brightness?: number;
+  /** How far the primary face's centre sits from the frame's centre: 0 = dead centre,
+   *  1 = at the edge. Undefined when no face. Radial, so it stays meaningful even if the
+   *  sensor's axes are transposed relative to the preview. */
+  offCentre?: number;
   /** epoch ms of this reading. */
   at: number;
+}
+
+/** A live, UNDEBOUNCED reading for on-screen guidance ("stay centred in frame"). The engine's
+ *  events are deliberately debounced for violation logging; UI feedback must be immediate, so
+ *  it reads this instead. */
+export interface FaceMetrics {
+  faceCount: number;
+  offCentre?: number;
+  /** Mean frame luma, 0–1. Sampled ~1×/sec, independent of the face sample rate. */
+  brightness?: number;
+  yaw?: number;
+  pitch?: number;
 }
 
 /** Tunables. Sensible defaults are applied in the engine; a consumer can override
@@ -61,11 +80,15 @@ export interface FaceProctorConfig {
   /** enable the `lookingAway` signal (off by default — gaze is noisier than presence). */
   detectGaze?: boolean; // default false
   /** |yaw| beyond this (deg) counts as looking away. */
-  gazeYawDeg?: number; // default 35
+  gazeYawDeg?: number; // default 25
   /** |pitch| beyond this (deg) counts as looking away. */
-  gazePitchDeg?: number; // default 30
+  gazePitchDeg?: number; // default 20
   /** how often the camera samples a frame for detection (ms) — throttled for battery. */
   sampleMs?: number; // default 700
+  /** offCentre beyond this counts as "not centred" (0 = dead centre, 1 = frame edge). */
+  centreTolerance?: number; // default 0.28
+  /** Mean luma below this reads as "too dark to be proctored" (0–1). */
+  minBrightness?: number; // default 0.18
 }
 
 /** Resolved config (all fields present) — the engine's internal shape. */
@@ -75,7 +98,13 @@ export const DEFAULT_FACE_PROCTOR_CONFIG: ResolvedFaceProctorConfig = {
   sustainMs: 1500,
   cooldownMs: 4000,
   detectGaze: false,
-  gazeYawDeg: 35,
-  gazePitchDeg: 30,
+  // Lowered from 35/30. `lookingAway` requires faceCount === 1, but ML Kit in 'fast' mode
+  // tends to lose the face entirely past roughly 30-35 degrees of yaw — so at the old
+  // thresholds the head was usually already undetectable by the time the angle qualified,
+  // and the frame registered as `noFace` instead. These fire while the face is still tracked.
+  gazeYawDeg: 25,
+  gazePitchDeg: 20,
   sampleMs: 700,
+  centreTolerance: 0.28,
+  minBrightness: 0.18,
 };

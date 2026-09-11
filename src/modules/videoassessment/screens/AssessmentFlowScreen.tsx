@@ -30,8 +30,10 @@ import {
   type ViolationType,
 } from 'react-native-exam-guard';
 
+import { ApiError } from '@core/api';
 import { ErrorState, Loader, Touchable } from '@core/components';
 import { env } from '@core/config/env';
+import { DEFAULT_FACE_PROCTOR_CONFIG } from '@core/faceproctor';
 import { isOnline, showAlert, showToast } from '@core/utils';
 
 import { Done } from '../components/Done';
@@ -263,9 +265,27 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
   // (brighter) moment had set a one-way flag that never got re-evaluated. RECENT_FACE_WINDOW_MS
   // below is how "current" the last detection must be to still count as good lighting now.
   const lastFaceSeenAtRef = useRef<number | null>(null);
+  // Mean frame luma from the camera's brightness worklet — the 'lighting' check's REAL input.
+  // Null until the first reading (or on a pixel format with no readable luma plane), in which
+  // case lighting falls back to the old face-recency proxy rather than failing the student.
+  const lastBrightnessRef = useRef<number | null>(null);
   const hasSeenFaceRecently = (): boolean =>
     lastFaceSeenAtRef.current != null &&
     Date.now() - lastFaceSeenAtRef.current < RECENT_FACE_WINDOW_MS;
+
+  /** Lighting now reads MEASURED frame luma. The old proxy ("ML Kit found a face, so the light
+   *  must be fine") passed in rooms dark enough that a student could not be seen, because the
+   *  detector copes with far less light than a human reviewer needs. The face-recency fallback
+   *  is inlined (rather than calling hasSeenFaceRecently) so this stays dependency-free and can
+   *  be a stable useCallback for runChecks. */
+  const isLightingOk = useCallback(
+    (): boolean =>
+      lastBrightnessRef.current != null
+        ? lastBrightnessRef.current >= DEFAULT_FACE_PROCTOR_CONFIG.minBrightness
+        : lastFaceSeenAtRef.current != null &&
+          Date.now() - lastFaceSeenAtRef.current < RECENT_FACE_WINDOW_MS,
+    [],
+  );
 
   // Speaker test — a short synthesized tone (see services/testTone.ts), not a bare timer, so
   // "Sound confirmed" only follows an actual audio play. playsInSilentMode: without it iOS
@@ -313,7 +333,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
                     ? 'pass'
                     : 'fail'
                   : c.key === 'lighting'
-                    ? !cameraRequired || hasSeenFaceRecently()
+                    ? !cameraRequired || isLightingOk()
                       ? 'pass'
                       : 'fail'
                     : 'pass';
@@ -324,7 +344,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
         ),
       );
     });
-  }, [clearCheckTimers, cameraRequired]);
+  }, [clearCheckTimers, cameraRequired, isLightingOk]);
 
   useEffect(() => clearCheckTimers, [clearCheckTimers]);
 
@@ -635,10 +655,15 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
             // Also stamps lastFaceSeenAtRef, which the 'lighting' check reads (see runChecks/retry).
             // Open book (!cameraRequired) forces 'face' to pass in runChecks and never watches
             // it again — these two no-op so the live camera can't flip it back.
-            onFaceCount: (n) => {
+            onFaceMetrics: (m) => {
               if (!cameraRequired) return;
-              if (n >= 1) lastFaceSeenAtRef.current = Date.now();
-              const status: CheckStatus = n === 1 ? 'pass' : 'checking';
+              if (m.faceCount >= 1) lastFaceSeenAtRef.current = Date.now();
+              if (m.brightness != null) lastBrightnessRef.current = m.brightness;
+              // "Face centred" now means what it says: exactly one face AND that face near the
+              // middle of the frame. Previously any single detected face passed the check, so a
+              // student half out of shot still read "Face centred".
+              const centred = (m.offCentre ?? 0) <= DEFAULT_FACE_PROCTOR_CONFIG.centreTolerance;
+              const status: CheckStatus = m.faceCount === 1 && centred ? 'pass' : 'checking';
               if (faceStatusRef.current === status) return;
               faceStatusRef.current = status;
               dispatch({ type: 'setCheck', key: 'face', status });
@@ -944,9 +969,33 @@ export const AssessmentFlowScreen = (): JSX.Element => {
   const { data, isPending, isError, error, refetch } = useAssessment(testId);
   const insets = useSafeAreaInsets();
 
+  // 409 "Test is already submitted!" is not a failure to recover from — the test is simply
+  // over, so a "something went wrong" screen with a Retry button is both wrong and a dead end
+  // (retrying can only 409 again). Leave the screen; the global API error handler surfaces
+  // the server's sentence.
+  const alreadySubmitted = isError && error instanceof ApiError && error.status === 409;
+  const submittedHandledRef = useRef(false);
+  useEffect(() => {
+    if (!alreadySubmitted || submittedHandledRef.current) return;
+    submittedHandledRef.current = true;
+    // NO showAlert here: every ApiError already raises one through the app-wide handler in
+    // GlobalErrorHost. Adding a second produced two stacked dialogs for one failure. This
+    // screen's job is only to leave — the message is the global host's responsibility.
+    nav.goBack();
+  }, [alreadySubmitted, error, nav]);
+
   // getTest can genuinely fail server-side (a real test has 500'd with a null-datetime crash) —
   // without this, isPending goes false with no data and the student was stuck on an infinite
   // "Loading assessment…" spinner with no way out.
+  // While the effect above navigates back, render the plain loader rather than the error
+  // screen — otherwise "something went wrong" flashes on the way out.
+  if (alreadySubmitted) {
+    return (
+      <View style={[vs.screen, { paddingTop: insets.top }]}>
+        <Loader label="Closing assessment…" color={C.primary} />
+      </View>
+    );
+  }
   if (isError) {
     return (
       <View style={[vs.screen, { paddingTop: insets.top }]}>

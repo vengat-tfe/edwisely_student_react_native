@@ -2,10 +2,17 @@
 // readiness checks, then "Start the assessment". 1:1 with the prototype's
 // SystemCheck() + TestClip().
 import { useEffect, useRef, useState } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Touchable } from '@core/components';
-import { FaceProctorCamera, type FaceProctorCameraHandle } from '@core/faceproctor';
+import { useVideoPlayer, VideoView } from 'expo-video';
+
+import {
+  DEFAULT_FACE_PROCTOR_CONFIG,
+  FaceProctorCamera,
+  type FaceMetrics,
+  type FaceProctorCameraHandle,
+} from '@core/faceproctor';
 
 import type { FileRef } from '../apiTypes';
 import { videoassessmentRemote } from '../services/videoassessmentRemote';
@@ -17,6 +24,23 @@ import { CameraGradient, Card, CardEyebrow, Chip } from './ui';
 import { DarkPill, MicMeter, RecBadge, SilhGlow, Spin, Waveform } from './mediaBits';
 import { vs } from './styles';
 
+/** Live framing guidance shown over the preview. Undebounced on purpose: this is coaching,
+ *  not violation logging — the student needs it to track their movement in real time. */
+interface FaceHint {
+  label: string;
+  ok: boolean;
+}
+
+const hintFor = (m: FaceMetrics): FaceHint => {
+  if (m.brightness != null && m.brightness < DEFAULT_FACE_PROCTOR_CONFIG.minBrightness)
+    return { label: 'Too dark — move to brighter light', ok: false };
+  if (m.faceCount === 0) return { label: 'Your face is not visible', ok: false };
+  if (m.faceCount > 1) return { label: 'More than one face in frame', ok: false };
+  if ((m.offCentre ?? 0) > DEFAULT_FACE_PROCTOR_CONFIG.centreTolerance)
+    return { label: 'Stay centred in frame', ok: false };
+  return { label: 'Face centred', ok: true };
+};
+
 interface Actions {
   onBack: () => void;
   pracRec: () => void;
@@ -27,8 +51,9 @@ interface Actions {
   retry: (key: CheckKey) => void;
   rerun: () => void;
   startAssess: () => void;
-  /** live face count from the real camera (drives the 'face' readiness check). */
-  onFaceCount: (count: number) => void;
+  /** live, undebounced camera reading (count + centring) — drives the 'face' readiness
+   *  check AND the on-screen framing guidance. */
+  onFaceMetrics: (metrics: FaceMetrics) => void;
   /** camera/mic could not start (permission denied / no device). */
   onCameraUnavailable: () => void;
 }
@@ -83,8 +108,25 @@ const TestClip = ({
 }): JSX.Element => {
   const p = s.practice;
   const faceOk = s.checks.face === 'pass';
-  // The live camera is producing frames once onFaceCount has fired at least once.
+  // The live camera is producing frames once onFaceMetrics has fired at least once.
   const [cameraLive, setCameraLive] = useState(false);
+  const [faceHint, setFaceHint] = useState<FaceHint | null>(null);
+  // The REAL recorded test clip. Before this, "play" only animated a progress bar — nothing
+  // was ever captured, so a student could not actually verify their camera and mic.
+  const [clipUri, setClipUri] = useState<string | null>(null);
+  const player = useVideoPlayer(clipUri, (pl) => {
+    pl.loop = false;
+  });
+  // Drive the player from the practice stage: play from the top on entry, pause on leaving so
+  // a backgrounded screen never keeps audio running.
+  useEffect(() => {
+    if (p.stage === 'playing' && clipUri) {
+      player.currentTime = 0;
+      player.play();
+    } else {
+      player.pause();
+    }
+  }, [p.stage, clipUri, player]);
   let cam: JSX.Element;
   let ctrl: JSX.Element;
 
@@ -124,9 +166,9 @@ const TestClip = ({
         <View style={vs.faceOvalWrap} pointerEvents="none">
           <View style={[vs.faceOval, faceOk && vs.faceOvalOk]} />
         </View>
-        {faceOk ? (
+        {cameraLive && faceHint ? (
           <View style={{ position: 'absolute', bottom: 9, alignSelf: 'center' }}>
-            <DarkPill label="Face centred" icon="check" iconSize={11} />
+            <DarkPill label={faceHint.label} icon={faceHint.ok ? 'check' : 'user'} iconSize={11} />
           </View>
         ) : null}
       </>
@@ -162,6 +204,14 @@ const TestClip = ({
   } else if (p.stage === 'playing') {
     cam = (
       <>
+        {clipUri ? (
+          <VideoView
+            player={player}
+            style={StyleSheet.absoluteFill}
+            contentFit="cover"
+            nativeControls={false}
+          />
+        ) : null}
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
           <Icon name="play" size={14} color="#fff" />
           <Text style={{ fontFamily: F.mono400, fontSize: 11, color: '#fff' }}>Playing back…</Text>
@@ -220,9 +270,20 @@ const TestClip = ({
           active
           facing="front"
           enablePhotoCapture
-          onFaceCount={(n) => {
+          // 300ms (~3 samples/sec) instead of the 700ms default: at 700ms the fps formula
+          // rounds 1000/700 down to 1 frame per second, so the on-screen guidance lagged a
+          // full second behind the student actually moving. Detection only runs while this
+          // one setup screen is open, so the extra sampling is not a battery concern.
+          config={{ sampleMs: 300 }}
+          recording={p.stage === 'recording'}
+          onRecordingFinished={(video) => setClipUri(`file://${video.path}`)}
+          onFaceMetrics={(m) => {
             setCameraLive(true);
-            a.onFaceCount(n);
+            // Samples arrive ~3×/sec; keep the previous object when the message is unchanged
+            // so React bails out of the re-render instead of churning the whole screen.
+            const next = hintFor(m);
+            setFaceHint((prev) => (prev?.label === next.label ? prev : next));
+            a.onFaceMetrics(m);
           }}
           onUnavailable={() => {
             setCameraLive(false);

@@ -47,6 +47,7 @@ export { useProctorLog, type ProctorLog, type ProctorFlagCode } from './useProct
 export {
   DEFAULT_FACE_PROCTOR_CONFIG,
   type FaceFrame,
+  type FaceMetrics,
   type FaceProctorConfig,
   type ProctorEvent,
   type ProctorEventCode,

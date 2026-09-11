@@ -128,6 +128,10 @@ export const assessmentFromTest = (t: GetTestResponse): Assessment => {
       ? {
           cameraRequired: t.proctoring.camera_required === 1,
           forceFullscreen: t.proctoring.force_fullscreen === 1,
+          // Mapped for completeness, but deliberately unenforced HERE: a video assessment has
+          // no text entry anywhere in the module (answers are recorded video), so there is no
+          // surface for copy/paste to happen on. The objective/coding modules are where this
+          // flag does real work. Do not "wire it up" without a text input to guard.
           disableCopyPaste: t.proctoring.disable_copy_paste === 1,
           lockTab: t.proctoring.lock_tab === 1,
         }

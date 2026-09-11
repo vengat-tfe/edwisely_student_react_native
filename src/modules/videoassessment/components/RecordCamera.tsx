@@ -8,18 +8,20 @@
 //
 // ⚠️ PLATFORM: cross-platform — VisionCamera recording + ML Kit detection run on iOS and
 // Android alike (see @core/faceproctor). No platform branch here.
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import type { VideoFile } from 'react-native-vision-camera';
 
-import { isOfflineError } from '@core/api';
+import { ApiError, isOfflineError } from '@core/api';
 import {
+  DEFAULT_FACE_PROCTOR_CONFIG,
   FaceProctorCamera,
   useProctorLog,
+  type FaceMetrics,
   type FaceProctorCameraHandle,
   type ProctorEvent,
 } from '@core/faceproctor';
-import { showConfirm } from '@core/utils';
+import { showAlert, showConfirm } from '@core/utils';
 
 import type { FileRef } from '../apiTypes';
 import { F } from '../theme';
@@ -106,6 +108,29 @@ export const RecordCamera = ({
 
   const log = useProctorLog(report);
 
+  // IMMEDIATE on-screen warning. `log.banner` is driven by the ENGINE, which deliberately
+  // debounces (sustain + cooldown) so violations are not logged on a flicker — that is correct
+  // for the record, but it meant the student saw "face not visible" 2-3s after covering the
+  // camera. This reads the raw per-sample metrics instead: the warning appears at once, while
+  // the logged violation still waits for the debounce.
+  const [liveWarn, setLiveWarn] = useState<string | null>(null);
+  // Camera loss has no per-sample reading to recover from (no frames means no metrics), so it
+  // is tracked separately and cleared as soon as samples resume.
+  const [cameraLost, setCameraLost] = useState(false);
+  const onMetrics = useCallback((m: FaceMetrics): void => {
+    setCameraLost(false);
+    const next =
+      m.faceCount === 0
+        ? 'Your face is not visible'
+        : m.faceCount > 1
+          ? 'More than one face in frame'
+          : Math.abs(m.yaw ?? 0) > DEFAULT_FACE_PROCTOR_CONFIG.gazeYawDeg ||
+              Math.abs(m.pitch ?? 0) > DEFAULT_FACE_PROCTOR_CONFIG.gazePitchDeg
+            ? 'Look at the camera'
+            : null;
+    setLiveWarn((prev) => (prev === next ? prev : next));
+  }, []);
+
   // §1 postFacialFeatures — live in-exam face capture, powers the POST-EXAM AWS Rekognition
   // impersonation check. Best-effort: a failed capture/upload never blocks or interrupts the
   // actual answer recording — this is a SEPARATE, non-critical side channel.
@@ -158,6 +183,19 @@ export const RecordCamera = ({
         });
       })().catch((err: unknown) => {
         inFlightRef.current.delete(meta.attemptNumber);
+        // The video itself uploads to S3 before this call, so a 409 here does NOT mean the
+        // upload failed — it means the backend has already closed the test, and no number of
+        // retries can change that. Offering "Retry" on it just loops the student through a
+        // dead end under a label that misdescribes what happened.
+        if (err instanceof ApiError && err.status === 409) {
+          const serverMessage = (err.details as { message?: string } | undefined)?.message;
+          showAlert(
+            serverMessage ?? 'This test has already been submitted, so this take was not saved.',
+            undefined,
+            'Test already submitted',
+          );
+          return;
+        }
         showConfirm({
           title: 'Upload failed',
           message: isOfflineError(err)
@@ -202,7 +240,10 @@ export const RecordCamera = ({
         recording={stage === 'recording'}
         enablePhotoCapture
         onEvent={log.onEvent}
-        onUnavailable={() => log.onEvent({ code: 'cameraUnavailable', at: Date.now() })}
+        onUnavailable={() => {
+          setCameraLost(true);
+          log.onEvent({ code: 'cameraUnavailable', at: Date.now() });
+        }}
         onRecordingFinished={onRecordingFinished}
         // detectGaze defaults to false in @core/faceproctor (opt-in) — without this, lookingAway
         // never fires during the actual exam recording, regardless of real gaze angle.
@@ -212,12 +253,19 @@ export const RecordCamera = ({
         // person (or dim lighting reducing detection confidence) can easily fail to hold. 900ms
         // needs only ~2 consecutive good samples — still enough to reject a single-frame glitch,
         // but far more likely to actually catch a real second person.
-        config={{ detectGaze: true, sustainMs: 900 }}
+        config={{ detectGaze: true, sustainMs: 900, sampleMs: 300 }}
+        onFaceMetrics={onMetrics}
         style={StyleSheet.absoluteFill}
       />
-      {log.banner ? (
+      {/* Driven by the LIVE reading, never by log.banner: that banner is set from debounced
+          events and is cleared only by `faceReturned`, which the engine emits solely after a
+          noFace episode — so a multipleFaces or lookingAway message stayed on screen forever
+          once the condition had passed. `log` still owns the counts and backend logging. */}
+      {cameraLost || liveWarn ? (
         <View style={styles.warn} pointerEvents="none">
-          <Text style={styles.warnTx}>{log.banner}</Text>
+          <Text style={styles.warnTx}>
+            {cameraLost ? 'Camera unavailable — enable it to continue.' : liveWarn}
+          </Text>
         </View>
       ) : null}
     </>
