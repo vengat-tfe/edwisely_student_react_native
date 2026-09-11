@@ -19,6 +19,7 @@ import { Touchable } from '@core/components';
 
 import { Diff, Eyebrow } from './components';
 import { Icon } from './Icons';
+import { MathOrText } from './MathText';
 import { FONTS, T } from './theme';
 import type { GoCodeQuestionDetails } from './types';
 
@@ -124,7 +125,8 @@ export const DescriptionDrawer = ({
             showsVerticalScrollIndicator={false}
           >
             <Eyebrow>Problem</Eyebrow>
-            <Text style={styles.body}>{d.description}</Text>
+            {/* BUG_008 — typeset LaTeX with KaTeX; plain text when there's none. */}
+            <MathOrText value={d.description} style={styles.body} color={T.ink} fontSize={14.5} />
 
             {d.examples ? (
               <>
@@ -149,10 +151,20 @@ export const DescriptionDrawer = ({
               <>
                 <Eyebrow style={{ marginTop: 20 }}>Constraints</Eyebrow>
                 {d.constraints_for_input ? (
-                  <Text style={styles.constraint}>{d.constraints_for_input}</Text>
+                  <MathOrText
+                    value={d.constraints_for_input}
+                    style={styles.constraint}
+                    color={T.muted}
+                    fontSize={12}
+                  />
                 ) : null}
                 {d.constraints_for_output ? (
-                  <Text style={styles.constraint}>{d.constraints_for_output}</Text>
+                  <MathOrText
+                    value={d.constraints_for_output}
+                    style={styles.constraint}
+                    color={T.muted}
+                    fontSize={12}
+                  />
                 ) : null}
               </>
             ) : null}

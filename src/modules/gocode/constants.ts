@@ -24,7 +24,7 @@ export const LANG_META: Record<string, { emoji: string; version: string }> = {
   JavaScript: { emoji: '⚡', version: 'Node 20' },
   TypeScript: { emoji: '📘', version: '5.4' },
   Java: { emoji: '☕', version: '21' },
-  'C++': { emoji: '🧊', version: '20' },
+  'C++': { emoji: '🔷', version: '20' },
   C: { emoji: '⚙️', version: '17' },
   Go: { emoji: '🦫', version: '1.22' },
   Rust: { emoji: '🦀', version: '1.77' },
