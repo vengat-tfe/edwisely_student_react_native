@@ -84,10 +84,12 @@ export const en = {
     problems: 'Problems',
     totalMarks: 'Total marks',
     duration: 'Duration',
+    remainingDuration: 'Remaining duration',
     min: 'min',
     language: 'Language',
     languages: 'Languages',
     attempts: 'Attempts',
+    attemptsUsed: 'Attempts used',
     pts: 'pts',
     codingTest: 'Coding Test',
     instructionsSubtitle: 'Instructions',
@@ -123,6 +125,18 @@ export const en = {
     kindClub: 'Club',
     kindEvent: 'Event',
 
+    // Channel-list filter chips (All / Unread / Mentions / Pinned / Archived).
+    filterAll: 'All',
+    filterUnread: 'Unread',
+    filterMentions: 'Mentions',
+    filterPinned: 'Pinned',
+    filterArchived: 'Archived',
+    filterEmpty: 'No channels in this filter yet.',
+    // The chip counts ignore the search, so a chip can read 5 while the searched
+    // rows under it are empty — say which of the two controls to relax.
+    filterSearchEmpty:
+      'Nothing in this filter matches your search. Try another filter, or clear the search.',
+
     // {{count}} interpolated; the prototype always shows the plural form.
     membersCount: '{{count}} members',
     membersMeta: '{{count}} members · {{when}}',
@@ -135,6 +149,11 @@ export const en = {
     react: 'React',
     reply: 'Reply',
     hide: 'Hide',
+    // Inline action-row pin toggle (short labels; `unpin` below is reused).
+    pin: 'Pin',
+    // Channel pin toggle in the details header (accessibility labels).
+    pinChannel: 'Pin channel',
+    unpinChannel: 'Unpin channel',
     // Message action sheet
     pinToTop: 'Pin to top',
     unpin: 'Unpin',

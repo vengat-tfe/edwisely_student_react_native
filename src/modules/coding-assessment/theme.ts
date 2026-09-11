@@ -64,8 +64,9 @@ export const formatDurationMin = (min: number): string => {
   const h = Math.floor((total % 1440) / 60);
   const m = total % 60;
   const parts: string[] = [];
+  // "1hr", not "1h" — a lone "h" beside a big numeral reads as part of the number at a glance.
   if (d) parts.push(`${d}d`);
-  if (h) parts.push(`${h}h`);
+  if (h) parts.push(`${h}hr`);
   if (m) parts.push(`${m}m`);
   return parts.join(' ');
 };

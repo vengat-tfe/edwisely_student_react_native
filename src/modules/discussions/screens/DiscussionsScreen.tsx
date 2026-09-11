@@ -2,7 +2,7 @@
 // opens its thread. Server data via TanStack Query; live channel-list updates via the
 // realtime FEATURE FEED (+ the personal notify inbox). Failures surface via the global popup.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
+import { RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -25,7 +25,7 @@ import {
 } from '../hooks/useDiscussions';
 import { DISCUSSIONS_FEATURE_ID, discussionsApi } from '../services/discussionsApi';
 import { FONTS, PRIMARY, T } from '../theme';
-import type { DiscussionsStackParamList, EvMessageNew } from '../types';
+import type { Channel, DiscussionsStackParamList, EvMessageNew } from '../types';
 
 type Nav = NativeStackNavigationProp<DiscussionsStackParamList>;
 
@@ -41,6 +41,22 @@ const LIFECYCLE_TYPES = new Set([
   'channel.updated',
 ]);
 
+// Channel-list filter chips (parity with the faculty app). Every chip is backed by an
+// existing field on the Channel list item — no API change. `all` / unread / mentions /
+// pinned filter the ACTIVE (non-archived) channels within the existing kind-grouped
+// layout (Option A); `archived` swaps the set to archived channels (folding the old
+// collapsible "Archived" section behind its own chip so there's a single affordance).
+type ChipKey = 'all' | 'unread' | 'mentions' | 'pinned' | 'archived';
+// `as const` keeps each labelKey a string LITERAL so the strongly-typed t() accepts it
+// (a plain `string` annotation widens it and fails typecheck); `satisfies` validates the shape.
+const CHIPS = [
+  { key: 'all', labelKey: 'discussions.filterAll' },
+  { key: 'unread', labelKey: 'discussions.filterUnread' },
+  { key: 'mentions', labelKey: 'discussions.filterMentions' },
+  { key: 'pinned', labelKey: 'discussions.filterPinned' },
+  { key: 'archived', labelKey: 'discussions.filterArchived' },
+] as const satisfies readonly { key: ChipKey; labelKey: string }[];
+
 export const DiscussionsScreen = (): JSX.Element => {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
@@ -48,17 +64,17 @@ export const DiscussionsScreen = (): JSX.Element => {
   const qc = useQueryClient();
 
   const [query, setQuery] = useState('');
-  // Collapsible "Archived" section, pinned to the top and collapsed by default —
-  // the user taps its header to reveal the read-only archived channels.
-  const [archivedExpanded, setArchivedExpanded] = useState(false);
+  // Active filter chip (All by default).
+  const [chip, setChip] = useState<ChipKey>('all');
 
-  // DSC_049: navigating away from the list resets any altered state (the search text)
-  // back to default, so re-entering the screen starts clean instead of retaining the
-  // previously typed search.
+  // DSC_049: navigating away from the list resets any altered state (search text + the
+  // active filter chip) back to default, so re-entering the screen starts clean instead
+  // of retaining the previous search / filter.
   useFocusEffect(
     useCallback(
       () => () => {
         setQuery('');
+        setChip('all');
       },
       [],
     ),
@@ -147,15 +163,40 @@ export const DiscussionsScreen = (): JSX.Element => {
   // NOTIFY inbox (back-compat) — some backend versions publish feed events here instead.
   useEffect(() => realtime.onNotify(applyFeed), [applyFeed]);
 
-  const filtered = channels.filter(
-    (c) => !query.trim() || c.name.toLowerCase().includes(query.toLowerCase()),
-  );
-  // Archived channels stay in the list but are pulled into the collapsible "Archived"
-  // section pinned to the top (handoff §1/§4 — "Show in an 'Archived' group"),
-  // openable read-only. Removed channels stay in their normal kind group as locked rows.
-  const activeChannels = filtered.filter((c) => !c.isArchived);
-  const archivedChannels = filtered.filter((c) => c.isArchived);
-  const noMatches = filtered.length === 0;
+  // Active vs archived split. Active channels feed All/Unread/Mentions/Pinned; archived
+  // channels are their own chip (they carry no unread/mentions once archived).
+  // Deliberately taken from the UNSEARCHED list: the chips and the search are independent
+  // controls, so a chip's number is the full count for that status and typing a search
+  // must not move it. Searching narrows the VISIBLE rows only (see `searched*` below).
+  const activeChannels = channels.filter((c) => !c.isArchived);
+  const archivedChannels = channels.filter((c) => c.isArchived);
+  // Per-chip counts (client-computed from the fields already on each row).
+  const counts: Record<ChipKey, number> = {
+    all: activeChannels.length,
+    unread: activeChannels.filter((c) => c.unreadCount > 0).length,
+    mentions: activeChannels.filter((c) => c.hasMention).length,
+    pinned: activeChannels.filter((c) => c.isPinned).length,
+    archived: archivedChannels.length,
+  };
+  const matchesSearch = (c: Channel): boolean => {
+    const q = query.trim().toLowerCase();
+    return !q || c.name.toLowerCase().includes(q);
+  };
+  const searchedActive = activeChannels.filter(matchesSearch);
+  const searchedArchived = archivedChannels.filter(matchesSearch);
+  // The set the grouped list renders, per the active chip.
+  const visible =
+    chip === 'archived'
+      ? searchedArchived
+      : chip === 'unread'
+        ? searchedActive.filter((c) => c.unreadCount > 0)
+        : chip === 'mentions'
+          ? searchedActive.filter((c) => c.hasMention)
+          : chip === 'pinned'
+            ? searchedActive.filter((c) => c.isPinned)
+            : searchedActive;
+  // Nothing matches anywhere (vs the current chip being empty) — picks the empty copy.
+  const noneAtAll = searchedActive.length === 0 && searchedArchived.length === 0;
 
   const openChannel = (channelId: number, channelName: string): void => {
     prefetchThread(channelId); // DSC_046: warm the cache during the transition
@@ -198,73 +239,78 @@ export const DiscussionsScreen = (): JSX.Element => {
             />
           </View>
 
-          {noMatches ? (
+          {/* Filter chips (Option A: filter within the existing grouped layout). Backed
+              by fields already on each channel; counts are client-computed. Horizontally
+              scrollable so all five fit on narrow screens. */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.chipsRow}
+            keyboardShouldPersistTaps="handled"
+          >
+            {CHIPS.map((c) => {
+              const on = chip === c.key;
+              return (
+                <Touchable
+                  key={c.key}
+                  accessibilityLabel={t(c.labelKey)}
+                  onPress={() => setChip(c.key)}
+                  style={[styles.chip, on ? styles.chipOn : null]}
+                >
+                  <Text style={[styles.chipText, on ? styles.chipTextOn : null]}>
+                    {t(c.labelKey)}
+                  </Text>
+                  <View style={[styles.chipCount, on ? styles.chipCountOn : null]}>
+                    <Text style={[styles.chipCountText, on ? styles.chipCountTextOn : null]}>
+                      {counts[c.key]}
+                    </Text>
+                  </View>
+                </Touchable>
+              );
+            })}
+          </ScrollView>
+
+          {noneAtAll || visible.length === 0 ? (
             <View style={styles.emptyBlock}>
               <Text style={styles.emptyTitle}>{t('discussions.noChannelsTitle')}</Text>
-              <Text style={styles.emptyBody}>{t('discussions.noChannelsBody')}</Text>
+              <Text style={styles.emptyBody}>
+                {/* Three cases: nothing matches the search at all, the search matched but
+                    not inside this chip, or the chip is simply empty. */}
+                {noneAtAll
+                  ? t('discussions.noChannelsBody')
+                  : query.trim()
+                    ? t('discussions.filterSearchEmpty')
+                    : t('discussions.filterEmpty')}
+              </Text>
             </View>
           ) : (
-            <>
-              {/* Collapsible "Archived" section pinned to the TOP, collapsed by
-                  default — tap the header to expand its read-only channels. */}
-              {archivedChannels.length > 0 ? (
-                <View style={styles.group}>
-                  <Touchable
-                    accessibilityLabel={t('discussions.groupArchived')}
-                    onPress={() => setArchivedExpanded((v) => !v)}
-                    style={styles.groupHead}
-                  >
-                    <Icon.archive size={14} color={T.mutedSoft} />
-                    <Text style={styles.groupTitle}>{t('discussions.groupArchived')}</Text>
-                    <Text style={styles.groupCount}>{archivedChannels.length}</Text>
-                    {archivedExpanded ? (
-                      <Icon.chevronDown size={16} color={T.mutedSoft} style={styles.groupChevron} />
-                    ) : (
-                      <Icon.chevronRight
-                        size={16}
-                        color={T.mutedSoft}
-                        style={styles.groupChevron}
-                      />
-                    )}
-                  </Touchable>
-                  {archivedExpanded ? (
-                    <View style={{ gap: 9 }}>
-                      {archivedChannels.map((c) => (
-                        <ChannelRow
-                          key={c.id}
-                          channel={c}
-                          onPress={() => openChannel(c.id, c.name)}
-                        />
-                      ))}
-                    </View>
-                  ) : null}
-                </View>
-              ) : null}
-
-              {GROUP_ORDER.map((kind) => {
-                const list = activeChannels.filter((c) => c.kind === kind);
-                if (list.length === 0) return null;
-                const GroupIcon = KIND_META[kind].icon;
-                return (
-                  <View key={kind} style={styles.group}>
-                    <View style={styles.groupHead}>
-                      <GroupIcon size={14} color={KIND_META[kind].tone.solid} />
-                      <Text style={styles.groupTitle}>{t(KIND_META[kind].groupKey)}</Text>
-                      <Text style={styles.groupCount}>{list.length}</Text>
-                    </View>
-                    <View style={{ gap: 9 }}>
-                      {list.map((c) => (
-                        <ChannelRow
-                          key={c.id}
-                          channel={c}
-                          onPress={() => openChannel(c.id, c.name)}
-                        />
-                      ))}
-                    </View>
+            GROUP_ORDER.map((kind) => {
+              // Pinned channels float to the top of their group (stable sort keeps the
+              // server order — recent activity — among channels with the same pin state).
+              const list = visible
+                .filter((c) => c.kind === kind)
+                .sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
+              if (list.length === 0) return null;
+              const GroupIcon = KIND_META[kind].icon;
+              return (
+                <View key={kind} style={styles.group}>
+                  <View style={styles.groupHead}>
+                    <GroupIcon size={14} color={KIND_META[kind].tone.solid} />
+                    <Text style={styles.groupTitle}>{t(KIND_META[kind].groupKey)}</Text>
+                    <Text style={styles.groupCount}>{list.length}</Text>
                   </View>
-                );
-              })}
-            </>
+                  <View style={{ gap: 9 }}>
+                    {list.map((c) => (
+                      <ChannelRow
+                        key={c.id}
+                        channel={c}
+                        onPress={() => openChannel(c.id, c.name)}
+                      />
+                    ))}
+                  </View>
+                </View>
+              );
+            })
           )}
         </KeyboardAwareScrollView>
       )}
@@ -290,9 +336,35 @@ const styles = StyleSheet.create({
     color: T.ink,
     backgroundColor: T.surface,
   },
+  chipsRow: { gap: 8, paddingRight: 4 },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  chipOn: { backgroundColor: PRIMARY, borderColor: PRIMARY },
+  chipText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: T.muted },
+  chipTextOn: { color: '#fff' },
+  chipCount: {
+    minWidth: 18,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 9,
+    backgroundColor: T.surfaceAlt,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chipCountOn: { backgroundColor: 'rgba(255,255,255,0.25)' },
+  chipCountText: { fontFamily: FONTS.mono, fontSize: 10.5, color: T.muted },
+  chipCountTextOn: { color: '#fff' },
   group: { gap: 10 },
   groupHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  groupChevron: { marginLeft: 2 },
   groupTitle: { fontFamily: FONTS.sansBold, fontSize: 14, color: T.ink },
   groupCount: { marginLeft: 'auto', fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft },
   emptyBlock: { alignItems: 'center', justifyContent: 'center', paddingVertical: 40, gap: 6 },

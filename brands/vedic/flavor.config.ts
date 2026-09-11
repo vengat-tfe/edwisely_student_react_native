@@ -15,10 +15,11 @@ export const flavorConfig = defineFlavor({
     colors: {},
   },
   login: {
-    // Short name shown UPPERCASE on the login header; first letter fills the logo box.
-    displayName: 'Vedic',
+    // Brand display name. A trailing '.ai' (case-insensitive) turns ON AI branding
+    // (AI labels + '.ai' in the logo); omit it for a plain name. See @core/config/brandStrings.
+    displayName: 'Vedic.ai',
     // Shown after the static "Secure sign-in · " text on the login screen.
-    domain: 'vedic.com',
+    domain: 'vedic.ai',
   },
   enabledModules: [
     'auth',

@@ -70,7 +70,13 @@ interface AdaInitDTO {
   start_time?: string;
   expiry_date?: string;
   doe?: string | null; // end-time cap ("YYYY-MM-DD HH:mm:ss"), like objective
-  questions?: AdaQuestionDTO[]; // exactly one — the first question
+  date_of_expiry?: string; // the adaptive host's name for the end-time cap (used when doe is absent)
+  // Fresh start → exactly one (the first question). RESUME → every already-served question IN ORDER,
+  // each option carrying selected_option (1 = the student's saved choice); the trailing unanswered
+  // one is the current frontier.
+  questions?: AdaQuestionDTO[];
+  resume_test?: number; // 1 = an in-progress attempt is being resumed
+  remaining_test_duration?: number; // SECONDS left on a resumed attempt (vs the full `timelimit`)
   default_questions?: Record<string, AdaQuestionDTO[]>;
   // Proctoring config — same shape as objective's getObjectiveTestDetails.proctoring. Optional
   // (the adaptive backend is adding it); until then everything defaults to monitored/unlimited.
@@ -86,7 +92,15 @@ interface AdaInitDTO {
 interface AdaSubmitQDTO {
   status?: number;
   message?: string;
-  questions?: AdaQuestionDTO[]; // next question, or [] when none remain
+  // Response shapes observed:
+  //   • array   → { questions: [q] }                          (q carries its own options)
+  //   • singular→ { question: {...}, options: [...] }         (options split out at top level)
+  //   • no-change→ { question: null, options: [], message: "Same option selected again … no theta change" }
+  // A re-submit of an already-answered question with the SAME option yields the no-change form —
+  // question is null, so NO new question is generated (not an end-of-test signal).
+  questions?: AdaQuestionDTO[];
+  question?: AdaQuestionDTO | null;
+  options?: AdaOptionDTO[];
 }
 interface AdaSubmitFinalDTO {
   status?: number;
@@ -112,6 +126,9 @@ export interface AdaptiveQ {
   bloomsLevel: string;
   sectionId: number;
   options: AdaptiveOption[];
+  /** Option ids the student already chose for this question (from selected_option === 1). Populated
+   *  on resume so a previously-answered question shows its selection; [] for a fresh question. */
+  selectedOptionIds: number[];
   isAiPicker: boolean; // true → served from the local fallback bank ("Fallback" badge)
   mathType: number;
   questionImg?: string;
@@ -120,9 +137,13 @@ export interface AdaptiveInit {
   testId: number;
   name: string;
   subjectName: string;
-  durationSec: number; // whole-test time limit, SECONDS
+  durationSec: number; // time remaining, SECONDS (remaining_test_duration on resume, else timelimit)
   doe: string | null; // end-time cap (min(remaining, time-until-doe)); null → no cap
   first: AdaptiveQ | null;
+  /** Every already-served question IN ORDER — one on a fresh start, the full answered set on resume.
+   *  Each carries its restored `selectedOptionIds`; the last element is the current frontier. */
+  questions: AdaptiveQ[];
+  resume: boolean; // true when the backend returned an in-progress attempt (resume_test === 1)
   bank: Record<string, AdaptiveQ[]>; // default_questions, keyed by topic_code
   /** Resolved proctoring controls (mirrors objective). Drives the exam-guard + tab-switch. */
   proctoring: {
@@ -167,34 +188,47 @@ const mapQuestion = (q: AdaQuestionDTO): AdaptiveQ => ({
   bloomsLevel: q.blooms_level ?? '',
   sectionId: q.section_id ?? 0,
   options: (q.test_questions_options ?? []).map((o) => ({ id: o.id, name: o.name ?? '' })),
+  selectedOptionIds: (q.test_questions_options ?? [])
+    .filter((o) => o.selected_option === 1)
+    .map((o) => o.id),
   isAiPicker: (q.is_ai_picker ?? 0) === 1,
   mathType: q.math_type ?? 1,
   questionImg: q.question_img || undefined,
 });
 
-const mapInit = (d: AdaInitDTO): AdaptiveInit => ({
-  testId: d.test_id,
-  name: d.name ?? '',
-  subjectName: d.subject_name ?? '',
-  durationSec: d.timelimit ?? 0, // already SECONDS from the API (was wrongly ×60 as if minutes)
-  doe: d.doe ?? null,
-  first: (d.questions ?? []).map(mapQuestion)[0] ?? null,
-  bank: Object.fromEntries(
-    Object.entries(d.default_questions ?? {}).map(([k, arr]) => [k, (arr ?? []).map(mapQuestion)]),
-  ),
-  proctoring: {
-    // Defaults to MONITORED / unlimited until the backend sends the config (mirrors objective).
-    tabMonitored: !d.proctoring?.disable_tab_switch,
-    tabSwitchThreshold: d.proctoring?.tab_switch_threshold ?? 0,
-    forceFullscreen: d.proctoring?.force_fullscreen === 1,
-    disableCopyPaste: d.proctoring?.disable_copy_paste === 1,
-    mode: d.proctoring?.mode ?? '',
-  },
-  proctorEventIds: (d.proctoring_events ?? []).reduce<Record<string, number>>((acc, e) => {
-    if (e?.event_code) acc[e.event_code] = e.id;
-    return acc;
-  }, {}),
-});
+const mapInit = (d: AdaInitDTO): AdaptiveInit => {
+  // All served questions, in order (fresh start → 1; resume → the full answered set + the current).
+  const questions = (d.questions ?? []).map(mapQuestion);
+  return {
+    testId: d.test_id,
+    name: d.name ?? '',
+    subjectName: d.subject_name ?? '',
+    // Resume sends the time LEFT; fresh start uses the full timelimit. Both already SECONDS.
+    durationSec: d.remaining_test_duration ?? d.timelimit ?? 0,
+    doe: d.doe ?? d.date_of_expiry ?? null,
+    first: questions[0] ?? null,
+    questions,
+    resume: (d.resume_test ?? 0) === 1,
+    bank: Object.fromEntries(
+      Object.entries(d.default_questions ?? {}).map(([k, arr]) => [
+        k,
+        (arr ?? []).map(mapQuestion),
+      ]),
+    ),
+    proctoring: {
+      // Defaults to MONITORED / unlimited until the backend sends the config (mirrors objective).
+      tabMonitored: !d.proctoring?.disable_tab_switch,
+      tabSwitchThreshold: d.proctoring?.tab_switch_threshold ?? 0,
+      forceFullscreen: d.proctoring?.force_fullscreen === 1,
+      disableCopyPaste: d.proctoring?.disable_copy_paste === 1,
+      mode: d.proctoring?.mode ?? '',
+    },
+    proctorEventIds: (d.proctoring_events ?? []).reduce<Record<string, number>>((acc, e) => {
+      if (e?.event_code) acc[e.event_code] = e.id;
+      return acc;
+    }, {}),
+  };
+};
 
 // question_answers[0] wire row — shared by advance (next:1) and final (next:0).
 const answerRow = (a: AdaptiveAnswer, next: 0 | 1): Record<string, unknown> => ({
@@ -236,8 +270,19 @@ export const adaptiveApi = {
         { timeout: 4500 },
       )
       .then((res) => {
-        const qs = (res.questions ?? []).map(mapQuestion);
-        return { next: qs[0] ?? null, noMore: qs.length === 0 };
+        // Accept both the array shape and the singular { question, options } shape. For the singular
+        // form, fold the split-out `options` into the question's `test_questions_options` (unless the
+        // question already carries them) so mapQuestion sees a normal question. `question: null`
+        // (no-theta-change re-submit) yields no next question — the runner continues from the cache.
+        const fromArray = (res.questions ?? [])[0] ?? null;
+        const singular = res.question
+          ? {
+              ...res.question,
+              test_questions_options: res.question.test_questions_options ?? res.options,
+            }
+          : null;
+        const dto = fromArray ?? singular;
+        return { next: dto ? mapQuestion(dto) : null, noMore: dto == null };
       }),
 
   /** 3 — final submission. Returns the submission id + recorded count. */

@@ -12,15 +12,18 @@
 import type { GuideDoc } from './types';
 
 export interface Brand {
-  /** Institution / product name, e.g. "Edwisely". Rendered with a ".AI" suffix as the product. */
+  /** Institution / product name, natural case, e.g. "Edwisely" (any AI ".ai" suffix stripped). */
   name: string;
+  /** Whether this brand uses AI branding — drives the ".AI" product suffix. Data toggle:
+   *  a brand opts in via a ".ai" display name (see @core/config/brandStrings). */
+  ai: boolean;
 }
 
-export const DEFAULT_BRAND: Brand = { name: 'Edwisely' };
+export const DEFAULT_BRAND: Brand = { name: 'Edwisely', ai: true };
 
-/** The product form of a brand — always the name followed by ".AI". */
+/** The product form of a brand — the name plus ".AI" for AI brands, else the plain name. */
 export function brandProduct(b: Brand): string {
-  return `${b.name}.AI`;
+  return b.ai ? `${b.name}.AI` : b.name;
 }
 
 function subStr(s: string, b: Brand): string {

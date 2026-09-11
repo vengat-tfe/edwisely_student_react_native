@@ -200,16 +200,49 @@ Helpers: `diffColor(d)`, `diffBg(d)`, `formatTime(secs)`.
 **Auth:** JWT Bearer — injected by `@core/api` interceptor.  
 **To switch test:** change `export const TEST_ID = '780'` at the top of `codingAssessmentApi.ts`.
 
-| #   | Method | Endpoint                                             | Used by                        |
-| --- | ------ | ---------------------------------------------------- | ------------------------------ |
-| 1   | GET    | `/codingAssessment/getTestDetails`                   | `list()` and `detail()`        |
-| 2   | GET    | `/codingAssessment/getTestProblems`                  | `detail()` (parallel with #1)  |
-| 3   | POST   | `/codingAssessment/trackStudentCodingActivity`       | Before every Run / Submit      |
-| 4   | POST   | `/codingAssessment/submitCode`                       | Run / Submit / Custom input    |
-| 5   | GET    | `/codingAssessment/getCodingAssessmentResults`       | `getAssessmentResult()`        |
-| 6   | GET    | `/codingAssessment/getCodingAssessmentProblemDetail` | `getAssessmentProblemResult()` |
+| #   | Method | Endpoint                                             | Used by                          |
+| --- | ------ | ---------------------------------------------------- | -------------------------------- |
+| 1   | GET    | `/codingAssessment/getTestDetails`                   | `list()` and `detail()`          |
+| 2   | GET    | `/codingAssessment/getTestProblems`                  | `detail()` (parallel with #1)    |
+| 3   | POST   | `/codingAssessment/trackStudentCodingActivity`       | Before every Run / Submit        |
+| 4   | POST   | `/codingAssessment/submitCode`                       | Run / Submit / Custom input      |
+| 5   | GET    | `/codingAssessment/getCodingAssessmentResults`       | `getAssessmentResult()`          |
+| 6   | GET    | `/codingAssessment/getCodingAssessmentProblemDetail` | `getAssessmentProblemResult()`   |
+| 7   | GET    | `/codingAssessment/getSubmissionHistory`             | Submissions panel (per problem)  |
+| 8   | POST   | `/codingAssessment/recordProctorAction`              | Proctoring event log (see below) |
 
 Full request/response docs: **`CODING_ASSESSMENT_API_HANDOFF.md`**
+
+### Proctoring event log (#8)
+
+Same contract as the web app: one POST per event, `{ test_id, action, proctor_event_id }`.
+`proctor_event_id` is resolved at RUNTIME from `getTestDetails.proctoring_events` by
+`event_code` (`CodingTest.proctorEventIds`) — **never hardcode an id**, the seed values differ
+per environment. A code the catalog doesn't carry is skipped rather than sent with a guess, and
+nothing is sent at all when `proctoring_enabled` is 0.
+
+| App event                                                     | `event_code`                                                            |
+| ------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Test screen opened                                            | `monitoringStarted` (+ `fullscreenEntered` when the test locks the app) |
+| App backgrounded / returned (once per away-period, AppState)  | `windowBlurred` / `windowFocused`                                       |
+| Split screen                                                  | `windowResized`                                                         |
+| Back button                                                   | `navigationAttempted`                                                   |
+| Screenshot / recording / mirroring / sharing                  | `screenCaptureAttempted`                                                |
+| External display                                              | `multiMonitorDetected`                                                  |
+| Wi-Fi dropped mid-test                                        | `networkDisconnected`                                                   |
+| Kiosk lock defeated (unpinned / Guided Access ended)          | `guidedAccessExited`                                                    |
+| Timer expiry or a faculty force-submit                        | `autoSubmitTriggered`                                                   |
+| Every other exam-guard violation (VPN, USB debug, AI apps, …) | `warningIssued` (specific violation kept in `action`)                   |
+
+Mapping lives in `VIOLATION_PROCTOR` (`codingAssessmentApi.ts`); the reporter — catalog lookup,
+dedupe, fire-and-forget — is `useCodingProctor`. Two things there are deliberate:
+
+- The away family maps to `null`. `AppState` owns `windowBlurred`/`windowFocused` because it can
+  see the **return** edge, which the SDK never raises.
+- exam-guard is a **poller**, so a persistent condition (no lock screen, VPN up, external
+  display) re-raises forever. Those carry `dedupe: 'once'` and are logged once per attempt;
+  discrete actions use a 10 s per-key window. The key is action + event_code, since ~20
+  different violations all file under `warningIssued`.
 
 ---
 

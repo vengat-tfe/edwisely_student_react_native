@@ -10,9 +10,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { flavorConfig } from '@brand';
 import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
+import { BRAND_LETTER, PRODUCT_NAME } from '@core/config/brandStrings';
 import { mirrorFeature, useDoubleBackExit, useFeature } from '@core/hooks';
 import { ensurePushDeviceSynced } from '@core/push';
 import { ensureOnline, showAlert, showConfirm, showToast, withLoader } from '@core/utils';
@@ -150,11 +150,6 @@ const sectionLabel = (section: string): string => {
   const s = section.trim();
   return /section/i.test(s) ? s : `Section ${s}`;
 };
-
-// Header brand: name from the active brand config, ".ai" is a static suffix (Edwisely → Edwisely.ai).
-const BRAND_NAME = flavorConfig.login.displayName;
-const APP_NAME = `${BRAND_NAME}.ai`;
-const BRAND_LETTER = BRAND_NAME.charAt(0).toUpperCase();
 
 // Sections that can be hidden/re-added in Customize (the API-backed, layout-tracked ones).
 // `stats` is intentionally absent — it's pinned at the top and not customizable (backend rule).
@@ -598,7 +593,7 @@ export const HomeScreen = (): JSX.Element => {
         <View style={styles.logoBadge}>
           <Text style={styles.logoLetter}>{BRAND_LETTER}</Text>
         </View>
-        <Text style={styles.appName}>{APP_NAME}</Text>
+        <Text style={styles.appName}>{PRODUCT_NAME}</Text>
       </View>
       <View style={{ flex: 1 }} />
       <Touchable

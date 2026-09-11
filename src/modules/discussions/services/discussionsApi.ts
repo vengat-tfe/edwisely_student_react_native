@@ -335,6 +335,15 @@ export const discussionsApi = {
       >('/discussions/deleteMessage', toForm({ message_id: messageId }), { headers: FORM_HEADERS })
       .then((res) => toNum(res.data.message_id)),
 
+  /** Pin (pin=true) or unpin (pin=false) a message in its channel. Channel-wide — the
+   *  backend broadcasts a `message.pinned` realtime event to every member. */
+  pinMessage: (messageId: number, pin: boolean): Promise<void> =>
+    api
+      .post<
+        ApiEnvelope<unknown>
+      >('/discussions/pinMessage', toForm({ message_id: messageId, pin: pin ? 1 : 0 }), { headers: FORM_HEADERS })
+      .then(() => undefined),
+
   toggleReaction: (
     messageId: number,
     emoji: string,

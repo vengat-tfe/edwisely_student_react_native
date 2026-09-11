@@ -12,8 +12,8 @@ export const STATUS_ACCEPTED = 15;
 /** The prototype shows 3 tiered hints; the API returns one — pad to this count. */
 export const HINT_TIER_COUNT = 3;
 
-/** Editor quick-insert toolbar keys (prototype). */
-export const EDITOR_KEYS = ['\t', '{}', '[]', '()', ':', '"', '←', '→', '↑', '↓'] as const;
+// GC_042 — `EDITOR_KEYS` (the old flat quick-insert row) is gone: the symbol strip is now the
+// shared `SymbolBar` in @core/components, which owns its own key sets.
 
 /**
  * Cosmetic emoji/version per language name (prototype only — the API has no such

@@ -7,7 +7,6 @@ import { AppState } from 'react-native';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 
 import { isOfflineError, normalizeError } from '@core/api';
-import { env } from '@core/config/env';
 import { t } from '@core/i18n';
 import { showAlert } from '@core/utils';
 import { useAppDispatch } from '@store/hooks';
@@ -88,19 +87,6 @@ export const useRecentActivities = (): UseQueryResult<RecentActivitiesData, Erro
 export const useOverallLeaderboard = (): UseQueryResult<LeaderboardData, Error> =>
   useQuery({ queryKey: gocodeKeys.leaderboard(), queryFn: gocodeApi.getOverallLeaderboard });
 
-/**
- * ⚠️ DEPLOY GATE — judge0 execution is STAGING-ONLY until the Flask blueprint ships to prod.
- *
- * `POST /goCode/judge0/submitCode` lives on the Flask `production` branch, which serves the
- * STAGING environment; it is NOT on `master_production` (= real prod), where GoCode still runs
- * on the Sphere Engine lambda — see GOCODE_JUDGE0_HANDOFF.md §0 "Deploy-ordering risk" and §7.
- * Sending a production build down the judge0 path before then would 404 every Run and Submit.
- *
- * When the blueprint lands on `master_production`, delete this constant and call
- * `runCodeAndAwaitResult` unconditionally — the Sphere Engine path is the rollback.
- */
-const JUDGE0_EXECUTION = env.appEnv !== 'production';
-
 /** Run (type 1) caches result only; Submit (type 2) records progress everywhere. */
 export const useSubmitQuestion = (categoryLevelId: number, questionId: number) => {
   const queryClient = useQueryClient();
@@ -121,8 +107,11 @@ export const useSubmitQuestion = (categoryLevelId: number, questionId: number) =
     return () => sub.remove();
   }, []);
   return useMutation({
-    mutationFn: (body: SubmitGoCodeBody) =>
-      JUDGE0_EXECUTION ? runCodeAndAwaitResult(body) : gocodeApi.submitQuestion(body),
+    // judge0 (async ticket + Centrifugo) is now the execution path in ALL environments — the
+    // deploy gate was removed once the Flask blueprint shipped to master_production. The old
+    // synchronous Sphere Engine call (`gocodeApi.submitQuestion` → /submitGoCodeQuestion) stays in
+    // the API as the manual rollback if judge0 needs to be backed out. See GOCODE_JUDGE0_HANDOFF.md.
+    mutationFn: (body: SubmitGoCodeBody) => runCodeAndAwaitResult(body),
     // GC_022 — own the message for no-response failures (timeout/network) so an app
     // suspension can be told apart from a real outage. Other kinds (server 5xx, validation)
     // are NOT silenced and still flow through the global error popup.
@@ -134,6 +123,17 @@ export const useSubmitQuestion = (categoryLevelId: number, questionId: number) =
     onSuccess: (result, body) => {
       if (body.submission_type === SUBMISSION_TYPE.Run) {
         dispatch(setRunResult({ questionId, result: result as RunResult }));
+        // GC_050 — a Run is RECORDED server-side too (getQuestionSubmissionHistory returns it
+        // as submission_type 1), and the Submissions panel lists it — so the history has to be
+        // refetched or the panel keeps showing whatever it held when the screen mounted, and a
+        // run the student just made appears to have vanished.
+        //
+        // ONLY the history: a run doesn't grade anything, so solved counts, question details,
+        // the dashboard, recent activity and the leaderboard are all unchanged — invalidating
+        // those on every run would refetch half the module for nothing.
+        void queryClient.invalidateQueries({
+          queryKey: gocodeKeys.history(categoryLevelId, questionId),
+        });
         return;
       }
       dispatch(setSubmitResult({ questionId, result: result as SubmitResult }));

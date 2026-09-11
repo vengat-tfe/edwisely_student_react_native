@@ -2,7 +2,7 @@
 // hasn't (getMessageReadReceipts). Absolute-fill JS overlay (NOT a native <Modal> —
 // project rule). Fetched lazily while open.
 import { useEffect, useRef, useState } from 'react';
-import { Animated, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, Keyboard, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTranslation } from '@core/i18n';
@@ -49,6 +49,9 @@ export const ReadReceiptsSheet = ({
   const visible = message != null;
 
   useEffect(() => {
+    // This is a bottom-anchored JS overlay; if it opens while the composer keyboard is up
+    // the keyboard covers it. Dismiss on show (the sheet is read-only, no input of its own).
+    if (message) Keyboard.dismiss();
     if (message) setShownId(message.id);
     if (message) setMounted(true);
     Animated.timing(anim, { toValue: visible ? 1 : 0, duration: 200, useNativeDriver: true }).start(

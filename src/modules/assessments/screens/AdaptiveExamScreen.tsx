@@ -34,10 +34,20 @@ import { Icon } from '../Icons';
 import { isRichContent, RichText } from '../RichContent';
 import { useAdaptiveRunner, type AdaptiveSubmitReasonKey } from '../hooks/useAdaptiveRunner';
 import { appendAdpProctorLog, labelForViolation } from '../proctorLog';
+import {
+  objectiveApi,
+  PROCTOR_AUTO_SUBMIT,
+  PROCTOR_MONITORING_STARTED,
+  VIOLATION_PROCTOR,
+  type ObjProctorReport,
+} from '../services/objectiveApi';
 import type { AssessmentsStackParamList } from '../types';
 import { clockOf, FONTS, inkOn, ST, T, TEAL } from '../theme';
 
 const ADAPTIVE_FEATURE_ID = 32;
+// Throttle repeat reports of the SAME event_code so a chatty detector can't flood the API
+// (mirrors the objective screen).
+const PROCTOR_THROTTLE_MS = 10_000;
 // The "student left the exam" family — all mean the same, deduped into one tab-away.
 const AWAY_VIOLATIONS: ReadonlySet<ViolationType> = new Set<ViolationType>([
   'APP_BACKGROUNDED',
@@ -66,11 +76,8 @@ export const AdaptiveExamScreen = (): JSX.Element => {
   const meta = runner.init.data;
   const current = runner.current;
 
-  const [sel, setSel] = useState<number | null>(null); // selected option id (SCQ)
   const [secs, setSecs] = useState<number | null>(null);
   const [sheet, setSheet] = useState<'end' | null>(null);
-  const selRef = useRef<number | null>(null);
-  selRef.current = sel;
   const finishingRef = useRef(false);
   // `finishingRef` doubles as the guard's isExamEnding (skip re-pinning while submitting/navigating).
   const isExamEnding = useCallback(() => finishingRef.current, []);
@@ -113,33 +120,45 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     }, ms);
   }, []);
 
-  // New question → clear the selection.
-  useEffect(() => {
-    setSel(null);
-  }, [current?.id]);
-
   // Seed the countdown once the meta loads (capped at the test's end-time `doe`).
   useEffect(() => {
     if (secs == null && meta) setSecs(capToDoe(meta.durationSec));
   }, [meta, secs, capToDoe]);
 
+  // ── Per-event proctoring report → recordProctorAction (adaptive_test:1) ─────────
+  // Reuses the objective endpoint + VIOLATION_PROCTOR map + this test's proctoring_events catalog
+  // (meta.proctorEventIds). Reassigned every render so the stable onViolation / tab / call handlers
+  // below always see the latest meta + paused/finishing state. Suspended while faculty-paused, and
+  // once the test is finishing. An event_code not in the catalog is skipped (an unknown id 400s).
+  const reportRef = useRef<(rep: ObjProctorReport) => void>(() => {});
+  const lastReportRef = useRef<Map<string, number>>(new Map());
+  reportRef.current = (rep) => {
+    if (finishingRef.current || pausedRef.current) return;
+    const eventId = meta?.proctorEventIds[rep.eventCode];
+    if (eventId == null) return;
+    const now = Date.now();
+    const last = lastReportRef.current.get(rep.eventCode) ?? 0;
+    if (now - last < PROCTOR_THROTTLE_MS) return;
+    lastReportRef.current.set(rep.eventCode, now);
+    void objectiveApi.recordProctorAction(testId, rep.action, eventId, true).catch(() => {});
+  };
+
   // Final submit (stable — reads the latest selection via ref) → receipt.
   const submitFinal = useCallback(
     async (trigger: AdaptiveSubmitReasonKey): Promise<void> => {
       if (finishingRef.current) return;
+      // Record the POLICY auto-submit before teardown (reportRef skips once finishing is set).
+      if (trigger === 'timeout' || trigger === 'tabSwitch') reportRef.current(PROCTOR_AUTO_SUBMIT);
       finishingRef.current = true;
       setLive(false); // release the realtime channels — the test is finishing
       // Blocking loader for the FINAL submit — the student must wait on this one call (unlike the
       // per-question advance, which shows a button spinner). Held until the receipt replaces us.
       showLoader('Submitting…');
       try {
-        const res = await runner.finalSubmit(
-          selRef.current != null ? [selRef.current] : [],
-          trigger,
-        );
+        const res = await runner.finalSubmit(trigger);
         navigation.replace('AssessmentsSubmitted', {
           kind: 'adp',
-          answered: res.submittedCount || runner.count,
+          answered: res.submittedCount || runner.total,
           origin: params?.origin,
           testId,
           // Only the faculty realtime triggers surface the banner ('faculty' = ended for everyone,
@@ -156,7 +175,7 @@ export const AdaptiveExamScreen = (): JSX.Element => {
   const submitRef = useRef(submitFinal);
   submitRef.current = submitFinal;
 
-  // ── Tab-away → adaptive logTabSwitch + local threshold (allow N, auto-submit on N+1) ──
+  // ── Tab-away → recordProctorAction (tab_switch) + local threshold (allow N, auto-submit on N+1) ──
   const tabRef = useRef<(v: ViolationType) => void>(() => {});
   tabRef.current = (type) => {
     if (finishingRef.current || awayRef.current) return;
@@ -165,7 +184,7 @@ export const AdaptiveExamScreen = (): JSX.Element => {
       return;
     }
     awayRef.current = true;
-    runner.logTabSwitch(); // adaptive proctoring log (fire-and-forget)
+    reportRef.current(VIOLATION_PROCTOR[type]); // per-event report (tab_switch), once per away-period
     const threshold = proctoring?.tabSwitchThreshold ?? 0;
     tabCountRef.current += 1;
     appendAdpProctorLog(testId, `Left the app #${tabCountRef.current}`); // Submitted-screen log
@@ -180,8 +199,8 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     }
   };
 
-  // Violations from the exam-guard SDK. AWAY → tab counting; everything else is (for now) just
-  // logged — adaptive has no recordProctorAction catalog yet (uses logTabSwitch only).
+  // Violations from the exam-guard SDK. AWAY → tab counting + report; everything else → local
+  // Submitted-screen log + recordProctorAction (adaptive_test:1), mapped via VIOLATION_PROCTOR.
   const onViolation = useCallback(
     (v: Violation) => {
       if (!monitoredRef.current) return; // open book → detect nothing (kiosk still off; see config)
@@ -190,9 +209,8 @@ export const AdaptiveExamScreen = (): JSX.Element => {
       if (v.type === 'PHONE_CALL_DETECTED') return;
       if (AWAY_VIOLATIONS.has(v.type)) tabRef.current(v.type);
       else {
-        // No recordProctorAction catalog on adaptive yet, but still surface it in the Submitted log.
-        appendAdpProctorLog(testId, labelForViolation(v.type));
-        logger.info(`[SEB][adaptive] (unreported) violation ${v.type}`);
+        appendAdpProctorLog(testId, labelForViolation(v.type)); // Submitted-screen log
+        reportRef.current(VIOLATION_PROCTOR[v.type]); // backend per-event report
       }
     },
     [testId],
@@ -222,7 +240,7 @@ export const AdaptiveExamScreen = (): JSX.Element => {
   onCallAnsweredRef.current = () => {
     if (callAnsweredRef.current || finishingRef.current) return;
     callAnsweredRef.current = true;
-    runner.logTabSwitch(); // adaptive proctoring log (fire-and-forget)
+    reportRef.current(VIOLATION_PROCTOR.PHONE_CALL_DETECTED); // report the answered call
     tabCountRef.current += 1;
     appendAdpProctorLog(testId, `Phone call answered #${tabCountRef.current}`);
     const threshold = proctoring?.tabSwitchThreshold ?? 0;
@@ -319,6 +337,15 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     };
   }, [capToDoe, disarmTabGrace]);
 
+  // Monitoring started — one report per session, once the catalog + timer are ready (the guard is
+  // engaged by <ExamSessionGuard> as soon as the exam UI mounts). Mirrors the objective screen.
+  const monitorRef = useRef(false);
+  useEffect(() => {
+    if (monitorRef.current || !meta || secs == null || !(proctoring?.tabMonitored ?? true)) return;
+    monitorRef.current = true;
+    reportRef.current(PROCTOR_MONITORING_STARTED);
+  }, [meta, secs, proctoring]);
+
   // ── Realtime: live faculty control (REALTIME.md) — activity (broadcast) + student channels. ──
   useRealtimeSubscription<{
     extra_seconds?: number;
@@ -387,13 +414,17 @@ export const AdaptiveExamScreen = (): JSX.Element => {
     live,
   );
 
-  const onPrimary = (): void => {
+  const onPrev = (): void => {
     if (runner.advancing || runner.submitting) return;
-    // Offline guard: bail cleanly before the submit/advance action (shows the shared
-    // "No internet" alert). If offline the api seam would reject anyway — this avoids the flash.
-    if (!ensureOnline()) return;
-    if (runner.noMore) void submitFinal('manual');
-    else void runner.advance(sel != null ? [sel] : []);
+    runner.goPrev();
+  };
+  const onNext = (): void => {
+    if (runner.advancing || runner.submitting) return;
+    // Next POSTs at the frontier (submit → fetch next) AND when re-submitting a changed earlier
+    // answer; a plain cached forward-move between served questions is offline-safe. Guard online only
+    // when it will actually hit the network. The shared "No internet" alert fires here.
+    if ((runner.atFrontier || runner.currentDirty) && !ensureOnline()) return;
+    void runner.goNext();
   };
 
   // ── loading / error / guards ──
@@ -462,7 +493,9 @@ export const AdaptiveExamScreen = (): JSX.Element => {
               <Text style={styles.topTitle} numberOfLines={1}>
                 {meta.name}
               </Text>
-              <Text style={styles.topSub}>Question {runner.count}</Text>
+              <Text style={styles.topSub}>
+                Question {runner.position} of {runner.total}
+              </Text>
             </View>
             <View style={[styles.timer, lowTime ? { backgroundColor: ST.dangerSoft } : null]}>
               <Icon.clock size={12} color={lowTime ? ST.danger : T.muted} />
@@ -477,10 +510,10 @@ export const AdaptiveExamScreen = (): JSX.Element => {
         <ScrollView contentContainerStyle={styles.qBody} showsVerticalScrollIndicator={false}>
           <View style={styles.qHead}>
             <View style={[styles.qNum, { backgroundColor: tone.soft }]}>
-              <Text style={[styles.qNumText, { color: tone.ink }]}>{runner.count}</Text>
+              <Text style={[styles.qNumText, { color: tone.ink }]}>{runner.position}</Text>
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.qHeadTitle}>Question {runner.count}</Text>
+              <Text style={styles.qHeadTitle}>Question {runner.position}</Text>
               {current.topicCode ? (
                 <Text style={styles.qHeadTopic}>{current.topicCode}</Text>
               ) : null}
@@ -502,12 +535,12 @@ export const AdaptiveExamScreen = (): JSX.Element => {
 
           <View style={{ gap: 10 }}>
             {current.options.map((opt, k) => {
-              const on = sel === opt.id;
+              const on = runner.selected.includes(opt.id);
               return (
                 <Touchable
                   key={opt.id}
                   accessibilityLabel={opt.name}
-                  onPress={() => setSel(opt.id)}
+                  onPress={() => runner.select(opt.id)}
                   style={[
                     styles.opt,
                     {
@@ -539,29 +572,42 @@ export const AdaptiveExamScreen = (): JSX.Element => {
 
           <View style={styles.hintRow}>
             <Icon.info size={13} color={T.mutedSoft} />
-            <Text style={styles.hintText}>
-              Submit to get the next question — you can&apos;t go back.
-            </Text>
+            <Text style={styles.hintText}>Use Previous and Next to move between questions.</Text>
           </View>
         </ScrollView>
 
-        {/* footer */}
+        {/* footer — Previous / Next row + a separate Submit (adaptive only). Next at the frontier
+            submits + fetches the next question (button spinner); the FINAL Submit goes through the
+            confirm sheet and the global blocking loader. */}
+        {/* Previous / Next — equal width. Submit is reached via the top-left ‹ (end sheet). */}
         <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
-          <PrimaryButton
-            label={runner.noMore ? 'Submit test' : 'Submit & next'}
-            bg={tone.solid}
-            height={48}
-            fontSize={14.5}
-            full
-            disabled={busy}
-            // Per-question advance shows a button spinner; the FINAL submit is covered by the
-            // global blocking loader (submitFinal), so no spinner there — just the dimmed disabled.
-            loading={runner.advancing}
-            trailing={
-              runner.noMore ? undefined : <Icon.arrowRight size={15} color={inkOn(tone.solid)} />
-            }
-            onPress={onPrimary}
-          />
+          <View style={styles.navRow}>
+            <View style={{ flex: 1 }}>
+              <Touchable
+                accessibilityLabel="Previous question"
+                onPress={onPrev}
+                disabled={runner.atFirst || busy}
+                style={[styles.prevBtn, runner.atFirst || busy ? { opacity: 0.4 } : null]}
+              >
+                <Icon.chevronLeft size={15} color={T.ink} />
+                <Text style={styles.prevText}>Previous</Text>
+              </Touchable>
+            </View>
+            <View style={{ flex: 1 }}>
+              <PrimaryButton
+                label="Next"
+                bg={tone.solid}
+                height={48}
+                fontSize={14.5}
+                full
+                // Disabled at the frontier once the engine has no more questions (submit via ‹).
+                disabled={busy || (runner.atFrontier && runner.noMore)}
+                loading={runner.advancing}
+                trailing={<Icon.arrowRight size={15} color={inkOn(tone.solid)} />}
+                onPress={onNext}
+              />
+            </View>
+          </View>
         </View>
 
         {/* ── end confirm ── */}
@@ -770,6 +816,20 @@ const styles = StyleSheet.create({
     borderTopColor: T.line,
     backgroundColor: T.surface,
   },
+  navRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  prevBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    height: 48,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: T.line,
+    backgroundColor: T.surface,
+  },
+  prevText: { fontFamily: FONTS.sansSemibold, fontSize: 14, color: T.ink },
   backdrop: {
     position: 'absolute',
     top: 0,

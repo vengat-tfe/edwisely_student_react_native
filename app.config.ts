@@ -57,8 +57,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     : [];
 
   // Native build knobs — ALWAYS applied (brand-independent), single expo-build-properties entry:
-  // • android.targetSdkVersion 35 — Play Store's target-API requirement (compileSdk stays at the
-  //   Expo SDK 52 default 35; the app is already edge-to-edge, so the API-35 change is handled).
+  // • android.targetSdkVersion 36 (Android 16) — Play Store's target-API requirement. compileSdk is
+  //   pinned to 36 too, since you can't target higher than you compile against. Needs SDK Platform
+  //   36 + build-tools 36 installed and AGP >= 8.6. The app is already edge-to-edge, so the main
+  //   API 35/36 behaviour change is handled.
   // • android.minSdkVersion 26 — the Android counterpart of the iOS 15.5 bump below:
   //   react-native-vision-camera-face-detector (→ @core/faceproctor) declares minSdk 26, so the
   //   Expo default 24 fails the manifest merger. Drops Android 7.0/7.1 (API 24–25).
@@ -70,7 +72,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     [
       'expo-build-properties',
       {
-        android: { minSdkVersion: 26, targetSdkVersion: 35 },
+        android: { minSdkVersion: 26, targetSdkVersion: 36, compileSdkVersion: 36 },
         ios: { deploymentTarget: '15.5', ...(fb ? { useFrameworks: 'static' } : {}) },
       },
     ],
@@ -300,6 +302,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // isn't linked. Baked at prebuild, so the JS flag always matches the binary.
       faceProctorEnabled: process.env.FACE_PROCTOR !== '0',
       eas: { projectId: process.env.EAS_PROJECT_ID ?? '' },
+      // iOS App Store numeric id (per brand) — used only to build the force-update store link.
+      // Surfaced to runtime via expo-constants (Constants.expoConfig.extra.appStoreId).
+      appStoreId: native.ios.appStoreId,
       // Freshworks (Freshdesk/Freshchat) is NOT wired through .env anymore — it's
       // committed source: @core/config/environments (domain/apiKey/script src) +
       // the brand flavor config (widget id).
