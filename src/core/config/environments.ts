@@ -61,10 +61,16 @@ export const DEFAULT_APP_ENV: AppEnv = 'staging';
  *    exist in this codebase.) CDNs / Google / fonts / third-parties are deliberately excluded.
  */
 export const DATADOG = {
-  applicationId: 'j',
-  clientToken: 'pub2512bcbe5d0547fd111f4892f8f9d589',
+  // applicationId: '07977082-df9f-411e-90bb-26c42caa1c19',
+  // clientToken: 'pub2512bcbe5d0547fd111f4892f8f9d589',
+  clientToken: 'pub01fe742807495ee09d0cfde85a6c74c8', //Edwisely Student Mobile V2
+  applicationId: 'f9889d27-f46a-4115-93b5-7b1feb2cd875', //Edwisely Student Mobile V2
   site: 'US5',
   service: 'edwisely-student-mobile',
   firstPartyHosts: ['edwisely.com', 'execute-api.ap-south-1.amazonaws.com'],
   longTaskThresholdMs: 250,
+  // Session Replay baseline sample rate (%), mirroring web's `sessionReplaySampleRate: 5`. Recording
+  // is driven from JS (see datadog.ddog.ts): this % of launches record from start, plus every
+  // errored session records via the record-on-error hook.
+  sessionReplaySampleRate: 100,
 } as const;

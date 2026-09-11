@@ -157,7 +157,11 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // the @core/datadog seam no-ops until the rebuilt binary contains it. Consumed only via
       // '@core/datadog' (SDK import is ESLint-banned in src/modules). Enables build-time source-map
       // upload when DATADOG_API_KEY is set in the build env.
-      'expo-datadog',
+      // ⚠️ iosDsyms upload is DISABLED: datadog-ci's `dsyms upload` HARD-FAILS the Xcode build when
+      // DATADOG_API_KEY is unset (which it always is for local/debug builds), breaking `expo run:ios`.
+      // dSYM symbolication is a production/CI concern — upload dSYMs from CI with the key set there,
+      // not from a local build. Sourcemaps stay on (that phase skips gracefully without a key).
+      ['expo-datadog', { errorTracking: { iosDsyms: false } }],
       // Firebase (FCM push). Added ONLY when the brand ships Firebase config files, so a
       // brand without Firebase prebuilds cleanly. `useFrameworks: static` is REQUIRED by
       // @react-native-firebase on iOS. Prebuild wires google-services.json (Android) +

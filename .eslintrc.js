@@ -98,6 +98,10 @@ module.exports = {
                 message: 'Call @core/datadog wrappers, never the Datadog SDK directly.',
               },
               {
+                name: '@datadog/mobile-react-native-session-replay',
+                message: 'Session Replay is wired in @core/datadog; never import the SDK directly.',
+              },
+              {
                 name: 'socket.io-client',
                 message:
                   'Socket.IO is retired — the /app-socket stack was deleted. Use @core/realtime.',

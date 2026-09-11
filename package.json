@@ -32,6 +32,7 @@
   "dependencies": {
     "@10play/tentap-editor": "^1.0.1",
     "@datadog/mobile-react-native": "^3.6.0",
+    "@datadog/mobile-react-native-session-replay": "^3.6.0",
     "@datadog/mobile-react-navigation": "^3.6.0",
     "@expo-google-fonts/instrument-serif": "^0.4.1",
     "@expo-google-fonts/inter": "^0.4.2",
@@ -104,6 +105,7 @@
     "@babel/core": "^7.25.0",
     "@commitlint/cli": "^19.6.0",
     "@commitlint/config-conventional": "^19.6.0",
+    "@datadog/datadog-ci": "^5.23.0",
     "@testing-library/react-native": "^12.9.0",
     "@types/jest": "^29.5.14",
     "@types/node": "^25.9.3",

@@ -39,6 +39,32 @@ const getNav = (): DdNav | null => {
   return navMod;
 };
 
+type DdSr = typeof import('@datadog/mobile-react-native-session-replay');
+let srMod: DdSr | null | undefined;
+const getSr = (): DdSr | null => {
+  if (srMod !== undefined) return srMod;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    srMod = require('@datadog/mobile-react-native-session-replay') as DdSr;
+  } catch {
+    srMod = null;
+  }
+  return srMod;
+};
+
+// Start Session Replay recording for the CURRENT session (fire-and-forget, never throws). Session
+// Replay is enabled with replaySampleRate:100 + startRecordingImmediately:false, so recording is
+// driven entirely from here: a 5% baseline roll at init + on every RUM error (errorEventMapper) —
+// mirroring web's `sessionReplaySampleRate:5` + `beforeSend` record-on-error. Idempotent natively
+// (calling it while already recording is a no-op).
+const srStartRecording = (): void => {
+  try {
+    void getSr()?.SessionReplay.startRecording();
+  } catch {
+    /* swallow — telemetry must never crash the app */
+  }
+};
+
 let initStarted = false; // guards against a double initialize() while the async init is in flight
 let initialized = false; // true only after initialize() resolves
 
@@ -87,6 +113,13 @@ const datadogDdog: DatadogSeam = {
           resourceTraceSampleRate: 100, // full RUM↔APM correlation (SDK default is 20%)
           nativeCrashReportEnabled: true, // native crashes → RUM errors (coexists with Crashlytics)
           trackFrustrations: true,
+          // Record-on-error for Session Replay — the mobile analog of web's `beforeSend` hook:
+          // every RUM error event starts SR recording for the current session (idempotent). Returns
+          // the event unchanged (pure side-effect, never drops events).
+          errorEventMapper: (event: unknown) => {
+            srStartRecording();
+            return event;
+          },
         });
         config.logsConfiguration = new LogsConfiguration({
           bundleLogsWithRum: true,
@@ -101,6 +134,29 @@ const datadogDdog: DatadogSeam = {
           brand: env.appBrand,
           app_version: version,
         });
+
+        // Session Replay — mirrors web's `sessionReplaySampleRate: 5` + record-on-error. We enable
+        // with replaySampleRate:100 + startRecordingImmediately:false so RECORDING is driven from JS
+        // (a plain replaySampleRate:5 would let the SDK drop replay for 95% of sessions, so an
+        // errored non-sampled session could never be forced to record). Actual recording = a 5%
+        // baseline roll here + startRecording() on every RUM error (errorEventMapper above). Privacy:
+        // mask text/inputs/images (student PII) and hide touches — relax later if replays need detail.
+        const sr = getSr();
+        if (sr) {
+          await sr.SessionReplay.enable({
+            replaySampleRate: 100,
+            startRecordingImmediately: false,
+            textAndInputPrivacyLevel: sr.TextAndInputPrivacyLevel.MASK_ALL,
+            imagePrivacyLevel: sr.ImagePrivacyLevel.MASK_ALL,
+            touchPrivacyLevel: sr.TouchPrivacyLevel.HIDE,
+          });
+          // 5% baseline: record this session from the start with `sessionReplaySampleRate`% odds.
+          // (Per app launch rather than per RUM session — the SDK exposes no session-start hook;
+          // record-on-error covers everything outside this baseline.)
+          if (Math.random() * 100 < DATADOG.sessionReplaySampleRate) {
+            await sr.SessionReplay.startRecording();
+          }
+        }
         initialized = true;
       } catch {
         initStarted = false; // let a later init() retry
