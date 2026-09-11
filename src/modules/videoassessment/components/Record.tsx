@@ -1,13 +1,15 @@
 // Record view (+ fullscreen variant) — per-question prep → record → save → review,
 // with the takes picker, question panel and the three bottom sheets. 1:1 with the
 // prototype's Record()/RecordFS()/camInner()/recControls()/takesPicker().
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useVideoPlayer, VideoView } from 'expo-video';
 
 import { Touchable } from '@core/components';
 
 import { C, F, lh } from '../theme';
 import type { Assessment, Question } from '../types';
-import { attempts, mmss, type FlowState } from './flowState';
+import { attempts, mediaKey, mmss, type FlowState } from './flowState';
 import { Icon } from './Icon';
 import { Md } from './Md';
 import { DarkPill, FrameGuide, RecBadge, RecDot, Spin, Waveform } from './mediaBits';
@@ -26,7 +28,13 @@ export interface RecActions {
   retake: () => void;
   choose: (k: number) => void;
   useAnswer: () => void;
+  /** Only reached when a take has no playable source (nothing recorded locally and no server
+   *  URL) — the real play button plays the clip itself. */
   onPlay: () => void;
+  /** The camera handed back a recorded file for this attempt. */
+  onTakeRecorded: (info: { questionId: number; attemptNumber: number; localUri: string }) => void;
+  /** This attempt finished uploading. */
+  onTakeUploaded: (info: { questionId: number; attemptNumber: number }) => void;
   /** Live camera detected more than one face — counted toward restrictive_config's
    *  multi_face_limit (auto-submit when hit). */
   onMultiFace: () => void;
@@ -169,19 +177,89 @@ const CamInner = ({ s, a }: { s: FlowState; a: RecActions }): JSX.Element => {
     );
   }
   // review
+  return <TakeReview s={s} a={a} />;
+};
+
+/* ── review stage: play back the selected take ──
+   Its own component so the player's hooks are unconditional — CamInner returns early for the
+   prep/recording/saving stages. */
+const TakeReview = ({ s, a }: { s: FlowState; a: RecActions }): JSX.Element => {
   const takesArr = s.takes[s.idx] ?? [];
   const ti = s.chosen[s.idx] ?? 0;
   const tk = takesArr[ti];
   const n = takesArr.length;
+  // A take recorded this session plays from the file on disk; one restored from a previous
+  // session (getTest.recordings[]) plays from its server URL. Local wins — it needs no network
+  // and exists the instant recording stops.
+  const media = s.media[mediaKey(s.idx, ti + 1)];
+  const uri = media?.localUri ?? tk?.videoUrl ?? null;
+  // Only a take we recorded here can still be uploading; a restored one is already on the
+  // server by definition.
+  const uploading = media?.localUri != null && media.uploaded !== true;
+
+  const [playing, setPlaying] = useState(false);
+  const player = useVideoPlayer(uri, (pl) => {
+    pl.loop = false;
+  });
+
+  // Switching takes (or questions) must not leave the previous clip playing underneath.
+  useEffect(() => {
+    setPlaying(false);
+  }, [uri]);
+
+  // Drive the player from `playing`. Deliberately no pause() in a cleanup: expo-video releases
+  // the player itself when the source changes or the component unmounts, and calling into a
+  // released player throws ("Cannot use shared object that was already released"). The release
+  // also stops playback, so a cleanup pause would buy nothing.
+  useEffect(() => {
+    if (!uri) return;
+    if (playing) {
+      player.currentTime = 0;
+      player.play();
+    } else {
+      player.pause();
+    }
+  }, [playing, uri, player]);
+
+  // Reset to the poster state when the clip reaches the end, so the play button comes back.
+  useEffect(() => {
+    const sub = player.addListener('playToEnd', () => setPlaying(false));
+    return () => {
+      try {
+        sub.remove();
+      } catch {
+        // The player was already released (source change / unmount) — nothing left to detach.
+      }
+    };
+  }, [player]);
+
   return (
     <>
-      <Touchable style={vs.play} onPress={a.onPlay}>
-        <Icon name="play" size={22} color={C.primary} />
+      {playing && uri ? (
+        <VideoView
+          player={player}
+          style={StyleSheet.absoluteFill}
+          contentFit="contain"
+          nativeControls={false}
+        />
+      ) : null}
+      <Touchable
+        style={vs.play}
+        accessibilityLabel={playing ? 'Stop playback' : 'Play this take'}
+        onPress={() => {
+          if (!uri) {
+            a.onPlay();
+            return;
+          }
+          setPlaying((v) => !v);
+        }}
+      >
+        <Icon name={playing ? 'x' : 'play'} size={22} color={C.primary} />
       </Touchable>
       <View style={{ position: 'absolute', bottom: 10, left: 10 }}>
         <DarkPill label={`Take ${ti + 1} of ${n} · ${mmss(tk ? tk.dur : 0)}`} />
       </View>
-      {tk?.videoUrl == null ? (
+      {uploading ? (
         <View style={{ position: 'absolute', bottom: 10, right: 10 }}>
           <DarkPill label="uploading…" icon="arrowUp" iconSize={11} />
         </View>
@@ -493,6 +571,8 @@ export const Record = ({
           cameraRequired={assessment.proctoring?.cameraRequired ?? true}
           onMultiFace={a.onMultiFace}
           onViolation={onViolation}
+          onTakeRecorded={a.onTakeRecorded}
+          onTakeUploaded={a.onTakeUploaded}
         />
         <CamInner s={s} a={a} />
         {canToggleFs ? (
@@ -601,6 +681,8 @@ export const RecordFS = ({
           cameraRequired={assessment.proctoring?.cameraRequired ?? true}
           onMultiFace={a.onMultiFace}
           onViolation={onViolation}
+          onTakeRecorded={a.onTakeRecorded}
+          onTakeUploaded={a.onTakeUploaded}
         />
         <CamInner s={s} a={a} />
       </View>

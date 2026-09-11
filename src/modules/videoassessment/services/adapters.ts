@@ -58,6 +58,21 @@ const takeQuestion = (q: RawTestQuestion): Question => {
     .filter((r) => r.status !== 'skipped')
     .sort((a, b) => a.attempt_number - b.attempt_number);
   const priorTakes: Take[] = real.map((r) => ({ dur: r.duration, videoUrl: r.video_url }));
+  if (__DEV__)
+    // eslint-disable-next-line no-console
+    console.log(
+      '[va] q',
+      q.id,
+      'keys',
+      Object.keys(q as unknown as Record<string, unknown>).join(','),
+      'recordings',
+      real.map((r) => ({
+        attempt: r.attempt_number,
+        dur: r.duration,
+        selected: r.is_selected,
+        url: r.video_url ? `${String(r.video_url).slice(0, 60)}…` : null,
+      })),
+    );
   const priorSelectedIndex = real.findIndex((r) => r.is_selected === 1);
   return {
     id: displayId(q.order),
@@ -99,7 +114,12 @@ export const assessmentFromTest = (t: GetTestResponse): Assessment => {
     prepSec: Math.max(0, ...t.questions.map((q) => q.prep_time ?? 0)),
     maxRecordSec: Math.max(0, ...t.questions.map((q) => q.max_duration ?? 0)),
     minRecordSec: Math.min(...t.questions.map((q) => q.min_duration ?? 0).filter((n) => n > 0), 0),
-    maxAttempts: t.max_attempts_per_question,
+    maxAttempts: (() => {
+      if (__DEV__)
+        // eslint-disable-next-line no-console
+        console.log('[va] max_attempts_per_question', t.max_attempts_per_question);
+      return t.max_attempts_per_question;
+    })(),
     instructions: t.description ? [t.description] : [], // ⚠ API has no "how it works" list
     questions: sortedQuestions.map(takeQuestion),
     proctoringEvents: Object.fromEntries(

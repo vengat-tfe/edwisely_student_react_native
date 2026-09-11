@@ -58,6 +58,8 @@ export const RecordCamera = ({
   cameraRequired = true,
   onMultiFace,
   onViolation,
+  onTakeRecorded,
+  onTakeUploaded,
 }: {
   stage: RecStage;
   testId?: number;
@@ -75,6 +77,12 @@ export const RecordCamera = ({
    *  gate's violations report. Fires for BOTH real tests and demo, unlike the backend log
    *  below (which needs a real testId + questionId). */
   onViolation?: (type: string) => void;
+  /** Fired the moment the camera hands back the file, BEFORE the upload starts — so review
+   *  can play the take straight off disk instead of waiting on (or depending on) the network. */
+  onTakeRecorded?: (info: { questionId: number; attemptNumber: number; localUri: string }) => void;
+  /** Fired once the S3 upload AND submitQuestion have both succeeded, so the UI can stop
+   *  claiming the take is still uploading. */
+  onTakeUploaded?: (info: { questionId: number; attemptNumber: number }) => void;
 }): JSX.Element => {
   // Snapshot the take's identity when recording starts, so the async upload after stop
   // isn't affected by the flow advancing (attempts increment / next question).
@@ -159,6 +167,12 @@ export const RecordCamera = ({
   // rather than forcing the student to redo the take. Distinguishes a dropped connection
   // (retry once back online) from any other failure (server error, etc.) so the message
   // is accurate either way — previously this whole chain failed completely silently.
+  // Refs so a changing parent callback never re-creates runUpload mid-upload.
+  const recordedRef = useRef(onTakeRecorded);
+  recordedRef.current = onTakeRecorded;
+  const uploadedRef = useRef(onTakeUploaded);
+  uploadedRef.current = onTakeUploaded;
+
   const runUpload = useCallback(
     (meta: { questionId: number; attemptNumber: number; video: VideoFile }): void => {
       if (testId == null) return;
@@ -180,6 +194,10 @@ export const RecordCamera = ({
           total_time: Math.round(meta.video.duration),
           timetaken: '[]',
           ...keys,
+        });
+        uploadedRef.current?.({
+          questionId: meta.questionId,
+          attemptNumber: meta.attemptNumber,
         });
       })().catch((err: unknown) => {
         inFlightRef.current.delete(meta.attemptNumber);
@@ -214,7 +232,15 @@ export const RecordCamera = ({
     (video: VideoFile): void => {
       const meta = takeRef.current;
       takeRef.current = null;
-      if (!meta || testId == null) return;
+      if (!meta) return;
+      // Report the file first and unconditionally: playback is local, so it must work even in
+      // the demo (no testId) and even if the upload later fails.
+      recordedRef.current?.({
+        questionId: meta.questionId,
+        attemptNumber: meta.attemptNumber,
+        localUri: `file://${video.path}`,
+      });
+      if (testId == null) return;
       runUpload({ ...meta, video });
     },
     [testId, runUpload],

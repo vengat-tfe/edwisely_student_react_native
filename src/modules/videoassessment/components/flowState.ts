@@ -47,6 +47,19 @@ export const CHECKS: CheckDef[] = [
   },
 ];
 
+/** What we know about one take's video file. Held OUTSIDE the `takes` array because the take
+ *  row is appended by the save-progress tick, which races with VisionCamera's async
+ *  `onRecordingFinished` — a map keyed by identity merges in whichever order they arrive. */
+export interface TakeMedia {
+  /** The recorded file on disk (`file://…`), available as soon as the camera stops. */
+  localUri?: string;
+  /** True once the S3 upload AND submitQuestion have both succeeded for this take. */
+  uploaded?: boolean;
+}
+
+/** Key for `FlowState.media` — question index + the take's 1-based attempt number. */
+export const mediaKey = (qIdx: number, attemptNumber: number): string => `${qIdx}:${attemptNumber}`;
+
 export type FlowView = 'instructions' | 'check' | 'record' | 'done';
 export type PracStage = 'idle' | 'recording' | 'playing' | 'recorded';
 export type RecStage = 'prep' | 'recording' | 'saving' | 'review';
@@ -69,6 +82,7 @@ export interface FlowState {
   idx: number;
   takes: Take[][];
   chosen: number[];
+  media: Record<string, TakeMedia>;
   rec: { stage: RecStage; prepLeft: number; elapsed: number; savePct: number };
   fs: boolean;
   qpeek: boolean;
@@ -120,6 +134,7 @@ export const initFlow = (a: Assessment): FlowState => {
     idx,
     takes,
     chosen,
+    media: {},
     rec: recFor(takes, cfg, idx),
     fs: false,
     qpeek: false,
@@ -154,6 +169,8 @@ export type FlowAction =
   | { type: 'goQuestion'; idx: number }
   | { type: 'nextQuestion' }
   | { type: 'choose'; take: number }
+  | { type: 'takeRecorded'; qIdx: number; attemptNumber: number; localUri: string }
+  | { type: 'takeUploaded'; qIdx: number; attemptNumber: number }
   | { type: 'setFs'; v: boolean }
   | { type: 'setQpeek'; v: boolean }
   | { type: 'setSheet'; which: SheetKey; v: boolean }
@@ -232,6 +249,12 @@ export const flowReducer = (s: FlowState, a: FlowAction): FlowState => {
       if (s.rec.elapsed < s.cfg.minRecordSec) return s;
       return { ...s, rec: { ...s.rec, stage: 'saving', savePct: 0 } };
     case 'recSaveTick': {
+      // Ignore a tick that arrives after the take was already finalized. The 170ms interval is
+      // cleared when the stage flips to 'review', but a tick already in flight still lands —
+      // and without this guard it appended ANOTHER take each time (savePct is clamped at 100,
+      // so the `< 100` check below can never catch it). That silently burned retake attempts:
+      // one recording could count as two or three.
+      if (s.rec.stage !== 'saving') return s;
       const savePct = Math.min(100, s.rec.savePct + 20);
       if (savePct < 100) return { ...s, rec: { ...s.rec, savePct } };
       // finalizeTake
@@ -246,6 +269,14 @@ export const flowReducer = (s: FlowState, a: FlowAction): FlowState => {
     case 'nextQuestion': {
       const idx = s.idx + 1;
       return { ...s, idx, rec: recFor(s.takes, s.cfg, idx), qpeek: false };
+    }
+    case 'takeRecorded': {
+      const k = mediaKey(a.qIdx, a.attemptNumber);
+      return { ...s, media: { ...s.media, [k]: { ...s.media[k], localUri: a.localUri } } };
+    }
+    case 'takeUploaded': {
+      const k = mediaKey(a.qIdx, a.attemptNumber);
+      return { ...s, media: { ...s.media, [k]: { ...s.media[k], uploaded: true } } };
     }
     case 'choose':
       return { ...s, chosen: s.chosen.map((c, i) => (i === s.idx ? a.take : c)) };

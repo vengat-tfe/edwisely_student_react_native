@@ -133,6 +133,7 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
   // (testId present) — purely additive. Record/upload + camera proctoring are handled in
   // RecordCamera (@core/faceproctor); face-enroll at system check is still to be wired.
   const curQid = assessment.questions[s.idx]?.qid;
+  const qIndexOf = (qid: number): number => assessment.questions.findIndex((q) => q.qid === qid);
   const idxRef = useRef(s.idx);
   useEffect(() => {
     idxRef.current = s.idx;
@@ -564,7 +565,27 @@ const Flow = ({ assessment, testId }: { assessment: Assessment; testId?: number 
       s.idx >= s.cfg.n - 1
         ? dispatch({ type: 'setSheet', which: 'submit', v: true })
         : dispatch({ type: 'nextQuestion' }),
-    onPlay: () => showToast('Playback is simulated in this demo'),
+    // Reached only when a take has no playable source at all — the take itself is played by
+    // the review stage, from the local file or the restored server URL.
+    onPlay: () => showToast('This take is still being saved.'),
+    // Resolve the question from the id the camera snapshotted when recording STARTED, never
+    // from the current index: the upload finishes asynchronously, by which point the student
+    // may already have moved to the next question.
+    onTakeRecorded: (info) => {
+      const qIdx = qIndexOf(info.questionId);
+      if (qIdx < 0) return;
+      dispatch({
+        type: 'takeRecorded',
+        qIdx,
+        attemptNumber: info.attemptNumber,
+        localUri: info.localUri,
+      });
+    },
+    onTakeUploaded: (info) => {
+      const qIdx = qIndexOf(info.questionId);
+      if (qIdx < 0) return;
+      dispatch({ type: 'takeUploaded', qIdx, attemptNumber: info.attemptNumber });
+    },
     onMultiFace: () => violationLimits.recordMultiFace(),
     submitDismiss: () => dispatch({ type: 'setSheet', which: 'submit', v: false }),
     submitKeep: () => dispatch({ type: 'setSheet', which: 'submit', v: false }),

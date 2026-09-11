@@ -561,6 +561,17 @@ export const HomeScreen = (): JSX.Element => {
       });
       return;
     }
+    if (activityId && featureId === 36) {
+      // Video assessment — the activity_id IS the test_id (getTest?test_id=). Without this the
+      // card fell through to `go('wall')` below, dropping the student on the Activity Wall
+      // instead of the test. Mirrors the Wall's own deep link: View Result → the results
+      // screens, else the take flow (landing → system check → record).
+      parent?.navigate('videoassessment', {
+        screen: wantsResult ? 'VideoAssessmentResults' : 'VideoAssessmentFlow',
+        params: { testId: activityId },
+      });
+      return;
+    }
     if (activityId && featureId === 44) {
       // Curiosity assessment — was missing here, so it fell through to `go('wall')` below
       // (unlike the Activity Wall / Course Detail cards, which already deep-link). Mirrors
