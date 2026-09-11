@@ -11,8 +11,8 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { Bar, Chip, FilterPill, PageHeader, SearchBox, SecHead, cardStyle } from '../components';
 import { GoCodeExploreSkeleton } from '../skeletons';
-import { Icon } from '../Icons';
 import { langMeta } from '../constants';
+import { Icon } from '../Icons';
 import { useCategories } from '../hooks/useGoCode';
 import { selectGoCodeState, setExplorePill, type ExplorePill } from '../store/slice';
 import { diffMeta, FONTS, gradeColor, T, TONE, TONE2 } from '../theme';
@@ -189,7 +189,14 @@ export const GoCodeExploreScreen = (): JSX.Element => {
                     style={cardStyle}
                   >
                     <View style={styles.cardHeadRow}>
-                      <Text style={styles.serifMd}>{lvl.level_name ?? cat.category_name}</Text>
+                      {/* BUG_001 — bar-chart glyph to match the web's "By difficulty" tiles
+                          (mobile previously showed no icon here). */}
+                      <View style={styles.iconNameRow}>
+                        <View style={styles.iconBox}>
+                          <Icon.difficultyGlyph size={20} />
+                        </View>
+                        <Text style={styles.serifMd}>{lvl.level_name ?? cat.category_name}</Text>
+                      </View>
                       <Chip bg={m.bg} color={m.fg} mono>
                         {lvl.solved_questions}/{lvl.total_questions}
                       </Chip>
@@ -238,7 +245,9 @@ export const GoCodeExploreScreen = (): JSX.Element => {
                       {/* ISS_015 — no "● ACTIVE" badge on the By-language cards, matching the
                           web (the "n / n SOLVED" line + progress bar already show activity). */}
                       <View style={styles.cardHeadRow}>
-                        <Text style={styles.langEmoji}>{meta.emoji}</Text>
+                        <View style={styles.iconBox}>
+                          <Text style={styles.langEmoji}>{meta.emoji}</Text>
+                        </View>
                       </View>
                       <Text style={styles.gridName} numberOfLines={1}>
                         {cat.category_name}
@@ -368,7 +377,11 @@ export const GoCodeExploreScreen = (): JSX.Element => {
                       i < topicMatches.length - 1 ? styles.topicDivider : null,
                     ]}
                   >
-                    <Icon.hash size={16} color={T.mutedSoft} />
+                    {/* BUG_001 — coloured folder glyph (web colours, device-consistent) in a
+                        lavender box, the web's "By topic" icon. */}
+                    <View style={styles.iconBox}>
+                      <Icon.topicGlyph size={20} />
+                    </View>
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.topicName}>{r.topic}</Text>
                       <Text style={styles.gridMeta}>
@@ -414,6 +427,17 @@ const styles = StyleSheet.create({
     marginTop: -8,
   },
   cardHeadRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  // BUG_001 — a leading section glyph (📊 difficulty / 🗂️ topic / language) + name, matching
+  // the web: each glyph sits in a lavender rounded box, not as a bare emoji.
+  iconNameRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 },
+  iconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: TONE.soft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   serifMd: { fontFamily: FONTS.serif, fontSize: 16, color: T.ink },
   cardSub: { fontSize: 12.5, color: T.muted, marginTop: 4 },
   seeAll: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: TONE.solid },
@@ -422,7 +446,7 @@ const styles = StyleSheet.create({
   // "By language" = 3 columns, so each language's 3 difficulty levels sit on one row.
   langGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   langCard: { flexBasis: '30%', flexGrow: 1, minWidth: 0, padding: 10 },
-  langEmoji: { fontSize: 20 },
+  langEmoji: { fontSize: 16 },
   gridName: { fontSize: 14.5, fontFamily: FONTS.sansBold, color: T.ink, marginTop: 8 },
   gridLevel: { fontSize: 11.5, color: T.muted, marginTop: 1 },
   gridMeta: { fontSize: 9.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 3 },

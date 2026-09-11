@@ -20,6 +20,7 @@ import {
   cardStyle,
 } from '../components';
 import { ProblemDetailSkeleton } from '../skeletons';
+import { MathOrText } from '../MathText';
 import { Icon } from '../Icons';
 import { useCategoryQuestions, useQuestionDetails, useSubmissionHistory } from '../hooks/useGoCode';
 import { STATUS_ACCEPTED, SUBMISSION_TYPE } from '../constants';
@@ -168,7 +169,13 @@ export const ProblemDetailScreen = (): JSX.Element => {
                   </View>
                 ) : null}
                 <Eyebrow>Problem</Eyebrow>
-                <Text style={styles.body}>{d.description}</Text>
+                {/* BUG_008 — typeset LaTeX (e.g. $10^2$) with KaTeX; plain text when there's none. */}
+                <MathOrText
+                  value={d.description}
+                  style={styles.body}
+                  color={T.ink}
+                  fontSize={14.5}
+                />
 
                 {d.examples ? (
                   <>
@@ -196,9 +203,20 @@ export const ProblemDetailScreen = (): JSX.Element => {
                 ) : null}
 
                 <Eyebrow style={{ marginTop: 20 }}>Constraints</Eyebrow>
-                <Text style={styles.constraint}>{d.constraints_for_input}</Text>
+                {/* BUG_008 — constraints are where powers/inequalities ($10^9$) usually live. */}
+                <MathOrText
+                  value={d.constraints_for_input}
+                  style={styles.constraint}
+                  color={T.muted}
+                  fontSize={12}
+                />
                 {d.constraints_for_output ? (
-                  <Text style={styles.constraint}>{d.constraints_for_output}</Text>
+                  <MathOrText
+                    value={d.constraints_for_output}
+                    style={styles.constraint}
+                    color={T.muted}
+                    fontSize={12}
+                  />
                 ) : null}
 
                 {d.sample_input || d.sample_output ? (
