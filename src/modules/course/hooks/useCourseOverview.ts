@@ -27,10 +27,17 @@ import type {
 export const courseKeys = {
   all: ['course'] as const,
   list: (semesterId?: number) => [...courseKeys.all, 'list', semesterId ?? 0] as const,
-  overview: (csmId: number, sectionId: number) =>
-    [...courseKeys.all, 'overview', csmId, sectionId] as const,
-  study: (csmId: number, sectionId: number) =>
-    [...courseKeys.all, 'study', csmId, sectionId] as const,
+  // The faculty-account segment is last and optional: queries key on it so a response fetched
+  // for a different set of faculty (e.g. a cache persisted before every account was sent) is
+  // never reused, while invalidations that pass only (csmId, sectionId) still prefix-match.
+  overview: (csmId: number, sectionId: number, accounts?: string) =>
+    accounts === undefined
+      ? ([...courseKeys.all, 'overview', csmId, sectionId] as const)
+      : ([...courseKeys.all, 'overview', csmId, sectionId, accounts] as const),
+  study: (csmId: number, sectionId: number, accounts?: string) =>
+    accounts === undefined
+      ? ([...courseKeys.all, 'study', csmId, sectionId] as const)
+      : ([...courseKeys.all, 'study', csmId, sectionId, accounts] as const),
   unit: (csmId: number, unitId: number) => [...courseKeys.all, 'unit', csmId, unitId] as const,
   practice: (csmId: number) => [...courseKeys.all, 'practice', csmId] as const,
   // 'paged' tags the infinite-query cache entry — it MUST differ from any old plain-query
@@ -43,8 +50,10 @@ export const courseKeys = {
   // student's real semester, so `tasks(csmId)` (→ semester 0) would NOT match it.
   // A partial prefix key matches the tasks query for ANY semester (SGC-20).
   tasksFor: (csmId: number) => [...courseKeys.all, 'tasks', csmId] as const,
-  analytics: (csmId: number, sectionId: number) =>
-    [...courseKeys.all, 'analytics', csmId, sectionId] as const,
+  analytics: (csmId: number, sectionId: number, accounts?: string) =>
+    accounts === undefined
+      ? ([...courseKeys.all, 'analytics', csmId, sectionId] as const)
+      : ([...courseKeys.all, 'analytics', csmId, sectionId, accounts] as const),
 };
 
 // GET /getCourses — the "my subjects" list. semesterId omitted → current semester.
@@ -56,7 +65,7 @@ export const useCourses = (semesterId?: number): UseQueryResult<CourseListItem[]
 
 export const useCourseOverview = (ref: SubjectRef): UseQueryResult<CourseOverview, Error> =>
   useQuery({
-    queryKey: courseKeys.overview(ref.csmId, ref.sectionId),
+    queryKey: courseKeys.overview(ref.csmId, ref.sectionId, ref.accountIds.join(',')),
     queryFn: () => courseApi.getOverview(ref),
     enabled: Boolean(ref.csmId && ref.sectionId),
   });
@@ -69,9 +78,9 @@ export const useStudyContent = (
   active = true,
 ): UseQueryResult<StudyContent, Error> =>
   useQuery({
-    queryKey: courseKeys.study(ref.csmId, ref.sectionId),
+    queryKey: courseKeys.study(ref.csmId, ref.sectionId, ref.accountIds.join(',')),
     queryFn: () => courseApi.getStudyContent(ref),
-    enabled: Boolean(ref.csmId && ref.accountId) && active,
+    enabled: Boolean(ref.csmId) && ref.accountIds.length > 0 && active,
   });
 
 // GET /getUnitStudyContent — lazy per unit (null unitId → idle). The Study tab mounts
@@ -178,7 +187,7 @@ export const useCourseAnalytics = (
   enabled: boolean,
 ): UseQueryResult<CourseAnalytics, Error> =>
   useQuery({
-    queryKey: courseKeys.analytics(ref.csmId, ref.sectionId),
+    queryKey: courseKeys.analytics(ref.csmId, ref.sectionId, ref.accountIds.join(',')),
     queryFn: () => courseApi.getCourseAnalytics(ref),
     enabled: Boolean(ref.csmId && ref.sectionId) && enabled,
   });

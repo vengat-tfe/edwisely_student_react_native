@@ -610,6 +610,16 @@ const mapCourses = (rows: RawCourse[]): Course[] =>
       sectionId: r.section_id ?? 0,
       // The detail API requires college_account_id — take the first assigned faculty account.
       accountId: accts.find((a) => a?.college_account_id != null)?.college_account_id ?? 0,
+      accountIds: [
+        ...new Set(
+          accts
+            .map((a) => a?.college_account_id)
+            .filter((id): id is number => typeof id === 'number'),
+        ),
+      ],
+      facultyNames: [
+        ...new Set(accts.map((a) => (a?.faculty_name ?? '').trim()).filter((n) => n)),
+      ].join(', '),
     };
   });
 

@@ -347,8 +347,9 @@ export const HomeScreen = (): JSX.Element => {
         csmId: c.csmId,
         sectionId: c.sectionId,
         accountId: c.accountId || undefined,
+        accountIds: c.accountIds,
         name: c.name,
-        faculty: c.faculty || undefined,
+        faculty: c.facultyNames || c.faculty || undefined,
         completionPct: c.progress,
       },
     });
