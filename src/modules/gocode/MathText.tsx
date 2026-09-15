@@ -14,6 +14,7 @@ import { StyleSheet, Text, View, type StyleProp, type TextStyle } from 'react-na
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
 import { T } from './theme';
+import { toMathNotation } from './utils';
 
 /** True when the string contains LaTeX delimiters ($…$, $$…$$, \(…\), \[…\]). Callers use this
  *  to decide between the WebView renderer below and a plain <Text>. */
@@ -123,7 +124,8 @@ export const MathOrText = ({
   hasMath(value) ? (
     <MathText value={value} color={color} fontSize={fontSize} />
   ) : (
-    <Text style={style}>{value}</Text>
+    // BUG_009 — render plain-text super/subscripts (10^9 → 10⁹, a_i → aᵢ) even without $…$.
+    <Text style={style}>{toMathNotation(value)}</Text>
   );
 
 const styles = StyleSheet.create({
