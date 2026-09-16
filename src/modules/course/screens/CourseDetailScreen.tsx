@@ -263,13 +263,22 @@ export const CourseDetailScreen = (): JSX.Element => {
   const qc = useQueryClient();
   const profile = useSelector(selectAuthProfile);
 
+  // Prefer the full faculty list; fall back to the single id for entry points (Outcomes,
+  // Catchup, deep links) that only ever resolve one account.
+  const accountKey = params.accountIds?.join(',') ?? '';
   const ref = useMemo<SubjectRef>(
     () => ({
       csmId: params.csmId,
       sectionId: params.sectionId,
-      ...(params.accountId ? { accountId: params.accountId } : {}),
+      accountIds: params.accountIds?.length
+        ? params.accountIds
+        : params.accountId
+          ? [params.accountId]
+          : [],
     }),
-    [params.csmId, params.sectionId, params.accountId],
+    // accountKey (not the array) so a fresh-but-equal params array doesn't rebuild the ref.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [params.csmId, params.sectionId, accountKey, params.accountId],
   );
   const csmId = params.csmId;
   const tone: Tone = COURSE_TONES[(params.toneIndex ?? 0) % COURSE_TONES.length] ?? ORANGE;

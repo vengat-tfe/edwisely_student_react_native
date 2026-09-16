@@ -135,6 +135,50 @@ const SMART_PUNCT: Array<[RegExp, string]> = [
 export const normalizeSmartPunctuation = (s: string): string =>
   SMART_PUNCT.reduce((acc, [re, rep]) => acc.replace(re, rep), s);
 
+// BUG_009 — problem descriptions/constraints carry plain-text math like "10^9" and "a_i" (NOT
+// wrapped in $…$, so the KaTeX path in MathText doesn't apply). Render the common cases as real
+// super/subscript Unicode so "-10^9 ≤ a_i ≤ 10^9" reads as "-10⁹ ≤ aᵢ ≤ 10⁹" — device-consistent,
+// no WebView. Conservative on purpose: only a digit run after `^` (optionally signed) and either
+// a digit run or a single index letter (i/j/k/n/m) after `_`, and only at a word boundary, so
+// ordinary prose ("some_word", "x^2y") is left untouched.
+const SUPERSCRIPT: Record<string, string> = {
+  '0': '⁰',
+  '1': '¹',
+  '2': '²',
+  '3': '³',
+  '4': '⁴',
+  '5': '⁵',
+  '6': '⁶',
+  '7': '⁷',
+  '8': '⁸',
+  '9': '⁹',
+  '+': '⁺',
+  '-': '⁻', // prettier-ignore
+};
+const SUBSCRIPT: Record<string, string> = {
+  '0': '₀',
+  '1': '₁',
+  '2': '₂',
+  '3': '₃',
+  '4': '₄',
+  '5': '₅',
+  '6': '₆',
+  '7': '₇',
+  '8': '₈',
+  '9': '₉',
+  i: 'ᵢ',
+  j: 'ⱼ',
+  k: 'ₖ',
+  n: 'ₙ',
+  m: 'ₘ', // prettier-ignore
+};
+const mapChars = (body: string, table: Record<string, string>): string =>
+  [...body].map((c) => table[c] ?? c).join('');
+export const toMathNotation = (s?: string | null): string =>
+  (s ?? '')
+    .replace(/\^(-?\d+)(?![A-Za-z\d])/gu, (_m, d: string) => mapChars(d, SUPERSCRIPT))
+    .replace(/_(\d+|[ijknm])(?![A-Za-z\d])/gu, (_m, d: string) => mapChars(d, SUBSCRIPT));
+
 /**
  * BUG_011 — server datetimes arrive as IST wall-clock with NO timezone
  * ("YYYY-MM-DD HH:mm:ss"). Parse them AS IST (+05:30) so relative/absolute times are correct

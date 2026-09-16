@@ -16,6 +16,11 @@ export type CourseStackParamList = {
     csmId: number;
     sectionId: number;
     accountId?: number;
+    /** EVERY faculty account assigned to the subject. A subject taught by several faculty
+     *  keeps each one's materials under their own account, so sending only one id hides the
+     *  others' uploads. Preferred over `accountId`, which stays for callers that only ever
+     *  resolve a single account. */
+    accountIds?: number[];
     name: string;
     code?: string | null;
     faculty?: string;
@@ -66,7 +71,9 @@ export interface CourseListItem {
   code: string | null;
   unitsCount: number;
   topicsCount: number;
-  accountId: number | null;
+  /** All faculty accounts on the subject, in API order (empty when none is assigned). */
+  accountIds: number[];
+  /** Every assigned faculty name, comma-joined — matches the web header. */
   faculty: string | null;
   completionPct: number;
   participation: number;
@@ -244,11 +251,12 @@ export interface CourseOverview {
   spotlight: CoSpotlight[];
 }
 
-/** The (subject_mapping, section, account) triple every Course-page endpoint needs. */
+/** The (subject_mapping, section, accounts) triple every Course-page endpoint needs. */
 export interface SubjectRef {
   csmId: number;
   sectionId: number;
-  accountId?: number;
+  /** All faculty accounts on the subject; sent comma-joined as `college_account_id`. */
+  accountIds: number[];
 }
 
 /** Overview syllabus mapped for the drawer + syllabus/unit cards. "Topics" in the

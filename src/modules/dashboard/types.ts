@@ -109,6 +109,12 @@ export interface Course {
   csmId: number;
   sectionId: number;
   accountId: number;
+  /** Every faculty account on the subject — the course page needs all of them, or unit-level
+   *  materials uploaded by any faculty but the first never load. */
+  accountIds: number[];
+  /** Every assigned faculty name, comma-joined, for the course page header (the card itself
+   *  keeps showing just the first name via `faculty`). */
+  facultyNames: string;
 }
 
 export interface MomentumItem {
