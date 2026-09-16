@@ -4,7 +4,7 @@ import { defineFlavor } from '@core/config/flavor';
 export const flavorConfig = defineFlavor({
   brandId: 'edwisely', //College Ids of
   collegeIds: [
-    21, 27, 29, 32, 36, 40, 41, 45, 46, 56, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84,
+    21, 27, 29, 32, 36, 40, 41, 45, 46, 56, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 87,
   ],
   theme: {
     // Colors are SHARED from @core/theme (baseColors) — not repeated per brand.
