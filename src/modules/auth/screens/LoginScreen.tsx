@@ -97,6 +97,9 @@ export const LoginScreen = (): JSX.Element => {
   // Timers are stored as absolute deadlines (epoch ms) and the live seconds are
   // derived from the clock — so they survive app backgrounding / device lock.
   const [lockUntil, setLockUntil] = useState<number | null>(null);
+  // TRUE for a lock with NO timer (state:'locked' with no retry_after/blocked_time — a
+  // permanent "contact support" block). The banner then shows the message with no countdown.
+  const [permanentLock, setPermanentLock] = useState(false);
   // Server `message` captured when the lock/cooldown is applied — the banner shows THIS
   // (message-driven) with the live timer appended, not a hardcoded string.
   const [lockMsg, setLockMsg] = useState('');
@@ -130,7 +133,8 @@ export const LoginScreen = (): JSX.Element => {
   const otpExpiry = useCountdown(otpExpiryUntil); // code validity countdown
   const rateLeft = useCountdown(rateLimitUntil); // sendOtp rate-limit countdown
 
-  const locked = lockLeft > 0;
+  // Locked = an active countdown OR a timer-less permanent lock.
+  const locked = lockLeft > 0 || permanentLock;
   const rateLimited = rateLeft > 0;
   // Resend stays available once the code has EXPIRED (the user needs a fresh code);
   // the per-session cap only limits impatient resends while a code is still valid.
@@ -161,6 +165,9 @@ export const LoginScreen = (): JSX.Element => {
     if (bannerShown()) bumpShake();
     setLockMsg(message);
     setLockUntil(seconds > 0 ? Date.now() + seconds * 1000 : null);
+    // No timer (e.g. state:'locked' with no retry_after/blocked_time) → a permanent lock:
+    // show the message persistently with no countdown, instead of silently dropping it.
+    setPermanentLock(seconds <= 0);
     setError(''); // lock banner has display priority; drop any stale error
     setDirtySinceLock(false);
   };
@@ -172,6 +179,7 @@ export const LoginScreen = (): JSX.Element => {
    */
   const clearStaleLock = (): void => {
     setLockUntil(null);
+    setPermanentLock(false);
     setDirtySinceLock(false);
   };
   /** Switch sign-in mode and reset the lock-edit guard (avoids cross-mode leak). */
@@ -394,7 +402,9 @@ export const LoginScreen = (): JSX.Element => {
           kind={locked ? 'lock' : 'error'}
           message={
             locked
-              ? `${lockMsg || 'Sign-in temporarily blocked.'} — try again in <b>${fmt(lockLeft)}</b>`
+              ? lockLeft > 0
+                ? `${lockMsg || 'Sign-in temporarily blocked.'} — try again in <b>${fmt(lockLeft)}</b>`
+                : lockMsg || 'Your account has been blocked.' // permanent lock: no countdown
               : rateLimited
                 ? `${rateMsg || 'Please wait before requesting another OTP.'} — try again in <b>${rateLeft}s</b>`
                 : error
