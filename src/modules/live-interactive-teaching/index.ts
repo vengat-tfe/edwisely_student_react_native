@@ -16,3 +16,4 @@ const liveInteractiveTeachingModule = defineModule({
 export default liveInteractiveTeachingModule;
 
 export type { LiveInteractiveTeachingStackParamList } from './types';
+export { QrScanner } from './QrScanner';

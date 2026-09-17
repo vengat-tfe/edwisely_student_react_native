@@ -1,4 +1,5 @@
-// Live Survey data model (fake — no API yet). Mirrors the prototype's SURVEY shape.
+// Live Survey — the screen-facing model, derived from the Firestore session tree
+// (see services/liveSurveyTypes.ts for the raw wire shapes).
 
 /** The nine question renderers the prototype supports. */
 export type SurveyKind =
@@ -12,58 +13,71 @@ export type SurveyKind =
   | 'word-cloud'
   | 'short-text';
 
-/** A word in a word-cloud question / result (`you` marks the student's own word). */
+/** A word in a word-cloud result (`you` marks the student's own word). */
 export interface SurveyWord {
   t: string;
   n: number;
   you?: boolean;
 }
 
+export interface SurveyOption {
+  id: number;
+  /** plain text — MCQ option HTML is flattened for the single-line option row */
+  label: string;
+}
+
 export interface SurveyQuestion {
-  id: string;
+  id: number;
   kind: SurveyKind;
+  /** 1-based position; `metadata/info.current_question` indexes against this */
+  order: number;
   prompt: string;
-  /** how long this question stays live before it auto-locks + advances */
-  seconds: number;
-  /** mcq-single / mcq-multi option labels */
-  options?: string[];
-  /** live class distribution (counts per option/bucket) shown in the results */
-  dist?: number[];
-  /** word-cloud seed words */
-  words?: SurveyWord[];
-  /** short-text anonymous sample answers */
-  samples?: string[];
-  /** word-cloud / short-text input placeholder */
-  placeholder?: string;
+  options: SurveyOption[];
   /** rating-5 end labels */
   labelMin?: string;
   labelMax?: string;
-  /** when true, the student's answer is counted but results stay hidden */
-  hideResults?: boolean;
+  /** short-text input placeholder */
+  placeholder?: string;
+  /** seconds allowed (0 = none set on the question; the session default applies) */
+  timelimit: number;
+  /** clock anchor in ms — null = not opened yet */
+  publishedAt: number | null;
+  isPaused: boolean;
+  pausedAt: number | null;
 }
 
-export interface Survey {
-  id: string;
-  title: string;
-  course: string;
-  faculty: string;
-  code: string;
-  anonymous: boolean;
-  revealResults: boolean;
-  joined: number;
-  total: number;
-  questions: SurveyQuestion[];
+/**
+ * The student's answer in the same shape the prototype's inputs use:
+ * mcq-single / yes-no / likert-5 / emoji → index · rating-5 → stars 1–5 ·
+ * nps → 0–10 · mcq-multi → indices · word-cloud / short-text → text.
+ * null = nothing picked (or a skipped record).
+ */
+export type SurveyAnswer = number | number[] | string | null;
+
+/** Class-wide distribution for one question, from everyone else's answer docs. */
+export interface SurveyTally {
+  /** counts per option / scale bucket */
+  dist: number[];
+  words: SurveyWord[];
+  samples: string[];
+  /** distinct students (excluding this one) who actually answered */
+  respondents: number;
 }
 
 /** Phase machine, 1:1 with the prototype's LiveSurveyPage. */
 export type SurveyPhase = 'code' | 'lobby' | 'live' | 'done';
 
-/** `known` = already joined (straight to lobby); `cold` = join by code first. */
-export type SurveyEntry = 'known' | 'cold';
-
-/** A single answer: option index, multi indices, or free text (null = unanswered). */
-export type SurveyAnswer = number | number[] | string | null;
-
 export type LiveSurveyStackParamList = {
-  LiveSurveyHome: { entry?: SurveyEntry } | undefined;
+  /** `code` auto-joins that session (QR deep link / a wall card carrying the code). */
+  LiveSurveyHome: { code?: string } | undefined;
+  /** Final results once the faculty has ended the session. */
+  /** `anonymous` hides other students' responses on the results. */
+  /** `sid` (the Firestore session id) lets the results read back multi-select picks. */
+  LiveSurveyResult: {
+    surveyId: number;
+    name?: string;
+    faculty?: string;
+    anonymous?: boolean;
+    sid?: string;
+  };
 };

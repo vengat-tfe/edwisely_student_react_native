@@ -1,18 +1,25 @@
-// Live Survey — 1:1 with the prototype's LiveSurveyPage. A single screen driving
-// a phase machine: code (join) → lobby (you're in) → live (per-question timer,
-// submit, locked, live class results) → done. Fake data, no API yet.
+// Live Survey — 1:1 with the prototype's LiveSurveyPage, driven by the real session.
+// Phases: code (join by code / QR → validateCode) → lobby (you're in, until the
+// faculty opens question 1) → live (per-question clock from Firestore, submit,
+// locked + live class results) → done (faculty ended the session). All real-time
+// rules live in hooks/useLiveSurvey — this file only renders.
 //
 // Every <Text>/<TextInput> sets an explicit `fontFamily` — Android does not
 // inherit a default family, so nothing is left unset (see theme.ts FONTS).
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
-import { showToast } from '@core/utils';
+import { ensureOnline, hideLoader, showLoader } from '@core/utils';
+import { selectAuthProfile } from '@modules/auth';
+import { QrScanner } from '@modules/live-interactive-teaching';
+import { useAppSelector } from '@store/hooks';
 
+import { hasAnswer } from '../answers';
 import {
   Blink,
   Chip,
@@ -23,44 +30,47 @@ import {
   PulseRing,
   SurveyResult,
 } from '../components';
-import { SURVEY, SV_EMOJI, SV_LIKERT } from '../data/liveSurvey';
+import { useLiveSurvey, type JoinedSurvey } from '../hooks/useLiveSurvey';
 import { Icon } from '../Icons';
-import type {
-  LiveSurveyStackParamList,
-  SurveyAnswer,
-  SurveyEntry,
-  SurveyPhase,
-  SurveyQuestion,
-} from '../types';
+import { SV_EMOJI, SV_LIKERT } from '../scales';
+import { liveSurveyApi, sessionId, surveyErrorMessage } from '../services/liveSurveyApi';
+import type { LiveSurveyStackParamList, SurveyAnswer, SurveyQuestion } from '../types';
 import { FONTS, ORANGE, ST, T, TEAL, type Tone } from '../theme';
 
-const sv = SURVEY;
 const tone: Tone = ORANGE;
 
 const mmss = (t: number): string =>
   `${Math.floor(Math.max(0, t) / 60)}:${String(Math.max(0, t) % 60).padStart(2, '0')}`;
 
-// ── The per-question answer input (its own component so `draft` state stays local
+/** A scanned QR carries `…/join?code=48219073`; typed input is the code itself. */
+const parseCode = (raw: string): string => {
+  const fromUrl = /[?&]code=([^&#\s]+)/.exec(raw);
+  return decodeURIComponent(fromUrl?.[1] ?? raw).trim();
+};
+
+// ── The per-question answer input (its own component so the controls stay local
 // to the live body). Renders the right control for each of the nine kinds. ──
 function QuestionInput({
   q,
   draft,
   setDraft,
+  anonymous,
 }: {
   q: SurveyQuestion;
   draft: SurveyAnswer;
   setDraft: (v: SurveyAnswer) => void;
+  anonymous: boolean;
 }): JSX.Element | null {
   if (q.kind === 'mcq-single') {
     return (
       <View style={s.optCol}>
-        {(q.options ?? []).map((o, i) => {
+        {q.options.map((o, i) => {
           const on = draft === i;
           return (
             <Touchable
-              key={i}
+              key={o.id}
               onPress={() => setDraft(i)}
-              accessibilityLabel={o}
+              accessibilityLabel={o.label}
               style={[
                 s.opt,
                 {
@@ -73,7 +83,7 @@ function QuestionInput({
                 {on ? <View style={[s.radioDot, { backgroundColor: tone.solid }]} /> : null}
               </View>
               <Text style={[s.optText, { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium }]}>
-                {o}
+                {o.label}
               </Text>
             </Touchable>
           );
@@ -86,13 +96,13 @@ function QuestionInput({
     const arr = Array.isArray(draft) ? draft : [];
     return (
       <View style={s.optCol}>
-        {(q.options ?? []).map((o, i) => {
+        {q.options.map((o, i) => {
           const on = arr.includes(i);
           return (
             <Touchable
-              key={i}
+              key={o.id}
               onPress={() => setDraft(on ? arr.filter((x) => x !== i) : [...arr, i])}
-              accessibilityLabel={o}
+              accessibilityLabel={o.label}
               style={[
                 s.opt,
                 {
@@ -113,7 +123,7 @@ function QuestionInput({
                 {on ? <Icon.check size={13} color="#fff" /> : null}
               </View>
               <Text style={[s.optText, { fontFamily: on ? FONTS.sansSemibold : FONTS.sansMedium }]}>
-                {o}
+                {o.label}
               </Text>
             </Touchable>
           );
@@ -121,7 +131,6 @@ function QuestionInput({
       </View>
     );
   }
-
   if (q.kind === 'yes-no') {
     return (
       <View style={s.yesNoRow}>
@@ -160,8 +169,8 @@ function QuestionInput({
           ))}
         </View>
         <View style={s.ratingLabels}>
-          <Text style={s.ratingLabel}>{q.labelMin}</Text>
-          <Text style={s.ratingLabel}>{q.labelMax}</Text>
+          <Text style={s.ratingLabel}>{q.labelMin ?? ''}</Text>
+          <Text style={s.ratingLabel}>{q.labelMax ?? ''}</Text>
         </View>
       </View>
     );
@@ -293,7 +302,7 @@ function QuestionInput({
           placeholderTextColor={T.mutedSoft}
           style={[s.textArea, { borderColor: val ? tone.solid : T.line }]}
         />
-        {sv.anonymous ? (
+        {anonymous ? (
           <View style={s.anonRow}>
             <Icon.shield size={12} color={T.mutedSoft} />
             <Text style={s.anonText}>Submitted anonymously.</Text>
@@ -307,84 +316,81 @@ function QuestionInput({
 }
 
 export function LiveSurveyScreen(): JSX.Element {
-  const navigation = useNavigation();
+  const navigation = useNavigation<NativeStackNavigationProp<LiveSurveyStackParamList>>();
   const insets = useSafeAreaInsets();
   const route = useRoute<RouteProp<LiveSurveyStackParamList, 'LiveSurveyHome'>>();
-  const entry: SurveyEntry = route.params?.entry ?? 'known';
+  const uid = useAppSelector(selectAuthProfile)?.user_id ?? 0;
 
-  const [phase, setPhase] = useState<SurveyPhase>(entry === 'cold' ? 'code' : 'lobby');
   const [code, setCode] = useState('');
-  const [qIdx, setQIdx] = useState(0);
-  const [answers, setAnswers] = useState<Record<string, SurveyAnswer>>({});
-  const [draft, setDraft] = useState<SurveyAnswer>(null);
-  const [locked, setLocked] = useState(false);
-  const [timeLeft, setTimeLeft] = useState(sv.questions[0]?.seconds ?? 0);
-  const [transitioning, setTransitioning] = useState(false);
+  // A rejected code (unknown, already completed, not enrolled…) is shown under the input.
+  const [codeError, setCodeError] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [session, setSession] = useState<JoinedSurvey | null>(null);
+  const live = useLiveSurvey(session, uid);
 
-  // `noUncheckedIndexedAccess` makes indexed reads `… | undefined`; qIdx is always
-  // in range, but everything below narrows/guards `q` so TS is satisfied.
-  const q = sv.questions[qIdx];
-  const showResults = sv.revealResults && !q?.hideResults;
-  const last = qIdx + 1 >= sv.questions.length;
-  const canSubmit =
-    draft != null &&
-    !(Array.isArray(draft) && draft.length === 0) &&
-    !(typeof draft === 'string' && !draft.trim());
-
-  const onBack = (): void => navigation.goBack();
-
-  // Lobby auto-advances to the first question, exactly like the prototype.
-  useEffect(() => {
-    if (phase !== 'lobby') return;
-    const t = setTimeout(() => {
-      setPhase('live');
-      setTimeLeft(sv.questions[0]?.seconds ?? 0);
-    }, 1700);
-    return () => clearTimeout(t);
-  }, [phase]);
-
-  // Per-question countdown: tick down each second; at 0 lock the answer and either
-  // finish (last) or start the "moving on" transition.
-  useEffect(() => {
-    if (phase !== 'live' || transitioning || !q) return;
-    if (timeLeft <= 0) {
-      setAnswers((a) => (q.id in a ? a : { ...a, [q.id]: draft }));
-      if (last) {
-        showToast('Survey complete · +30 XP');
-        setPhase('done');
-      } else {
-        setTransitioning(true);
-      }
+  const join = async (raw: string): Promise<void> => {
+    const value = parseCode(raw);
+    if (!value || !ensureOnline()) return;
+    setCodeError(null);
+    if (!uid) {
+      setCodeError("Couldn't join the session. Please try again.");
       return;
     }
-    const t = setTimeout(() => setTimeLeft((prev) => prev - 1), 1000);
-    return () => clearTimeout(t);
-    // q/draft/last/showToast are read from the current render; deps mirror the prototype.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, transitioning, timeLeft]);
+    showLoader('Joining…');
+    try {
+      const d = await liveSurveyApi.validateCode(value);
+      setSession({
+        surveyId: d.survey_id,
+        code: String(d.code),
+        sid: sessionId(d.survey_id, d.code),
+        name: d.name,
+        faculty: d.faculty_name,
+        anonymous: d.anonymous,
+        reveal: d.reveal_results,
+        studentName: d.student_name,
+        rollNumber: d.student_rollnumber,
+      });
+    } catch (e) {
+      setCodeError(surveyErrorMessage(e, "Couldn't join the session. Please try again."));
+    } finally {
+      hideLoader();
+    }
+  };
 
-  // Brief "faculty is moving on…" interstitial, then advance to the next question.
+  // Opened with a session's code (QR deep link / a card carrying it) → join it once.
+  const autoCode = route.params?.code;
+  const autoJoinedRef = useRef(false);
   useEffect(() => {
-    if (!transitioning) return;
-    const t = setTimeout(() => {
-      setQIdx((i) => i + 1);
-      setDraft(null);
-      setLocked(false);
-      setTimeLeft(sv.questions[qIdx + 1]?.seconds ?? 0);
-      setTransitioning(false);
-    }, 1500);
-    return () => clearTimeout(t);
+    if (!autoCode || autoJoinedRef.current) return;
+    autoJoinedRef.current = true;
+    setCode(parseCode(autoCode));
+    void join(autoCode);
+    // join is re-created each render but guarded by the ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [transitioning]);
+  }, [autoCode]);
 
-  const submit = (): void => {
-    if (!q) return;
-    setAnswers((a) => ({ ...a, [q.id]: draft }));
-    setLocked(true);
+  const phase = session ? live.phase : 'code';
+
+  // The faculty ended the session → the final results replace the live screen, so
+  // Back from the results returns to wherever the student came from.
+  useEffect(() => {
+    if (!session || phase !== 'done') return;
+    navigation.replace('LiveSurveyResult', {
+      surveyId: session.surveyId,
+      name: session.name,
+      faculty: session.faculty,
+      anonymous: live.anonymous,
+      sid: session.sid,
+    });
+  }, [session, phase, navigation, live.anonymous]);
+
+  const onBack = (): void => {
+    if (session && phase !== 'done') liveSurveyApi.updateSeenStatus(session.surveyId);
+    navigation.goBack();
   };
 
   // ── Join by code / QR ──
-  if (phase === 'code') {
+  if (!session) {
     return (
       <View style={s.root}>
         <PhaseGradient from={tone.soft} stopAt={0.4} />
@@ -416,7 +422,7 @@ export function LiveSurveyScreen(): JSX.Element {
               type the code they show. You&apos;ll see the survey the moment you&apos;re in.
             </Text>
             <Touchable
-              onPress={() => setPhase('lobby')}
+              onPress={() => setScanning(true)}
               accessibilityLabel="Scan QR"
               style={s.qrCard}
             >
@@ -447,42 +453,71 @@ export function LiveSurveyScreen(): JSX.Element {
             </View>
             <TextInput
               value={code}
-              onChangeText={(t) => setCode(t.toUpperCase())}
+              // Join codes are numeric only — strip anything else (pasted text, a
+              // hardware keyboard) rather than letting the server reject it.
+              onChangeText={(t) => {
+                setCode(t.replace(/\D/g, ''));
+                setCodeError(null);
+              }}
               maxLength={8}
               placeholder="ENTER CODE"
               placeholderTextColor={T.mutedSoft}
-              autoCapitalize="characters"
-              style={[s.codeInput, { borderColor: code ? tone.solid : T.line }]}
+              autoCorrect={false}
+              keyboardType="number-pad"
+              style={[
+                s.codeInput,
+                { borderColor: codeError ? ST.danger : code ? tone.solid : T.line },
+              ]}
             />
-            <Text style={s.codeHint}>
-              Codes look like <Text style={s.codeHintMono}>XX-0000</Text>
-            </Text>
+            {codeError ? (
+              <Text style={s.codeError} accessibilityLiveRegion="polite">
+                {codeError}
+              </Text>
+            ) : (
+              <Text style={s.codeHint}>
+                Codes look like <Text style={s.codeHintMono}>XX-0000</Text>
+              </Text>
+            )}
             <PrimaryButton
               label="Join"
               tone={tone}
               trailingArrow
               disabled={code.trim().length < 4}
-              onPress={() => setPhase('lobby')}
+              onPress={() => void join(code)}
               style={s.joinBtn}
             />
           </View>
         </KeyboardAwareScrollView>
+
+        {scanning ? (
+          <QrScanner
+            onScanned={(value) => {
+              setScanning(false);
+              void join(value);
+            }}
+            onClose={() => setScanning(false)}
+          />
+        ) : null}
       </View>
     );
   }
 
+  const faculty = session.faculty;
+  const anonymous = live.anonymous;
+  const total = live.questions.length;
+  const q = live.current;
+  const last = live.qIdx + 1 >= total;
+  // Time is up on the last question → the prototype's done screen, until the faculty
+  // re-opens it or ends the session.
+  const lastExpired = phase === 'live' && live.clock === 'expired' && last;
+
   // ── Lobby ──
   if (phase === 'lobby') {
-    const lastName = sv.faculty.split(' ').slice(-1)[0];
+    const lastName = faculty.split(' ').slice(-1)[0];
     return (
       <View style={s.root}>
         <PhaseGradient from={tone.soft} stopAt={0.45} />
-        <PageHeader
-          title="Live survey"
-          subtitle={sv.course}
-          onBack={onBack}
-          topInset={insets.top}
-        />
+        <PageHeader title="Live survey" onBack={onBack} topInset={insets.top} />
         <View style={s.centerBody}>
           <View style={s.lobbyBadgeWrap}>
             <PulseRing color={`${tone.solid}22`} size={84} />
@@ -492,16 +527,18 @@ export function LiveSurveyScreen(): JSX.Element {
           </View>
           <Text style={s.bigSerif24}>You&apos;re in!</Text>
           <Text style={s.centerMuted}>
-            {sv.title} · started by {sv.faculty}. It&apos;ll begin the moment {lastName} starts.
+            {session.name} · started by {faculty}. It&apos;ll begin the moment {lastName} starts.
           </Text>
           <View style={s.chipRow}>
-            <Chip
-              icon={<Icon.docs size={12} color={tone.solid} />}
-              label={`${sv.questions.length} questions`}
-              color={tone.ink}
-              bg={tone.soft}
-            />
-            {sv.anonymous ? (
+            {total > 0 ? (
+              <Chip
+                icon={<Icon.docs size={12} color={tone.solid} />}
+                label={`${total} questions`}
+                color={tone.ink}
+                bg={tone.soft}
+              />
+            ) : null}
+            {anonymous ? (
               <Chip
                 icon={<Icon.shield size={12} color={TEAL.solid} />}
                 label="Anonymous"
@@ -511,7 +548,7 @@ export function LiveSurveyScreen(): JSX.Element {
             ) : null}
             <Chip
               icon={<Icon.users size={12} color={T.mutedSoft} />}
-              label={`${sv.joined} joined`}
+              label={`${live.joined} joined`}
               color={T.muted}
               bg={T.surfaceAlt}
             />
@@ -520,32 +557,30 @@ export function LiveSurveyScreen(): JSX.Element {
             <Blink style={[s.waitingDot, { backgroundColor: tone.solid }]}>
               <View />
             </Blink>
-            <Text style={s.waitingText}>Waiting for {sv.faculty} to start…</Text>
+            <Text style={s.waitingText}>Waiting for {faculty} to start…</Text>
           </View>
         </View>
       </View>
     );
   }
 
-  // ── Done ──
-  if (phase === 'done') {
+  // Ended — the results screen is replacing this one.
+  if (phase === 'done') return <View style={s.root} />;
+
+  // ── Done (time is up on the last question; the faculty hasn't ended yet) ──
+  if (lastExpired || !q) {
     return (
       <View style={s.root}>
         <PhaseGradient from={TEAL.soft} stopAt={0.45} />
-        <PageHeader
-          title="Live survey"
-          subtitle={sv.course}
-          onBack={onBack}
-          topInset={insets.top}
-        />
+        <PageHeader title="Live survey" onBack={onBack} topInset={insets.top} />
         <View style={s.centerBody}>
           <View style={s.doneBadge}>
             <Icon.check size={38} color={ST.success} />
           </View>
           <Text style={s.bigSerif26}>All done — thank you!</Text>
           <Text style={s.centerMuted}>
-            Your responses are in{sv.anonymous ? ' anonymously' : ''}. {sv.faculty} can see the
-            class results live.
+            Your responses are in{anonymous ? ' anonymously' : ''}. {faculty} can see the class
+            results live.
           </Text>
           <PrimaryButton
             label="Back to dashboard"
@@ -561,17 +596,25 @@ export function LiveSurveyScreen(): JSX.Element {
   }
 
   // ── Live ──
-  if (!q) return <View style={s.root} />;
-  const urgent = timeLeft <= 5;
+  const qIdx = live.qIdx;
+  const timeLeft = live.timeLeft;
+  const urgent = live.clock === 'open' && timeLeft <= 5;
+  const showResults = live.reveal === 'on-submit';
+  const canSubmit = hasAnswer(live.draft) && !live.submitting;
+  // Between questions: the next one isn't open yet (or its pre-roll is running), or
+  // time ran out here and the faculty hasn't moved on.
+  const waiting = live.clock === 'pending' || live.clock === 'preroll';
+  const transitioning = waiting || live.clock === 'expired';
+  const comingUp = waiting ? qIdx + 1 : qIdx + 2;
   return (
     <View style={s.root}>
       <PageHeader
-        title={sv.title}
-        subtitle={`${sv.faculty} · ${sv.course}`}
+        title={session.name}
+        subtitle={faculty}
         onBack={onBack}
         topInset={insets.top}
         action={
-          sv.anonymous ? (
+          anonymous ? (
             <View style={[s.anonChip, { backgroundColor: TEAL.soft }]}>
               <Icon.shield size={12} color={TEAL.solid} />
               <Text style={[s.anonChipText, { color: TEAL.ink }]}>Anonymous</Text>
@@ -588,7 +631,7 @@ export function LiveSurveyScreen(): JSX.Element {
               <View />
             </Blink>
             <Text style={s.liveTagText}>
-              LIVE · Question {qIdx + 1} of {sv.questions.length}
+              LIVE · Question {qIdx + 1} of {total}
             </Text>
           </View>
           <View
@@ -607,9 +650,9 @@ export function LiveSurveyScreen(): JSX.Element {
           </View>
         </View>
         <View style={s.segRow}>
-          {sv.questions.map((_, i) => (
+          {live.questions.map((item, i) => (
             <View
-              key={i}
+              key={item.id}
               style={[
                 s.seg,
                 {
@@ -630,9 +673,9 @@ export function LiveSurveyScreen(): JSX.Element {
               <Icon.arrowRight size={22} color="#fff" />
             </GradientBadge>
           </View>
-          <Text style={s.transTitle}>{sv.faculty} is moving on…</Text>
+          <Text style={s.transTitle}>{faculty} is moving on…</Text>
           <Text style={s.transSub}>
-            Question {qIdx + 2} of {sv.questions.length} coming up
+            Question {comingUp} of {total} coming up
           </Text>
         </View>
       ) : (
@@ -644,15 +687,20 @@ export function LiveSurveyScreen(): JSX.Element {
         >
           <Text style={s.prompt}>{q.prompt}</Text>
 
-          {!locked ? (
+          {!live.locked ? (
             <>
-              <QuestionInput q={q} draft={draft} setDraft={setDraft} />
+              <QuestionInput
+                q={q}
+                draft={live.draft}
+                setDraft={live.setDraft}
+                anonymous={anonymous}
+              />
               <PrimaryButton
                 label="Submit answer"
                 tone={tone}
                 trailingArrow
                 disabled={!canSubmit}
-                onPress={submit}
+                onPress={() => void live.submit()}
                 height={48}
                 style={s.submitBtn}
               />
@@ -664,7 +712,7 @@ export function LiveSurveyScreen(): JSX.Element {
                 <Icon.check size={14} color={ST.success} />
                 <Text style={s.lockedPillText}>Answer locked in</Text>
               </View>
-              {showResults ? (
+              {showResults && live.tally ? (
                 <View style={s.resultsCard}>
                   <View style={s.resultsHead}>
                     <Blink style={[s.resultsHeadDot, { backgroundColor: ST.danger }]}>
@@ -672,7 +720,7 @@ export function LiveSurveyScreen(): JSX.Element {
                     </Blink>
                     <Text style={s.resultsHeadText}>CLASS RESULTS · LIVE</Text>
                   </View>
-                  <SurveyResult q={q} mine={answers[q.id] ?? null} tone={tone} />
+                  <SurveyResult q={q} mine={live.mine} tone={tone} tally={live.tally} />
                 </View>
               ) : (
                 <View style={s.hiddenCard}>
@@ -681,7 +729,7 @@ export function LiveSurveyScreen(): JSX.Element {
                   </View>
                   <Text style={s.hiddenTitle}>Results are hidden for this one</Text>
                   <Text style={s.hiddenBody}>
-                    {sv.faculty} will share the responses with the class. Your answer was still
+                    {faculty} will share the responses with the class. Your answer was still
                     counted.
                   </Text>
                 </View>
@@ -691,8 +739,8 @@ export function LiveSurveyScreen(): JSX.Element {
                   <View />
                 </Blink>
                 <Text style={s.nextText}>
-                  {last ? 'Wrapping up' : 'Next question'} in {mmss(timeLeft)} · {sv.faculty} sets
-                  the pace
+                  {last ? 'Wrapping up' : 'Next question'} in {mmss(timeLeft)} · {faculty} sets the
+                  pace
                 </Text>
               </View>
             </View>
@@ -785,6 +833,15 @@ const s = StyleSheet.create({
   },
   codeHint: { fontFamily: FONTS.sans, fontSize: 11, color: T.mutedSoft, marginTop: 8 },
   codeHintMono: { fontFamily: FONTS.mono },
+  codeError: {
+    fontFamily: FONTS.sans,
+    fontSize: 11,
+    lineHeight: 16,
+    color: ST.danger,
+    marginTop: 8,
+    maxWidth: 260,
+    textAlign: 'center',
+  },
   joinBtn: { width: 260, marginTop: 20 },
 
   // Lobby

@@ -9,9 +9,10 @@ import { useState } from 'react';
 
 import { Touchable } from '@core/components';
 
+import { hasAnswer } from './answers';
 import { Icon } from './Icons';
-import { SV_EMOJI, SV_LIKERT } from './data/liveSurvey';
-import type { SurveyAnswer, SurveyQuestion, SurveyWord } from './types';
+import { SV_EMOJI, SV_LIKERT } from './scales';
+import type { SurveyAnswer, SurveyQuestion, SurveyTally, SurveyWord } from './types';
 import { FONTS, ORANGE, ST, T, TEAL, type Tone, inkOn } from './theme';
 
 // ── PageHeader (serif title + optional right-hand action, e.g. the "Anonymous" chip) ──
@@ -255,18 +256,23 @@ export function PulseRing({ color, size }: { color: string; size: number }): JSX
   );
 }
 
-// ── Class-results renderer (per question kind), 1:1 with the prototype's SurveyResult ──
+// ── Class-results renderer (per question kind), 1:1 with the prototype's SurveyResult.
+// `tally` is everyone else's answers; this student's own answer (`mine`) is added
+// back here, exactly as the prototype adds its +1. ──
 export function SurveyResult({
   q,
   mine,
   tone,
+  tally,
 }: {
   q: SurveyQuestion;
   mine: SurveyAnswer;
   tone: Tone;
+  tally: SurveyTally;
 }): JSX.Element | null {
-  const dist = q.dist ?? [];
-  const total = dist.reduce((a, b) => a + b, 0) + 1;
+  const dist = tally.dist;
+  // Distinct respondents (not answer rows), so a multi-select doesn't inflate the base.
+  const total = Math.max(1, tally.respondents + (hasAnswer(mine) ? 1 : 0));
   // `noUncheckedIndexedAccess` is on — array reads are `number | undefined`; `at`
   // treats a missing bucket as 0.
   const at = (arr: number[], i: number): number => arr[i] ?? 0;
@@ -294,9 +300,9 @@ export function SurveyResult({
   if (q.kind === 'mcq-single' || q.kind === 'mcq-multi') {
     return (
       <View>
-        {(q.options ?? []).map((o, i) => {
+        {q.options.map((o, i) => {
           const sel = Array.isArray(mine) ? mine.includes(i) : mine === i;
-          return row(o, at(dist, i) + (sel ? 1 : 0), sel, i);
+          return row(o.label, at(dist, i) + (sel ? 1 : 0), sel, o.id);
         })}
       </View>
     );
@@ -319,7 +325,7 @@ export function SurveyResult({
   }
 
   if (q.kind === 'rating-5') {
-    const d = dist.map((x, i) => x + (mine === i + 1 ? 1 : 0));
+    const d = [0, 1, 2, 3, 4].map((i) => at(dist, i) + (mine === i + 1 ? 1 : 0));
     const sum = d.reduce((a, b) => a + b, 0) || 1;
     const avg = (d.reduce((a, b, i) => a + b * (i + 1), 0) / sum).toFixed(1);
     return (
@@ -359,7 +365,7 @@ export function SurveyResult({
   }
 
   if (q.kind === 'nps') {
-    const d = dist.map((x, i) => x + (mine === i ? 1 : 0));
+    const d = Array.from({ length: 11 }, (_, i) => at(dist, i) + (mine === i ? 1 : 0));
     const sum = d.reduce((a, b) => a + b, 0) || 1;
     const det = d.slice(0, 7).reduce((a, b) => a + b, 0);
     const pas = at(d, 7) + at(d, 8);
@@ -386,11 +392,11 @@ export function SurveyResult({
   }
 
   if (q.kind === 'word-cloud') {
-    const words: SurveyWord[] = (q.words ?? []).map((w) => ({ ...w }));
+    const words: SurveyWord[] = tally.words.map((w) => ({ ...w }));
     if (typeof mine === 'string' && mine.trim()) {
-      const ex = words.find((w) => w.t.toLowerCase() === mine.toLowerCase());
+      const ex = words.find((w) => w.t.toLowerCase() === mine.trim().toLowerCase());
       if (ex) ex.n += 1;
-      else words.push({ t: mine, n: 1, you: true });
+      else words.push({ t: mine.trim(), n: 1, you: true });
     }
     const max = Math.max(...words.map((w) => w.n), 1);
     return (
@@ -415,7 +421,7 @@ export function SurveyResult({
   if (q.kind === 'short-text') {
     const items = [
       ...(typeof mine === 'string' && mine.trim() ? [{ t: mine, you: true }] : []),
-      ...(q.samples ?? []).map((t) => ({ t, you: false })),
+      ...tally.samples.map((t) => ({ t, you: false })),
     ];
     return (
       <View style={styles.textList}>
