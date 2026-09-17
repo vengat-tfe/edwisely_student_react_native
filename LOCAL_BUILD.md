@@ -1,5 +1,9 @@
 # LOCAL BUILD GUIDE (Android) — clone → run → release
 
+> 📄 Building a **specific brand** for release via **Android Studio / Xcode** (incl.
+> setting `production` environment)? Use the dedicated runbook
+> [`NEW_BRAND_BUILD.md`](NEW_BRAND_BUILD.md). This file is the CLI/`gradlew` reference.
+
 Follow this top-to-bottom on a **new machine**. Commands are PowerShell (Windows).
 For macOS/Linux, swap `$env:APP_BRAND="x"; cmd` → `APP_BRAND=x cmd` and `.\gradlew`
 → `./gradlew`. iOS release requires a Mac + Xcode (not covered here).

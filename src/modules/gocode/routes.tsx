@@ -21,7 +21,7 @@ const Stack = createNativeStackNavigator<GoCodeStackParamList>();
 
 export const GoCodeNavigator = (): JSX.Element => (
   // No native header — every screen draws its own hero/PageHeader.
-  <Stack.Navigator screenOptions={{ headerShown: false }}>
+  <Stack.Navigator screenOptions={{ headerShown: false, gestureEnabled: false }}>
     <Stack.Screen name="GoCodeHome" component={GoCodeHomeScreen} />
     <Stack.Screen name="GoCodeExplore" component={GoCodeExploreScreen} />
     <Stack.Screen name="TrackDetail" component={TrackDetailScreen} />

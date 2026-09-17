@@ -13,8 +13,10 @@ import {
   adaptFaculties,
   adaptListItem,
   adaptNominationMentor,
+  adaptNominations,
   adaptPendingInvite,
   adaptPoolItem,
+  adaptRejectedInvites,
   adaptStudents,
 } from '../data/adapters';
 import { isGroupP, mentorMode, prDerive } from '../data/projects';
@@ -22,6 +24,12 @@ import { projectsApi } from '../services/projectsApi';
 import type { Classmate, FacultyDir, Mentor, MentorPoolItem, Project, ProjFile } from '../types';
 
 const ROOT = ['projects'] as const;
+
+/** ISS_001: how often an OPEN group project re-polls get_project_details (+ get_invitations)
+ *  so a mentor claim / invite response by another member shows up for everyone within one
+ *  tick. Individual projects never change out from under the student, so they don't poll.
+ *  Tune here — 15s balances "near-immediate" against API load. */
+const GROUP_POLL_MS = 15_000;
 export const projectKeys = {
   root: ROOT,
   list: [...ROOT, 'list'] as const,
@@ -69,6 +77,17 @@ export const useProjectDetail = (id: string | null) => {
     // serving the 30s-fresh global cache — detail should reflect the latest state.
     staleTime: 0,
     refetchOnMount: 'always',
+    // ISS_001: while a GROUP project is open, poll in the background so a mentor claim /
+    // invite response made by ANOTHER member is reflected for everyone within one tick
+    // (there's no realtime channel for projects). The queryFn already fetches both
+    // get_project_details AND get_invitations, so one interval refreshes both. Gated to
+    // group projects; returns false (no polling) for individual ones. Polling pauses
+    // automatically when the screen unmounts or the app is backgrounded
+    // (refetchIntervalInBackground is left at its default false).
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      return data && isGroupP(data) ? GROUP_POLL_MS : false;
+    },
     queryFn: async (): Promise<Project> => {
       const pid = id as string;
       const [raw, inv] = await Promise.all([
@@ -79,12 +98,17 @@ export const useProjectDetail = (id: string | null) => {
         throw new ApiError({ kind: 'notFound', status: 404, messageKey: 'errors.notFound' });
       const p = adaptDetails(raw, uid);
       p.pendingInvite = adaptPendingInvite(inv.received);
-      // get_nominations is the mentor source ONLY for individual Student-Sourced projects.
-      // Fetch it lazily (after details reveal mentoring_type) so it never fires for
-      // Pool-and-Limits / faculty-mapped projects — where it 400s and the result is unused.
-      if (!isGroupP(p) && mentorMode(p) === 'student-sourced' && !p.soloMentor) {
+      p.rejectedInvites = adaptRejectedInvites(inv.sent);
+      // For an INDIVIDUAL Student-Sourced project the nomination history + current mentor
+      // come from get_nominations (a group's arrive inline on group.mentor_nominations, so
+      // no extra call there). Fetch lazily — after details reveal mentoring_type — so it
+      // never fires for Pool-and-Limits / faculty-mapped projects (where it 400s / is unused).
+      if (!isGroupP(p) && mentorMode(p) === 'student-sourced') {
         const noms = await projectsApi.nominations(pid).catch(() => []);
-        p.soloMentor = adaptNominationMentor(noms);
+        p.mentorNominations = adaptNominations(noms);
+        // solo_mentor (approved) already came from get_project_details; only derive the
+        // current mentor from nominations when it didn't (a still-pending request).
+        if (!p.soloMentor) p.soloMentor = adaptNominationMentor(noms);
       }
       return p;
     },
@@ -104,7 +128,12 @@ export const useMentorPool = (id: string | null, enabled: boolean) =>
     queryKey: id ? projectKeys.pool(id) : [...ROOT, 'pool', 'none'],
     enabled: !!id && enabled,
     queryFn: async (): Promise<MentorPoolItem[]> =>
-      (await projectsApi.mentorPool(id as string)).mentors.map(adaptPoolItem),
+      (await projectsApi.mentorPool(id as string)).mentors
+        .map(adaptPoolItem)
+        // Hide mentors with no configured slots (0/0) — they can't be claimed and only
+        // read as broken to the student (ISS_008). If none remain, the pool tab shows its
+        // empty state.
+        .filter((m) => m.capacity > 0),
   });
 
 /** Mutations for the open project. Each invalidates ONLY the queries it actually

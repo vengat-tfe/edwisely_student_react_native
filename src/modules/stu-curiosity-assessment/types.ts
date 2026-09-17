@@ -1,0 +1,236 @@
+// Curiosity Assessment data model + navigation params. The student always
+// enters via Activity Wall (feature_id 44) directly at `Intro` with a real
+// assessment id — there's no local inbox/list, so every type here is the
+// real API's contract, not a fake fixture's.
+
+/** Raw response from the real `GET /getCuriosityAttempt?mode=preview` endpoint
+ *  (FRONTEND_HANDOFF_FINAL.md §2.1) — the student API's Intro/preview call. */
+export interface CuriosityAttemptPreview {
+  id: number;
+  name: string;
+  description: string;
+  question_count: number;
+  timelimit: number;
+  status: string;
+}
+
+/** One already-scored question returned by `mode=live` on refresh — no
+ *  `nudge`/`stronger` here (coaching is results-only). */
+export interface CuriosityLiveCard {
+  question_number: number;
+  question_text: string;
+  relevance_score: number;
+  depth_score: number;
+  blooms_score: number;
+  score: number;
+  verdict: string;
+}
+
+/** Raw response from the real `GET /getCuriosityAttempt?mode=live` endpoint
+ *  (FRONTEND_HANDOFF_FINAL.md §2.1) — anchors the timer and enters the attempt. */
+export interface CuriosityAttemptLive {
+  id: number;
+  name: string;
+  description: string;
+  question_count: number;
+  timelimit: number;
+  questions_submitted: number;
+  seconds_remaining: number;
+  reading_url: string;
+  reading_text: string;
+  cards: CuriosityLiveCard[];
+}
+
+/** Raw response from the real `POST /gradeCuriosityQuestion` endpoint
+ *  (FRONTEND_HANDOFF_FINAL.md §2.2) — one question, synchronously AI-scored.
+ *  No `nudge`/`stronger` here (coaching is results-only). */
+export interface CuriosityGradedQuestion extends CuriosityLiveCard {
+  blooms_label: string;
+}
+
+/** `reason` for the real `POST /submitCuriosity` endpoint — `flag` is a
+ *  proctoring auto-submit (not used by this screen yet). */
+export type CuriositySubmitReason = 'button' | 'timer' | 'flag';
+
+/** Raw response from the real `POST /submitCuriosity` endpoint
+ *  (FRONTEND_HANDOFF_FINAL.md §2.3) — `already` is set instead of
+ *  `questions_submitted` on a repeat/idempotent submit. */
+export interface CuriositySubmitResult {
+  questions_submitted?: number;
+  already?: boolean;
+}
+
+/** One scored question, returned per-ask and reused (with coaching fields) in results. */
+export interface CuriosityQuestionResult {
+  id: number;
+  text: string;
+  score: number;
+  /** True for the single highest-scoring question in the attempt. */
+  top?: boolean;
+  verdict: string;
+  relevance: number;
+  depth: number;
+  /** Bloom's taxonomy level, 1-6. */
+  bloom: number;
+  /** Coaching hint for the next question — shown only in Results. `null`
+   *  until the worker's end-pass has generated it. */
+  nudge: string | null;
+  /** A stronger rewrite of this question — shown only in Results. `null`
+   *  until the worker's end-pass has generated it. */
+  stronger: string | null;
+  /** Topic tag — results-only, and only once the worker's end-pass has tagged
+   *  the question (absent/blank until then). */
+  topicName?: string;
+  /** This question's rank among the whole class's questions (`class_rank`). */
+  classRank?: number;
+}
+
+export type CuriosityAttemptReason = 'time' | 'ended' | 'questions';
+
+// Observed values include GTopic/GSubTopic/GGrandTopic (and possibly more) —
+// not a closed set, so keep this a plain string rather than a strict union.
+export type CuriosityTopicType = string;
+
+interface CuriosityTopicRef {
+  topic_id: number;
+  topic_type: CuriosityTopicType;
+  topic_name: string;
+}
+
+/** A topic compared between this student and the class, e.g. the results
+ *  head's `strongest_topic` / `needs_work_topic` highlight. */
+export interface CuriosityTopicDelta extends CuriosityTopicRef {
+  my_avg: number;
+  class_avg: number;
+  delta: number;
+}
+
+export interface CuriosityTopicBestQuestion {
+  question_id: number;
+  topic_name: string | null;
+  score: number;
+  text: string;
+  class_rank: number;
+}
+
+/** One topic this student explored, with a class comparison — the
+ *  `topic_analytics.topics[]` rows on `GET /getCuriosityResults`. `class_avg_composite`/
+ *  `delta_vs_class` can be `null` when the class doesn't have enough data yet
+ *  (seen on `me.class_avg_composite` in real responses — guard the same way here). */
+export interface CuriosityTopicStat extends CuriosityTopicRef {
+  explored: boolean;
+  my_questions_count: number;
+  my_avg_composite: number;
+  my_avg_relevance: number;
+  my_avg_depth: number;
+  my_highest_bloom: number;
+  class_avg_composite: number | null;
+  delta_vs_class: number | null;
+  my_best_question: { question_id: number; score: number; text: string } | null;
+}
+
+/** A topic this student never asked about. The id/type/name triple is the only
+ *  part the API doc guarantees — `class_asked_count`/`class_avg` are optional
+ *  extras the prototype shows but aren't in the documented schema; guard for
+ *  their absence rather than assuming the backend always sends them. */
+export interface CuriosityUnexploredTopic extends CuriosityTopicRef {
+  class_asked_count?: number;
+  class_avg?: number | null;
+}
+
+/** Self-view topic analytics folded into `GET /getCuriosityResults` (own
+ *  questions by topic + class comparison + unexplored topics). `topics` is
+ *  empty until the worker's end-pass tags the questions — same readiness gate
+ *  as `coach_takeaway`/`nudge`/`stronger_rewrite`. */
+export interface CuriosityTopicAnalytics {
+  me: {
+    questions_submitted: number;
+    questions_cap: number;
+    /** `null` when `questions_submitted` is 0 — nothing to average yet. */
+    overall_composite: number | null;
+    /** `null` when the class doesn't have enough submissions yet to average. */
+    class_avg_composite: number | null;
+    topics_explored: number;
+    topics_covered: number;
+  };
+  highlights: {
+    strongest_topic: CuriosityTopicDelta | null;
+    needs_work_topic: CuriosityTopicDelta | null;
+    best_question: CuriosityTopicBestQuestion | null;
+  };
+  topics: CuriosityTopicStat[];
+  unexplored_topics: CuriosityUnexploredTopic[];
+}
+
+/** One scored question WITH coaching, from the real `GET /getCuriosityResults`
+ *  endpoint (FRONTEND_HANDOFF_FINAL.md §2.4) — the only place `nudge` +
+ *  `stronger_rewrite` are returned. `top_question` is unreliable (always 0 in
+ *  practice) — use `best_submission_id` on `CuriosityResults` instead.
+ *  `topic_id`/`topic_type`/`topic_name` arrive together with the coaching
+ *  fields (worker end-pass) — may be absent before that. */
+export interface CuriosityResultQuestion {
+  id: number;
+  question_number: number;
+  question_text: string;
+  relevance_score: number;
+  depth_score: number;
+  blooms_score: number;
+  score: number;
+  verdict: string;
+  /** `null` until the worker's end-pass has generated coaching for this question. */
+  nudge: string | null;
+  /** `null` until the worker's end-pass has generated coaching for this question. */
+  stronger_rewrite: string | null;
+  top_question: number;
+  topic_id?: number;
+  topic_type?: CuriosityTopicType;
+  topic_name?: string;
+  /** This question's rank among the whole class's questions. Sent per-question (not just for
+   *  the best one, which is all `topic_analytics.highlights.best_question` covers); absent/
+   *  `null` until the class has enough submissions to rank against. */
+  class_rank?: number | null;
+}
+
+/** Raw response from the real `GET /getCuriosityResults` endpoint.
+ *  `topic_analytics` is optional/`undefined` until the worker's end-pass runs. */
+export interface CuriosityResults {
+  name: string;
+  description: string;
+  reading_url: string;
+  questions_submitted: number;
+  /** `null` when `questions_submitted` is 0 (e.g. the timer ran out before the
+   *  student answered anything) — there's nothing to average. */
+  relevance_avg: number | null;
+  depth_avg: number | null;
+  blooms_avg: number | null;
+  total_score: number | null;
+  best_submission_id: number | null;
+  /** `null` until the worker's end-pass has generated the session takeaway. */
+  coach_takeaway: string | null;
+  faculty_feedback: string | null;
+  time_elapsed_seconds: number;
+  questions: CuriosityResultQuestion[];
+  topic_analytics?: CuriosityTopicAnalytics;
+}
+
+export type StuCuriosityAssessmentStackParamList = {
+  /** Details + instructions before starting — the module's entry screen,
+   *  always navigated in from Activity Wall with a real assessment id.
+   *  `attempted` mirrors Activity Wall's own `attempted` flag (true once the
+   *  student has entered `mode=live` at least once) — the preview endpoint
+   *  itself has no notion of this, so Activity Wall hands it over directly
+   *  rather than Intro re-deriving it. */
+  Intro: { assessmentId: string; attempted?: boolean };
+  /** The read + ask flow itself. */
+  Assessment: { assessmentId: string };
+  /** Acknowledgement shown right after submitting. */
+  Submitted: {
+    assessmentId: string;
+    asked: number;
+    best: number;
+    timeUsed: number;
+    reason: CuriosityAttemptReason;
+  };
+  /** Scored breakdown + coaching. */
+  Results: { assessmentId: string };
+};

@@ -1,12 +1,12 @@
 // Student Course Page endpoints. These live on a SEPARATE Lambda host (not the
-// default @core/api base), so we bind a scoped, env-aware client with apiFor +
-// pickByEnv (per CONVENTIONS) — same axios instance, so the Bearer token + global
-// error handling still apply. Do NOT add this URL to environments.ts.
+// default @core/api base), so we bind a scoped, env-aware client with apiFor — the stage
+// (test/prod) comes from environments.ts (env.environment.appEnvironment). Same axios instance,
+// so the Bearer token + global error handling still apply. Do NOT add this host to environments.ts.
 //
 // Base: https://gz2jn716ig.execute-api.ap-south-1.amazonaws.com/{env}  (test | prod)
 // Spec: FRONTEND_HANDOFF.md.
 import { apiFor } from '@core/api';
-import { pickByEnv } from '@core/config/env';
+import { env } from '@core/config/env';
 
 import type {
   ApiCourseListItem,
@@ -22,17 +22,17 @@ import type {
 } from '../types';
 
 const LAMBDA = 'https://gz2jn716ig.execute-api.ap-south-1.amazonaws.com';
-const coursePage = apiFor(pickByEnv({ staging: `${LAMBDA}/test`, production: `${LAMBDA}/prod` }));
+const coursePage = apiFor(`${LAMBDA}/${env.environment.appEnvironment}`);
 
 // Dashboard-v2 lambda — hosts GET /getCourses (the "my subjects" list the whole page
 // hangs off). Same host is bound in dashboard/activitywall; each module keeps its own
 // scoped client per CONVENTIONS (no cross-module service imports for a one-liner).
 const DASH = 'https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com';
-const dashApi = apiFor(pickByEnv({ staging: `${DASH}/test`, production: `${DASH}/prod` }));
+const dashApi = apiFor(`${DASH}/${env.environment.appEnvironment}`);
 
 // Concept-summary audio lambda (deck "Listen"). Separate gateway from the course page.
 const AUDIO = 'https://7d22tqyvtf.execute-api.ap-south-1.amazonaws.com';
-const audioApi = apiFor(pickByEnv({ staging: `${AUDIO}/test`, production: `${AUDIO}/prod` }));
+const audioApi = apiFor(`${AUDIO}/${env.environment.appEnvironment}`);
 
 // getCourses `data` arrives as either a bare array or { courses: [...] } — normalize.
 const asCourseArray = (
@@ -43,7 +43,15 @@ const num = (v: unknown, fallback = 0): number =>
   typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 
 const mapCourse = (c: ApiCourseListItem): CourseListItem => {
-  const acct = c.college_account_details?.[0];
+  const accts = c.college_account_details ?? [];
+  const accountIds = [
+    ...new Set(
+      accts.map((a) => a?.college_account_id).filter((id): id is number => typeof id === 'number'),
+    ),
+  ];
+  const facultyNames = [
+    ...new Set(accts.map((a) => a?.faculty_name?.trim()).filter((n): n is string => Boolean(n))),
+  ];
   return {
     csmId: c.college_subject_mapping_id,
     sectionId: c.section_id,
@@ -54,18 +62,25 @@ const mapCourse = (c: ApiCourseListItem): CourseListItem => {
     code: c.subject_code?.trim() || null, // ⚠️ null in live data — never substitute csmId
     unitsCount: num(c.units_count),
     topicsCount: num(c.topics_count),
-    accountId: typeof acct?.college_account_id === 'number' ? acct.college_account_id : null,
-    faculty: acct?.faculty_name?.trim() || null,
+    accountIds,
+    faculty: facultyNames.length ? facultyNames.join(', ') : null,
     completionPct: Math.round(num(c.stats?.course_completion_percentage)),
     participation: Math.round(num(c.stats?.participation)),
     performance: Math.round(num(c.stats?.performance)),
   };
 };
 
-const subjectParams = ({ csmId, sectionId, accountId }: SubjectRef): Record<string, number> => ({
+// college_account_id takes EVERY faculty on the subject, comma-joined — the same shape web sends.
+// With only the first id, the backend still returns subject-level materials but silently drops
+// the unit-level ones uploaded by any other faculty.
+const subjectParams = ({
+  csmId,
+  sectionId,
+  accountIds,
+}: SubjectRef): Record<string, number | string> => ({
   college_subject_mapping_id: csmId,
   section_id: sectionId,
-  ...(accountId ? { college_account_id: accountId } : {}),
+  ...(accountIds.length ? { college_account_id: accountIds.join(',') } : {}),
 });
 
 export const courseApi = {

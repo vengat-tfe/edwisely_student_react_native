@@ -4,7 +4,17 @@
 // topic, leaderboard (preview + paginated full board) and searchable past
 // questions. Coding solve still uses the existing screen (coding API deferred).
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Keyboard,
+  LayoutAnimation,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  UIManager,
+  View,
+} from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import {
   KeyboardAwareScrollView,
@@ -29,6 +39,21 @@ import { MathText, SolutionWebView, stripMath } from '../MathText';
 import { FONTS, gradeColor, ORANGE, PRIMARY, ST, T, TEAL, type Tone } from '../theme';
 import type { ChallengeKind, LeaderRowVM, PastQuestionVM } from '../types';
 import type { ComponentType } from 'react';
+
+// Smooth expand/collapse for the past-question cards — animates the height change BOTH ways so a
+// close is as smooth as an open (the body is conditionally mounted; without this it snaps shut).
+// Mirrors PlannerScreen's helper; the Android guard is a no-op on the New Arch but kept for safety.
+if (Platform.OS === 'android') {
+  UIManager.setLayoutAnimationEnabledExperimental?.(true);
+}
+const animateNext = (): void =>
+  LayoutAnimation.configureNext(
+    LayoutAnimation.create(
+      180,
+      LayoutAnimation.Types.easeInEaseOut,
+      LayoutAnimation.Properties.opacity,
+    ),
+  );
 
 const TOPIC_CAP = 5;
 const HEAT_WEEKS = 4;
@@ -255,11 +280,11 @@ export const ChallengesHubScreen = (): JSX.Element => {
             <View style={styles.heatBody}>
               <View style={styles.heatDayLabels}>
                 {home.heatDayLabels.map((d: string, i: number) => (
-                  // Prototype labels only rows 1/4/7 (indices 0/3/6); the other rows keep an
-                  // empty slot so the column stays aligned 1:1 with the 7 grid rows.
+                  // Label EVERY row — the API now sends a day_label per day (e.g. "Fr"), one per
+                  // grid row (7 rows). Each slot is fixed-height so it stays aligned 1:1 with the grid.
                   // eslint-disable-next-line react/no-array-index-key -- fixed 7 rows; labels can repeat (S/S, T/T)
                   <Text key={i} style={styles.heatDayLabel}>
-                    {i % 3 === 0 ? d : ''}
+                    {d}
                   </Text>
                 ))}
               </View>
@@ -438,6 +463,9 @@ export const ChallengesHubScreen = (): JSX.Element => {
                       // Close the keypad (the past-search input may be focused) so the picker
                       // isn't covered and the KeyboardAwareScrollView doesn't fight the scroll.
                       Keyboard.dismiss();
+                      // Animate the height change so the card collapses smoothly (not an abrupt
+                      // unmount) — and opens consistently.
+                      animateNext();
                       setOpenReview(openReview === p.id ? null : p.id);
                     }}
                     scrollRef={scrollRef}
@@ -540,8 +568,8 @@ const PastRow = ({
   p: PastQuestionVM;
   open: boolean;
   onToggle: () => void;
-  scrollRef: React.RefObject<KeyboardAwareScrollViewRef>;
-  contentRef: React.RefObject<View>;
+  scrollRef: React.RefObject<KeyboardAwareScrollViewRef | null>;
+  contentRef: React.RefObject<View | null>;
 }): JSX.Element => {
   const got = p.solved ? true : p.isCorrect;
   const tone = p.kind === 'coding' ? TEAL : ORANGE;

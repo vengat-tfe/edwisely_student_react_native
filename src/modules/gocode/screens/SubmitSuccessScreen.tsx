@@ -11,14 +11,14 @@ import { EmptyState, Touchable } from '@core/components';
 import { useAppSelector } from '@store/hooks';
 
 import { Celebration } from '../Celebration';
-import { Bar, Chip, Diff, Eyebrow, PrimaryButton, SecHead, cardStyle } from '../components';
+import { Bar, Diff, Eyebrow, PrimaryButton, SecHead, cardStyle } from '../components';
 import { Icon } from '../Icons';
 import { STATUS_ACCEPTED } from '../constants';
 import { useCategoryQuestions } from '../hooks/useGoCode';
 import { selectSubmitResult } from '../store/slice';
-import { FONTS, ST, T, TONE } from '../theme';
+import { FONTS, ST, T } from '../theme';
 import type { GoCodeStackParamList } from '../types';
-import { verdictMeta } from '../utils';
+import { formatMemory, formatRuntime, verdictMeta } from '../utils';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
 type Rt = RouteProp<GoCodeStackParamList, 'SubmitSuccess'>;
@@ -32,29 +32,35 @@ export const SubmitSuccessScreen = (): JSX.Element => {
   const accepted = result?.status_code === STATUS_ACCEPTED && (result?.all_tests_passed ?? false);
   const [celebrate, setCelebrate] = useState(accepted);
 
-  // Next problem = the first UNLOCKED question after the current one by order_index.
-  // Only resolve once the list is loaded AND the current question is in it — never
-  // guess an earlier problem when the list is missing (the cause of #15).
-  const upNext = useMemo(() => {
+  // GC_011 — "Up next" lists EVERY in-progress (status === 0), unlocked question in the
+  // track — not just the single next one — excluding the question just submitted. The
+  // "Next problem" button targets the first of them.
+  const upNextList = useMemo(() => {
     const list = questions.data?.questions ?? [];
-    const cur = list.find((q) => q.question_id === params.questionId);
-    if (!cur) return undefined;
     return list
-      .filter((q) => q.order_index > cur.order_index && q.is_locked !== 1)
-      .sort((a, b) => a.order_index - b.order_index)[0];
+      .filter((q) => q.question_id !== params.questionId && q.status === 0 && q.is_locked !== 1)
+      .sort((a, b) => a.order_index - b.order_index);
+  }, [questions.data, params.questionId]);
+  // ISS_018 — the "Next problem" BUTTON advances to the next UNSOLVED, unlocked question in
+  // track order — not only an in-progress one. The problem after this is often a fresh
+  // "to-do" (status < 0), which upNextList (in-progress only, status === 0) excludes, so the
+  // button used to fall straight back to the track ("redirected to the questions page").
+  // Falls back to the earliest unsolved when this was the last in order; only a fully-solved
+  // track returns to the track. Applies across All / language / By-topic tracks alike.
+  const nextProblem = useMemo(() => {
+    const list = questions.data?.questions ?? [];
+    const currentOrder =
+      list.find((q) => q.question_id === params.questionId)?.order_index ?? -Infinity;
+    const unsolved = list
+      .filter((q) => q.question_id !== params.questionId && q.is_locked !== 1 && q.status <= 0)
+      .sort((a, b) => a.order_index - b.order_index);
+    return unsolved.find((q) => q.order_index > currentOrder) ?? unsolved[0];
   }, [questions.data, params.questionId]);
 
-  // Close / end-of-track returns to the level's problem list, not the GoCode home (#20).
-  // Reset the stack explicitly to [GoCodeHome, TrackDetail] — a plain navigate()
-  // popped past TrackDetail to the home on a deep stack, so set the stack directly.
-  const goToTrack = (): void =>
-    navigation.reset({
-      index: 1,
-      routes: [
-        { name: 'GoCodeHome' },
-        { name: 'TrackDetail', params: { categoryLevelId: params.categoryLevelId } },
-      ],
-    });
+  // GC_021/022 — the submit step resets the stack to [Home, TrackDetail, SubmitSuccess], so
+  // SubmitSuccess always sits directly on the track. A plain goBack() pops to it with the
+  // normal back (left→right) animation — same as 3→2 — instead of a stack-replacing reset.
+  const goToTrack = (): void => navigation.goBack();
 
   if (!result) {
     return (
@@ -143,10 +149,14 @@ export const SubmitSuccessScreen = (): JSX.Element => {
             <View style={{ flex: 1 }}>
               <View style={styles.perfHead}>
                 <Text style={styles.perfLabel}>RUNTIME</Text>
-                <Text style={styles.perfValue}>{result.time_taken}s</Text>
+                {/* Units follow the engine that graded this run (ms/MB on judge0). */}
+                <Text style={styles.perfValue}>{formatRuntime(result)}</Text>
               </View>
+              {/* GC_020 — the bar is a relative indicator (there's no absolute scale from
+                  the judge). Show it EMPTY when nothing executed (e.g. a compile error), so a
+                  0 runtime no longer renders as a partly-filled bar. */}
               <Bar
-                value={Math.min(100, result.time_taken > 0 ? 70 : 90)}
+                value={(result.time_taken ?? 0) > 0 ? 70 : 0}
                 color={ST.success}
                 style={{ marginTop: 6 }}
               />
@@ -154,9 +164,14 @@ export const SubmitSuccessScreen = (): JSX.Element => {
             <View style={{ flex: 1 }}>
               <View style={styles.perfHead}>
                 <Text style={styles.perfLabel}>MEMORY</Text>
-                <Text style={styles.perfValue}>{result.memory}KB</Text>
+                <Text style={styles.perfValue}>{formatMemory(result)}</Text>
               </View>
-              <Bar value={64} color={ST.warning} style={{ marginTop: 6 }} />
+              {/* GC_020 — empty when nothing executed. */}
+              <Bar
+                value={(result.memory ?? 0) > 0 ? 64 : 0}
+                color={ST.warning}
+                style={{ marginTop: 6 }}
+              />
             </View>
           </View>
         </View>
@@ -164,52 +179,38 @@ export const SubmitSuccessScreen = (): JSX.Element => {
         {/* Per-case test list intentionally omitted to match the design (#27) — the
             accepted screen shows the pass count + performance, not each case. */}
 
-        {/* MOCK — no achievements endpoint. */}
-        <View style={cardStyle}>
-          <View style={styles.achHead}>
-            <Eyebrow>Achievement unlocked</Eyebrow>
-            <Chip bg={TONE.soft} color={TONE.ink} mono>
-              NEW
-            </Chip>
-          </View>
-          <View style={styles.achRow}>
-            <View style={styles.achIcon}>
-              <Text style={styles.achEmoji}>🏅</Text>
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.achTitle}>First Acceptance</Text>
-              <Text style={styles.achSub}>Solve a problem on your first submission.</Text>
-            </View>
-          </View>
-        </View>
-
-        {upNext ? (
+        {upNextList.length > 0 ? (
           <View>
             <SecHead label="Up next in this track" />
-            <Touchable
-              accessibilityLabel={upNext.title}
-              onPress={() =>
-                navigation.replace('ProblemDetail', {
-                  categoryLevelId: params.categoryLevelId,
-                  questionId: upNext.question_id,
-                })
-              }
-              style={[cardStyle, styles.upNext]}
-            >
-              <Text style={styles.upIndex}>{String(upNext.order_index).padStart(2, '0')}</Text>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.upTitle}>{upNext.title}</Text>
-                <View style={styles.upMetaRow}>
-                  <Diff d={upNext.difficulty} />
-                  {upNext.topics.slice(0, 1).map((t) => (
-                    <Text key={t} style={styles.upTag}>
-                      {t}
-                    </Text>
-                  ))}
-                </View>
-              </View>
-              <Icon.chevronRight size={16} color={T.mutedSoft} />
-            </Touchable>
+            <View style={{ gap: 10 }}>
+              {upNextList.map((item) => (
+                <Touchable
+                  key={item.question_id}
+                  accessibilityLabel={item.title}
+                  onPress={() =>
+                    navigation.replace('ProblemDetail', {
+                      categoryLevelId: params.categoryLevelId,
+                      questionId: item.question_id,
+                    })
+                  }
+                  style={[cardStyle, styles.upNext]}
+                >
+                  <Text style={styles.upIndex}>{String(item.order_index).padStart(2, '0')}</Text>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.upTitle}>{item.title}</Text>
+                    <View style={styles.upMetaRow}>
+                      <Diff d={item.difficulty} />
+                      {item.topics.slice(0, 1).map((t) => (
+                        <Text key={t} style={styles.upTag}>
+                          {t}
+                        </Text>
+                      ))}
+                    </View>
+                  </View>
+                  <Icon.chevronRight size={16} color={T.mutedSoft} />
+                </Touchable>
+              ))}
+            </View>
           </View>
         ) : null}
       </ScrollView>
@@ -231,10 +232,10 @@ export const SubmitSuccessScreen = (): JSX.Element => {
           label="Next problem"
           rightIcon="arrowRight"
           onPress={() =>
-            upNext
+            nextProblem
               ? navigation.replace('ProblemDetail', {
                   categoryLevelId: params.categoryLevelId,
-                  questionId: upNext.question_id,
+                  questionId: nextProblem.question_id,
                 })
               : goToTrack()
           }
@@ -296,19 +297,6 @@ const styles = StyleSheet.create({
   perfHead: { flexDirection: 'row', justifyContent: 'space-between' },
   perfLabel: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft },
   perfValue: { fontSize: 11, fontFamily: FONTS.mono, color: T.ink },
-  achHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  achRow: { flexDirection: 'row', gap: 12, alignItems: 'center', marginTop: 10 },
-  achIcon: {
-    width: 52,
-    height: 52,
-    borderRadius: 16,
-    backgroundColor: ST.warning,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  achEmoji: { fontSize: 26 },
-  achTitle: { fontFamily: FONTS.serif, fontSize: 15.5, color: T.ink },
-  achSub: { fontSize: 12, color: T.muted, marginTop: 2 },
   upNext: { flexDirection: 'row', gap: 11, alignItems: 'center' },
   upIndex: { fontFamily: FONTS.monoBold, fontSize: 11, color: T.mutedSoft },
   upTitle: { fontFamily: FONTS.serif, fontSize: 15, color: T.ink },

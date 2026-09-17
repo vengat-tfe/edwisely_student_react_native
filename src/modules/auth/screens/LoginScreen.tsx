@@ -15,10 +15,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
 import { appConfig } from '@core/config/appConfig';
+import { AI_BRAND, AI_ENABLED, BRAND_LETTER, BRAND_NAME } from '@core/config/brandStrings';
 import { env } from '@core/config/env';
-import { ensureOnline, secondsUntilIST, showAlert, showToast } from '@core/utils';
+import { ensureOnline, showAlert, showToast } from '@core/utils';
 
 import { Icon } from '../Icons';
+import { stripHtml } from '../RichText';
+import { isLockState, isRateLimitState, waitSeconds } from '../response';
 import { OTP_EXPIRY_SECONDS, OTP_MAX_RESENDS, OTP_RESEND_SECONDS } from '../constants';
 import { useCountdown } from '../hooks/useCountdown';
 import { useKeyboardAwareScroll } from '../hooks/useKeyboardAwareScroll';
@@ -78,11 +81,8 @@ export const LoginScreen = (): JSX.Element => {
   const fakeLogin = useFakeLogin();
 
   const brand = env.flavor.login;
-  // Brand name from flavor; the ".ai" suffix is rendered statically in the UI.
-  // Strip a trailing ".ai" in the flavor value so it never doubles up.
-  const baseName = brand.displayName.replace(/\.ai$/i, '');
-  const appName = baseName.toUpperCase();
-  const logoLetter = baseName.charAt(0).toUpperCase();
+  // Brand lockup is data-driven (@core/config/brandStrings): the ".ai" suffix shows
+  // only when the brand opted in via its display name (AI_ENABLED).
 
   const [mode, setMode] = useState<Mode>('password');
   const [resetCtx, setResetCtx] = useState<ResetCtx | null>(null);
@@ -97,6 +97,13 @@ export const LoginScreen = (): JSX.Element => {
   // Timers are stored as absolute deadlines (epoch ms) and the live seconds are
   // derived from the clock — so they survive app backgrounding / device lock.
   const [lockUntil, setLockUntil] = useState<number | null>(null);
+  // TRUE for a lock with NO timer (state:'locked' with no retry_after/blocked_time — a
+  // permanent "contact support" block). The banner then shows the message with no countdown.
+  const [permanentLock, setPermanentLock] = useState(false);
+  // Server `message` captured when the lock/cooldown is applied — the banner shows THIS
+  // (message-driven) with the live timer appended, not a hardcoded string.
+  const [lockMsg, setLockMsg] = useState('');
+  const [rateMsg, setRateMsg] = useState('');
   const [busy, setBusy] = useState(false);
   // Inline error banner (validation + server errors). Lock shares the same spot.
   const [error, setError] = useState('');
@@ -126,7 +133,8 @@ export const LoginScreen = (): JSX.Element => {
   const otpExpiry = useCountdown(otpExpiryUntil); // code validity countdown
   const rateLeft = useCountdown(rateLimitUntil); // sendOtp rate-limit countdown
 
-  const locked = lockLeft > 0;
+  // Locked = an active countdown OR a timer-less permanent lock.
+  const locked = lockLeft > 0 || permanentLock;
   const rateLimited = rateLeft > 0;
   // Resend stays available once the code has EXPIRED (the user needs a fresh code);
   // the per-session cap only limits impatient resends while a code is still valid.
@@ -145,24 +153,24 @@ export const LoginScreen = (): JSX.Element => {
     if (bannerShown()) bumpShake();
     setError(msg);
   };
-  /** Rate-limited sendOtp → a self-counting "wait Ns" banner that auto-dismisses. */
-  const applyRateLimit = (seconds: number): void => {
+  /** Rate-limited sendOtp → a self-counting "wait Ns" banner (server message + timer). */
+  const applyRateLimit = (seconds: number, message: string): void => {
     if (bannerShown()) bumpShake();
-    setError(''); // the rate-limit banner derives its text from the countdown
+    setError(''); // the rate-limit banner shows rateMsg + the live countdown
+    setRateMsg(message);
     setRateLimitUntil(seconds > 0 ? Date.now() + seconds * 1000 : null);
   };
   /** Start/refresh the lock countdown; shake on a repeat, then re-disable. */
-  const applyLock = (seconds: number): void => {
+  const applyLock = (seconds: number, message: string): void => {
     if (bannerShown()) bumpShake();
+    setLockMsg(message);
     setLockUntil(seconds > 0 ? Date.now() + seconds * 1000 : null);
+    // No timer (e.g. state:'locked' with no retry_after/blocked_time) → a permanent lock:
+    // show the message persistently with no countdown, instead of silently dropping it.
+    setPermanentLock(seconds <= 0);
     setError(''); // lock banner has display priority; drop any stale error
     setDirtySinceLock(false);
   };
-  /** Lock seconds from a blocked envelope, else null. */
-  const lockSecondsFrom = (res: AuthEnvelope): number | null =>
-    res.message === 'Multiple incorrect attempts'
-      ? secondsUntilIST(res.data?.blocked_time ?? '')
-      : null;
   /**
    * A NON-blocked server response proves this identity isn't locked right now, so
    * drop any stale client lock (e.g. a timer carried over from a previously-blocked
@@ -171,6 +179,7 @@ export const LoginScreen = (): JSX.Element => {
    */
   const clearStaleLock = (): void => {
     setLockUntil(null);
+    setPermanentLock(false);
     setDirtySinceLock(false);
   };
   /** Switch sign-in mode and reset the lock-edit guard (avoids cross-mode leak). */
@@ -205,7 +214,7 @@ export const LoginScreen = (): JSX.Element => {
     const { message, data } = res;
     // Any non-lock reply means this identity isn't blocked now → clear a stale timer
     // so the real outcome shows (the lock branch below re-applies a fresh lock).
-    if (message !== 'Multiple incorrect attempts') clearStaleLock();
+    if (!isLockState(data?.state)) clearStaleLock();
     if (data?.next === 'dashboard' && data.token) {
       await establish({
         token: data.token,
@@ -231,15 +240,16 @@ export const LoginScreen = (): JSX.Element => {
       return;
     }
     if (data?.next === 'send_otp' || message === 'New users must log in using OTP only.') {
-      // New user must use OTP first → switch to the OTP sign-in mode.
-      showAlert(message, () => {
+      // New user must use OTP first → switch to the OTP sign-in mode. The global alert
+      // popup (DialogHost) renders plain text only → strip any HTML from the message.
+      showAlert(stripHtml(message), () => {
         setMode('otp');
         setOtpSent(false);
       });
       return;
     }
-    if (message === 'Multiple incorrect attempts') {
-      applyLock(secondsUntilIST(data?.blocked_time ?? ''));
+    if (isLockState(data?.state)) {
+      applyLock(waitSeconds(data), message);
       return; // inline timer; no popup
     }
     // Login Failed / Invalid User Credentials / Contact Customer Support / Missing Details / …
@@ -305,17 +315,17 @@ export const LoginScreen = (): JSX.Element => {
         opType: 1,
         deviceType: otpChannel === 'sms' ? 'mobile' : 'email',
       });
-      // Rate-limited (body status_code 422 with data.retry_after) → show the live
-      // "wait Ns" countdown and stop (no resend yet).
-      if (typeof res.data?.retry_after === 'number') {
-        applyRateLimit(res.data.retry_after);
+      // A blocked response goes through the SAME lock path as login/verify — checked
+      // FIRST because a lock ALSO carries retry_after, so a retry_after-first check
+      // would misread the hard lock as a short cooldown.
+      if (isLockState(res.data?.state)) {
+        applyLock(waitSeconds(res.data), res.message);
         return;
       }
-      // A blocked response must go through the SAME lock path as login/verify —
-      // not a silent showAlert that hides behind the existing lock banner.
-      const lockSecs = lockSecondsFrom(res);
-      if (lockSecs != null) {
-        applyLock(lockSecs);
+      // Rate-limited (state 'rate_limited', or a legacy retry_after with no state) →
+      // the live "wait Ns" countdown (server message + timer), then stop (no resend yet).
+      if (isRateLimitState(res.data)) {
+        applyRateLimit(waitSeconds(res.data), res.message);
         return;
       }
       // The server answered WITHOUT blocking → this identity isn't locked; drop any
@@ -330,7 +340,7 @@ export const LoginScreen = (): JSX.Element => {
         setOtpResendUntil(Date.now() + OTP_RESEND_SECONDS * 1000);
         setOtpExpiryUntil(Date.now() + OTP_EXPIRY_SECONDS * 1000);
         setResends((r) => r + 1);
-        showToast(res.message || 'OTP sent');
+        showToast(stripHtml(res.message) || 'OTP sent'); // toast = plain text (no HTML)
         setTimeout(() => otpRefs.current[0]?.focus(), 50);
       } else {
         showError(res.message);
@@ -380,24 +390,26 @@ export const LoginScreen = (): JSX.Element => {
   // One banner spot for lock + rate-limit + error (priority: lock > rate-limit >
   // error). ShakeBanner re-fires on every shakeNonce bump; the rate-limit text
   // counts down each second and the banner auto-clears when it hits 0.
+  // The lock / cooldown banners are message-driven: the server text (captured into
+  // lockMsg / rateMsg, may contain HTML) with the live countdown appended inline. The
+  // timer is wrapped in <b> so AuthRichText renders it emphasised. A plain `error`
+  // string passes straight through (AuthRichText's <Text> fast path).
   const bannerNode =
     locked || rateLimited || error ? (
       <View style={{ marginBottom: 14 }}>
-        <ShakeBanner nonce={shakeNonce} kind={locked ? 'lock' : 'error'}>
-          {locked ? (
-            <>
-              Sign-in paused — try again in{' '}
-              <Text style={{ fontFamily: FONTS.monoBold }}>{fmt(lockLeft)}</Text>
-            </>
-          ) : rateLimited ? (
-            <>
-              Please wait <Text style={{ fontFamily: FONTS.monoBold }}>{rateLeft}s</Text> before
-              requesting another OTP.
-            </>
-          ) : (
-            error
-          )}
-        </ShakeBanner>
+        <ShakeBanner
+          nonce={shakeNonce}
+          kind={locked ? 'lock' : 'error'}
+          message={
+            locked
+              ? lockLeft > 0
+                ? `${lockMsg || 'Sign-in temporarily blocked.'} — try again in <b>${fmt(lockLeft)}</b>`
+                : lockMsg || 'Your account has been blocked.' // permanent lock: no countdown
+              : rateLimited
+                ? `${rateMsg || 'Please wait before requesting another OTP.'} — try again in <b>${rateLeft}s</b>`
+                : error
+          }
+        />
       </View>
     ) : null;
 
@@ -421,12 +433,13 @@ export const LoginScreen = (): JSX.Element => {
             <HeroBg width={heroSize.w} height={heroSize.h} />
             <View style={styles.heroTopRow}>
               <View style={styles.logoBox}>
-                <Text style={styles.logoLetter}>{logoLetter}</Text>
+                <Text style={styles.logoLetter}>{BRAND_LETTER}</Text>
               </View>
               <View>
                 <Text style={styles.appName}>
-                  {appName}
-                  <Text style={styles.appNameSuffix}>.ai</Text>
+                  {/* AI brands: UPPERCASE base + ".ai" (EDWISELY.ai). Plain brands: natural name (Rmk). */}
+                  {AI_ENABLED ? AI_BRAND : BRAND_NAME}
+                  {AI_ENABLED ? <Text style={styles.appNameSuffix}>.ai</Text> : null}
                 </Text>
                 <Text style={styles.poweredBy}>Powered by Edwisely</Text>
               </View>
@@ -479,7 +492,7 @@ export const LoginScreen = (): JSX.Element => {
 
                 {notice && mode === 'password' ? (
                   <View style={{ marginTop: 14 }}>
-                    <AlertRow kind="success">{notice}</AlertRow>
+                    <AlertRow kind="success" message={notice} />
                   </View>
                 ) : null}
 

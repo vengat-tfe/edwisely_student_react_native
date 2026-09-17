@@ -45,6 +45,8 @@ export const DeadlineChooser = ({
         visible={showPicker}
         mode="date"
         value={new Date()}
+        // SGC-38: a deadline can't be in the past — block earlier days in the picker.
+        minimumDate={new Date()}
         onConfirm={(date) => {
           setShowPicker(false);
           onPick(

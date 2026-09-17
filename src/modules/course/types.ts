@@ -16,6 +16,11 @@ export type CourseStackParamList = {
     csmId: number;
     sectionId: number;
     accountId?: number;
+    /** EVERY faculty account assigned to the subject. A subject taught by several faculty
+     *  keeps each one's materials under their own account, so sending only one id hides the
+     *  others' uploads. Preferred over `accountId`, which stays for callers that only ever
+     *  resolve a single account. */
+    accountIds?: number[];
     name: string;
     code?: string | null;
     faculty?: string;
@@ -27,6 +32,10 @@ export type CourseStackParamList = {
     sectionName?: string;
     unitsCount?: number;
     topicsCount?: number;
+    /** Deep-link (from an ImproveLog `dest: 'course_study'`): land on this tab instead of
+     *  Overview, and — with `focusTopicCode` — open the Study unit holding that topic. */
+    initialTab?: 'overview' | 'study' | 'tasks' | 'practice' | 'grades';
+    focusTopicCode?: string;
   };
 };
 
@@ -62,7 +71,9 @@ export interface CourseListItem {
   code: string | null;
   unitsCount: number;
   topicsCount: number;
-  accountId: number | null;
+  /** All faculty accounts on the subject, in API order (empty when none is assigned). */
+  accountIds: number[];
+  /** Every assigned faculty name, comma-joined — matches the web header. */
   faculty: string | null;
   completionPct: number;
   participation: number;
@@ -164,6 +175,10 @@ export interface CoSlipping {
   action?: {
     dest?: string; // 'remediation'
     label?: string;
+    /** 'resume' when the topic already has an in-progress catch-up track. */
+    mode?: string;
+    /** existing track id to resume (getTrack?track_id=…) — present when mode==='resume'. */
+    remediation_id?: number;
     params?: { csm?: number; topics?: CoTopicRef[] };
   };
 }
@@ -184,6 +199,10 @@ export interface CoSpotlight {
     primary?: {
       dest?: string; // 'improve' → catch-up
       label?: string;
+      /** 'resume' when the improve/remediation topic already has an in-progress track. */
+      mode?: string;
+      /** existing track id to resume (getTrack?track_id=…) — present when mode==='resume'. */
+      remediation_id?: number;
       payload?: { csm?: number; scope_label?: string; topics?: CoTopicRef[] };
     } | null;
     alternates?: unknown[];
@@ -232,11 +251,12 @@ export interface CourseOverview {
   spotlight: CoSpotlight[];
 }
 
-/** The (subject_mapping, section, account) triple every Course-page endpoint needs. */
+/** The (subject_mapping, section, accounts) triple every Course-page endpoint needs. */
 export interface SubjectRef {
   csmId: number;
   sectionId: number;
-  accountId?: number;
+  /** All faculty accounts on the subject; sent comma-joined as `college_account_id`. */
+  accountIds: number[];
 }
 
 /** Overview syllabus mapped for the drawer + syllabus/unit cards. "Topics" in the
@@ -431,6 +451,8 @@ export interface AnAttendance {
   attended: number | null;
   total: number | null;
   weekly_trend: AnAttendanceWeek[];
+  /** false → this course has no attendance tracking; hide the whole attendance block. */
+  available?: boolean;
 }
 
 export type TopicState = 'strong' | 'borderline' | 'weak' | (string & {});
@@ -480,16 +502,22 @@ export interface AnPracticeTrend {
 }
 
 export interface AnTimeWeek {
-  week: string;
+  /** period key (the API key is `label`, e.g. "202628" = ISO year+week) — not
+   *  human-readable; use `display` for anything shown to the student. */
+  label: string;
+  /** human-readable period label for chart ticks, e.g. "13 Jul". */
+  display?: string;
   reading: number;
   practice: number;
   assignments: number;
 }
 export interface AnTimeSpent {
-  weeks: AnTimeWeek[];
-  total_hours: number;
+  /** The API key is `buckets` (NOT `weeks`); each has {label, reading, practice, assignments}. */
+  buckets: AnTimeWeek[];
+  granularity?: string;
+  total_hours?: number;
   /** ['reading','practice','assignments'] — NO "Lectures". */
-  categories: string[];
+  categories?: string[];
 }
 
 export interface AnLbRow {
@@ -560,4 +588,65 @@ export interface CourseAnalytics {
   time_spent: AnTimeSpent;
   leaderboard: AnLeaderboard;
   swoc: AnSwoc;
+}
+
+// ───── Adaptive practice player (studenthackathon.edwisely.com/adaptive/*) ─────
+// The real self-paced practice flow (traced from the web): startTest → getNextQuestion
+// → logResponse (per answer) → endTest → result. On the DEFAULT @core/api base.
+
+/** A topic as startTest expects it (from a recommendation). */
+export interface AdaptiveTopic {
+  topic_id: number;
+  topic_code: string;
+  topic_name: string;
+  /** GGrandTopic | GTopic | GSubTopic — REQUIRED by /adaptive/startTest to resolve
+   *  questions; omitting it makes the backend allocate 0 questions. Resolved from the
+   *  overview syllabus tree (CoTopic.topic_type) by topic_id. */
+  topic_type: string;
+}
+export interface AdaptiveStart {
+  practice_id: number;
+  total_questions: number;
+  started_at?: string;
+}
+export interface AdaptiveOption {
+  option_id: number | string;
+  option_text: string;
+  option_img?: string | null;
+}
+export interface AdaptiveQuestion {
+  question_id: number;
+  question_text: string;
+  question_img?: string | null;
+  options: AdaptiveOption[];
+  blooms_name?: string;
+  difficulty_level?: number;
+  topic_id?: number;
+  solution?: string | null;
+  solution_image?: string | null;
+}
+export interface AdaptiveProgress {
+  answered_count: number;
+  correct_count: number;
+  wrong_count: number;
+  skipped_count: number;
+}
+export interface AdaptiveNext {
+  test_complete: boolean;
+  practice_id: number;
+  question_number: number;
+  total_questions: number;
+  progress: AdaptiveProgress;
+  question: AdaptiveQuestion | null;
+  elapsed_seconds?: number;
+}
+export interface AdaptiveResult {
+  practice_id: number;
+  total_questions: number;
+  correct_questions: number;
+  wrong_questions: number;
+  unattempted_questions: number;
+  performance: number;
+  time_spent: number;
+  end_time?: string;
 }

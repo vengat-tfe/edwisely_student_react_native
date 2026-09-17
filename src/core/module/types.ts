@@ -1,3 +1,4 @@
+import type { NativeStackNavigationOptions } from '@react-navigation/native-stack';
 import type { ComponentType } from 'react';
 import type { Reducer } from '@reduxjs/toolkit';
 
@@ -20,6 +21,7 @@ export type ModuleId =
   | 'outcomes'
   | 'practice-tests'
   | 'attendance'
+  | 'course-registration'
   | 'planner'
   | 'timetable'
   | 'around'
@@ -36,6 +38,11 @@ export interface ModuleNavEntry {
   navigator: ComponentType;
   /** Requires an authenticated session to enter. */
   protected?: boolean;
+  /** Options applied to this module's root Stack.Screen in the RootNavigator — e.g.
+   *  `{ gestureEnabled: false }` so a proctored flow entered directly (activity wall → exam)
+   *  can't be swiped away at the ROOT level (the inner nested stack has nothing to pop back to,
+   *  so the iOS edge swipe pops the root route otherwise). */
+  options?: NativeStackNavigationOptions;
 }
 
 /** A module's contribution to the global store (optional). */

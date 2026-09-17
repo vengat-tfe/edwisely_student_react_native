@@ -27,6 +27,10 @@ const s = (d: string, c: string, sw: number): JSX.Element => (
 
 export const Icon = {
   code: make(p('M8 8l-4 4 4 4M16 8l4 4-4 4M13 5l-2 14')),
+  // Result tab / submission glyphs — same path data as the coding-assessment test screen's
+  // icon set, so both modules' Code|Result tab bars and submission cards read identically.
+  terminal: make(p('M5 5h14v14H5zM8 9l3 3-3 3M13 15h3')),
+  flag: make(p('M5 21V4h11l-1.5 4L16 12H5')),
   play: make(p('M7 4l13 8-13 8V4z')),
   check: make(p('M5 12l4 4 10-10')),
   x: make(p('M6 6l12 12M18 6L6 18')),
@@ -149,4 +153,46 @@ export const Icon = {
       {s('M8 7V5a2 2 0 012-2h4a2 2 0 012 2v2M3 13h18', c, sw)}
     </>
   )),
+  // BUG_001 — COLOURED glyphs for By difficulty (📶) and By topic (🗂️). Those sections use
+  // emoji on the web, and each OS paints emoji in its own palette (Android's 📶/🗂️ are far more
+  // saturated than the web's Apple set). These SVGs reproduce the WEB's exact colours — sampled
+  // from the live site — so they look the same on every device and match the web. They ignore
+  // the `color` prop (they're multi-colour by design); only `size`/`style` apply.
+  difficultyGlyph: ({ size = 16, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      <Rect x={3} y={13.5} width={3.4} height={6.5} rx={1.2} fill="#9DB4D0" />
+      <Rect x={8} y={10} width={3.4} height={10} rx={1.2} fill="#7C9AC1" />
+      <Rect x={13} y={6.5} width={3.4} height={13.5} rx={1.2} fill="#5F80AB" />
+      <Rect x={18} y={3.5} width={3.4} height={16.5} rx={1.2} fill="#476E9C" />
+    </Svg>
+  ),
+  topicGlyph: ({ size = 16, style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      <Rect x={7} y={3} width={3.2} height={7} rx={1} fill="#E8705E" />
+      <Rect x={10.6} y={3} width={3.2} height={7} rx={1} fill="#6FB08A" />
+      <Rect x={14.2} y={3} width={3.2} height={7} rx={1} fill="#5A8FD0" />
+      <Path
+        d="M3.5 9.6a2 2 0 012-2H10l1.8 1.8h6.7a2 2 0 012 2v6.4a2 2 0 01-2 2h-13a2 2 0 01-2-2z"
+        fill="#E7B088"
+      />
+    </Svg>
+  ),
+  // BUG_002 — a medal (ribbon + disc + star) for the top-3 leaderboard ranks, matching the
+  // web's 🥇🥈🥉. `color` is the disc metal (gold/silver/bronze); the ribbon + star are fixed.
+  medal: ({ size = 16, color = '#E6A93E', style }: IconProps): JSX.Element => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={style}>
+      <Path
+        d="M8.5 2.5l2.5 7M15.5 2.5l-2.5 7"
+        stroke="#9AA6C0"
+        strokeWidth={2.2}
+        strokeLinecap="round"
+      />
+      <Circle cx={12} cy={15} r={6.2} fill={color} />
+      <Path
+        d="M12 11.6l1 2 2.2.3-1.6 1.6.4 2.2-2-1-2 1 .4-2.2-1.6-1.6 2.2-.3z"
+        fill="#FFFFFF"
+        fillOpacity={0.9}
+      />
+    </Svg>
+  ),
 };

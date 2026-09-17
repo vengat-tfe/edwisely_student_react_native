@@ -17,7 +17,12 @@ import {
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query';
 
 import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
@@ -30,6 +35,7 @@ import { Icon } from '../Icons';
 import {
   fetchActivityWall,
   fetchFeatures,
+  markNotificationRead,
   markSeenResults,
   type FeatureOpt,
   type SubjectCount,
@@ -40,6 +46,17 @@ import { WallSkeleton } from './WallSkeleton';
 
 const PAGE_SIZE = 20;
 const ALL_TYPES = 'All types';
+
+// Parse the wall's "YYYY-MM-DD HH:MM:SS" (local, no timezone) start into epoch ms. Used only to
+// know WHEN an upcoming activity is due, so the wall can auto-refresh at that boundary (#4).
+const parseMs = (s: string | null): number | null => {
+  if (!s) return null;
+  const [datePart, timePart] = s.split(' ');
+  const [y, mo, d] = (datePart ?? '').split('-').map(Number);
+  const [h, mi, se] = (timePart ?? '0:0:0').split(':').map(Number);
+  if (!y || !mo || !d) return null;
+  return new Date(y, mo - 1, d, h || 0, mi || 0, se || 0).getTime();
+};
 const TABS: { k: WallTab; label: string; phase: 'all' | 'to_do' | 'graded' }[] = [
   { k: 'all', label: 'All', phase: 'all' },
   { k: 'todo', label: 'To do', phase: 'to_do' },
@@ -61,8 +78,8 @@ export function WallScreen(): JSX.Element {
   // Session-local "just added" set — keyed by activity id, for instant ✓ feedback before the
   // planner refetch lands. Persistent ✓ across refresh comes from `plannedKeys` below.
   const [plan, setPlan] = useState<Set<number>>(new Set());
-  // Session-local "just read" set for Announcements — instant "Read ✓" before a refetch. Persists
-  // across refresh once the backend returns `is_read` on the wall response.
+  // Session-local "just read" set for Announcements — instant "Read ✓" on tap, before markRead's
+  // on-success cache patch lands. Durable read status comes from the wall's `seen_results` (→ isRead).
   const [read, setRead] = useState<Set<number>>(new Set());
   const qc = useQueryClient();
   // Set when we navigate INTO an activity (Start/Resume/View Results). On returning to the wall we
@@ -128,14 +145,60 @@ export function WallScreen(): JSX.Element {
     staleTime: 0,
   });
 
+  // Ordering. getActivityWall returns no meaningful order (it sent an activity that ended 4 days
+  // ago above one that ended today) and the request carries no sort param, so the wall orders
+  // what it has — by what the student can DO with it, then by date within each group:
+  //   0. still open (upcoming / ongoing) — Start / Resume / Join. Soonest deadline first, because
+  //      this is the only group with a deadline left to miss.
+  //   1. results available ("View Results") — most recently ended first.
+  //   2. everything else (awaiting results, missed, no CTA) — most recently ended first.
+  // Undated activities keep server order at the bottom of their group rather than jumping around.
+  //
+  // ⚠️ This can only order the pages ALREADY FETCHED (PAGE_SIZE at a time). If the server's own
+  // order is arbitrary, a later page can hold an item that belongs higher up, so the list
+  // re-orders as it pages in. The durable fix is an `order_by` on getActivityWall.
   const items = useMemo(() => {
-    const flat = query.data?.pages.flatMap((p) => p.items) ?? [];
-    // Upcoming (not-yet-started) activities float to the top so students see what's next first;
-    // everything else keeps the server order. Stable partition (not sort) preserves that order.
-    const upcoming = flat.filter((a) => a.status === 'upcoming');
-    const rest = flat.filter((a) => a.status !== 'upcoming');
-    return [...upcoming, ...rest];
+    const all = query.data?.pages.flatMap((p) => p.items) ?? [];
+    const open = (a: FacultyItem): boolean => a.status === 'upcoming' || a.status === 'ongoing';
+    const rank = (a: FacultyItem): 0 | 1 | 2 =>
+      open(a) ? 0 : a.buttonPhase === 'view_results' ? 1 : 2;
+    // The moment that matters: when an open activity closes, or when a finished one ended.
+    const at = (a: FacultyItem): number | null => parseMs(a.end) ?? parseMs(a.start);
+    return all
+      .map((a, i) => ({ a, i })) // index keeps the sort stable for equal/absent dates
+      .sort((x, y) => {
+        const rx = rank(x.a);
+        const ry = rank(y.a);
+        if (rx !== ry) return rx - ry;
+        const tx = at(x.a);
+        const ty = at(y.a);
+        if (tx == null || ty == null)
+          return tx == null && ty == null ? x.i - y.i : tx == null ? 1 : -1;
+        // Open activities count UP to their deadline; finished ones count back from it.
+        return rx === 0 ? tx - ty : ty - tx;
+      })
+      .map((e) => e.a);
   }, [query.data]);
+
+  // #4 — auto-refresh when an upcoming activity reaches its start time. The card's status and CTA
+  // come straight from the backend `activity_phase`; a student sitting on the wall when a test's
+  // start time passes would otherwise keep seeing "Upcoming" until they manually refresh. Schedule
+  // one silent refetch just after the soonest upcoming start so the backend's flip surfaces on its
+  // own. (If the backend itself is slow to flip the phase, that lag is a backend fix — this only
+  // removes the "you must pull-to-refresh" gap.) Capped at 6h so we never hold a giant timer (and
+  // dodge setTimeout's ~24-day overflow); a nearer refetch/refocus reschedules it.
+  useEffect(() => {
+    const now = Date.now();
+    const future = items
+      .filter((a) => a.status === 'upcoming')
+      .map((a) => parseMs(a.start))
+      .filter((t): t is number => t != null && t > now);
+    if (!future.length) return undefined;
+    const delay = Math.min(...future) - now + 2000;
+    if (delay > 6 * 3_600_000) return undefined;
+    const id = setTimeout(() => void qc.invalidateQueries({ queryKey: ['activitywall'] }), delay);
+    return () => clearTimeout(id);
+  }, [items, qc]);
 
   // Subject chips + misc = the student's FULL set of subjects for the semester. Keyed by semId
   // ONLY (no search / course / type), so the chips stay STABLE — they don't vanish while typing
@@ -195,6 +258,10 @@ export function WallScreen(): JSX.Element {
   });
   const phaseCounts = (contentFiltered ? filteredCountsQuery.data : facetsQuery.data)?.counts
     ?.phase ?? { all: 0, to_do: 0, graded: 0 };
+  // The subject-chip "All" shows the UNFILTERED grand total for the semester and must stay STABLE —
+  // it must NOT shrink when a subject/type/search filter is picked (only the All/To-do/Graded TAB
+  // counts below reflect the active filter). Always from the unfiltered facets query.
+  const totalCount = facetsQuery.data?.counts?.phase?.all ?? 0;
 
   // Switching semester resets the course/type selection.
   useEffect(() => {
@@ -209,12 +276,15 @@ export function WallScreen(): JSX.Element {
     setSearch('');
   };
 
-  // Open the activity in its own flow. Subjective (feature 3) and Case Studies
-  // (feature 34) are wired; other features toast until their flows exist.
+  // Open the activity in its own flow. Subjective (feature 3), Case Studies
+  // (feature 34), and Curiosity Assessment (feature 44) are wired; other
+  // features toast until their flows exist.
   const onAction = (a: FacultyItem): void => {
     // A submitted case study resolves to "Open" (csSel injects action:'Open') — open it so its own
     // flow resumes to the report (CaseStudyScreen runs studentViewCaseStudies + viewGroupDetails).
     const isCaseStudyOpen = a.featureId === 34 && a.action === 'Open';
+    // Projects go through the SAME gate as objective/subjective — a button only navigates when the
+    // backend sent a button_phase (Start/Resume/View Results). No project-specific "always open".
     const actionable = a.buttonPhase != null || isCaseStudyOpen;
     if (!actionable) {
       showToast(a.phaseLabel || a.action);
@@ -226,7 +296,12 @@ export function WallScreen(): JSX.Element {
     const parent = navigation.getParent() as
       | { navigate: (n: string, p?: unknown) => void }
       | undefined;
-    if (viewResults) void markSeenResults(a.activityId, a.featureId).catch(() => {});
+    // Mark results seen ONLY when the student is actually in the view_results phase (they have
+    // results to see) and hasn't seen them yet — NOT on a fresh Start/Resume tap, where there are
+    // no results to mark. (Was firing on any tap of an unseen activity, e.g. entering the adaptive
+    // Intro to start the test.)
+    if (a.studentPhase === 'view_results' && !a.seenResults)
+      void markSeenResults(a.activityId, a.featureId).catch(() => {});
     if (a.featureId === 1) {
       // Objective test. view_results → the results scorecard (gated server-side by the
       // results-release check). Otherwise the answering flow — `buttonPhase` already limited this
@@ -245,11 +320,33 @@ export function WallScreen(): JSX.Element {
       });
       return;
     }
+    if (a.featureId === 32) {
+      // Adaptive (IRT) test. view_results → the ability-model results page; otherwise the
+      // adaptive Intro → exam flow. Mirrors the objective (feature 1) + dashboard feature-32 routing.
+      if (viewResults) {
+        parent?.navigate('assessments', {
+          screen: 'AdaptiveResults',
+          params: { testId: a.activityId },
+        });
+        return;
+      }
+      parent?.navigate('assessments', {
+        screen: 'AssessmentsIntro',
+        // origin → Submitted's "Back to assessments" returns here (the activity wall).
+        params: { kind: 'adp', testId: a.activityId, origin: 'activitywall' },
+      });
+      return;
+    }
     if (a.featureId === 4) {
       // Coding assessment. start/resume → instructions/test flow; view_results → results screen.
+      // `attempted` rides along for Instructions — its own getTestDetails call has an
+      // `already_started` field, but it's shown up out of sync with this wall's own
+      // attempted/button_phase, so Instructions ORs both rather than trusting one alone.
       parent?.navigate('coding-assessment', {
         screen: viewResults ? 'CodingAssessmentResult' : 'CodingAssessmentInstructions',
-        params: { id: String(a.activityId) },
+        params: viewResults
+          ? { id: String(a.activityId) }
+          : { id: String(a.activityId), attempted: a.attempted },
       });
       return;
     }
@@ -281,14 +378,90 @@ export function WallScreen(): JSX.Element {
       });
       return;
     }
+    if (a.featureId === 44) {
+      // view_results → straight to the scored breakdown (ResultsScreen calls
+      // getCuriosityResults itself and shows its own skeleton while it loads).
+      // Otherwise Intro, which reads the real assessment id from route params
+      // (see stu-curiosity-assessment's IntroScreen + getAttemptPreview).
+      // `attempted` rides along too — Intro's own preview call has no notion
+      // of it, but it drives "Start" vs "Resume" on the button there.
+      parent?.navigate('stu-curiosity-assessment', {
+        screen: viewResults ? 'Results' : 'Intro',
+        params: viewResults
+          ? { assessmentId: String(a.activityId) }
+          : { assessmentId: String(a.activityId), attempted: a.attempted },
+      });
+      return;
+    }
+    if (a.featureId === 27) {
+      // Projects — the projects detail screen fetches by project_id; the wall's
+      // activity_id is the project id for a project activity. Back pops the projects
+      // route straight back to the wall (mirrors casestudy/coding/subjective).
+      parent?.navigate('projects', {
+        screen: 'ProjectsDetail',
+        params: { projectId: String(a.activityId) },
+      });
+      return;
+    }
+    if (a.featureId === 2 || a.featureId === 10) {
+      // Live Interactive Teaching (2 = live assessment/lesson, 10 = live survey).
+      // A completed live ASSESSMENT (feature 2) with view_results deep-links straight to the
+      // standalone results screen — the session is over, so there's nothing to "join". It fetches
+      // getLiveAssessmentResult by test_id (= the wall's activity_id). Survey (10) has no results
+      // view, so it always falls through to the join flow below.
+      if (viewResults && a.featureId === 2) {
+        parent?.navigate('live-interactive-teaching', {
+          screen: 'LessonResult',
+          params: { testId: a.activityId, title: a.title },
+        });
+        return;
+      }
+      // Otherwise deep-link into THAT session via its `code` (JoinSession auto-joins); without a
+      // code it falls back to the manual code/QR entry.
+      parent?.navigate('live-interactive-teaching', {
+        screen: 'JoinSession',
+        params: a.code ? { code: a.code } : undefined,
+      });
+      return;
+    }
     showToast(`${a.type} isn't available in the app yet`);
   };
 
-  // Mark an Announcement (feature 26) as read — optimistic "Read ✓" now, persisted via the shared
-  // seen endpoint (backend should also return `is_read` on the wall so it survives a refresh).
+  // Mark an Announcement (feature 26) as read — optimistic "Read ✓" now; read status persists via
+  // the wall's `seen_results` flag on the next refetch (that's the key the card reads for feature 26).
   const markRead = (a: FacultyItem): void => {
+    // Read → show the notification's full view (title + description) in a popup; attachments are
+    // NOT shown here (per backend). Mark the notification read via college/markNotificationRead
+    // (notification_id = the announcement's activity_id).
+    showAlert(
+      a.description.trim() || 'No additional details for this notification.',
+      undefined,
+      a.title,
+    );
     setRead((r) => (r.has(a.activityId) ? r : new Set(r).add(a.activityId)));
-    void markSeenResults(a.activityId, a.featureId).catch(() => {});
+    void markNotificationRead(a.activityId)
+      .then(() => {
+        // On success, flip the cached item's read flag (seen_results → isRead) across every wall
+        // page so the "Read ✓" is reflected in the DATA immediately and survives until the next
+        // refetch — not just the session-local `read` set. Guard non-infinite `activitywall`
+        // queries (facets / plannedKeys / phaseCounts) whose data has no `pages`.
+        qc.setQueriesData<InfiniteData<{ items: FacultyItem[] }>>(
+          { queryKey: ['activitywall'] },
+          (data) => {
+            if (!data || !('pages' in data)) return data;
+            return {
+              ...data,
+              pages: data.pages.map((pg) => ({
+                ...pg,
+                items: pg.items.map((it) =>
+                  it.activityId === a.activityId ? { ...it, isRead: true, seenResults: true } : it,
+                ),
+              })),
+            };
+          },
+        );
+      })
+      .catch(() => {});
   };
 
   // Persist the activity to My Planner (backend links it via activity_type=feature_id +
@@ -298,7 +471,8 @@ export function WallScreen(): JSX.Element {
   const addToPlan = (a: FacultyItem, target: string): void => {
     if (isPlanned(a)) return; // already in the planner → no duplicate insert
     if (!ensureOnline()) return;
-    const { dueISO, bucketHint } = planDeadline(target);
+    // Clamped to the activity's end — on its last day, 23:59 would be past the close time.
+    const { dueISO, bucketHint } = planDeadline(target, a.end);
     void withLoader('Adding…', () =>
       plannerApi.insertTask({
         title: a.title.slice(0, 250),
@@ -313,6 +487,11 @@ export function WallScreen(): JSX.Element {
         setPlan((p) => new Set(p).add(a.activityId)); // instant ✓
         // Re-read planner tasks so the ✓ persists across refresh (and other screens see it).
         void qc.invalidateQueries({ queryKey: ['activitywall', 'plannedKeys'] });
+        // The Home `tasks_due` KPI (Quick stats' "Due this week") counts this task too — silently
+        // refresh it here rather than relying on ROUTE_SECTION's return-to-Home refetch, which
+        // only covers going back to Home immediately (else the count stays stale until restart).
+        void qc.invalidateQueries({ queryKey: ['dashboard', 'section', 'stats'] });
+        void qc.invalidateQueries({ queryKey: ['dashboard', 'section', 'my_planner'] });
         showToast(res.message || 'Added to your plan');
       })
       .catch((e) => {
@@ -357,7 +536,7 @@ export function WallScreen(): JSX.Element {
           contentContainerStyle={styles.courseRow}
         >
           {[
-            { key: 'all' as const, label: 'All', count: phaseCounts.all, sel: 'all' as const },
+            { key: 'all' as const, label: 'All', count: totalCount, sel: 'all' as const },
             ...subjects.map((s) => ({
               key: `s${s.id}`,
               label: s.name.trim(),

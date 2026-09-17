@@ -22,7 +22,7 @@ export type TaskChipKey = 'todo' | 'submitted' | 'awaiting' | 'graded' | 'missed
 export const TASK_STATUS = (
   tone: Tone,
 ): Record<TaskChipKey, { label: string; fg: string; bg: string }> => ({
-  todo: { label: 'To do', fg: ORANGE.ink, bg: ORANGE.soft },
+  todo: { label: 'To Do', fg: ORANGE.ink, bg: ORANGE.soft },
   submitted: { label: 'Submitted', fg: tone.ink, bg: tone.soft },
   awaiting: { label: 'Awaiting results', fg: tone.ink, bg: tone.soft },
   graded: { label: 'Graded', fg: ST.success, bg: ST.successSoft },

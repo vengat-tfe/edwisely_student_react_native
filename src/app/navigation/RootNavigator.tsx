@@ -6,6 +6,7 @@ import {
   type Theme as NavTheme,
 } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { useFonts } from 'expo-font';
 import { SystemBars } from 'react-native-edge-to-edge';
 
 import { setUnauthorizedHandler } from '@core/api';
@@ -13,7 +14,9 @@ import { WebViewScreen } from '@core/components';
 import { env } from '@core/config/env';
 import { firebase } from '@core/firebase';
 import { resolveEnabledModules } from '@core/module';
-import { useTheme } from '@core/theme';
+import { useRealtimeLifecycle } from '@core/realtime';
+import { FONT_MAP, useTheme } from '@core/theme';
+import { ForceUpdateScreen, useAppUpdate } from '@core/update';
 import { ALL_MODULES } from '@modules';
 import {
   authLoggedOut,
@@ -38,11 +41,18 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 // 'subjective' is NOT here: its flow is white-topped (list / test / receipt /
 // results); only the instructions hero wants light icons, which SubjectiveFlow sets
 // itself based on its internal screen state.
-const PLUM_ROUTES = new Set(['auth', 'dashboard', 'assignment', 'profile', 'projects']);
-// Some modules MIX plum-hero screens (light icons) with white screens (dark icons), so a
-// single route-level value is wrong — we drill into the nested route and mark only the
-// plum sub-screens. assessments: dark heroes vs white exam runners. gocode: only the home
-// is a plum hero; every other gocode screen is a white PageHeader.
+const PLUM_ROUTES = new Set([
+  'auth',
+  'dashboard',
+  'assignment',
+  'profile',
+  'projects',
+  // Every Live Interactive Teaching screen (join / survey / lesson, all phases)
+  // draws a purple/teal PageHeader at the very top → white-icon plum bar.
+  'live-interactive-teaching',
+]);
+// The assessments module mixes dark-hero screens (plum bar) with white exam runners
+// (white bar), so we drill into its nested route — these sub-routes keep the plum bar.
 const ASSESSMENTS_PLUM = new Set(['AssessmentsHome', 'AssessmentsIntro', 'AssessmentsSubmitted']);
 const GOCODE_PLUM = new Set(['GoCodeHome']);
 const NESTED_PLUM: Record<string, Set<string>> = {
@@ -72,10 +82,19 @@ const syncStatusBar = (): void => {
  */
 export const RootNavigator = (): JSX.Element => {
   const { isRestoring } = useSessionBootstrap();
+  // Runtime font fallback: the .ttf families are ALSO embedded natively via the expo-font config
+  // plugin, but if a build ships without them (stale native project / prebuild not re-run) every
+  // screen silently falls back to the system font. Loading FONT_MAP from assets here guarantees
+  // the prototype fonts regardless of the native binary. Same family names → nothing else changes.
+  const [fontsLoaded, fontError] = useFonts(FONT_MAP);
   const isAuthed = useAppSelector(selectIsAuthenticated);
   const userId = useAppSelector(selectAuthProfile)?.user_id;
   const dispatch = useAppDispatch();
   const theme = useTheme();
+  // Always-force store update check (runs once, async, non-blocking). Flips to true when a mandatory
+  // update is live → the blocking ForceUpdateScreen is shown below (Android also launches Play's native
+  // IMMEDIATE flow over it). No-op until a 2nd version is live on both stores.
+  const { forceUpdate, triggerUpdate } = useAppUpdate();
 
   // Tag Crashlytics reports (fatal crashes + ANRs) with the signed-in student so a report
   // is traceable to a user. ONE place: login, cold-start restore, and logout all flow
@@ -84,6 +103,10 @@ export const RootNavigator = (): JSX.Element => {
   useEffect(() => {
     firebase.crashlytics.setUserId(isAuthed && userId ? String(userId) : null);
   }, [isAuthed, userId]);
+
+  // Realtime (Centrifugo) socket: driven by "authenticated session + app foreground",
+  // so it (re)connects on every launch with a valid session and disconnects on logout.
+  useRealtimeLifecycle(isAuthed);
 
   const modules = useMemo(() => resolveEnabledModules(ALL_MODULES, env.flavor.enabledModules), []);
   const visible = modules.filter((m) => (isAuthed ? m.navEntry.protected : !m.navEntry.protected));
@@ -110,8 +133,17 @@ export const RootNavigator = (): JSX.Element => {
     };
   }, [theme]);
 
-  if (isRestoring) {
+  // Hold the splash until fonts are ready; on a load error, proceed anyway (system-font fallback)
+  // rather than hang forever.
+  if (isRestoring || (!fontsLoaded && !fontError)) {
     return <SplashScreen />;
+  }
+
+  // A mandatory store update is available → block the whole app behind the update screen. It's
+  // rendered INSTEAD of the navigator (no route/back to dismiss). On Android it also sits behind Play's
+  // native IMMEDIATE flow, so tapping Play's ✕ lands here instead of the app.
+  if (forceUpdate) {
+    return <ForceUpdateScreen onUpdate={triggerUpdate} />;
   }
 
   return (
@@ -122,7 +154,9 @@ export const RootNavigator = (): JSX.Element => {
       onReady={syncStatusBar}
       onStateChange={syncStatusBar}
     >
-      <Stack.Navigator screenOptions={{ headerShown: false }}>
+      {/* GC_015 — disable the iOS left→right swipe-back gesture app-wide (module-to-module
+          level here; each module stack also sets gestureEnabled:false). */}
+      <Stack.Navigator screenOptions={{ headerShown: false, gestureEnabled: false }}>
         {screens.map((mod) => (
           // Dynamic registration: the route name is resolved at runtime from the
           // registry, so it cannot be a single literal key here.
@@ -130,6 +164,7 @@ export const RootNavigator = (): JSX.Element => {
             key={mod.navEntry.name}
             name={mod.navEntry.name as never}
             component={mod.navEntry.navigator}
+            options={mod.navEntry.options}
           />
         ))}
         {/* Shared root route — reachable from any stack (login Terms/Privacy, etc.). */}

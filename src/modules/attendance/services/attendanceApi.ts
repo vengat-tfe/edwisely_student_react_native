@@ -108,7 +108,8 @@ const mapDashboard = (d: DashboardDTO): DashboardVM => {
   }));
   return {
     summary: {
-      overall: Math.round(o?.attendance_percentage ?? 0),
+      // Shown verbatim as the API sends it (decimal, e.g. 46.94) — no rounding.
+      overall: o?.attendance_percentage ?? 0,
       present: o?.classes_attended ?? 0,
       total: o?.total_classes ?? 0,
       threshold: o?.min_threshold ?? 75,
@@ -118,7 +119,7 @@ const mapDashboard = (d: DashboardDTO): DashboardVM => {
       canMiss: o?.can_miss ?? 0,
       thresholdStatus: o?.threshold_status ?? '',
       nearest: near
-        ? { subject: near.subject_name, pct: Math.round(near.attendance_percentage) }
+        ? { subject: near.subject_name, pct: near.attendance_percentage ?? 0 } // verbatim decimal
         : null,
       currentSemId: o?.current_semester_id ?? 0,
     },

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Uniquely-named so it never collides with the host app's AppTheme on manifest merge.
+         Each Course Registration activity declares this theme explicitly in the library manifest. -->
+    <style name="CourseRegFlowTheme" parent="Theme.MaterialComponents.Light.NoActionBar">
+        <item name="colorPrimary">@color/selected_tab_color</item>
+        <item name="colorPrimaryVariant">@color/selected_tab_color</item>
+        <item name="colorOnPrimary">@color/white</item>
+        <item name="colorSecondary">@color/selected_tab_color</item>
+        <item name="colorOnSecondary">@color/white</item>
+        <!-- android:statusBarColor removed: it's a no-op under the enforced edge-to-edge of
+             targetSdk 35+. The status bar now shows each activity's light root background,
+             inset in BaseActivity (WindowInsetsCompat.Type.systemBars). -->
+    </style>
+</resources>

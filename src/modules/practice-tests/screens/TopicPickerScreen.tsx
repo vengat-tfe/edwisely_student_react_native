@@ -2,7 +2,7 @@
 // search, unit accordions with tri-state select-all, selected tray, per-unit
 // "Test whole unit", sticky start bar and the "Ready to start?" confirm sheet.
 // Confirm → POST /adaptive/startTest → push TestRunner with the new practice_id.
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -20,17 +20,21 @@ import { COURSE_TONES, FONTS, inkOn, ST, T, type Tone } from '../theme';
 import {
   MAX_QUESTIONS,
   type PracticeTestsStackParamList,
+  type SyllabusItem,
   type SyllabusUnit,
   type TopicObj,
 } from '../types';
-import { unitTopics } from './SubjectPickerScreen';
+import { unitSyllabi } from './SubjectPickerScreen';
 
 type Nav = NativeStackNavigationProp<PracticeTestsStackParamList>;
 type Rt = RouteProp<PracticeTestsStackParamList, 'TopicPicker'>;
 
 interface ConfirmState {
+  /** Flattened leaf topics sent to the API. */
   topics: TopicObj[];
   label: string;
+  /** Number of SYLLABUS entries chosen — the count shown to the user. */
+  count: number;
 }
 
 export const TopicPickerScreen = (): JSX.Element => {
@@ -64,34 +68,108 @@ export const TopicPickerScreen = (): JSX.Element => {
     [unitsQ.data, params.csm],
   );
 
-  const [sel, setSel] = useState<Map<number, TopicObj>>(new Map());
+  // Selection is at the SYLLABUS level (keyed by SyllabusItem.key) — the pickable "topics"
+  // the student sees. The underlying leaf topics are flattened only when starting. (Bug #1)
+  const [sel, setSel] = useState<Map<string, SyllabusItem>>(new Map());
   const [openUnits, setOpenUnits] = useState<boolean[] | null>(null);
+
+  // Deep-link pre-select (from an ImproveLog Insight "Start practice"): once units load,
+  // check every syllabus item whose name OR any leaf topic_code matches a passed code.
+  // Runs ONCE (a later user deselect must stick), and only when codes were actually passed.
+  const seeded = useRef(false);
+  // After seeding, bring the pre-selected topic itself into view (not just its unit) so it
+  // lands near the top, matching the deep-link design. `focusKey` marks the row to scroll to;
+  // the row wraps in a measurable <View> whose onLayout runs the scroll once.
+  const scrollRef = useRef<ScrollView>(null);
+  const contentRef = useRef<View>(null);
+  const focusRowRef = useRef<View>(null);
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+  const focusScrolled = useRef(false);
+  const scrollToFocusRow = (): void => {
+    if (focusScrolled.current) return;
+    const sv = scrollRef.current;
+    const row = focusRowRef.current;
+    const content = contentRef.current;
+    // measureLayout needs the relative-to arg to be a REAL native component ref (a numeric
+    // node handle throws "must be called with a ref to a native component"), so we measure
+    // against the content wrapper View we hold a ref to.
+    if (!sv || !row || !content) return;
+    focusScrolled.current = true;
+    row.measureLayout(
+      content,
+      (_x, y) => sv.scrollTo({ y: Math.max(0, y - 16), animated: true }),
+      () => {
+        focusScrolled.current = false;
+      },
+    );
+  };
+  useEffect(() => {
+    const codes = params.preselectCodes;
+    if (seeded.current || !codes?.length || units.length === 0) return;
+    const want = new Set(codes.map((c) => c.toLowerCase()));
+    const next = new Map<string, SyllabusItem>();
+    let firstKey: string | null = null;
+    // Per unit: does it contain a pre-selected topic? Auto-expand those so the seeded
+    // selection is visible on arrival (units are collapsed by default otherwise).
+    const expand = units.map((u) => {
+      let hitUnit = false;
+      unitSyllabi(u).forEach((s) => {
+        const hit =
+          want.has(s.name.toLowerCase()) ||
+          s.topics.some(
+            (t) => want.has(t.topic_code.toLowerCase()) || want.has(t.topic_name.toLowerCase()),
+          );
+        if (hit) {
+          next.set(s.key, s);
+          if (firstKey == null) firstKey = s.key;
+          hitUnit = true;
+        }
+      });
+      return hitUnit;
+    });
+    seeded.current = true;
+    if (next.size > 0) {
+      setSel(next);
+      setOpenUnits(expand);
+      // Mark the FIRST pre-selected topic row; it scrolls itself into view on layout.
+      setFocusKey(firstKey);
+    }
+  }, [params.preselectCodes, units]);
   const [q, setQ] = useState('');
   const [trayOpen, setTrayOpen] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
 
-  const opened = openUnits ?? units.map((_, i) => i === 0); // first unit open by default
+  const opened = openUnits ?? units.map(() => false); // all units collapsed by default
   const ql = q.trim().toLowerCase();
-  const shownOf = (u: SyllabusUnit): TopicObj[] => {
-    const all = unitTopics(u);
-    return ql ? all.filter((t) => t.topic_name.toLowerCase().includes(ql)) : all;
+  const shownOf = (u: SyllabusUnit): SyllabusItem[] => {
+    const all = unitSyllabi(u);
+    // Search matches the syllabus name OR any of its leaf topic names, so nothing becomes
+    // unfindable just because the finer topic wording differs from the syllabus label.
+    return ql
+      ? all.filter(
+          (s) =>
+            s.name.toLowerCase().includes(ql) ||
+            s.topics.some((t) => t.topic_name.toLowerCase().includes(ql)),
+        )
+      : all;
   };
   const totalMatches = ql ? units.reduce((a, u) => a + shownOf(u).length, 0) : null;
   const count = sel.size;
+  const flatten = (items: SyllabusItem[]): TopicObj[] => items.flatMap((s) => s.topics);
 
-  const toggleTopic = (t: TopicObj): void =>
-    setSel((s) => {
-      const n = new Map(s);
-      if (n.has(t.topic_id)) n.delete(t.topic_id);
-      else n.set(t.topic_id, t);
+  const toggleSyllabus = (s: SyllabusItem): void =>
+    setSel((prev) => {
+      const n = new Map(prev);
+      if (n.has(s.key)) n.delete(s.key);
+      else n.set(s.key, s);
       return n;
     });
-  const setMany = (list: TopicObj[], val: boolean): void =>
-    setSel((s) => {
-      const n = new Map(s);
-      list.forEach((t) => {
-        if (val) n.set(t.topic_id, t);
-        else n.delete(t.topic_id);
+  const setMany = (list: SyllabusItem[], val: boolean): void =>
+    setSel((prev) => {
+      const n = new Map(prev);
+      list.forEach((s) => {
+        if (val) n.set(s.key, s);
+        else n.delete(s.key);
       });
       return n;
     });
@@ -147,11 +225,6 @@ export const TopicPickerScreen = (): JSX.Element => {
 
       <View style={styles.stickyBar}>
         <SearchBox value={q} onChange={setQ} placeholder="Search topics" tone={tone} large />
-        {ql ? (
-          <Text style={styles.matchText}>
-            {totalMatches} topic{totalMatches !== 1 ? 's' : ''} match “{q.trim()}”
-          </Text>
-        ) : null}
         {count > 0 ? (
           <View
             style={[styles.tray, { backgroundColor: tone.soft, borderColor: `${tone.solid}33` }]}
@@ -181,21 +254,32 @@ export const TopicPickerScreen = (): JSX.Element => {
               />
             </Touchable>
             {trayOpen ? (
-              <View style={styles.trayChips}>
-                {[...sel.values()].map((t) => (
-                  <Touchable
-                    key={t.topic_id}
-                    accessibilityLabel={`Remove ${t.topic_name}`}
-                    onPress={() => toggleTopic(t)}
-                    style={[styles.trayChip, { borderColor: `${tone.solid}55` }]}
-                  >
+              // Bounded + internally scrollable: the tray sits in the NON-scrolling sticky bar, so
+              // an unbounded chip list (100+ topics) grows past the screen and pushes the units
+              // list out of reach with no way to scroll to it.
+              <ScrollView
+                style={styles.trayScroll}
+                contentContainerStyle={styles.trayChips}
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+              >
+                {[...sel.values()].map((s) => (
+                  <View key={s.key} style={[styles.trayChip, { borderColor: `${tone.solid}55` }]}>
                     <Text style={styles.trayChipText} numberOfLines={1}>
-                      {t.topic_name}
+                      {s.name}
                     </Text>
-                    <Icon.x size={12} color={tone.solid} />
-                  </Touchable>
+                    {/* Only the X deselects — the chip body is inert, so brushing the label
+                        can't drop a topic. hitSlop keeps the 12px icon comfortably tappable. */}
+                    <Touchable
+                      accessibilityLabel={`Remove ${s.name}`}
+                      onPress={() => toggleSyllabus(s)}
+                      hitSlop={10}
+                    >
+                      <Icon.x size={12} color={tone.solid} />
+                    </Touchable>
+                  </View>
                 ))}
-              </View>
+              </ScrollView>
             ) : null}
           </View>
         ) : null}
@@ -205,181 +289,181 @@ export const TopicPickerScreen = (): JSX.Element => {
         <Loader />
       ) : (
         <ScrollView
-          contentContainerStyle={[styles.content, { paddingBottom: 120 + insets.bottom }]}
+          ref={scrollRef}
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
         >
-          {!ql ? (
-            <View style={styles.infoBanner}>
-              <Icon.info size={15} color={tone.solid} style={{ flexShrink: 0, marginTop: 1 }} />
-              <Text style={styles.infoText}>
-                Ends at <Text style={styles.infoStrong}>{MAX_QUESTIONS} questions</Text> — no time
-                limit. Pick a whole unit, search, or hand-pick topics.
-              </Text>
-            </View>
-          ) : null}
-          {ql && totalMatches === 0 ? (
-            <View style={styles.noMatch}>
-              <Icon.search size={20} color={T.mutedSoft} />
-              <Text style={styles.noMatchText}>No topics match “{q.trim()}”</Text>
-            </View>
-          ) : null}
-          {units.map((u, ui) => {
-            const shown = shownOf(u);
-            if (ql && shown.length === 0) return null;
-            const all = unitTopics(u);
-            const exp = isOpen(ui);
-            const selInUnit = all.filter((t) => sel.has(t.topic_id)).length;
-            const shownSelected = shown.filter((t) => sel.has(t.topic_id)).length;
-            const allShownOn = shown.length > 0 && shown.every((t) => sel.has(t.topic_id));
-            const someOn = selInUnit > 0;
-            const big = all.length >= 12;
-            return (
-              <View
-                key={u.unit_id}
-                style={[styles.unitCard, { borderColor: someOn ? `${tone.solid}55` : T.line }]}
-              >
-                <View style={styles.unitHead}>
-                  <Touchable
-                    accessibilityLabel="Select all in unit"
-                    onPress={() => setMany(shown, !allShownOn)}
-                    style={[
-                      styles.unitCheck,
-                      allShownOn
-                        ? { backgroundColor: tone.solid }
-                        : someOn
-                          ? { backgroundColor: tone.soft }
-                          : { borderWidth: 1.5, borderColor: T.line },
-                    ]}
-                  >
-                    {allShownOn ? (
-                      <Icon.check size={13} color={inkOn(tone.solid)} />
-                    ) : someOn ? (
-                      <View
-                        style={{
-                          width: 9,
-                          height: 2,
-                          borderRadius: 2,
-                          backgroundColor: tone.solid,
-                        }}
-                      />
-                    ) : null}
-                  </Touchable>
-                  <Touchable
-                    accessibilityLabel={u.unit_name}
-                    disabled={!!ql}
-                    onPress={() => setOpenUnits(opened.map((v, i) => (i === ui ? !v : v)))}
-                    style={styles.unitTitleWrap}
-                  >
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={styles.unitTitle}>{u.unit_name}</Text>
-                      <View style={styles.unitMetaRow}>
-                        <Text style={styles.unitMeta}>
-                          {ql ? `${shown.length} of ${all.length} match` : `${all.length} topics`}
-                        </Text>
-                        {big && !ql ? (
-                          <View style={[styles.bigBadge, { backgroundColor: tone.soft }]}>
-                            <Text style={[styles.bigBadgeText, { color: tone.ink }]}>
-                              LARGE UNIT
-                            </Text>
-                          </View>
-                        ) : null}
-                        {selInUnit > 0 ? (
-                          <View style={styles.selBadge}>
-                            <Text style={styles.selBadgeText}>{selInUnit} selected</Text>
-                          </View>
-                        ) : null}
-                      </View>
-                    </View>
-                    {!ql ? (
-                      <Icon.chevronDown
-                        size={16}
-                        color={T.muted}
-                        style={{
-                          transform: [{ rotate: exp ? '180deg' : '0deg' }],
-                          flexShrink: 0,
-                          marginTop: 2,
-                        }}
-                      />
-                    ) : null}
-                  </Touchable>
-                </View>
-                {exp ? (
-                  <View style={styles.unitBody}>
-                    <View style={styles.unitActions}>
-                      <Touchable
-                        accessibilityLabel="Select all"
-                        onPress={() => setMany(shown, true)}
-                        style={[styles.actionBtn, { backgroundColor: tone.soft }]}
-                      >
-                        <Text style={[styles.actionText, { color: tone.ink }]}>
-                          Select all{ql ? ` ${shown.length}` : ''}
-                        </Text>
-                      </Touchable>
-                      {shownSelected > 0 ? (
-                        <Touchable
-                          accessibilityLabel="Clear"
-                          onPress={() => setMany(shown, false)}
-                          style={[styles.actionBtn, { backgroundColor: T.surfaceAlt }]}
-                        >
-                          <Text style={[styles.actionText, { color: T.muted }]}>Clear</Text>
-                        </Touchable>
-                      ) : null}
-                      <Text style={styles.actionCount}>
-                        {shownSelected}/{shown.length}
-                      </Text>
-                    </View>
-                    <View style={{ gap: 7 }}>
-                      {shown.map((t) => {
-                        const on = sel.has(t.topic_id);
-                        return (
-                          <Touchable
-                            key={t.topic_id}
-                            accessibilityLabel={t.topic_name}
-                            onPress={() => toggleTopic(t)}
-                            style={[
-                              styles.topicRow,
-                              {
-                                borderColor: on ? tone.solid : T.line,
-                                backgroundColor: on ? tone.soft : T.surface,
-                              },
-                            ]}
-                          >
-                            <View
-                              style={[
-                                styles.topicCheck,
-                                on
-                                  ? { backgroundColor: tone.solid }
-                                  : { borderWidth: 1.5, borderColor: T.line },
-                              ]}
-                            >
-                              {on ? <Icon.check size={12} color={inkOn(tone.solid)} /> : null}
-                            </View>
-                            <Text style={styles.topicText}>{t.topic_name}</Text>
-                          </Touchable>
-                        );
-                      })}
-                    </View>
-                    {!ql ? (
-                      <PrimaryButton
-                        label={`Test whole unit · ${all.length} topics`}
-                        onPress={() =>
-                          setConfirm({
-                            topics: all,
-                            label: u.unit_name.split(' · ')[0] ?? u.unit_name,
-                          })
-                        }
-                        tone={tone}
-                        lead={Icon.play}
-                        height={44}
-                        fontSize={13.5}
-                        style={{ marginTop: 11 }}
-                      />
-                    ) : null}
-                  </View>
-                ) : null}
+          <View ref={contentRef} style={[styles.content, { paddingBottom: 120 + insets.bottom }]}>
+            {!ql ? (
+              <View style={styles.infoBanner}>
+                <Icon.info size={15} color={tone.solid} style={{ flexShrink: 0, marginTop: 1 }} />
+                <Text style={styles.infoText}>
+                  Ends at <Text style={styles.infoStrong}>{MAX_QUESTIONS} questions</Text> — no time
+                  limit. Pick a whole unit, search, or hand-pick topics.
+                </Text>
               </View>
-            );
-          })}
+            ) : null}
+            {ql && totalMatches === 0 ? (
+              <View style={styles.noMatch}>
+                <Icon.search size={20} color={T.mutedSoft} />
+                <Text style={styles.noMatchText}>No topics match “{q.trim()}”</Text>
+              </View>
+            ) : null}
+            {units.map((u, ui) => {
+              const shown = shownOf(u);
+              if (ql && shown.length === 0) return null;
+              const all = unitSyllabi(u);
+              const exp = isOpen(ui);
+              const selInUnit = all.filter((s) => sel.has(s.key)).length;
+              const allShownOn = shown.length > 0 && shown.every((s) => sel.has(s.key));
+              const someOn = selInUnit > 0;
+              const big = all.length >= 12;
+              const emptyUnit = all.length === 0; // nothing to pick → the whole tile is inert
+              return (
+                <View
+                  key={u.unit_id}
+                  style={[styles.unitCard, { borderColor: someOn ? `${tone.solid}55` : T.line }]}
+                >
+                  <View style={styles.unitHead}>
+                    <Touchable
+                      accessibilityLabel="Select all in unit"
+                      disabled={emptyUnit}
+                      onPress={() => setMany(shown, !allShownOn)}
+                      style={[
+                        styles.unitCheck,
+                        allShownOn
+                          ? { backgroundColor: tone.solid }
+                          : someOn
+                            ? { backgroundColor: tone.soft }
+                            : { borderWidth: 1.5, borderColor: T.line },
+                        // Last in the array so it overrides the empty-state borderColor above.
+                        emptyUnit && styles.unitCheckDisabled,
+                      ]}
+                    >
+                      {allShownOn ? (
+                        <Icon.check size={13} color={inkOn(tone.solid)} />
+                      ) : someOn ? (
+                        <View
+                          style={{
+                            width: 9,
+                            height: 2,
+                            borderRadius: 2,
+                            backgroundColor: tone.solid,
+                          }}
+                        />
+                      ) : null}
+                    </Touchable>
+                    <Touchable
+                      accessibilityLabel={u.unit_name}
+                      disabled={!!ql}
+                      onPress={() => setOpenUnits(opened.map((v, i) => (i === ui ? !v : v)))}
+                      style={styles.unitTitleWrap}
+                    >
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.unitTitle}>{u.unit_name}</Text>
+                        <View style={styles.unitMetaRow}>
+                          <Text style={styles.unitMeta}>
+                            {ql ? `${shown.length} of ${all.length} match` : `${all.length} topics`}
+                          </Text>
+                          {big && !ql ? (
+                            <View style={[styles.bigBadge, { backgroundColor: tone.soft }]}>
+                              <Text style={[styles.bigBadgeText, { color: tone.ink }]}>
+                                LARGE UNIT
+                              </Text>
+                            </View>
+                          ) : null}
+                          {selInUnit > 0 ? (
+                            <View style={styles.selBadge}>
+                              <Text style={styles.selBadgeText}>{selInUnit} selected</Text>
+                            </View>
+                          ) : null}
+                        </View>
+                      </View>
+                      {!ql ? (
+                        <Icon.chevronDown
+                          size={16}
+                          color={T.muted}
+                          style={{
+                            transform: [{ rotate: exp ? '180deg' : '0deg' }],
+                            flexShrink: 0,
+                            marginTop: 2,
+                          }}
+                        />
+                      ) : null}
+                    </Touchable>
+                  </View>
+                  {exp ? (
+                    <View style={styles.unitBody}>
+                      {emptyUnit ? (
+                        <Text style={styles.emptyUnitText}>No topics available in this unit.</Text>
+                      ) : (
+                        <>
+                          <View style={{ gap: 7 }}>
+                            {shown.map((s) => {
+                              const on = sel.has(s.key);
+                              const row = (
+                                <Touchable
+                                  accessibilityLabel={s.name}
+                                  onPress={() => toggleSyllabus(s)}
+                                  style={[
+                                    styles.topicRow,
+                                    {
+                                      borderColor: on ? tone.solid : T.line,
+                                      backgroundColor: on ? tone.soft : T.surface,
+                                    },
+                                  ]}
+                                >
+                                  <View
+                                    style={[
+                                      styles.topicCheck,
+                                      on
+                                        ? { backgroundColor: tone.solid }
+                                        : { borderWidth: 1.5, borderColor: T.line },
+                                    ]}
+                                  >
+                                    {on ? <Icon.check size={12} color={inkOn(tone.solid)} /> : null}
+                                  </View>
+                                  <Text style={styles.topicText}>{s.name}</Text>
+                                </Touchable>
+                              );
+                              // The deep-link's first pre-selected row wraps in a measurable View
+                              // that scrolls itself into focus once laid out (Touchable forwards
+                              // neither ref nor onLayout, so the wrapper carries them).
+                              return s.key === focusKey ? (
+                                <View key={s.key} ref={focusRowRef} onLayout={scrollToFocusRow}>
+                                  {row}
+                                </View>
+                              ) : (
+                                <View key={s.key}>{row}</View>
+                              );
+                            })}
+                          </View>
+                        </>
+                      )}
+                      {!ql ? (
+                        <PrimaryButton
+                          label={`Test whole unit · ${all.length} topics`}
+                          onPress={() =>
+                            setConfirm({
+                              topics: flatten(all),
+                              label: u.unit_name.split(' · ')[0] ?? u.unit_name,
+                              count: all.length,
+                            })
+                          }
+                          disabled={emptyUnit}
+                          tone={tone}
+                          lead={Icon.play}
+                          height={44}
+                          fontSize={13.5}
+                          style={{ marginTop: 11 }}
+                        />
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
         </ScrollView>
       )}
 
@@ -392,8 +476,9 @@ export const TopicPickerScreen = (): JSX.Element => {
           }
           onPress={() =>
             setConfirm({
-              topics: [...sel.values()],
+              topics: flatten([...sel.values()]),
               label: `${count} topic${count > 1 ? 's' : ''}`,
+              count,
             })
           }
           disabled={count === 0}
@@ -409,7 +494,7 @@ export const TopicPickerScreen = (): JSX.Element => {
           mode="start"
           subjectName={params.subjectName}
           scopeLabel={confirm.label}
-          topicCount={confirm.topics.length}
+          topicCount={confirm.count}
           tone={tone}
           onCancel={() => setConfirm(null)}
           onStart={() => start(confirm.topics, confirm.label)}
@@ -450,7 +535,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     gap: 9,
   },
-  matchText: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
   tray: { borderWidth: 1, borderRadius: 11, paddingVertical: 8, paddingHorizontal: 11 },
   trayHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   trayCount: {
@@ -464,7 +548,10 @@ const styles = StyleSheet.create({
   trayCountText: { fontSize: 11, fontFamily: FONTS.monoExtraBold },
   trayLabel: { flex: 1, textAlign: 'left', fontSize: 12.5, fontFamily: FONTS.sansBold },
   trayClear: { fontSize: 11.5, fontFamily: FONTS.sansSemibold },
-  trayChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 9 },
+  // Caps how tall the sticky bar can get when the tray is open, so the units list below always
+  // stays on screen; the chips scroll inside this box instead.
+  trayScroll: { maxHeight: 190, marginTop: 9 },
+  trayChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   trayChip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -518,6 +605,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // Empty unit → the SAME outlined box, just faded. The enabled style sets no background, so
+  // opacity dims only the border and the interior stays transparent (no colour fill).
+  unitCheckDisabled: { opacity: 0.4 },
   unitTitleWrap: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   unitTitle: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 18 },
   unitMetaRow: {
@@ -544,17 +634,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingBottom: 12,
   },
-  unitActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingTop: 2,
+  emptyUnitText: {
+    fontSize: 12.5,
+    fontFamily: FONTS.sansMedium,
+    color: T.muted,
+    paddingVertical: 4,
     paddingHorizontal: 2,
-    paddingBottom: 9,
   },
-  actionBtn: { borderRadius: 7, paddingVertical: 5, paddingHorizontal: 11 },
-  actionText: { fontSize: 11, fontFamily: FONTS.sansSemibold },
-  actionCount: { marginLeft: 'auto', fontSize: 10, fontFamily: FONTS.mono, color: T.mutedSoft },
   topicRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',

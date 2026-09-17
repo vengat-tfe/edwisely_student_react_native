@@ -8,20 +8,28 @@ import type { RootState } from '@store/hooks';
 
 import type { Difficulty, RunResult, SubmitResult } from '../types';
 
-export type ExplorePill = 'all' | 'difficulty' | 'language' | 'interview' | 'company' | 'topic';
-export type TrackSort = 'default' | 'easy' | 'hard' | 'acc';
+export type TrackSort = 'default' | 'accHigh' | 'accLow';
 export type LeaderboardScope = 'Global' | 'Section' | 'Weekly';
+/** Explore-screen filter pill (browse the category catalogue by type). */
+export type ExplorePill = 'all' | 'difficulty' | 'language' | 'interview' | 'company' | 'topic';
 
 export interface GoCodeState {
   /** question_id → selected Sphere Engine compiler id (se_language_id). */
   languageByQuestion: Record<number, number>;
-  /** question_id → editor source draft (survives navigation). */
-  draftByQuestion: Record<number, string>;
+  /**
+   * question_id → se_language_id → editor source draft (survives navigation).
+   *
+   * GC_039 — keyed by LANGUAGE as well as question. A single draft per question meant
+   * switching language carried the old language's code into the new editor (C++ source in a C
+   * editor); now each language keeps its own work, and a language you haven't opened yet has
+   * no entry, so it starts from that language's template.
+   */
+  draftByQuestion: Record<number, Record<number, string>>;
   /** question_id → epoch ms when editing began (for time_spent). */
   editorStartedAt: Record<number, number>;
-  explorePill: ExplorePill;
   trackSort: TrackSort;
   trackDiffFilter: Difficulty[];
+  explorePill: ExplorePill;
   leaderboardScope: LeaderboardScope;
   /** question_id → highest revealed hint tier. */
   hintsRevealed: Record<number, number>;
@@ -34,9 +42,9 @@ const initialState: GoCodeState = {
   languageByQuestion: {},
   draftByQuestion: {},
   editorStartedAt: {},
-  explorePill: 'all',
   trackSort: 'default',
   trackDiffFilter: [],
+  explorePill: 'all',
   leaderboardScope: 'Global',
   hintsRevealed: {},
   runResultByQuestion: {},
@@ -51,19 +59,24 @@ const gocodeSlice = createSlice({
     setLanguage: (state, action: PayloadAction<{ questionId: number; seLanguageId: number }>) => {
       state.languageByQuestion[action.payload.questionId] = action.payload.seLanguageId;
     },
-    setDraft: (state, action: PayloadAction<{ questionId: number; source: string }>) => {
-      state.draftByQuestion[action.payload.questionId] = action.payload.source;
+    setDraft: (
+      state,
+      action: PayloadAction<{ questionId: number; seLanguageId: number; source: string }>,
+    ) => {
+      const perLanguage = state.draftByQuestion[action.payload.questionId] ?? {};
+      perLanguage[action.payload.seLanguageId] = action.payload.source;
+      state.draftByQuestion[action.payload.questionId] = perLanguage;
     },
     markEditorStarted: (state, action: PayloadAction<{ questionId: number; at: number }>) => {
       if (!state.editorStartedAt[action.payload.questionId]) {
         state.editorStartedAt[action.payload.questionId] = action.payload.at;
       }
     },
-    setExplorePill: (state, action: PayloadAction<ExplorePill>) => {
-      state.explorePill = action.payload;
-    },
     setTrackSort: (state, action: PayloadAction<TrackSort>) => {
       state.trackSort = action.payload;
+    },
+    setExplorePill: (state, action: PayloadAction<ExplorePill>) => {
+      state.explorePill = action.payload;
     },
     toggleTrackDiff: (state, action: PayloadAction<Difficulty>) => {
       const i = state.trackDiffFilter.indexOf(action.payload);
@@ -108,8 +121,8 @@ export const {
   setLanguage,
   setDraft,
   markEditorStarted,
-  setExplorePill,
   setTrackSort,
+  setExplorePill,
   toggleTrackDiff,
   resetTrackFilters,
   setLeaderboardScope,
@@ -132,9 +145,9 @@ export const selectQuestionLanguage =
   (state: RootState): number | undefined =>
     slice(state).languageByQuestion[questionId];
 export const selectDraft =
-  (questionId: number) =>
+  (questionId: number, seLanguageId: number | undefined) =>
   (state: RootState): string | undefined =>
-    slice(state).draftByQuestion[questionId];
+    seLanguageId == null ? undefined : slice(state).draftByQuestion[questionId]?.[seLanguageId];
 export const selectRunResult =
   (questionId: number) =>
   (state: RootState): RunResult | null =>

@@ -2,9 +2,17 @@
   "appName": "White Label App",
   "slug": "white-label-app",
   "scheme": "whitelabel",
-  "version": "1.0.0",
-  "ios": { "bundleIdentifier": "com.example.whitelabel", "buildNumber": "1" },
-  "android": { "package": "com.example.whitelabel", "versionCode": 1 },
+  "ios": {
+    "bundleIdentifier": "com.example.whitelabel",
+    "buildNumber": "1",
+    "version": "1.0.0",
+    "appStoreId": "PLACEHOLDER_APP_STORE_ID"
+  },
+  "android": {
+    "package": "com.example.whitelabel",
+    "versionCode": 1,
+    "version": "1.0.0"
+  },
   "assets": {
     "icon": "./assets/icon.png",
     "splashImage": "./assets/splash.png",

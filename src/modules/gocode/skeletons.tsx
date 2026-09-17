@@ -109,7 +109,7 @@ export const GoCodeHomeSkeleton = (): JSX.Element => {
   );
 };
 
-// ── Explore (search + pills + difficulty rows + language grid) ─────────
+// ── Explore (search + filter pills + by-difficulty rows + by-language grid) ──────
 export const GoCodeExploreSkeleton = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   return (

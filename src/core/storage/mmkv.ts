@@ -3,9 +3,13 @@
  * settings, flags. Tokens go to secureStorage instead. Modules use this via
  * @core/storage — raw react-native-mmkv is ESLint-banned in modules.
  */
-import { MMKV } from 'react-native-mmkv';
+import { MMKV, useMMKVBoolean } from 'react-native-mmkv';
 
 const mmkv = new MMKV({ id: 'edwisely.app' });
+
+/** Reactive read of a boolean flag — re-renders the caller when the stored value changes
+ *  (used by useFeature so a mid-session flag update propagates). undefined = key not set. */
+export const useStoredBoolean = (key: string): boolean | undefined => useMMKVBoolean(key, mmkv)[0];
 
 export const storage = {
   setString: (key: string, value: string): void => mmkv.set(key, value),

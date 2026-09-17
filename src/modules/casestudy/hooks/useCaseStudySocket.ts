@@ -1,31 +1,37 @@
 // Real-time layer for the Case Study GROUP phase (group mode only).
 //
-// Connects to app_socket.py on the MAIN app host (not the case-study AWS gateway),
-// subscribes to the group's two rooms, and forwards:
-//   • `response` — AI reply (ai_involved: true) + credits for the group
-//   • `message`  — a teammate's normal (non-AI) group message: { student_id, text, group_id }
-//   • `status`   — a member's phase status changed (e.g. individual_completed)
-// A catch-all (socket.onAny) additionally logs EVERY inbound event, so anything the
-// backend emits is always visible on-device even if it has no dedicated handler.
+// ── Migrated off Socket.IO (2026-08) ────────────────────────────────────────────────────
+// This used to run its own `socket.io-client` connection to `app_socket.py` on the main app
+// host (path `/app-socket/socket.io`, namespace `/casestudy`), subscribing seven rooms. That
+// whole stack has been DELETED backend-side: the Lambdas now publish to Centrifugo, and
+// `/app-socket` was never routed through the student-v2 ALB — so on production the handshake
+// returned a 404 and case-study realtime silently delivered NOTHING (the cause of the "group
+// messages only update after leaving and re-entering" reports).
 //
-// Individual/solo phases stay pure HTTP, so this is only mounted on the group-phase
-// screens (waiting + chat + finalizing). No auth token is sent on connect — the server
-// keys the room by group_id. Payload shapes are still being confirmed on-device, so the
-// hook stays "dumb" (logs + forwards raw payloads); interpretation lives in the screen.
-import { useEffect, useRef } from 'react';
-import { AppState, type AppStateStatus } from 'react-native';
-import { io, type Socket } from 'socket.io-client';
+// It now rides the ONE app-wide Centrifugo connection through the `@core/realtime` seam — the
+// same connection objective/adaptive exams, subjective and discussions already use. That gets
+// us, for free: token-authorized channels (a student can no longer subscribe to another
+// group's chat), connection + per-channel token refresh, automatic history recovery after a
+// reconnect, and event de-duplication on `event_id`.
+//
+// What the seam does NOT cover yet is PRESENCE (the green "in the room" dots) — Centrifugo has
+// native presence + join/leave, but `RealtimeClient` exposes no API for it. That's Phase 2;
+// `presenceActive` is accepted and logged but inert until then, and the dots stay force-green
+// in the screen exactly as they were.
+//
+// The hook stays deliberately "dumb" — it fans the envelope out by `type` and forwards raw
+// payloads; all interpretation lives in CaseStudyScreen.
+import { useEffect } from 'react';
 
-import { env } from '@core/config/env';
+import { useRealtimeSubscription, type RealtimeEnvelope, type SubIntent } from '@core/realtime';
 import { logger } from '@core/utils';
 
-// The socket lives on the MAIN app host (env.apiBaseUrl), the same REST root the rest of
-// the app uses — so it follows the active environment (staging/production) automatically.
-const SOCKET_BASE = env.apiBaseUrl;
-const SOCKET_PATH = '/app-socket/socket.io';
-const NAMESPACE = '/casestudy';
+/** Case study = activity type 34. The backend maps it to the `case_study:` namespace. */
+const CASE_STUDY_FEATURE_ID = 34;
 
-// Credits block on a `response` event — every value is a STRING (confirmed on-device).
+// Credits block on a `response` event — every value is a STRING (confirmed on-device on the
+// old stack). Kept because the migrated payload may still carry it; see onCredits below for
+// the dedicated `credits` event, which uses plain numbers.
 export interface GroupResponseCredits {
   group_credits_limit?: string;
   group_credits_used?: string;
@@ -34,8 +40,8 @@ export interface GroupResponseCredits {
   total_credits?: string;
 }
 
-// `response` event (confirmed on-device). NOTE: AI replies carry `ai_involved: true` and
-// NO `name`; credits arrive as the `credits` object above (NOT `remaining_credits`).
+// `response` — the AI reply. AI replies carry `ai_involved: true`; `ai_involved: false` is a
+// member message echoed to the room.
 export interface GroupResponsePayload {
   group_id?: number;
   conversation_id?: string;
@@ -43,43 +49,62 @@ export interface GroupResponsePayload {
   // A member (ai_involved: false) message may carry its content in `text` instead of `response`.
   text?: string;
   credits?: GroupResponseCredits;
+  // The migration handoff documents a flat `remaining_credits` on this payload instead of the
+  // string-valued `credits` object above. Which one the migrated backend actually sends is
+  // UNCONFIRMED, so the screen reads whichever is present.
+  remaining_credits?: number;
   ai_involved?: boolean;
-  // For a TEAMMATE message (ai_involved === false): student_id identifies the sender
-  // (used to skip our own echo) and name is their display name (shown as "who"). The
-  // backend does not emit these yet — see the team-message contract.
+  // AI reply signalled the group dialogue is wrapping up → show "Submit / Continue chat".
+  is_conclusion?: boolean;
+  // For a TEAMMATE message (ai_involved === false): student_id identifies the sender (used to
+  // skip our own echo) and name is their display name.
   student_id?: number;
   name?: string;
   id?: number | null;
   [key: string]: unknown;
 }
 
-// `message` event — a teammate's normal (non-AI) group message, broadcast to every
-// member including the sender. The text lives in `text` (NOT `response`), there is no
-// `ai_involved`/`credits`, and `student_id` identifies the sender (used to skip our own
-// echo). `name`, if present, is the sender's display name.
+// `message` — a teammate's normal (non-AI) group message, broadcast to every member including
+// the sender. The text lives in `text` (NOT `response`), and `student_id` identifies the sender.
 export interface GroupMessagePayload {
   student_id?: number;
   text?: string;
   group_id?: number;
   name?: string;
+  // Server message id when present — used to drop a replayed/recovered duplicate.
+  id?: number | null;
   [key: string]: unknown;
 }
 
-// `status` event (confirmed on-device). NOTE: `name` is the student_id as a STRING
-// (e.g. "21455"), not a display name.
+// `status` — a member's phase status changed (e.g. individual_completed).
+//
+// NOTE: there is NO `assessment_closed` status. It was documented in an old handoff but never
+// implemented server-side, so a handler for it could never have fired. A faculty close reaches
+// the client ONLY on the socraticDialogue HTTP responses (and, for an idle student, the screen's
+// 15s viewGroupDetails poll).
 export interface MemberStatusPayload {
   student_id?: number;
   name?: string;
   assignment_status?: string;
   group_id?: number;
-  // A typed status broadcast. `assessment_closed` means the faculty closed the case study
-  // while students are still in the group phase → the app runs the group evaluation/report.
-  type?: string;
-  assignment_id?: number;
-  message?: string;
-  // Faculty-close: true means in-progress students are NOT kicked (soft toast, keep going);
-  // false/absent means kick → run the evaluation/report sequence.
-  allow_in_progress?: boolean;
+  [key: string]: unknown;
+}
+
+// `credits` — a dedicated credit update (plain numbers, unlike the string-valued block on
+// `response`). `student_id` scopes the INDIVIDUAL counters; group counters are shared.
+export interface GroupCreditsPayload {
+  student_id?: number;
+  group_id?: number;
+  individual_remaining?: number;
+  individual_limit?: number;
+  group_remaining?: number;
+  group_limit?: number;
+  [key: string]: unknown;
+}
+
+/** Retained for Phase 2 (native Centrifugo presence). Nothing publishes this today. */
+export interface PresencePayload {
+  student_ids?: number[];
   [key: string]: unknown;
 }
 
@@ -87,123 +112,86 @@ interface Callbacks {
   onGroupResponse: (data: GroupResponsePayload) => void;
   onGroupMessage?: (data: GroupMessagePayload) => void;
   onMemberStatus?: (data: MemberStatusPayload) => void;
-  onConnect?: () => void;
-  onDisconnect?: () => void;
+  onCredits?: (data: GroupCreditsPayload) => void;
+  /**
+   * The stream missed messages (version/epoch gap, or an unrecoverable reconnect) — do a
+   * SILENT REST refetch here; viewGroupDetails is the source of truth. Replaces the old
+   * `onConnect` refetch, which fired on every socket connect.
+   */
+  onGap?: () => void;
+  /** Phase 2 — inert until the seam exposes Centrifugo presence. */
+  onPresence?: (data: PresencePayload, event?: string) => void;
 }
 
 /**
- * Subscribes to `response:group:{id}` + `status:group:{id}` on the `/casestudy`
- * namespace. Pass `groupId = null` to stay disconnected (individual/solo phases, ended
- * case studies). Disconnects on unmount, when groupId clears, and on app background;
- * reconnects and re-subscribes to BOTH rooms on foreground.
+ * Subscribes the group's case-study channel while the screen is focused.
+ *
+ * Pass `groupId = null` to subscribe nothing (individual/solo phases, ended case studies).
+ * The Centrifugo connection itself is app-wide and owned by `@core/realtime` — this only
+ * joins/leaves one channel.
+ *
+ * @param presenceActive Phase 2 placeholder — see the file header.
  */
-export function useCaseStudySocket(groupId: number | null, callbacks: Callbacks): void {
-  const cbRef = useRef(callbacks);
-  cbRef.current = callbacks;
+export function useCaseStudySocket(
+  groupId: number | null,
+  callbacks: Callbacks,
+  presenceActive = false,
+): void {
+  // Intent, never a channel string — the backend builds and authorizes the channel. Null
+  // gates the subscription off entirely.
+  const intent: SubIntent | null =
+    groupId != null
+      ? { featureId: CASE_STUDY_FEATURE_ID, scope: 'group', activityId: groupId }
+      : null;
 
+  // Diagnostic: shows exactly which input decides the gate, so "no realtime" can be traced to a
+  // missing group_id rather than a transport fault. In an effect — render must stay pure.
   useEffect(() => {
-    // Diagnostic: log every time the gate is evaluated so it's obvious WHY the socket
-    // did or didn't connect (the #1 reason for "no logs at all" is groupId === null,
-    // which used to return silently).
-    if (!groupId) {
+    if (groupId == null) {
       logger.debug('[cs-socket] SKIP — no groupId (not in group phase yet)', { groupId });
-      return undefined;
+      return;
     }
-
-    // Subscribe to every group room we care about. Driven by an array (not a fixed pair)
-    // so adding a room is one line and the CONNECTING/subscribe logs stay in sync:
-    //   • response:group — AI replies (and ai_involved:false member echoes)
-    //   • message:group  — teammate normal (non-AI) messages
-    //   • status:group   — member phase-status changes
-    const rooms = [
-      `response:group:${groupId}`,
-      `message:group:${groupId}`,
-      `status:group:${groupId}`,
-    ];
-    const url = `${SOCKET_BASE}${NAMESPACE}`;
-
-    logger.debug('[cs-socket] CONNECTING →', {
-      url,
-      path: SOCKET_PATH,
-      namespace: NAMESPACE,
-      rooms,
-      groupId,
+    logger.debug('[cs-socket] → subscribing', {
+      featureId: CASE_STUDY_FEATURE_ID,
+      scope: 'group',
+      activityId: groupId,
+      // Phase 2 marker — makes it obvious in the logs that presence is requested but not wired.
+      presenceRequested: presenceActive,
     });
+  }, [groupId, presenceActive]);
 
-    const socket: Socket = io(url, {
-      path: SOCKET_PATH,
-      transports: ['websocket'], // RN has no HTTP-polling fallback
-      reconnection: true,
-      reconnectionAttempts: 5,
-      reconnectionDelay: 500,
-      timeout: 10000,
-    });
-
-    const subscribe = (): void => {
-      logger.debug('[cs-socket] → subscribe', { rooms });
-      rooms.forEach((room) => socket.emit('subscribe', { room }));
-    };
-
-    // SINGLE inbound pipe. onAny fires for EVERY server event (all except the reserved
-    // lifecycle events — connect/disconnect/connect_error — handled separately below), so
-    // we both LOG and DISPATCH here. Routing from onAny guarantees that anything which
-    // shows up in the logs is also handled: an event can never be logged-but-dropped
-    // because a named .on(name) handler failed to match. socket.io delivers the emit's
-    // payload as the first arg; the others (if any) are kept in the log.
-    socket.onAny((event: string, ...args: unknown[]) => {
-      logger.debug('[cs-socket] ◀ event', { event, payload: args });
-      const data = args[0];
-      logger.debug('[cs-socket] ◀ print data', { data });
-      if (event === 'response') {
-        // AI reply (ai_involved: true) + credits.
-        cbRef.current.onGroupResponse(data as GroupResponsePayload);
-      } else if (event === 'message') {
-        // A teammate's normal (non-AI) group message: { student_id, text, group_id }.
-        cbRef.current.onGroupMessage?.(data as GroupMessagePayload);
-      } else if (event === 'status') {
-        // A member's phase status changed (e.g. individual_completed / group_submitted).
-        cbRef.current.onMemberStatus?.(data as MemberStatusPayload);
+  useRealtimeSubscription(intent, {
+    onEvent: (e: RealtimeEnvelope) => {
+      const payload = (e.payload ?? {}) as Record<string, unknown>;
+      // LOUD, greppable dump of EVERY inbound event. Prefix kept as `[cs-socket] ◀` so existing
+      // debugging notes/log filters still work after the Centrifugo migration.
+      logger.debug(`[cs-socket] ◀ "${e.type}"`, payload);
+      switch (e.type) {
+        case 'response':
+          callbacks.onGroupResponse(payload as GroupResponsePayload);
+          break;
+        case 'message':
+          callbacks.onGroupMessage?.(payload as GroupMessagePayload);
+          break;
+        case 'status':
+          callbacks.onMemberStatus?.(payload as MemberStatusPayload);
+          break;
+        case 'credits':
+          callbacks.onCredits?.(payload as GroupCreditsPayload);
+          break;
+        case 'live':
+          // Faculty monitoring feed (its own inner `payload.type` discriminator) — students
+          // have nothing to do with it.
+          break;
+        default:
+          logger.debug('[cs-socket] ↳ unhandled event type', { type: e.type });
       }
-    });
-
-    socket.on('connect', () => {
-      logger.debug('[cs-socket] ✓ CONNECTED', { id: socket.id, groupId });
-      subscribe();
-      cbRef.current.onConnect?.();
-    });
-    socket.on('connect_error', (err: Error) => {
-      // The most useful failure log — wrong host/path/namespace or TLS issues land here.
-      logger.debug('[cs-socket] ✗ connect_error', { message: err.message, name: err.name });
-    });
-    socket.io.on('error', (err: Error) => {
-      logger.debug('[cs-socket] ✗ io error', { message: err.message });
-    });
-    socket.io.on('reconnect_attempt', (n: number) => {
-      logger.debug('[cs-socket] … reconnect_attempt', { attempt: n });
-    });
-    socket.io.on('reconnect_failed', () => {
-      logger.debug('[cs-socket] ✗ reconnect_failed (gave up)');
-    });
-    socket.on('disconnect', (reason: string) => {
-      logger.debug('[cs-socket] ✗ disconnect', { reason });
-      cbRef.current.onDisconnect?.();
-    });
-
-    const onAppState = (next: AppStateStatus): void => {
-      logger.debug('[cs-socket] appstate', { next, connected: socket.connected });
-      if (next === 'active') {
-        if (!socket.connected) socket.connect(); // 'connect' handler re-subscribes both rooms
-      } else {
-        socket.disconnect();
-      }
-    };
-    const appSub = AppState.addEventListener('change', onAppState);
-
-    return () => {
-      logger.debug('[cs-socket] cleanup — disconnecting', { groupId });
-      appSub.remove();
-      socket.removeAllListeners();
-      socket.disconnect();
-    };
-  }, [groupId]);
+    },
+    // A gap means we missed publications — REST is truth, so reconcile from viewGroupDetails.
+    onGap: () => {
+      logger.debug('[cs-socket] ↳ gap — reconciling from viewGroupDetails');
+      callbacks.onGap?.();
+    },
+    onError: (err) => logger.debug('[cs-socket] ✗ subscription error', { err }),
+  });
 }

@@ -99,6 +99,17 @@ export const bodyErrorStatus = (data: unknown): number | null => {
   return null;
 };
 
+/** A raw (non-JSON) string response body is a USER-FACING message only when it's short, plain
+ *  text — NOT an HTML page. Gateways/proxies return 502/504 "Bad Gateway" and the like as a
+ *  text/html error PAGE, and axios hands back a non-JSON body as this raw string; lifting it into
+ *  `details` made the popup render the raw HTML markup (the "HTML error page" a user then sees).
+ *  Conservative on purpose so genuine short text errors still show. */
+const isDisplayableServerText = (s: string): boolean => {
+  const t = s.trim();
+  if (t.length === 0 || t.length > 300) return false; // an HTML page / large blob isn't a message
+  return !t.startsWith('<') && !/<!doctype html|<html[\s>]|<body[\s>]/i.test(t);
+};
+
 /** Convert any thrown value (usually an AxiosError) into an ApiError. */
 export const normalizeError = (error: unknown): ApiError => {
   if (error instanceof ApiError) return error;
@@ -115,14 +126,19 @@ export const normalizeError = (error: unknown): ApiError => {
       const bodyMessage =
         body && typeof body === 'object' ? (body as { message?: unknown }).message : undefined;
       const serverMessage = typeof bodyMessage === 'string' ? bodyMessage.trim() : undefined;
+      // A string body with no JSON { message } is surfaced only when it's short, plain text —
+      // never an HTML gateway/proxy page (e.g. "502 Bad Gateway"), which must not reach the
+      // popup as raw markup. An OBJECT body (field-level errors) is still kept for debugging.
+      const stringBody =
+        typeof body === 'string' && isDisplayableServerText(body) ? body.trim() : undefined;
       return new ApiError({
         kind,
         status: error.response.status,
         messageKey: messageKeyFor[kind],
-        // Prefer the backend message; fall back to the raw body when there's no usable one
-        // (a non-JSON string body shows as-is; a message-less object isn't a string, so the
-        // alert falls back to the generic message).
-        details: serverMessage || body,
+        // Prefer the backend message; fall back to a usable text body, else the object body (for
+        // debugging). A string body that's an HTML page is dropped, so the UI shows the generic
+        // messageKey for that kind instead of the raw markup.
+        details: serverMessage || stringBody || (typeof body === 'object' ? body : undefined),
       });
     }
     // NO response: a timeout (ECONNABORTED — how iOS surfaces a hung request) or a network

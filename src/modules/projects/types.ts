@@ -7,11 +7,20 @@ export interface ProjFile {
   uri?: string;
 }
 
+export interface RubricLevel {
+  /** Faculty's level label, e.g. "Meets expectations". */
+  name: string;
+  /** Faculty's per-level descriptor text (may be empty). */
+  description: string;
+  /** 0–100 — the fraction of this criterion's points the level earns. */
+  percentage: number;
+}
 export interface RubricItem {
   id: string;
   criterion: string;
   weight: number;
-  descriptors: string[];
+  /** Performance levels, ordered L1→Ln (index-aligned with grade rubric scores). */
+  levels: RubricLevel[];
 }
 
 export type SubState = 'submitted' | 'graded';
@@ -25,6 +34,10 @@ export interface StepSub {
   marks?: number;
   rubricScores?: Record<string, number>;
   feedback?: string;
+  /** Who actually graded THIS checkpoint (`grade.graded_by`). Distinct from the project's
+   *  `evaluators` list, which is everyone assigned — with multiple evaluators the two
+   *  differ, and only this one answers "who marked my work". */
+  gradedBy?: string;
   group?: boolean;
 }
 
@@ -67,6 +80,19 @@ export interface Mentor {
   status?: 'pending' | 'confirmed';
 }
 
+/** A student-sourced mentor request as returned by the backend (get_nominations /
+ *  group.mentor_nominations) — the full history the student sees, each with its approval
+ *  status. Distinct from MentorLogEntry (the local, session-only change log). */
+export type MentorNominationStatus = 'pending' | 'approved' | 'rejected';
+export interface MentorNomination {
+  name: string;
+  email?: string;
+  /** Organisation — the backend stores this in `context_note`. */
+  org?: string;
+  role?: string;
+  status: MentorNominationStatus;
+}
+
 export type MentorAction = 'added' | 'changed' | 'removed';
 export interface MentorLogEntry {
   at: string;
@@ -97,7 +123,27 @@ export interface PendingInvite {
   invitationId?: number | string;
   from: string;
   fromAv: string;
-  members: { name: string; av: string }[];
+  /** Team roster excluding the inviter — accepted members first, then anyone else who
+   *  was invited and hasn't answered (`pending`). */
+  members: { name: string; av: string; pending?: boolean }[];
+  /** Accepted members INCLUDING the inviter, straight from `current_member_count`. Used
+   *  for the "currently N of up to M" line — never inferred from the roster length. */
+  confirmedCount?: number;
+}
+
+/** A group invitation the student sent that was declined — shown in the group card. */
+export interface RejectedInvite {
+  name: string;
+  /** Reason the invited student gave (may be empty). */
+  note: string;
+}
+
+/** Next checkpoint still awaiting submission (list payload). Absent/null = none left. */
+export interface NextCheckpoint {
+  id: string;
+  title: string;
+  order: number;
+  dueISO: string;
 }
 
 export interface Project {
@@ -112,14 +158,29 @@ export interface Project {
   instructions: string;
   timeline: Timeline;
   steps: Step[];
+  /** Running grade straight from get_project_details: marks earned so far and the project
+   *  total. The detail grade tile uses these instead of summing per-checkpoint marks. */
+  marksSoFar?: number;
+  totalMarks?: number;
   status?: 'closed';
   /** Raw status string from the API (ACTIVE | CLOSED | UPCOMING | …) — drives the status pill. */
   apiStatus?: string;
+  /** Authoritative counts from the list payload (the list has no steps[] to count). */
+  stepsCompleted?: number;
+  stepsGraded?: number;
+  /** Next checkpoint awaiting submission — drives the list card's footer line.
+   *  `null` = nothing pending, so the footer falls back to the project's close date. */
+  nextCheckpoint?: NextCheckpoint | null;
   formationDeadlineISO?: string;
   pendingInvite?: PendingInvite | null;
+  /** Invitations the student sent that were declined (with the decliner's reason). */
+  rejectedInvites?: RejectedInvite[];
   myGroup?: Group | null;
   soloMentor?: Mentor | null;
   mentorLog?: MentorLogEntry[];
+  /** Full student-sourced nomination history (all statuses), shown under the mentor card —
+   *  from group.mentor_nominations (groups) or get_nominations (individual). */
+  mentorNominations?: MentorNomination[];
 }
 
 export interface MentorPoolItem {

@@ -40,7 +40,15 @@ export const TestRunnerScreen = (): JSX.Element => {
     return i < 0 ? TONE : COURSE_TONES[i % COURSE_TONES.length]!;
   })();
 
-  const leave = (): void => navigation.popToTop();
+  const leave = (): void => {
+    // When the runner was deep-linked from another stack (e.g. the course page pushes
+    // straight to TestRunner), this practice-tests stack holds only this one screen, so
+    // goBack() bubbles to the parent and returns to the caller (the course). In the
+    // standalone flow the stack also has PracticeHome/pickers beneath, so popToTop() lands
+    // back on the practice hub. (Fixes results "Done" dropping the user on Home.)
+    if (navigation.getState().routes.length <= 1) navigation.goBack();
+    else navigation.popToTop();
+  };
 
   // ⚠️ PLATFORM: Android-only — hardware back. During the live test the NATIVE back action is
   // DISABLED: on the question view it does nothing (return true = consume, don't leave), so the

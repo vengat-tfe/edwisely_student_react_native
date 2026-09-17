@@ -3,22 +3,23 @@
 // All calls go through @core/api — the ONE axios instance — so the Bearer token,
 // X-CSRF, in-body-error → ApiError conversion, and global error popup all apply
 // (modules never touch raw axios). The main host is the env apiBaseUrl
-// (studenthackathon.edwisely.com); the token endpoint lives on a SEPARATE Lambda,
-// so it's bound with apiFor(pickByEnv(...)) exactly like courseApi.
+// (studenthackathon.edwisely.com); some endpoints (graded results, the activity-wall
+// gateway) live on SEPARATE Lambda hosts, bound with apiFor(...) exactly like courseApi
+// (stage from env.environment.appEnvironment).
 //
 // Bodies are multipart/form-data (the documented contract). For plain fields we use
 // a real FormData; for uploads we append RN file objects ({ uri, name, type }). We
 // set Content-Type: multipart/form-data and let the native layer add the boundary
 // (do NOT hardcode a boundary here — that's only for the auth RSA string-builder).
 //
-// Per-endpoint timeouts: telemetry stays short (session 5s, token 10s); file
+// Per-endpoint timeouts: telemetry stays short (session 5s); file
 // uploads get a generous window since photos/PDFs over mobile data are slow
 // (per-Q submit 60s, bulk upload 120s). Everything else uses the client default (15s).
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 
 import { ApiError, api, apiFor } from '@core/api';
-import { pickByEnv } from '@core/config/env';
+import { env } from '@core/config/env';
 
 import type { PickedFile } from '../pickers';
 import type {
@@ -28,24 +29,16 @@ import type {
   ProctorActionResult,
   SubjectiveActivity,
   SubjectiveEnvelope,
-  SubjectiveTokenData,
   SubmissionTypeValue,
 } from '../types';
 
-// Lambda host for the WebSocket token (collection: lambda_base_url). Same axios
-// instance via apiFor, so auth + error handling still apply. Not added to
-// environments.ts (per CONVENTIONS — a module's own host stays local).
-const LAMBDA = 'https://2al0myt6re.execute-api.ap-south-1.amazonaws.com';
-const lambda = apiFor(pickByEnv({ staging: `${LAMBDA}/test`, production: `${LAMBDA}/prod` }));
-
 // Separate Lambda host for graded results (the /v2 path is part of the base).
 const RESULTS_LAMBDA = 'https://533031frr1.execute-api.ap-south-1.amazonaws.com';
-const resultsApi = apiFor(
-  pickByEnv({ staging: `${RESULTS_LAMBDA}/test/v2`, production: `${RESULTS_LAMBDA}/prod/v2` }),
-);
+const resultsApi = apiFor(`${RESULTS_LAMBDA}/${env.environment.appEnvironment}/v2`);
 
 // Activity-wall gateway (shared with other activity types, e.g. case study).
-const wall = apiFor('https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com/test');
+const WALL = 'https://rma2yovfd6.execute-api.ap-south-1.amazonaws.com';
+const wall = apiFor(`${WALL}/${env.environment.appEnvironment}`);
 
 // This is the mobile app → send mobile device values (the collection's 'web'/'2'
 // are web-only). device_details stands in for navigator.userAgent.
@@ -95,6 +88,16 @@ export interface SubmitQuestionInput {
   questionId: number;
   answer: string;
   files?: PickedFile[];
+  /** Previously-uploaded files to KEEP, sent as the SEPARATE `existing_s3_urls` field (NOT
+   *  answer_url — that carries new uploads only). The backend keeps these and appends the new
+   *  answer_url files after them. Tri-state (see the submit handoff):
+   *   • undefined → field omitted → legacy REPLACE (correct for a question with no prior files:
+   *                 the new uploads become the whole set).
+   *   • []        → field sent present-but-empty → clears every previously-uploaded file.
+   *   • [url,…]   → keep exactly these. Re-send the presigned URLs the API gave us verbatim —
+   *                 the backend matches them canonically by bucket+key, so the query string /
+   *                 expiry / regional-vs-global host don't matter. */
+  keepUrls?: string[];
 }
 
 export interface UploadSheetInput {
@@ -151,17 +154,7 @@ export const subjectiveApi = {
       { headers: FORM_HEADERS, timeout: 5000 },
     ),
 
-  // 4. GET getSubjectiveTestToken (Lambda) → short-lived WebSocket token. 10s timeout.
-  getTestToken: (
-    questionId: number,
-    testId: number,
-  ): Promise<SubjectiveEnvelope<SubjectiveTokenData>> =>
-    lambda.get<SubjectiveEnvelope<SubjectiveTokenData>>('/getSubjectiveTestToken', {
-      params: { question_id: questionId, test_id: testId },
-      timeout: 10000,
-    }),
-
-  // 5. POST updateSubjectiveTimespent → time on a question (seconds). Fire-and-forget.
+  // 4. POST updateSubjectiveTimespent → time on a question (seconds). Fire-and-forget.
   updateTimeSpent: (
     questionnaireId: number,
     questionId: number,
@@ -170,7 +163,8 @@ export const subjectiveApi = {
     api.post(
       '/questionnaireSubjective/updateSubjectiveTimespent',
       toForm({ questionnaire_id: questionnaireId, question_id: questionId, timetaken }),
-      { headers: FORM_HEADERS },
+      // Fire-and-forget telemetry — never let its 401 log the student out mid-exam.
+      { headers: FORM_HEADERS, skipAuthLogout: true },
     ),
 
   // 6. POST submitSubjectiveTestQuestion → per-Q answer + optional files. 60s
@@ -180,17 +174,32 @@ export const subjectiveApi = {
     questionId,
     answer,
     files,
-  }: SubmitQuestionInput): Promise<SubmitOutcome> =>
-    submitOrExpired(() =>
-      api.post(
-        '/questionnaireSubjective/submitSubjectiveTestQuestion',
-        toForm(
-          { questionnaire_id: questionnaireId, question_id: questionId, answer },
-          (files ?? []).map((file) => ({ key: 'answer_url', file })),
-        ),
-        { headers: FORM_HEADERS, timeout: 60000 },
-      ),
-    ),
+    keepUrls,
+  }: SubmitQuestionInput): Promise<SubmitOutcome> => {
+    const fd = toForm(
+      { questionnaire_id: questionnaireId, question_id: questionId, answer },
+      // answer_url carries the NEW uploads only (one part per file).
+      (files ?? []).map((file) => ({ key: 'answer_url', file })),
+    );
+    // Files to KEEP go in a SEPARATE field, existing_s3_urls — the backend keeps them and
+    // appends the new answer_url files after. undefined → omit (legacy replace); [] → clear.
+    if (keepUrls !== undefined) {
+      if (keepUrls.length === 0) {
+        // A repeated field can't express "present but empty" (zero appends omits the field
+        // entirely), so send the JSON-array shape the backend also accepts to explicitly clear.
+        fd.append('existing_s3_urls', '[]');
+      } else {
+        // Repeated field — the backend's preferred, delimiter-safe form (a URL may contain a comma).
+        keepUrls.forEach((url) => fd.append('existing_s3_urls', url));
+      }
+    }
+    return submitOrExpired(() =>
+      api.post('/questionnaireSubjective/submitSubjectiveTestQuestion', fd, {
+        headers: FORM_HEADERS,
+        timeout: 60000,
+      }),
+    );
+  },
 
   // 7. POST uploadSubjectiveAnswerSheet → single combined file (bulk mode). 120s.
   uploadAnswerSheet: ({ questionnaireId, file }: UploadSheetInput): Promise<unknown> =>
@@ -226,16 +235,21 @@ export const subjectiveApi = {
       { params: { test_id: testId } },
     ),
 
-  // 10. POST recordProctorAction → log one proctoring event (tab_switch /
-  //     full_screen). The body returns cumulative counts (vs tab_switch_threshold).
+  // 10. POST recordProctorAction → log one proctoring event (tab_switch / full_screen),
+  //     linked to its canonical proctoring_events row via proctor_event_id (now REQUIRED —
+  //     resolved from the getSubjectiveTest catalog by event_code, never hardcoded). The
+  //     body returns cumulative counts (vs tab_switch_threshold).
   recordProctorAction: (
     questionnaireId: number,
     action: ProctorAction,
+    proctorEventId: number,
   ): Promise<SubjectiveEnvelope<ProctorActionResult>> =>
     api.post<SubjectiveEnvelope<ProctorActionResult>>(
       '/questionnaireSubjective/recordProctorAction',
-      toForm({ questionnaire_id: questionnaireId, action }),
-      { headers: FORM_HEADERS },
+      toForm({ questionnaire_id: questionnaireId, action, proctor_event_id: proctorEventId }),
+      // Background telemetry — a persistent 401 fails this call only; it must never run the
+      // global logout seam and end the student's exam session.
+      { headers: FORM_HEADERS, skipAuthLogout: true },
     ),
 
   // 11. GET getActivityWallDataByType → the student's subjective tests (activity

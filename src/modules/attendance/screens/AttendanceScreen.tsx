@@ -375,7 +375,9 @@ export const AttendanceScreen = (): JSX.Element => {
               <View style={styles.card}>
                 <View style={styles.overallRow}>
                   <Ring value={A.overall} size={76} stroke={8} color={ring}>
-                    <Text style={styles.overallPct}>{A.overall}%</Text>
+                    <Text style={styles.overallPct} numberOfLines={1}>
+                      {A.overall}%
+                    </Text>
                   </Ring>
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={styles.overallTitle}>Overall attendance</Text>
@@ -1194,7 +1196,8 @@ const styles = StyleSheet.create({
     marginTop: -4,
   },
   overallRow: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-  overallPct: { fontSize: 18, fontFamily: FONTS.monoBold, color: T.ink },
+  // Sized to fit a 2-decimal value (e.g. "46.94%") inside the ring, not just "47%".
+  overallPct: { fontSize: 14, fontFamily: FONTS.monoBold, color: T.ink },
   overallTitle: { fontSize: 15.5, fontFamily: FONTS.sansBold, color: T.ink },
   overallSub: { fontSize: 12, color: T.muted, fontFamily: FONTS.mono, marginTop: 3 },
   pillRow: { flexDirection: 'row', gap: 6, marginTop: 9, flexWrap: 'wrap' },

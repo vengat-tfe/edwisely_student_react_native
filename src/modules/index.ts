@@ -18,8 +18,11 @@ import caseStudyModule from '@modules/casestudy';
 import catchupModule from '@modules/catchup';
 import challengesModule from '@modules/challenges';
 import courseModule from '@modules/course';
+import courseRegistrationModule from '@modules/course-registration';
 import dashboardModule from '@modules/dashboard';
+import discussionsModule from '@modules/discussions';
 import gocodeModule from '@modules/gocode';
+import liveInteractiveTeachingModule from '@modules/live-interactive-teaching';
 import helpModule from '@modules/help';
 import liveSurveyModule from '@modules/live-survey';
 import outcomesModule from '@modules/outcomes';
@@ -29,6 +32,7 @@ import practiceTestsModule from '@modules/practice-tests';
 import profileModule from '@modules/profile';
 import projectsModule from '@modules/projects';
 import sampleModule from '@modules/sample';
+import stuCuriosityAssessmentModule from '@modules/stu-curiosity-assessment';
 import subjectiveModule from '@modules/subjective';
 import timetableModule from '@modules/timetable';
 
@@ -46,6 +50,7 @@ export const ALL_MODULES: ModuleDefinition[] = [
   profileModule,
   attendanceModule,
   courseModule,
+  courseRegistrationModule,
   gocodeModule,
   catchupModule,
   outcomesModule,
@@ -56,8 +61,11 @@ export const ALL_MODULES: ModuleDefinition[] = [
   assessmentsModule,
   codingAssessmentModule,
   activitywallModule,
+  liveInteractiveTeachingModule,
   helpModule,
   practiceTestsModule,
   liveSurveyModule,
+  discussionsModule,
+  stuCuriosityAssessmentModule,
   sampleModule,
 ];

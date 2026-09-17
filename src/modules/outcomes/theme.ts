@@ -22,6 +22,9 @@ export const ST = {
   dangerSoft: '#FBE7E2',
   warning: '#C2810C',
   warningSoft: '#FBF0DC',
+  // Teal accent for the OPPORTUNITY category chip (web parity).
+  info: '#2A7F8C',
+  infoSoft: '#E1F0F2',
 } as const;
 
 export interface Tone {
@@ -70,10 +73,15 @@ export interface StatusMeta {
 }
 export const LOG_STATUS: Record<string, StatusMeta> = {
   improved: { label: 'Improved', color: ST.success, soft: ST.successSoft, icon: 'arrowUp' },
+  /** A completed practice test / action (web shows COMPLETED in green). */
+  completed: { label: 'Completed', color: ST.success, soft: ST.successSoft, icon: 'check' },
   in_progress: { label: 'In progress', color: C.orange.solid, soft: C.orange.soft, icon: 'clock' },
   'no-change': { label: 'No change', color: T.muted, soft: T.surfaceAlt, icon: 'minus' },
   pending: { label: 'Pending', color: T.muted, soft: T.surfaceAlt, icon: 'flag' },
   declined: { label: 'Declined', color: ST.danger, soft: `${ST.danger}14`, icon: 'arrowDown' },
-  /** Insight raised but never acted on (web shows NOT ACTED). */
-  not_acted: { label: 'Not acted', color: T.mutedSoft, soft: T.surfaceAlt, icon: 'clock' },
+  /** Insight raised but never acted on (web shows NOT ACTED). Web's label ink samples as
+   *  ~#6A6A62, i.e. T.muted rather than the lighter mutedSoft. */
+  not_acted: { label: 'Not acted', color: T.muted, soft: T.surfaceAlt, icon: 'clock' },
+  /** Insight the student explicitly dismissed (web shows DISMISSED). */
+  dismissed: { label: 'Dismissed', color: T.mutedSoft, soft: T.surfaceAlt, icon: 'x' },
 };

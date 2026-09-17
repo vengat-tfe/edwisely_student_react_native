@@ -9,6 +9,7 @@ import { useAppSelector } from '@store/hooks';
 
 import { Icon } from '../components/icons';
 import { useCodingAssessmentDetail, useCodingAssessmentResult } from '../hooks/useCodingAssessment';
+import type { AssessmentTopicAnalysis } from '../services/codingAssessmentApi';
 import { selectCodingAssessmentState } from '../store/slice';
 import { T, FONTS } from '../theme';
 import type { CodingAssessmentStackParamList } from '../types';
@@ -136,26 +137,27 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
   // Sort problems by their 1-indexed number field to ensure correct order
   const problems = [...result.problems].sort((a, b) => a.number - b.number);
 
-  // Map each sorted-display position to its index in test.problems (for session/data lookup).
-  // test.problems order may differ from result.problems sorted order — match by string ID.
-  const sortedTestIndices = problems.map((p, idx) => {
-    if (!test) return idx;
-    const ti = test.problems.findIndex((tp) => tp.id === String(p.id));
-    return ti >= 0 ? ti : idx;
-  });
+  // Real problem ids in display order — the detail screen fetches by id and walks prev/next
+  // through this list, so it never needs getTestDetails (which is gone once the test is over,
+  // and counts against the attempt limit anyway).
+  const problemIds = problems.map((p) => p.id);
 
   const weakest = result.topicAnalysis.length
     ? result.topicAnalysis.reduce(
-        (min, tp) => (tp.percentage < min.percentage ? tp : min),
+        (min: AssessmentTopicAnalysis, tp: AssessmentTopicAnalysis) =>
+          tp.percentage < min.percentage ? tp : min,
         result.topicAnalysis[0]!,
       )
     : null;
 
   return (
-    <Screen scroll={false} padded={false} style={{ backgroundColor: T.bg }}>
+    // The safe-area fill is the HEADER's colour, not the page's, so the status bar reads as part
+    // of the header bar instead of a mismatched strip above it. The body paints T.bg itself
+    // (styles.scrollView), and the bottom inset is covered by the sticky footer below.
+    <Screen scroll={false} padded={false} style={{ backgroundColor: T.surface }}>
       {/* Header */}
       <View style={styles.header}>
-        <Touchable onPress={() => navigation.goBack()} style={styles.backBtn}>
+        <Touchable onPress={() => navigation.getParent()?.goBack()} style={styles.backBtn}>
           <Icon name="chevL" size={16} color={T.muted} />
         </Touchable>
         <View style={styles.headerText}>
@@ -166,7 +168,11 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        style={styles.scrollView}
+        contentContainerStyle={styles.scroll}
+        showsVerticalScrollIndicator={false}
+      >
         {/* Score card — purple */}
         <View style={styles.scoreCard}>
           <CardRing pct={result.percentage} />
@@ -184,7 +190,8 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
               <Text style={styles.scoreTotal}>/{result.totalMarks}</Text>
             </Text>
             <Text style={styles.scoreSub}>
-              {result.acceptedCount} of {result.totalProblems} problems accepted
+              {result.acceptedCount} of {result.totalProblems} problem
+              {result.totalProblems === 1 ? '' : 's'} accepted
             </Text>
           </View>
         </View>
@@ -193,9 +200,10 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
         {result.topicAnalysis.length > 0 && (
           <View style={styles.card}>
             <Text style={styles.cardLabel}>
-              {result.topicAnalysis.length} TOPICS COVERED · ACCURACY BY TOPIC
+              {result.topicAnalysis.length} TOPIC{result.topicAnalysis.length === 1 ? '' : 'S'}{' '}
+              COVERED · ACCURACY BY TOPIC
             </Text>
-            {result.topicAnalysis.map(({ topic, percentage: tPct }) => (
+            {result.topicAnalysis.map(({ topic, percentage: tPct }: AssessmentTopicAnalysis) => (
               <TopicBar key={topic} topic={topic} pct={tPct} />
             ))}
             {weakest && weakest.percentage < 100 && (
@@ -215,17 +223,21 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
         {problems.map((p, i) => {
           const solved = p.marksScored >= p.totalMarks;
           const partial = !solved && p.marksScored > 0;
-          // Language not in getResult API — use session if still alive, else "—"
-          const lang = session?.langs[i] ?? '—';
+          // Language isn't in the getResult payload — it's only known while the session is
+          // still alive. Drop it from the meta line entirely when it isn't, rather than
+          // printing a dangling "— · " placeholder.
+          const meta = [session?.langs[i], p.difficulty, p.status].filter(
+            (part): part is string => !!part,
+          );
           return (
             <Touchable
               key={p.id}
               onPress={() =>
                 navigation.navigate('CodingAssessmentResultProblem', {
                   id,
-                  problemIndex: sortedTestIndices[i] ?? 0,
+                  problemId: p.id,
                   sortedIndex: i,
-                  sortedTestIndices,
+                  problemIds,
                 })
               }
               style={styles.probCard}
@@ -255,7 +267,7 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
                   {i + 1}. {p.title}
                 </Text>
                 <Text style={styles.probMeta} numberOfLines={1}>
-                  {lang} · {p.difficulty} · {p.status}
+                  {meta.join(' · ')}
                 </Text>
               </View>
               <View style={styles.probScoreWrap}>
@@ -267,19 +279,27 @@ export const CodingAssessmentResultScreen = ({ route, navigation }: Props): JSX.
           );
         })}
 
-        {/* Footer */}
-        <View style={styles.monitorNote}>
-          <Icon name="shield" size={16} color={T.success} />
-          <Text style={styles.monitorTx}>
-            {'Session monitored — '}
-            <Text style={{ fontFamily: FONTS.sansBold }}>no malpractice flags</Text>
-            {' were raised during this attempt.'}
-          </Text>
-        </View>
-        <Touchable onPress={() => navigation.popToTop()} style={styles.dashBtn}>
-          <Text style={styles.dashBtnTx}>Back to dashboard</Text>
-        </Touchable>
+        {/* Proctoring note — an open-book attempt isn't proctored, so this doesn't apply. */}
+        {test?.proctoringConfig?.mode !== 'open_book' && (
+          <View style={styles.monitorNote}>
+            <Icon name="shield" size={16} color={T.success} />
+            <Text style={styles.monitorTx}>
+              {'Session monitored — '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>no malpractice flags</Text>
+              {' were raised during this attempt.'}
+            </Text>
+          </View>
+        )}
       </ScrollView>
+
+      {/* Sticky footer — the exit stays reachable without scrolling the whole result page.
+          Exits the whole coding-assessment stack back to the caller (the Tasks page), NOT
+          popToTop() which lands on this stack's own first screen (SGC-19). */}
+      <View style={styles.footer}>
+        <Touchable onPress={() => navigation.getParent()?.goBack()} style={styles.dashBtn}>
+          <Text style={styles.dashBtnTx}>Back to tasks</Text>
+        </Touchable>
+      </View>
     </Screen>
   );
 };
@@ -306,7 +326,10 @@ const styles = StyleSheet.create({
   headerText: { flex: 1, marginLeft: 10 },
   headerTitle: { fontSize: 15, fontFamily: FONTS.sansBold, color: T.ink },
   headerSub: { fontSize: 11, fontFamily: FONTS.sans, color: T.mutedSoft, marginTop: 1 },
-  scroll: { padding: 14, paddingBottom: 32 },
+  // The page background lives on the scroller, not on <Screen> — <Screen> paints the header
+  // colour so the status bar matches the header bar.
+  scrollView: { flex: 1, backgroundColor: T.bg },
+  scroll: { padding: 14, paddingBottom: 20 },
 
   // Score card
   scoreCard: {
@@ -409,7 +432,7 @@ const styles = StyleSheet.create({
   probScoreNum: { fontSize: 17, fontFamily: FONTS.monoBold, color: T.primaryInk },
   probScoreDen: { fontSize: 12, fontFamily: FONTS.mono, color: T.mutedSoft },
 
-  // Footer
+  // Proctoring note
   monitorNote: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -423,6 +446,16 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   monitorTx: { flex: 1, fontSize: 12, fontFamily: FONTS.sans, color: T.mutedSoft, lineHeight: 18 },
+  // Sticky action bar. Same shape as the Submitted screen's footer; <Screen>'s bottom safe-area
+  // edge supplies the inset below it, so no explicit paddingBottom here.
+  footer: {
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    paddingBottom: 12,
+    borderTopWidth: 1,
+    borderTopColor: T.line,
+    backgroundColor: T.surface,
+  },
   dashBtn: {
     backgroundColor: T.primary,
     borderRadius: 14,

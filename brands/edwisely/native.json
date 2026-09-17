@@ -1,10 +1,18 @@
 {
-  "appName": "Alliance Student",
+  "appName": "Edwisely Student",
   "slug": "edwisely-student-v2",
   "scheme": "edwiselystudent",
-  "version": "1.0.0",
-  "ios": { "bundleIdentifier": "com.edwisely-ai.student", "buildNumber": "1" },
-  "android": { "package": "com.edwisely_ai.student", "versionCode": 1 },
+  "ios": {
+    "bundleIdentifier": "com.edwisely-ai.student",
+    "buildNumber": "1",
+    "version": "1.0.0",
+    "appStoreId": "6787404883"
+  },
+  "android": {
+    "package": "com.edwisely_ai.student",
+    "versionCode": 1,
+    "version": "2.0"
+  },
   "assets": {
     "icon": "./assets/icon.png",
     "splashImage": "./assets/splash.png",

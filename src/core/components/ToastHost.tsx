@@ -10,19 +10,22 @@ import { Animated, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { setToastHandler } from '@core/utils';
+import type { ToastPosition } from '@core/utils';
 
 const VISIBLE_MS = 2400;
 
 export const ToastHost = (): JSX.Element | null => {
   const insets = useSafeAreaInsets();
-  const [toast, setToast] = useState<{ text: string; n: number } | null>(null);
+  const [toast, setToast] = useState<{ text: string; n: number; position: ToastPosition } | null>(
+    null,
+  );
   const opacity = useRef(new Animated.Value(0)).current;
   const counter = useRef(0);
 
   useEffect(() => {
-    setToastHandler((message) => {
+    setToastHandler((message, position) => {
       counter.current += 1;
-      setToast({ text: message, n: counter.current });
+      setToast({ text: message, n: counter.current, position });
     });
     return () => setToastHandler(null);
   }, []);
@@ -43,8 +46,13 @@ export const ToastHost = (): JSX.Element | null => {
 
   if (!toast) return null;
 
+  // 'top' anchors above the keyboard (fired while typing — a bottom toast hides behind it);
+  // 'bottom' is the app-wide default.
+  const anchor =
+    toast.position === 'top' ? { top: insets.top + 16 } : { bottom: insets.bottom + 28 };
+
   return (
-    <View pointerEvents="none" style={[styles.wrap, { bottom: insets.bottom + 28 }]}>
+    <View pointerEvents="none" style={[styles.wrap, anchor]}>
       <Animated.View style={[styles.toast, { opacity }]}>
         <Text style={styles.text} numberOfLines={2}>
           {toast.text}

@@ -26,6 +26,7 @@ import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg
 import { Touchable } from '@core/components';
 
 import { Icon } from '../Icons';
+import { AuthRichText } from '../RichText';
 import { FONTS, HERO_GRADIENT, inkOn, ST, T, TONE } from '../theme';
 
 /** Six points of a flat-top hexagon (prototype clipPath) inside box (bx,by,w,h). */
@@ -339,7 +340,9 @@ export const OtpRow = ({
         <TextInput
           // eslint-disable-next-line react/no-array-index-key
           key={i}
-          ref={(el) => (refs.current[i] = el)}
+          ref={(el) => {
+            refs.current[i] = el;
+          }}
           value={d}
           onChangeText={(v) => setDigit(i, v)}
           onKeyPress={(e) => onKey(i, e)}
@@ -357,13 +360,14 @@ export const OtpRow = ({
   );
 };
 
-/** Inline status row (danger / success / info). */
+/** Inline status row (danger / success / info). `message` is the server text and may
+ *  contain HTML — rendered via AuthRichText (plain string → plain <Text> fast path). */
 export const AlertRow = ({
   kind,
-  children,
+  message,
 }: {
   kind: 'danger' | 'success';
-  children: React.ReactNode;
+  message: string;
 }): JSX.Element => {
   const danger = kind === 'danger';
   return (
@@ -381,7 +385,7 @@ export const AlertRow = ({
       ) : (
         <Icon.check size={14} color={ST.success} />
       )}
-      <Text style={[styles.alertText, { color: danger ? ST.danger : T.ink }]}>{children}</Text>
+      <AuthRichText html={message} color={danger ? ST.danger : T.ink} style={styles.alertText} />
     </View>
   );
 };
@@ -398,11 +402,12 @@ export const AlertRow = ({
 export const ShakeBanner = ({
   nonce,
   kind,
-  children,
+  message,
 }: {
   nonce: number;
   kind: 'lock' | 'error';
-  children: React.ReactNode;
+  /** Server text, possibly with an inline timer / HTML — rendered via AuthRichText. */
+  message: string;
 }): JSX.Element => {
   const tx = useRef(new Animated.Value(0)).current;
   const flash = useRef(new Animated.Value(0)).current;
@@ -456,7 +461,7 @@ export const ShakeBanner = ({
       ) : (
         <Icon.bell size={14} color={ST.danger} style={{ marginTop: 1 }} />
       )}
-      <Text style={[styles.alertText, { color: lock ? T.ink : ST.danger }]}>{children}</Text>
+      <AuthRichText html={message} color={lock ? T.ink : ST.danger} style={styles.alertText} />
     </Animated.View>
   );
 };

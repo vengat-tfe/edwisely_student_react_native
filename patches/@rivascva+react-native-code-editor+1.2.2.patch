@@ -1,0 +1,267 @@
+diff --git a/node_modules/@rivascva/react-native-code-editor/lib/typescript/CodeEditor.d.ts b/node_modules/@rivascva/react-native-code-editor/lib/typescript/CodeEditor.d.ts
+index 5c1f47c..7b753e7 100644
+--- a/node_modules/@rivascva/react-native-code-editor/lib/typescript/CodeEditor.d.ts
++++ b/node_modules/@rivascva/react-native-code-editor/lib/typescript/CodeEditor.d.ts
+@@ -71,6 +71,35 @@ declare type Props = {
+      * Focus the code editor on component mount.
+      */
+     autoFocus?: boolean;
++    /**
++     * Hide the native copy/cut/paste/select-all context menu on text selection.
++     */
++    contextMenuHidden?: boolean;
++    /**
++     * Reject any single change that inserts more than one character at once
++     * (a paste — typing, even fast, only ever grows the value by 1 char per
++     * native onChangeText call). Called when a paste is detected and blocked.
++     */
++    onPasteBlocked?: () => void;
++    /**
++     * PATCH (edwisely): externally-set source, applied only when it differs from what the
++     * editor already holds — a starter template, language switch, Reset, or toolbar insert,
++     * without the remount `initialValue` would require. Typing stays internal.
++     */
++    value?: string;
++    /**
++     * PATCH (edwisely): transiently controlled caret, for a toolbar that inserts at the
++     * cursor or moves it. Leave undefined while typing.
++     */
++    selection?: {
++        start: number;
++        end: number;
++    };
++    /** PATCH (edwisely): report the caret so a toolbar can splice a token at it. */
++    onSelectionChange?: (selection: {
++        start: number;
++        end: number;
++    }) => void;
+ };
+ declare const CodeEditorWithForwardRef: React.ForwardRefExoticComponent<Props & React.RefAttributes<TextInput>>;
+ export default CodeEditorWithForwardRef;
+diff --git a/node_modules/@rivascva/react-native-code-editor/src/CodeEditor.tsx b/node_modules/@rivascva/react-native-code-editor/src/CodeEditor.tsx
+index fc44a54..6ad78e1 100644
+--- a/node_modules/@rivascva/react-native-code-editor/src/CodeEditor.tsx
++++ b/node_modules/@rivascva/react-native-code-editor/src/CodeEditor.tsx
+@@ -6,6 +6,7 @@ import {
+     StyleSheet,
+     Platform,
+     ColorValue,
++    ViewStyle,
+     NativeSyntheticEvent,
+     TextInputScrollEventData,
+     TextInputKeyPressEventData,
+@@ -103,6 +104,39 @@ type Props = {
+      * Focus the code editor on component mount.
+      */
+     autoFocus?: boolean;
++
++    /**
++     * Hide the native copy/cut/paste/select-all context menu on text selection.
++     */
++    contextMenuHidden?: boolean;
++
++    /**
++     * Reject any single change that inserts more than one character at once
++     * (a paste — typing, even fast, only ever grows the value by 1 char per
++     * native onChangeText call). Called when a paste is detected and blocked.
++     */
++    onPasteBlocked?: () => void;
++
++    /**
++     * PATCH (edwisely): externally-set source. Typing stays INTERNAL (that is what keeps the
++     * caret and the highlighted text in one commit), but a parent sometimes has to replace
++     * the text — a starter template, a language switch, Reset, or a symbol-toolbar insert.
++     * Passing it as `initialValue` would need a remount (losing focus and the caret), so this
++     * prop is applied only when it differs from what the editor already holds.
++     */
++    value?: string;
++
++    /**
++     * PATCH (edwisely): transiently controlled caret, for a toolbar that inserts at the
++     * cursor or moves it (← → ↑ ↓). Leave undefined while typing so the native caret stands
++     * on its own; set it for one render to move it.
++     */
++    selection?: { start: number; end: number };
++
++    /**
++     * PATCH (edwisely): report the caret, so a toolbar can splice a token at it.
++     */
++    onSelectionChange?: (selection: { start: number; end: number }) => void;
+ };
+ 
+ type PropsWithForwardRef = Props & {
+@@ -125,6 +159,11 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
+         showLineNumbers = false,
+         readOnly = false,
+         autoFocus = true,
++        contextMenuHidden = false,
++        onPasteBlocked,
++        value: externalValue,
++        selection,
++        onSelectionChange,
+         forwardedRef,
+     } = props;
+ 
+@@ -145,6 +184,7 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
+     } = addedStyle;
+ 
+     const [value, setValue] = useState<string>(initialValue);
++    const valueRef = useRef<string>(initialValue);
+     const highlighterRef = useRef<ScrollView>(null);
+     const inputRef = useRef<TextInput>(null);
+     const inputSelection = useRef<TextInputSelectionType>({ start: 0, end: 0 });
+@@ -161,6 +201,17 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
+         }
+     }, [onChange, value]);
+ 
++    // PATCH (edwisely): adopt an externally-set value (template / language switch / reset /
++    // toolbar insert). Guarded on the ref so a parent echoing back the value it just received
++    // from `onChange` is a no-op — otherwise every keystroke would round-trip through the
++    // parent and re-render (and re-highlight) the editor a second time.
++    useEffect(() => {
++        if (externalValue !== undefined && externalValue !== valueRef.current) {
++            valueRef.current = externalValue;
++            setValue(externalValue);
++        }
++    }, [externalValue]);
++
+     // Negative values move the cursor to the left
+     const moveCursor = (current: number, amount: number) => {
+         const newPosition = current + amount;
+@@ -203,7 +254,19 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
+     };
+ 
+     const handleChangeText = (text: string) => {
+-        setValue(Strings.convertTabsToSpaces(text));
++        const converted = Strings.convertTabsToSpaces(text);
++        // A native onChangeText only ever grows the value by exactly 1 character
++        // per real keystroke (auto-indent/auto-brace are disabled — see handleKeyPress
++        // below). A bigger single-call jump is a paste (long-press menu, keyboard
++        // clipboard strip, or hardware Ctrl+V) — reject it and keep the prior value.
++        if (converted.length - valueRef.current.length > 1) {
++            if (onPasteBlocked) {
++                onPasteBlocked();
++            }
++            return;
++        }
++        valueRef.current = converted;
++        setValue(converted);
+     };
+ 
+     const handleScroll = (e: NativeSyntheticEvent<TextInputScrollEventData>) => {
+@@ -214,20 +277,11 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
+ 
+     const handleKeyPress = (e: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
+         const key = e.nativeEvent.key;
+-        switch (key) {
+-            case 'Enter':
+-                setTimeout(() => {
+-                    setValue((curr) => addIndentation(curr));
+-                }, 10);
+-                break;
+-            default:
+-                if (Braces.isOpenBrace(key)) {
+-                    setTimeout(() => {
+-                        setValue((curr) => addClosingBrace(curr, key));
+-                    }, 10);
+-                }
+-                break;
+-        }
++        // PATCH (edwisely): auto-indent + auto-close-brace disabled. Each did a delayed
++        // setTimeout(setValue(...)) plus moveCursor() (a setNativeProps selection write)
++        // that raced the native keystroke, so the cursor jumped left of an auto-inserted
++        // brace, drifted upward while typing, and dropped text on the wrong line on Enter
++        // (student QA SGC-7/8/9/10). Native editing is reliable; keep only the callback.
+         if (onKeyPress) {
+             onKeyPress(key);
+         }
+@@ -235,10 +289,14 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
+ 
+     const handleSelectionChange = (e: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => {
+         inputSelection.current = e.nativeEvent.selection;
++        // PATCH (edwisely): expose the caret so a symbol toolbar can splice at it.
++        if (onSelectionChange) {
++            onSelectionChange(e.nativeEvent.selection);
++        }
+     };
+ 
+     return (
+-        <View style={{ width, height, marginTop, marginBottom }}>
++        <View style={{ width, height, marginTop, marginBottom } as ViewStyle}>
+             <SyntaxHighlighter
+                 language={language}
+                 addedStyle={addedStyle}
+@@ -263,6 +321,8 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
+                     },
+                 ]}
+                 value={value}
++                // PATCH (edwisely): transiently controlled caret (toolbar insert / arrows).
++                selection={selection}
+                 onChangeText={handleChangeText}
+                 onScroll={handleScroll}
+                 onKeyPress={handleKeyPress}
+@@ -273,6 +333,7 @@ const CodeEditor = (props: PropsWithForwardRef): JSX.Element => {
+                 autoFocus={autoFocus}
+                 keyboardType="ascii-capable"
+                 editable={!readOnly}
++                contextMenuHidden={contextMenuHidden}
+                 ref={inputRef}
+                 multiline
+             />
+diff --git a/node_modules/@rivascva/react-native-code-editor/src/SyntaxHighlighter.tsx b/node_modules/@rivascva/react-native-code-editor/src/SyntaxHighlighter.tsx
+index fb5d53c..a5eceff 100644
+--- a/node_modules/@rivascva/react-native-code-editor/src/SyntaxHighlighter.tsx
++++ b/node_modules/@rivascva/react-native-code-editor/src/SyntaxHighlighter.tsx
+@@ -1,3 +1,4 @@
++// @ts-nocheck
+ import React from 'react';
+ import { View, ScrollView, Text, Platform, ColorValue, TextStyle } from 'react-native';
+ import Highlighter, { SyntaxHighlighterProps as HighlighterProps } from 'react-syntax-highlighter';
+@@ -119,8 +120,26 @@ const SyntaxHighlighter = (props: PropsWithForwardRef): JSX.Element => {
+     } = addedStyle || {};
+ 
+     // Only when line numbers are showing
+-    const lineNumbersPadding = showLineNumbers ? 1.75 * fontSize : undefined;
+     const lineNumbersFontSize = 0.7 * fontSize;
++    // PATCH (edwisely): the column was a fixed 1.75 * fontSize wide regardless of how many
++    // digits it had to hold — 21.9px at fontSize 12.5, and the number itself was drawn in a box
++    // 5px narrower with 5px of padding on BOTH sides, i.e. ~6.9px of usable width against the
++    // ~10.5px a two-digit number needs. Every line from 10 up was clipped.
++    //
++    // Size the column from the widest number the code actually reaches. The floor of two digits
++    // means crossing line 9 doesn't nudge the code sideways mid-typing (a file passing 99 lines
++    // shifts once, which is the honest cost of not clipping). 0.62em is a monospace digit
++    // advance; the constant is the left inset plus the gap before the code.
++    //
++    // NOTE: read `children` BEFORE the '\n\n' this component appends below, so the count is the
++    // real line count.
++    const lineNumberDigits = Math.max(
++        2,
++        String((String(highlighterProps.children ?? '').match(/\n/gu) ?? []).length + 1).length
++    );
++    const lineNumbersPadding = showLineNumbers
++        ? lineNumberDigits * 0.62 * lineNumbersFontSize + 12
++        : undefined;
+ 
+     // Prevents the last line from clipping when scrolling
+     highlighterProps.children += '\n\n';
+@@ -184,12 +203,16 @@ const SyntaxHighlighter = (props: PropsWithForwardRef): JSX.Element => {
+                                 position: 'absolute',
+                                 top: 5,
+                                 bottom: 0,
+-                                paddingHorizontal: nodes.length - 2 < 100 ? 5 : 0,
+-                                textAlign: 'center',
++                                // PATCH (edwisely): use the FULL column width and right-align,
++                                // so multi-digit numbers have room and every number lines up in
++                                // a column against the code. `paddingRight` is the gap to the
++                                // code; the old symmetric 5px padding is what squeezed the box.
++                                paddingRight: 8,
++                                textAlign: 'right',
+                                 color: lineNumbersColor,
+                                 fontFamily,
+                                 fontSize: lineNumbersFontSize,
+-                                width: lineNumbersPadding ? lineNumbersPadding - 5 : 0,
++                                width: lineNumbersPadding ?? 0,
+                             }}
+                         >
+                             {index + 1}

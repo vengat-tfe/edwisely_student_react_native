@@ -147,11 +147,9 @@ const mapHome = (d: HomeDataDTO): HomeVM => {
       bestStreak: stats?.best_streak ?? 0,
     },
     heatmap: (d?.heatmap?.days ?? []).map((x) => Math.min(2, x?.total_activity ?? 0)),
-    // Row labels = the first week's day_labels (the 4-week window can start on ANY
-    // weekday, so a hard-coded M–S strip mislabels the rows). One letter each.
-    heatDayLabels: (d?.heatmap?.days ?? [])
-      .slice(0, 7)
-      .map((x) => (x?.day_label ?? '').trim().charAt(0).toUpperCase()),
+    // Row labels = the first week's day_labels (the 4-week window can start on ANY weekday, so a
+    // hard-coded M–S strip mislabels the rows). Show the API's label as-is (e.g. "Fr") for each row.
+    heatDayLabels: (d?.heatmap?.days ?? []).slice(0, 7).map((x) => (x?.day_label ?? '').trim()),
     heatActiveDays: d?.heatmap?.active_days ?? 0,
     heatBestRun: d?.heatmap?.best_run ?? 0,
     topics: (d?.accuracy_by_topic ?? []).map((t) => ({

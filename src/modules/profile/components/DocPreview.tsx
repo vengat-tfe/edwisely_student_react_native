@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { BackHandler, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import Pdf from 'react-native-pdf';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Skeleton, Touchable } from '@core/components';
 import { showToast } from '@core/utils';
@@ -34,6 +35,7 @@ export const DocPreview = ({
   file: string | null;
   onClose: () => void;
 }): JSX.Element | null => {
+  const insets = useSafeAreaInsets();
   const [loading, setLoading] = useState(true);
   const [slow, setSlow] = useState(false);
   const [localUri, setLocalUri] = useState<string | null>(null);
@@ -115,10 +117,13 @@ export const DocPreview = ({
     try {
       const name = nameOf(file);
       const mime = mimeForName(name);
-      const ok = localUri
+      const res = localUri
         ? await saveLocalFile(localUri, name, mime)
         : await downloadAndSaveFile(file, name, mime);
-      showToast(ok ? 'Saved to your device' : 'Download was cancelled');
+      // Only claim success on a confirmed Android save. iOS ('shared') hands off to the
+      // share sheet with no outcome signal, so we don't show a misleading "Saved".
+      if (res === 'saved') showToast('Saved to your device');
+      else if (res === false) showToast('Download was cancelled');
     } catch {
       showToast('Could not save the file');
     } finally {
@@ -220,7 +225,7 @@ export const DocPreview = ({
             ) : null}
           </View>
 
-          <View style={styles.actions}>
+          <View style={[styles.actions, { paddingBottom: insets.bottom + 14 }]}>
             <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.closeBtn}>
               <Text style={styles.closeText}>Close</Text>
             </Touchable>
@@ -334,7 +339,7 @@ const styles = StyleSheet.create({
   loading: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
   slowOverlay: { backgroundColor: '#fff', gap: 10, paddingHorizontal: 24 },
   pageText: { fontSize: 12.5, color: T.muted, textAlign: 'center', lineHeight: 19 },
-  actions: { flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingBottom: 14 },
+  actions: { flexDirection: 'row', gap: 8, paddingHorizontal: 14 },
   closeBtn: {
     flex: 1,
     height: 42,

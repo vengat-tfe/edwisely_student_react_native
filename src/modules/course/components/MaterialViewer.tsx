@@ -7,14 +7,23 @@
 //                           fallback (pattern mirrors subjective/FileViewer.tsx)
 // "Mark done" is local-only — there's no material-progress API yet (⚠️ MOCK, approved).
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Image, Linking, Modal, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  BackHandler,
+  Image,
+  Linking,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import Pdf from 'react-native-pdf';
 import { WebView } from 'react-native-webview';
 import type { EdgeInsets } from 'react-native-safe-area-context';
 
-import { DialogHost, ToastHost, Touchable } from '@core/components';
-import { ensureOnline, showToast } from '@core/utils';
+import { Touchable } from '@core/components';
+import { storage } from '@core/storage';
+import { downloadToDevice, ensureOnline, showToast } from '@core/utils';
 
 import { Icon } from '../Icons';
 import { FONTS, T, type Tone } from '../theme';
@@ -23,6 +32,24 @@ import { GhostButton, SolidButton } from './atoms';
 
 const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'heic'];
 const VIDEO_EXTS = ['mp4', 'mov', 'webm', 'm4v', '3gp', 'mkv'];
+// Real downloadable/previewable files. Anything else that's an http(s) URL is a LINK
+// (a website / YouTube channel), which we redirect to instead of trying to preview.
+const FILE_EXTS = [
+  ...IMAGE_EXTS,
+  ...VIDEO_EXTS,
+  'pdf',
+  'ppt',
+  'pptx',
+  'doc',
+  'docx',
+  'xls',
+  'xlsx',
+  'csv',
+  'txt',
+  'rtf',
+  'odt',
+  'odp',
+];
 // react-native-pdf on Android needs explicit width/height; inset the page inside its frame.
 const PDF_PAD = 10;
 
@@ -54,15 +81,42 @@ export const MaterialViewer = ({
   const [pdfLocal, setPdfLocal] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState(false);
   const [imgError, setImgError] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [pageSize, setPageSize] = useState({ w: 0, h: 0 });
-  // No material-progress API yet — "Mark done" is a local visual state (⚠️ MOCK).
-  const [done, setDone] = useState(false);
+  // No material-progress API yet — "Mark done" persists LOCALLY (MMKV) per material so
+  // it survives reopening/app restart (SGC-13: was resetting to "Mark as done" each open).
+  const doneKey = `course.matDone.${m.id}`;
+  const [done, setDone] = useState<boolean>(() => storage.getBoolean(doneKey) ?? false);
+  const markDone = (): void => {
+    setDone(true);
+    storage.setBoolean(doneKey, true);
+  };
+
+  // Rendered as an absolute-fill overlay (NOT a native Modal) so it covers the WHOLE
+  // screen incl. the Android nav-bar area (SGC-34: a native transparent Modal can't
+  // draw under the nav bar on RN 0.76, so the screen behind peeked through at the
+  // bottom). The trade-off: the hardware back button no longer auto-closes it, so wire
+  // it here. No-op on iOS (no hardware back).
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [onClose]);
 
   const ext = extOf(m);
   const isImage = IMAGE_EXTS.includes(ext);
   const isPdf = ext === 'pdf';
   const isVideo = VIDEO_EXTS.includes(ext) || ext.includes('video');
   const url = m.file_url;
+  // SGC-14: a material whose "file" isn't a real, previewable file (no known file
+  // extension) is a LINK (a website / YouTube channel) — redirect instead of showing a
+  // broken doc-preview / download. Backend stores these without an http:// prefix and
+  // with a URL-ish file_type (e.g. "com/@edwisely4320"), so we key off the extension.
+  const isLink = !!url && ext !== '' && !FILE_EXTS.includes(ext);
+  // Link URLs may lack a scheme ("youtube.com/…") — Linking needs an absolute URL.
+  const openUrl = url && /^https?:\/\//i.test(url) ? url : `https://${url ?? ''}`;
 
   const meta = [
     (m.file_type ?? 'file').toUpperCase(),
@@ -100,20 +154,36 @@ export const MaterialViewer = ({
     };
   }, [url, isPdf]);
 
+  // Links (websites / YouTube) genuinely open in the browser — there's nothing to save.
   const openExternally = (): void => {
     if (!ensureOnline()) return;
-    void Linking.openURL(url).catch(() => showToast('Could not open the file'));
+    void Linking.openURL(openUrl).catch(() => showToast('Could not open the file'));
   };
 
-  const fallback = (label: string): JSX.Element => (
+  // A real file's "Download" saves it to the device via the shared @core downloader —
+  // Android drops it into the public Downloads folder (+ notification), iOS presents a
+  // single "Save to Files"/share sheet — instead of opening it in a browser tab.
+  const downloadFile = (): void => {
+    if (!url || downloading || !ensureOnline()) return;
+    const base = m.name?.trim() || 'material';
+    const filename = ext && !base.toLowerCase().endsWith(`.${ext}`) ? `${base}.${ext}` : base;
+    setDownloading(true);
+    showToast('Downloading…');
+    void downloadToDevice({ url, filename })
+      .then(() => showToast('Download completed'))
+      .catch(() => showToast('Download failed'))
+      .finally(() => setDownloading(false));
+  };
+
+  const fallback = (label: string, btnLabel = 'Open externally'): JSX.Element => (
     <View style={styles.fallback}>
       <View style={[styles.linkIcon, { backgroundColor: tone.soft }]}>
-        <Icon.docs size={26} color={tone.solid} />
+        <Icon.arrowRight size={26} color={tone.solid} />
       </View>
       <Text style={styles.linkTitle}>{m.name}</Text>
       <Text style={styles.linkDesc}>{label}</Text>
       <SolidButton
-        label="Open externally"
+        label={btnLabel}
         tone={tone.solid}
         onPress={openExternally}
         trailingIcon={Icon.arrowRight}
@@ -124,6 +194,22 @@ export const MaterialViewer = ({
   );
 
   const body = ((): JSX.Element => {
+    // MOB_001: external links open INSIDE the app in a WebView (not the system browser).
+    // The "Open externally" fallback stays as a last resort if the page refuses to embed.
+    if (isLink)
+      return (
+        <WebView
+          source={{ uri: openUrl }}
+          style={styles.fill}
+          startInLoadingState
+          renderLoading={() => (
+            <View style={[styles.center, StyleSheet.absoluteFillObject]}>
+              <ActivityIndicator color={tone.solid} />
+            </View>
+          )}
+          renderError={() => fallback('We couldn’t open this link in the app.')}
+        />
+      );
     if (isImage) {
       // Faculty uploads are presigned S3 links that can EXPIRE (403) — fall back.
       if (imgError) return fallback('We couldn’t load this image — the link may have expired.');
@@ -205,60 +291,62 @@ export const MaterialViewer = ({
   })();
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.root}>
-        <View style={[styles.header, { paddingTop: insets.top + 14 }]}>
-          <View style={[styles.hIcon, { backgroundColor: tone.soft }]}>
-            <HIcon size={17} color={tone.solid} />
-          </View>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.hTitle} numberOfLines={1}>
-              {m.name}
-            </Text>
-            <Text style={styles.hMeta}>{meta}</Text>
-          </View>
-          <Touchable accessibilityLabel="Download" onPress={openExternally} style={styles.iconBtn}>
-            <Icon.download size={15} color={T.muted} />
-          </Touchable>
-          <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.iconBtn}>
-            <Icon.x size={15} color={T.muted} />
-          </Touchable>
+    <View style={styles.root}>
+      <View style={[styles.header, { paddingTop: insets.top + 14 }]}>
+        <View style={[styles.hIcon, { backgroundColor: tone.soft }]}>
+          <HIcon size={17} color={tone.solid} />
         </View>
-
-        <View style={styles.flex1}>{body}</View>
-
-        <View style={[styles.footer, { paddingBottom: insets.bottom + 14 }]}>
-          <Text style={styles.footerNote}>
-            {done ? 'Marked as done' : 'Mark as done once you finish'}
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.hTitle} numberOfLines={1}>
+            {m.name}
           </Text>
-          {done ? (
-            <GhostButton
-              label="Done"
-              tone={tone}
-              leadingIcon={Icon.check}
-              height={36}
-              onPress={onClose}
-            />
-          ) : (
-            <SolidButton
-              label="Mark done"
-              tone={tone.solid}
-              height={36}
-              onPress={() => setDone(true)}
-            />
-          )}
+          <Text style={styles.hMeta}>{meta}</Text>
         </View>
-        {/* JS overlays render BELOW a native Modal — mount extra hosts INSIDE so
-            offline alerts/toasts show above this sheet (CLAUDE.md overlay rule). */}
-        <ToastHost />
-        <DialogHost />
+        {/* A link shows a redirect (→) affordance and opens in the browser; a real file
+            shows a download icon and saves to the device (never opens a browser tab). */}
+        <Touchable
+          accessibilityLabel={isLink ? 'Open link' : 'Download'}
+          onPress={isLink ? openExternally : downloadFile}
+          disabled={downloading}
+          style={styles.iconBtn}
+        >
+          {isLink ? (
+            <Icon.arrowRight size={15} color={T.muted} />
+          ) : (
+            <Icon.download size={15} color={T.muted} />
+          )}
+        </Touchable>
+        <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.iconBtn}>
+          <Icon.x size={15} color={T.muted} />
+        </Touchable>
       </View>
-    </Modal>
+
+      <View style={styles.flex1}>{body}</View>
+
+      <View style={[styles.footer, { paddingBottom: insets.bottom + 14 }]}>
+        <Text style={styles.footerNote}>
+          {done ? 'Marked as done' : 'Mark as done once you finish'}
+        </Text>
+        {done ? (
+          <GhostButton
+            label="Done"
+            tone={tone}
+            leadingIcon={Icon.check}
+            height={36}
+            onPress={onClose}
+          />
+        ) : (
+          <SolidButton label="Mark done" tone={tone.solid} height={36} onPress={markDone} />
+        )}
+      </View>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: T.bg },
+  // Absolute-fill overlay covering the whole screen (incl. under the nav bar) — see
+  // the render comment (SGC-34). zIndex keeps it above the tab ScrollView.
+  root: { ...StyleSheet.absoluteFillObject, zIndex: 50, backgroundColor: T.bg },
   flex1: { flex: 1 },
   fill: { flex: 1, backgroundColor: T.bg },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },

@@ -10,8 +10,11 @@ import {
   canSetMentor,
   isGroupP,
   MENTOR_SCOPE,
+  mentorLocked,
   mentorMode,
+  mentorNominationsOf,
   mentorOf,
+  prBufferScopeNote,
   prDerive,
   prFmtDate,
   prClosedMsg,
@@ -25,7 +28,17 @@ import {
 } from '../data/projects';
 import { Icon } from '../Icons';
 import { colorForName, FONTS, inkOn, ORANGE, PT, ST, T } from '../theme';
-import type { MentorLogEntry, Project } from '../types';
+import type { MentorLogEntry, MentorNominationStatus, Project } from '../types';
+
+/** Status pill styling for the nomination-history rows (mirrors web's Pending/Approved/
+ *  Rejected badges). */
+const NOM_META: Record<MentorNominationStatus, { l: string; c: string; s: string }> = {
+  pending: { l: 'Pending', c: ST.warning, s: ST.warningSoft },
+  approved: { l: 'Approved', c: ST.success, s: ST.successSoft },
+  // Faculty "declines" a nomination — show "Declined" (not "Rejected") so the student
+  // understands what happened instead of the entry silently disappearing (ISS_013).
+  rejected: { l: 'Declined', c: ST.danger, s: ST.dangerSoft },
+};
 
 /** Step-card disclosure chevron that rotates 180° between collapsed/expanded. */
 const AnimatedChevron = ({ open }: { open: boolean }): JSX.Element => {
@@ -73,6 +86,10 @@ const MentorBlock = ({
   const m = mentorOf(p);
   const can = canSetMentor(p);
   const md = mentorMode(p);
+  // Once anyone in the group submits a checkpoint the mentor locks (no add/change) — the
+  // student can still see the full nomination history below (matches web).
+  const locked = mentorLocked(p);
+  const noms = mentorNominationsOf(p);
   const scope = md ? MENTOR_SCOPE[md] : null;
   const srcTone = m && m.source === 'external' ? ORANGE : PT;
   const pending = m?.status === 'pending';
@@ -155,11 +172,51 @@ const MentorBlock = ({
         <Text style={styles.mentorMuted}>
           Your faculty hasn’t assigned a mentor for your group yet.
         </Text>
-      ) : (
+      ) : locked ? null : (
         <Text style={styles.mentorMuted}>
           No mentor assigned. Contact {p.from} if your project needs one.
         </Text>
       )}
+
+      {/* Locked after the first submission — no add/change offered (matches web). */}
+      {locked && md !== 'mapped' ? (
+        <View style={styles.mentorNoteRow}>
+          <Icon.shield size={12} color={T.mutedSoft} style={{ marginTop: 1 }} />
+          <Text style={styles.mentorNote}>
+            Mentor is locked after submission — no changes possible.
+          </Text>
+        </View>
+      ) : null}
+
+      {/* Nomination history — every request the group made, with its approval status. */}
+      {noms.length > 0 ? (
+        <View style={styles.nomHistory}>
+          <Eyebrow style={{ marginBottom: 8 }}>Nomination history · {noms.length}</Eyebrow>
+          {noms.map((n, i) => {
+            const nm = NOM_META[n.status];
+            return (
+              <View key={i} style={[styles.nomRow, i ? styles.nomDivider : null]}>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.nomName} numberOfLines={1}>
+                    {n.name}
+                    {n.email ? <Text style={styles.nomEmail}>{`   ${n.email}`}</Text> : null}
+                  </Text>
+                  {/* Only render meta when role/org actually exist — never the literal
+                      "undefined · undefined" the web shows for an empty nomination. */}
+                  {n.role || n.org ? (
+                    <Text style={styles.nomMeta} numberOfLines={1}>
+                      {[n.role, n.org].filter(Boolean).join(' · ')}
+                    </Text>
+                  ) : null}
+                </View>
+                <View style={[styles.nomPill, { backgroundColor: nm.s }]}>
+                  <Text style={[styles.nomPillText, { color: nm.c }]}>{nm.l}</Text>
+                </View>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
 
       {md === 'mapped' ? (
         <View style={styles.mentorNoteRow}>
@@ -228,9 +285,7 @@ export const DetailView = ({
     (s) => s.sub?.state === 'submitted' || s.sub?.state === 'graded',
   ).length;
   const gradedSteps = p.steps.filter((s) => s.sub?.state === 'graded');
-  const earned = gradedSteps.reduce((a, s) => a + (s.sub?.marks ?? 0), 0);
   const gradedMax = gradedSteps.reduce((a, s) => a + s.maxMarks, 0);
-  const totalMax = p.steps.reduce((a, s) => a + s.maxMarks, 0);
   const firstSub = p.steps.some((s) => s.sub?.state === 'submitted' || s.sub?.state === 'graded');
   const deadline = p.formationDeadlineISO ? new Date(p.formationDeadlineISO).getTime() : null;
   const editable = (!deadline || Date.now() < deadline) && !firstSub;
@@ -297,10 +352,9 @@ export const DetailView = ({
             <View style={{ alignItems: 'flex-end' }}>
               <Eyebrow style={{ fontSize: 9 }}>{st === 'closed' ? 'Final' : 'So far'}</Eyebrow>
               <Text style={styles.gradeBig}>
-                {earned}
-                <Text style={styles.gradeMax}>/{gradedMax}</Text>
+                {p.marksSoFar ?? 0}
+                <Text style={styles.gradeMax}>/{p.totalMarks ?? 0}</Text>
               </Text>
-              <Text style={styles.gradeTotal}>of {totalMax}</Text>
             </View>
           ) : null}
         </View>
@@ -342,6 +396,10 @@ export const DetailView = ({
                         Late buffer:{' '}
                       </Text>
                       {p.timeline.bufferDays}d · −{p.timeline.penaltyPctPerDay}%/day
+                      {/* Spell out WHICH checkpoints the buffer reaches — it no longer
+                          extends every deadline, so stating the days alone would read as
+                          "every checkpoint gets 2 extra days". */}
+                      {prBufferScopeNote(p) ? ` · ${prBufferScopeNote(p)}` : ''}
                     </Text>
                   ) : null}
                 </View>
@@ -376,7 +434,7 @@ export const DetailView = ({
               // A submitted step whose window (or project) has closed can only be viewed,
               // not edited — the submit flow opens read-only.
               const submittedViewOnly =
-                avail === 'submitted' && (prStepClosed(p, s) || st === 'closed');
+                avail === 'submitted' && (prStepClosed(p, p.steps, i) || st === 'closed');
               const blockedByGroup =
                 submitBlockedByGroup && (avail === 'open' || avail === 'upcoming');
               const isOpen = expanded.has(s.id);
@@ -446,7 +504,12 @@ export const DetailView = ({
 
                   {isOpen ? (
                     <View style={styles.stepBody}>
-                      <ClampText text={s.description} lines={3} style={styles.stepDesc} />
+                      {/* Only render the description when there is one — an empty
+                          description otherwise painted a blank line, leaving a gap between
+                          the header meta and the due row. */}
+                      {s.description.trim() ? (
+                        <ClampText text={s.description} lines={3} style={styles.stepDesc} />
+                      ) : null}
                       <View style={styles.stepInfoRow}>
                         <View style={styles.row1}>
                           <Icon.clock size={12} color={late ? ST.danger : T.mutedSoft} />
@@ -462,13 +525,32 @@ export const DetailView = ({
                             Due {prFmtDate(s.dueISO)}
                           </Text>
                         </View>
-                        <View style={styles.row1}>
-                          <Icon.docs size={12} color={T.mutedSoft} />
-                          <Text style={styles.stepInfo}>
+                        {/* Accepted formats — every one is shown. The block shrinks onto
+                            its own line when it no longer fits beside the due date, and the
+                            text then wraps across as many lines as it needs (never clipped,
+                            never ellipsised). */}
+                        <View style={styles.stepFormatRow}>
+                          <Icon.docs size={12} color={T.mutedSoft} style={styles.stepFormatIcon} />
+                          <Text style={styles.stepFormats}>
                             {s.formats.map((f) => '.' + f).join(' ')}
                           </Text>
                         </View>
                       </View>
+
+                      {/* Rubric criteria the step is graded on — shown as chips (criterion ·
+                          weight%), matching web. The data is already on s.rubric from the
+                          checkpoint payload; the detail card just wasn't rendering it. */}
+                      {s.rubric.length > 0 ? (
+                        <View style={styles.stepRubricRow}>
+                          {s.rubric.map((r) => (
+                            <View key={r.id} style={styles.stepRubricChip}>
+                              <Text style={styles.stepRubricChipText}>
+                                {r.criterion} · {r.weight}%
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+                      ) : null}
 
                       {avail === 'graded' ? (
                         <View style={styles.gradedBox}>
@@ -491,6 +573,9 @@ export const DetailView = ({
 
                       {avail === 'submitted' ? (
                         <View style={styles.submittedBox}>
+                          {/* Single row: the message takes the remaining width and wraps
+                              (line count follows the screen width), the action link keeps
+                              its natural width and stays vertically centred beside it. */}
                           <Icon.check size={14} color={PT.solid} />
                           <Text style={styles.submittedText}>
                             Submitted{s.sub?.late ? ' · late' : ''} — awaiting grade.
@@ -500,7 +585,7 @@ export const DetailView = ({
                               submittedViewOnly ? 'View submission' : 'View or edit'
                             }
                             onPress={() => h.onSubmitStep(s.id)}
-                            style={{ marginLeft: 'auto' }}
+                            style={styles.submittedAction}
                           >
                             <Text style={styles.fbLink}>
                               {submittedViewOnly ? 'View' : 'View / edit'}
@@ -582,10 +667,15 @@ const GroupSection = ({
   if (studentFormed && !p.myGroup && p.pendingInvite) {
     const inv = p.pendingInvite;
     const roster = [
-      { name: inv.from, av: inv.fromAv, lead: true },
+      { name: inv.from, av: inv.fromAv, lead: true, pending: false },
       ...inv.members.map((m) => ({ ...m, lead: false })),
     ];
-    const wouldSize = roster.length + 1;
+    // Real numbers, never inferred from the visible roster: how many have actually
+    // accepted (incl. the inviter) vs. the team size faculty configured. The old
+    // "member N of an N-person team" counted only accepted members, so a creator with
+    // four outstanding invitations read as a 2-person team.
+    const confirmed = inv.confirmedCount ?? roster.filter((m) => !m.pending).length;
+    const maxSize = p.mode.kind === 'group' ? p.mode.groupSize.max : confirmed;
     return (
       <View
         style={[styles.card, { backgroundColor: ORANGE.soft, borderColor: `${ORANGE.solid}55` }]}
@@ -597,18 +687,23 @@ const GroupSection = ({
           <Text style={styles.inviteTitle}>{inv.from} invited you to their group</Text>
         </View>
         <Text style={styles.inviteBody}>
-          Accepting adds you as member {wouldSize} of a {wouldSize}-person team. You can decline
-          with a note instead.
+          Accepting joins you to {inv.from}&apos;s team — currently {confirmed} of up to {maxSize}{' '}
+          member{maxSize === 1 ? '' : 's'}. You can decline with a note instead.
         </Text>
         <View style={styles.rosterRow}>
           {roster.map((m, i) => (
-            <View key={i} style={styles.rosterMember}>
+            <View key={i} style={[styles.rosterMember, m.pending ? styles.rosterPending : null]}>
               <Avatar initials={m.av} size={30} tone={colorForName(m.name)} />
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.rosterName} numberOfLines={2}>
                   {m.name}
                 </Text>
-                {m.lead ? <Text style={styles.rosterRole}>Group creator</Text> : null}
+                {/* The invitation payload only says WHO invited you (invited_by), not who
+                    created the group — so this row is the inviter, who may not be the
+                    creator. Label it accurately as the inviter, not "Group creator"
+                    (the real creator shows once you accept and the group loads). ISS_003. */}
+                {m.lead ? <Text style={styles.rosterRole}>Invited you</Text> : null}
+                {m.pending ? <Text style={styles.rosterRole}>Invite pending</Text> : null}
               </View>
             </View>
           ))}
@@ -684,7 +779,18 @@ const GroupSection = ({
     // invite roster separately blocks re-inviting an already-pending student (#17).
     const freeSlots = gs.max - g.members.length;
     const canInviteMore = studentFormed && editable && freeSlots > 0;
-    const showMentor = !!mentorOf(p) || canSetMentor(p) || mentorMode(p) === 'mapped';
+    // Until someone accepts, the creator IS the group — leaving would orphan it, and the
+    // pending invitations would outlive it (there's no cancel/disband endpoint). So the
+    // creator only gets "Leave" once at least one invited member has accepted. Everyone
+    // else can leave whenever the group is still editable.
+    const iAmCreator = g.members.some((m) => m.you && m.role === 'Creator');
+    const confirmedCount = g.members.filter((m) => !m.pending).length;
+    const canLeave = !iAmCreator || confirmedCount > 1;
+    const showMentor =
+      !!mentorOf(p) ||
+      canSetMentor(p) ||
+      mentorMode(p) === 'mapped' ||
+      mentorNominationsOf(p).length > 0;
     return (
       <View style={styles.card}>
         <View style={styles.groupHead}>
@@ -751,6 +857,19 @@ const GroupSection = ({
             </Text>
           </View>
         ) : null}
+        {p.rejectedInvites && p.rejectedInvites.length > 0 ? (
+          <View style={styles.rejectedBox}>
+            <Text style={styles.rejectedTitle}>Rejected</Text>
+            {p.rejectedInvites.map((r, i) => (
+              <View key={i} style={[styles.rejectedRow, i ? styles.rejectedDivider : null]}>
+                <Text style={styles.rejectedName}>
+                  {r.name}
+                  <Text style={styles.rejectedNote}>{`  —  ${r.note || 'No reason given'}`}</Text>
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
         {showMentor ? (
           <View style={styles.mentorDivider}>
             <MentorBlock
@@ -773,14 +892,16 @@ const GroupSection = ({
                       : 'Editable'}
                   </Text>
                 </View>
-                <Touchable
-                  accessibilityLabel="Leave group"
-                  onPress={h.onLeaveGroup}
-                  style={styles.leaveBtn}
-                >
-                  <Icon.x size={13} color={ST.danger} />
-                  <Text style={styles.leaveText}>Leave</Text>
-                </Touchable>
+                {canLeave ? (
+                  <Touchable
+                    accessibilityLabel="Leave group"
+                    onPress={h.onLeaveGroup}
+                    style={styles.leaveBtn}
+                  >
+                    <Icon.x size={13} color={ST.danger} />
+                    <Text style={styles.leaveText}>Leave</Text>
+                  </Touchable>
+                ) : null}
               </>
             ) : (
               <View style={styles.row1}>
@@ -851,7 +972,6 @@ const styles = StyleSheet.create({
   progDates: { fontSize: 11, color: T.muted, marginTop: 3, fontFamily: FONTS.mono },
   gradeBig: { fontSize: 20, fontFamily: FONTS.monoBold, color: T.ink },
   gradeMax: { fontSize: 12, color: T.mutedSoft },
-  gradeTotal: { fontSize: 9.5, color: T.mutedSoft, fontFamily: FONTS.mono },
   aboutText: { fontSize: 13.5, color: T.ink, lineHeight: 22, marginTop: 8 },
   instructionsBox: {
     flexDirection: 'row',
@@ -971,6 +1091,20 @@ const styles = StyleSheet.create({
   mentorMuted: { fontSize: 12, color: T.muted },
   mentorNoteRow: { flexDirection: 'row', gap: 6, marginTop: 9 },
   mentorNote: { flex: 1, fontSize: 11, color: T.mutedSoft, lineHeight: 17 },
+  // nomination history (student-sourced): every request + its approval status
+  nomHistory: { marginTop: 12 },
+  nomRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9 },
+  nomDivider: { borderTopWidth: 1, borderTopColor: T.lineSoft },
+  nomName: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: T.ink },
+  nomEmail: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
+  nomMeta: { fontSize: 10.5, color: T.mutedSoft, marginTop: 2 },
+  nomPill: { flexShrink: 0, paddingVertical: 3, paddingHorizontal: 9, borderRadius: 999 },
+  nomPillText: {
+    fontSize: 9.5,
+    fontFamily: FONTS.monoBold,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
   // group
   inviteHead: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 7 },
   inviteIcon: {
@@ -987,6 +1121,8 @@ const styles = StyleSheet.create({
   // lines inside the card instead of overflowing the tile on very long names.
   rosterRow: { gap: 10, marginTop: 12 },
   rosterMember: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  // Invited-but-not-yet-accepted classmates read as secondary, not as team members.
+  rosterPending: { opacity: 0.5 },
   rosterName: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: T.ink },
   rosterRole: { fontSize: 10, color: T.mutedSoft },
   inviteBtns: { flexDirection: 'row', gap: 10, marginTop: 14 },
@@ -1040,6 +1176,27 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   waitingText: { flex: 1, fontSize: 11.5, color: T.ink, lineHeight: 18 },
+  // "Rejected" tile — same fill/border as the Leave button (danger-tinted surface + red
+  // border); title in the Leave red; names/notes in the Waiting tile's ink so only the
+  // heading reads as "danger".
+  rejectedBox: {
+    marginTop: 11,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: `${ST.danger}55`,
+    backgroundColor: `${ST.danger}0C`,
+  },
+  rejectedTitle: {
+    fontSize: 12.5,
+    fontFamily: FONTS.sansBold,
+    color: ST.danger,
+    marginBottom: 6,
+  },
+  rejectedRow: { paddingVertical: 7 },
+  rejectedDivider: { borderTopWidth: 1, borderTopColor: `${ST.danger}22` },
+  rejectedName: { fontSize: 12, lineHeight: 18, color: T.ink, fontFamily: FONTS.sansSemibold },
+  rejectedNote: { color: T.ink, fontFamily: FONTS.sans },
   inviteRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1152,6 +1309,34 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   stepInfo: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
+  // flexShrink + minWidth:0 let this block collapse onto its own line (the parent
+  // stepInfoRow wraps) instead of overflowing the tile when there are many formats.
+  stepFormatRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 5,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  stepFormatIcon: { marginTop: 1.5 },
+  stepFormats: {
+    flex: 1,
+    fontSize: 11,
+    lineHeight: 16,
+    fontFamily: FONTS.mono,
+    color: T.mutedSoft,
+  },
+  // Rubric criteria chips ("Cr 1 · 50%") on the step card — mirrors web.
+  stepRubricRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 11 },
+  stepRubricChip: {
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.surfaceAlt,
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+  },
+  stepRubricChipText: { fontSize: 11, fontFamily: FONTS.mono, color: T.muted },
   gradedBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1167,6 +1352,9 @@ const styles = StyleSheet.create({
   fbLink: { fontSize: 12, fontFamily: FONTS.sansBold, color: PT.ink },
   submittedBox: {
     flexDirection: 'row',
+    // Centres the tick and the View/edit link against the message block, whether it
+    // renders on one line or wraps to two. No flexWrap — the link must stay on the
+    // same row, not get pushed under the text.
     alignItems: 'center',
     gap: 9,
     marginTop: 11,
@@ -1174,9 +1362,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     backgroundColor: PT.soft,
     borderRadius: 10,
-    flexWrap: 'wrap',
   },
-  submittedText: { fontSize: 12, color: T.ink },
+  // flex:1 → the message gets whatever width is left after the tick + link, so it wraps
+  // at the device's own width instead of at a hardcoded break.
+  submittedText: { flex: 1, fontSize: 12, lineHeight: 17, color: T.ink },
+  submittedAction: { flexShrink: 0 },
   submitStepBtn: {
     alignSelf: 'flex-start',
     flexDirection: 'row',

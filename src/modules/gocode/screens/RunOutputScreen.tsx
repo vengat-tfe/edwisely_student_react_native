@@ -1,7 +1,7 @@
 // Run output — a submission_type=1 response has NO test_results, only raw
 // output/stderr/cmpinfo + metrics. We show exactly that (the prototype's per-case
 // grid only applies to a graded Submit), keeping the UI honest.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -17,7 +17,13 @@ import { useQuestionDetails, useSubmitQuestion } from '../hooks/useGoCode';
 import { selectGoCodeState, selectRunResult } from '../store/slice';
 import { FONTS, ST, T, TONE } from '../theme';
 import type { GoCodeStackParamList } from '../types';
-import { buildSubmitBody, verdictMeta } from '../utils';
+import {
+  buildSubmitBody,
+  formatMemory,
+  formatRuntime,
+  resolveLanguage,
+  verdictMeta,
+} from '../utils';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
 type Rt = RouteProp<GoCodeStackParamList, 'RunOutput'>;
@@ -32,22 +38,91 @@ export const RunOutputScreen = (): JSX.Element => {
   const { draftByQuestion, languageByQuestion, editorStartedAt } =
     useAppSelector(selectGoCodeState);
   const [submitting, setSubmitting] = useState(false);
-
-  const accepted = result?.status_code === STATUS_ACCEPTED;
-  const m = result ? verdictMeta(result.status_name, accepted) : null;
+  const [running, setRunning] = useState(false);
 
   // The code/language/timer come from the editor's draft (Redux), so Submit here
   // grades exactly what was run — it no longer just returns to the editor (#14).
   const d = details.data;
-  const language =
-    d?.languages.find((l) => l.se_language_id === languageByQuestion[params.questionId]) ??
-    d?.languages[0];
+
+  // A RUN only executes the code against the SAMPLE input — it is NOT graded on the
+  // hidden test cases (that happens on Submit). Sphere-Engine status 15 for a run means
+  // "executed without a compile/runtime error", NOT "correct output" — so showing it as
+  // "Accepted" made EVERY run that merely compiled look passed. Instead: if we have the
+  // expected sample output, compare it to decide pass/fail; otherwise present the run
+  // neutrally. Submit stays the sole authority on real acceptance. (Bug #8)
+  const ran = result?.status_code === STATUS_ACCEPTED; // compiled + executed, no runtime error
+  const norm = (s?: string | null): string =>
+    (s ?? '')
+      .replace(/\r\n/gu, '\n')
+      .split('\n')
+      .map((l) => l.replace(/[ \t]+$/gu, ''))
+      .join('\n')
+      .replace(/\n+$/gu, '')
+      .trim();
+  const expected = norm(d?.sample_output);
+  const canCompare = ran && expected.length > 0;
+  const matches = canCompare && norm(result?.output) === expected;
+  const errored = !!result && !ran; // compile / runtime / TLE etc.
+  const runMeta = matches
+    ? { label: 'Matches sample output', fg: ST.success }
+    : errored
+      ? { label: verdictMeta(result!.status_name, false).label, fg: ST.danger }
+      : canCompare
+        ? { label: 'Differs from sample output', fg: ST.warning }
+        : { label: 'Executed', fg: T.ink };
+  // GC_017 — resolve the language exactly as the editor does (explicit pick → last
+  // submitted → first), so Submit here uses the SAME compiler_id as the Run that produced
+  // this screen, instead of always falling back to languages[0] (C).
+  const language = resolveLanguage(d, languageByQuestion[params.questionId]);
+  // GC_039 — drafts are per question AND per language, so read the one for the language this
+  // run was made in.
   const code =
-    draftByQuestion[params.questionId] ?? d?.last_submitted_source ?? language?.boiler_plate ?? '';
+    (language ? draftByQuestion[params.questionId]?.[language.se_language_id] : undefined) ??
+    d?.last_submitted_source ??
+    language?.boiler_plate ??
+    '';
   const startedAt = editorStartedAt[params.questionId];
+  const timeSpent = (): number =>
+    startedAt ? Math.max(0, Math.round((Date.now() - startedAt) / 1000)) : 0;
+  const busy = submitting || running;
+
+  // GC_015 — iOS swipe-back is disabled app-wide; keep it off here too. GC_023 —
+  // `busy` still blocks programmatic/hardware back (beforeRemove) while in flight.
+  useEffect(() => {
+    navigation.setOptions({ gestureEnabled: false });
+  }, [navigation]);
+  useEffect(() => {
+    if (!busy) return;
+    // Block user-initiated back (Android hardware) while in flight, but let our own
+    // programmatic reset on submit success through.
+    return navigation.addListener('beforeRemove', (e) => {
+      if (e.data.action.type === 'GO_BACK' || e.data.action.type === 'POP') e.preventDefault();
+    });
+  }, [navigation, busy]);
+
+  // GC_020 — "Run again" re-triggers the SAME run (submission_type=1 against the sample
+  // input) and refreshes the result in place, rather than navigating back to the editor.
+  // Actions are disabled while a run/submit is in flight.
+  const onRunAgain = (): void => {
+    if (!d || busy) return;
+    setRunning(true);
+    submit.mutate(
+      buildSubmitBody({
+        submissionType: SUBMISSION_TYPE.Run,
+        inputData: d.sample_input ?? '',
+        source: code,
+        details: d,
+        language,
+        categoryLevelId: params.categoryLevelId,
+        questionId: params.questionId,
+        timeSpent: timeSpent(),
+      }),
+      { onSettled: () => setRunning(false) },
+    );
+  };
 
   const onSubmit = (): void => {
-    if (!d) return;
+    if (!d || busy) return;
     setSubmitting(true);
     submit.mutate(
       buildSubmitBody({
@@ -58,13 +133,26 @@ export const RunOutputScreen = (): JSX.Element => {
         language,
         categoryLevelId: params.categoryLevelId,
         questionId: params.questionId,
-        timeSpent: startedAt ? Math.max(0, Math.round((Date.now() - startedAt) / 1000)) : 0,
+        timeSpent: timeSpent(),
       }),
       {
         onSuccess: () =>
-          navigation.navigate('SubmitSuccess', {
-            categoryLevelId: params.categoryLevelId,
-            questionId: params.questionId,
+          // GC_021/022 — collapse the editor/run stack: land SubmitSuccess on top of just
+          // [Home, TrackDetail] so back from the result (6→2) goes to the track, and
+          // "Next problem" (replace) leaves [Home, TrackDetail, ProblemDetail] (3→2).
+          navigation.reset({
+            index: 2,
+            routes: [
+              { name: 'GoCodeHome' },
+              { name: 'TrackDetail', params: { categoryLevelId: params.categoryLevelId } },
+              {
+                name: 'SubmitSuccess',
+                params: {
+                  categoryLevelId: params.categoryLevelId,
+                  questionId: params.questionId,
+                },
+              },
+            ],
           }),
         onSettled: () => setSubmitting(false),
       },
@@ -76,12 +164,12 @@ export const RunOutputScreen = (): JSX.Element => {
       <PageHeader
         topInset={insets.top}
         title="Run results"
-        subtitle={
-          details.data
-            ? `${details.data.title} · ${details.data.languages[0]?.language ?? ''}`
-            : undefined
-        }
-        onBack={() => navigation.goBack()}
+        subtitle={details.data ? `${details.data.title} · ${language?.language ?? ''}` : undefined}
+        // GC_018 — the back arrow is dimmed + inert while a run/submit is in flight.
+        backDisabled={busy}
+        onBack={() => {
+          if (!busy) navigation.goBack();
+        }}
       />
       {!result ? (
         <EmptyState title="No run yet" body="Run your code from the editor to see output here." />
@@ -95,30 +183,40 @@ export const RunOutputScreen = (): JSX.Element => {
               <View
                 style={[
                   styles.headIcon,
-                  { backgroundColor: accepted ? ST.successSoft : ST.warningSoft },
+                  {
+                    backgroundColor: matches
+                      ? ST.successSoft
+                      : errored
+                        ? ST.dangerSoft
+                        : ST.warningSoft,
+                  },
                 ]}
               >
-                {accepted ? (
+                {matches ? (
                   <Icon.check size={18} color={ST.success} />
                 ) : (
-                  <Icon.info size={18} color={ST.warning} />
+                  <Icon.info size={18} color={errored ? ST.danger : ST.warning} />
                 )}
               </View>
               <View style={{ flex: 1 }}>
                 <Eyebrow>Test run</Eyebrow>
-                <Text style={[styles.verdict, { color: m?.fg }]}>{m?.label}</Text>
+                <Text style={[styles.verdict, { color: runMeta.fg }]}>{runMeta.label}</Text>
               </View>
               <Text style={styles.metrics}>
-                {result.time_taken}s · {result.memory}KB
+                {formatRuntime(result)} · {formatMemory(result)}
               </Text>
             </View>
 
             <OutBlock label="Input" value={d?.sample_input || '(none)'} tone="neutral" />
             <OutBlock
-              label="Output"
+              label="Your output"
               value={result.output || '(no output)'}
-              tone={accepted ? 'good' : 'neutral'}
+              tone={matches ? 'good' : canCompare ? 'bad' : 'neutral'}
             />
+            {/* Show the expected sample output so the student can compare when it differs. */}
+            {expected.length > 0 && !matches ? (
+              <OutBlock label="Expected output" value={d?.sample_output || ''} tone="good" />
+            ) : null}
             {result.error ? <OutBlock label="Stderr" value={result.error} tone="bad" /> : null}
             {result.cmpinfo ? (
               <OutBlock label="Compiler" value={result.cmpinfo} tone="bad" />
@@ -128,18 +226,18 @@ export const RunOutputScreen = (): JSX.Element => {
           <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
             <Touchable
               accessibilityLabel="Run again"
-              onPress={() => navigation.goBack()}
-              disabled={submitting}
-              style={[styles.runAgain, { opacity: submitting ? 0.6 : 1 }]}
+              onPress={onRunAgain}
+              disabled={busy || !d}
+              style={[styles.runAgain, { opacity: busy || !d ? 0.6 : 1 }]}
             >
               <Icon.refresh size={13} color={TONE.solid} />
-              <Text style={styles.runAgainText}>Run again</Text>
+              <Text style={styles.runAgainText}>{running ? 'Running…' : 'Run again'}</Text>
             </Touchable>
             <PrimaryButton
               label={submitting ? 'Submitting…' : 'Submit'}
               leftIcon="check"
               onPress={onSubmit}
-              disabled={submitting || !d}
+              disabled={busy || !d}
               loading={submitting}
               height={46}
               style={{ flex: 1.4 }}

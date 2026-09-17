@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
+  Easing,
   Keyboard,
   Platform,
   ScrollView,
@@ -46,7 +47,7 @@ import {
   PageHeader,
   PerfHero,
   PrimaryButton,
-  RubricRows,
+  RubricTable,
   SecHead,
   SlideDrawer,
   TimerPill,
@@ -59,15 +60,17 @@ import {
   adaptMessages,
 } from '../data/adapters';
 import { downloadReportFile } from '../download';
-import { CS_DIMS, CS_MAX } from '../data/caseStudy';
+import { CS_MAX } from '../data/caseStudy';
 import { useAssignmentDetail, useGroupDetails } from '../hooks/useCaseStudies';
 import {
   useCaseStudySocket,
   type GroupResponsePayload,
   type GroupMessagePayload,
   type MemberStatusPayload,
+  type PresencePayload,
 } from '../hooks/useCaseStudySocket';
 import { Icon } from '../Icons';
+import { insertedRun, useClipboardCache } from '../pasteGuard';
 import { caseStudyApi } from '../services/caseStudyApi';
 import { useDarkStatusBar } from '../useDarkStatusBar';
 import { FONTS, inkOn, ORANGE, ST, T, TONE, type Tone } from '../theme';
@@ -97,13 +100,85 @@ const dateTimeLabel = (s?: string): string => {
   const h = d.getHours() % 12 || 12;
   return `${d.getDate()} ${MON3[d.getMonth()]} · ${h}:${String(d.getMinutes()).padStart(2, '0')} ${ap}`;
 };
-// seconds → "HH:MM:SS" (drops the hours group when zero). For the pre-start countdown.
-const fmtCountdown = (secs: number): string => {
-  const s = Math.max(0, secs);
-  const pad = (n: number): string => String(n).padStart(2, '0');
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s % 60)}` : `${pad(m)}:${pad(s % 60)}`;
+// epoch ms → "12 Aug · 16:50" (24-hour) — the pre-start "opens on …" label (matches web).
+const openAtLabel = (ms: number): string => {
+  const d = new Date(ms);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${d.getDate()} ${MON3[d.getMonth()]} · ${hh}:${mm}`;
+};
+// CS-STU-012: web enforces a 3-WORD minimum on chat input. "Words" are whitespace-separated
+// tokens — anything counts (letters, numbers, symbols) — so it matches the web rule exactly
+// without trying to detect "real" words.
+const MIN_WORDS = 3;
+const wordCount = (s: string): number => s.trim().split(/\s+/).filter(Boolean).length;
+// CSM-S-02: a paste is a newline or a long run of characters arriving in ONE change. Android
+// gesture/swipe typing commits a whole WORD per change, so the threshold sits above the longest
+// realistic single-word commit (the gocode editor uses 12, but it isn't swipe-typed).
+const PASTE_RUN = 24;
+// CS-STU-060: punctuation and symbols ARE allowed in the chat. IOS_005 originally restricted the
+// field to letters / digits / comma / space to keep out gibberish like "$#@!$@", but that also
+// stripped every character a real answer needs — full stops, question marks, apostrophes, hyphens,
+// %, brackets, quotes, currency — which QA reported as a defect.
+//
+// The one thing still filtered is EMOJI: this text is graded by the AI facilitator, so emoji are
+// not valid answer content, and there is no RN prop to hide the keyboard's emoji key — the same
+// rule (and the same expression) as the subjective answer field. Deliberately Hermes-safe:
+// explicit UTF-16 code-unit ranges, NOT \p{Extended_Pictographic} (Hermes's Unicode-property-escape
+// support is inconsistent and a bad regex would throw mid-chat). Arrows (U+2190–U+21FF) are left
+// in — a student may legitimately write "→" in an answer.
+const CS_EMOJI = new RegExp(
+  // Joiners (variation selectors / ZWJ / keycap) are standalone alternations, NOT class members,
+  // so eslint no-misleading-character-class stays quiet; new RegExp keeps the source free of
+  // invisible characters.
+  '[\\uD83C-\\uD83E][\\uDC00-\\uDFFF]' +
+    '|[\\u2300-\\u23FF\\u2600-\\u27BF\\u2B00-\\u2BFF\\u2122\\u2139\\u3030\\u303D\\u3297\\u3299]' +
+    '|\\uFE0F|\\uFE0E|\\u200D|\\u20E3',
+  'g',
+);
+// IOS_009: the web report's four contribution dimensions (fallback labels) + their stack colours
+// (dark→light plum, matching the web "Key contributions" chart).
+const CONTRIBUTION_LABELS = [
+  'Participation Frequency',
+  'Content Quality',
+  'Role Effectiveness',
+  'Collaboration Skills',
+];
+const CONTRIB_COLORS = ['#5A3066', '#7E4A8E', '#9A6AA8', '#C4A6CE'];
+// IOS_009: the web "Your contribution" chart uses a TEAL ramp (dark → pale), distinct from the
+// plum group palette above.
+const CONTRIB_TEAL = ['#14564B', '#2E8776', '#7CC0B1', '#CFE9E1'];
+// CS-STU-010 / duplicate AI reply on re-entry: the server REPLAYS the last `response` to a
+// socket the moment it (re)subscribes, and the REST transcript already contains that message —
+// so a blind append renders it twice. Match on the server message id when both sides have one;
+// fall back to exact text for AI messages only, which covers the sources that carry NO id
+// (startGroup's `initial_message`, the welcome shown on entering the group chat). The text
+// fallback is deliberately NOT applied to student/member messages — those are short and a
+// teammate legitimately repeating "ok" must not be swallowed.
+const appendUnique = (prev: ChatMsg[], next: ChatMsg): ChatMsg[] => {
+  const duplicate = prev.some(
+    (m) =>
+      (next.id != null && m.id != null && m.id === next.id) ||
+      (next.from === 'ai' && m.from === 'ai' && m.text === next.text),
+  );
+  return duplicate ? prev : [...prev, next];
+};
+// CS-STU-052 / 055 / 062: viewGroupDetails is the canonical transcript, but it is NOT the only
+// source — the socket appends AI replies and teammate messages, and a send appends the student's
+// own message optimistically. Every gd refetch (a `status` event, a socket reconnect, the poll)
+// returns a NEW messages array, and REPLACING the local list with it dropped any message the
+// server snapshot didn't carry yet. That's the reported "responses don't update live; they only
+// appear after going back and re-entering".
+//
+// So merge instead of replace: the REST transcript is the base (it owns order + ids) and any
+// local-only message is kept appended after it. Matched by server id when both sides have one,
+// else by sender+text (covers optimistic sends and socket messages that carry no id).
+const msgKey = (m: ChatMsg): string => `${m.from}|${m.who ?? ''}|${m.text}`;
+const mergeTranscript = (rest: ChatMsg[], local: ChatMsg[]): ChatMsg[] => {
+  const ids = new Set(rest.filter((m) => m.id != null).map((m) => m.id));
+  const keys = new Set(rest.map(msgKey));
+  const extra = local.filter((m) => !(m.id != null && ids.has(m.id)) && !keys.has(msgKey(m)));
+  return extra.length ? [...rest, ...extra] : rest;
 };
 const initialsOf = (name: string): string =>
   name
@@ -111,6 +186,162 @@ const initialsOf = (name: string): string =>
     .map((w) => w[0])
     .join('')
     .slice(0, 2);
+
+// IOS_009: a single vertical STACKED bar for the report contribution charts (matches web). Segments
+// stack bottom-up (index 0 at the bottom, the darkest) and each keeps a small minimum height so
+// every dimension colour stays visible even at 0.
+const ContribStackBar = ({
+  values,
+  colors,
+  height = 176,
+  width = 46,
+}: {
+  values: number[];
+  colors: string[];
+  height?: number;
+  width?: number;
+}): JSX.Element => {
+  const total = values.reduce((s, v) => s + Math.max(0, v), 0);
+  const MIN = 5;
+  const usable = Math.max(0, height - MIN * values.length);
+  const segH = values.map((v) =>
+    total > 0 ? MIN + (Math.max(0, v) / total) * usable : height / values.length,
+  );
+  return (
+    <View
+      style={{ width, height, borderRadius: 10, overflow: 'hidden', backgroundColor: T.surfaceAlt }}
+    >
+      {values.map((_, idx) => {
+        const i = values.length - 1 - idx; // render top→bottom so index 0 lands at the bottom
+        return (
+          <View key={i} style={{ height: segH[i], backgroundColor: colors[i] ?? TONE.solid }} />
+        );
+      })}
+    </View>
+  );
+};
+
+// IOS_009: group "Key contributions" grid — one stacked bar per member with the ordered counts
+// shown next to the avatar tile (the top legend maps colour → dimension). Wraps at MAX 3 per row;
+// a group of 4 lays out as 2 + 2 (balanced) rather than 3 + 1. Column width is measured so the
+// cells divide the card evenly on any screen.
+const KeyContributions = ({
+  members,
+  labels,
+  colors,
+  myName,
+  toneFor,
+}: {
+  members: [string, number[]][];
+  labels: string[];
+  colors: string[];
+  myName: string;
+  toneFor: (name: string, isMe: boolean) => Tone;
+}): JSX.Element => {
+  const [gridW, setGridW] = useState(0);
+  const n = members.length;
+  const perRow = n === 4 ? 2 : Math.min(3, Math.max(1, n));
+  const GAP = 16;
+  const colW = gridW > 0 ? Math.floor((gridW - GAP * (perRow - 1)) / perRow) : 0;
+  return (
+    <View
+      onLayout={(e) => setGridW(e.nativeEvent.layout.width)}
+      style={[styles.contribGrid, { gap: GAP }]}
+    >
+      {colW > 0
+        ? members.map(([name, vals]) => {
+            const isMe = name === 'You' || (!!myName && name === myName);
+            return (
+              <View key={name} style={[styles.contribCol, { width: colW }]}>
+                <ContribStackBar values={vals} colors={colors} />
+                <View style={styles.contribColTile}>
+                  <Avatar
+                    initials={isMe ? 'AM' : initialsOf(name)}
+                    size={28}
+                    tone={toneFor(name, isMe)}
+                  />
+                  <Text style={styles.contribColName} numberOfLines={1}>
+                    {isMe ? 'You' : name}
+                  </Text>
+                </View>
+                <View style={styles.contribCountList}>
+                  {labels.map((l, i) => (
+                    <View key={l} style={styles.contribCountRow}>
+                      <View
+                        style={[styles.contribSwatch, { backgroundColor: colors[i] ?? TONE.solid }]}
+                      />
+                      <Text style={styles.contribCountNum}>{vals[i] ?? 0}</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            );
+          })
+        : null}
+    </View>
+  );
+};
+
+// Pre-start "Selection closed / Hang tight" screen: a continuously rotating refresh glyph.
+const SpinningRefresh = ({
+  size = 28,
+  color = TONE.solid,
+}: {
+  size?: number;
+  color?: string;
+}): JSX.Element => {
+  const spin = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.timing(spin, {
+        toValue: 1,
+        duration: 1500,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [spin]);
+  const rotate = spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '-360deg'] });
+  return (
+    <Animated.View style={{ transform: [{ rotate }] }}>
+      <Icon.refresh size={size} color={color} />
+    </Animated.View>
+  );
+};
+
+// Three pagination dots that pulse in a staggered wave (opacity + scale). Pure-JS Animated.
+const WaitingDots = (): JSX.Element => {
+  const d0 = useRef(new Animated.Value(0)).current;
+  const d1 = useRef(new Animated.Value(0)).current;
+  const d2 = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const mk = (v: Animated.Value, delay: number): Animated.CompositeAnimation =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.delay(delay),
+          Animated.timing(v, { toValue: 1, duration: 400, useNativeDriver: true }),
+          Animated.timing(v, { toValue: 0, duration: 400, useNativeDriver: true }),
+          Animated.delay(540 - delay),
+        ]),
+      );
+    const loops = [mk(d0, 0), mk(d1, 180), mk(d2, 360)];
+    loops.forEach((l) => l.start());
+    return () => loops.forEach((l) => l.stop());
+  }, [d0, d1, d2]);
+  const dotStyle = (v: Animated.Value): object => ({
+    opacity: v.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }),
+    transform: [{ scale: v.interpolate({ inputRange: [0, 1], outputRange: [0.8, 1.25] }) }],
+  });
+  return (
+    <View style={styles.hangDots}>
+      <Animated.View style={[styles.hangDot, dotStyle(d0)]} />
+      <Animated.View style={[styles.hangDot, dotStyle(d1)]} />
+      <Animated.View style={[styles.hangDot, dotStyle(d2)]} />
+    </View>
+  );
+};
 
 export const CaseStudyScreen = (): JSX.Element => {
   const navigation = useNavigation();
@@ -125,6 +356,16 @@ export const CaseStudyScreen = (): JSX.Element => {
   // Per-student flag: set when "Keep with group" is tapped on the group no-credits card, so
   // the card stays dismissed across re-entry instead of re-appearing every time.
   const groupAckKey = `cs:groupNoCreditAck:${assignmentId}:${studentId ?? ''}`;
+
+  // IOS_016: per-student flag set the moment this student taps "Enter group phase" (startGroup).
+  // It's what lets resumeTarget() keep a student who hasn't entered on the Group-Phase-Start
+  // screen even after a teammate has created the shared group conversation — the group room is
+  // shared, so its existence alone must NOT auto-drop everyone into the chat. Persisted so a
+  // revisit before tapping Enter still shows the start screen.
+  const enteredGroupKey = `cs:enteredGroup:${assignmentId}:${studentId ?? ''}`;
+  const [enteredGroup, setEnteredGroup] = useState(
+    () => storage.getBoolean(enteredGroupKey) ?? false,
+  );
 
   const [phase, setPhase] = useState<CasePhase>('select');
   const [caseId, setCaseId] = useState<string | null>(null);
@@ -145,21 +386,17 @@ export const CaseStudyScreen = (): JSX.Element => {
   const paramSelEndMs = parseDate(selectionEnd ?? undefined);
   const paramStartMs = parseDate(startTime ?? undefined);
   const paramEndMs = parseDate(endTime ?? undefined);
-  const hasWindow = paramSelEndMs !== null;
-  // Picker is live only while the selection window is open (chooser, before the deadline).
-  const pickerActive = newFlow && hasWindow && now < paramSelEndMs;
-  const detailEnabled = newFlow ? pickerActive : true;
-  const gdEnabled = newFlow ? !pickerActive : true;
-  // Live mirrors for the focus effect (which has [] deps and would otherwise capture stale
-  // values): refetch ONLY the query that's currently enabled, so viewGroupDetails isn't
-  // hit during the picker window and studentViewCaseStudies isn't hit after the deadline.
+  // studentViewCaseStudies is the AUTHORITATIVE source of the selection window. The Activity-Wall
+  // route params (selectionEnd) can be missing/stale — which used to make the app think the
+  // window was already closed, enable viewGroupDetails during selection, and render a premature
+  // "Groups are being formed" / stuck loader. So we ALWAYS fetch the picker query and read the
+  // real window from it below; the route param is only a fallback used until it resolves.
+  const detailEnabled = true;
   const detailEnabledRef = useRef(detailEnabled);
   detailEnabledRef.current = detailEnabled;
-  const gdEnabledRef = useRef(gdEnabled);
-  gdEnabledRef.current = gdEnabled;
 
   // Pickable cases come entirely from the API. One for an assigned case, several for a
-  // "student chooses" assignment. Gated: only fetched while the picker is live.
+  // "student chooses" assignment.
   const detailQ = useAssignmentDetail(assignmentId, detailEnabled);
   const cases: CaseItem[] = useMemo(() => detailQ.data ?? [], [detailQ.data]);
   const headCase = cases[0] ?? null; // assignment-level info (subject, dates) is shared
@@ -171,6 +408,30 @@ export const CaseStudyScreen = (): JSX.Element => {
   const studentsChoose =
     headCase?.allocationMode === 'students_choose' ||
     (!headCase?.allocationMode && cases.length > 1);
+
+  // ── selection-window gate for viewGroupDetails ──
+  // viewGroupDetails is the ONLY source of "Groups are being formed", and the backend forms the
+  // group only AFTER the selection deadline — so it must NOT run while selection is still open.
+  // The window END is the API value (headCase.selectionEndAt); the route param is a fallback used
+  // only until the picker query resolves.
+  const apiSelEndMs = parseDate(headCase?.selectionEndAt);
+  const selEndForGate = apiSelEndMs ?? paramSelEndMs;
+  const windowResolved = detailQ.isSuccess || detailQ.isError;
+  // Selection is clearly still open by the end date we trust most (API preferred, else param).
+  const clearlyOpen = selEndForGate !== null && now < selEndForGate;
+  // Before the picker resolves the route param may be missing/stale, so ALSO hold viewGroupDetails
+  // off while the window MIGHT still be open (no end known, or a future param) — this is what a
+  // missing param needs. A param clearly in the PAST means selection already ended → don't hold,
+  // so resuming a started case stays fast (gd enables immediately, no wait on the picker).
+  const maybeOpenBeforeResolve = !windowResolved && (paramSelEndMs === null || now < paramSelEndMs);
+  // Selection phase active → the picker drives and viewGroupDetails stays OFF (it's the only
+  // source of "Groups are being formed"). Faculty-allotted (no window) → selEndForGate null and
+  // no future param → gd enables once the picker resolves. When `now` crosses the end this flips
+  // and gd turns on automatically.
+  const pickerActive = newFlow && (clearlyOpen || maybeOpenBeforeResolve);
+  const gdEnabled = newFlow ? !pickerActive : true;
+  const gdEnabledRef = useRef(gdEnabled);
+  gdEnabledRef.current = gdEnabled;
 
   // ── viewGroupDetails: the polled source of truth that drives the whole flow ──
   // Fetched once we leave the picker; the 15s interval starts at "Start individual
@@ -206,6 +467,23 @@ export const CaseStudyScreen = (): JSX.Element => {
   // before the poll resolves.
   const isSolo = gd?.is_solo_mode ?? c?.mode === 'solo';
   const groupEval = gd?.group_evaluation ?? null;
+  // The current student's INDIVIDUAL report is renderable. Prefer the explicit flag, but also
+  // treat the evaluation payload itself as proof: the backend sometimes returns
+  // evaluations.individual (with individual_evaluated_at) WITHOUT flipping your_rubric_exists, and
+  // relying on the flag alone strands a completed student on the waiting loader / the "Assessment
+  // closed" screen instead of their report.
+  const myIndividualEvaluated =
+    me?.your_rubric_exists === true ||
+    me?.evaluations?.individual != null ||
+    me?.evaluations?.individual_evaluated_at != null;
+  // The case already has a RESULT, straight from viewGroupDetails. Any of these means the work
+  // is finished and a report is renderable, so the flow must resume to the report rather than
+  // replay an end-of-attempt screen. Mirrors the "done" signals resumeTarget() reads.
+  const alreadyEvaluated =
+    gd?.report?.report_exists === true ||
+    !!groupEval ||
+    myIndividualEvaluated ||
+    gd?.is_case_study_completed === true;
   const iCredit = me?.credits?.individual;
   const gCredit = me?.credits?.group;
 
@@ -220,12 +498,20 @@ export const CaseStudyScreen = (): JSX.Element => {
       }
     : (c?.roles.find((r) => r.id === c.myRole) ??
       (c || gd ? (isSolo ? { id: '', name: '', persona: '', tasks: [] } : null) : null));
+  // CSM-S10: the student's role belongs to the GROUP phase only — hide the "YOUR ROLE"
+  // section (and the "you are …" header) during the brief / individual phase, and reveal it
+  // once the group phase begins.
+  const showYourRole = phase === 'group';
   // Teammates: prefer live members, else the picked case's group members.
   const others: CaseMember[] = members.length
     ? members
         .filter((m) => !m.is_current_user)
         .map((m) => ({ name: m.name, roleId: String(m.role?.id ?? ''), av: initialsOf(m.name) }))
     : (c?.groupMembers ?? []).filter((g) => !g.me);
+  // "In the room" roster — TEAMMATES only. The viewer is never listed among the presence
+  // dots (they're obviously present), so this drops the current user. Kept as raw members
+  // (not `others`) because presence is matched on `student_id`, which `others` doesn't carry.
+  const roomMembers = members.filter((m) => !m.is_current_user);
 
   // The screen the server state implies once the flow is entered. null → the launch
   // (brief) screen. Used both to auto-resume and to hold a loader until it's known.
@@ -253,7 +539,7 @@ export const CaseStudyScreen = (): JSX.Element => {
         status === 'individual_completed' ||
         status === 'completed' ||
         gd.is_case_study_completed === true ||
-        me?.your_rubric_exists === true;
+        myIndividualEvaluated;
       if (soloDone) return 'soloreport';
       // Resume the chat whenever the individual phase is under way (conversation exists), not
       // only when assignment_status has flipped to 'ongoing'.
@@ -268,16 +554,33 @@ export const CaseStudyScreen = (): JSX.Element => {
     // falls through below and resumes that chat so they can complete it.
     if (gd.is_faculty_closed === true) {
       if (reportExists || groupEval) return 'greport';
-      // Individual done, group phase never started → the individual report (your_rubric_exists
-      // covers the brief gap before report_exists lands).
-      if (!isGroupPhase && me?.your_rubric_exists === true) return 'greport';
+      // Individual done (rubric generated / case marked completed) but the GROUP report never
+      // landed — e.g. faculty closed during or after the individual phase. Route to the report:
+      // the Individual tab renders this student's rubric, the Group tab falls back to its "not
+      // completed" empty state. This must NOT be gated on !isGroupPhase: a group-phase case whose
+      // group report was never generated would otherwise fall through to the 'ireport' waiting
+      // loader and hang forever, because the report-generation sequence is itself short-circuited
+      // once `alreadyEvaluated` is set (your_rubric_exists / is_case_study_completed both do that).
+      if (myIndividualEvaluated || gd.is_case_study_completed === true) return 'greport';
     }
-    // Report (only once is_group_phase is true and the evaluation has landed)
-    if (isGroupPhase && reportExists && groupEval) return 'greport';
+    // Report — once EITHER signal has landed, matching the faculty-closed branch above.
+    // Requiring BOTH used to route a student whose group_evaluation had arrived but whose
+    // report_exists still lagged to the pre-final WAITING screen; the `polling && groupEval`
+    // effect then immediately flipped them to the report, which read as a screen jump. The
+    // report renders from group_evaluation — report_exists only gates the PDF download — so
+    // the evaluation alone is enough to land here directly.
+    if (isGroupPhase && (reportExists || groupEval)) return 'greport';
 
-    // Pre-group-phase
+    // IOS_016: a student who finished their individual phase but has NOT entered the group phase
+    // stays on the Group-Phase-Start screen (with the "Enter group phase" button). Never auto-open
+    // the group chat for them just because a teammate created the SHARED group conversation. Their
+    // own status is still 'individual_completed' until they enter (which flips it to a 'group…'
+    // status); `enteredGroup` records a tap this session/device so the transition is instant.
+    const hasEnteredGroup = /group/i.test(status ?? '') || enteredGroup;
+    if (status === 'individual_completed' && !hasEnteredGroup) return 'ireport';
+
+    // Pre-group-phase (no shared group conversation created yet)
     if (!isGroupPhase) {
-      if (status === 'individual_completed') return 'ireport'; // finished individual → waiting
       if (status === 'ongoing' || indivStarted) return 'individual'; // in the individual chat
       return null; // truly not started → brief launch
     }
@@ -300,6 +603,13 @@ export const CaseStudyScreen = (): JSX.Element => {
   // (before the first event, or completed-before students if the backend doesn't replay on
   // connect). Resets on screen remount; gd seeds it until socket events arrive.
   const [socketStatus, setSocketStatus] = useState<Record<number, string>>({});
+  // ── presence: who is CURRENTLY in the group chat (green dots) ──
+  // Fed by the socket `presence` event, which carries the FULL online list for the group on
+  // every change — so we replace the set wholesale rather than patching it. Empty until the
+  // first broadcast lands (everyone renders grey), which is correct: we don't know yet.
+  // `_presentIds` is intentionally unused while the dots are forced green (see the IN THE ROOM
+  // block) — the setter stays wired so presence events are still recorded for the revert.
+  const [_presentIds, setPresentIds] = useState<Set<number>>(() => new Set());
   const statusOf = (m: { student_id?: number; assignment_status: string }): string =>
     (m.student_id != null ? socketStatus[m.student_id] : undefined) ?? m.assignment_status;
 
@@ -345,9 +655,12 @@ export const CaseStudyScreen = (): JSX.Element => {
   const evalTriggered = useRef(false);
   const preselected = useRef(false);
   const wasOnline = useRef(online);
-  // Guards create_group_conversation against a double call — the 5s auto-advance timer
-  // and a manual "Enter group phase" tap both route through startGroup().
+  // Guards create_group_conversation against a double call — a fast double-tap of "Enter group
+  // phase" and the force-close handoff both route through startGroup().
   const groupStarting = useRef(false);
+  // CS-STU-050: when the student entered the current chat phase. A faculty close is only acted on
+  // from a viewGroupDetails result fetched AFTER this, so a stale entry snapshot can't kick them.
+  const chatEnteredAt = useRef(0);
 
   // Re-run the dispatcher on every screen focus (incl. re-entry). React Navigation may
   // keep this screen mounted between visits — in that case mount-scoped refs survive and
@@ -371,6 +684,10 @@ export const CaseStudyScreen = (): JSX.Element => {
   const [iInput, setIInput] = useState('');
   const [gMsgs, setGMsgs] = useState<ChatMsg[]>([]);
   const [gInput, setGInput] = useState('');
+  // CSM-S-02: bumping this forces the controlled chat TextInput to re-render so its `value`
+  // reverts the native text when a paste is rejected (the value itself is unchanged, so without
+  // a forced render RN would never reconcile the pasted text back out).
+  const [, setPasteTick] = useState(0);
   const [gRecipient, setGRecipient] = useState<'group' | 'ai'>('group');
   // Group no-credits card acknowledged via "Keep with group" → hide the card and let the
   // student message the team. Persisted (groupAckKey) so it stays dismissed on re-entry.
@@ -380,10 +697,10 @@ export const CaseStudyScreen = (): JSX.Element => {
   // The AI individual_dialogue reply signalled is_conclusion → swap the composer for the
   // "wrap up" view (Submit Individual / Continue Chat) and hide the input/send/submit.
   const [iConcluded, setIConcluded] = useState(false);
-  // Group chat: show the same wrap-up view (Submit Group / Continue Chat) once group AI
-  // credits drop to 1. One-shot — dismissing it (Continue Chat) doesn't re-open it.
+  // Group chat: show the same wrap-up view (Submit Group / Continue Chat) when the AI reply
+  // signals is_conclusion (over the socket) — mirrors the individual phase. "Continue Chat"
+  // dismisses it and it can re-show if the AI concludes again.
   const [gConcluded, setGConcluded] = useState(false);
-  const gConcludeShownRef = useRef(false);
   // True while a sent message is awaiting the AI reply (individual: the dialogue response
   // body; group: the websocket `response` event).
   const [aiTyping, setAiTyping] = useState(false);
@@ -396,6 +713,9 @@ export const CaseStudyScreen = (): JSX.Element => {
   }>({ individual: null, group: null });
   // The keyboard covers the home-indicator area, so drop the bottom inset when open.
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  // CS-STU-048: cached clipboard text backing the composer's paste guard. Only maintained while a
+  // chat composer is on screen (see pasteGuard.ts for the iOS "Allow Paste" prompt caveat).
+  const clipboardRef = useClipboardCache(phase === 'individual' || phase === 'group');
   // Blocking loader while a submit→evaluate(→report) sequence runs; also hides the
   // composer. The current screen stays dimmed behind the loader until it resolves.
   const [processing, setProcessing] = useState(false);
@@ -412,23 +732,14 @@ export const CaseStudyScreen = (): JSX.Element => {
   // closed the assessment → a static "Assessment closed" screen (lock, no report, no APIs).
   // Set from the create_conversation faculty_closed response and from is_faculty_closed on load.
   const [facultyClosedBlocked, setFacultyClosedBlocked] = useState(false);
-  // Group mode: the assessment_closed socket arrived on the group chat/waiting screen. On the
-  // chat, the student is allowed to finish; this flag tells "Submit group phase" (doSubmitG) to
-  // run the submit → evaluate → report sequence and end at the Assessment Closed screen (rather
-  // than the normal "wait for teammates" path, which would never resolve once faculty closed).
-  const [facultyClosedLive, setFacultyClosedLive] = useState(false);
-  // Individual AI credits exhausted → auto-submit the individual phase (no manual button).
-  // Solo: submit → indEval → report (auto-navigates). Group: submit → indEval, then show
-  // "Move to group phase". `noCreditMoveReady` flips once the group submit/eval finishes.
-  const [noCreditMoveReady, setNoCreditMoveReady] = useState(false);
+  // Individual AI credits exhausted → show the no-credits view with a manual Submit button
+  // (IOS_007 — no auto-submit). This one-shot ref only guards the "already evaluated → route"
+  // effect below so it doesn't loop.
   const noCreditRef = useRef(false);
   // Individual credits remaining (live override → gd → null when unknown). Only treat as
   // "no credits" once we actually know the count and the phase even has AI credits.
   const iRemaining = liveCredits.individual ?? iCredit?.remaining ?? null;
   const iNoCredits = (iCredit?.limit ?? 0) > 0 && iRemaining != null && iRemaining <= 0;
-  // Per-student flag: set when "Move to group phase" is tapped, so re-entry skips the
-  // no-credits screen and resumes normally instead of pinning it forever.
-  const movedKey = `cs:movedToGroup:${assignmentId}:${studentId ?? ''}`;
 
   const [gate, setGate] = useState<null | 'pre-group' | 'pre-final'>(null);
 
@@ -525,10 +836,8 @@ export const CaseStudyScreen = (): JSX.Element => {
       setClosedByFaculty(false);
       setTimeoutEvaluating(false);
       setFacultyClosedBlocked(false);
-      setFacultyClosedLive(false);
       setIConcluded(false);
       setGConcluded(false);
-      setNoCreditMoveReady(false);
       setGate(null);
       setConfirming(false);
       setProcessing(false);
@@ -538,7 +847,6 @@ export const CaseStudyScreen = (): JSX.Element => {
       setConfirmSubmit(null);
       preselected.current = false;
       settledRef.current = false;
-      gConcludeShownRef.current = false;
       // Only refetch the enabled query (picker window → studentViewCaseStudies; after the
       // deadline / allotted → viewGroupDetails), so gating is honored on re-entry too.
       if (detailEnabledRef.current) void detailQ.refetch();
@@ -553,12 +861,22 @@ export const CaseStudyScreen = (): JSX.Element => {
   // Students who already started keep going; their close is handled in-flow (force_submit /
   // the socket allow_in_progress branch). Only sets true here — the focus effect resets it.
   useEffect(() => {
+    // Decide the lock ONLY from a loaded viewGroupDetails. headCase.facultyClosed (from the
+    // picker query) resolves BEFORE gd.members, so `me` / `alreadyEvaluated` are still empty in
+    // that window — locking then strands a student who has, in fact, already completed and has a
+    // renderable report. Wait for members before judging.
+    if (!gd?.members?.length) return;
     const hasStarted =
       me?.individual_conversation?.exists === true ||
       (!!me?.assignment_status && me.assignment_status !== 'pending') ||
       ['individual', 'ireport', 'group', 'greport', 'soloreport'].includes(phase);
     const closed = gd?.is_faculty_closed === true || headCase?.facultyClosed === true;
-    if (closed && !hasStarted) setFacultyClosedBlocked(true);
+    // A completed/graded case is closed BECAUSE faculty released results — never lock it.
+    // `alreadyEvaluated` (report/eval/rubric/completed) means a report is renderable, so the flow
+    // must resume to the report instead of the "Assessment closed" screen. Two-way: a late report/
+    // rubric signal clears a lock that an earlier stale snapshot set. (Bug #3)
+    if (closed && !hasStarted && !alreadyEvaluated) setFacultyClosedBlocked(true);
+    else if (alreadyEvaluated || hasStarted) setFacultyClosedBlocked(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gd, me, headCase, phase]);
 
@@ -610,11 +928,18 @@ export const CaseStudyScreen = (): JSX.Element => {
   // ── chat transcripts mirror viewGroupDetails (the canonical message source) ──
   const iConvMsgs = me?.individual_conversation?.messages;
   const gConvMsgs = gd?.group_conversation?.messages;
+  // CS-STU-052 / 055 / 062: MERGE the refetched transcript over the local one (see
+  // mergeTranscript) — replacing it wiped socket-appended and optimistic messages whenever a
+  // refetch landed before the server had stored them.
   useEffect(() => {
-    if (iConvMsgs?.length) setIMsgs(adaptMessages(iConvMsgs, myName));
+    if (iConvMsgs?.length) {
+      setIMsgs((prev) => mergeTranscript(adaptMessages(iConvMsgs, myName), prev));
+    }
   }, [iConvMsgs, myName]);
   useEffect(() => {
-    if (gConvMsgs?.length) setGMsgs(adaptMessages(gConvMsgs, myName));
+    if (gConvMsgs?.length) {
+      setGMsgs((prev) => mergeTranscript(adaptMessages(gConvMsgs, myName), prev));
+    }
   }, [gConvMsgs, myName]);
 
   // ── group-phase realtime — socket replaces the recurring poll ──
@@ -650,106 +975,232 @@ export const CaseStudyScreen = (): JSX.Element => {
     });
   }, [phase, isSolo, gd?.group_id, socketGroupId]);
 
-  useCaseStudySocket(socketGroupId, {
-    onGroupResponse: (data: GroupResponsePayload) => {
-      // Content can arrive in `response` (AI replies) or `text` (member messages) — read both.
-      logger.debug('debug log - data', { data });
-      const text =
-        (typeof data.response === 'string' && data.response.trim()) ||
-        (typeof data.text === 'string' && data.text.trim()) ||
-        '';
-      // ai_involved === false ⇒ a member (teammate OR our own) message. Identify the sender
-      // by student_id (reliable) and fall back to display name. The room broadcast includes
-      // the sender, so skip our OWN echo (already shown optimistically); render teammates'.
-      // A member message never touches the AI typing indicator or credits → return early.
-      if (data.ai_involved === false) {
-        const fromName = typeof data.name === 'string' ? data.name : '';
-        const isOwn =
-          typeof data.student_id === 'number'
-            ? data.student_id === me?.student_id
-            : fromName === myName;
-        const who =
-          fromName || members.find((m) => m.student_id === data.student_id)?.name || 'Teammate';
-        if (text && !isOwn) {
-          setGMsgs((prev) => [...prev, { from: 'member', who, text }]);
-        }
-        return;
-      }
-      // Otherwise it's the AI reply — append it and release the composer.
-      if (text) setGMsgs((prev) => [...prev, { from: 'ai', text }]);
-      // Credits arrive as the `credits` object (string values) — remaining = limit − used.
-      const limit = Number(data.credits?.group_credits_limit);
-      const used = Number(data.credits?.group_credits_used);
-      if (Number.isFinite(limit) && Number.isFinite(used)) {
-        setLiveCredits((c) => ({ ...c, group: Math.max(0, limit - used) }));
-      }
-      setAiTyping(false);
-      clearTypingTimeout();
-    },
-    onGroupMessage: (raw: GroupMessagePayload) => {
-      // A teammate's normal (non-AI) message: { student_id, text, group_id }. The room
-      // broadcast includes the sender, so skip our OWN echo (already shown optimistically)
-      // and render everyone else's. Identify the sender by student_id; resolve the display
-      // name from the roster (the payload's `name` if present, else the member list).
-      // Defensive: if the server ever wraps the payload in an array, unwrap the first item.
-      const data = (Array.isArray(raw) ? raw[0] : raw) as GroupMessagePayload;
-      const text = typeof data.text === 'string' ? data.text.trim() : '';
-      if (!text) return;
-      const sid = data.student_id;
-      if (typeof sid === 'number' && sid === me?.student_id) return; // our own echo
-      const who =
-        (typeof data.name === 'string' && data.name) ||
-        members.find((m) => m.student_id === sid)?.name ||
-        'Teammate';
-      setGMsgs((prev) => [...prev, { from: 'member', who, text }]);
-    },
-    onMemberStatus: (data: MemberStatusPayload) => {
-      // Faculty closed the assessment while we're connected (the socket only runs on the group-
-      // phase screens: ireport waiting + group chat). Faculty close always ends at the report:
-      //   • Group CHAT → let the student finish; their "Submit group phase" (doSubmitG) runs the
-      //     submit → evaluate → report sequence. Just a soft toast here, no kick.
-      //   • Group WAITING (ireport) → nothing left to submit, so run the report sequence now
-      //     (pre-group: report only; pre-final: group-eval + report), show the Assessment Closed
-      //     screen until generateReport responds, then auto-navigate to the report.
-      // Individual-phase students reach the same end via force_submit on their next dialogue reply.
-      if (data.type === 'assessment_closed') {
-        setFacultyClosedLive(true); // so doSubmitG runs submit → eval → report and ends at Closed
-        if (phase === 'group') {
-          showToast(
-            data.message ??
-              'Faculty has closed this assessment. Submit the group phase to finish your case study.',
-          );
+  useCaseStudySocket(
+    socketGroupId,
+    {
+      onGroupResponse: (data: GroupResponsePayload) => {
+        // Content can arrive in `response` (AI replies) or `text` (member messages) — read both.
+        logger.debug('debug log - data', { data });
+        const text =
+          (typeof data.response === 'string' && data.response.trim()) ||
+          (typeof data.text === 'string' && data.text.trim()) ||
+          '';
+        // ai_involved === false ⇒ a member (teammate OR our own) message. Identify the sender
+        // by student_id (reliable) and fall back to display name. The room broadcast includes
+        // the sender, so skip our OWN echo (already shown optimistically); render teammates'.
+        // A member message never touches the AI typing indicator or credits → return early.
+        if (data.ai_involved === false) {
+          const fromName = typeof data.name === 'string' ? data.name : '';
+          const isOwn =
+            typeof data.student_id === 'number'
+              ? data.student_id === me?.student_id
+              : fromName === myName;
+          const who =
+            fromName || members.find((m) => m.student_id === data.student_id)?.name || 'Teammate';
+          if (text && !isOwn) {
+            setGMsgs((prev) => appendUnique(prev, { from: 'member', who, text, id: data.id }));
+          }
           return;
         }
-        triggerTimeout(phase); // ireport waiting → generate the report, then navigate to it
-        return;
-      }
-      // Patch the live status map straight from the event — the roster/gate read statusOf()
-      // which keeps THIS value as the source of truth, even if the refetch below lags.
-      if (typeof data.student_id === 'number' && typeof data.assignment_status === 'string') {
+        // Otherwise it's the AI reply — append it and release the composer. Deduped: this same
+        // payload is replayed whenever the socket re-subscribes (e.g. re-entering the chat),
+        // and the REST transcript already carries it.
+        if (text) setGMsgs((prev) => appendUnique(prev, { from: 'ai', text, id: data.id }));
+        // Credits arrive as the `credits` object (string values) — remaining = limit − used.
+        const limit = Number(data.credits?.group_credits_limit);
+        const used = Number(data.credits?.group_credits_used);
+        // Diagnostic: prints the id of the AI reply alongside the credit numbers we computed,
+        // so a "count not reducing" report can be pinned to either a MISSING/repeated event
+        // (same msgId, or no line at all for the 2nd send) or a bad computation.
+        logger.debug('[cs-credits] group', {
+          msgId: data.id,
+          limit: data.credits?.group_credits_limit,
+          used: data.credits?.group_credits_used,
+          remaining: Number.isFinite(limit) && Number.isFinite(used) ? limit - used : 'NOT-APPLIED',
+        });
+        if (Number.isFinite(limit) && Number.isFinite(used)) {
+          setLiveCredits((c) => ({ ...c, group: Math.max(0, limit - used) }));
+        } else if (typeof data.remaining_credits === 'number') {
+          // The migration handoff documents a flat `remaining_credits` on this payload instead
+          // of the string-valued `credits` object. Which shape the migrated backend actually
+          // sends is unconfirmed, so accept either — whichever arrives wins.
+          setLiveCredits((c) => ({ ...c, group: Math.max(0, data.remaining_credits as number) }));
+        }
+        // CS-STU-004: the SAME payload also carries the individual counters (the socket sends
+        // `used`, e.g. 4 of 10 — the chip must show the REMAINDER, 6/10). We were ignoring these,
+        // so the individual chip stayed pinned at its limit during a group case study.
+        const iLimit = Number(data.credits?.individual_credits_limit);
+        const iUsed = Number(data.credits?.individual_credits_used);
+        if (Number.isFinite(iLimit) && Number.isFinite(iUsed)) {
+          setLiveCredits((c) => ({ ...c, individual: Math.max(0, iLimit - iUsed) }));
+        }
+        setAiTyping(false);
+        clearTypingTimeout();
+        // AI signalled the group dialogue is wrapping up → show the "Submit / Continue chat"
+        // view (same as the individual is_conclusion path). This is in ADDITION to the
+        // 1-credit trigger below; "Continue Chat" dismisses it and lets the student keep going.
+        if (data.is_conclusion === true) {
+          Keyboard.dismiss();
+          setGConcluded(true);
+        }
+      },
+      onGroupMessage: (raw: GroupMessagePayload) => {
+        // A teammate's normal (non-AI) message: { student_id, text, group_id }. The room
+        // broadcast includes the sender, so skip our OWN echo (already shown optimistically)
+        // and render everyone else's. Identify the sender by student_id; resolve the display
+        // name from the roster (the payload's `name` if present, else the member list).
+        // Defensive: if the server ever wraps the payload in an array, unwrap the first item.
+        const data = (Array.isArray(raw) ? raw[0] : raw) as GroupMessagePayload;
+        const text = typeof data.text === 'string' ? data.text.trim() : '';
+        if (!text) return;
         const sid = data.student_id;
-        const st = data.assignment_status;
-        setSocketStatus((prev) => (prev[sid] === st ? prev : { ...prev, [sid]: st }));
-      }
-      // Still refetch for data the status event does NOT carry: individual/group
-      // evaluations, the report URL, and group_conversation existence (drives the flow
-      // advance to the report). Status itself stays socket-driven via statusOf().
-      void gdQ.refetch();
-    },
-    // On (re)connect — revisit, app foreground, network recovery — pull the latest state. The
-    // socket only delivers LIVE events; anything that fired while we were disconnected (a faculty
-    // close, a teammate finishing) is NOT replayed, so we catch up via viewGroupDetails. The
-    // status-driven effect below then resolves a faculty close learned this way.
-    onConnect: () => void gdQ.refetch(),
-  });
+        if (typeof sid === 'number' && sid === me?.student_id) return; // our own echo
+        const who =
+          (typeof data.name === 'string' && data.name) ||
+          members.find((m) => m.student_id === sid)?.name ||
+          'Teammate';
+        setGMsgs((prev) => appendUnique(prev, { from: 'member', who, text, id: data.id }));
+      },
+      onPresence: (raw: PresencePayload, event?: string) => {
+        // Presence arrives in one of two shapes, and we don't control which the backend picks:
+        //   (A) SNAPSHOT — a full list of who is online now → replace the set wholesale.
+        //   (B) DELTA — a single student joined/left → patch the set.
+        // Defensive on BOTH quirks this backend shows elsewhere: the payload may arrive
+        // ARRAY-WRAPPED (the `message` event does) and ids may come back as STRINGS (credits
+        // do) — so unwrap, then coerce with Number() rather than filtering on `typeof number`,
+        // which would silently drop every id and leave the whole roster grey.
+        const data = (Array.isArray(raw) ? raw[0] : raw) as Record<string, unknown> | undefined;
+        if (!data) return;
 
-  // When group AI credits run out, force the composer back to "Message team" — the AI is no
-  // longer available once credits hit zero.
+        // Coerce a raw id — number, numeric string, or an object like { student_id } — to a
+        // finite number, else null.
+        const toId = (v: unknown): number | null => {
+          const src =
+            v && typeof v === 'object'
+              ? ((v as Record<string, unknown>).student_id ??
+                (v as Record<string, unknown>).id ??
+                (v as Record<string, unknown>).studentId)
+              : v;
+          const n = Number(src);
+          return Number.isFinite(n) ? n : null;
+        };
+
+        // (A) SNAPSHOT — the first key that holds an array wins.
+        const listKeys = [
+          'student_ids',
+          'students',
+          'online',
+          'online_students',
+          'online_student_ids',
+          'online_ids',
+          'online_users',
+          'members',
+          'present_ids',
+          'present',
+        ];
+        for (const k of listKeys) {
+          const arr = data[k];
+          if (Array.isArray(arr)) {
+            const ids = arr.map(toId).filter((n): n is number => n != null);
+            logger.debug('[cs-presence] snapshot', { event, key: k, ids });
+            setPresentIds(new Set(ids));
+            return;
+          }
+        }
+
+        // (B) DELTA — one student's presence flipped. Prefer an explicit online flag on the
+        // payload; otherwise infer join-vs-leave from the event name (…join… / …le(ft|ave)…).
+        const sid = toId(data.student_id ?? data.id);
+        if (sid != null) {
+          const flagKeys = ['online', 'present', 'joined', 'is_online', 'active', 'is_present'];
+          let joined: boolean | null = null;
+          for (const k of flagKeys) {
+            if (typeof data[k] === 'boolean') {
+              joined = data[k] as boolean;
+              break;
+            }
+          }
+          if (joined == null && event) {
+            if (/join/i.test(event)) joined = true;
+            else if (/le(ft|ave)/i.test(event)) joined = false;
+          }
+          if (joined != null) {
+            logger.debug('[cs-presence] delta', { event, sid, joined });
+            setPresentIds((prev) => {
+              const next = new Set(prev);
+              if (joined) next.add(sid);
+              else next.delete(sid);
+              return next;
+            });
+            return;
+          }
+        }
+
+        // Fell through — the payload didn't match any known presence shape. The raw event is
+        // already logged above ([cs-socket] ◀ "<event>"); this pins it as presence-related.
+        logger.debug('[cs-presence] unrecognized presence payload', { event, raw });
+      },
+      onMemberStatus: (data: MemberStatusPayload) => {
+        // Close-assessment flow: the faculty/expiry close is NOT delivered over the socket — it
+        // arrives on the group_dialogue / create_group_conversation HTTP responses (handled in
+        // sendG / startGroup, per the Force-Submit handoff; confirmed on-device: the socket only
+        // ever emits response/message/status, never an assessment_closed). So this handler just
+        // tracks member status. A close learned incidentally from the gd refetch below (is_faculty_
+        // closed) is picked up by the viewGroupDetails effect for the WAITING screen.
+        // Patch the live status map straight from the event — the roster/gate read statusOf()
+        // which keeps THIS value as the source of truth, even if the refetch below lags.
+        if (typeof data.student_id === 'number' && typeof data.assignment_status === 'string') {
+          const sid = data.student_id;
+          const st = data.assignment_status;
+          setSocketStatus((prev) => (prev[sid] === st ? prev : { ...prev, [sid]: st }));
+        }
+        // Still refetch for data the status event does NOT carry: individual/group
+        // evaluations, the report URL, and group_conversation existence (drives the flow
+        // advance to the report). Status itself stays socket-driven via statusOf().
+        void gdQ.refetch();
+      },
+      // Dedicated `credits` event (Centrifugo) — plain numbers, unlike the string-valued block
+      // that rides the `response` payload. `student_id` scopes the INDIVIDUAL counters to one
+      // member, so another student's event must never overwrite our individual chip; the GROUP
+      // counters are shared and always apply.
+      onCredits: (data) => {
+        const mine =
+          typeof data.student_id === 'number' ? data.student_id === me?.student_id : true;
+        const iLeft = Number(data.individual_remaining);
+        const gLeft = Number(data.group_remaining);
+        logger.debug('[cs-credits] credits event', {
+          student_id: data.student_id,
+          mine,
+          individual_remaining: data.individual_remaining,
+          group_remaining: data.group_remaining,
+        });
+        setLiveCredits((c) => ({
+          individual: mine && Number.isFinite(iLeft) ? Math.max(0, iLeft) : c.individual,
+          group: Number.isFinite(gLeft) ? Math.max(0, gLeft) : c.group,
+        }));
+      },
+      // The stream missed publications (gap / unrecoverable reconnect) — viewGroupDetails is the
+      // source of truth, so reconcile from it silently. Replaces the old per-connect refetch:
+      // Centrifugo replays channel history automatically, so we only refetch when it tells us
+      // recovery actually failed.
+      onGap: () => void gdQ.refetch(),
+      // Presence is only meaningful while the student is actually ON the group chat page. Native
+      // Centrifugo presence is Phase 2 — this flag is accepted but inert for now, and the "in the
+      // room" dots stay force-green (see the IN THE ROOM block).
+    },
+    phase === 'group',
+  );
+
+  // When group AI credits run out, force the composer back to "Group" — the AI is no longer
+  // available once credits hit zero. Driven by the LIVE socket count for the same reason as the
+  // no-credits card: viewGroupDetails' block can read low on entry, which would knock the
+  // student off "Ask AI" (and grey it out) even though they still had a credit.
   useEffect(() => {
-    if (phase === 'group' && (gCredit?.remaining ?? 1) <= 0 && gRecipient === 'ai') {
+    const liveGroupLeft = liveCredits.group;
+    if (phase === 'group' && liveGroupLeft != null && liveGroupLeft <= 0 && gRecipient === 'ai') {
       setGRecipient('group');
     }
-  }, [phase, gCredit, gRecipient]);
+  }, [phase, liveCredits.group, gRecipient]);
 
   // "Keep with group" on the group no-credits card: select Message team, hide the card, and
   // persist the choice so re-entry doesn't show it again.
@@ -758,18 +1209,6 @@ export const CaseStudyScreen = (): JSX.Element => {
     setGroupNoCreditAck(true);
     storage.setBoolean(groupAckKey, true);
   };
-
-  // Group chat: surface the wrap-up view once the group AI credit drops to exactly 1. Fires
-  // once; "Continue Chat" dismisses it without re-opening (the ref stays set).
-  useEffect(() => {
-    if (gConcludeShownRef.current || phase !== 'group') return;
-    const gRemaining = liveCredits.group ?? gCredit?.remaining ?? null;
-    if (gRemaining !== 1) return;
-    gConcludeShownRef.current = true;
-    Keyboard.dismiss();
-    setGConcluded(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, liveCredits.group, gCredit]);
 
   // ── pre-select the case the server already marked as selected (is_selected === 1) ──
   useEffect(() => {
@@ -817,15 +1256,14 @@ export const CaseStudyScreen = (): JSX.Element => {
     }
   }, [confirming, gd]);
 
-  // ── group-formation poll: the ONLY remaining timer ──
-  // Bridges "Confirm this case" → a group forming. The socket can't help here: it keys
-  // every room by group_id, which doesn't exist until the backend forms the group. So
-  // while `confirming` and no group_id yet, refetch on a short interval. Bounded so it
-  // can never spin forever; it stops the moment group_id lands (the advance effect above
-  // then clears `confirming`), or after the cap (group still forming → let the student
-  // retry rather than hold an infinite spinner).
+  // ── group-formation poll (LEGACY entry only) ──
+  // Bridges "Confirm this case" → a group forming, for legacy entries where the group forms
+  // right after confirm. In the newFlow selection window the group forms only at the deadline,
+  // so there is nothing to poll for — doConfirm clears `confirming` immediately and viewGroup-
+  // Details stays gated off until selection ends. Guarding on `!newFlow` keeps this poll (and
+  // its gdQ.refetch, which bypasses the enabled gate) from firing during the selection window.
   useEffect(() => {
-    if (!confirming || gd?.group_id) return undefined;
+    if (newFlow || !confirming || gd?.group_id) return undefined;
     let tries = 0;
     const id = setInterval(() => {
       tries += 1;
@@ -890,6 +1328,39 @@ export const CaseStudyScreen = (): JSX.Element => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
 
+  // Group-phase WAITING screens (Group Phase Start / Submit Waiting, phase 'ireport'): poll
+  // viewGroupDetails so a faculty close is caught LIVE here. The close is NOT pushed over the
+  // socket — it rides the group_dialogue / create_group_conversation HTTP responses, which a
+  // waiting (non-sending) student isn't producing — so without this poll an idle "last one
+  // waiting" student would only learn of it on an incidental refetch. gd.is_faculty_closed →
+  // the viewGroupDetails effect runs the report sequence; report_exists advances to the report.
+  // The active group CHAT detects its own close via the group_dialogue response, so this is
+  // waiting-only. 15s matches the documented viewGroupDetails cadence.
+  useEffect(() => {
+    if (phase !== 'ireport') return undefined;
+    const id = setInterval(() => void gdQ.refetch(), 15000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
+  // CS-STU-050: the same poll for the ACTIVE chat screens. A faculty close reaches a chatting
+  // student on the socraticDialogue response — but only when they SEND something. A student
+  // sitting idle produced no request, so nothing ever told them, and the case stayed unsubmitted
+  // until they happened to type ("after trying to chat with AI, then it is submitting"). Polling
+  // here gives the idle case the same 15s detection the waiting screen already had.
+  //
+  // `chatEnteredAt` records when the student entered the chat, so the close is only ever acted on
+  // from data fetched AFTER that moment. React Query serves a CACHED snapshot instantly on entry,
+  // and that snapshot carries its ORIGINAL dataUpdatedAt — so it fails the gate and can never kick
+  // a student on open (the reason the group chat used to skip this check entirely).
+  useEffect(() => {
+    if (phase !== 'individual' && phase !== 'group') return undefined;
+    chatEnteredAt.current = Date.now();
+    const id = setInterval(() => void gdQ.refetch(), 15000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
   // ── resume: on entering a case, jump to the screen the server state implies ──
   // (runs once per case entry; manual back-navigation afterwards is respected).
   // Wait for a fetch THIS mount (isFetchedAfterMount) before deciding: on re-entry RQ
@@ -902,14 +1373,24 @@ export const CaseStudyScreen = (): JSX.Element => {
     // on re-entry, an already-started student jumps straight to their target screen
     // without a 'brief' loader in between. Self-limiting: once phase becomes the target,
     // the condition fails on the next run.
-    if (phase !== 'select' && phase !== 'brief') return;
+    // Normally only run from select/brief. One correction: a faculty close (or a completed case)
+    // can leave us parked on the ireport waiting loader after the report became renderable — allow
+    // a single re-route to it so the student isn't stuck on a spinner with nothing left to await.
+    // (A normal group-wait keeps its screen: it is neither closed nor completed.)
+    const ireportResolvedToReport =
+      phase === 'ireport' &&
+      alreadyEvaluated &&
+      (gd?.is_faculty_closed === true || gd?.is_case_study_completed === true);
+    if (phase !== 'select' && phase !== 'brief' && !ireportResolvedToReport) return;
     if (!gd?.group_id) return;
     // Decide only from data fetched THIS mount — never a stale cached snapshot served instantly
     // on re-open (which would latch us on the wrong screen for a frame before the fresh fetch).
     if (!gdQ.isFetchedAfterMount) return;
     const target = resumeTarget();
     if (!target) return; // nothing started → let auto-advance show the brief launch
-    if (target === 'greport') setRepTab('group');
+    // Open the Individual tab when there's no GROUP report (individual-only faculty close) so the
+    // student lands on their own rubric rather than the empty "group not completed" Group tab.
+    if (target === 'greport') setRepTab(groupEval ? 'group' : 'individual');
     if (target === 'ireport') {
       // group_submitted / group_completed → Group Phase Submit Waiting (pre-final);
       // anything else (e.g. individual_completed before entering group) → Group Phase
@@ -987,18 +1468,46 @@ export const CaseStudyScreen = (): JSX.Element => {
     }
     setTimeoutEvaluating(true);
     evalTriggered.current = true; // stop the other auto-eval effects from double-firing
+    // Each step is guarded independently: on close the server may have already auto-concluded,
+    // so submit can 400 ("already submitted") — swallow it and STILL run eval + report (the whole
+    // point of this flow; a coarse try/catch would skip them). Order is preserved: eval before
+    // report (generateReport reads the evaluation rubric).
     const submitIndividualThenEval = async (): Promise<void> => {
-      if (convId) await caseStudyApi.submitIndividual({ conversation_id: convId });
-      if (sid)
-        await caseStudyApi.generateIndividualEvaluation({ student_id: sid, group_id: groupId });
+      if (convId) {
+        try {
+          await caseStudyApi.submitIndividual({ conversation_id: convId });
+        } catch {
+          /* already submitted/concluded — proceed to eval */
+        }
+      }
+      if (sid) {
+        try {
+          await caseStudyApi.generateIndividualEvaluation({ student_id: sid, group_id: groupId });
+        } catch {
+          /* proceed to report — the gd refetch / poll fallback reconciles */
+        }
+      }
     };
     const createSubmitGroup = async (): Promise<void> => {
-      if (csId)
-        await caseStudyApi.createGroupConversation({ group_id: groupId, case_study_id: csId });
-      await caseStudyApi.submitGroup({ group_id: groupId });
+      if (csId) {
+        try {
+          await caseStudyApi.createGroupConversation({ group_id: groupId, case_study_id: csId });
+        } catch {
+          /* group conversation may already exist — proceed to submit */
+        }
+      }
+      try {
+        await caseStudyApi.submitGroup({ group_id: groupId });
+      } catch {
+        /* already submitted — proceed to eval */
+      }
     };
     const groupEvalThenReport = async (): Promise<void> => {
-      await caseStudyApi.generateGroupEvaluation({ group_id: groupId });
+      try {
+        await caseStudyApi.generateGroupEvaluation({ group_id: groupId });
+      } catch {
+        /* proceed to report — the gd refetch / greport poll fallback reconciles */
+      }
       await generateReportAndSyncGd({ group_id: groupId });
     };
     try {
@@ -1047,14 +1556,17 @@ export const CaseStudyScreen = (): JSX.Element => {
   //   • the `assessment_closed` socket status in the group phase (faculty closed it), and
   //   • `force_submit: true` on a socraticDialogue reply in the individual phase.
   // All three show the Time Out UI and run the same mode/phase evaluation sequence.
-  const triggerTimeout = (timedOutPhase: CasePhase): void => {
+  const triggerTimeout = (timedOutPhase: CasePhase, forceByFaculty = false): void => {
     if (timedOutRef.current) return;
     timedOutRef.current = true;
     groupStarting.current = true; // our sequence owns create_group_conversation now
     // CSM-S06: "Time's up" is ONLY for a genuine end_time expiry. Any trigger that fires
     // before end_time (the assessment_closed socket status or a force_submit reply) is a
     // faculty force-close → render the web-parity "Assessment closed" screen instead.
-    const byFaculty = !(tEnd !== null && Date.now() >= tEnd);
+    // forceByFaculty=true when the trigger is an explicit faculty-close signal (the socket
+    // assessment_closed status, or the is_assessment_closed_by_faculty dialogue flag) — treat
+    // it as a faculty close even if end_time has coincidentally passed.
+    const byFaculty = forceByFaculty || !(tEnd !== null && Date.now() >= tEnd);
     setClosedByFaculty(byFaculty);
     setTimedOut(true);
     // Mark the eval as running up-front so the faculty-close auto-navigate effect (which fires
@@ -1073,9 +1585,16 @@ export const CaseStudyScreen = (): JSX.Element => {
   useEffect(() => {
     if (tEnd === null || timerSecs > 0) return;
     if (phase !== 'individual' && phase !== 'group' && phase !== 'ireport') return;
+    // "Time's up" is for a LIVE expiry only — the timer running out WHILE the student is
+    // attempting. On re-entry to a case that already carries an evaluation/report, the timer is
+    // (of course) still expired, so this used to re-fire on EVERY open and hijack the screen.
+    // viewGroupDetails is the source of truth: when it already has the result, resumeTarget()
+    // routes straight to the report and this must stand down. An expired case with NO evaluation
+    // yet still triggers here — that's the recovery path this effect exists for.
+    if (alreadyEvaluated) return;
     triggerTimeout(phase);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timerSecs, phase, tEnd]);
+  }, [timerSecs, phase, tEnd, alreadyEvaluated]);
 
   const viewTimeoutReport = (): void => {
     setTimedOut(false);
@@ -1097,68 +1616,55 @@ export const CaseStudyScreen = (): JSX.Element => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timedOut, closedByFaculty, timeoutEvaluating]);
 
-  // Faculty close learned from viewGroupDetails (revisit / socket reconnect / refetch) rather
+  // Faculty close learned from viewGroupDetails (revisit / socket reconnect / the 15s poll) rather
   // than the live socket event — the socket never replays a close that fired while we were away.
-  // On a group-phase screen this drives the SAME end as the live handler: a waiting screen runs
-  // the report sequence now; the group chat arms doSubmitG so the student's submit runs it. The
-  // timedOutRef guard makes this idempotent with the live socket path, so they never double-run.
+  // Every screen the student can sit on ends the same way here: the waiting screen and an active
+  // chat both run the close sequence (CS-STU-050). The timedOutRef guard makes this idempotent
+  // with the live socket / dialogue-response paths, so they never double-run.
   useEffect(() => {
-    if (isSolo || gd?.is_faculty_closed !== true || timedOutRef.current) return;
-    if (phase === 'ireport') triggerTimeout('ireport');
-    else if (phase === 'group') setFacultyClosedLive(true);
+    if (gd?.is_faculty_closed !== true || timedOutRef.current) return;
+    // Same rule as the expiry effect: once the result exists, resumeTarget() owns the routing
+    // (→ report). Re-running the close sequence here would show "Assessment closed" on re-entry.
+    if (alreadyEvaluated) return;
+    // WAITING screen: nothing is left for the student to do, so run the report sequence for its
+    // gate straight away (group mode only — solo has no waiting screen).
+    if (phase === 'ireport') {
+      if (!isSolo) triggerTimeout('ireport', true);
+      return;
+    }
+    // CS-STU-050: an ACTIVE chat (individual, group, solo or not) now auto-submits too, fed by
+    // the 15s chat poll above. The old comment's objection — "doing that on entry would kick them
+    // the instant they open the chat, and would misfire if is_faculty_closed is stale" — is
+    // answered by the freshness gate: we only act on a result that was fetched AFTER the student
+    // entered this chat, so the close is real and current, never a leftover entry snapshot.
+    // triggerTimeout runs the correct submit → evaluate → report sequence for the phase and shows
+    // the "Assessment closed" screen until the report lands.
+    if (phase === 'individual' || phase === 'group') {
+      if (gdQ.dataUpdatedAt > chatEnteredAt.current) triggerTimeout(phase, true);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gd?.is_faculty_closed, phase, isSolo]);
+  }, [gd?.is_faculty_closed, phase, isSolo, gdQ.dataUpdatedAt]);
 
-  // ── individual AI credits ran out → auto-submit the individual phase ──
-  // Solo:  submit_individual → generateIndividualEvaluation → generateReport → soloreport.
-  // Group: submit_individual → generateIndividualEvaluation, then surface "Move to group
-  //        phase". No manual "Submit" button — submission is automatic.
-  const runNoCreditSubmit = async (): Promise<void> => {
-    const groupId = gd?.group_id;
-    const sid = me?.student_id;
-    const convId = iConvId ?? me?.individual_conversation?.conversation_id ?? null;
-    if (!groupId) return;
-    try {
-      if (convId) await caseStudyApi.submitIndividual({ conversation_id: convId });
-      if (sid)
-        await caseStudyApi.generateIndividualEvaluation({ student_id: sid, group_id: groupId });
-      if (isSolo) await generateReportAndSyncGd({ group_id: groupId });
-    } catch {
-      // ignore — gd refetch reflects the authoritative state; re-entry re-resolves
-    }
-    await gdQ.refetch();
-    if (isSolo) {
-      setPolling(false);
-      setPhase('soloreport');
-    } else {
-      setNoCreditMoveReady(true);
-    }
-  };
-
-  // Fire the auto-submit once, the moment individual credits hit zero in the individual
-  // phase. On re-entry (already evaluated server-side) we skip the API calls and just show
-  // the result: solo → report, group → the "Move to group phase" screen.
+  // ── individual AI credits ran out ──
+  // IOS_007: DO NOT auto-submit. Matching web, the student must tap "Submit individual phase"
+  // (rendered in the no-credits view) which runs doSubmitI() → submit_individual →
+  // generateIndividualEvaluation → (solo: generateReport → report; group: ireport waiting).
+  // On re-entry before they submit, resumeTarget() lands them back on the individual chat, which
+  // re-shows this no-credits view + Submit button. This effect ONLY handles the case where the
+  // phase was already evaluated server-side (rubric exists) — route to the result, no re-submit.
   useEffect(() => {
     if (noCreditRef.current || timedOutRef.current) return;
     if (phase !== 'individual' || !iNoCredits) return;
     noCreditRef.current = true;
     if (me?.your_rubric_exists) {
       if (isSolo) setPhase('soloreport');
-      else setNoCreditMoveReady(true);
-      return;
+      else {
+        setGate('pre-group');
+        setPhase('ireport');
+      }
     }
-    void runNoCreditSubmit();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, iNoCredits, me?.your_rubric_exists]);
-
-  // Group · no-credits: the individual phase is already submitted, so the button is live
-  // once the eval finishes (this session) or on re-entry (your_rubric_exists from gd).
-  const canMoveToGroup = !isSolo && (noCreditMoveReady || !!me?.your_rubric_exists);
-  const moveToGroupPhase = (): void => {
-    storage.setBoolean(movedKey, true); // re-entry now resumes normally, not this screen
-    setGate('pre-group');
-    setPhase('ireport');
-  };
 
   const roleColorFor = (name: string): Tone =>
     name === 'Priya R.' ? ORANGE : name === 'Arjun K.' ? TONE : TONE;
@@ -1219,9 +1725,11 @@ export const CaseStudyScreen = (): JSX.Element => {
         role_id: isSolo ? -1 : (roleId as number), // solo has no role → sentinel -1
       });
       // Faculty-close · Rule 1: this student never started and faculty closed the assessment.
-      // The API returns status 200 with no conversation → show the Assessment Closed screen and
-      // stop. No conversation, no report generation, no follow-up API calls.
+      // The API returns status 200 with no conversation (and the new is_assessment_closed_by_
+      // faculty:1 flag) → show the Assessment Closed screen and stop. No conversation, no report
+      // generation, no follow-up API calls. The not-started effect re-blocks this on revisit.
       if (
+        res.is_assessment_closed_by_faculty === 1 ||
         res.assessment_closed === true ||
         res.conclusion_reason === 'faculty_closed' ||
         res.can_access === false
@@ -1248,6 +1756,13 @@ export const CaseStudyScreen = (): JSX.Element => {
     const convId = iConvId ?? me?.individual_conversation?.conversation_id ?? null;
     // One message per turn — block while the facilitator (AI) is still responding.
     if (!txt || !convId || aiTyping) return;
+    // CS-STU-012: 3-word minimum (matches web). Toast instead of disabling send, so the
+    // student sees WHY the message didn't go — and the draft is left intact to edit.
+    if (wordCount(txt) < MIN_WORDS) {
+      // IOS_003: anchor at the top so it clears the on-screen keyboard while typing.
+      showToast(`Please enter at least ${MIN_WORDS} words`, { position: 'top' });
+      return;
+    }
     setIInput('');
     setIMsgs((m) => [...m, { from: 'student', text: txt }]); // optimistic
     setAiTyping(true); // show "Typing…" until the AI reply returns in the response body
@@ -1255,6 +1770,16 @@ export const CaseStudyScreen = (): JSX.Element => {
       // Individual phase is pure HTTP — the AI reply (and updated credits) come back in
       // the response body, so no poll/refetch is needed.
       const res = await caseStudyApi.individualDialogue({ conversation_id: convId, message: txt });
+      // Faculty closed the assessment mid-chat (new close-assessment flow): the reply carries
+      // is_assessment_closed_by_faculty:1. Do NOT append the AI reply — force-submit now
+      // (submit_individual → generateIndividualEvaluation → generateReport) and show the
+      // Assessment Closed screen until the report lands, then auto-navigate to the report.
+      // forceByFaculty=true makes it the faculty-close ("Assessment closed", auto-nav) screen.
+      if (res.is_assessment_closed_by_faculty === 1) {
+        setAiTyping(false);
+        triggerTimeout('individual', true);
+        return;
+      }
       const reply = typeof res.response === 'string' ? res.response.trim() : '';
       if (reply) setIMsgs((m) => [...m, { from: 'ai', text: reply }]);
       // Credits: prefer a flat number, else compute from the `credits` object (limit − used).
@@ -1271,7 +1796,7 @@ export const CaseStudyScreen = (): JSX.Element => {
       // flags it here. Show the Time Out UI and run the right evaluation/report sequence:
       // solo → individual + report; group → individual + group + report. The report opens
       // when the student taps "View my report" (solo lands on their rubric).
-      if (res.force_submit === true) {
+      if (res.force_submit === true || res.assessment_closed === true) {
         setAiTyping(false);
         triggerTimeout('individual');
       } else if (res.is_conclusion === true) {
@@ -1307,13 +1832,38 @@ export const CaseStudyScreen = (): JSX.Element => {
         group_id: groupId,
         case_study_id: csId,
       });
-      if (res.initial_message) setGMsgs([{ from: 'ai', text: res.initial_message }]);
+      // Close-assessment flow: the create_group_conversation RESPONSE carries the close flag
+      // (faculty close or expiry) at group entry — force-submit the group (submit_group → group
+      // eval → report) instead of entering the chat, and show the Assessment Closed screen until
+      // the report lands. groupStarting.current stays true (triggerTimeout owns it now).
+      if (
+        res.is_assessment_closed_by_faculty === 1 ||
+        res.force_submit === true ||
+        res.assessment_closed === true
+      ) {
+        setProcessing(false);
+        triggerTimeout('group', true);
+        return;
+      }
+      // CS-STU-054: APPEND the welcome, never replace the list. create_group_conversation returns
+      // `initial_message` for an already-existing conversation too (is_new false), so overwriting
+      // wiped a transcript the student had built on ANOTHER device — the reported "chatted on
+      // Android, opened iOS, previous chats missing until I went back and re-entered".
+      // CS-STU-053: appendUnique also drops the welcome when the transcript already carries it,
+      // so re-entering the group phase can't stack a second copy.
+      if (res.initial_message) {
+        setGMsgs((m) => appendUnique(m, { from: 'ai', text: res.initial_message }));
+      }
     } catch (e) {
       groupStarting.current = false; // failed — let the student retry via the button
       setProcessing(false);
       alertError(e);
       return;
     }
+    // IOS_016: record that THIS student entered the group phase (via the "Enter group phase" tap),
+    // so a revisit resumes straight to the group chat instead of the start screen.
+    storage.setBoolean(enteredGroupKey, true);
+    setEnteredGroup(true);
     setProcessing(false);
     setGate(null);
     setPhase('group');
@@ -1321,22 +1871,10 @@ export const CaseStudyScreen = (): JSX.Element => {
     // (AI replies + member status arrive over the socket).
   };
 
-  // ── auto-advance into the group phase once EVERYONE has finished individual ──
-  // On the individual-report waiting screen, the moment every member's individual phase
-  // is done (othersIndivDone), hold for 5s — so the student can glance at their report —
-  // then call create_group_conversation automatically, no "Enter group phase" tap needed.
-  // While teammates are still pending this never fires; that student enters manually via
-  // the button (the only path available until the count is reached). startGroup() is
-  // guarded, so a manual tap during the 5s window can't double-trigger the API.
-  useEffect(() => {
-    if (phase !== 'ireport' || gate !== 'pre-group' || !othersIndivDone) return undefined;
-    if (groupStarting.current) return undefined;
-    const t = setTimeout(() => {
-      void startGroup();
-    }, 5000);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, gate, othersIndivDone]);
+  // IOS_016: NO auto-advance into the group phase. Even once every member has finished their
+  // individual phase, the student must explicitly tap "Enter group phase" on the Group-Phase-Start
+  // screen (below). On revisit before that tap, resumeTarget() keeps them on that screen (it gates
+  // 'group' behind the per-student `enteredGroup` flag / a 'group…' server status).
 
   const sendG = async (): Promise<void> => {
     const txt = gInput.trim();
@@ -1344,6 +1882,12 @@ export const CaseStudyScreen = (): JSX.Element => {
     // Block another send while an AI ask is still in flight (team messages set no
     // aiTyping, so they remain free to send).
     if (!txt || !groupId || aiTyping) return;
+    // CS-STU-012: 3-word minimum (matches web) — same rule as the individual chat.
+    if (wordCount(txt) < MIN_WORDS) {
+      // IOS_003: anchor at the top so it clears the on-screen keyboard while typing.
+      showToast(`Please enter at least ${MIN_WORDS} words`, { position: 'top' });
+      return;
+    }
     const aiOn = gRecipient === 'ai';
     setGInput('');
     setGMsgs((m) => [...m, { from: 'student', text: txt }]); // optimistic
@@ -1357,7 +1901,25 @@ export const CaseStudyScreen = (): JSX.Element => {
     try {
       // Fire-and-confirm: the AI reply does NOT come back here — it's pushed to every
       // member over the socket. No refetch needed for the chat.
-      await caseStudyApi.groupDialogue({ group_id: groupId, message: txt, ai_enabled: aiOn });
+      const res = await caseStudyApi.groupDialogue({
+        group_id: groupId,
+        message: txt,
+        ai_enabled: aiOn,
+      });
+      // Close-assessment flow: the group_dialogue RESPONSE carries the close flag (faculty close
+      // or expiry) — this is the group-phase close channel, NOT the socket. Do NOT wait for the AI
+      // reply; force-submit the group (submit_group → generateGroupEvaluation → generateReport) and
+      // route to the report. byFaculty=true → the Assessment Closed screen + auto-navigate.
+      if (
+        res.is_assessment_closed_by_faculty === 1 ||
+        res.force_submit === true ||
+        res.assessment_closed === true
+      ) {
+        setAiTyping(false);
+        clearTypingTimeout();
+        triggerTimeout('group', true);
+        return;
+      }
     } catch {
       if (aiOn) {
         setAiTyping(false);
@@ -1401,11 +1963,13 @@ export const CaseStudyScreen = (): JSX.Element => {
     setConfirmSubmit(null);
     const groupId = gd?.group_id;
     if (!groupId) return;
-    // Faculty closed while in the group chat: submit → evaluate → report NOW (don't wait for
-    // teammates — that "pre-final" wait would never resolve once faculty closed), show the
-    // Assessment Closed screen until generateReport responds, then navigate to the report.
-    if (facultyClosedLive || gd?.is_faculty_closed === true) {
-      triggerTimeout('group');
+    // Fallback for a race where the student taps "Submit group phase" in the same frame the
+    // faculty-close socket event arrives (the socket handler normally auto-triggers first). Submit
+    // → evaluate → report NOW (don't wait for teammates — that "pre-final" wait would never resolve
+    // once faculty closed); the Assessment Closed screen holds until generateReport responds, then
+    // navigates to the report. Idempotent with the socket path via the timedOutRef guard.
+    if (gd?.is_faculty_closed === true) {
+      triggerTimeout('group', true);
       return;
     }
     setProcessing(true); // blocking loader through submit → evaluate → report
@@ -1489,46 +2053,79 @@ export const CaseStudyScreen = (): JSX.Element => {
           <View style={styles.groupEmptyIcon}>
             <Icon.docs size={24} color={T.mutedSoft} />
           </View>
-          <Text style={styles.groupEmptyTitle}>Nothing to show here</Text>
+          <Text style={styles.groupEmptyTitle}>You have not attempted this case study yet.</Text>
           <Text style={styles.groupEmptyBody}>
             Your individual report isn&apos;t available for this case study.
           </Text>
         </View>
       );
     }
+    // IOS_009: contribution dimensions (labelled) — the web "Your contribution". Falls back to
+    // the raw dimension_scores with the standard labels if the payload lacks key_contributions.
+    const contribution =
+      rep.contribution && rep.contribution.length
+        ? rep.contribution
+        : CONTRIBUTION_LABELS.map((label, i) => ({ label, value: rep.dimensions?.[i] ?? 0 }));
     return (
       <>
-        <PerfHero score={rep.individualScore} label="Individual score" />
-        <Card>
-          <SecHead label="Performance dimensions" />
-          {CS_DIMS.map((d, i) => {
-            const v = rep.dimensions[i] ?? 0; // dimension_scores are already 0–100
-            return (
-              <View key={d} style={{ marginBottom: i < CS_DIMS.length - 1 ? 10 : 0 }}>
-                <View style={styles.rowBetween}>
-                  <Text style={styles.dimLabel}>{d}</Text>
-                  <Text style={styles.dimVal}>{v}</Text>
-                </View>
-                <Bar value={Math.min(100, v)} color={TONE.solid} />
-              </View>
-            );
-          })}
-        </Card>
-        <Card>
-          <SecHead label="Rubric" />
-          <RubricRows rows={rep.rubric} />
-        </Card>
+        {/* Hero: overall score + Content Quality badge (IOS_004 / IOS_009). */}
+        <PerfHero
+          score={rep.individualScore}
+          label="Overall score"
+          badge={rep.contentQuality != null ? `Content Quality: ${rep.contentQuality}` : undefined}
+        />
+        {/* IOS_008: Strengths — rendered whenever the evaluation carries them (same path both
+            platforms). Missed points live in the findings blocks below. */}
         {rep.strengths.length ? (
           <CardList label="Strengths" items={rep.strengths} color={ST.success} icon="check" />
         ) : null}
         {rep.improve.length ? (
           <CardList
-            label="Where to push further"
+            label="Areas to improve"
             items={rep.improve}
             color={ORANGE.solid}
             icon="arrowUp"
           />
         ) : null}
+        {/* Your contribution — legend + a vertical stacked bar + value list (web layout). */}
+        <Card>
+          <SecHead label="Your contribution" />
+          <Text style={styles.contribSub}>
+            How your participation broke down across the assessed dimensions.
+          </Text>
+          <View style={styles.contribChartRow}>
+            <View style={styles.contribBarCol}>
+              <ContribStackBar values={contribution.map((d) => d.value)} colors={CONTRIB_TEAL} />
+              <Text style={styles.contribBarCaption}>You</Text>
+            </View>
+            <View style={styles.contribValueCol}>
+              {contribution.map((d, i) => (
+                <View key={d.label} style={styles.contribValueRow}>
+                  <View style={styles.contribValueLeft}>
+                    <View
+                      style={[
+                        styles.contribSwatch,
+                        { backgroundColor: CONTRIB_TEAL[i] ?? TONE.solid },
+                      ]}
+                    />
+                    <Text style={styles.contribValueLabel} numberOfLines={1}>
+                      {d.label}
+                    </Text>
+                  </View>
+                  <Text style={styles.contribValueNum}>{d.value}</Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        </Card>
+        {/* Individual breakdown table — CRITERION | LEVEL | RATING (IOS_023). */}
+        {rep.rubric.length ? (
+          <Card>
+            <SecHead label="Individual breakdown" />
+            <RubricTable rows={rep.rubric} />
+          </Card>
+        ) : null}
+        {/* Findings (completion analysis: Addressed / Missed Points) — IOS_008. */}
         {rep.findings?.map((f, i) => (
           <Card key={i}>
             <SecHead label={f.head} />
@@ -1554,7 +2151,7 @@ export const CaseStudyScreen = (): JSX.Element => {
           <View style={styles.groupEmptyIcon}>
             <Icon.docs size={24} color={T.mutedSoft} />
           </View>
-          <Text style={styles.groupEmptyTitle}>Nothing to show here</Text>
+          <Text style={styles.groupEmptyTitle}>You have not attempted this case study yet.</Text>
           <Text style={styles.groupEmptyBody}>
             The group phase wasn&apos;t completed within the given time, so a group report
             couldn&apos;t be generated.
@@ -1563,48 +2160,75 @@ export const CaseStudyScreen = (): JSX.Element => {
       );
     }
     const g = rep.group;
+    const labels = g.contributionLabels.length ? g.contributionLabels : CONTRIBUTION_LABELS;
+    const members = Object.entries(g.contributions);
     return (
       <>
-        <PerfHero score={g.overall} label="Group score" />
-        <Card>
-          <SecHead label="Group rubric" />
-          <RubricRows rows={g.rubric} />
-        </Card>
-        <Card>
-          <SecHead label="Contribution balance" eyebrow="share of discussion" />
-          {Object.entries(g.contributions).map(([name, vals]) => {
-            // Current user = the row matching the is_current_user member's name (the
-            // adapter may also already key it as "You").
-            const isMe = name === 'You' || (!!myName && name === myName);
-            return (
-              <View key={name} style={{ marginBottom: 10 }}>
-                <View style={styles.rowBetween}>
-                  <Text
-                    style={[
-                      styles.contribName,
-                      isMe ? { color: TONE.solid, fontFamily: FONTS.sansBold } : null,
-                    ]}
-                  >
-                    {isMe ? 'You' : name}
-                    {isMe ? ' (you)' : ''}
-                  </Text>
-                  <Text style={styles.dimVal}>{vals[0] ?? 0}%</Text>
-                </View>
-                <Bar value={vals[0] ?? 0} max={40} color={isMe ? TONE.solid : T.muted} />
-              </View>
-            );
-          })}
-        </Card>
+        <PerfHero score={g.overall} label="Overall score" />
         {g.strengths.length ? (
-          <CardList label="Group strengths" items={g.strengths} color={ST.success} icon="check" />
+          <CardList label="Strengths" items={g.strengths} color={ST.success} icon="check" />
         ) : null}
         {g.improve.length ? (
           <CardList
-            label="As a team, improve"
+            label="Areas to improve"
             items={g.improve}
             color={ORANGE.solid}
             icon="arrowUp"
           />
+        ) : null}
+        {/* Key contributions — one vertical stacked bar per member (web layout) with the ordered
+            counts beside each avatar tile. Max 3 members per row (4 → 2 + 2). */}
+        {members.length ? (
+          <Card>
+            <SecHead label="Key contributions" />
+            {/* Legend — one swatch per dimension (maps colour → label for the counts below). */}
+            <View style={styles.contribLegend}>
+              {labels.map((l, i) => (
+                <View key={l} style={styles.contribLegendItem}>
+                  <View
+                    style={[
+                      styles.contribSwatch,
+                      { backgroundColor: CONTRIB_COLORS[i] ?? TONE.solid },
+                    ]}
+                  />
+                  <Text style={styles.contribLegendText}>{l}</Text>
+                </View>
+              ))}
+            </View>
+            <KeyContributions
+              members={members}
+              labels={labels}
+              colors={CONTRIB_COLORS}
+              myName={myName}
+              toneFor={(name, isMe) => (isMe ? TONE : roleColorFor(name))}
+            />
+          </Card>
+        ) : null}
+        {/* Critical breakdown table — CRITERION | LEVEL | RATING (IOS_023). */}
+        {g.rubric.length ? (
+          <Card>
+            <SecHead label="Critical breakdown" />
+            <RubricTable rows={g.rubric} />
+          </Card>
+        ) : null}
+        {/* Key findings — Solution Highlights / Discussion Quality / Case Completion. */}
+        {g.findings?.length ? (
+          <Card>
+            <SecHead label="Key findings" />
+            <View style={{ gap: 12 }}>
+              {g.findings.map((f, i) => (
+                <View key={i}>
+                  <Text style={styles.findingHead}>{f.head}</Text>
+                  {f.items.map((it, k) => (
+                    <View key={k} style={styles.listItem}>
+                      <Text style={{ color: TONE.solid }}>•</Text>
+                      <Text style={styles.listText}>{it}</Text>
+                    </View>
+                  ))}
+                </View>
+              ))}
+            </View>
+          </Card>
         ) : null}
         {transcriptBtn('group')}
       </>
@@ -1666,7 +2290,47 @@ export const CaseStudyScreen = (): JSX.Element => {
                 </Text>
               </View>
             </View>
-            {myRole.name ? (
+            {showYourRole && roomMembers.length > 0 ? (
+              <View>
+                <Text style={styles.eyebrow}>IN THE ROOM</Text>
+                {roomMembers.map((m) => {
+                  // Green = this teammate currently has the group chat open (socket `presence`);
+                  // grey = in the group but not on the page right now.
+                  // ⚠️ TEMPORARY: the backend accepts the presence subscribe but does not yet
+                  // push a "who is online" list, so `presentIds` is always empty and every dot
+                  // stayed grey. Forcing green for now per product request. Revert to
+                  // `presentIds.has(m.student_id)` once the server emits a real presence event
+                  // (the onPresence handler + [cs-presence] logs already handle it).
+                  const online = true; // was: presentIds.has(m.student_id)
+                  return (
+                    <View key={m.student_id} style={styles.roomRow}>
+                      <View>
+                        <Avatar
+                          initials={initialsOf(m.name)}
+                          size={34}
+                          tone={roleColorFor(m.name)}
+                        />
+                        <View
+                          style={[
+                            styles.presenceDot,
+                            { backgroundColor: online ? ST.success : T.mutedSoft },
+                          ]}
+                        />
+                      </View>
+                      <View style={styles.flex1}>
+                        <Text style={styles.roomName}>{m.name}</Text>
+                        {m.role?.title ? (
+                          <Text style={styles.roomRole} numberOfLines={2}>
+                            {m.role.title}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
+            {myRole.name && showYourRole ? (
               <View style={styles.roleBox}>
                 <Text style={[styles.eyebrow, { color: TONE.ink }]}>YOUR ROLE</Text>
                 <Text style={styles.roleName}>{myRole.name}</Text>
@@ -1780,8 +2444,10 @@ export const CaseStudyScreen = (): JSX.Element => {
     // ════════════ FACULTY CLOSED · NOT STARTED (Rule 1) ════════════
     // Static, read-only block for a student who never started once faculty closed the
     // assessment (create_conversation faculty_closed, or is_faculty_closed on load). No report,
-    // no follow-up API calls — they simply cannot begin.
-    if (facultyClosedBlocked) {
+    // no follow-up API calls — they simply cannot begin. Guarded by `!alreadyEvaluated` so a
+    // completed student with a renderable report always falls through to their report phase, even
+    // if the lock was momentarily set on a stale/empty snapshot.
+    if (facultyClosedBlocked && !alreadyEvaluated) {
       return (
         <View style={[styles.screen, { paddingTop: insets.top }]}>
           <PageHeader title="Assessment closed" onBack={onBack} />
@@ -1874,27 +2540,40 @@ export const CaseStudyScreen = (): JSX.Element => {
       );
     }
 
-    // ════════════ PRE-START: HANG TIGHT ════════════
-    // Case study selected/formed but not yet started → countdown to start_time. Auto-advances
-    // to the Individual Phase Start when the clock reaches start_time (see the pre-start gate).
+    // ════════════ PRE-START: HANG TIGHT / SELECTION CLOSED ════════════
+    // Case study selected/formed but not yet started → auto-advances to the Individual Phase
+    // Start when the clock reaches start_time (see the pre-start gate). Matches the web
+    // "Selection closed / opens automatically" screen (no manual refresh, no live countdown).
     if (phase === 'hangtight') {
-      const secs = paramStartMs !== null ? Math.max(0, Math.floor((paramStartMs - now) / 1000)) : 0;
+      const openMs = paramStartMs ?? parseDate((c ?? headCase)?.startAt);
+      const opensAt = openMs != null ? openAtLabel(openMs) : '';
+      const hadSelection =
+        paramSelEndMs !== null || parseDate((c ?? headCase)?.selectionEndAt) !== null;
       return (
         <View style={[styles.screen, { paddingTop: insets.top }]}>
-          <PageHeader title="Case study" onBack={onBack} />
+          <PageHeader
+            title="Case study"
+            subtitle={headCase?.subject || undefined}
+            onBack={onBack}
+          />
           <View style={styles.hangWrap}>
             <View style={styles.hangIcon}>
-              <Icon.clock size={30} color={TONE.solid} />
+              <SpinningRefresh size={28} color={TONE.solid} />
             </View>
-            <Text style={styles.hangTitle}>Hang tight!</Text>
-            <Text style={styles.hangBody}>
-              Your case study hasn&apos;t started yet. It will begin automatically at the start time
-              — please wait.
+            <Text style={styles.hangTitle}>
+              {hadSelection ? 'Selection closed' : 'Hang tight!'}
             </Text>
-            <View style={styles.hangTimer}>
-              <Text style={styles.hangTimerLabel}>STARTS IN</Text>
-              <Text style={styles.hangTimerValue}>{fmtCountdown(secs)}</Text>
-            </View>
+            <Text style={styles.hangBody}>
+              {hadSelection
+                ? 'Case selection has closed. '
+                : "Your case study hasn't started yet. "}
+              {opensAt
+                ? `The case study opens on ${opensAt}. `
+                : 'The case study will open at its start time. '}
+              This page will open it automatically — no need to refresh.
+            </Text>
+            <WaitingDots />
+            <Text style={styles.hangAuto}>This page will update automatically</Text>
           </View>
         </View>
       );
@@ -1923,7 +2602,7 @@ export const CaseStudyScreen = (): JSX.Element => {
         return (
           <View style={[styles.screen, { paddingTop: insets.top }]}>
             <PageHeader title="Case study" onBack={onBack} />
-            <Loader />
+            <Loader label="Loading your case study…" />
           </View>
         );
       }
@@ -1985,7 +2664,9 @@ export const CaseStudyScreen = (): JSX.Element => {
                   <Icon.check size={10} color={inkOn(TONE.solid)} />
                   <Text style={[styles.statusText, { color: inkOn(TONE.solid) }]}>SELECTED</Text>
                 </View>
-              ) : soldOut ? null : (
+              ) : soldOut ? (
+                <Text style={styles.availText}>FULL</Text>
+              ) : (
                 <Text style={styles.availText}>AVAILABLE</Text>
               )}
             </View>
@@ -2009,7 +2690,9 @@ export const CaseStudyScreen = (): JSX.Element => {
                 ) : null
               ) : picked ? (
                 <Text style={[styles.pickRight, { color: TONE.ink }]}>Your pick</Text>
-              ) : soldOut ? null : (
+              ) : soldOut ? (
+                <Text style={styles.pickRight}>No slots available</Text>
+              ) : (
                 <View style={[styles.row2, styles.pickRightWrap]}>
                   <Text style={[styles.pickRight, { color: TONE.ink }]}>Pick this</Text>
                   <Icon.arrowRight size={12} color={TONE.solid} />
@@ -2131,6 +2814,9 @@ export const CaseStudyScreen = (): JSX.Element => {
 
     // ════════════ BRIEF ════════════
     if (phase === 'brief') {
+      // IOS_002: the case-study open/close window shown next to the Group tile.
+      const briefStartTime = dateTimeLabel(gd?.time_info?.start_time ?? c.startAt);
+      const briefEndTime = dateTimeLabel(gd?.time_info?.end_time ?? c.endAt);
       return (
         <View style={[styles.screen, { paddingTop: insets.top }]}>
           <PageHeader title={c.title} subtitle={c.subject || undefined} onBack={onBack} />
@@ -2145,6 +2831,25 @@ export const CaseStudyScreen = (): JSX.Element => {
               {c.bloom ? <Chip mono>{c.bloom}</Chip> : null}
               {c.durationMins > 0 ? <Chip mono>{c.durationMins} min</Chip> : null}
             </View>
+            {/* IOS_002: show the case-study Start/End time next to the Group tile, matching web
+                (which shows "Starts … · Ends …" above the brief). Prefer the live time_info from
+                viewGroupDetails, falling back to the assignment window on the picked case. */}
+            {briefStartTime || briefEndTime ? (
+              <View style={styles.briefTimeRow}>
+                {briefStartTime ? (
+                  <View style={styles.briefTimePill}>
+                    <Text style={styles.briefTimeLabel}>Starts</Text>
+                    <Text style={styles.briefTimeValue}>{briefStartTime}</Text>
+                  </View>
+                ) : null}
+                {briefEndTime ? (
+                  <View style={[styles.briefTimePill, styles.briefTimePillEnd]}>
+                    <Text style={styles.briefTimeLabel}>Ends</Text>
+                    <Text style={styles.briefTimeValue}>{briefEndTime}</Text>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
             <Card>
               <SecHead label="Scenario" />
               <Text style={styles.bodyInk}>{c.scenario}</Text>
@@ -2248,13 +2953,50 @@ export const CaseStudyScreen = (): JSX.Element => {
       // Prefer the live override (dialogue body / socket) so credits update without a poll.
       const liveLeft = isI ? liveCredits.individual : liveCredits.group;
       const left = liveLeft ?? credit?.remaining ?? cap;
-      // Group no-credits card is showing (not yet acknowledged) → lock the composer (text
-      // field + send) until the student taps "Keep with group".
-      const gNoCreditBlock = !isI && left <= 0 && !groupNoCreditAck;
+      // Group no-credits card + composer lock. Gated on the LIVE socket value ONLY, never on
+      // viewGroupDetails' credit block: on entry that block reports a stale/lower count (it was
+      // observed saying 0 while the student still had 1), which flashed "No AI credits left"
+      // until the socket corrected it. The socket `response` carries the authoritative count and
+      // is REPLAYED to every socket on subscribe — and a genuinely exhausted group must have had
+      // AI replies, so a replay always exists for it. That makes the live value safe to require
+      // here: no flash before it lands, and a real exhaustion still locks the composer.
+      // `left` below keeps the gd fallback so the chip still shows a number immediately.
+      const gNoCreditBlock = !isI && liveLeft != null && liveLeft <= 0 && !groupNoCreditAck;
       const msgs = isI ? iMsgs : gMsgs;
+      // CS-STU-007: no empty submissions in the INDIVIDUAL phase — Submit stays disabled until
+      // the student has actually chatted with the AI at least once. Keyed off a student message
+      // in the transcript (not a credit counter), so a RESUMED attempt still counts: iMsgs is
+      // rehydrated from individual_conversation.messages. The group phase is unchanged.
+      const submitBlocked = isI && !msgs.some((m) => m.from === 'student');
       const input = isI ? iInput : gInput;
       const setInput = isI ? setIInput : setGInput;
       const send = isI ? sendI : sendG;
+      // CSM-S-02: block paste in BOTH phases (this one input serves individual + group).
+      // `contextMenuHidden` is unreliable on Android multiline (the long-press "paste" bubble
+      // and the keyboard's own clipboard still fire), so also reject the paste here. Real typing
+      // arrives a few chars at a time; the IME composing region legitimately reports multi-char
+      // deltas per keystroke, so gate on "added a newline" OR "added a long run" rather than a
+      // plain "grew by >1", which would wrongly block normal typing.
+      const onChangeInput = (v: string): void => {
+        const added = v.length - input.length;
+        const addsLine = (v.match(/\n/g)?.length ?? 0) > (input.match(/\n/g)?.length ?? 0);
+        // CS-STU-048: the length rules below only catch a LONG paste, so short clipboard text
+        // slipped through. The primary detector is now a content match — a paste inserts a
+        // contiguous run equal to the clipboard in one change, which typing / gesture-typing /
+        // autocorrect never do — so a paste of any length is rejected. The length rules stay as
+        // the fallback for when the cached clipboard is unavailable or stale.
+        const clip = clipboardRef.current;
+        const pastedClip = clip.length >= 2 && insertedRun(input, v).trim() === clip;
+        if (pastedClip || (added > 1 && (addsLine || added >= PASTE_RUN))) {
+          // IOS_003: top-anchored — fired while the keyboard is open.
+          showToast('Pasting is disabled — type your answer', { position: 'top' });
+          setPasteTick((n) => n + 1);
+          return;
+        }
+        // CS-STU-060: punctuation and symbols pass through untouched; only emoji are stripped.
+        const cleaned = v.replace(CS_EMOJI, '');
+        setInput(cleaned.slice(0, CS_MAX));
+      };
       return (
         <KeyboardAvoidingView
           style={[styles.screen, { paddingTop: insets.top }]}
@@ -2281,7 +3023,9 @@ export const CaseStudyScreen = (): JSX.Element => {
               style={styles.briefBtn}
             >
               <Icon.docs size={13} color={TONE.solid} />
-              <Text style={styles.briefBtnText}>View case brief & your role</Text>
+              <Text style={styles.briefBtnText}>
+                {showYourRole ? 'View case brief & your role' : 'View case brief'}
+              </Text>
             </Touchable>
           </View>
           <ScrollView
@@ -2324,26 +3068,27 @@ export const CaseStudyScreen = (): JSX.Element => {
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={styles.noCreditTitle}>No credits left</Text>
                     <Text style={styles.noCreditSub}>
-                      You&apos;ve used all {cap} AI replies. We are automatically submitting your{' '}
-                      {isSolo ? 'case study' : 'individual phase'}
+                      You&apos;ve used all {cap} AI replies. Submit your{' '}
+                      {isSolo ? 'case study to see your report' : 'individual phase to continue'}.
                     </Text>
                   </View>
                 </View>
               </View>
-              {!isSolo ? (
-                <PrimaryButton
-                  label={canMoveToGroup ? 'Move to group phase' : 'Submitting…'}
-                  icon={canMoveToGroup ? 'arrowRight' : null}
-                  disabled={!canMoveToGroup}
-                  loading={!canMoveToGroup}
-                  height={46}
-                  onPress={moveToGroupPhase}
-                />
-              ) : null}
+              {/* IOS_007 / IOS_015: no auto-submit — the student taps Submit, which runs the submit
+                  API (doSubmitI: solo → report, group → the group-phase-start screen). */}
+              <PrimaryButton
+                label={isSolo ? 'Submit case study' : 'Submit individual phase'}
+                icon="check"
+                disabled={processing}
+                loading={processing}
+                height={46}
+                onPress={() => void doSubmitI()}
+              />
             </View>
           ) : (isI && iConcluded) || (!isI && gConcluded) ? (
             // Wrap-up view — swap the composer (input/send/submit hidden) for two buttons.
-            // Individual: triggered by is_conclusion. Group chat: triggered at 1 AI credit.
+            // Individual: triggered by is_conclusion. Group chat: triggered by is_conclusion
+            // (socket) or at 1 AI credit.
             // Same background as the Facilitator bubble (TONE.soft).
             <View
               style={[
@@ -2376,7 +3121,7 @@ export const CaseStudyScreen = (): JSX.Element => {
             <View
               style={[styles.inputArea, { paddingBottom: keyboardOpen ? 10 : insets.bottom + 10 }]}
             >
-              {!isI && left <= 0 && !groupNoCreditAck ? (
+              {gNoCreditBlock ? (
                 <View style={styles.noCreditCard}>
                   <View style={styles.noCreditRow}>
                     <Icon.sparkles size={15} color={ST.warning} />
@@ -2404,7 +3149,7 @@ export const CaseStudyScreen = (): JSX.Element => {
                 <View style={styles.recipientRow}>
                   {(
                     [
-                      ['group', 'Message team'],
+                      ['group', 'Group'],
                       ['ai', `Ask AI · ${left}`],
                     ] as const
                   ).map(([k, l]) => {
@@ -2442,27 +3187,43 @@ export const CaseStudyScreen = (): JSX.Element => {
               <View style={styles.inputRow}>
                 <TextInput
                   value={input}
-                  onChangeText={(v) => setInput(v.slice(0, CS_MAX))}
+                  // CSM-S-02: paste-guard (see onChangeInput) — the reliable cross-platform block.
+                  onChangeText={onChangeInput}
                   maxLength={CS_MAX}
                   multiline
-                  // CSM-S03: no autocorrect / autocomplete / spellcheck suggestions while attempting.
+                  // CSM-S-02/S03: suppress keyboard suggestions/autofill on both platforms. iOS
+                  // QuickType is removed by autoCorrect+spellCheck=false; the rest strip Android
+                  // autofill and iOS content-type suggestions.
                   autoCorrect={false}
                   spellCheck={false}
                   autoComplete="off"
-                  // CSM-S04: hide the cut/copy/paste context menu (both platforms).
+                  autoCapitalize="none"
+                  importantForAutofill="no"
+                  textContentType="none"
+                  // ⚠️ PLATFORM: Android Gboard may still show a prediction strip on a MULTILINE
+                  // field regardless of these props; fully removing it needs the native
+                  // TYPE_TEXT_FLAG_NO_SUGGESTIONS inputType (keeps multiline) —
+                  // keyboardType="visible-password" also works but can render monospace / change
+                  // Enter behaviour on some devices, so it's left out pending an on-device call.
+                  // CSM-S-02: hide the cut/copy/paste context menu (works on iOS; Android is
+                  // covered by the onChangeInput paste-guard above).
                   contextMenuHidden
-                  editable={!aiTyping && !gNoCreditBlock}
+                  // IOS_011: offline → disable the field too (the send button is already gated on
+                  // `online`), so the student can't keep typing an answer that can't be sent.
+                  editable={!aiTyping && !gNoCreditBlock && online}
                   placeholder={
-                    aiTyping
-                      ? 'Facilitator is responding…'
-                      : isI
-                        ? 'Respond in role…'
-                        : gRecipient === 'ai'
-                          ? 'Ask the facilitator…'
-                          : 'Message your team…'
+                    !online
+                      ? 'No internet connection…'
+                      : aiTyping
+                        ? 'Facilitator is responding…'
+                        : isI
+                          ? 'Respond in role…'
+                          : gRecipient === 'ai'
+                            ? 'Ask the facilitator…'
+                            : 'Message your team…'
                   }
                   placeholderTextColor={T.mutedSoft}
-                  style={[styles.textInput, gNoCreditBlock ? { opacity: 0.5 } : null]}
+                  style={[styles.textInput, gNoCreditBlock || !online ? { opacity: 0.5 } : null]}
                 />
                 <Touchable
                   accessibilityLabel="Send"
@@ -2479,10 +3240,11 @@ export const CaseStudyScreen = (): JSX.Element => {
               <View style={styles.rowBetween}>
                 <Touchable
                   accessibilityLabel={`Submit ${isI ? 'individual' : 'group'}`}
-                  // Disable Submit while the AI reply is being fetched, mirroring the send button.
-                  disabled={aiTyping}
+                  // Disable Submit while the AI reply is being fetched, mirroring the send button,
+                  // and (CS-STU-007) until the individual phase has at least one student message.
+                  disabled={aiTyping || submitBlocked}
                   onPress={() => setConfirmSubmit(isI ? 'individual' : 'group')}
-                  style={[styles.submitChip, aiTyping ? { opacity: 0.5 } : null]}
+                  style={[styles.submitChip, aiTyping || submitBlocked ? { opacity: 0.5 } : null]}
                 >
                   <Icon.check size={13} color={TONE.solid} />
                   <Text style={styles.submitChipText}>Submit {isI ? 'individual' : 'group'}</Text>
@@ -2536,7 +3298,13 @@ export const CaseStudyScreen = (): JSX.Element => {
         return (
           <View style={[styles.screen, { paddingTop: insets.top }]}>
             <PageHeader title="Case study" onBack={onBack} />
-            <Loader />
+            {/* Faculty ended the case study while the student was in the group-phase wait: tell
+                them what happened instead of showing a bare spinner (the report is being prepared
+                and the screen flips to it automatically once ready). */}
+            <Loader
+              label={'The faculty ended this case study.\nPreparing your report…'}
+              labelStyle={{ textAlign: 'center', paddingHorizontal: 24 }}
+            />
           </View>
         );
       }
@@ -2551,18 +3319,25 @@ export const CaseStudyScreen = (): JSX.Element => {
             title="Your individual report"
             subtitle={myRole.name ? `${c.title} · ${myRole.name}` : c.title}
             onBack={onBack}
-            // Both waiting screens (Group Phase Start Waiting = pre-group, Group Phase
-            // Completed Waiting = pre-final) show the end_time countdown.
-            right={<TimerPill secs={timerSecs} label={timerLabel} />}
+            // No countdown on the waiting/report gate: the prototype omits it here, and once the
+            // individual report is on screen a live (or expired 00:00:00) end_time pill is stale.
           />
-          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 13 }}>
+          {/* CS-STU-051: this screen has NO footer, so the scroll content runs to the very bottom
+              of the window — without the safe-area inset the last card ("Facilitator summary")
+              ended up under the home indicator / gesture bar and read as cut off. Every other
+              report screen gets its clearance from its footer, which already adds insets.bottom. */}
+          <ScrollView
+            contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 24, gap: 13 }}
+          >
             <View style={styles.gateCard}>
               <View style={styles.gateTop}>
                 <View style={styles.gateIcon}>
                   {ready && preGroup ? (
                     <Icon.users size={18} color={TONE.solid} />
                   ) : (
-                    <Icon.refresh size={17} color={TONE.solid} />
+                    // Continuously rotating refresh glyph — same spinner used on the "Hang tight"
+                    // waiting screen, signalling the group report is still being finalized.
+                    <SpinningRefresh size={17} color={TONE.solid} />
                   )}
                 </View>
                 <View style={{ flex: 1 }}>
@@ -2816,6 +3591,25 @@ const styles = StyleSheet.create({
   pickRightWrap: { marginLeft: 'auto' },
   // brief
   chipRow: { flexDirection: 'row', gap: 7, flexWrap: 'wrap' },
+  // IOS_002: Start/End time pills shown next to the Group tile on the brief screen.
+  briefTimeRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  briefTimePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 6,
+    paddingHorizontal: 11,
+    borderRadius: 999,
+    backgroundColor: ST.successSoft,
+  },
+  briefTimePillEnd: { backgroundColor: T.surfaceAlt },
+  // IOS_002: match the "Group of N" chip text exactly (11 / mono) for BOTH the label and value.
+  briefTimeLabel: {
+    fontFamily: FONTS.mono,
+    fontSize: 11,
+    color: T.ink,
+  },
+  briefTimeValue: { fontFamily: FONTS.mono, fontSize: 11, color: T.ink },
   contextDivider: { marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: T.lineSoft },
   roleBox: {
     backgroundColor: TONE.soft,
@@ -2829,6 +3623,21 @@ const styles = StyleSheet.create({
   teamRowBorder: { borderBottomWidth: 1, borderBottomColor: T.lineSoft },
   teamName: { fontFamily: FONTS.sansSemibold, fontSize: 13, color: T.ink },
   teamRole: { fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft },
+  // "In the room" presence roster — avatar + online dot + name/role.
+  roomRow: { flexDirection: 'row', alignItems: 'center', gap: 11, paddingVertical: 8 },
+  roomName: { fontFamily: FONTS.sansSemibold, fontSize: 14, color: T.ink },
+  roomRole: { fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft, marginTop: 2 },
+  // Sits on the avatar's bottom-right corner; the ring keeps it readable on any tone.
+  presenceDot: {
+    position: 'absolute',
+    right: -1,
+    bottom: -1,
+    width: 11,
+    height: 11,
+    borderRadius: 6,
+    borderWidth: 2,
+    borderColor: T.surface,
+  },
   aiNote: {
     flexDirection: 'row',
     gap: 9,
@@ -3032,22 +3841,15 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     maxWidth: 340,
   },
-  hangTimer: {
-    alignItems: 'center',
-    backgroundColor: TONE.soft,
-    borderRadius: 14,
-    paddingVertical: 14,
-    paddingHorizontal: 26,
+  hangDots: { flexDirection: 'row', gap: 8, marginTop: 22 },
+  hangDot: { width: 9, height: 9, borderRadius: 999, backgroundColor: TONE.solid },
+  hangAuto: {
+    fontFamily: FONTS.mono,
+    fontSize: 12,
+    color: T.mutedSoft,
     marginTop: 22,
+    textAlign: 'center',
   },
-  hangTimerLabel: {
-    fontFamily: FONTS.sansSemibold,
-    fontSize: 11,
-    letterSpacing: 1,
-    color: TONE.ink,
-    marginBottom: 4,
-  },
-  hangTimerValue: { fontFamily: FONTS.mono, fontSize: 30, color: TONE.solid },
   // download report
   dlRow: { flexDirection: 'row', gap: 8 },
   dlBtn: {
@@ -3078,9 +3880,36 @@ const styles = StyleSheet.create({
   },
   pdfTileText: { fontFamily: FONTS.sansSemibold, fontSize: 13, color: T.ink },
   // reports
-  dimLabel: { fontSize: 12, color: T.muted, marginBottom: 4 },
-  dimVal: { fontFamily: FONTS.monoBold, fontSize: 11, color: TONE.ink },
-  contribName: { fontSize: 12.5, color: T.ink, fontFamily: FONTS.sansMedium },
+  // IOS_009: report "Your contribution" / group "Key contributions" + "Key findings"
+  contribSub: { fontSize: 12, color: T.muted, lineHeight: 17, marginBottom: 12 },
+  contribLegend: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 4 },
+  contribLegendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  contribSwatch: { width: 10, height: 10, borderRadius: 3 },
+  contribLegendText: { fontSize: 11, color: T.muted, fontFamily: FONTS.sansMedium },
+  // IOS_009: "Your contribution" stacked-bar chart + value list
+  contribChartRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 18, marginTop: 14 },
+  contribBarCol: { alignItems: 'center', gap: 6 },
+  contribBarCaption: { fontSize: 11.5, color: T.muted, fontFamily: FONTS.sansMedium },
+  contribValueCol: { flex: 1, gap: 12, paddingBottom: 22 },
+  contribValueRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  contribValueLeft: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 },
+  contribValueLabel: { flex: 1, fontSize: 12.5, color: T.ink, fontFamily: FONTS.sansMedium },
+  contribValueNum: { fontFamily: FONTS.monoBold, fontSize: 13, color: T.ink },
+  // group "Key contributions" — wrapping grid of per-member columns (bar + avatar + ordered counts)
+  contribGrid: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 10 },
+  contribCol: { alignItems: 'center' },
+  contribColTile: { marginTop: 10, alignItems: 'center' },
+  contribColName: {
+    marginTop: 6,
+    fontSize: 12.5,
+    color: T.ink,
+    fontFamily: FONTS.sansSemibold,
+    textAlign: 'center',
+  },
+  contribCountList: { marginTop: 12, gap: 7, alignItems: 'center' },
+  contribCountRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  contribCountNum: { fontFamily: FONTS.monoBold, fontSize: 13, color: T.ink, minWidth: 24 },
+  findingHead: { fontSize: 12.5, color: T.ink, fontFamily: FONTS.sansBold, marginBottom: 4 },
   transcriptBtn: {
     flexDirection: 'row',
     alignItems: 'center',

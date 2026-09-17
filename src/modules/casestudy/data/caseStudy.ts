@@ -140,6 +140,12 @@ export const CASE_STUDY: CaseStudyData = {
             'Priya R.': [31, 79, 86, 86],
             'Arjun K.': [34, 88, 93, 90],
           },
+          contributionLabels: [
+            'Participation Frequency',
+            'Content Quality',
+            'Role Effectiveness',
+            'Collaboration Skills',
+          ],
         },
       },
     },
@@ -282,7 +288,8 @@ export const PEER_ACKS = [
 ];
 
 export const CS_DIMS = ['Participation', 'Reasoning', 'Role fidelity', 'Coverage'];
-export const CS_MAX = 600;
+// Max characters for a chat message. Caps the input, the native maxLength, and the counter.
+export const CS_MAX = 500;
 
 export const RUBRIC_STATUS: Record<RubricRow['status'], { fg: string; bg: string }> = {
   Exceeded: { fg: '#1A9462', bg: '#E0F2EA' },

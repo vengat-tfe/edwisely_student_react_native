@@ -61,6 +61,13 @@ export const profileWriteApi = {
   verifyMobileOtp: (mobile: string, otp: string) =>
     api.get('/user/v2/otpVerify', { params: { mobile, otp } }),
   updateEmail: (email: string) => postForm('/user/v2/updateEmail', { email }),
+  // Personal-email OTP flow (V3) — replaces the old link-based updateEmail verification.
+  sendPersonalEmailOtp: (email: string) => postForm('/user/v3/sendPersonalEmailOtp', { email }),
+  verifyPersonalEmailOtp: (otp: string) =>
+    api.get('/user/v3/verifyPersonalEmailOtp', { params: { otp } }),
+  // Alternate-mobile OTP flow (V3) — verify the alternate number.
+  updateAltMobile: (mobile: string) => postForm('/user/v3/updateAltMobile', { mobile }),
+  verifyAltMobileOtp: (otp: string) => api.get('/user/v3/verifyAltMobileOtp', { params: { otp } }),
   addVideoResume: (file: FilePart) =>
     postFiles('/user/v2/addVideoResume', {}, [{ field: 'resume_video', file }]),
   deleteVideoResume: () => postForm('/user/v2/deleteVideoResume', {}),
@@ -113,12 +120,16 @@ export const profileWriteApi = {
   // ── Skills (v2) ──
   addStudentSkills: (skills: { skill_id: number; level: string }[]) =>
     postForm('/user/v2/addStudentSkills', { skills: JSON.stringify(skills) }),
-  addCustomSkill: (custom: { name: string; level: string }[]) =>
+  // Custom skill carries its category (V3) — without it the backend files it under "Other".
+  addCustomSkill: (custom: { name: string; level: string; category: string }[]) =>
     postForm('/user/v2/addStudentSkills', { custom_skill: JSON.stringify(custom) }),
   updateStudentSkills: (skills: { id: number; level: string }[]) =>
     postForm('/user/v2/updateStudentSkills', { skills: JSON.stringify(skills) }),
-  removeStudentSkills: (id: number | string) =>
-    postForm('/user/v2/removeStudentSkills', { skills: String(id) }),
+  // Backend expects a JSON array of ids (e.g. [3527,3528]) — same shape as add/update and the
+  // web client. A bare id string errored, failing the whole skills save even when the add/update
+  // calls succeeded.
+  removeStudentSkills: (ids: (number | string)[]) =>
+    postForm('/user/v2/removeStudentSkills', { skills: JSON.stringify(ids.map(Number)) }),
 
   // ── Languages (v2) ──
   addStudentLanguage: (f: LanguageInput) => postForm('/user/v2/addStudentLanguage', f),

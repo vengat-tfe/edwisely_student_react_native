@@ -1,29 +1,75 @@
 // Test overview: stats, problem list, instructions, agree checkbox, start CTA.
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useQueryClient } from '@tanstack/react-query';
+import { SystemBars } from 'react-native-edge-to-edge';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState, Loader, Screen, Touchable } from '@core/components';
+import { env } from '@core/config/env';
 import { useTranslation } from '@core/i18n';
-import { showToast } from '@core/utils';
+import { showAlert, showToast } from '@core/utils';
 import { useAppDispatch } from '@store/hooks';
 
 import { Icon } from '../components/icons';
-import { useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
+import { codingAssessmentKeys, useCodingAssessmentDetail } from '../hooks/useCodingAssessment';
+import { codingAssessmentApi } from '../services/codingAssessmentApi';
 import { initSession } from '../store/slice';
-import { T, FONTS, diffColor } from '../theme';
-import type { CodingAssessmentStackParamList, Language, Problem } from '../types';
+import { T, FONTS, formatDurationMin } from '../theme';
+import type { CodingAssessmentStackParamList, CodingTest, Language, Problem } from '../types';
 import type { PreFlightFailure } from 'react-native-exam-guard';
-import { runPreFlightCheck } from 'react-native-exam-guard';
+import { requestExamAdmin, runPreFlightCheck } from 'react-native-exam-guard';
 
 type Props = NativeStackScreenProps<CodingAssessmentStackParamList, 'CodingAssessmentInstructions'>;
 
+/**
+ * Skip pre-flight outside production so QA can run this module on an emulator — the library's
+ * EMULATOR_DETECTED / no-secure-lock / Device Admin failures otherwise block entry outright on
+ * every emulator (see `collectPreflightFailures`). Production always runs the full check: the
+ * env check is still ANDed in, so this flag cannot weaken it.
+ *
+ * Flip to `false` to exercise the real device-check dialog on staging — note an emulator can
+ * never PASS it, so entry stays blocked there while it's off.
+ *
+ * Typed `boolean`, not inferred, so flipping it doesn't make the other branch unreachable code.
+ */
+const SKIP_PREFLIGHT_OUTSIDE_PRODUCTION: boolean = true;
+
+/** Bottom only — the gradient hero handles the top inset itself so it can paint behind the
+ *  status bar. Module-level for a stable identity across renders. */
+const SCREEN_EDGES = ['bottom'] as const;
+
 export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props): JSX.Element => {
-  const { id } = route.params;
+  const { id, attempted } = route.params;
   const { data: test, isLoading, error } = useCodingAssessmentDetail(id);
   const dispatch = useAppDispatch();
+  const qc = useQueryClient();
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
   const [agreed, setAgreed] = useState(false);
+
+  // Status bar ICON style. The bar is transparent (edge-to-edge) and the gradient hero now
+  // paints behind it, so the default dark icons would sit black-on-plum. Set here rather than
+  // in RootNavigator's PLUM_ROUTES because this is the module's ONLY dark-topped screen (the
+  // same reason `subjective` drives its own — see the note beside PLUM_ROUTES). Gated on the
+  // hero actually being on screen: the loading and empty states are cream-topped, where light
+  // icons would be invisible. Restored on unmount for the white-topped screens either side.
+  const heroVisible = !isLoading && !!test;
+  useEffect(() => {
+    if (!heroVisible) return undefined;
+    SystemBars.setStyle({ statusBar: 'light' });
+    return () => SystemBars.setStyle({ statusBar: 'dark' });
+  }, [heroVisible]);
 
   useEffect(() => {
     if (error) {
@@ -33,6 +79,46 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
   }, [error, navigation]);
   const [preflightChecking, setPreflightChecking] = useState(false);
   const [preflightFailures, setPreflightFailures] = useState<PreFlightFailure[]>([]);
+  const [loadingProblems, setLoadingProblems] = useState(false);
+
+  // Re-fetch getTestDetails + getTestProblems every time this screen regains focus for an
+  // id it's ALREADY fetched before — e.g. tapping "Start Test"/"Resume Test" on Activity Wall
+  // again for the same activity after a faculty change (extended duration/end-time) — so a
+  // real re-entry never shows stale cached data (e.g. the OLD duration).
+  //
+  // "Already fetched before" is read off the QUERY CACHE, not a per-mount ref: React
+  // Navigation unmounts/remounts this screen on every Activity Wall → Instructions
+  // navigation, so a component-local ref can't tell "genuine first-ever visit" apart from
+  // "returning after leaving and coming back" — both look like a fresh mount. The cache,
+  // however, persists across that remount: no cached data yet ⇒ this id's getTestDetails
+  // has never actually been called ⇒ skip (the query's own initial fetch covers it, and
+  // getTestDetails counts toward the student's attempt limit server-side, so a genuine
+  // first-ever visit must NOT double-call it); cached data already present ⇒ some earlier
+  // visit already fetched it ⇒ invalidate so this focus gets current data.
+  useFocusEffect(
+    useCallback(() => {
+      if (qc.getQueryData(codingAssessmentKeys.detail(id)) === undefined) return;
+      void qc.invalidateQueries({ queryKey: codingAssessmentKeys.detail(id) });
+    }, [qc, id]),
+  );
+
+  // Auto re-check of the device-check modal — these hooks live ABOVE the loading/empty early
+  // returns so hook order stays stable. `rechecking` guards overlapping re-checks; `recheckRef`
+  // holds the latest recheck fn (defined below, after collectPreflightFailures). The listener
+  // re-runs the gate whenever the app returns to the foreground while the modal is open — so a
+  // requirement granted on its Settings screen (e.g. Device Admin) drops off the list on return
+  // with no "Retry check" tap. The problem fetch stays deferred until the check clears, so this
+  // never spends an attempt on a device that still fails.
+  const rechecking = useRef(false);
+  const recheckRef = useRef<() => void>(() => {});
+  const preflightOpen = preflightFailures.length > 0;
+  useEffect(() => {
+    if (!preflightOpen) return;
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') recheckRef.current();
+    });
+    return () => sub.remove();
+  }, [preflightOpen]);
 
   if (isLoading) {
     return (
@@ -50,95 +136,212 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     );
   }
 
-  if (test.alreadyStarted) {
-    return (
-      <Screen scroll={false} style={styles.screen}>
-        <View style={styles.alreadyStartedWrap}>
-          <View style={styles.alreadyStartedBox}>
-            <Text style={styles.alreadyStartedTitle}>Test has already started</Text>
-            <Text style={styles.alreadyStartedSub}>
-              This test is already in progress. Please contact your instructor for assistance.
-            </Text>
-            <View style={styles.alreadyStartedActions}>
-              <Touchable onPress={() => navigation.goBack()} style={styles.cancelBtn}>
-                <Text style={styles.cancelBtnTx}>Cancel</Text>
-              </Touchable>
-              <View style={[styles.goToTestBtn, styles.goToTestBtnDisabled]}>
-                <Text style={styles.goToTestBtnTx}>Go to test</Text>
-              </View>
-            </View>
-          </View>
-        </View>
-      </Screen>
-    );
-  }
-
-  const doStart = () => {
+  const doStart = (problems: Problem[]) => {
     const defaultLang = test.languages[0] as Language;
     dispatch(
       initSession({
         testId: test.id,
         numericTestId: parseInt(test.id, 10) || 0,
         collegeSubjectMappingId: test.collegeSubjectMappingId,
-        secs: test.durationMin * 60,
-        langs: test.problems.map(() => defaultLang),
-        codes: test.problems.map((p: Problem) => p.starter?.[defaultLang] ?? ''),
+        // Resuming an already-started test: seed from the API's actual time left,
+        // not a fresh full-duration countdown.
+        secs: test.remainingTimeSecs ?? test.durationMin * 60,
+        langs: problems.map(() => defaultLang),
+        codes: problems.map((p: Problem) => p.starter?.[defaultLang] ?? ''),
       }),
     );
     navigation.navigate('CodingAssessmentTest', { id: test.id });
   };
 
-  const handleStart = async () => {
-    if (!agreed) return;
-    // Skip preflight in dev builds — USB Debugging is always on during development.
-    if (__DEV__) {
-      doStart();
-      return;
-    }
+  /** Pre-flight, reduced to the failures that should actually gate entry. Empty ⇒ good to go. */
+  const collectPreflightFailures = async (): Promise<PreFlightFailure[]> => {
+    // ⚠️ ENV: pre-flight is skipped entirely on staging (APP_ENV=staging) so QA/testing can run
+    // this module on an emulator — the library's EMULATOR_DETECTED / no-secure-lock / Device
+    // Admin failures otherwise block entry outright on every emulator, staging or not. Real
+    // devices are unaffected either way. Production always runs the full check — this branch
+    // must never widen to include it.
+    if (SKIP_PREFLIGHT_OUTSIDE_PRODUCTION && env.appEnv !== 'production') return [];
     setPreflightChecking(true);
     try {
       const result = await runPreFlightCheck();
-      if (!result.passed) {
-        setPreflightFailures(result.failures);
-      } else {
-        doStart();
-      }
+      // SIRI_CHECK (iOS) is dropped — the library pushes it UNCONDITIONALLY (no API to read Siri's
+      // state), so it always "fails" and could never be cleared: the alert re-appears on every
+      // Retry even after the student has turned Siri off, and (since it's always present) the
+      // pre-flight can never pass on iOS. It's an honor-system reminder, not a verifiable gate.
+      // Mirrors the subjective pre-flight (SubjectiveScreen.collectPreflightFailures). Guided
+      // Access — the real, detectable iOS lock — still gates.
+      return result.failures.filter((f) => f.code !== 'SIRI_CHECK');
     } catch {
-      doStart();
+      // The check itself failed to run — fail OPEN rather than locking a student out of an exam
+      // over a broken probe (unchanged behaviour).
+      return [];
     } finally {
       setPreflightChecking(false);
     }
   };
 
-  const STATS = [
-    { icon: 'code', label: t('codingAssessment.problems'), value: String(test.problems.length) },
-    { icon: 'target', label: t('codingAssessment.totalMarks'), value: String(test.totalMarks) },
+  // Commit path once the device check is clear: fetch the problem set (this OPENS the test and
+  // spends an attempt, so it runs only AFTER the check passes — never on a Retry that fails) and
+  // enter. Shared by handleStart and the auto re-check below.
+  const enterAfterCheck = async (): Promise<void> => {
+    setLoadingProblems(true);
+    let problems: Problem[];
+    try {
+      problems = await codingAssessmentApi.getTestProblems(id);
+      qc.setQueryData<CodingTest>(codingAssessmentKeys.detail(id), (old: CodingTest | undefined) =>
+        old ? { ...old, problems } : old,
+      );
+    } catch (e) {
+      showAlert(
+        e instanceof Error ? e.message : 'Failed to load problems. Please try again.',
+        undefined,
+        'Unable to Start',
+      );
+      return;
+    } finally {
+      setLoadingProblems(false);
+    }
+    doStart(problems);
+  };
+
+  // Re-run the gate when the student returns from granting a requirement (e.g. Device Admin on its
+  // Settings dialog) while the modal is open — the resolved item drops off the list on its own, no
+  // "Retry check" tap. When nothing is left, continue straight into the exam (same as a clean
+  // handleStart — the problem fetch still happens only now, so no attempt is spent until the device
+  // is actually clear). `rechecking` guards overlapping runs (the AppState listener can re-fire).
+  const recheck = async (): Promise<void> => {
+    if (rechecking.current) return;
+    rechecking.current = true;
+    try {
+      const failures = await collectPreflightFailures();
+      if (failures.length === 0) {
+        setPreflightFailures([]);
+        await enterAfterCheck();
+      } else {
+        setPreflightFailures(failures);
+      }
+    } finally {
+      rechecking.current = false;
+    }
+  };
+  recheckRef.current = recheck;
+
+  const handleStart = async () => {
+    if (!agreed) return;
+    // ORDER MATTERS (SGC-17): the device check runs FIRST, and getTestProblems only after it
+    // passes. That call OPENS the test server-side and spends an attempt (see
+    // codingAssessmentApi.detail), so with the old order every "Retry check" tap on the
+    // proctoring popup burned another one — a student could exhaust the limit without ever
+    // reaching the editor. Nothing before this point costs an attempt, so Retry is now free.
+    const failures = await collectPreflightFailures();
+    if (failures.length > 0) {
+      setPreflightFailures(failures);
+      return;
+    }
+    await enterAfterCheck();
+  };
+
+  // Device Admin is the one pre-flight failure the app can resolve directly. The library's
+  // cross-platform seam fires the Android Device Admin activation dialog (no-op on iOS, where
+  // Guided Access is manual). After granting, returning to the app auto-re-checks (recheck, via
+  // the AppState listener) so the item clears on its own — no manual "Retry check" needed.
+  // Everything else is a Settings/user action → instruction-only.
+  const handleGrantAdmin = () => {
+    requestExamAdmin();
+  };
+
+  // Seconds → whole minutes, FLOORED: a countdown must never round up and promise time the
+  // student doesn't have.
+  const remainingMin = Math.floor((test.remainingTimeSecs ?? 0) / 60);
+  const resuming = test.remainingTimeSecs != null && test.remainingTimeSecs < test.durationMin * 60;
+
+  // `problems` is intentionally empty here (fetching it would count an attempt — see
+  // codingAssessmentApi.detail), so the count comes from the details payload's own
+  // `no_of_questions` via totalProblems.
+  const STATS: {
+    icon: string;
+    label: string;
+    value: string;
+    /** Rendered after `value` at a smaller size — the "/ 4" of "2 / 4". */
+    suffix?: string;
+    wide?: boolean;
+  }[] = [
     {
-      icon: 'clock',
-      label: t('codingAssessment.duration'),
-      value: `${test.durationMin} ${t('codingAssessment.min')}`,
+      icon: 'code',
+      // Singular when there's exactly one — "1 Problems" reads as a bug.
+      label: String(
+        t(test.totalProblems === 1 ? 'codingAssessment.problem' : 'codingAssessment.problems'),
+      ),
+      value: String(test.totalProblems),
     },
     {
+      icon: 'target',
+      label: String(t('codingAssessment.totalMarks')),
+      value: String(test.totalMarks),
+    },
+    {
+      icon: 'clock',
+      // An attempt already in progress shows what is LEFT of it, not the test's full length —
+      // "1hr 30m" on a test the student is 40 minutes into is simply wrong, and it is the
+      // number they need to decide whether to resume now. `remaining_time_seconds` is the
+      // server's own countdown; it only means "resuming" when it is BELOW the full duration
+      // (a fresh test reports the whole thing, or nothing at all).
+      label: String(
+        t(resuming ? 'codingAssessment.remainingDuration' : 'codingAssessment.duration'),
+      ),
+      value: formatDurationMin(resuming ? remainingMin : test.durationMin),
+    },
+    // Only shown when the backend actually reports a limit.
+    ...(test.maxAttempts != null
+      ? [
+          {
+            icon: 'refresh',
+            label: String(t('codingAssessment.attemptsUsed')),
+            // Split so the number that matters — how many the student has spent — carries the
+            // full stat size, and the limit trails it as a smaller denominator.
+            value: String(test.attemptsUsed ?? 0),
+            // REOPENED: faculty granted entry past the limit, so `used` exceeds `max` and the
+            // denominator becomes nonsense — "5/4" reads as a bug. Show what actually happened
+            // instead; the count on its own is still the useful half.
+            suffix: test.reopened ? ' · Reopened' : `/${test.maxAttempts}`,
+          },
+        ]
+      : []),
+    {
       icon: 'terminal',
-      label: t('codingAssessment.languages'),
-      value: String(test.languages.length),
+      label: String(
+        t(test.languages.length === 1 ? 'codingAssessment.language' : 'codingAssessment.languages'),
+      ),
+      // Names, not a count. `languages` is already the clean internal label set that
+      // languagesFromAllowedIds() derives from `allowed_language_ids` via COMPILER_IDS — so
+      // it reads "Python, C", not the backend's versioned "Python 3.x". Spans the full row:
+      // names are far longer than the numeric stats and would wrap badly in a half cell.
+      value: test.languages.join(', '),
+      wide: true,
     },
   ];
 
   return (
-    <Screen scroll={false} padded={false} style={styles.screen}>
-      {/* Gradient header */}
-      <View style={styles.gradHead}>
+    // `edges` drops the TOP inset: Screen's SafeAreaView would otherwise pad the status-bar
+    // strip in the screen's own cream background, which is exactly the mismatch. The hero
+    // absorbs that inset itself (below), so the plum runs to the top of the display.
+    <Screen scroll={false} padded={false} edges={SCREEN_EDGES} style={styles.screen}>
+      {/* Gradient header — `insets.top` is ADDED to the prototype's own 22px padding, so the
+          content sits exactly where it did before; only the paint extends upward. */}
+      <View style={[styles.gradHead, { paddingTop: insets.top + 22 }]}>
         <View style={styles.hex} />
         <View style={styles.headRow}>
           <Touchable onPress={() => navigation.goBack()} style={styles.backBtn}>
             <Icon name="back" size={18} color="#fff" />
           </Touchable>
-          <View>
-            <Text style={styles.eyebrow}>{t('codingAssessment.codingTest')}</Text>
-            <Text style={styles.eyebrowSub}>
-              {test.course} · {test.code}
+          {/* The column is flexible so a long subject WRAPS onto as many lines as it needs.
+              Without flex it sizes to its content and runs off the right edge instead. */}
+          <View style={styles.headText}>
+            <Text style={styles.eyebrow} numberOfLines={1}>
+              {t('codingAssessment.codingTest')}
             </Text>
+            {/* Never truncated: the full subject name matters more than a fixed header height. */}
+            <Text style={styles.eyebrowSub}>{test.course}</Text>
           </View>
         </View>
         <Text style={styles.gradEyebrow}>{t('codingAssessment.instructionsSubtitle')}</Text>
@@ -149,46 +352,22 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
         {/* Stats grid */}
         <View style={styles.statGrid}>
           {STATS.map((s) => (
-            <View key={s.label} style={styles.stat}>
+            <View key={s.label} style={[styles.stat, s.wide && styles.statWide]}>
               <View style={styles.statLabel}>
                 <Icon name={s.icon} size={14} color={T.primary} />
                 <Text style={styles.statLabelTx}>{s.label}</Text>
               </View>
-              <Text style={styles.statValue}>{s.value}</Text>
+              <Text style={[styles.statValue, s.wide && styles.statValueWide]}>
+                {s.value}
+                {s.suffix ? <Text style={styles.statValueSuffix}>{s.suffix}</Text> : null}
+              </Text>
             </View>
           ))}
         </View>
 
-        {/* Problems card */}
-        <View style={styles.card}>
-          <Text style={styles.cardEyebrow}>{t('codingAssessment.problems').toUpperCase()}</Text>
-          <View style={{ gap: 10 }}>
-            {test.problems.map((p: Problem, i: number) => (
-              <View key={p.id} style={styles.problemRow}>
-                <View style={styles.problemNum}>
-                  <Text style={styles.problemNumTx}>{i + 1}</Text>
-                </View>
-                <Text style={styles.problemTitle} numberOfLines={1}>
-                  {p.title}
-                </Text>
-                <Text style={[styles.problemDiff, { color: diffColor(p.difficulty) }]}>
-                  {p.difficulty}
-                </Text>
-                <Text style={styles.problemPts}>
-                  {p.marks} {t('codingAssessment.pts')}
-                </Text>
-              </View>
-            ))}
-          </View>
-          <View style={styles.langsRow}>
-            <Text style={styles.langsLabel}>{t('codingAssessment.languages').toUpperCase()}</Text>
-            {test.languages.map((l: Language) => (
-              <View key={l} style={styles.langChip}>
-                <Text style={styles.langChipTx}>{l}</Text>
-              </View>
-            ))}
-          </View>
-        </View>
+        {/* NO problem list here — loading it (getTestProblems) opens the test server-side and
+            counts an attempt, so the student would burn one just by reading the instructions.
+            The problem COUNT is in the stats grid above, from getTestDetails' no_of_questions. */}
 
         {/* How it works */}
         <View style={styles.insHead}>
@@ -204,17 +383,39 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
           </View>
         ))}
 
-        {/* Warning banner */}
-        <View style={styles.warnBanner}>
-          <Icon name="shield" size={18} color={T.warning} />
-          <Text style={styles.warnTx}>
-            {'This is a '}
-            <Text style={{ fontFamily: FONTS.sansBold }}>timed</Text>
-            {', '}
-            <Text style={{ fontFamily: FONTS.sansBold }}>monitored</Text>
-            {` test. The ${test.durationMin}-minute clock starts when you begin and auto-submits at 0:00. Tab switches and outside copy/paste are flagged.`}
-          </Text>
-        </View>
+        {/* Warning banner — an open-book test isn't proctored the same way, so the
+            "timed, monitored" warning doesn't apply and would be misleading. */}
+        {test.proctoringConfig?.mode !== 'open_book' && (
+          <View style={styles.warnBanner}>
+            <Icon name="shield" size={18} color={T.warning} />
+            <Text style={styles.warnTx}>
+              {'This is a '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>timed</Text>
+              {', '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>monitored</Text>
+              {
+                ' test. Network drops are monitored. Repeated violations flag your attempt for malpractice review and auto-submit it.'
+              }
+            </Text>
+          </View>
+        )}
+
+        {/* Last-attempt banner — getTestDetails' `attempts_remaining === 1` means the attempt
+            about to be started is the final one. Sits BELOW the monitored-test warning, in the
+            danger palette, as the last thing read before the agree row. Independent of that
+            warning: it applies to an open-book test too, where the monitored one doesn't show.
+            Exactly 1 (not `<= 1`): 0 means the limit is already spent, so there'd be no attempt
+            to start from this screen. */}
+        {test.attemptsRemaining === 1 && (
+          <View style={styles.lastAttemptBanner}>
+            <Icon name="refresh" size={18} color={T.danger} />
+            <Text style={styles.warnTx}>
+              {'This is your '}
+              <Text style={{ fontFamily: FONTS.sansBold }}>last attempt</Text>
+              {'. Once you submit, you will not be able to enter this assessment again.'}
+            </Text>
+          </View>
+        )}
 
         {/* Agree row */}
         <Touchable
@@ -232,16 +433,27 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
       <View style={styles.stickyCta}>
         <Touchable
           onPress={handleStart}
-          style={[styles.startBtn, (!agreed || preflightChecking) && styles.startBtnDisabled]}
-          disabled={!agreed || preflightChecking}
+          style={[
+            styles.startBtn,
+            (!agreed || preflightChecking || loadingProblems) && styles.startBtnDisabled,
+          ]}
+          disabled={!agreed || preflightChecking || loadingProblems}
         >
-          {preflightChecking ? (
+          {preflightChecking || loadingProblems ? (
             <ActivityIndicator size="small" color="#fff" />
           ) : (
             <Icon name="code" size={16} color="#fff" />
           )}
           <Text style={styles.startBtnTx}>
-            {preflightChecking ? 'Checking device…' : t('codingAssessment.startCodingTest')}
+            {loadingProblems
+              ? 'Loading test…'
+              : preflightChecking
+                ? 'Checking device…'
+                : t(
+                    test.alreadyStarted || attempted
+                      ? 'codingAssessment.resumeCodingTest'
+                      : 'codingAssessment.startCodingTest',
+                  )}
           </Text>
         </Touchable>
       </View>
@@ -269,6 +481,12 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
                   <View style={{ flex: 1 }}>
                     <Text style={styles.preflightMsg}>{f.message}</Text>
                     <Text style={styles.preflightInstruction}>{f.instruction}</Text>
+                    {f.code === 'DEVICE_ADMIN_OFF' ? (
+                      <Touchable onPress={handleGrantAdmin} style={styles.preflightGrantBtn}>
+                        <Icon name="shield" size={13} color="#fff" />
+                        <Text style={styles.preflightGrantTx}>Grant Device Admin</Text>
+                      </Touchable>
+                    ) : null}
                   </View>
                 </View>
               ))}
@@ -298,7 +516,7 @@ const styles = StyleSheet.create({
   screen: { backgroundColor: T.bg, flex: 1 },
   gradHead: {
     backgroundColor: T.gradStart,
-    paddingTop: 22,
+    // paddingTop is set inline (safe-area inset + the prototype's 22) — see the render.
     paddingHorizontal: 18,
     paddingBottom: 22,
     overflow: 'hidden',
@@ -314,6 +532,9 @@ const styles = StyleSheet.create({
     transform: [{ rotate: '20deg' }],
   },
   headRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  // minWidth:0 is the half that actually does the work on Android — without it a flex child
+  // still refuses to shrink below its text's intrinsic width.
+  headText: { flex: 1, minWidth: 0 },
   backBtn: {
     width: 38,
     height: 38,
@@ -330,6 +551,9 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.mono,
     color: 'rgba(255,255,255,0.82)',
     marginTop: 2,
+    // Mono at 11.5 has no sensible default leading for wrapped lines — set it explicitly so a
+    // two-line subject doesn't crowd itself.
+    lineHeight: 16,
   },
   gradEyebrow: {
     fontSize: 10.5,
@@ -373,44 +597,16 @@ const styles = StyleSheet.create({
     marginTop: 7,
     letterSpacing: -0.3,
   },
-  card: {
-    backgroundColor: T.surface,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: T.line,
-    padding: 15,
-    marginBottom: 4,
-  },
-  cardEyebrow: {
-    fontSize: 10.5,
-    fontFamily: FONTS.monoBold,
-    color: T.mutedSoft,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    marginBottom: 11,
-  },
-  problemRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  problemNum: {
-    width: 24,
-    height: 24,
-    borderRadius: 7,
-    backgroundColor: T.primarySoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  problemNumTx: { fontFamily: FONTS.monoBold, fontSize: 12, color: T.primaryInk },
-  problemTitle: { flex: 1, fontSize: 13, fontFamily: FONTS.sansSemiBold, color: T.ink },
-  problemDiff: { fontSize: 10, fontFamily: FONTS.monoBold },
-  problemPts: { fontSize: 11, fontFamily: FONTS.mono, color: T.mutedSoft },
-  langsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: 12 },
-  langsLabel: { fontSize: 10.5, fontFamily: FONTS.monoBold, color: T.muted, letterSpacing: 0.4 },
-  langChip: {
-    backgroundColor: T.primarySoft,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-  },
-  langChipTx: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.primaryInk },
+  // The denominator of a stat ("/ 4" of "2 / 4"). Nested inside statValue, so it shares that
+  // text's baseline; smaller AND muted, because size alone reads like a typo next to the big
+  // number rather than like a limit.
+  statValueSuffix: { fontSize: 13, color: T.muted, letterSpacing: 0 },
+  // Full-width cell for the language list — `minWidth: 45%` + flex would otherwise pack it
+  // beside another stat and squeeze names like "Python 3.x, C" onto cramped lines.
+  statWide: { minWidth: '100%' },
+  // Language names are words, not a headline number — the 19px mono of statValue is far too
+  // large for a comma list and would wrap on any test with 3+ languages.
+  statValueWide: { fontSize: 13.5, letterSpacing: 0, lineHeight: 19 },
   insHead: {
     flexDirection: 'row',
     alignItems: 'baseline',
@@ -460,6 +656,19 @@ const styles = StyleSheet.create({
     marginBottom: 11,
   },
   warnTx: { flex: 1, fontSize: 12.5, color: T.ink, lineHeight: 19 },
+  // Same geometry as warnBanner (so the two stack as one block when both show) in the danger
+  // palette — T.danger at the same 10%/32% fill+border alphas the warning uses.
+  lastAttemptBanner: {
+    flexDirection: 'row',
+    gap: 11,
+    backgroundColor: 'rgba(216,58,42,0.10)',
+    borderWidth: 1,
+    borderColor: 'rgba(216,58,42,0.32)',
+    borderRadius: 12,
+    padding: 12,
+    marginTop: 6,
+    marginBottom: 11,
+  },
   agreeRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -496,53 +705,6 @@ const styles = StyleSheet.create({
   },
   startBtnDisabled: { opacity: 0.55 },
   startBtnTx: { fontSize: 15, fontFamily: FONTS.sansSemiBold, color: '#fff' },
-  alreadyStartedWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
-  alreadyStartedBox: {
-    backgroundColor: T.dangerSoft,
-    borderRadius: 18,
-    padding: 28,
-    alignItems: 'center',
-    width: '100%',
-    maxWidth: 360,
-    borderWidth: 1,
-    borderColor: `${T.danger}40`,
-  },
-  alreadyStartedTitle: {
-    fontSize: 20,
-    fontFamily: FONTS.sansBold,
-    color: T.danger,
-    textAlign: 'center',
-    marginBottom: 10,
-    letterSpacing: -0.3,
-  },
-  alreadyStartedSub: {
-    fontSize: 13.5,
-    fontFamily: FONTS.sans,
-    color: T.muted,
-    textAlign: 'center',
-    lineHeight: 20,
-    marginBottom: 24,
-  },
-  alreadyStartedActions: { flexDirection: 'row', justifyContent: 'center', gap: 10 },
-  cancelBtn: {
-    flex: 1,
-    backgroundColor: '#fff',
-    borderRadius: 12,
-    paddingVertical: 13,
-    borderWidth: 1,
-    borderColor: T.line,
-    alignItems: 'center',
-  },
-  cancelBtnTx: { fontSize: 15, fontFamily: FONTS.sansBold, color: T.ink },
-  goToTestBtn: {
-    flex: 1,
-    borderRadius: 12,
-    paddingVertical: 13,
-    backgroundColor: T.danger,
-    alignItems: 'center',
-  },
-  goToTestBtnDisabled: { opacity: 0.35 },
-  goToTestBtnTx: { fontSize: 15, fontFamily: FONTS.sansBold, color: '#fff' },
   preflightOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.55)',
@@ -602,6 +764,18 @@ const styles = StyleSheet.create({
     color: T.muted,
     lineHeight: 17,
   },
+  preflightGrantBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 7,
+    marginTop: 9,
+    backgroundColor: T.primary,
+    borderRadius: 9,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  preflightGrantTx: { fontSize: 12.5, fontFamily: FONTS.sansSemiBold, color: '#fff' },
   preflightActions: {
     flexDirection: 'row',
     gap: 10,

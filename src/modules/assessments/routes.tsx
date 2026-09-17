@@ -13,7 +13,7 @@ const Stack = createNativeStackNavigator<AssessmentsStackParamList>();
 
 export const AssessmentsNavigator = (): JSX.Element => (
   // Full-screen flow (no native header — each screen draws its own header/hero).
-  <Stack.Navigator screenOptions={{ headerShown: false }}>
+  <Stack.Navigator screenOptions={{ headerShown: false, gestureEnabled: false }}>
     <Stack.Screen name="AssessmentsHome" component={InboxScreen} />
     <Stack.Screen name="AssessmentsIntro" component={IntroScreen} />
     {/* gestureEnabled:false — a test can't be swiped away (iOS); Android hardware back is

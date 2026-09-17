@@ -10,7 +10,6 @@ import type {
   RawGroupMember,
   RawInvitationEntry,
   RawMentorPoolItem,
-  RawNomination,
   RawProjectCore,
   RawProjectDetails,
   RawProjectListItem,
@@ -23,12 +22,15 @@ import type {
   GroupMember,
   Mentor,
   MentorMode,
+  MentorNomination,
   MentorPoolItem,
   PendingInvite,
   ProjectMode,
   Project,
   ProjFile,
+  RejectedInvite,
   RubricItem,
+  RubricLevel,
   Step,
   StepSub,
 } from '../types';
@@ -107,6 +109,19 @@ export const adaptListItem = (raw: RawProjectListItem): Project => {
     },
     status: raw.status === 'CLOSED' ? 'closed' : undefined,
     apiStatus: raw.status,
+    stepsCompleted: done,
+    stepsGraded: Math.min(raw.steps_graded ?? 0, total),
+    // Drives the card footer. Only mapped when the API sends a usable due_date —
+    // otherwise the footer treats it as "nothing pending" rather than showing a
+    // checkpoint with no deadline.
+    nextCheckpoint: raw.next_checkpoint?.due_date
+      ? {
+          id: String(raw.next_checkpoint.id),
+          title: str(raw.next_checkpoint.title) || `Checkpoint ${raw.next_checkpoint.order}`,
+          order: raw.next_checkpoint.order,
+          dueISO: iso(raw.next_checkpoint.due_date),
+        }
+      : null,
     steps,
   };
 };
@@ -133,6 +148,7 @@ const adaptStepSub = (cp: RawCheckpoint): StepSub | undefined => {
       state: 'graded',
       marks: cp.grade.total_score ?? cp.grade.marks ?? 0,
       feedback: cp.grade.feedback ?? '',
+      gradedBy: str(cp.grade.graded_by).trim() || undefined,
       files: mapAttachments(cp),
       text: submissionText(cp),
       late: cp.submission?.is_late === 1,
@@ -154,10 +170,12 @@ const adaptStepSub = (cp: RawCheckpoint): StepSub | undefined => {
 
 // ── rubric (best-effort: only emits criteria that clearly have a name; otherwise
 //    the "How this is graded" / "Rubric breakdown" sections hide — never wrong data) ──
-const levelText = (d: string | RawRubricLevel): string =>
-  typeof d === 'string'
-    ? d
-    : str(d?.level_name || d?.descriptor || d?.description || d?.label || d?.text);
+const levelName = (d: string | RawRubricLevel): string =>
+  typeof d === 'string' ? d : str(d?.level_name || d?.label);
+const levelDescText = (d: string | RawRubricLevel): string =>
+  typeof d === 'string' ? '' : str(d?.description || d?.descriptor || d?.text);
+const levelPct = (d: string | RawRubricLevel): number =>
+  typeof d === 'string' ? 0 : Number(d?.level_percentage ?? 0);
 
 const levelOrder = (d: string | RawRubricLevel): number =>
   typeof d === 'string' ? 0 : (d?.level_order ?? d?.level ?? 0);
@@ -167,14 +185,23 @@ const adaptRubric = (cp: RawCheckpoint): RubricItem[] =>
     .map((r, i) => {
       const criterion = str(r?.criterion_name || r?.criterion || r?.name || r?.title);
       if (!criterion) return null; // unknown shape → skip (section stays hidden)
-      const levels = [...(r?.levels ?? r?.descriptors ?? [])].sort(
+      const raw = [...(r?.levels ?? r?.descriptors ?? [])].sort(
         (a, b) => levelOrder(a) - levelOrder(b),
       );
+      // `rubric_scores` selects a level by its INDEX in this array, so the array must stay
+      // index-aligned with the source order (#010) — every level keeps its slot. Carry the
+      // name, descriptor text AND percentage so the feedback breakdown can show the
+      // per-level points, exactly like web.
+      const levels: RubricLevel[] = raw.map((d, li) => ({
+        name: levelName(d).trim() || `Level ${li + 1}`,
+        description: levelDescText(d).trim(),
+        percentage: levelPct(d),
+      }));
       return {
         id: String(r?.id ?? `r${i + 1}`),
         criterion,
         weight: r?.weight ?? r?.weightage ?? 0,
-        descriptors: levels.map(levelText).filter(Boolean),
+        levels,
       };
     })
     .filter((r): r is RubricItem => r != null);
@@ -209,14 +236,16 @@ const fileNameFromUrl = (url: string): string => {
 };
 
 /** Attachment size → display string. Backend sends a pre-formatted string
- *  ("210.65 KB"); older payloads sent raw bytes as a number. Both handled. */
+ *  ("210.65 KB"); older payloads sent raw bytes as a number. Both handled.
+ *  Decimal units (1 MB = 1,000,000 B) to match the picker's formatting — see
+ *  pickers.ts `toSize` (#024). */
 const attachSize = (raw: string | number | null | undefined): string => {
   if (raw == null) return '';
   if (typeof raw === 'string') return raw.trim();
   if (raw <= 0) return '';
-  if (raw < 1024) return `${raw} B`;
-  if (raw < 1024 * 1024) return `${Math.round(raw / 1024)} KB`;
-  return `${(raw / (1024 * 1024)).toFixed(1)} MB`;
+  if (raw < 1000) return `${raw} B`;
+  if (raw < 1e6) return `${Math.round(raw / 1000)} KB`;
+  return `${(raw / 1e6).toFixed(1)} MB`;
 };
 
 const mapAttachments = (cp: RawCheckpoint): ProjFile[] =>
@@ -264,28 +293,45 @@ const adaptGroup = (
   currentUserId: number,
   mentorMode: MentorMode | null,
 ): Project['myGroup'] => {
-  const seen = new Set<number>();
+  // The backend can send an all-null creator placeholder ({name:null, student_id:null})
+  // when there's no distinct creator record. Treat that as "no creator": otherwise it was
+  // added as a phantom, nameless member — and since `null === null`, wrongly tagged
+  // "Creator" (PRJ_STU_033). A creator is real only with an id or a name.
+  const realCreator: RawGroupMember | null =
+    g.creator && (g.creator.student_id != null || !!str(g.creator.name).trim()) ? g.creator : null;
+  const seen = new Set<string>();
   const members: GroupMember[] = [];
   const add = (m: RawGroupMember, pending: boolean): void => {
-    if (m?.student_id != null) {
-      if (seen.has(m.student_id)) return;
-      seen.add(m.student_id);
-    }
+    // Dedup by student_id when the API sends one, else by normalized name — so a member
+    // the API returns twice (or the creator already present in members[]) renders once.
+    const key =
+      m?.student_id != null ? `id:${m.student_id}` : `name:${str(m.name).trim().toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
     members.push({
       name: str(m.name),
       av: mIni(m.name),
       you: m.student_id === currentUserId,
-      role: m.student_id === g.creator?.student_id ? 'Creator' : undefined,
+      // Only a real creator with a matching id earns the badge — never null === null.
+      role:
+        realCreator?.student_id != null && m.student_id === realCreator.student_id
+          ? 'Creator'
+          : undefined,
       pending,
     });
   };
   (g.members ?? []).forEach((m) => add(m, false));
-  if (g.creator) add(g.creator, false); // creator may be omitted from members[]
+  if (realCreator) add(realCreator, false); // creator may be omitted from members[]
   (g.pending_invitations ?? []).forEach((m) => add(m, true));
   return {
     name: g.team_name,
     members,
-    mentor: g.mentor ? adaptMentor(g.mentor, mentorMode) : null,
+    // The APPROVED mentor comes on group.mentor. When absent, surface a still-Pending (or
+    // Approved-but-not-yet-on-mentor) student-sourced request from group.mentor_nominations
+    // so the nominated mentor + its status shows on mobile, matching web (PRJ_STU_030).
+    mentor: g.mentor
+      ? adaptMentor(g.mentor, mentorMode)
+      : adaptNominationMentor(g.mentor_nominations ?? []),
     mentorLog: [],
   };
 };
@@ -317,12 +363,20 @@ export const adaptDetails = (raw: RawProjectDetails, currentUserId: number): Pro
     },
     status: p.status === 'CLOSED' ? 'closed' : undefined,
     apiStatus: p.status,
+    // Authoritative running grade from the API — the detail tile shows these directly
+    // rather than summing per-checkpoint marks.
+    marksSoFar: p.marks_so_far ?? 0,
+    totalMarks: p.total_marks ?? 0,
     formationDeadlineISO: p.team_lock_time ? iso(p.team_lock_time) : undefined,
     steps: (raw.checkpoints ?? [])
       .slice()
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
       .map(adaptStep),
     myGroup: hasRealGroup(raw.group) ? adaptGroup(raw.group, currentUserId, mMode) : null,
+    // Full nomination history for a GROUP student-sourced project comes inline on
+    // group.mentor_nominations. (Individual projects fill this from get_nominations in the
+    // hook.) Empty for pool/mapped/no-mentor — the history section then stays hidden.
+    mentorNominations: adaptNominations(raw.group?.mentor_nominations ?? []),
     // Individual projects carry their APPROVED mentor on solo_mentor — including
     // student-sourced ones once faculty approves a nomination. solo_mentor is the source
     // of truth for the approved mentor (this is what fixes showing the latest-*nominated*
@@ -364,17 +418,37 @@ export const adaptPendingInvite = (received: RawInvitationEntry[]): PendingInvit
   const inv = received[0];
   if (!inv) return null;
   const inviterId = inv.invited_by?.student_id;
+  // team_members includes the inviter — drop them so the invite card doesn't list them
+  // twice (they're already shown as the group creator).
+  const accepted = (inv.team_members ?? [])
+    .filter((m) => m.student_id !== inviterId)
+    .map((m) => ({ name: str(m.name), av: mIni(m.name), pending: false }));
+  // Everyone else this team has invited. Absent in older payloads → no pending rows, and
+  // the "N of up to M" line still states the real limit.
+  const seen = new Set(accepted.map((m) => m.name.trim().toLowerCase()));
+  const pending = (inv.pending_invitations ?? [])
+    .filter((m) => m.student_id !== inviterId && !seen.has(str(m.name).trim().toLowerCase()))
+    .map((m) => ({ name: str(m.name), av: mIni(m.name), pending: true }));
   return {
     invitationId: inv.invitation_id,
     from: str(inv.invited_by?.name) || 'A classmate',
     fromAv: mIni(inv.invited_by?.name || '?'),
-    // team_members includes the inviter — drop them so the invite card doesn't list
-    // them twice (they're already shown as the group creator).
-    members: (inv.team_members ?? [])
-      .filter((m) => m.student_id !== inviterId)
-      .map((m) => ({ name: str(m.name), av: mIni(m.name) })),
+    members: [...accepted, ...pending],
+    // Authoritative accepted count (includes the inviter); falls back to the roster.
+    confirmedCount: inv.current_member_count ?? accepted.length + 1,
   };
 };
+
+// ── sent invitations that were declined → the "Rejected" tile under the group card.
+// Only `sent` entries with a Rejected status qualify; each carries the invited student's
+// name and the reason they gave (decline_note, which may be empty). ──
+export const adaptRejectedInvites = (sent: RawInvitationEntry[] | undefined): RejectedInvite[] =>
+  (sent ?? [])
+    .filter((s) => (s?.status || '').toLowerCase() === 'rejected')
+    .map((s) => ({
+      name: str(s?.invited_student?.name) || 'Invited student',
+      note: str(s?.decline_note).trim(),
+    }));
 
 // ── get_faculties → College-tab directory (id + name only; dept = group label) ──
 export const adaptFaculties = (raw: RawFaculties): FacultyDir[] => [
@@ -398,15 +472,50 @@ export const adaptFaculties = (raw: RawFaculties): FacultyDir[] => [
 // recent one that isn't rejected (get_nominations returns newest first). An "Approved"
 // nomination is the confirmed mentor (no Pending pill); a "Pending" one is still
 // awaiting faculty approval. Rejected-only history → no mentor.
-export const adaptNominationMentor = (noms: RawNomination[]): Mentor | null => {
-  const norm = (s: string | null | undefined): string => (s || '').toLowerCase();
-  const active = noms.find((n) => norm(n.status) !== 'rejected');
+/** Minimal shape both get_nominations (RawNomination) and group.mentor_nominations
+ *  (RawGroupNomination) satisfy — only these fields drive the mentor card. */
+type NominationLike = {
+  mentor_name?: string | null;
+  mentor_email?: string | null;
+  status?: string | null;
+  mentor_type?: string | null;
+  /** The backend stores the mentor's ORGANISATION here (not a free-form note) — the app
+   *  sends the org as context_note when nominating, so read it back the same way. */
+  context_note?: string | null;
+  affiliation?: string | null;
+};
+const nomOrg = (n: NominationLike): string =>
+  str(n.context_note).trim() || str(n.affiliation).trim();
+const nomStatus = (s: string | null | undefined): 'pending' | 'approved' | 'rejected' => {
+  const v = (s || '').toLowerCase();
+  return v === 'approved' ? 'approved' : v === 'rejected' ? 'rejected' : 'pending';
+};
+
+export const adaptNominationMentor = (noms: NominationLike[]): Mentor | null => {
+  const active = noms.find((n) => nomStatus(n.status) !== 'rejected');
   if (!active) return null;
+  const org = nomOrg(active);
   return {
     name: str(active.mentor_name) || 'Nominated mentor',
     role: 'Nominated mentor',
+    affiliation: org || undefined,
     email: str(active.mentor_email),
     source: 'external',
-    status: norm(active.status) === 'approved' ? 'confirmed' : 'pending',
+    status: nomStatus(active.status) === 'approved' ? 'confirmed' : 'pending',
   };
 };
+
+/** Full nomination history (every status), newest-first as the backend returns it. Drives
+ *  the "Nomination history · N" list under the mentor card (PRJ_STU_030). */
+export const adaptNominations = (noms: NominationLike[]): MentorNomination[] =>
+  (noms ?? []).map((n) => {
+    const org = nomOrg(n);
+    const role = str(n.mentor_type).trim();
+    return {
+      name: str(n.mentor_name) || 'Nominated mentor',
+      email: str(n.mentor_email) || undefined,
+      org: org || undefined,
+      role: role || undefined,
+      status: nomStatus(n.status),
+    };
+  });

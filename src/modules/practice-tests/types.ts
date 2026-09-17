@@ -52,7 +52,20 @@ export interface TopicObj {
 }
 
 export interface SyllabusGroup {
+  /** The syllabus entry's display name. In the product's vocabulary the pickable "topics"
+   *  ARE these syllabus entries (matches the web app + the course module's unit lists); the
+   *  nested `topics[]` are the finer-grained items sent to the API. */
+  syllabus_name: string;
   topics?: TopicObj[];
+}
+
+/** One selectable row in the picker: a syllabus (shown by name), carrying the underlying
+ *  leaf topics that are actually sent to /adaptive/startTest. */
+export interface SyllabusItem {
+  /** Stable key within a subject: `${unit_id}:${groupIndex}`. */
+  key: string;
+  name: string;
+  topics: TopicObj[];
 }
 
 export interface SyllabusUnit {
@@ -83,6 +96,8 @@ export interface TestCountData {
 
 export interface QuizRow {
   practice_id: number;
+  /** Server-built label = the quiz's topic combination (e.g. "Mutex locks + 2 more"). */
+  name: string;
   semester_id: number;
   college_subject_mapping_id: number;
   topics: TopicObj[];
@@ -305,9 +320,14 @@ export interface WeakTopic {
 
 // ── navigation ───────────────────────────────────────────────────────────────
 export type PracticeTestsStackParamList = {
-  PracticeHome: undefined;
+  /** `csm` (optional) pre-selects that subject's chip (+ its semester) — from a home
+   *  Insight "Start practice" deep-link (web's /practice/quizzes?csm=…). */
+  PracticeHome: { csm?: number } | undefined;
   SubjectPicker: undefined;
-  TopicPicker: { csm: number; subjectName: string };
+  /** `preselectCodes` (optional) pre-checks the syllabus items whose name or leaf
+   *  topic code matches — from an ImproveLog Insight "Start practice" deep-link
+   *  (`action.primary.dest === 'practice'`); absent ⇒ opens with the subject only. */
+  TopicPicker: { csm: number; subjectName: string; preselectCodes?: string[] };
   /** startTest always runs BEFORE the push, so practiceId is always present
    *  (new test, feed Resume and feed Retake all converge on the same boot path). */
   TestRunner: {

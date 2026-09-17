@@ -1,8 +1,8 @@
 // Explore — browse the live category catalogue grouped by type
 // (difficulty / language / interview / company / topic), with search + pills.
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -11,11 +11,11 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import { Bar, Chip, FilterPill, PageHeader, SearchBox, SecHead, cardStyle } from '../components';
 import { GoCodeExploreSkeleton } from '../skeletons';
-import { Icon } from '../Icons';
 import { langMeta } from '../constants';
+import { Icon } from '../Icons';
 import { useCategories } from '../hooks/useGoCode';
 import { selectGoCodeState, setExplorePill, type ExplorePill } from '../store/slice';
-import { diffMeta, FONTS, gradeColor, ST, T, TONE, TONE2 } from '../theme';
+import { diffMeta, FONTS, gradeColor, T, TONE, TONE2 } from '../theme';
 import type {
   GoCodeCategory,
   GoCodeCategoryType,
@@ -50,6 +50,19 @@ export const GoCodeExploreScreen = (): JSX.Element => {
   const [q, setQ] = useState('');
   const [allLangs, setAllLangs] = useState(false);
 
+  // GC_028 — leaving the screen clears the search text and resets the category
+  // pill so a revisit always opens in the default ("All") state.
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        setQ('');
+        setAllLangs(false);
+        dispatch(setExplorePill('all'));
+      },
+      [dispatch],
+    ),
+  );
+
   const norm = q.trim().toLowerCase();
   const matches = (s: string): boolean => !norm || s.toLowerCase().includes(norm);
   const show = (type: string): boolean => pill === 'all' || pill === type;
@@ -81,27 +94,25 @@ export const GoCodeExploreScreen = (): JSX.Element => {
       .map((lvl) => ({ cat, lvl })),
   );
   const langCats = (langGroup?.categories ?? []).filter((c) => matches(c.category_name));
+  // Each language has several difficulty levels — show ONE tile per (language, level), so a
+  // language like "C" appears once per level with that level's own question count.
+  const langRows = langCats.flatMap((cat) => cat.levels.map((lvl) => ({ cat, lvl })));
   const interviewCats = (interviewGroup?.categories ?? []).filter((c) => matches(c.category_name));
   const companyCats = (companyGroup?.categories ?? []).filter((c) => matches(c.category_name));
 
-  // Topics live only on the difficulty levels; aggregate unique ones.
-  const topicRows: { topic: string; cat: GoCodeCategory; lvl: GoCodeLevel }[] = [];
-  const seen = new Set<string>();
-  for (const cat of diffGroup?.categories ?? []) {
-    for (const lvl of cat.levels) {
-      for (const tp of lvl.topics ?? []) {
-        if (!seen.has(tp)) {
-          seen.add(tp);
-          topicRows.push({ topic: tp, cat, lvl });
-        }
-      }
-    }
-  }
-  const topicMatches = topicRows.filter((r) => matches(r.topic));
+  // "By topic" comes ONLY from a real `topic` category type — NOT from the difficulty
+  // levels' topic strings. So when getGoCodeCategories sends no `topic` group, the section
+  // is absent entirely (rather than misleadingly listing difficulty topics as their own
+  // tracks). Each topic category → one row keyed on its best (most-progressed) level.
+  const topicGroup = groupOf(data, 'topic');
+  const topicMatches = (topicGroup?.categories ?? []).flatMap((cat) => {
+    const lvl = bestLevel(cat.levels) ?? cat.levels[0];
+    return lvl && matches(cat.category_name) ? [{ topic: cat.category_name, cat, lvl }] : [];
+  });
 
   const total =
     (show('difficulty') ? diffRows.length : 0) +
-    (show('language') ? langCats.length : 0) +
+    (show('language') ? langRows.length : 0) +
     (show('interview') ? interviewCats.length : 0) +
     (show('company') ? companyCats.length : 0) +
     (show('topic') ? topicMatches.length : 0);
@@ -178,7 +189,14 @@ export const GoCodeExploreScreen = (): JSX.Element => {
                     style={cardStyle}
                   >
                     <View style={styles.cardHeadRow}>
-                      <Text style={styles.serifMd}>{lvl.level_name ?? cat.category_name}</Text>
+                      {/* BUG_001 — bar-chart glyph to match the web's "By difficulty" tiles
+                          (mobile previously showed no icon here). */}
+                      <View style={styles.iconNameRow}>
+                        <View style={styles.iconBox}>
+                          <Icon.difficultyGlyph size={20} />
+                        </View>
+                        <Text style={styles.serifMd}>{lvl.level_name ?? cat.category_name}</Text>
+                      </View>
                       <Chip bg={m.bg} color={m.fg} mono>
                         {lvl.solved_questions}/{lvl.total_questions}
                       </Chip>
@@ -194,13 +212,13 @@ export const GoCodeExploreScreen = (): JSX.Element => {
           </View>
         ) : null}
 
-        {/* By language */}
-        {!isLoading && show('language') && langCats.length ? (
+        {/* By language — one tile per (language, level). */}
+        {!isLoading && show('language') && langRows.length ? (
           <View>
             <SecHead
-              label={`By language · ${langCats.length}`}
+              label={`By language · ${langRows.length}`}
               cta={
-                pill === 'language' || norm || langCats.length <= 6 ? undefined : (
+                pill === 'language' || norm || langRows.length <= 6 ? undefined : (
                   <Touchable
                     accessibilityLabel="Toggle languages"
                     onPress={() => setAllLangs((s) => !s)}
@@ -210,29 +228,36 @@ export const GoCodeExploreScreen = (): JSX.Element => {
                 )
               }
             />
-            <View style={styles.grid}>
-              {(pill === 'language' || norm || allLangs ? langCats : langCats.slice(0, 6)).map(
-                (cat) => {
-                  const lvl = bestLevel(cat.levels);
-                  if (!lvl) return null;
-                  // #5 — tapping opens this one level, so show ITS counts (not the
-                  // sum across all levels) or the card number won't match the list.
+            <View style={styles.langGrid}>
+              {(pill === 'language' || norm || allLangs ? langRows : langRows.slice(0, 6)).map(
+                ({ cat, lvl }) => {
+                  // Tapping opens THIS level, so show its own counts (not the sum across levels).
                   const solved = lvl.solved_questions;
                   const tot = lvl.total_questions;
                   const meta = langMeta(cat.category_name);
                   return (
                     <Touchable
-                      key={cat.category_id}
-                      accessibilityLabel={cat.category_name}
+                      key={lvl.category_level_id}
+                      accessibilityLabel={`${cat.category_name} ${lvl.level_name ?? ''}`.trim()}
                       onPress={() => onPickLang(cat, lvl)}
-                      style={[cardStyle, styles.gridCard]}
+                      style={[cardStyle, styles.langCard]}
                     >
+                      {/* ISS_015 — no "● ACTIVE" badge on the By-language cards, matching the
+                          web (the "n / n SOLVED" line + progress bar already show activity). */}
                       <View style={styles.cardHeadRow}>
-                        <Text style={styles.langEmoji}>{meta.emoji}</Text>
-                        {solved > 0 ? <Text style={styles.activeBadge}>● ACTIVE</Text> : null}
+                        <View style={styles.iconBox}>
+                          <Text style={styles.langEmoji}>{meta.emoji}</Text>
+                        </View>
                       </View>
-                      <Text style={styles.gridName}>{cat.category_name}</Text>
-                      <Text style={styles.gridMeta}>
+                      <Text style={styles.gridName} numberOfLines={1}>
+                        {cat.category_name}
+                      </Text>
+                      {lvl.level_name ? (
+                        <Text style={styles.gridLevel} numberOfLines={1}>
+                          {lvl.level_name}
+                        </Text>
+                      ) : null}
+                      <Text style={styles.gridMeta} numberOfLines={1}>
                         {solved} / {tot} SOLVED
                       </Text>
                       <Bar
@@ -338,9 +363,10 @@ export const GoCodeExploreScreen = (): JSX.Element => {
             <SecHead label="By topic" />
             <View style={[cardStyle, { padding: 0, overflow: 'hidden' }]}>
               {topicMatches.map((r, i) => {
-                const pct = r.lvl.total_questions
-                  ? Math.round((r.lvl.solved_questions / r.lvl.total_questions) * 100)
-                  : 0;
+                // Aggregate the topic's solved/total across its levels (the "n / n" the web
+                // shows), and derive the % from the same numbers so they always agree.
+                const { solved, total } = sumLevels(r.cat.levels);
+                const pct = total ? Math.round((solved / total) * 100) : 0;
                 return (
                   <Touchable
                     key={r.topic}
@@ -351,10 +377,16 @@ export const GoCodeExploreScreen = (): JSX.Element => {
                       i < topicMatches.length - 1 ? styles.topicDivider : null,
                     ]}
                   >
-                    <Icon.hash size={16} color={T.mutedSoft} />
+                    {/* BUG_001 — coloured folder glyph (web colours, device-consistent) in a
+                        lavender box, the web's "By topic" icon. */}
+                    <View style={styles.iconBox}>
+                      <Icon.topicGlyph size={20} />
+                    </View>
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.topicName}>{r.topic}</Text>
-                      <Text style={styles.gridMeta}>{r.lvl.level_name ?? r.cat.category_name}</Text>
+                      <Text style={styles.gridMeta}>
+                        {solved} / {total}
+                      </Text>
                     </View>
                     <Text style={[styles.topicPct, { color: gradeColor(pct) }]}>{pct}%</Text>
                     <Icon.chevronRight size={16} color={T.mutedSoft} />
@@ -395,14 +427,28 @@ const styles = StyleSheet.create({
     marginTop: -8,
   },
   cardHeadRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  // BUG_001 — a leading section glyph (📊 difficulty / 🗂️ topic / language) + name, matching
+  // the web: each glyph sits in a lavender rounded box, not as a bare emoji.
+  iconNameRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 },
+  iconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: TONE.soft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   serifMd: { fontFamily: FONTS.serif, fontSize: 16, color: T.ink },
   cardSub: { fontSize: 12.5, color: T.muted, marginTop: 4 },
   seeAll: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: TONE.solid },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   gridCard: { width: '47.5%', padding: 12 },
-  langEmoji: { fontSize: 20 },
-  activeBadge: { fontSize: 9, fontFamily: FONTS.monoBold, color: ST.success },
+  // "By language" = 3 columns, so each language's 3 difficulty levels sit on one row.
+  langGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  langCard: { flexBasis: '30%', flexGrow: 1, minWidth: 0, padding: 10 },
+  langEmoji: { fontSize: 16 },
   gridName: { fontSize: 14.5, fontFamily: FONTS.sansBold, color: T.ink, marginTop: 8 },
+  gridLevel: { fontSize: 11.5, color: T.muted, marginTop: 1 },
   gridMeta: { fontSize: 9.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 3 },
   rowName: { fontSize: 14.5, fontFamily: FONTS.sansBold, color: T.ink },
   rowCount: { fontSize: 11, fontFamily: FONTS.monoBold, color: T.muted },

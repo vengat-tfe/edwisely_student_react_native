@@ -8,7 +8,7 @@
 //  · Dashboard Lambda — GET /getCourses only (subject list + names).
 //  · CatchUp Lambda — GET /getWeakTopics only (post-results recommendations).
 import { api, apiFor } from '@core/api';
-import { pickByEnv } from '@core/config/env';
+import { env } from '@core/config/env';
 
 import type {
   ApiEnvelope,
@@ -27,21 +27,22 @@ import type {
   WeakTopic,
 } from '../types';
 
-// Dashboard Lambda (same host the dashboard/catchup modules read /getCourses from).
-const DASH_BASE_URL = pickByEnv({
-  staging: 'https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/test',
-  production: 'https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/prod',
-});
+// Dashboard Lambda (same host the dashboard/catchup modules read /getCourses from). Env stage
+// (test/prod) is the single source in environments.ts (env.environment.appEnvironment).
+const DASH_BASE_URL = `https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`;
 const dash = apiFor(DASH_BASE_URL);
 
 // CatchUp STUDENT Lambda (same host catchupApi uses for /getWeakTopics).
-const CATCHUP_BASE_URL = pickByEnv({
-  staging: 'https://qtvwob5970.execute-api.ap-south-1.amazonaws.com/test',
-  production: 'https://qtvwob5970.execute-api.ap-south-1.amazonaws.com/prod',
-});
+const CATCHUP_BASE_URL = `https://qtvwob5970.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}`;
 const catchup = apiFor(CATCHUP_BASE_URL);
 
 const unwrap = <T>(envelope: ApiEnvelope<T>): T => envelope.data;
+
+// The adaptive engine (startTest / getNextQuestion / logResponse / endTest) recomputes the
+// IRT model server-side and can take noticeably longer than a plain read — the shared
+// client's 15s default was aborting getNextQuestion (ECONNABORTED). Give just these
+// test-flow calls a longer per-request timeout so a slow-but-valid response isn't dropped.
+const ADAPTIVE_TIMEOUT_MS = 30_000;
 
 /** multipart/form-data body — the POSTs on this backend are form-encoded, not JSON.
  *  The shared client detects FormData and lets RN set the boundary header. */
@@ -102,6 +103,7 @@ export const practiceTestsApi = {
           college_subject_mapping_id: csm,
           topic_ids: JSON.stringify(topics),
         }),
+        { timeout: ADAPTIVE_TIMEOUT_MS },
       )
       .then(unwrap),
 
@@ -111,6 +113,7 @@ export const practiceTestsApi = {
     api
       .get<ApiEnvelope<NextQuestionData>>('/adaptive/getNextQuestion', {
         params: { practice_id: practiceId },
+        timeout: ADAPTIVE_TIMEOUT_MS,
       })
       .then(unwrap),
 
@@ -132,6 +135,7 @@ export const practiceTestsApi = {
           selected_option_id: body.selectedOptionId,
           time_spent: body.timeSpent,
         }),
+        { timeout: ADAPTIVE_TIMEOUT_MS },
       )
       .then(unwrap),
 
@@ -157,7 +161,7 @@ export const practiceTestsApi = {
     api
       .post<
         ApiEnvelope<EndTestData>
-      >('/adaptive/endTest', toForm({ practice_id: practiceId, submission_type: submissionType }))
+      >('/adaptive/endTest', toForm({ practice_id: practiceId, submission_type: submissionType }), { timeout: ADAPTIVE_TIMEOUT_MS })
       .then(unwrap),
 
   /** GET /adaptive/getQuizAnalysis?practice_id= — the 5 results tabs. */

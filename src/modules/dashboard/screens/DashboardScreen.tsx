@@ -13,7 +13,7 @@ import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
-import { env } from '@core/config/env';
+import { BRAND_LETTER, PRODUCT_NAME } from '@core/config/brandStrings';
 import { Loader, Screen, Touchable } from '@core/components';
 import { useDoubleBackExit } from '@core/hooks';
 import { showConfirm } from '@core/utils';
@@ -118,9 +118,6 @@ export const DashboardScreen = (): JSX.Element => {
     (navigation.getParent() as { navigate: (n: string) => void } | undefined)?.navigate(name);
   };
 
-  const appName = env.flavor.login.displayName.toUpperCase();
-  const logoLetter = env.flavor.login.displayName.charAt(0).toUpperCase();
-
   if (!profile) {
     return (
       <Screen scroll={false}>
@@ -143,10 +140,10 @@ export const DashboardScreen = (): JSX.Element => {
         <HeroBg width={heroSize.w} height={heroSize.h} />
         <View style={styles.topRow}>
           <View style={styles.logoBox}>
-            <Text style={styles.logoLetter}>{logoLetter}</Text>
+            <Text style={styles.logoLetter}>{BRAND_LETTER}</Text>
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={styles.appName}>{appName}</Text>
+            <Text style={styles.appName}>{PRODUCT_NAME}</Text>
             <Text style={styles.poweredBy}>Powered by Edwisely</Text>
           </View>
           <Touchable
@@ -198,10 +195,27 @@ export const DashboardScreen = (): JSX.Element => {
         contentContainerStyle={[styles.bodyContent, { paddingBottom: insets.bottom + 24 }]}
         showsVerticalScrollIndicator={false}
       >
+        {/* Join Code — small quick-action pill (1:1 with the prototype's "Join code" chip). */}
+        <Touchable
+          accessibilityLabel="Join Code"
+          onPress={() => openModule('live-interactive-teaching')}
+          style={styles.joinPill}
+          pressedStyle={{ backgroundColor: T.surfaceAlt }}
+        >
+          <View style={styles.joinPillIcon}>
+            <Icon.chat size={14} color={TONE.solid} />
+          </View>
+          <Text style={styles.joinPillLabel}>Join Code</Text>
+        </Touchable>
+
         {/* Assessments — primary entry card (same layout as Projects, kept at top). */}
+        {/* Assessments — primary entry card (same layout as Projects, kept at top).
+            Opens Objective & Adaptive tests (the `assessments` module) — matches this
+            card's own label/description. Curiosity Assessment has no dashboard entry
+            of its own; it's only reached via Activity Wall (feature_id 44 → Intro). */}
         <Touchable
           accessibilityLabel="Assessments"
-          onPress={() => openModule('coding-assessment')}
+          onPress={() => openModule('assessments')}
           style={styles.projectsCard}
           pressedStyle={{ opacity: 0.92 }}
         >
@@ -538,4 +552,29 @@ const styles = StyleSheet.create({
   },
   tileTitle: { fontFamily: FONTS.serif, fontSize: 16, color: T.ink },
   tileDesc: { fontFamily: FONTS.sans, fontSize: 12, color: T.muted, marginTop: 2 },
+  // Join Code — small pill matching the prototype's "Join code" quick-action chip.
+  joinPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    alignSelf: 'flex-start',
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 999,
+    paddingTop: 8,
+    paddingBottom: 8,
+    paddingLeft: 9,
+    paddingRight: 13,
+    marginBottom: 18,
+  },
+  joinPillIcon: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    backgroundColor: '#EFE6F2', // prototype C.orange.soft
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  joinPillLabel: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: T.ink },
 });

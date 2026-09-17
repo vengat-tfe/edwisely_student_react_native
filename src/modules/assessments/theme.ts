@@ -62,6 +62,12 @@ export const inkOn = (hex: string): string => {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.3 ? '#1A1A17' : '#FFFFFF';
 };
 
-/** mm:ss clock for the exam timers. */
-export const clockOf = (s: number): string =>
-  `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+/** Exam clock: mm:ss under an hour, hh:mm:ss once the remaining time reaches 60 min. */
+export const clockOf = (s: number): string => {
+  const total = Math.max(0, Math.floor(s));
+  const hh = Math.floor(total / 3600);
+  const mm = Math.floor((total % 3600) / 60);
+  const ss = total % 60;
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return hh > 0 ? `${pad(hh)}:${pad(mm)}:${pad(ss)}` : `${pad(mm)}:${pad(ss)}`;
+};

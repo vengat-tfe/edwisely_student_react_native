@@ -9,7 +9,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { normalizeError } from '@core/api';
 import { hideLoader, showLoader, showToast } from '@core/utils';
 
-import { mentorMode, mentorOf } from '../data/projects';
+import { mentorMode, mentorOf, prFmtDate } from '../data/projects';
 import {
   useFaculties,
   useMentorPool,
@@ -31,6 +31,20 @@ import { Centered, useProjectsStatusBar } from './shared';
 
 type Nav = NativeStackNavigationProp<ProjectsStackParamList, 'ProjectsDetail'>;
 
+/** Human-readable backend message from a thrown API error. `normalizeError` lifts the
+ *  envelope's `message` into `.details` as a STRING (e.g. "Team name already taken");
+ *  some paths leave an object body instead. Read either shape, else fall back — the old
+ *  code only checked `details.message`, so the real reason never surfaced (PRJ_STU_035). */
+const apiErrorMessage = (e: unknown, fallback: string): string => {
+  const d = normalizeError(e).details;
+  if (typeof d === 'string' && d.trim()) return d.trim();
+  if (d && typeof d === 'object' && typeof (d as { message?: unknown }).message === 'string') {
+    const m = (d as { message: string }).message.trim();
+    if (m) return m;
+  }
+  return fallback;
+};
+
 export const ProjectsDetailScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const { projectId } = useRoute<RouteProp<ProjectsStackParamList, 'ProjectsDetail'>>().params;
@@ -47,7 +61,13 @@ export const ProjectsDetailScreen = (): JSX.Element => {
   // so re-opening the project from the List starts with an empty log. No persistence.
   const [mentorLog, setMentorLog] = useState<MentorLogEntry[]>([]);
   const pushLog = (action: MentorAction, fromName: string | null, toName: string | null): void =>
-    setMentorLog((prev) => [{ at: 'Just now', by: 'You', action, fromName, toName }, ...prev]);
+    setMentorLog((prev) => [
+      // Stamp the real moment of the change, formatted like every other date in the module
+      // ("23 Jul · 3:00 PM"). It used to be the literal string 'Just now', so an entry made
+      // an hour ago still claimed to be current (#022).
+      { at: prFmtDate(new Date().toISOString()), by: 'You', action, fromName, toName },
+      ...prev,
+    ]);
 
   const detailQuery = useProjectDetail(projectId);
   const studentsQuery = useStudentList(projectId, groupOpen || inviteOpen);
@@ -192,11 +212,7 @@ export const ProjectsDetailScreen = (): JSX.Element => {
                 showToast(`${ids.length} invite${ids.length > 1 ? 's' : ''} sent`);
               })
               .catch((e) => {
-                const body = normalizeError(e).details as { message?: unknown } | undefined;
-                Alert.alert(
-                  'Could not send invite',
-                  typeof body?.message === 'string' ? body.message : 'Please try again.',
-                );
+                Alert.alert('Could not send invite', apiErrorMessage(e, 'Please try again.'));
               });
             return;
           }
@@ -207,15 +223,13 @@ export const ProjectsDetailScreen = (): JSX.Element => {
               showToast(`Group formed · ${ids.length} invite${ids.length > 1 ? 's' : ''} sent`);
             })
             .catch((e) => {
-              // The 400 body is { message, status }; surface that message (e.g.
-              // "Student X already has a pending invitation"). Native Alert renders
-              // above the still-open form sheet.
-              const body = normalizeError(e).details as { message?: unknown } | undefined;
-              const msg =
-                typeof body?.message === 'string'
-                  ? body.message
-                  : 'Could not form the group. Please try again.';
-              Alert.alert('Could not form group', msg);
+              // The 400 body is { message, status }; surface that message (e.g. "Team name
+              // already taken" / "Student X already has a pending invitation") instead of a
+              // generic retry line. Native Alert renders above the still-open form sheet.
+              Alert.alert(
+                'Could not form group',
+                apiErrorMessage(e, 'Could not form the group. Please try again.'),
+              );
             });
         }}
       />

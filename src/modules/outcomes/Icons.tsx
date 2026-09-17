@@ -28,9 +28,14 @@ const s = (d: string, c: string, sw: number): JSX.Element => (
 export const Icon = {
   x: make(p('M6 6l12 12M18 6L6 18')),
   chevronLeft: make(p('M15 6l-6 6 6 6')),
+  chevronRight: make(p('M9 6l6 6-6 6')),
+  check: make(p('M5 13l4 4L19 7')),
   arrowUp: make(p('M12 19V5M6 11l6-6 6 6')),
   arrowDown: make(p('M12 5v14M6 13l6 6 6-6')),
   minus: make(p('M5 12h14')),
+  arrowRight: make(p('M5 12h14M13 6l6 6-6 6')),
+  /** Lightning bolt — web's leading glyph on "Open suggested actions". */
+  zap: make(p('M13 2L4 14h7l-1 8 9-12h-7z')),
   flag: make(p('M5 22V3l8 2 6-1v11l-6 1-6-1v7')),
   trophy: make((c, sw) => (
     <>
@@ -49,6 +54,21 @@ export const Icon = {
     <>
       <Circle cx={12} cy={12} r={9} stroke={c} strokeWidth={sw} />
       {s('M12 7v5l3 2', c, sw)}
+    </>
+  )),
+  // Open book — the web "Start practice" action.
+  book: make((c, sw) => (
+    <>
+      {s('M12 6.5C10.5 5.3 8.5 5 6 5H3v13h3c2.5 0 4.5.3 6 1.5', c, sw)}
+      {s('M12 6.5C13.5 5.3 15.5 5 18 5h3v13h-3c-2.5 0-4.5.3-6 1.5', c, sw)}
+      {s('M12 6.5V20', c, sw)}
+    </>
+  )),
+  // Pencil — the web "Notes" action.
+  pencil: make((c, sw) => (
+    <>
+      {s('M4 20h4L18.5 9.5a2.12 2.12 0 00-3-3L5 17v3z', c, sw)}
+      {s('M13.5 6.5l3 3', c, sw)}
     </>
   )),
 };

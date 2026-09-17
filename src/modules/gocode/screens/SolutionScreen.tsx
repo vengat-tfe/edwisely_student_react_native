@@ -7,47 +7,57 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader } from '@core/components';
+import { useAppSelector } from '@store/hooks';
 
 import { PageHeader, Segmented } from '../components';
 import { DarkCodeEditor } from '../DarkCode';
 import { Icon } from '../Icons';
-import { useReferenceSolution } from '../hooks/useGoCode';
+import { highlightLanguage } from '../constants';
+import { useQuestionDetails, useReferenceSolution } from '../hooks/useGoCode';
+import { selectGoCodeState } from '../store/slice';
 import { FONTS, T, TONE } from '../theme';
+import { resolveLanguage } from '../utils';
 import type { GoCodeStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
 type Rt = RouteProp<GoCodeStackParamList, 'Solution'>;
 type Tab = 'reference' | 'submitted';
 
-const EXT: Record<string, string> = {
-  python: 'py',
-  javascript: 'js',
-  typescript: 'ts',
-  java: 'java',
-  'c++': 'cpp',
-  c: 'c',
-  go: 'go',
-  rust: 'rs',
-};
-const fileFor = (base: string, lang: string): string =>
-  `${base}.${EXT[lang.toLowerCase()] ?? 'txt'}`;
-
 export const SolutionScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Rt>();
   const { data, isLoading } = useReferenceSolution(params.categoryLevelId, params.questionId);
+  const details = useQuestionDetails(params.categoryLevelId, params.questionId);
+  const { draftByQuestion, languageByQuestion } = useAppSelector(selectGoCodeState);
   const [tab, setTab] = useState<Tab>('reference');
 
   const ref = data?.reference_solution;
   const sub = data?.submitted_solution;
   const isRef = tab === 'reference';
-  const source = isRef ? ref?.source : sub?.source;
-  // Both tabs are the same question → same language; derive one label for the filename.
-  const lang = ref?.language ?? sub?.compiler_name?.split(/[\s\d.]+/)[0] ?? '';
-  const footer = isRef
-    ? (ref?.language ?? 'reference').toUpperCase()
-    : [sub?.compiler_name, sub?.compiler_version_name].filter(Boolean).join(' · ') || 'SUBMITTED';
+
+  // GC_009 / GC_021 — the "Submitted Solution" tab must show what the student ACTUALLY
+  // submitted, not the server's stored copy. This screen is only ever reached right after
+  // a submit (SubmitSuccess → "See solution"), so the editor draft + the language they
+  // coded in ARE that submission — and the client always has them. The server's
+  // `submitted_solution` is unreliable here: it's empty on a compile error (GC_009 → blank
+  // tab) and returns the last ACCEPTED solution, i.e. the wrong language, instead of the
+  // latest submission (GC_021). Prefer the client-known values; fall back to the server
+  // copy only if the draft is somehow gone.
+  // GC_039 — drafts are per question AND per language; take the one for the language they
+  // submitted in (the same `resolveLanguage` the editor and Run use).
+  const myLanguage = resolveLanguage(details.data, languageByQuestion[params.questionId]);
+  const myDraft = myLanguage
+    ? draftByQuestion[params.questionId]?.[myLanguage.se_language_id]
+    : undefined;
+  const mySource = myDraft && myDraft.trim().length > 0 ? myDraft : undefined;
+  const myLang = myLanguage?.language;
+  const submittedSource = mySource ?? sub?.source;
+  const submittedLang = myLang ?? sub?.compiler_name?.split(/[\s\d.]+/)[0] ?? '';
+
+  const source = isRef ? ref?.source : submittedSource;
+  // Language per tab (reference vs. the student's submission) — drives the highlighting.
+  const lang = isRef ? (ref?.language ?? '') : submittedLang;
 
   return (
     <View style={styles.fill}>
@@ -73,12 +83,9 @@ export const SolutionScreen = (): JSX.Element => {
           </View>
           {source ? (
             <View style={[styles.codeWrap, { paddingBottom: insets.bottom + 16 }]}>
-              <DarkCodeEditor
-                code={source}
-                readOnly
-                fileName={fileFor(isRef ? 'reference' : 'solution', lang)}
-                footer={footer}
-              />
+              {/* GC_036 — syntax-coloured for the tab's own language (the reference solution
+                  and the student's submission can be written in different languages). */}
+              <DarkCodeEditor code={source} language={highlightLanguage(lang)} readOnly />
             </View>
           ) : (
             <View style={styles.empty}>

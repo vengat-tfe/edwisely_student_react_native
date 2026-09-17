@@ -2,12 +2,15 @@
 // injection + the in-body-status error handling come for free from @core/api
 // (response envelope is { status, message, data }). All API→view-model mapping
 // lives in ONE place (`map`), so any backend shape drift is a one-function fix.
-import { apiFor } from '@core/api';
+import { api, apiFor } from '@core/api';
+import { env } from '@core/config/env';
 
-import type { ActivityStatus, ButtonPhase, FacultyItem } from '../types';
+import type { ActivityStatus, ButtonPhase, FacultyItem, StatusPillKey } from '../types';
 
-// student_base from the "Edwisely — v2 Dashboard APIs" Postman collection.
-const wall = apiFor('https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com/test');
+// student_base from the "Edwisely — v2 Dashboard APIs" Postman collection. The env stage
+// (test/prod) is the single source in environments.ts (env.environment.appEnvironment).
+const WALL = 'https://4c5ie0ug5h.execute-api.ap-south-1.amazonaws.com';
+const wall = apiFor(`${WALL}/${env.environment.appEnvironment}`);
 
 interface Envelope<T> {
   status: number;
@@ -23,6 +26,8 @@ interface RawActivity {
   activity_name?: string;
   subject_name?: string;
   college_subject_mapping_id: number;
+  /** Live (feature 2/10) join code — lets us join THAT session directly. Null for non-live. */
+  code?: number | string | null;
   start_time?: string | null;
   end_time?: string | null;
   // Case Study only: the selection window. Non-null ONLY for allocation_mode
@@ -39,17 +44,25 @@ interface RawActivity {
   activity_phase_label?: string;
   student_phase?: string | null;
   student_phase_label?: string | null;
+  // Server-computed status pill — the source of truth for the pill (see §1 of the API doc).
+  student_status_pill?: string | null;
+  student_status_pill_display?: string | null;
   button_phase?: ButtonPhase | null;
   button_phase_label?: string | null;
   attempted?: boolean;
   submitted?: boolean;
   graded?: boolean;
+  reopened?: boolean;
   results_released?: boolean;
+  seen_results?: boolean;
   faculty_name?: string | null;
+  // Case Study (feature 34): false while the faculty is still forming groups for an ongoing case.
+  all_groups_allocated?: boolean;
   // Announcement (feature 26) fields.
   description?: string | null;
-  priority?: string | null;
+  priority?: number | string | null;
   is_read?: boolean | number;
+  attachments?: { name: string; extension: string; url: string }[] | null;
 }
 
 interface RawCounts {
@@ -97,16 +110,16 @@ const mapCounts = (c?: RawCounts): WallCounts => ({
 
 // Fallback CTA label if the backend omits button_phase_label for a known button_phase.
 const BTN_FALLBACK: Record<ButtonPhase, string> = {
-  start_test: 'Start Test',
-  resume_test: 'Resume Test',
+  start_test: 'Start',
+  resume_test: 'Resume',
   view_results: 'View Results',
+  view_test_disabled: 'View Test',
+  awaiting_results: 'Awaiting Results',
 };
 
 const map = (a: RawActivity): FacultyItem => {
   const status = (a.activity_phase ?? 'completed') as ActivityStatus;
-  // Pill = the ACTIVITY lifecycle label. Button text = the CTA when there's a button_phase; for a
-  // non-actionable card the pill carries the state, so the button (when shown) never uses the
-  // student phase — 'upcoming' reads better as the lifecycle label than "Not Attempted".
+  // Button text = the backend CTA label when there's a button_phase; else the student's state.
   const activityLabel = a.activity_phase_label ?? '';
   const buttonPhase: ButtonPhase | null = a.button_phase ?? null;
   const action = buttonPhase
@@ -118,6 +131,7 @@ const map = (a: RawActivity): FacultyItem => {
     id: String(a.activity_id),
     activityId: a.activity_id,
     featureId: a.feature_id,
+    code: a.code != null ? String(a.code) : null,
     type: a.display_name ?? 'Activity',
     from: (a.faculty_name ?? '').trim() || 'Faculty',
     course: a.subject_name ?? '',
@@ -130,19 +144,29 @@ const map = (a: RawActivity): FacultyItem => {
     mins: a.time_limit ? Math.round(a.time_limit / 60) : null,
     questions: a.questions_count ?? null,
     status,
+    statusPill: (a.student_status_pill ?? null) as StatusPillKey | null,
+    statusPillDisplay: a.student_status_pill_display ?? null,
     phaseLabel: activityLabel,
+    studentPhase: a.student_phase ?? null,
+    studentPhaseLabel: a.student_phase_label ?? '',
     attempted: !!a.attempted,
     submitted: !!a.submitted,
     graded: !!a.graded,
+    reopened: !!a.reopened,
     resultsReleased: !!a.results_released,
+    seenResults: !!a.seen_results,
     score: a.score ?? null,
     scorePercentage: a.score_percentage ?? null,
     marks: a.marks ?? null,
     buttonPhase,
     action,
     priority: a.priority ?? null,
-    isRead: !!a.is_read,
+    // Announcement (feature 26) read status is tracked in `seen_results` (the backend's canonical
+    // read flag for notifications), not the generic `is_read`. Other features don't use isRead.
+    isRead: a.feature_id === 26 ? !!a.seen_results : !!a.is_read,
     description: a.description ?? '',
+    attachments: (a.attachments ?? []).filter((f) => f && f.url),
+    allGroupsAllocated: a.all_groups_allocated !== false, // default true for non-case-study feeds
   };
 };
 
@@ -197,6 +221,18 @@ export const fetchActivityWall = async (p: WallParams): Promise<WallPageResult> 
 /** POST /markSeenResults — call when the student taps "View Result". */
 export const markSeenResults = (activityId: number, featureId: number): Promise<unknown> =>
   wall.post('/markSeenResults', { activity_id: activityId, feature_id: featureId });
+
+/**
+ * POST college/markNotificationRead — mark a feature-26 announcement as read.
+ * On the MAIN backend (default `api` host, not the wall gateway), multipart/form-data with a single
+ * `notification_id` field (= the announcement's activity_id). `@core/api` drops its default JSON
+ * Content-Type for a FormData body so RN sets the multipart boundary (see client.ts request interceptor).
+ */
+export const markNotificationRead = (notificationId: number): Promise<unknown> => {
+  const fd = new FormData();
+  fd.append('notification_id', String(notificationId));
+  return api.post('college/markNotificationRead', fd);
+};
 
 export interface FeatureOpt {
   id: number;

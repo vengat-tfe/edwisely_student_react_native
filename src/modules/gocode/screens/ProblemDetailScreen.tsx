@@ -8,7 +8,6 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
-import { useAppDispatch, useAppSelector } from '@store/hooks';
 
 import {
   Chip,
@@ -21,14 +20,13 @@ import {
   cardStyle,
 } from '../components';
 import { ProblemDetailSkeleton } from '../skeletons';
+import { MathOrText } from '../MathText';
 import { Icon } from '../Icons';
-import { padHints } from '../services/fakeData';
 import { useCategoryQuestions, useQuestionDetails, useSubmissionHistory } from '../hooks/useGoCode';
-import { revealHint, selectGoCodeState } from '../store/slice';
 import { STATUS_ACCEPTED, SUBMISSION_TYPE } from '../constants';
 import { FONTS, ST, T, TONE, TONE2 } from '../theme';
 import type { GoCodeStackParamList, SubmissionHistoryItem } from '../types';
-import { verdictMeta } from '../utils';
+import { formatSubmissionDate, verdictMeta } from '../utils';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
 type Rt = RouteProp<GoCodeStackParamList, 'ProblemDetail'>;
@@ -37,8 +35,6 @@ export const ProblemDetailScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Rt>();
-  const dispatch = useAppDispatch();
-  const hintsRevealed = useAppSelector(selectGoCodeState).hintsRevealed[params.questionId] ?? 0;
 
   const details = useQuestionDetails(params.categoryLevelId, params.questionId);
   const history = useSubmissionHistory(params.categoryLevelId, params.questionId);
@@ -59,12 +55,18 @@ export const ProblemDetailScreen = (): JSX.Element => {
 
   const d = details.data;
   const subs = history.data ?? [];
+  // ISS_020 — the count reflects graded SUBMITS only; a Run is recorded server-side but is
+  // not a submission, so it must not inflate this number. The list below still shows runs
+  // (each row labelled "run"), so nothing recorded disappears.
+  const submitCount = subs.filter((s) => s.submission_type === SUBMISSION_TYPE.Submit).length;
   const solved = (d?.student_status ?? -1) > 0 || subs.some((s) => s.marked_completed === 1);
-  const tiers = padHints(d?.hint ?? '');
+  // GC_013 — hints come from the API `hint` field ONLY (newline-separated), never fabricated
+  // "sample" placeholders. Empty → the Hints tab shows an empty state.
+  const hints = (d?.hint ?? '')
+    .split(/\r?\n/)
+    .map((h) => h.trim())
+    .filter(Boolean);
   const summary = questions.data?.questions.find((x) => x.question_id === params.questionId);
-  // Cosmetic per-difficulty estimates (the API has no per-question time/points field).
-  const estMin = d ? (d.difficulty === 'Hard' ? 45 : d.difficulty === 'Medium' ? 30 : 15) : 0;
-  const estPts = d ? (d.difficulty === 'Hard' ? 30 : d.difficulty === 'Medium' ? 20 : 10) : 0;
   // Prefer an accepted graded *submit* (type 2) — only those carry the per-test
   // breakdown (`testcases`) and the real submitted source; a *run* (type 1) has
   // `testcases: []`. Fall back to any accepted, then the latest submission.
@@ -84,8 +86,13 @@ export const ProblemDetailScreen = (): JSX.Element => {
       categoryLevelId: params.categoryLevelId,
       questionId: params.questionId,
       readOnly,
+      // GC_007 — an editable entry (Start coding / Try again) always opens a BLANK
+      // editor: no boilerplate, no last-submitted code, no leftover draft.
+      fresh: !readOnly,
       lockLanguage: params.lockLanguage,
       source: sub?.source,
+      // GC_015 — show the code in the language it was submitted in (compiler_id).
+      sourceCompilerId: sub?.compiler_id,
       // Read-only "My code" gets the submission's test breakdown (#28).
       passedTests: sub?.testcases.filter((t) => t.status_code === STATUS_ACCEPTED).length,
       totalTests: sub?.testcases.length,
@@ -131,28 +138,13 @@ export const ProblemDetailScreen = (): JSX.Element => {
                   {t}
                 </Chip>
               ))}
-              <Chip
-                bg={T.surfaceAlt}
-                color={T.muted}
-                mono
-                icon={<Icon.clock size={10} color={T.mutedSoft} />}
-              >
-                {`~${estMin} MIN`}
-              </Chip>
-            </View>
-
-            <View style={styles.statsRow}>
-              <Text style={[styles.statAcc, { color: ST.success }]}>
-                {Math.round(summary?.acceptance_rate ?? 0)}% ACC
-              </Text>
-              <Text style={styles.statPts}>+{estPts} PTS</Text>
             </View>
 
             <Segmented
               options={[
                 { id: 'desc', label: 'Description' },
-                { id: 'hints', label: `Hints · ${tiers.length}` },
-                { id: 'subs', label: `Submissions · ${subs.length}` },
+                { id: 'hints', label: `Hints · ${hints.length}` },
+                { id: 'subs', label: `Submissions · ${submitCount}` },
               ]}
               value={tab}
               onChange={(id) => setTab(id as typeof tab)}
@@ -177,7 +169,13 @@ export const ProblemDetailScreen = (): JSX.Element => {
                   </View>
                 ) : null}
                 <Eyebrow>Problem</Eyebrow>
-                <Text style={styles.body}>{d.description}</Text>
+                {/* BUG_008 — typeset LaTeX (e.g. $10^2$) with KaTeX; plain text when there's none. */}
+                <MathOrText
+                  value={d.description}
+                  style={styles.body}
+                  color={T.ink}
+                  fontSize={14.5}
+                />
 
                 {d.examples ? (
                   <>
@@ -205,9 +203,20 @@ export const ProblemDetailScreen = (): JSX.Element => {
                 ) : null}
 
                 <Eyebrow style={{ marginTop: 20 }}>Constraints</Eyebrow>
-                <Text style={styles.constraint}>{d.constraints_for_input}</Text>
+                {/* BUG_008 — constraints are where powers/inequalities ($10^9$) usually live. */}
+                <MathOrText
+                  value={d.constraints_for_input}
+                  style={styles.constraint}
+                  color={T.muted}
+                  fontSize={12}
+                />
                 {d.constraints_for_output ? (
-                  <Text style={styles.constraint}>{d.constraints_for_output}</Text>
+                  <MathOrText
+                    value={d.constraints_for_output}
+                    style={styles.constraint}
+                    color={T.muted}
+                    fontSize={12}
+                  />
                 ) : null}
 
                 {d.sample_input || d.sample_output ? (
@@ -229,38 +238,31 @@ export const ProblemDetailScreen = (): JSX.Element => {
             {tab === 'hints' ? (
               <View style={{ marginTop: 16, gap: 10 }}>
                 <Eyebrow>Hints — peek when stuck</Eyebrow>
-                {tiers.map((h) => {
-                  const open = hintsRevealed >= h.n;
-                  return (
-                    <Touchable
-                      key={h.n}
-                      accessibilityLabel={`Hint ${h.n}`}
-                      onPress={() =>
-                        dispatch(revealHint({ questionId: params.questionId, tier: h.n }))
-                      }
+                {hints.length === 0 ? (
+                  <Text style={styles.emptyLine}>No hints available</Text>
+                ) : (
+                  // ISS_003 — hints are ALWAYS shown (no tap-to-reveal). The card is
+                  // non-interactive; the hint text is visible as soon as the Hints tab opens.
+                  hints.map((text, i) => (
+                    <View
+                      key={i}
                       style={[
                         cardStyle,
-                        {
-                          backgroundColor: open ? TONE.soft : T.surface,
-                          borderColor: open ? `${TONE.solid}33` : T.line,
-                        },
+                        { backgroundColor: TONE.soft, borderColor: `${TONE.solid}33` },
                       ]}
                     >
                       <View style={styles.hintRow}>
                         <Icon.bulb size={18} color={TONE.solid} />
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <Eyebrow color={TONE.ink}>
-                            Hint {h.n} / {tiers.length}
-                            {h.mock ? ' · sample' : ''}
+                            Hint {i + 1} / {hints.length}
                           </Eyebrow>
-                          <Text style={[styles.hintText, { color: open ? T.ink : T.mutedSoft }]}>
-                            {open ? h.text : 'Tap to reveal this hint — costs nothing.'}
-                          </Text>
+                          <Text style={[styles.hintText, { color: T.ink }]}>{text}</Text>
                         </View>
                       </View>
-                    </Touchable>
-                  );
-                })}
+                    </View>
+                  ))
+                )}
               </View>
             ) : null}
 
@@ -310,22 +312,15 @@ export const ProblemDetailScreen = (): JSX.Element => {
             />
           </>
         ) : (
-          <>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.footerTitle} numberOfLines={1}>
-                {d?.title}
-              </Text>
-              <Text style={styles.footerSub}>
-                {d?.languages?.[0]?.language ?? 'Code'} · earn points
-              </Text>
-            </View>
-            <PrimaryButton
-              label="Start coding"
-              leftIcon="code"
-              onPress={() => setShowDesktopNote(true)}
-              height={46}
-            />
-          </>
+          // GC_010 — the language + "· earn points" line was static/misleading, so it's
+          // dropped and "Start coding" fills the full footer width.
+          <PrimaryButton
+            label="Start coding"
+            leftIcon="code"
+            onPress={() => setShowDesktopNote(true)}
+            height={46}
+            style={{ flex: 1 }}
+          />
         )}
       </View>
 
@@ -416,7 +411,7 @@ const SubmissionRow = ({
         <Chip bg={m.bg} color={m.fg} mono>
           {m.label}
         </Chip>
-        <Text style={styles.subWhen}>{item.submission_timestamp}</Text>
+        <Text style={styles.subWhen}>{formatSubmissionDate(item.submission_timestamp)}</Text>
       </View>
       <View style={styles.subMetaRow}>
         <Text style={styles.subMeta}>{item.compiler_name}</Text>
@@ -436,10 +431,13 @@ const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: T.bg },
   titleRow: { fontFamily: FONTS.serif, fontSize: 23, color: T.ink },
   titleNum: { fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft },
-  tagRow: { flexDirection: 'row', gap: 7, alignItems: 'center', flexWrap: 'wrap' },
-  statsRow: { flexDirection: 'row', gap: 14, marginTop: 10, marginBottom: 14 },
-  statAcc: { fontSize: 11, fontFamily: FONTS.monoBold },
-  statPts: { fontSize: 11, fontFamily: FONTS.monoBold, color: TONE.ink },
+  tagRow: {
+    flexDirection: 'row',
+    gap: 7,
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    marginBottom: 14,
+  },
   solvedBanner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -500,8 +498,6 @@ const styles = StyleSheet.create({
     borderTopColor: T.line,
     backgroundColor: T.surface,
   },
-  footerTitle: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink },
-  footerSub: { fontSize: 10.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 2 },
   outlineFooterBtn: {
     flex: 1,
     height: 44,

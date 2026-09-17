@@ -215,8 +215,16 @@ export const SubHead = ({
 }): JSX.Element => (
   <View style={styles.subHead}>
     {Ic ? <Ic size={14} color={color} /> : null}
-    <Text style={styles.subLabel}>{label}</Text>
-    {eyebrow ? <Text style={styles.subEyebrow}>· {eyebrow}</Text> : null}
+    <Text style={styles.subLabel} numberOfLines={1}>
+      {label}
+    </Text>
+    {/* SGC-15/17: a long eyebrow ellipsizes on one line instead of spilling past the
+        card's right edge. */}
+    {eyebrow ? (
+      <Text style={styles.subEyebrow} numberOfLines={1}>
+        · {eyebrow}
+      </Text>
+    ) : null}
     {right ? <View style={{ marginLeft: 'auto' }}>{right}</View> : null}
   </View>
 );
@@ -277,12 +285,14 @@ export const GhostButton = ({
   onPress,
   tone,
   leadingIcon: Lead,
+  trailingIcon: Trail,
   height = 34,
 }: {
   label: string;
   onPress: () => void;
   tone: Tone;
   leadingIcon?: ComponentType<IconProps>;
+  trailingIcon?: ComponentType<IconProps>;
   height?: number;
 }): JSX.Element => (
   <Touchable
@@ -293,6 +303,7 @@ export const GhostButton = ({
     <View style={styles.row}>
       {Lead ? <Lead size={13} color={tone.ink} /> : null}
       <Text style={[styles.ghostLabel, { color: tone.ink }]}>{label}</Text>
+      {Trail ? <Trail size={13} color={tone.ink} /> : null}
     </View>
   </Touchable>
 );
@@ -309,6 +320,7 @@ const styles = StyleSheet.create({
     color: T.mutedSoft,
     textTransform: 'uppercase',
     letterSpacing: 0.4,
+    flexShrink: 1,
   },
   solid: { borderRadius: 9, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
   solidLabel: { fontFamily: FONTS.sansSemibold },
