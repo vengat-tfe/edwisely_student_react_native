@@ -87,7 +87,8 @@ const ROUTE: Record<string, string> = {
   // Interactive Teaching at its JoinSession (code/QR entry). There's no direct-to-lobby deep link:
   // the lobby/live screens need a validated session (LiveJoinParams from validateCode), so the
   // entered code — not the menu item — decides survey vs. class (via test_type).
-  // ('live-survey' / 'live-class' are intentionally NOT mapped → they show a "coming soon" toast.)
+  // ('live-class' is intentionally NOT mapped → it shows a "coming soon" toast. 'live-survey' is
+  // mapped above to the Live Survey module.)
   join: 'live-interactive-teaching',
   'live-interactive': 'live-interactive-teaching',
 };
