@@ -120,10 +120,14 @@ const SurveyWaiting = ({
   remainingSec,
   pauseLeft,
   autoPaced,
+  autoSubmitted,
+  isLast,
 }: {
   remainingSec: number | null;
   pauseLeft: number | null;
   autoPaced: boolean;
+  autoSubmitted: boolean;
+  isLast: boolean;
 }): JSX.Element => {
   // Auto-paced (pacing_mode 'auto-paced') advances on its own → label it; faculty-paced shows no tail.
   const paceTail = autoPaced ? ' · auto-paced' : '';
@@ -131,15 +135,19 @@ const SurveyWaiting = ({
     <View style={{ marginTop: 16 }}>
       <View style={styles.lockedChip}>
         <Icon.check size={14} color={ST.success} />
-        <Text style={styles.lockedChipText}>Answer locked in</Text>
+        {/* S_LI_002: say so when the timer submitted the response, vs a manual Submit. */}
+        <Text style={styles.lockedChipText}>
+          {autoSubmitted ? 'Response submitted automatically' : 'Answer locked in'}
+        </Text>
       </View>
       <View style={styles.waitCard}>
         <View style={styles.waitCardIcon}>
           <Icon.shield size={18} color={T.mutedSoft} />
         </View>
-        <Text style={styles.waitCardHead}>Your response is in</Text>
+        <Text style={styles.waitCardHead}>Results are hidden for this one</Text>
         <Text style={styles.waitCardSub}>
-          Your faculty will share the class results. Your answer was counted.
+          {autoSubmitted ? 'Your selected response was submitted when the timer ended. ' : ''}
+          Your faculty will share the responses with the class. Your answer was still counted.
         </Text>
       </View>
       <View style={styles.waitFooter}>
@@ -147,16 +155,61 @@ const SurveyWaiting = ({
         <Text style={styles.waitFooterText}>
           {remainingSec != null && remainingSec > 0
             ? `Question closes in ${mmss(remainingSec)}${paceTail}`
-            : pauseLeft != null && pauseLeft > 0
-              ? `Next question in ${mmss(pauseLeft)}${paceTail}`
-              : autoPaced
-                ? 'Loading the next question…'
-                : 'Waiting for your faculty to continue…'}
+            : // S_LI_007 / S_LI_009: the last question ends the poll next — match web's "Wrapping up".
+              isLast
+              ? 'Wrapping up…'
+              : pauseLeft != null && pauseLeft > 0
+                ? `Next question in ${mmss(pauseLeft)}${paceTail}`
+                : autoPaced
+                  ? 'Loading the next question…'
+                  : 'Waiting for your faculty to continue…'}
         </Text>
       </View>
     </View>
   );
 };
+
+/* ── Timed out with NO response — the "Time's up" locked state. Web never leaves the answerable
+   options (or the free-text box) on screen once the timer ends; it shows this status instead. So a
+   student whose timer ran out — or who joined after the question already expired (LI-MOB-004) —
+   sees "Time's up", not a dead, un-submittable input. ── */
+const SurveyTimedOut = ({
+  pauseLeft,
+  autoPaced,
+  isLast,
+}: {
+  pauseLeft: number | null;
+  autoPaced: boolean;
+  isLast: boolean;
+}): JSX.Element => (
+  <View style={{ marginTop: 16 }}>
+    <View style={[styles.revealChip, { backgroundColor: T.surfaceAlt, marginTop: 0 }]}>
+      <Icon.x size={14} color={T.mutedSoft} />
+      <Text style={[styles.revealChipText, { color: T.mutedSoft }]}>
+        Time’s up — no answer submitted
+      </Text>
+    </View>
+    <View style={styles.waitCard}>
+      <View style={styles.waitCardIcon}>
+        <Icon.shield size={18} color={T.mutedSoft} />
+      </View>
+      <Text style={styles.waitCardHead}>Time’s up for this question</Text>
+      <Text style={styles.waitCardSub}>Your faculty will share the class results.</Text>
+    </View>
+    <View style={styles.waitFooter}>
+      <PulseDot size={7} color={ORANGE.solid} />
+      <Text style={styles.waitFooterText}>
+        {isLast
+          ? 'Wrapping up…'
+          : pauseLeft != null && pauseLeft > 0
+            ? `Next question in ${mmss(pauseLeft)}`
+            : autoPaced
+              ? 'Loading the next question…'
+              : 'Waiting for your faculty to continue…'}
+      </Text>
+    </View>
+  </View>
+);
 
 /* ── Reveal (auto_result 1): the faculty published the answer → show correct/wrong. Same shape as
    the assessment reveal, adapted to the poll screen's tone. Only used for option questions. ── */
@@ -167,6 +220,7 @@ const PollReveal = ({
   pauseLeft,
   isLast,
   autoPaced,
+  timedOut,
   onImage,
 }: {
   options: LiveOption[];
@@ -175,13 +229,18 @@ const PollReveal = ({
   pauseLeft: number | null;
   isLast: boolean;
   autoPaced: boolean;
+  timedOut: boolean;
   onImage: (uri: string) => void;
 }): JSX.Element => {
   const answered = selectedId != null;
   const answeredCorrect = answered && options.find((o) => o.id === selectedId)?.is_answer === 1;
   const tone = !answered ? T.mutedSoft : answeredCorrect ? ST.success : ST.danger;
+  // LI-MOB-003: only say "Time's up" when the timer actually ran out; if the faculty moved on with
+  // time still pending (or it's untimed), show just "No answer submitted".
   const label = !answered
-    ? 'Time’s up — no answer submitted'
+    ? timedOut
+      ? 'Time’s up — no answer submitted'
+      : 'No answer submitted'
     : answeredCorrect
       ? 'Correct'
       : 'Wrong Answer';
@@ -398,6 +457,7 @@ export const SurveyScreen = (): JSX.Element => {
                 pauseLeft={live.pauseLeft}
                 isLast={isLast}
                 autoPaced={live.autoPaced}
+                timedOut={live.timedOut}
                 onImage={setViewer}
               />
             ) : live.isSubmitted ? (
@@ -406,6 +466,16 @@ export const SurveyScreen = (): JSX.Element => {
                 remainingSec={live.remainingSec}
                 pauseLeft={live.pauseLeft}
                 autoPaced={live.autoPaced}
+                autoSubmitted={live.autoSubmitted}
+                isLast={isLast}
+              />
+            ) : live.phase === 'timeout' ? (
+              /* Timed out with no response — show the "Time's up" state, NOT the options/free-text
+                 (web parity: the input never lingers past the timer). */
+              <SurveyTimedOut
+                pauseLeft={live.pauseLeft}
+                autoPaced={live.autoPaced}
+                isLast={isLast}
               />
             ) : hasOptions ? (
               <View style={{ gap: 8, marginTop: 14 }}>
@@ -415,7 +485,7 @@ export const SurveyScreen = (): JSX.Element => {
                     opt={opt}
                     index={i}
                     selected={live.selectedId === opt.id}
-                    disabled={live.phase === 'timeout'}
+                    disabled={false}
                     onPress={() => opt.id != null && live.select(opt.id)}
                     onImage={setViewer}
                   />
@@ -425,21 +495,12 @@ export const SurveyScreen = (): JSX.Element => {
               <TextInput
                 value={text}
                 onChangeText={setText}
-                editable={live.phase !== 'timeout'}
                 placeholder="Type your response…"
                 placeholderTextColor={T.mutedSoft}
                 multiline
                 style={styles.textInput}
               />
             )}
-
-            {live.phase === 'timeout' && !live.isSubmitted ? (
-              <Text style={styles.timeout}>
-                {live.pauseLeft != null && live.pauseLeft > 0
-                  ? `Time’s up · next question in ${mmss(live.pauseLeft)}`
-                  : 'Time’s up — waiting for the next question.'}
-              </Text>
-            ) : null}
           </KeyboardAwareScrollView>
 
           {!live.isSubmitted && !live.isReveal && live.phase !== 'timeout' ? (
@@ -525,13 +586,6 @@ const styles = StyleSheet.create({
     color: T.ink,
     textAlignVertical: 'top',
     backgroundColor: T.surface,
-  },
-  timeout: {
-    fontFamily: FONTS.sansSemibold,
-    fontSize: 13,
-    color: ORANGE.ink,
-    marginTop: 16,
-    textAlign: 'center',
   },
   // answered-waiting placeholder
   lockedChip: {

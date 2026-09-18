@@ -6,7 +6,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
-import { liveApi, docId, remainingSecFor, tsToMillis } from '../services/liveAssessmentApi';
+import { useNetwork } from '@core/hooks';
+
+import {
+  liveApi,
+  docId,
+  isAutoPaced,
+  remainingSecFor,
+  tsToMillis,
+} from '../services/liveAssessmentApi';
 import type {
   LiveMetaInfo,
   LiveOption,
@@ -42,6 +50,8 @@ export interface LiveState {
   autoResult: number; // 1 reveal correct/wrong · 0 attempted/unattempted
   isSubmitted: boolean;
   isReveal: boolean; // the correct answer is revealed (answer timer ended, auto_result 1)
+  timedOut: boolean; // this question's own answering timer reached 0 (vs closed early / untimed)
+  autoSubmitted: boolean; // the answer was locked in by the timer (not a manual Submit)
   revealMode: boolean; // per-question reveal is on (auto_result === 1)
   neverGraded: boolean; // "Never Graded" method (reveal_correct 'never') — answers/scores never shown
   autoPaced: boolean; // pacing_mode 'auto-paced' — questions advance automatically (copy: no "faculty")
@@ -67,6 +77,14 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [isReveal, setIsReveal] = useState(false);
+  // LI-MOB-003: did THIS question close because the student's OWN answering timer reached 0 (genuine
+  // "Time's up"), or was it closed with time still on the clock (the faculty moved on / an untimed
+  // question)? The no-answer reveal label reads this: timer ran out → "Time's up — no answer
+  // submitted"; timer still pending → just "No answer submitted".
+  const [timedOut, setTimedOut] = useState(false);
+  // S_LI_002: the answer was LOCKED IN automatically by the timer (a selected option the student
+  // never tapped Submit on), not by a manual Submit — so the runner can say so clearly.
+  const [autoSubmitted, setAutoSubmitted] = useState(false);
   const [chips, setChips] = useState<LiveState['chips']>(emptyChips());
   const [pauseLeft, setPauseLeft] = useState<number | null>(null);
   const [completed, setCompleted] = useState(false);
@@ -93,6 +111,7 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
   const qUnsubRef = useRef<(() => void) | null>(null);
   const endedRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const expiredRef = useRef(false); // guards the timer-expiry auto-submit to fire once per question
   // Device→server clock offset (ms), measured once on entry (LIT #2). All remaining-time math runs on
   // `Date.now() + offset` so devices with differing system clocks agree with the server.
   const clockOffsetRef = useRef(0);
@@ -186,14 +205,23 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
       revealPendingRef.current = null;
       startRef.current = Date.now();
       setLiveQ(q);
-      setRemainingSec(computeRemaining(q));
+      setAutoSubmitted(false);
+      expiredRef.current = false;
+      const r0 = computeRemaining(q);
+      setRemainingSec(r0);
+      // Fresh question → not timed-out yet, UNLESS it loads already-expired (joined after its time was
+      // up — then the timer IS the reason it's closed). null (untimed) / >0 (pending) → not timed out.
+      setTimedOut(r0 != null && r0 <= 0);
       // Per-question listener for live timelimit extensions.
       qUnsubRef.current?.();
       if (q.id != null) {
         qUnsubRef.current = liveApi.listenQuestion(id, q.id, (fresh) => {
           if (!fresh) return;
           setLiveQ((prev) => ({ ...prev, ...fresh }));
-          setRemainingSec(computeRemaining(fresh));
+          const rf = computeRemaining(fresh);
+          setRemainingSec(rf);
+          // A faculty time-extension can put seconds back on the clock → no longer timed out.
+          setTimedOut(rf != null && rf <= 0);
         });
         // Restore a prior answer (re-entry / rejoin) so an already-answered question isn't served
         // blank and can't be answered twice. (The lobby gate normally only lets an UNanswered
@@ -289,9 +317,10 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
   const timeoutRef = useRef(doTimeout);
   timeoutRef.current = doTimeout;
 
-  // ── Master listener: metadata/info drives everything ───────────────────────
-  useEffect(() => {
-    const unsub = liveApi.listenMeta(id, (data) => {
+  // ── Process ONE metadata/info snapshot → advance / reveal / completion. Extracted so the live
+  //    listener AND the reconnect re-read (below) drive the state machine through identical logic. ──
+  const processMeta = useCallback(
+    (data: LiveMetaInfo | null): void => {
       if (!data) return;
       setInfo(data);
       curIdxRef.current = data.current_question ?? 0;
@@ -355,10 +384,37 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
         }
       }
       void refreshChips(idx);
-    });
+    },
+    [loadQuestion, refreshChips, input.testId],
+  );
+  // Called from the (stable, [id]-only) listener + reconnect effects via a ref, so neither
+  // re-subscribes when processMeta's identity changes.
+  const processMetaRef = useRef(processMeta);
+  processMetaRef.current = processMeta;
+
+  // ── Master listener: metadata/info drives everything ───────────────────────
+  useEffect(() => {
+    const unsub = liveApi.listenMeta(id, (data) => processMetaRef.current(data));
     return () => unsub();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
+
+  // ── Re-sync on network reconnect (LI-MOB-002) ───────────────────────────────
+  // While offline the Firestore metadata stream goes IDLE and only wakes on the next WRITE — so a
+  // student who reconnects mid-question used to advance only when their own timer-end write woke the
+  // stream (i.e. "after completing the present question time"). On every offline→online transition,
+  // force a one-shot metadata READ: it wakes the stream AND returns the faculty's current question,
+  // driving the same advance/reveal logic immediately so the student catches up right away.
+  const { isConnected } = useNetwork();
+  const wasConnectedRef = useRef(isConnected);
+  useEffect(() => {
+    const was = wasConnectedRef.current;
+    wasConnectedRef.current = isConnected;
+    if (!isConnected || was || completed) return; // act only on a real reconnect, and not post-end
+    void liveApi
+      .readMeta(id)
+      .then((data) => processMetaRef.current(data))
+      .catch(() => undefined);
+  }, [isConnected, id, completed]);
 
   // ── Catch-up (mid-session entry race) ──────────────────────────────────────
   // On a rejoin / already-started join the FIRST metadata snapshot can arrive before the async
@@ -391,25 +447,12 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
   useEffect(() => {
     if (timerRef.current) clearInterval(timerRef.current);
     if (remainingSec == null || remainingSec <= 0 || isReveal || completed) return undefined;
+    // PURE tick — only decrement. The at-zero side effect (auto-submit) lives in its own effect
+    // below, NOT inside this updater: a setState updater must be pure, and reading selectedRef from
+    // inside it missed a selection tapped in the final second (setSelectedId hadn't committed yet),
+    // which is the intermittent "answer not auto-submitted" (S_LI_002).
     timerRef.current = setInterval(() => {
-      setRemainingSec((s) => {
-        if (s == null) return s;
-        if (s <= 1) {
-          if (timerRef.current) clearInterval(timerRef.current);
-          if (!submittedRef.current) {
-            if (selectedRef.current != null) {
-              // Picked an option → LOCK it (submit + "Answer locked in" placeholder).
-              submitRef.current(true);
-            } else {
-              // Nothing picked → RECORD the timeout on the backend (empty answer) but keep the
-              // question on screen in its blocked state (no "Answer locked in").
-              timeoutRef.current();
-            }
-          }
-          return 0;
-        }
-        return s - 1;
-      });
+      setRemainingSec((s) => (s == null ? s : Math.max(0, s - 1)));
     }, 1000);
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
@@ -421,6 +464,33 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     // the interval on every per-second tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveQ?.id, isReveal, completed, remainingSec === 0]);
+
+  // ── Timer-expiry auto-submit (S_LI_002) ─────────────────────────────────────
+  // Runs as its OWN effect the moment remainingSec reaches 0 — i.e. AFTER the render that set it to
+  // 0 has committed, so a selection tapped in the last second is already in selectedRef and gets
+  // LOCKED IN (previously it was read too early and recorded as an empty timeout, so the answer
+  // "sometimes" didn't submit). Guarded by expiredRef so it fires exactly once per question; a
+  // faculty extension pushes remainingSec back above 0 and re-arms the guard.
+  useEffect(() => {
+    if (remainingSec == null || remainingSec > 0) {
+      if (remainingSec != null && remainingSec > 0) expiredRef.current = false; // re-armed by an extension
+      return;
+    }
+    if (isReveal || completed || expiredRef.current) return;
+    expiredRef.current = true;
+    setTimedOut(true); // the student's OWN answering timer genuinely ran out (LI-MOB-003)
+    if (submittedRef.current) return; // already locked (manual submit) — nothing to auto-submit
+    if (selectedRef.current != null) {
+      // A picked option → LOCK it in automatically, and flag it so the runner can say the answer
+      // was auto-submitted (not manually) — the clear indication S_LI_002 asks for.
+      setAutoSubmitted(true);
+      submitRef.current(true);
+    } else {
+      // Nothing picked → RECORD the empty timeout on the backend but keep the question on screen in
+      // its blocked "Time's up" state (no "Answer locked in").
+      timeoutRef.current();
+    }
+  }, [remainingSec, isReveal, completed]);
 
   // ── Deferred reveal ─────────────────────────────────────────────────────────
   // The faculty published this question's answer while the student's timer was still running, so
@@ -529,10 +599,11 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
   // distinct from "reveal at end" (auto_result 0 but reveal_correct 'on-end'), so the answered-
   // waiting card must not promise a reveal that never comes.
   const neverGraded = input.revealCorrect.trim().toLowerCase() === 'never';
-  // "Auto-Paced" (pacing_mode === 'auto-paced'): questions advance automatically (no human faculty
-  // click), so the between-questions copy must not say "waiting for your faculty". Advancement is
-  // still Firestore-driven — this only swaps the wording.
-  const autoPaced = input.pacingMode.trim().toLowerCase() === 'auto-paced';
+  // Auto-advancing pace (auto-paced / auto-pilot / …): questions advance automatically (no human
+  // faculty click), so the between-questions copy must not say "waiting for your faculty" (LI-MOB-009).
+  // Matched loosely via isAutoPaced so any 'auto…' pacing_mode value counts. Advancement is still
+  // Firestore-driven — this only swaps the wording.
+  const autoPaced = isAutoPaced(input.pacingMode);
 
   const state: LiveState = {
     phase,
@@ -546,6 +617,8 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     autoResult,
     isSubmitted,
     isReveal,
+    timedOut,
+    autoSubmitted,
     revealMode,
     neverGraded,
     autoPaced,

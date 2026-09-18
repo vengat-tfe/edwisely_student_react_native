@@ -68,6 +68,14 @@ export const remainingSecFor = (
   return Math.max(0, q.timelimit - passed);
 };
 
+/** True for any AUTO-advancing pace — 'auto-paced', 'auto-pilot', 'autopilot', 'auto pilot', … In
+ *  these the questions advance on their OWN (no faculty tap), so the between-questions copy must say
+ *  so, NOT "waiting for your faculty" (LI-MOB-009). Matched loosely on the substring "auto" so a
+ *  hyphen/spelling variant of whatever the backend sends in `pacing_mode` still counts; 'faculty-paced'
+ *  has no "auto", so it is never a false positive. */
+export const isAutoPaced = (pacingMode: string | null | undefined): boolean =>
+  !!pacingMode && pacingMode.toLowerCase().includes('auto');
+
 /** Lobby gate: given the faculty metadata, the ordered bank, and whether THIS student has an
  *  answer doc for the current question, decide whether to drop into the live runner or keep
  *  waiting on the lobby (with a reason for the wait copy).
@@ -75,7 +83,7 @@ export const remainingSecFor = (
  *  - not started (current_question 0)            → wait 'start'
  *  - unanswered & time remaining                 → enter (answer it live)
  *  - answered (published OR not)                  → enter (locked-in answer, then reveal on publish)
- *  - unanswered & timed out (missed it)          → wait 'timeout' */
+ *  - unanswered & timed out (missed it)          → enter (question shown in its "Time's up" state) */
 export type LiveEntryGate =
   | { enter: true }
   | { enter: false; reason: 'start' | 'answered' | 'timeout' };
@@ -90,17 +98,18 @@ export const decideEntry = (
   if (n <= 0) return { enter: false, reason: 'start' };
   const q = bank[n - 1];
   if (!q) return { enter: false, reason: 'start' }; // bank not ready / index out of range
-  const running = (() => {
-    const r = remainingSecFor(q);
-    return r == null || r > 0;
-  })();
   // A student who ALREADY answered the current question enters the runner — which shows their
   // locked-in answer and reveals the correct one when the faculty publishes / moves on. Previously
   // an answered-but-not-yet-published student was parked on the lobby ('answered' wait), so on a
   // rejoin they were stuck on the waiting screen and never saw the question or the follow-up reveal
   // (LIT-S-002). Web enters the runner here, so mobile now matches.
   if (answered) return { enter: true };
-  return running ? { enter: true } : { enter: false, reason: 'timeout' };
+  // An UNanswered question enters the runner whether its timer is still running (answer it live) or
+  // has already expired. On expiry the runner renders the question in its blocked "Time's up" state
+  // — web parity: a student who joins AFTER a question's time is up still sees that question with the
+  // "Time's up" status, instead of being parked on the lobby with a neutral "waiting" message
+  // (LI-MOB-004). The faculty's next advance/reveal drives the runner on from there.
+  return { enter: true };
 };
 
 // ── Dev-only Firestore trace ──────────────────────────────────────────────────
@@ -237,6 +246,23 @@ export const liveApi = {
       );
       cb(info);
     }),
+
+  /** One-shot read of the faculty control doc. Used to force a fresh sync on network reconnect —
+   *  while offline the Firestore metadata stream goes idle and only wakes on the next WRITE, so a
+   *  student who reconnected mid-question wouldn't advance until their own timer-end write woke it
+   *  (LI-MOB-002). A read on reconnect wakes the stream AND returns the faculty's current question. */
+  readMeta: (id: string): Promise<LiveMetaInfo | null> => {
+    const p = firebase.firestore.getDoc<LiveMetaInfo>(metaPath(id));
+    void p.then((info) =>
+      fsLog(
+        `metadata/info (read) ← ${id}`,
+        info == null
+          ? '(no doc)'
+          : { current_question: info.current_question, status: info.status },
+      ),
+    );
+    return p;
+  },
 
   /** Per-question listener (live timelimit extensions). Returns an unsubscribe. */
   listenQuestion: (

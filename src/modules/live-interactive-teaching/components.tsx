@@ -641,7 +641,7 @@ export const JoinPanel = ({
         />
       </View>
       <Text style={styles.codeHint}>
-        Codes look like <Text style={{ fontFamily: FONTS.mono }}>xxxx0000</Text>
+        Codes are 8 digits, like <Text style={{ fontFamily: FONTS.mono }}>48291735</Text>
       </Text>
 
       <PrimaryButton
