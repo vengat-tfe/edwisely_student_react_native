@@ -7,7 +7,7 @@
 // (button disabled until it ends); everything else → "Alert" popup with the server
 // message. The hero has NO back button (shifted up); name/logo/domain from the brand.
 import { useRef, useState } from 'react';
-import { Keyboard, StyleSheet, Text, type TextInput, View } from 'react-native';
+import { Keyboard, Platform, StyleSheet, Text, type TextInput, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -522,6 +522,9 @@ export const LoginScreen = (): JSX.Element => {
                         onChangeText={setRoll}
                         editable={!locked}
                         autoCapitalize="characters"
+                        // Android: pair with the password field's autoComplete so autofill
+                        // treats these as one login (username + password). iOS unchanged.
+                        autoComplete={Platform.OS === 'android' ? 'username' : undefined}
                         placeholder="e.g. 21CSE042"
                         returnKeyType="next"
                         blurOnSubmit={false}

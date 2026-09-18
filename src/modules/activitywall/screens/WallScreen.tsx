@@ -148,34 +148,53 @@ export function WallScreen(): JSX.Element {
   // Ordering. getActivityWall returns no meaningful order (it sent an activity that ended 4 days
   // ago above one that ended today) and the request carries no sort param, so the wall orders
   // what it has — by what the student can DO with it, then by date within each group:
-  //   0. still open (upcoming / ongoing) — Start / Resume / Join. Soonest deadline first, because
-  //      this is the only group with a deadline left to miss.
-  //   1. results available ("View Results") — most recently ended first.
-  //   2. everything else (awaiting results, missed, no CTA) — most recently ended first.
+  //   0. live now and NOT yet submitted — Start / Resume / Join. Most recently STARTED first.
+  //   1. upcoming — soonest start first (what's next).
+  //   2. results available ("View Results") — most recently ended first.
+  //   3. everything else (already submitted, awaiting results, missed, no CTA) — most recently
+  //      ended first.
   // Undated activities keep server order at the bottom of their group rather than jumping around.
+  //
+  // Activity Wall issue #1 (QA 2026-09-03): "the latest activity should be displayed first".
+  // Group 0 used to be every upcoming/ongoing activity ordered by SOONEST DEADLINE, and it went by
+  // the activity's own status alone — so something the student had ALREADY SUBMITTED still sat in
+  // the top group, and because it started earlier its deadline was earlier, so it was listed above
+  // an activity that had just started. Now a submitted activity drops to group 3 (nothing left to
+  // do), live activities show newest first, and upcoming ones get their own group so a future start
+  // can't outrank something live now. Trade-off, accepted: among live activities, one that started
+  // earlier and closes soon is no longer pinned to the very top.
   //
   // ⚠️ This can only order the pages ALREADY FETCHED (PAGE_SIZE at a time). If the server's own
   // order is arbitrary, a later page can hold an item that belongs higher up, so the list
   // re-orders as it pages in. The durable fix is an `order_by` on getActivityWall.
   const items = useMemo(() => {
     const all = query.data?.pages.flatMap((p) => p.items) ?? [];
-    const open = (a: FacultyItem): boolean => a.status === 'upcoming' || a.status === 'ongoing';
-    const rank = (a: FacultyItem): 0 | 1 | 2 =>
-      open(a) ? 0 : a.buttonPhase === 'view_results' ? 1 : 2;
-    // The moment that matters: when an open activity closes, or when a finished one ended.
-    const at = (a: FacultyItem): number | null => parseMs(a.end) ?? parseMs(a.start);
+    const rank = (a: FacultyItem): 0 | 1 | 2 | 3 =>
+      a.status === 'ongoing' && !a.submitted
+        ? 0
+        : a.status === 'upcoming'
+          ? 1
+          : a.buttonPhase === 'view_results'
+            ? 2
+            : 3;
+    // The date each group sorts on, and its direction:
+    //   0 → start, newest first · 1 → start, soonest first · 2/3 → end, most recent first.
+    const at = (a: FacultyItem, r: number): number | null =>
+      r === 0 || r === 1
+        ? (parseMs(a.start) ?? parseMs(a.end))
+        : (parseMs(a.end) ?? parseMs(a.start));
     return all
       .map((a, i) => ({ a, i })) // index keeps the sort stable for equal/absent dates
       .sort((x, y) => {
         const rx = rank(x.a);
         const ry = rank(y.a);
         if (rx !== ry) return rx - ry;
-        const tx = at(x.a);
-        const ty = at(y.a);
+        const tx = at(x.a, rx);
+        const ty = at(y.a, ry);
         if (tx == null || ty == null)
           return tx == null && ty == null ? x.i - y.i : tx == null ? 1 : -1;
-        // Open activities count UP to their deadline; finished ones count back from it.
-        return rx === 0 ? tx - ty : ty - tx;
+        // Upcoming counts UP to its start; every other group lists the most recent first.
+        return rx === 1 ? tx - ty : ty - tx;
       })
       .map((e) => e.a);
   }, [query.data]);
