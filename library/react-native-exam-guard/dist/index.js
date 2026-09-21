@@ -326,7 +326,7 @@ var AppMonitorGuard = class {
       if (!(ExamGuardNative == null ? void 0 : ExamGuardNative.getForegroundApp)) return;
       try {
         const packageName = await ExamGuardNative.getForegroundApp();
-        if (!packageName || packageName === "com.your.examapp") return;
+        if (!packageName) return;
         const allBlockedApps = [
           ...AI_APP_IDENTIFIERS.android,
           ...(_a = this.config.blockedApps) != null ? _a : []
@@ -341,7 +341,7 @@ var AppMonitorGuard = class {
             { packageName },
             "critical"
           );
-        } else if (packageName !== "com.your.examapp") {
+        } else {
           violationBus.emit(
             "SUSPICIOUS_APP_FOREGROUND",
             `Suspicious app detected: ${packageName}`,

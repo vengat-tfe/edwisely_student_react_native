@@ -153,7 +153,12 @@ public class ExamGuardModule extends ReactContextBaseJavaModule {
                     }
                     if (!runningTask.isEmpty()) {
                         UsageStats topApp = runningTask.get(runningTask.lastKey());
-                        promise.resolve(topApp != null ? topApp.getPackageName() : null);
+                        String pkg = topApp != null ? topApp.getPackageName() : null;
+                        // Own app in the foreground is not suspicious — resolve null so callers
+                        // (AppMonitorGuard) never flag the exam app itself. Brand-agnostic: uses
+                        // the actual installed package for whatever brand this is built as, so no
+                        // hardcoded/placeholder package name is needed on the JS side.
+                        promise.resolve(pkg != null && pkg.equals(reactContext.getPackageName()) ? null : pkg);
                         return;
                     }
                 }
@@ -177,7 +182,9 @@ public class ExamGuardModule extends ReactContextBaseJavaModule {
         if (am == null) return null;
         List<ActivityManager.RunningTaskInfo> tasks = am.getRunningTasks(1);
         if (!tasks.isEmpty() && tasks.get(0).topActivity != null) {
-            return tasks.get(0).topActivity.getPackageName();
+            String pkg = tasks.get(0).topActivity.getPackageName();
+            // Same own-app filter as the UsageStats path — never report the exam app itself.
+            return pkg.equals(reactContext.getPackageName()) ? null : pkg;
         }
         return null;
     }
