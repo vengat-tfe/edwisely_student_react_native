@@ -85,6 +85,11 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
   // S_LI_002: the answer was LOCKED IN automatically by the timer (a selected option the student
   // never tapped Submit on), not by a manual Submit — so the runner can say so clearly.
   const [autoSubmitted, setAutoSubmitted] = useState(false);
+  // True while the prior-answer restore (readAnswer) for the freshly-loaded question is in flight.
+  // The timer-expiry effect WAITS on this: when a student rejoins a question whose time is already up,
+  // the effect would otherwise fire before the async restore and record an EMPTY timeout — overwriting
+  // the answer they really submitted, so it wrongly showed "Time's up — no answer submitted".
+  const [restorePending, setRestorePending] = useState(false);
   const [chips, setChips] = useState<LiveState['chips']>(emptyChips());
   const [pauseLeft, setPauseLeft] = useState<number | null>(null);
   const [completed, setCompleted] = useState(false);
@@ -207,6 +212,10 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
       setLiveQ(q);
       setAutoSubmitted(false);
       expiredRef.current = false;
+      // Gate the timer-expiry effect until we've checked for a prior answer (below) — otherwise a
+      // rejoin to an already-expired question races the restore and records an empty timeout over the
+      // real answer. No id → nothing to restore, so no gate.
+      setRestorePending(q.id != null);
       const r0 = computeRemaining(q);
       setRemainingSec(r0);
       // Fresh question → not timed-out yet, UNLESS it loads already-expired (joined after its time was
@@ -250,7 +259,10 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
               }
             }
           })
-          .catch(() => undefined);
+          .catch(() => undefined)
+          .finally(() => setRestorePending(false)); // restore checked → the expiry effect may proceed
+      } else {
+        setRestorePending(false);
       }
     },
     [id, uid, computeRemaining],
@@ -476,6 +488,11 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
       if (remainingSec != null && remainingSec > 0) expiredRef.current = false; // re-armed by an extension
       return;
     }
+    // Rejoin fix: if a prior-answer restore is still in flight, WAIT — deciding submit/timeout now
+    // would race it and record an empty timeout over the answer the student really submitted. The
+    // restore's completion re-runs this effect (restorePending is a dep). loadQuestion already set
+    // `timedOut` for an already-expired load, so the "Time's up" chip still shows meanwhile.
+    if (restorePending) return;
     if (isReveal || completed || expiredRef.current) return;
     expiredRef.current = true;
     setTimedOut(true); // the student's OWN answering timer genuinely ran out (LI-MOB-003)
@@ -490,7 +507,7 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
       // its blocked "Time's up" state (no "Answer locked in").
       timeoutRef.current();
     }
-  }, [remainingSec, isReveal, completed]);
+  }, [remainingSec, isReveal, completed, restorePending]);
 
   // ── Deferred reveal ─────────────────────────────────────────────────────────
   // The faculty published this question's answer while the student's timer was still running, so

@@ -313,6 +313,14 @@ export const SurveyScreen = (): JSX.Element => {
 
   const [viewer, setViewer] = useState<string | null>(null);
   const [text, setText] = useState('');
+
+  // Close any open full-screen image preview on ANY state change of the live question (advance,
+  // reveal, timeout, submit, completion) — not just the next question — so the student is never left
+  // on a stale image while the question underneath has moved on. `live.phase` covers
+  // getready/live/timeout/reveal/completed; isSubmitted covers the answered-while-live case.
+  useEffect(() => {
+    setViewer(null);
+  }, [live.question?.id, live.phase, live.isSubmitted]);
   const leavingRef = useRef(false); // set when WE navigate away (goHome) so beforeRemove allows it
   const confirmingRef = useRef(false); // a leave confirm is already open
 
