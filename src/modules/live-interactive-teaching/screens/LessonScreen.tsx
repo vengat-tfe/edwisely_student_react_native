@@ -14,6 +14,7 @@ import { useKeepScreenAwake, useNetwork } from '@core/hooks';
 import { ensureOnline, showConfirm } from '@core/utils';
 
 import {
+  ClockErrorBlock,
   GradientFill,
   LiveProgressBar,
   PageHeader,
@@ -639,7 +640,10 @@ export const LessonScreen = (): JSX.Element => {
         tone={tone}
       />
 
-      {live.phase === 'getready' ? (
+      {live.clockError ? (
+        /* Device date moved to the PAST mid-assessment → block answering until it's fixed. */
+        <ClockErrorBlock onRetry={live.recheckClock} tone={tone} />
+      ) : live.phase === 'getready' ? (
         /* Get-ready lead-in before the question starts (faculty publishes ques_published_time ~10s
            ahead). Big countdown = ques_published_time − now; flips to the live question at 0. */
         <View style={styles.getReadyBox}>
