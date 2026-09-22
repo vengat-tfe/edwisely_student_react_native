@@ -17,6 +17,7 @@ import type {
   CourseAnalytics,
   CourseListItem,
   CourseOverview,
+  PPTDeck,
   PracticeTestsInfo,
   StudyContent,
   SubjectRef,
@@ -39,6 +40,8 @@ export const courseKeys = {
       ? ([...courseKeys.all, 'study', csmId, sectionId] as const)
       : ([...courseKeys.all, 'study', csmId, sectionId, accounts] as const),
   unit: (csmId: number, unitId: number) => [...courseKeys.all, 'unit', csmId, unitId] as const,
+  deck: (deckId: number, sectionId: number) =>
+    [...courseKeys.all, 'deck', deckId, sectionId] as const,
   practice: (csmId: number) => [...courseKeys.all, 'practice', csmId] as const,
   // 'paged' tags the infinite-query cache entry — it MUST differ from any old plain-query
   // entry under the same csmId/semesterId (a stale cached WallPageResult has no `.pages`,
@@ -81,6 +84,23 @@ export const useStudyContent = (
     queryKey: courseKeys.study(ref.csmId, ref.sectionId, ref.accountIds.join(',')),
     queryFn: () => courseApi.getStudyContent(ref),
     enabled: Boolean(ref.csmId) && ref.accountIds.length > 0 && active,
+    // Simulation urls are presigned for ~24 h, so a cached payload must never be the one
+    // a simulation opens from — refetch every time the Study tab mounts.
+    refetchOnMount: 'always',
+  });
+
+// GET /getPPTDeck — one shared deck's slides (null deckId → idle).
+export const usePPTDeck = (
+  deckId: number | null,
+  sectionId: number,
+): UseQueryResult<PPTDeck, Error> =>
+  useQuery({
+    queryKey: courseKeys.deck(deckId ?? -1, sectionId),
+    queryFn: () => courseApi.getPPTDeck(deckId as number, sectionId),
+    enabled: deckId != null,
+    // Access is re-derived server-side per call; never show a deck from an old cache.
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
 
 // GET /getUnitStudyContent — lazy per unit (null unitId → idle). The Study tab mounts

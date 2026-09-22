@@ -109,7 +109,8 @@ export const MaterialViewer = ({
   const isImage = IMAGE_EXTS.includes(ext);
   const isPdf = ext === 'pdf';
   const isVideo = VIDEO_EXTS.includes(ext) || ext.includes('video');
-  const url = m.file_url;
+  // Deck rows (file_url null) open PPTDeckViewer instead, so this is always a real file.
+  const url = m.file_url ?? '';
   // SGC-14: a material whose "file" isn't a real, previewable file (no known file
   // extension) is a LINK (a website / YouTube channel) — redirect instead of showing a
   // broken doc-preview / download. Backend stores these without an http:// prefix and

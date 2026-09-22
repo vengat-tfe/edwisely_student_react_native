@@ -14,6 +14,7 @@ import type {
   CourseAnalytics,
   CourseListItem,
   CourseOverview,
+  PPTDeck,
   PracticeTestsInfo,
   StudyContent,
   SubjectRef,
@@ -107,10 +108,21 @@ export const courseApi = {
       })
       .then((res) => res.data),
 
-  // GET /getStudyContent → units → topics → cards/simulations + materials.
+  // GET /getStudyContentV2 → units + materials (incl. shared PPT decks) + course-level
+  // simulations. A superset of V1 with the same params; web sends the same
+  // college_account_id list, so the multi-faculty unit materials keep working.
   getStudyContent: (ref: SubjectRef): Promise<StudyContent> =>
     coursePage
-      .get<ApiEnvelope<StudyContent>>('/getStudyContent', { params: subjectParams(ref) })
+      .get<ApiEnvelope<StudyContent>>('/getStudyContentV2', { params: subjectParams(ref) })
+      .then((res) => res.data),
+
+  // GET /getPPTDeck → one shared deck's slides. Access is re-checked server-side on every
+  // call (404 "Presentation not found." when it isn't shared with this student).
+  getPPTDeck: (deckId: number, sectionId?: number): Promise<PPTDeck> =>
+    coursePage
+      .get<ApiEnvelope<PPTDeck>>('/getPPTDeck', {
+        params: sectionId ? { deck_id: deckId, section_id: sectionId } : { deck_id: deckId },
+      })
       .then((res) => res.data),
 
   // GET /getPracticeTestsInfo → in-progress / completed practice tests (csm only).

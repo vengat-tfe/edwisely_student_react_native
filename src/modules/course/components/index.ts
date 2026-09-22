@@ -20,3 +20,5 @@ export { CourseDetailSkeleton } from './CourseDetailSkeleton';
 export { CoursesListSkeleton } from './CoursesListSkeleton';
 export { PracticeTrendChart } from './PracticeTrendChart';
 export { PracticePlayer } from './PracticePlayer';
+export { PPTDeckViewer } from './PPTDeckViewer';
+export { SimulationViewer } from './SimulationViewer';
