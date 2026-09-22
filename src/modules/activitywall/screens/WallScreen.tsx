@@ -14,7 +14,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { type RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -40,11 +40,16 @@ import {
   type FeatureOpt,
   type SubjectCount,
 } from '../services/activityWallApi';
-import type { FacultyItem, WallTab } from '../types';
+import type { ActivitywallStackParamList, FacultyItem, WallTab } from '../types';
 import { FONTS, inkOn, PRIMARY, T } from '../theme';
 import { WallSkeleton } from './WallSkeleton';
 
 const PAGE_SIZE = 20;
+// Push-notification focus: how many wall pages to load looking for the pushed card before giving
+// up and just staying on the wall (the server order isn't meaningful, so it may not be on page 1).
+const FOCUS_MAX_PAGES = 5;
+// Pause after scrolling to the focused card so the student sees which one opens.
+const FOCUS_TAP_DELAY_MS = 450;
 const ALL_TYPES = 'All types';
 
 // Parse the wall's "YYYY-MM-DD HH:MM:SS" (local, no timezone) start into epoch ms. Used only to
@@ -523,6 +528,71 @@ export function WallScreen(): JSX.Element {
     if (query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage();
   };
 
+  // ── Push-notification focus ───────────────────────────────────────────────────────────────────
+  // A tapped activity push that has no direct screen lands here with `focus` → reset to the full
+  // (unfiltered) list, find that card (loading up to FOCUS_MAX_PAGES), scroll to it and TAP it
+  // programmatically — so the card's own logic runs (case study selection screen, announcement
+  // popup + mark-read, "not available yet" toast, …). Not found → just stay on the wall.
+  const route = useRoute<RouteProp<ActivitywallStackParamList, 'ActivitywallHome'>>();
+  const focus = route.params?.focus;
+  const listRef = useRef<FlatList<FacultyItem>>(null);
+  const focusTapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (focusTapTimer.current) clearTimeout(focusTapTimer.current);
+    },
+    [],
+  );
+
+  // New focus → clear every filter so the search covers the whole current-semester list.
+  useEffect(() => {
+    if (!focus) return;
+    setTab('all');
+    setCourseSel('all');
+    setTypeSel('all');
+    setSearch('');
+    setDebounced('');
+    if (currentSem > 0) setSemId(currentSem);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus]);
+
+  const focusReady =
+    !!focus &&
+    tab === 'all' &&
+    courseSel === 'all' &&
+    typeSel === 'all' &&
+    !debounced &&
+    semId != null &&
+    semId === currentSem;
+  useEffect(() => {
+    if (!focus || !focusReady) return;
+    // Wait for FRESH page(s) — a cached page could carry a stale button_phase for the auto-tap.
+    if (query.isPending || query.isFetching) return;
+    const idx = items.findIndex(
+      (a) => a.featureId === focus.featureId && a.activityId === focus.activityId,
+    );
+    if (idx < 0) {
+      const loadedPages = query.data?.pages.length ?? 0;
+      if (query.hasNextPage && loadedPages < FOCUS_MAX_PAGES) {
+        void query.fetchNextPage();
+        return;
+      }
+    }
+    // Consume the focus (found or not) so a refocus / refetch doesn't re-trigger it.
+    (navigation as unknown as { setParams: (p: object) => void }).setParams({ focus: undefined });
+    const item = items[idx];
+    if (!item) return; // not found → just stay on the wall
+    listRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.3 });
+    if (focusTapTimer.current) clearTimeout(focusTapTimer.current);
+    // Timer lives in a ref (not the effect cleanup): consuming the focus above re-runs this effect.
+    focusTapTimer.current = setTimeout(() => {
+      focusTapTimer.current = null;
+      if (item.featureId === 26) markRead(item);
+      else onAction(item);
+    }, FOCUS_TAP_DELAY_MS);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus, focusReady, items, query.isPending, query.isFetching, query.hasNextPage]);
+
   return (
     <View style={styles.root}>
       <View style={styles.headerSafe}>
@@ -664,8 +734,26 @@ export function WallScreen(): JSX.Element {
           // Remount per tab so switching tabs resets the scroll to the top (a cached tab
           // otherwise keeps the previous tab's scroll position).
           key={tab}
+          ref={listRef}
           data={items}
           keyExtractor={(a) => a.id}
+          // Rows vary in height, so scrollToIndex (push focus) can target an unmeasured row: jump
+          // near it by the average height, then retry once it's laid out.
+          onScrollToIndexFailed={(info) => {
+            listRef.current?.scrollToOffset({
+              offset: info.averageItemLength * info.index,
+              animated: false,
+            });
+            setTimeout(
+              () =>
+                listRef.current?.scrollToIndex({
+                  index: info.index,
+                  animated: true,
+                  viewPosition: 0.3,
+                }),
+              200,
+            );
+          }}
           renderItem={({ item }) => (
             <FacultyActivity
               a={item.isRead || read.has(item.activityId) ? { ...item, isRead: true } : item}
