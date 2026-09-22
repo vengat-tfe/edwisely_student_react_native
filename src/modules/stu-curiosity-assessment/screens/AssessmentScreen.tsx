@@ -62,6 +62,39 @@ type Route = RouteProp<StuCuriosityAssessmentStackParamList, 'Assessment'>;
  *  two end the attempt. */
 const ASSESSMENT_OVER_409 = /clos(ed|ing)|already submitted/i;
 
+/** One wording for every "removed by faculty" exit — realtime broadcast, a 403 from grading, a
+ *  403 from submit, or the foreground re-check — so the student always learns WHY they were sent
+ *  back (QA: they were bounced to Activity Wall with only a generic "not assigned" line). */
+const REMOVED_MESSAGE = 'Your faculty removed you from this assessment.';
+
+/** Tap-to-start hints on the empty Questions state: each chip seeds the composer with a starter
+ *  for that kind of question (mechanism / comparison / defense — the "strong ones" the copy names). */
+const HINT_STARTERS: readonly { word: string; starter: string }[] = [
+  { word: 'mechanism', starter: 'What is the mechanism by which ' },
+  { word: 'comparison', starter: 'How does this compare with ' },
+  { word: 'defense', starter: 'How could this be defended against ' },
+];
+
+/** `exam.student_removed`'s `student_ids`, normalised to numbers. The faculty app posts it as a
+ *  JSON STRING (`"[123]"`) to removeStudentFromOngoingTest, and the broadcast may echo it back
+ *  as-is, as a number array, or as string ids. A bare `.includes()` on the raw value silently
+ *  misbehaved: on a string it's a SUBSTRING test (123 matched "[1234]"), on string ids it never
+ *  matched a numeric user_id. `null` = no list = broadcast to everyone. */
+const parseStudentIds = (raw: unknown): number[] | null => {
+  let v: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      v = JSON.parse(raw);
+    } catch {
+      v = raw.split(',');
+    }
+  }
+  if (typeof v === 'number') v = [v];
+  if (!Array.isArray(v)) return null;
+  const ids = v.map(Number).filter((n) => Number.isFinite(n));
+  return ids.length > 0 ? ids : null;
+};
+
 const fmtClock = (totalSec: number): string =>
   `${String(Math.floor(totalSec / 60)).padStart(2, '0')}:${String(totalSec % 60).padStart(2, '0')}`;
 
@@ -121,6 +154,7 @@ export const AssessmentScreen = (): JSX.Element => {
   const finishedRef = useRef(false);
   const timeWarnedRef = useRef(false);
   const scrollRef = useRef<ScrollView>(null);
+  const inputRef = useRef<TextInput>(null);
   const initialSecRef = useRef<number | null>(null);
   const cardsInitRef = useRef(false);
   const redirectedRef = useRef(false);
@@ -173,7 +207,7 @@ export const AssessmentScreen = (): JSX.Element => {
   }, [asked.length]);
 
   // ── Removed by faculty mid-attempt ───────────────────────────────────────
-  // Leave the attempt immediately with the server's own wording. Deliberately does NOT
+  // Leave the attempt immediately and say why (REMOVED_MESSAGE). Deliberately does NOT
   // submit: the student is no longer assigned, so submitCuriosity would just 403 again.
   // `finishedRef` is set so the countdown's auto-submit can't fire on the way out.
   const removedRef = useRef(false);
@@ -248,14 +282,10 @@ export const AssessmentScreen = (): JSX.Element => {
           // assigned to this assessment." over a screen that stays fully usable — which
           // previously needed a force-close of the app to clear.
           if (error.status === 403) {
-            // Removed mid-attempt. `exitRemoved` leaves AND toasts the server's wording; the
+            // Removed mid-attempt. `exitRemoved` leaves AND toasts REMOVED_MESSAGE; the
             // mutation silences the global popup for 403 only (see useSubmitCuriosity), so
             // the student gets exactly one message instead of a "Something went wrong" alert.
-            exitRemoved(
-              typeof error.details === 'string'
-                ? error.details
-                : 'You are not assigned to this assessment.',
-            );
+            exitRemoved(REMOVED_MESSAGE);
             return;
           }
           // A real submit can genuinely fail (network/server) — let the student retry
@@ -291,17 +321,22 @@ export const AssessmentScreen = (): JSX.Element => {
     }
   }, [sec]);
 
-  // Faculty's removeStudentFromOngoingTest publishes on the assessment's ACTIVITY channel
-  // (its response returns `realtime_channel: "curiosity:{env}.{college}.activity.{id}"`,
-  // which is exactly this intent). Without this the student kept reading and answering until
-  // a grade call happened to 403 — the reported bug.
-  //
-  // This channel is a shared room, so `student_ids` must be checked against our own user id.
-  // Same broadcast convention as the objective exam: an absent/empty list means EVERYONE.
-  useRealtimeSubscription<{ student_ids?: number[] }>(
+  // Curiosity has ONE realtime channel — the assessment's ACTIVITY channel (there is no
+  // per-student channel for feature 44, unlike objective/subjective). Every faculty control
+  // arrives here as a broadcast to the whole room, so anything aimed at specific students
+  // (removal) carries `student_ids` and must be matched against our own user id.
+  //  - removeStudentFromOngoingTest → `exam.student_removed` (its response returns
+  //    `realtime_channel: "curiosity:{env}.{college}.activity.{id}"`, i.e. exactly this intent).
+  //  - extendTestDuration → `exam.duration_extended` with `extra_seconds` (same shared monitor
+  //    action as objective, so the same payload).
+  //  - endTest → `exam.ended` / `exam.force_submit`.
+  useRealtimeSubscription<{ student_ids?: unknown; extra_seconds?: number }>(
     { featureId: 44, scope: 'activity', activityId: Number(params.assessmentId) },
     {
       onEvent: (e) => {
+        // Every event on this channel is logged so a device test shows whether (and in what
+        // shape) the backend actually delivers each faculty action to curiosity.
+        logger.info(`[RT][curiosity] ${e.type} ${JSON.stringify(e.payload ?? null)}`);
         switch (e.type) {
           // Faculty pressed End (common/assessment/endTest, which returns this very channel
           // as `realtime_channel`). Everyone in the room is done — finalize and leave.
@@ -309,10 +344,30 @@ export const AssessmentScreen = (): JSX.Element => {
           case 'exam.force_submit':
             exitClosed('This assessment has closed.');
             break;
+          case 'exam.duration_extended': {
+            // Faculty gave everyone +N seconds. The server honours it at submit regardless, so a
+            // payload without an amount is ignored rather than guessed at.
+            const extra = Number(e.payload?.extra_seconds);
+            if (!Number.isFinite(extra) || extra <= 0 || finishedRef.current) return;
+            setSec((s) => {
+              if (s === null) return s;
+              const next = s + extra;
+              // Back above the 1-minute mark → re-arm the "1 minute left" notice for later.
+              if (next > 60) {
+                timeWarnedRef.current = false;
+                setShowTimeWarning(false);
+              }
+              return next;
+            });
+            if (initialSecRef.current !== null) initialSecRef.current += extra; // keeps timeUsed honest
+            showToast(`Your faculty extended the assessment by ${Math.round(extra / 60)} min.`);
+            break;
+          }
           case 'exam.student_removed': {
-            const ids = e.payload?.student_ids;
-            const mine = !ids || ids.length === 0 || (myUserId != null && ids.includes(myUserId));
-            if (mine) exitRemoved('You are not assigned to this assessment.');
+            // Empty/absent list = everyone (same broadcast convention as the objective exam).
+            const ids = parseStudentIds(e.payload?.student_ids);
+            const mine = !ids || (myUserId != null && ids.includes(Number(myUserId)));
+            if (mine) exitRemoved(REMOVED_MESSAGE);
             break;
           }
           default:
@@ -321,6 +376,23 @@ export const AssessmentScreen = (): JSX.Element => {
       },
     },
   );
+
+  // REST backstop for a MISSED removal broadcast (socket down while backgrounded, or the event
+  // not delivered): whenever the app returns to the foreground, re-read the read-only preview —
+  // it 403s once the student is no longer assigned. Without this a removed student only found
+  // out on their next Ask/Submit. Raw api call (not the query hook): no global popup, and an
+  // offline GET aborts silently, so any other failure is simply ignored.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active' || finishedRef.current) return;
+      stuCuriosityAssessmentApi
+        .getAttemptPreview(Number(params.assessmentId))
+        .catch((err: { status?: number }) => {
+          if (err?.status === 403) exitRemoved(REMOVED_MESSAGE);
+        });
+    });
+    return () => sub.remove();
+  }, [params.assessmentId, exitRemoved]);
 
   // ── Proctoring (exam-guard / "SEB") ──────────────────────────────────────
   // Same wiring as assessments/screens/ObjectiveExamScreen: <ExamSessionGuard> engages
@@ -514,7 +586,7 @@ export const AssessmentScreen = (): JSX.Element => {
             // the server's message instead of stranding them on a dead assessment behind an
             // inline error. This is the REST backstop for the realtime handler above (it
             // covers a missed/undelivered event).
-            exitRemoved(message ?? 'You are not assigned to this assessment.');
+            exitRemoved(REMOVED_MESSAGE);
           } else if (error.status === 409 && ASSESSMENT_OVER_409.test(message ?? '')) {
             // The assessment itself is over (faculty ended it / already submitted) — REST
             // backstop for the realtime handler above, covering a missed event. Leave, so the
@@ -655,10 +727,24 @@ export const AssessmentScreen = (): JSX.Element => {
                     or stress-test a defense.
                   </Text>
                   <View style={styles.emptyChipsRow}>
-                    {['mechanism', 'comparison', 'defense'].map((word) => (
-                      <Chip key={word} bg={PRIMARY.soft} color={PRIMARY.ink}>
-                        + {word}
-                      </Chip>
+                    {HINT_STARTERS.map(({ word, starter }) => (
+                      <Touchable
+                        key={word}
+                        accessibilityLabel={`Start a ${word} question`}
+                        onPress={() => {
+                          if (gradeQuestion.isPending || closed) return;
+                          // Seed an empty box; otherwise append so a half-typed draft isn't lost.
+                          // Set directly (not via onDraftChange) — the paste guard would read a
+                          // 30-char insert as a paste.
+                          setDraft((d) => (d.trim() ? `${d.trimEnd()} ${starter}` : starter));
+                          setQuestionError(null);
+                          inputRef.current?.focus();
+                        }}
+                      >
+                        <Chip bg={PRIMARY.soft} color={PRIMARY.ink}>
+                          + {word}
+                        </Chip>
+                      </Touchable>
                     ))}
                   </View>
                 </View>
@@ -694,6 +780,7 @@ export const AssessmentScreen = (): JSX.Element => {
               <>
                 <View style={styles.composerRow}>
                   <TextInput
+                    ref={inputRef}
                     value={draft}
                     onChangeText={onDraftChange}
                     editable={!gradeQuestion.isPending}
@@ -781,7 +868,14 @@ export const AssessmentScreen = (): JSX.Element => {
       {/* Live violation alerts — the library's own banner, same as the objective exam. This is
           what tells the student a detection was recorded (there's no faculty-side proctor log
           endpoint for curiosity yet — see the Proctoring block above). */}
-      <ViolationBanner />
+      {/* The library pins its banner at `top: 0`, which on this full-bleed screen put the
+          tab-switch warning under the status bar / notch (QA). Offset it below the safe area here
+          instead of patching the vendored library. `box-none` keeps the wrapper itself from
+          swallowing touches; `overflow: hidden` clips the banner's slide-out so it never
+          animates up over the status bar. */}
+      <View pointerEvents="box-none" style={[styles.violationSlot, { top: insets.top }]}>
+        <ViolationBanner />
+      </View>
     </ExamSessionGuard>
   );
 };
@@ -789,6 +883,14 @@ export const AssessmentScreen = (): JSX.Element => {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: T.bg },
   flex1: { flex: 1 },
+  violationSlot: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    height: 160, // tallest banner (header + 2-line description + critical footer) fits
+    overflow: 'hidden',
+    zIndex: 9999,
+  },
   // ── lockdown-lost blocking overlay ──
   lockOverlay: {
     position: 'absolute',
