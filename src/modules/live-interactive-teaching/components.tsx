@@ -657,7 +657,62 @@ export const JoinPanel = ({
   );
 };
 
+/* ── Mid-assessment clock guard — replaces the question when the device date was moved to the PAST.
+   Blocks answering until the student fixes their clock and taps retry (the timer can't be trusted). ── */
+export const ClockErrorBlock = ({
+  onRetry,
+  tone,
+}: {
+  onRetry: () => void;
+  tone: Tone;
+}): JSX.Element => (
+  <View style={styles.clockBox}>
+    <View style={styles.clockIcon}>
+      <Icon.clock size={30} color={ST.danger} />
+    </View>
+    <Text style={styles.clockTitle}>Device time is incorrect</Text>
+    <Text style={styles.clockDesc}>
+      Your device clock doesn&apos;t match the correct time, so the live session can&apos;t stay in
+      sync. Please set the correct date &amp; time on your device — turn on automatic date &amp;
+      time — then tap below to continue.
+    </Text>
+    <PrimaryButton
+      label="I've fixed the time"
+      tone={tone}
+      onPress={onRetry}
+      height={46}
+      style={{ marginTop: 22, maxWidth: 260, width: '100%', alignSelf: 'center' }}
+    />
+  </View>
+);
+
 const styles = StyleSheet.create({
+  // mid-assessment clock guard
+  clockBox: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 28,
+  },
+  clockIcon: {
+    width: 60,
+    height: 60,
+    borderRadius: 18,
+    backgroundColor: ST.dangerSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  clockTitle: { fontFamily: FONTS.serif, fontSize: 24, color: T.ink, textAlign: 'center' },
+  clockDesc: {
+    fontFamily: FONTS.sans,
+    fontSize: 13,
+    color: T.muted,
+    lineHeight: 20,
+    textAlign: 'center',
+    marginTop: 8,
+    maxWidth: 320,
+  },
   // header
   header: { paddingHorizontal: 14, paddingBottom: 15, overflow: 'hidden' },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 11 },

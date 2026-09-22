@@ -15,6 +15,7 @@ import { useKeepScreenAwake } from '@core/hooks';
 import { ensureOnline, showConfirm } from '@core/utils';
 
 import {
+  ClockErrorBlock,
   LiveProgressBar,
   mmss,
   PageHeader,
@@ -415,7 +416,10 @@ export const SurveyScreen = (): JSX.Element => {
       <ScreenWash soft={tone.soft} />
       <PageHeader title={params.title} subtitle="Live poll" onBack={requestExit} tone={tone} />
 
-      {live.phase === 'getready' ? (
+      {live.clockError ? (
+        /* Device date moved to the PAST mid-poll → block answering until it's fixed. */
+        <ClockErrorBlock onRetry={live.recheckClock} tone={tone} />
+      ) : live.phase === 'getready' ? (
         /* Get-ready lead-in before the question starts (faculty publishes ques_published_time ~10s
            ahead). Big countdown = ques_published_time − now; flips to the live question at 0. */
         <View style={styles.getReadyBox}>

@@ -50,24 +50,27 @@ const toJoinParams = (res: ValidateCodeResponse, code: string): LiveJoinParams =
   };
 };
 
-// #25 (web parity): the biggest gap the device clock may differ from the SERVER clock before we
-// refuse entry. Generous enough that normal round-trip jitter never trips it, tight enough to catch
-// a genuinely wrong system clock. (Web blocks a wrong-clock device from entering; we match that.)
-// Tune here if web uses a different bound.
-const MAX_CLOCK_SKEW_MS = 60_000;
-
-/** Human-readable "your clock is off by …" line for the block alert. `offset = server − device`, so
- *  a NEGATIVE offset means the device is running AHEAD of real time, positive means BEHIND. */
-const clockSkewMessage = (offsetMs: number): string => {
+/** Human-readable block alert. `offsetMs = server − device` (negative = device running AHEAD, positive
+ *  = behind); null = the skew amount is unknown (detected via a Firestore stall) → a generic line. */
+const clockSkewMessage = (offsetMs: number | null): string => {
+  const tail =
+    `so the live session can't stay in sync. Please set the correct date & time on your device — ` +
+    `turn on automatic date & time — then join again.`;
+  if (offsetMs == null) return `Your device time doesn't match the correct time, ${tail}`;
   const sec = Math.round(Math.abs(offsetMs) / 1000);
-  const mins = Math.round(sec / 60);
-  const amount = sec >= 60 ? `${mins} minute${mins === 1 ? '' : 's'}` : `${sec} seconds`;
+  const unit = (n: number, u: string): string => `${n} ${u}${n === 1 ? '' : 's'}`;
+  // Tier the amount so a badly-wrong clock (a past month/year → days-off) reads sensibly instead of
+  // "about 525600 minutes".
+  const amount =
+    sec >= 86400
+      ? unit(Math.round(sec / 86400), 'day')
+      : sec >= 3600
+        ? unit(Math.round(sec / 3600), 'hour')
+        : sec >= 60
+          ? unit(Math.round(sec / 60), 'minute')
+          : unit(sec, 'second');
   const dir = offsetMs < 0 ? 'ahead of' : 'behind';
-  return (
-    `Your device clock is about ${amount} ${dir} the correct time, so the live session can't stay ` +
-    `in sync. Please set the correct date & time on your device — turn on automatic date & time — ` +
-    `then join again.`
-  );
+  return `Your device clock is about ${amount} ${dir} the correct time, ${tail}`;
 };
 
 export const JoinSessionScreen = (): JSX.Element => {
@@ -96,18 +99,17 @@ export const JoinSessionScreen = (): JSX.Element => {
         return;
       }
       const params = toJoinParams(res, code);
-      // #25 (web parity): BLOCK entry if the device clock is too far off the server clock. A wrong
-      // system time desyncs the live timer, so — like web — the student must fix their clock before
-      // they can enter and answer. measureServerOffset does an NTP-style round-trip (Firestore
-      // serverTimestamp) and returns 0 on any failure (offset unknown) → we do NOT block then, so a
-      // network blip can never lock a legitimate student out. (ensureOnline above already guarantees
-      // connectivity here, so a 0 really means "measured ~no skew", not "offline".)
-      const offsetMs = await liveApi.measureServerOffset(
+      // #25 (web parity): BLOCK entry when the device clock is too far off the server clock — a wrong
+      // system time desyncs the live timer, so (like web) the student must fix it first. checkJoinClock
+      // reads the server clock over HTTP (works with a badly-wrong clock, never hangs) and falls back
+      // to a timed Firestore probe — a stall there is itself proof the clock is broken. `ok:false`
+      // blocks; a clean measurement failure returns ok:true so a transient blip never locks anyone out.
+      const clock = await liveApi.checkJoinClock(
         docId(params.testId, params.code),
         params.studentId,
       );
-      if (Math.abs(offsetMs) > MAX_CLOCK_SKEW_MS) {
-        showAlert(clockSkewMessage(offsetMs), undefined, 'Device time is incorrect');
+      if (!clock.ok) {
+        showAlert(clockSkewMessage(clock.skewMs), undefined, 'Device time is incorrect');
         setAutoJoining(false);
         return; // stays on the join screen; `finally` hides the loader. Fix the clock → tap Join again.
       }
