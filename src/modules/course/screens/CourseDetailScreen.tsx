@@ -46,9 +46,11 @@ import {
   Icon,
   LeaderboardSheet,
   MaterialViewer,
+  PPTDeckViewer,
   PracticePlayer,
   PracticeTrendChart,
   Ring,
+  SimulationViewer,
   SolidButton,
   SubHead,
   SyllabusDrawer,
@@ -87,6 +89,7 @@ import type {
   AnUnit,
   CoMaterial,
   CoOutcome,
+  CoSimulation,
   CoPracticeTest,
   CoSpotlight,
   CoTopicRef,
@@ -161,8 +164,11 @@ const unitTopics = (unit: UnitStudyContent | undefined): (UnitTopic & { syllabus
     // per-topic-local (each sub-topic's cards independently numbered 1,2,3…), sorting the raw
     // merged array by it would interleave sub-topics instead of keeping each one's cards in a
     // contiguous run. A large per-topic offset guarantees the merge order survives regardless.
+    // Simulations are listed once, course-wide (the Simulations panel), not inside the
+    // study decks — the same split the web made.
     const cards = subTopics.flatMap((t, ti) =>
       [...(t.cards ?? [])]
+        .filter((c) => c.is_simulation !== 1)
         .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
         .map((c, ci) => ({ ...c, order: ti * 100000 + ci })),
     );
@@ -189,21 +195,38 @@ const unitTopics = (unit: UnitStudyContent | undefined): (UnitTopic & { syllabus
 const deckIndexOf = (topics: UnitTopic[], deckId: number | null | undefined): number =>
   deckId == null ? -1 : topics.findIndex((t) => t.cards.some((c) => c.deck_id === deckId));
 
+const isActiveSimulation = (v: CoSimulation['active_status']): boolean =>
+  v == null || v === 1 || v === '1' || v === true || String(v).toLowerCase() === 'active';
+
+/** What the Study tab shows: a unit (its id), or the Materials / Simulations panel. */
+type StudySel = number | 'materials' | 'simulations';
+
 // ── API → view-model helpers ──
+const isDeck = (m: CoMaterial): boolean => m.type === 'ppt_deck';
 const materialIcon = (m: CoMaterial): ComponentType<IconProps> => {
+  if (isDeck(m)) return Icon.layers;
   const ft = (m.file_type ?? '').toLowerCase();
   if (ft.includes('video') || ft === 'mp4' || ft === 'mov' || ft === 'webm') return Icon.play;
   if (ft === 'pdf') return Icon.book;
   return Icon.docs;
 };
 const materialMeta = (m: CoMaterial): string =>
-  [
-    (m.file_type ?? 'file').toUpperCase(),
-    m.readtime ? `${m.readtime} min` : null,
-    m.faculty_name?.trim() || null,
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  isDeck(m)
+    ? // Shared PPT Engine deck — web: "Presentation · 12 slides · added by <faculty>".
+      [
+        'PRESENTATION',
+        m.slide_count != null ? `${m.slide_count} SLIDES` : null,
+        m.faculty_name?.trim() ? `ADDED BY ${m.faculty_name.trim().toUpperCase()}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : [
+        (m.file_type ?? 'file').toUpperCase(),
+        m.readtime ? `${m.readtime} min` : null,
+        m.faculty_name?.trim() || null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
 
 // The syllabus tree mapped for the drawer + overview syllabus card. "Topics" in the
 // UI = the syllabus_names entries (matches the web app's unit topic lists).
@@ -319,6 +342,13 @@ export const CourseDetailScreen = (): JSX.Element => {
   const heroFaculty = params.faculty ?? overview?.faculty_details?.faculty_name ?? '';
   const [deck, setDeck] = useState<DeckOpen | null>(null);
   const [material, setMaterial] = useState<CoMaterial | null>(null);
+  // A shared PPT deck (file_url null) opens the slide viewer, never the file viewer.
+  const [deckMaterial, setDeckMaterial] = useState<CoMaterial | null>(null);
+  const [simulation, setSimulation] = useState<CoSimulation | null>(null);
+  const openMaterial = useCallback(
+    (m: CoMaterial) => (isDeck(m) ? setDeckMaterial(m) : setMaterial(m)),
+    [],
+  );
   const [lbOpen, setLbOpen] = useState(false);
   const [syllabusOpen, setSyllabusOpen] = useState(false);
   const [practiceRun, setPracticeRun] = useState<{
@@ -327,9 +357,9 @@ export const CourseDetailScreen = (): JSX.Element => {
     /** Set → continue this exact in-progress test instead of starting a new one. */
     resumeId?: number;
   } | null>(null);
-  // Study selection is the unit_id ('materials' for the materials panel). null until
-  // data arrives → resolved to the where-you-left unit, else the first unit.
-  const [studySel, setStudySel] = useState<number | 'materials' | null>(null);
+  // Study selection is the unit_id ('materials' / 'simulations' for those panels). null
+  // until data arrives → resolved to the where-you-left unit, else the first unit.
+  const [studySel, setStudySel] = useState<StudySel | null>(null);
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
   const scrollRef = useRef<ScrollView>(null);
   // Set when navigating INTO an activity — on refocus the tasks silently refresh.
@@ -373,12 +403,12 @@ export const CourseDetailScreen = (): JSX.Element => {
   const resumeUnitInSyllabus =
     resumeUnitId != null && sylUnits.some((u) => u.unitId === resumeUnitId) ? resumeUnitId : null;
   const hasMaterials = (study?.materials?.length ?? 0) > 0;
-  const studyDefaultSel: number | 'materials' =
+  const studyDefaultSel: StudySel =
     resumeUnitInSyllabus ??
     (hasMaterials || studyLoading ? 'materials' : (firstUnitId ?? 'materials'));
   // A unit also shows once the student taps a unit chip or uses "Continue where you left
   // off"/syllabus jump (which set studySel).
-  const selUnitId: number | 'materials' | null = studySel ?? studyDefaultSel;
+  const selUnitId: StudySel | null = studySel ?? studyDefaultSel;
   // Prefetch the where-you-left unit so "Continue where you left off" opens instantly.
   useUnitStudyContent(ref, resumeUnitId);
 
@@ -912,7 +942,8 @@ export const CourseDetailScreen = (): JSX.Element => {
             nowUnitId={nowUnitId}
             selUnitId={selUnitId}
             setStudySel={setStudySel}
-            setMaterial={setMaterial}
+            setMaterial={openMaterial}
+            openSimulation={setSimulation}
             openDeck={setDeck}
           />
         ) : null}
@@ -966,6 +997,23 @@ export const CourseDetailScreen = (): JSX.Element => {
           insets={insets}
           onCardSeen={onCardSeen}
           onClose={onDeckClose}
+        />
+      ) : null}
+      {deckMaterial ? (
+        <PPTDeckViewer
+          material={deckMaterial}
+          sectionId={ref.sectionId}
+          tone={tone}
+          insets={insets}
+          onClose={() => setDeckMaterial(null)}
+        />
+      ) : null}
+      {simulation ? (
+        <SimulationViewer
+          simulation={simulation}
+          tone={tone}
+          insets={insets}
+          onClose={() => setSimulation(null)}
         />
       ) : null}
       {material ? (
@@ -1445,22 +1493,25 @@ const StudyTab = ({
   selUnitId,
   setStudySel,
   setMaterial,
+  openSimulation,
   openDeck,
 }: {
   tone: Tone;
   subjectRef: SubjectRef;
-  study?: { materials: CoMaterial[] };
+  study?: { materials: CoMaterial[]; simulations?: CoSimulation[] };
   studyLoading?: boolean;
   sylUnits: SylUnitVM[];
   /** The current unit = where the student left off (where_u_left) — highlights the "current"
    *  chip/pill consistently with the Syllabus, Overview & Analytics (MOB_015/023). */
   nowUnitId: number | null;
-  selUnitId: number | 'materials' | null;
-  setStudySel: (s: number | 'materials') => void;
+  selUnitId: StudySel | null;
+  setStudySel: (s: StudySel) => void;
   setMaterial: (m: CoMaterial) => void;
+  openSimulation: (s: CoSimulation) => void;
   openDeck: (d: DeckOpen) => void;
 }): JSX.Element => {
   const isMat = selUnitId === 'materials';
+  const isSim = selUnitId === 'simulations';
   const unitId = typeof selUnitId === 'number' ? selUnitId : null;
   // Unit list = the overview's syllabus tree (sylUnits) — NOT getStudyContent's own `units`.
   // getStudyContent 400s without a college_account_id, so a course with no faculty account
@@ -1482,6 +1533,13 @@ const StudyTab = ({
       return true;
     });
   }, [study]);
+  // Course-level simulations, already ordered by unit then `order` server-side.
+  // `active_status` is not filtered by the API — hide inactive ones here. Production sends
+  // it as the number 1 / 0 (the handoff doc shows the string "active").
+  const simulations = useMemo(
+    () => (study?.simulations ?? []).filter((sm) => isActiveSimulation(sm.active_status)),
+    [study],
+  );
   const unitName = units.find((u) => u.unit_id === unitId)?.unit_name ?? '';
   // Unit completion (chip check state) comes from the overview syllabus tree.
   const unitPctById = useMemo(
@@ -1598,6 +1656,19 @@ const StudyTab = ({
               Materials {materials.length}
             </Text>
           </Touchable>
+          <Touchable
+            accessibilityLabel="Simulations"
+            onPress={() => setStudySel('simulations')}
+            style={[
+              styles.unitChip,
+              isSim ? { backgroundColor: tone.solid, borderColor: tone.solid } : null,
+            ]}
+          >
+            <Icon.playSquare size={13} color={isSim ? '#fff' : T.mutedSoft} />
+            <Text style={[styles.unitChipText, { color: isSim ? inkOn(tone.solid) : T.ink }]}>
+              Simulations {simulations.length}
+            </Text>
+          </Touchable>
           {units.map((un, i) => {
             const on = selUnitId === un.unit_id;
             const done = (unitPctById[un.unit_id] ?? 0) === 100;
@@ -1659,6 +1730,59 @@ const StudyTab = ({
               <EmptyState title="No materials yet" body="Course materials will appear here." />
             ) : (
               <View style={{ gap: 8 }}>{materials.map((m) => materialRow(m, false, true))}</View>
+            )}
+          </>
+        ) : isSim ? (
+          <>
+            <Text style={styles.studyH2}>Simulations</Text>
+            <Text style={[styles.smallMuted, { marginBottom: 14 }]}>
+              Interactive visualisations for this course — open one to explore it full screen.
+            </Text>
+            {simulations.length === 0 ? (
+              // Web's empty card: play-square icon + one line, centred in a bordered card.
+              <View style={styles.simEmpty}>
+                <Icon.playSquare size={22} color={T.muted} />
+                <Text style={styles.simEmptyText}>
+                  No simulations published for this course yet.
+                </Text>
+              </View>
+            ) : (
+              <View style={{ gap: 8 }}>
+                {simulations.map((sm) => (
+                  // Web row: play-square icon, name, "SIMULATION · UNIT · TOPIC", then ▷ Open.
+                  <Touchable
+                    key={sm.id}
+                    accessibilityLabel={sm.name}
+                    onPress={() => openSimulation(sm)}
+                    style={[styles.matRow, { borderColor: T.line }]}
+                  >
+                    <View
+                      style={[
+                        styles.matIcon,
+                        { backgroundColor: tone.soft, width: 34, height: 34 },
+                      ]}
+                    >
+                      <Icon.playSquare size={16} color={tone.solid} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.matTitle} numberOfLines={2}>
+                        {sm.name.trim()}
+                      </Text>
+                      <Text style={[styles.smallMonoSoft, { marginTop: 3 }]}>
+                        {['SIMULATION', sm.unit_name, sm.topic_name]
+                          .map((x) => x?.trim())
+                          .filter(Boolean)
+                          .join(' · ')
+                          .toUpperCase()}
+                      </Text>
+                    </View>
+                    <View style={styles.simOpen}>
+                      <Icon.play size={12} color={tone.ink} />
+                      <Text style={[styles.simOpenText, { color: tone.ink }]}>Open</Text>
+                    </View>
+                  </Touchable>
+                ))}
+              </View>
             )}
           </>
         ) : unitQuery.isPending ? (
@@ -3469,6 +3593,8 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   // study
+  simOpen: { flexDirection: 'row', alignItems: 'center', gap: 5, marginLeft: 8 },
+  simOpenText: { fontFamily: FONTS.sansSemibold, fontSize: 13 },
   unitBarWrap: { backgroundColor: T.surface, borderBottomWidth: 1, borderBottomColor: T.lineSoft },
   unitBar: { gap: 7, paddingVertical: 12, paddingHorizontal: 14 },
   unitChip: {
@@ -3522,6 +3648,17 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     overflow: 'hidden',
   },
+  simEmpty: {
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 40,
+    paddingHorizontal: 16,
+    backgroundColor: T.surface,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 14,
+  },
+  simEmptyText: { fontSize: 13, color: T.muted, textAlign: 'center' },
   matRow: {
     flexDirection: 'row',
     alignItems: 'center',

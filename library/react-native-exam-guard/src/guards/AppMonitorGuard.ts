@@ -69,8 +69,11 @@ export class AppMonitorGuard {
     if (!ExamGuardNative?.getForegroundApp) return;
 
     try {
+      // Native getForegroundApp already returns null when the exam app itself is in
+      // the foreground (it filters its own package by the real installed package name,
+      // brand-agnostic), so any package we get here is genuinely another app.
       const packageName: string = await ExamGuardNative.getForegroundApp();
-      if (!packageName || packageName === 'com.your.examapp') return; // your own app
+      if (!packageName) return;
 
       const allBlockedApps = [
         ...AI_APP_IDENTIFIERS.android,
@@ -88,7 +91,7 @@ export class AppMonitorGuard {
           { packageName },
           'critical'
         );
-      } else if (packageName !== 'com.your.examapp') {
+      } else {
         // Any non-exam app in the foreground during the exam is suspicious
         violationBus.emit(
           'SUSPICIOUS_APP_FOREGROUND',

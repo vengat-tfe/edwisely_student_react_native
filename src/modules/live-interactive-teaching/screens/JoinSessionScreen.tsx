@@ -9,6 +9,7 @@ import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 
+import { Loader } from '@core/components';
 import { ensureOnline, hideLoader, showAlert, showLoader } from '@core/utils';
 
 import { JoinPanel, PageHeader, ScreenWash } from '../components';
@@ -49,24 +50,67 @@ const toJoinParams = (res: ValidateCodeResponse, code: string): LiveJoinParams =
   };
 };
 
+// #25 (web parity): the biggest gap the device clock may differ from the SERVER clock before we
+// refuse entry. Generous enough that normal round-trip jitter never trips it, tight enough to catch
+// a genuinely wrong system clock. (Web blocks a wrong-clock device from entering; we match that.)
+// Tune here if web uses a different bound.
+const MAX_CLOCK_SKEW_MS = 60_000;
+
+/** Human-readable "your clock is off by …" line for the block alert. `offset = server − device`, so
+ *  a NEGATIVE offset means the device is running AHEAD of real time, positive means BEHIND. */
+const clockSkewMessage = (offsetMs: number): string => {
+  const sec = Math.round(Math.abs(offsetMs) / 1000);
+  const mins = Math.round(sec / 60);
+  const amount = sec >= 60 ? `${mins} minute${mins === 1 ? '' : 's'}` : `${sec} seconds`;
+  const dir = offsetMs < 0 ? 'ahead of' : 'behind';
+  return (
+    `Your device clock is about ${amount} ${dir} the correct time, so the live session can't stay ` +
+    `in sync. Please set the correct date & time on your device — turn on automatic date & time — ` +
+    `then join again.`
+  );
+};
+
 export const JoinSessionScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const route = useRoute<RouteProp<LiveInteractiveTeachingStackParamList, 'JoinSession'>>();
   const tone = ORANGE;
   const [scanning, setScanning] = useState(false);
   const autoJoinedRef = useRef(false);
+  // S_LI_001: when deep-linked with a code, we auto-join immediately — so DON'T flash the empty
+  // "enter code / scan QR" panel first. Start in a "Joining…" state (web shows the joining state
+  // directly) and only fall back to the manual panel if the auto-join fails.
+  const [autoJoining, setAutoJoining] = useState(!!route.params?.code);
 
   const join = async (raw: string): Promise<void> => {
     const code = raw.trim();
-    if (!code || !ensureOnline()) return;
+    if (!code || !ensureOnline()) {
+      setAutoJoining(false);
+      return;
+    }
     showLoader('Joining…');
     try {
       const res = await liveApi.validateCode(code);
       if (!res.valid) {
         showAlert(res.message ?? 'Please enter a valid code.');
+        setAutoJoining(false);
         return;
       }
       const params = toJoinParams(res, code);
+      // #25 (web parity): BLOCK entry if the device clock is too far off the server clock. A wrong
+      // system time desyncs the live timer, so — like web — the student must fix their clock before
+      // they can enter and answer. measureServerOffset does an NTP-style round-trip (Firestore
+      // serverTimestamp) and returns 0 on any failure (offset unknown) → we do NOT block then, so a
+      // network blip can never lock a legitimate student out. (ensureOnline above already guarantees
+      // connectivity here, so a 0 really means "measured ~no skew", not "offline".)
+      const offsetMs = await liveApi.measureServerOffset(
+        docId(params.testId, params.code),
+        params.studentId,
+      );
+      if (Math.abs(offsetMs) > MAX_CLOCK_SKEW_MS) {
+        showAlert(clockSkewMessage(offsetMs), undefined, 'Device time is incorrect');
+        setAutoJoining(false);
+        return; // stays on the join screen; `finally` hides the loader. Fix the clock → tap Join again.
+      }
       // NOTE (LIT-M-S-01): test_type-based routing (survey vs class) is intentionally disabled for
       // now — every joined session is treated as a Live class (→ LessonLobby). The survey flow
       // (SurveyLobby/SurveyLive) stays registered but unreached; restore the branch below to re-enable.
@@ -80,6 +124,7 @@ export const JoinSessionScreen = (): JSX.Element => {
       navigation.navigate('LessonLobby', params);
     } catch {
       showAlert("Couldn't join the session. Please try again.");
+      setAutoJoining(false);
     } finally {
       hideLoader();
     }
@@ -105,22 +150,27 @@ export const JoinSessionScreen = (): JSX.Element => {
         onBack={() => navigation.goBack()}
         tone={tone}
       />
-      <KeyboardAwareScrollView
-        bottomOffset={24}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={{ flexGrow: 1 }}
-      >
-        <JoinPanel
-          tone={tone}
-          icon="chat"
-          title="Join a live session"
-          desc="When your faculty starts a live poll or class quiz, scan the QR on screen or enter the code. You'll see what it is once you're in."
-          submitLabel="Join"
-          onScan={() => setScanning(true)}
-          onJoin={(code) => void join(code)}
-        />
-      </KeyboardAwareScrollView>
+      {autoJoining ? (
+        // Deep-linked auto-join in progress — show the joining state directly (no empty-panel flash).
+        <Loader label="Joining…" />
+      ) : (
+        <KeyboardAwareScrollView
+          bottomOffset={24}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={{ flexGrow: 1 }}
+        >
+          <JoinPanel
+            tone={tone}
+            icon="chat"
+            title="Join a live session"
+            desc="When your faculty starts a live session, type the code they show on the class screen. You'll see the questions the moment you're in."
+            submitLabel="Join"
+            onScan={() => setScanning(true)}
+            onJoin={(code) => void join(code)}
+          />
+        </KeyboardAwareScrollView>
+      )}
 
       {scanning ? (
         <QrScanner

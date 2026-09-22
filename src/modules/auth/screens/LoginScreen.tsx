@@ -522,9 +522,15 @@ export const LoginScreen = (): JSX.Element => {
                         onChangeText={setRoll}
                         editable={!locked}
                         autoCapitalize="characters"
-                        // Android: pair with the password field's autoComplete so autofill
-                        // treats these as one login (username + password). iOS unchanged.
-                        autoComplete={Platform.OS === 'android' ? 'username' : undefined}
+                        autoCorrect={false}
+                        // ⚠️ PLATFORM/Android: 'visible-password' turns OFF Gboard's composing +
+                        // suggestion region entirely (like a secureTextEntry field does). That
+                        // region is what desyncs against this field's uppercase `transform` +
+                        // forced re-render and RE-INSERTS characters ("typing multiple chars" →
+                        // "TEST" became "TTESTTEST"). autoCorrect:false alone doesn't remove the
+                        // compose region on Gboard; visible-password does. (Also never set
+                        // autoComplete:'username' here — it re-enables that mode.)
+                        keyboardType={Platform.OS === 'android' ? 'visible-password' : 'default'}
                         placeholder="e.g. 21CSE042"
                         returnKeyType="next"
                         blurOnSubmit={false}

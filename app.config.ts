@@ -59,8 +59,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
           // pinned to 36 too (you can't target higher than you compile against). The app is
           // already edge-to-edge, so the main API-35/36 behaviour change is handled. Requires
           // Android SDK Platform 36 + build-tools 36 installed and AGP >= 8.6 (here: 8.8.2).
+          // minSdk 29 (Android 10) — drops Android 7/8/9. Android 9 (and older) can't validate
+          // the GlobalSign Root R6 cert chain, so login fails there anyway; the Expo default is 24.
           {
-            android: { targetSdkVersion: 36, compileSdkVersion: 36 },
+            android: { minSdkVersion: 29, targetSdkVersion: 36, compileSdkVersion: 36 },
             ios: { useFrameworks: 'static' },
           },
         ],
