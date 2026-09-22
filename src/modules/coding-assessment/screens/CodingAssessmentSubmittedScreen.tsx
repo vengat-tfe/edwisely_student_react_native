@@ -5,7 +5,7 @@
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 
-import { FacultyEndedNotice, GuidedAccessExitNote, Screen, Touchable } from '@core/components';
+import { FacultyEndedNotice, Screen, Touchable } from '@core/components';
 
 import { Icon } from '../components/icons';
 import { FONTS, T } from '../theme';
@@ -55,11 +55,6 @@ export const CodingAssessmentSubmittedScreen = ({ route, navigation }: Props): J
             <FacultyEndedNotice variant={endedByFaculty} />
           </View>
         ) : null}
-
-        {/* iOS Guided Access exit help — shown above the button when still locked. */}
-        <View style={{ width: '100%', marginTop: 14 }}>
-          <GuidedAccessExitNote />
-        </View>
       </ScrollView>
 
       <View style={styles.footer}>

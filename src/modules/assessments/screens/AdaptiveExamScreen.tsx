@@ -19,6 +19,8 @@ import {
 import {
   ErrorState,
   ExamCallOverlay,
+  GuidedAccessExamMarker,
+  GuidedAccessGuide,
   Loader,
   Touchable,
   type ExamCallPhase,
@@ -478,6 +480,7 @@ export const AdaptiveExamScreen = (): JSX.Element => {
         disableKiosk: !(proctoring?.tabMonitored ?? true),
       }}
     >
+      <GuidedAccessExamMarker />
       <View style={styles.screen}>
         {/* top bar */}
         <View style={[styles.topBar, { paddingTop: insets.top + 12 }]}>
@@ -674,9 +677,15 @@ export const AdaptiveExamScreen = (): JSX.Element => {
               <Text style={styles.overlayTitle}>Exam lockdown lost</Text>
               <Text style={styles.overlaySub}>
                 {Platform.OS === 'ios'
-                  ? 'Guided Access ended. Re-enable it (triple-click the side button) to continue.'
+                  ? 'Guided Access ended. Triple-click the side button and tap Start to continue.'
                   : 'The exam can no longer be pinned. Re-grant Device Admin to continue.'}
               </Text>
+              {/* ⚠️ PLATFORM: iOS-only — show HOW to restart Guided Access. */}
+              {Platform.OS === 'ios' ? (
+                <View style={styles.lockGuide}>
+                  <GuidedAccessGuide variant="start" />
+                </View>
+              ) : null}
               {Platform.OS === 'android' ? (
                 <Touchable onPress={requestExamAdmin} style={styles.overlayBtn}>
                   <Text style={styles.overlayBtnText}>Grant Device Admin</Text>
@@ -917,6 +926,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   overlaySub: { fontSize: 13, color: T.muted, lineHeight: 20, textAlign: 'center' },
+  lockGuide: { alignSelf: 'stretch', marginTop: 6 },
   overlayBtn: {
     marginTop: 12,
     height: 46,

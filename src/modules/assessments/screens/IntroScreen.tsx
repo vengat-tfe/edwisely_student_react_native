@@ -23,8 +23,14 @@ import {
   type PreFlightFailure,
 } from 'react-native-exam-guard';
 
-import { Loader, Skeleton, Touchable } from '@core/components';
-import { showAlert } from '@core/utils';
+import {
+  GuidedAccessIntroMarker,
+  GuidedAccessSetupPanel,
+  Loader,
+  Skeleton,
+  Touchable,
+} from '@core/components';
+import { preflightText, showAlert } from '@core/utils';
 
 import { cardStyle, Eyebrow, GradientHeader, PrimaryButton, SecHead } from '../components';
 import { ADP, OBJ } from '../data/assessments';
@@ -506,6 +512,9 @@ export const IntroScreen = (): JSX.Element => {
 
   return (
     <View style={styles.screen}>
+      {/* iOS: leaving this page with Guided Access still on (e.g. Back after the pre-flight)
+          shows the app-wide "Turn off Guided Access" page. Inert on Android. */}
+      <GuidedAccessIntroMarker />
       <GradientHeader
         from={tone.ink}
         to={tone.solid}
@@ -688,23 +697,47 @@ export const IntroScreen = (): JSX.Element => {
               <Icon.shield size={18} color={ST.danger} />
               <Text style={styles.pfTitle}>Device check failed</Text>
             </View>
-            <Text style={styles.pfSub}>Resolve the issues below before starting the test.</Text>
+            <Text style={styles.pfSub}>
+              Resolve{' '}
+              {preflightFailures.length === 1
+                ? 'the issue'
+                : `these ${preflightFailures.length} issues`}{' '}
+              before starting the test.
+            </Text>
             <ScrollView style={styles.pfList} showsVerticalScrollIndicator={false}>
-              {preflightFailures.map((f) => (
-                <View key={f.code} style={styles.pfItem}>
-                  <View style={styles.pfDot} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.pfMsg}>{f.message}</Text>
-                    <Text style={styles.pfInstruction}>{f.instruction}</Text>
-                    {grantLabel[f.code] ? (
-                      <Touchable onPress={() => void handleGrant(f.code)} style={styles.pfGrantBtn}>
-                        <Icon.shield size={13} color="#fff" />
-                        <Text style={styles.pfGrantTx}>{grantLabel[f.code]}</Text>
-                      </Touchable>
-                    ) : null}
+              {preflightFailures.map((f) =>
+                // ⚠️ PLATFORM: iOS-only — GUIDED_ACCESS_OFF is only ever raised on iOS. It gets the
+                // guided two-step setup (Open Settings + animated walk-through) under a normal issue
+                // row instead of a one-line instruction. Android failures render exactly as before.
+                Platform.OS === 'ios' && f.code === 'GUIDED_ACCESS_OFF' ? (
+                  <View key={f.code} style={styles.pfItem}>
+                    <View style={styles.pfDot} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.pfMsg}>Guided Access is not turned on</Text>
+                      <View style={styles.pfGuided}>
+                        <GuidedAccessSetupPanel />
+                      </View>
+                    </View>
                   </View>
-                </View>
-              ))}
+                ) : (
+                  <View key={f.code} style={styles.pfItem}>
+                    <View style={styles.pfDot} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.pfMsg}>{preflightText(f).message}</Text>
+                      <Text style={styles.pfInstruction}>{preflightText(f).instruction}</Text>
+                      {grantLabel[f.code] ? (
+                        <Touchable
+                          onPress={() => void handleGrant(f.code)}
+                          style={styles.pfGrantBtn}
+                        >
+                          <Icon.shield size={13} color="#fff" />
+                          <Text style={styles.pfGrantTx}>{grantLabel[f.code]}</Text>
+                        </Touchable>
+                      ) : null}
+                    </View>
+                  </View>
+                ),
+              )}
             </ScrollView>
             <View style={styles.pfActions}>
               <Touchable onPress={() => setPreflightFailures([])} style={styles.pfDismiss}>
@@ -742,6 +775,7 @@ const styles = StyleSheet.create({
   pfSub: { fontSize: 13, color: T.muted, lineHeight: 19, marginBottom: 12 },
   pfList: { flexGrow: 0 },
   pfItem: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  pfGuided: { marginTop: 4 },
   pfDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: ST.danger, marginTop: 6 },
   pfMsg: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   pfInstruction: { fontSize: 12.5, color: T.muted, lineHeight: 18, marginTop: 2 },
