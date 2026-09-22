@@ -28,3 +28,4 @@ export { ensureOnline, isOnline, showOfflineAlert, OFFLINE_MESSAGE } from './off
 export { downloadToDevice } from './download';
 export type { DownloadToDeviceOptions } from './download';
 export { toDirectImageUrl, rewriteHtmlImageUrls } from './media';
+export { preflightText } from './preflight';

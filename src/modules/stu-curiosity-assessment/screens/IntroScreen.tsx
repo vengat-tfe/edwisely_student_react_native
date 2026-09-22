@@ -23,9 +23,14 @@ import {
 } from 'react-native-exam-guard';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Loader, Touchable } from '@core/components';
+import {
+  GuidedAccessIntroMarker,
+  GuidedAccessSetupPanel,
+  Loader,
+  Touchable,
+} from '@core/components';
 import { env } from '@core/config/env';
-import { logger, showToast } from '@core/utils';
+import { logger, preflightText, showToast } from '@core/utils';
 
 import { Eyebrow, HeroBackground, cardStyle } from '../components';
 import { useCuriosityAttemptPreview } from '../hooks/useStuCuriosityAssessment';
@@ -229,6 +234,9 @@ export const IntroScreen = (): JSX.Element => {
 
   return (
     <View style={styles.screen}>
+      {/* iOS: leaving this page with Guided Access still on (e.g. Back after the pre-flight)
+          shows the app-wide "Turn off Guided Access" page. Inert on Android. */}
+      <GuidedAccessIntroMarker />
       <View style={[styles.hero, { paddingTop: insets.top + 16 }]}>
         <HeroBackground />
         <View style={styles.heroTopRow}>
@@ -365,17 +373,36 @@ export const IntroScreen = (): JSX.Element => {
               <Text style={styles.pfTitle}>Device check failed</Text>
             </View>
             <Text style={styles.pfSub}>
-              Resolve the issues below before starting this assessment.
+              {preflightFailures.length === 1
+                ? 'Resolve the issue below'
+                : `Resolve these ${preflightFailures.length} issues`}{' '}
+              before starting this assessment.
             </Text>
             <ScrollView style={styles.pfList} showsVerticalScrollIndicator={false}>
               {preflightFailures.map((f) => {
+                // ⚠️ PLATFORM: iOS-only — GUIDED_ACCESS_OFF is only ever raised on iOS. It gets the
+                // guided two-step setup (Open Settings + animated walk-through) under a normal issue
+                // row instead of a one-line instruction. Android failures render exactly as before.
+                if (Platform.OS === 'ios' && f.code === 'GUIDED_ACCESS_OFF') {
+                  return (
+                    <View key={f.code} style={styles.pfItem}>
+                      <View style={styles.pfDot} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.pfMsg}>Guided Access is not turned on</Text>
+                        <View style={styles.pfGuided}>
+                          <GuidedAccessSetupPanel />
+                        </View>
+                      </View>
+                    </View>
+                  );
+                }
                 const label = GRANT_LABELS[f.code];
                 return (
                   <View key={f.code} style={styles.pfItem}>
                     <View style={styles.pfDot} />
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.pfMsg}>{f.message}</Text>
-                      <Text style={styles.pfInstruction}>{f.instruction}</Text>
+                      <Text style={styles.pfMsg}>{preflightText(f).message}</Text>
+                      <Text style={styles.pfInstruction}>{preflightText(f).instruction}</Text>
                       {label ? (
                         <Touchable
                           accessibilityLabel={label}
@@ -571,6 +598,7 @@ const styles = StyleSheet.create({
   pfSub: { fontSize: 13, color: T.muted, lineHeight: 19, marginBottom: 12 },
   pfList: { flexGrow: 0 },
   pfItem: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  pfGuided: { marginTop: 4 },
   pfDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: ST.danger, marginTop: 6 },
   pfMsg: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   pfInstruction: { fontSize: 12.5, color: T.muted, lineHeight: 18, marginTop: 2 },

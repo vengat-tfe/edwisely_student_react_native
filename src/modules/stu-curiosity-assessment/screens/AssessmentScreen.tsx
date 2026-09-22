@@ -22,7 +22,7 @@ import {
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Loader, Touchable } from '@core/components';
+import { GuidedAccessExamMarker, GuidedAccessGuide, Loader, Touchable } from '@core/components';
 import { useRealtimeSubscription } from '@core/realtime';
 import { hideLoader, logger, showConfirm, showLoader, showToast } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
@@ -555,6 +555,7 @@ export const AssessmentScreen = (): JSX.Element => {
       candidateId={String(data.id)}
       config={{ onViolation, isExamEnding, onLockdownLost, onLockdownRestored }}
     >
+      <GuidedAccessExamMarker />
       <KeyboardAvoidingView style={styles.screen} behavior="padding" keyboardVerticalOffset={0}>
         <TimeWarningToast
           visible={showTimeWarning}
@@ -760,11 +761,17 @@ export const AssessmentScreen = (): JSX.Element => {
               <Text style={styles.lockTitle}>Assessment lock removed</Text>
               <Text style={styles.lockBody}>
                 {lockdownLost === 'GUIDED_ACCESS_OFF'
-                  ? 'Guided Access was turned off. Triple-click the side button to turn it back on — your assessment stays blocked until then.'
+                  ? 'Guided Access was turned off. Triple-click the side button and tap Start to turn it back on — your assessment stays blocked until then.'
                   : 'Screen pinning permission was removed, so this assessment can no longer be locked. Enable it to continue — your assessment stays blocked until then.'}
               </Text>
               {/* Your timer keeps running behind this — say so, don't let them think it paused. */}
               <Text style={styles.lockNote}>The countdown keeps running.</Text>
+              {/* ⚠️ PLATFORM: iOS-only — show HOW to restart Guided Access. */}
+              {Platform.OS === 'ios' && lockdownLost === 'GUIDED_ACCESS_OFF' ? (
+                <View style={styles.lockGuide}>
+                  <GuidedAccessGuide variant="start" />
+                </View>
+              ) : null}
               {Platform.OS === 'android' && lockdownLost === 'DEVICE_ADMIN_OFF' ? (
                 <Touchable
                   accessibilityLabel="Enable screen pinning"
@@ -821,6 +828,7 @@ const styles = StyleSheet.create({
   },
   lockTitle: { fontFamily: FONTS.serif, fontSize: 21, color: T.ink },
   lockBody: { fontSize: 13, color: T.muted, lineHeight: 19, textAlign: 'center', marginTop: 8 },
+  lockGuide: { alignSelf: 'stretch', marginTop: 14 },
   lockNote: {
     fontFamily: FONTS.mono,
     fontSize: 10.5,

@@ -21,7 +21,15 @@ export { FacultyEndedNotice } from './FacultyEndedNotice';
 export type { FacultyEndedVariant } from './FacultyEndedNotice';
 export { ExamCallOverlay } from './ExamCallOverlay';
 export type { ExamCallPhase } from './ExamCallOverlay';
-export { GuidedAccessExitNote } from './GuidedAccessExitNote';
+// iOS Guided Access helpers (all no-ops / pass-through on Android).
+export { GuidedAccessGuide } from './GuidedAccessGuide';
+export type { GuidedAccessGuideVariant } from './GuidedAccessGuide';
+export { GuidedAccessSetupPanel } from './GuidedAccessSetupPanel';
+export {
+  GuidedAccessExitHost,
+  GuidedAccessExamMarker,
+  GuidedAccessIntroMarker,
+} from './GuidedAccessExitHost';
 export { WebViewScreen } from './WebViewScreen';
 export { DateTimeModal } from './DateTimeModal';
 

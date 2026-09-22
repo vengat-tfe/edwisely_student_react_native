@@ -8,6 +8,7 @@ import {
   StyleSheet,
   Text,
   View,
+  Platform,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -15,10 +16,17 @@ import { useQueryClient } from '@tanstack/react-query';
 import { SystemBars } from 'react-native-edge-to-edge';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { EmptyState, Loader, Screen, Touchable } from '@core/components';
+import {
+  EmptyState,
+  GuidedAccessIntroMarker,
+  GuidedAccessSetupPanel,
+  Loader,
+  Screen,
+  Touchable,
+} from '@core/components';
 import { env } from '@core/config/env';
 import { useTranslation } from '@core/i18n';
-import { showAlert, showToast } from '@core/utils';
+import { preflightText, showAlert, showToast } from '@core/utils';
 import { useAppDispatch } from '@store/hooks';
 
 import { Icon } from '../components/icons';
@@ -326,6 +334,9 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
     // strip in the screen's own cream background, which is exactly the mismatch. The hero
     // absorbs that inset itself (below), so the plum runs to the top of the display.
     <Screen scroll={false} padded={false} edges={SCREEN_EDGES} style={styles.screen}>
+      {/* iOS: leaving this page with Guided Access still on (e.g. Back after the pre-flight)
+          shows the app-wide "Turn off Guided Access" page. Inert on Android. */}
+      <GuidedAccessIntroMarker />
       {/* Gradient header — `insets.top` is ADDED to the prototype's own 22px padding, so the
           content sits exactly where it did before; only the paint extends upward. */}
       <View style={[styles.gradHead, { paddingTop: insets.top + 22 }]}>
@@ -472,24 +483,58 @@ export const CodingAssessmentInstructionsScreen = ({ route, navigation }: Props)
               <Text style={styles.preflightTitle}>Device check failed</Text>
             </View>
             <Text style={styles.preflightSub}>
-              Resolve the issues below before starting the test.
+              {preflightFailures.length === 1
+                ? 'Resolve the issue below'
+                : `Resolve these ${preflightFailures.length} issues`}{' '}
+              before starting the test.
             </Text>
-            <ScrollView style={styles.preflightList} showsVerticalScrollIndicator={false}>
-              {preflightFailures.map((f) => (
-                <View key={f.code} style={styles.preflightItem}>
-                  <View style={styles.preflightDot} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.preflightMsg}>{f.message}</Text>
-                    <Text style={styles.preflightInstruction}>{f.instruction}</Text>
-                    {f.code === 'DEVICE_ADMIN_OFF' ? (
-                      <Touchable onPress={handleGrantAdmin} style={styles.preflightGrantBtn}>
-                        <Icon name="shield" size={13} color="#fff" />
-                        <Text style={styles.preflightGrantTx}>Grant Device Admin</Text>
-                      </Touchable>
-                    ) : null}
+            {/* ⚠️ PLATFORM: iOS — the Guided Access setup panel (steps + animation) is far taller than
+                a one-line issue, so lift the 300px list cap while it's present. Android unchanged. */}
+            <ScrollView
+              style={[
+                styles.preflightList,
+                Platform.OS === 'ios' &&
+                preflightFailures.some((f) => f.code === 'GUIDED_ACCESS_OFF')
+                  ? styles.preflightListTall
+                  : null,
+              ]}
+              showsVerticalScrollIndicator={false}
+            >
+              {preflightFailures.map((f) => {
+                // ⚠️ PLATFORM: iOS-only — GUIDED_ACCESS_OFF is only ever raised on iOS. It gets the
+                // guided two-step setup (Open Settings + animated walk-through) under a normal issue
+                // row instead of a one-line instruction. Android failures render exactly as before.
+                if (Platform.OS === 'ios' && f.code === 'GUIDED_ACCESS_OFF') {
+                  return (
+                    <View key={f.code} style={styles.preflightItem}>
+                      <View style={styles.preflightDot} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.preflightMsg}>Guided Access is not turned on</Text>
+                        <View style={styles.preflightGuided}>
+                          <GuidedAccessSetupPanel />
+                        </View>
+                      </View>
+                    </View>
+                  );
+                }
+                return (
+                  <View key={f.code} style={styles.preflightItem}>
+                    <View style={styles.preflightDot} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.preflightMsg}>{preflightText(f).message}</Text>
+                      <Text style={styles.preflightInstruction}>
+                        {preflightText(f).instruction}
+                      </Text>
+                      {f.code === 'DEVICE_ADMIN_OFF' ? (
+                        <Touchable onPress={handleGrantAdmin} style={styles.preflightGrantBtn}>
+                          <Icon name="shield" size={13} color="#fff" />
+                          <Text style={styles.preflightGrantTx}>Grant Device Admin</Text>
+                        </Touchable>
+                      ) : null}
+                    </View>
                   </View>
-                </View>
-              ))}
+                );
+              })}
             </ScrollView>
             <View style={styles.preflightActions}>
               <Touchable onPress={() => setPreflightFailures([])} style={styles.preflightDismiss}>
@@ -736,6 +781,8 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   preflightList: { maxHeight: 300 },
+  preflightListTall: { maxHeight: 520 },
+  preflightGuided: { marginTop: 4 },
   preflightItem: {
     flexDirection: 'row',
     alignItems: 'flex-start',
