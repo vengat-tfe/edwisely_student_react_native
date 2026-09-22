@@ -572,7 +572,11 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
       setPauseLeft(null);
       return undefined;
     }
-    const compute = (): number => Math.max(0, Math.ceil((revealEndsAt - Date.now()) / 1000));
+    // Use the SERVER-synced clock (Date.now() + offset), same as the question timer — reveal_ends_at is
+    // a server timestamp, so comparing it to the raw device clock made this countdown wrong by the
+    // device↔server skew (visible on iOS as a bad "next question in Ns").
+    const compute = (): number =>
+      Math.max(0, Math.ceil((revealEndsAt - (Date.now() + clockOffsetRef.current)) / 1000));
     setPauseLeft(compute());
     const t = setInterval(() => {
       const left = compute();
