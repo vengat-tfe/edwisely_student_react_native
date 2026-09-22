@@ -273,7 +273,7 @@ export const IntroScreen = (): JSX.Element => {
         {/* The faculty's description of the assessment (preview API `description`). Always
             rendered — a missing one reads "No brief" rather than silently dropping the card. */}
         <View style={cardStyle()}>
-          <Eyebrow>Brief</Eyebrow>
+          <Eyebrow>Description</Eyebrow>
           <Text style={[styles.briefText, !data.description?.trim() && styles.briefEmpty]}>
             {data.description?.trim() || 'No brief'}
           </Text>
@@ -469,7 +469,7 @@ const styles = StyleSheet.create({
   detailHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   detailValue: { fontSize: 16, fontFamily: FONTS.sansBold, color: T.ink, marginTop: 6 },
   briefText: { fontSize: 13, color: T.ink, lineHeight: 20, marginTop: 8 },
-  briefEmpty: { color: T.mutedSoft, fontFamily: FONTS.serifItalic },
+  briefEmpty: { color: T.mutedSoft },
   measureRow: { flexDirection: 'row', gap: 8, marginTop: 11 },
   measureCell: {
     flex: 1,
