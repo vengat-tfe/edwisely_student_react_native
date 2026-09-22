@@ -3,12 +3,10 @@
 // runtime, so it loads its presigned `url` in a WebView with JavaScript on. Header matches
 // the web viewer: play-square icon, name, "SIMULATION · UNIT · TOPIC", Restart, Fullscreen, ✕.
 //   • Restart reloads the page (simulations have no reset of their own).
-//   • Fullscreen hides the header and turns the page 90° to fill the phone in landscape —
-//     many simulations are landscape-first and the app is portrait-locked. The turn is a
-//     CSS rotation INSIDE the page: rotating the WebView itself renders it blurred on iOS
-//     and remounts (reloads) it.
+//   • Fullscreen stays in portrait: it hides the header and the status bar so the page
+//     gets the whole screen.
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Platform, StyleSheet, Text, View } from 'react-native';
 import { SystemBars } from 'react-native-edge-to-edge';
 import { WebView } from 'react-native-webview';
 import type { EdgeInsets } from 'react-native-safe-area-context';
@@ -18,17 +16,6 @@ import { Touchable } from '@core/components';
 import { Icon } from '../Icons';
 import { FONTS, T, type Tone } from '../theme';
 import type { CoSimulation } from '../types';
-
-// Lay the page out as a landscape sheet (width = screen height) and turn it clockwise onto
-// the portrait screen. WebKit keeps text sharp and maps touches through the transform.
-const ROTATE_ON = `(function(){var s=document.getElementById('__edw_rot');
-if(!s){s=document.createElement('style');s.id='__edw_rot';document.head.appendChild(s);}
-s.textContent='html{width:100vh!important;height:100vw!important;overflow:hidden!important;'+
-'transform-origin:top left;transform:rotate(90deg) translateY(-100%);}'+
-'body{width:100vh!important;height:100vw!important;overflow:auto!important;}';
-window.dispatchEvent(new Event('resize'));})();true;`;
-const ROTATE_OFF = `(function(){var s=document.getElementById('__edw_rot');if(s)s.remove();
-window.dispatchEvent(new Event('resize'));})();true;`;
 
 export const SimulationViewer = ({
   simulation,
@@ -44,11 +31,8 @@ export const SimulationViewer = ({
   const webRef = useRef<WebView>(null);
   const [full, setFull] = useState(false);
   const [failed, setFailed] = useState(false);
-  const fullRef = useRef(false);
-  fullRef.current = full;
 
   useEffect(() => {
-    webRef.current?.injectJavaScript(full ? ROTATE_ON : ROTATE_OFF);
     if (!full) return undefined;
     // Fullscreen also hides the status bar (the app drives the bars via edge-to-edge).
     SystemBars.setHidden(true);
@@ -89,10 +73,6 @@ export const SimulationViewer = ({
           <ActivityIndicator color={tone.solid} />
         </View>
       )}
-      // A reload (Restart) drops the injected style — put it back while in fullscreen.
-      onLoadEnd={() => {
-        if (fullRef.current) webRef.current?.injectJavaScript(ROTATE_ON);
-      }}
       onError={() => setFailed(true)}
       onHttpError={(e) => {
         // An expired presigned link answers 403.
@@ -132,7 +112,10 @@ export const SimulationViewer = ({
         </View>
       )}
 
-      <View style={styles.body}>
+      {/* iOS keeps its status bar in fullscreen, so keep the page clear of it. */}
+      <View
+        style={[styles.body, full && Platform.OS === 'ios' ? { paddingTop: insets.top } : null]}
+      >
         {failed ? (
           <View style={styles.center}>
             <Text style={styles.failTitle}>This simulation couldn’t load</Text>
@@ -152,14 +135,14 @@ export const SimulationViewer = ({
         )}
       </View>
       {full ? (
-        // The page is turned clockwise, so the phone's top-right is the landscape top-left.
-        <View style={[styles.exitWrap, { top: insets.top + 8 }]}>
+        // Top-right, on the line of the simulation's own title (centred, so the right is clear).
+        <View style={[styles.exitWrap, { top: (Platform.OS === 'ios' ? insets.top : 0) + 6 }]}>
           <Touchable
             accessibilityLabel="Exit fullscreen"
             onPress={() => setFull(false)}
             style={styles.exitBtn}
           >
-            <Icon.x size={16} color="#fff" />
+            <Icon.x size={14} color="#fff" />
           </Touchable>
         </View>
       ) : (
@@ -219,11 +202,11 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   retry: { height: 38, paddingHorizontal: 18, borderRadius: 9, justifyContent: 'center' },
-  exitWrap: { position: 'absolute', right: 10, transform: [{ rotate: '90deg' }] },
+  exitWrap: { position: 'absolute', right: 8 },
   exitBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     backgroundColor: 'rgba(20,20,24,0.72)',
     alignItems: 'center',
     justifyContent: 'center',

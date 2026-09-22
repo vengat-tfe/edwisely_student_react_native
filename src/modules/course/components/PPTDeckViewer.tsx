@@ -4,8 +4,9 @@
 // notes as on web: a "Notes" toggle in the header, shown only on a slide that has notes
 // (only a `notes`-scope share carries them), and a panel between the slide and the pager.
 //
-// Present mode fills the phone in landscape. The app is portrait-locked, so instead of
-// rotating the device the present canvas is turned 90° with a transform.
+// A deck opens straight into Present mode, which fills the phone in landscape; Exit drops
+// to the portrait viewer (rail, notes). The app is portrait-locked, so instead of rotating
+// the device the present canvas is turned 90° with a transform.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BackHandler,
@@ -51,7 +52,7 @@ export const PPTDeckViewer = ({
   const total = slides.length;
   const theme = useMemo(() => resolveDeckTheme(deck?.theme), [deck?.theme]);
   const [idx, setIdx] = useState(0);
-  const [presenting, setPresenting] = useState(false);
+  const [presenting, setPresenting] = useState(true);
   const [notesOpen, setNotesOpen] = useState(false);
   const railRef = useRef<FlatList>(null);
   const { width: winW, height: winH } = useWindowDimensions();
