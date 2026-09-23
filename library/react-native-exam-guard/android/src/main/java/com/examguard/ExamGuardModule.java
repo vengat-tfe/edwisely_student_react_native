@@ -647,13 +647,38 @@ public class ExamGuardModule extends ReactContextBaseJavaModule {
         } catch (Exception e) { promise.resolve(false); }
     }
 
+    // ⚠️ INTENTIONALLY DISABLED — always resolves null (never reads sysui_qs_tiles).
+    //
+    // The AI_QUICK_SETTINGS_TILE pre-flight check (PreFlightCheck.ts) looks for an AI app's
+    // package inside the `sysui_qs_tiles` secure setting. Reading that setting proved
+    // UNRELIABLE IN BOTH DIRECTIONS on real devices, so we neutralise the read here and keep
+    // the check wired (null → "" → no match → never fails) until a dependable signal exists:
+    //
+    //   1. NOT READABLE on newer OEM builds → FALSE NEGATIVE. On Samsung One UI 7 /
+    //      Android 15 (e.g. SM-M146B) Settings.Secure.getString(..., "sysui_qs_tiles")
+    //      returns null for a normal app (OEM/AOSP readable-settings restriction), so a
+    //      genuinely-active ChatGPT tile is missed entirely — the student is let in.
+    //   2. PERSISTED LIST, not "currently visible" → FALSE POSITIVE. On builds where it IS
+    //      readable (Samsung One UI 5.1 / Android 13, e.g. SM-A225F) the string keeps a
+    //      custom(com.openai.chatgpt/…) entry even when the tile sits on page 2, in the edit
+    //      tray, or is left over from a past add — flagging students who have no one-tap tile.
+    //   3. REDUNDANT under lockdown. A kiosk / screen-pinned exam already blocks the
+    //      notification shade, and KioskGuard reactively calls collapseNotificationPanel(),
+    //      so the tile can't be reached during a monitored test anyway.
+    //
+    // Net effect: a consistent no-op on every device instead of inconsistent false pass/fail.
+    // Re-enable by restoring the Settings.Secure read (git history) once a reliable,
+    // OEM-agnostic way to enumerate reachable third-party QS tiles is available.
     @ReactMethod
     public void getQuickSettingsTiles(Promise promise) {
-        try {
-            String tiles = Settings.Secure.getString(
-                reactContext.getContentResolver(), "sysui_qs_tiles");
-            promise.resolve(tiles != null ? tiles : "");
-        } catch (Exception e) { promise.resolve(""); }
+        // Forced no-op (see comment above). To re-enable the real read, delete the
+        // resolve(null) line below and uncomment the original implementation:
+        promise.resolve(null);
+        // try {
+        //     String tiles = Settings.Secure.getString(
+        //         reactContext.getContentResolver(), "sysui_qs_tiles");
+        //     promise.resolve(tiles != null ? tiles : "");
+        // } catch (Exception e) { promise.resolve(""); }
     }
 
     // Detects an external display being connected (HDMI/USB-C dock, wireless

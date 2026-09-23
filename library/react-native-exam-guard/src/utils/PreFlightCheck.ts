@@ -150,6 +150,11 @@ export async function runPreFlightCheck(options: PreFlightOptions = {}): Promise
   } catch {}
 
   try {
+    // NOTE: native getQuickSettingsTiles() is intentionally forced to return null (see
+    // ExamGuardModule.java), so this check is a deliberate no-op on every device. The
+    // sysui_qs_tiles read was unreliable both ways — unreadable on newer One UI (false
+    // negative) and a stale/persisted list on older One UI (false positive) — and is
+    // redundant under kiosk lockdown. Kept wired for a future OEM-agnostic implementation.
     const qsTiles: string = await ExamGuardNative.getQuickSettingsTiles?.() ?? '';
     const aiTiles = ['com.openai.chatgpt', 'com.anthropic.claude', 'com.perplexity.app'];
     const foundTile = aiTiles.find(tile => qsTiles.includes(tile));
