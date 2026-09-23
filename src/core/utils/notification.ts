@@ -23,3 +23,17 @@ export const setNotificationHandler = (handler: NotificationHandler | null): voi
 export const showNotification = (notification: InAppNotification): void => {
   notificationHandler?.(notification);
 };
+
+// Default banner-tap handler for banners that carry FCM `data` but no explicit `onPress` — the app
+// layer registers push-notification routing here, so a foreground push banner tap opens the same
+// screen as a tray tap. No-op until registered.
+type NotificationTapHandler = (data: Record<string, unknown>) => void;
+let notificationTapHandler: NotificationTapHandler | null = null;
+
+export const setNotificationTapHandler = (handler: NotificationTapHandler | null): void => {
+  notificationTapHandler = handler;
+};
+
+export const handleNotificationTap = (data: Record<string, unknown> | undefined): void => {
+  if (data) notificationTapHandler?.(data);
+};

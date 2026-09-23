@@ -61,6 +61,13 @@ export interface MessagingWrapper {
   getToken(): Promise<string | null>;
   /** Returns an unsubscribe function. */
   onMessage(listener: (payload: Record<string, unknown>) => void): () => void;
+  /** The notification whose TAP cold-started the app (app was killed), else null. One-shot. */
+  getInitialNotification(): Promise<Record<string, unknown> | null>;
+  /** Message received while the app is BACKGROUNDED / KILLED. Register once, at the JS entry
+   *  (outside React). ⚠️ PLATFORM: iOS only wakes JS for it when the push has content-available. */
+  setBackgroundMessageHandler(handler: (payload: Record<string, unknown>) => Promise<void>): void;
+  /** Tap on a tray notification while the app was BACKGROUNDED. Returns an unsubscribe function. */
+  onNotificationOpenedApp(listener: (payload: Record<string, unknown>) => void): () => void;
 }
 
 export type AnalyticsParams = Record<string, string | number | boolean | undefined>;

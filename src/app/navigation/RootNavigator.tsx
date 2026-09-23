@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   DarkTheme,
   DefaultTheme,
@@ -30,6 +30,7 @@ import { SplashScreen } from '../SplashScreen';
 import { linking } from './linking';
 import { navigationRef } from './navigationRef';
 import type { RootStackParamList } from './types';
+import { usePushNotificationRedirect } from './usePushNotificationRedirect';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
@@ -108,6 +109,15 @@ export const RootNavigator = (): JSX.Element => {
   // so it (re)connects on every launch with a valid session and disconnects on logout.
   useRealtimeLifecycle(isAuthed);
 
+  // Push-notification tap (killed / background / foreground banner) → the activity's start page,
+  // or the Activity Wall. Waits for the navigator + a logged-in session; logged out → login first.
+  const [navReady, setNavReady] = useState(false);
+  usePushNotificationRedirect(isAuthed, navReady);
+  const onNavReady = useCallback(() => {
+    setNavReady(true);
+    syncStatusBar();
+  }, []);
+
   const modules = useMemo(() => resolveEnabledModules(ALL_MODULES, env.flavor.enabledModules), []);
   const visible = modules.filter((m) => (isAuthed ? m.navEntry.protected : !m.navEntry.protected));
   const screens = visible.length > 0 ? visible : modules;
@@ -151,7 +161,7 @@ export const RootNavigator = (): JSX.Element => {
       ref={navigationRef}
       linking={linking}
       theme={navTheme}
-      onReady={syncStatusBar}
+      onReady={onNavReady}
       onStateChange={syncStatusBar}
     >
       {/* GC_015 — disable the iOS left→right swipe-back gesture app-wide (module-to-module

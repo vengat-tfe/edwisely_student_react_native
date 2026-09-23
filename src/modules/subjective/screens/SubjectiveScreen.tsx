@@ -20,7 +20,6 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import * as Clipboard from 'expo-clipboard';
 import {
   ExamSessionGuard,
-  isGuidedAccessActive,
   requestDndAccess,
   requestExamAdmin,
   runPreFlightCheck,
@@ -39,6 +38,10 @@ import {
   ErrorState,
   ExamCallOverlay,
   FacultyEndedNotice,
+  GuidedAccessExamMarker,
+  GuidedAccessIntroMarker,
+  GuidedAccessGuide,
+  GuidedAccessSetupPanel,
   Loader,
   Touchable,
   type ExamCallPhase,
@@ -51,6 +54,7 @@ import {
   hideLoader,
   isOnline,
   logger,
+  preflightText,
   showAlert,
   showLoader,
   showOfflineAlert,
@@ -694,27 +698,6 @@ const SubjectiveFlow = ({
   useEffect(() => {
     const plum = screen === 'instructions';
     SystemBars.setStyle({ statusBar: plum ? 'light' : 'dark' });
-  }, [screen]);
-
-  // iOS: when the test ENDS (→ receipt), pop an alert reminding the student how to EXIT Guided
-  // Access — otherwise they can be stuck (it needs a triple-click + passcode). Shown as an alert
-  // (not just an inline note) so it can't be missed. Gated on the ACTUAL Guided-Access state
-  // (isGuidedAccessActive) so it only appears when the student really turned it on — not on every
-  // exam end. iOS-only (the helper returns false on Android). Fires once per end (deps: screen).
-  useEffect(() => {
-    if (Platform.OS !== 'ios' || screen !== 'receipt') return;
-    let alive = true;
-    void isGuidedAccessActive().then((active) => {
-      if (!alive || !active) return;
-      showAlert(
-        'Guided Access is still on. Triple-click the side button (or Home button) and enter your passcode to exit it.',
-        undefined,
-        'Exit Guided Access',
-      );
-    });
-    return () => {
-      alive = false;
-    };
   }, [screen]);
 
   // Keep the screen awake for the WHOLE subjective flow (instructions → test → receipt),
@@ -1558,9 +1541,15 @@ const SubjectiveFlow = ({
         <Text style={styles.blurTitle}>Exam lock removed</Text>
         <Text style={styles.blurBody}>
           {lockdownLost === 'GUIDED_ACCESS_OFF'
-            ? 'Guided Access was turned off. Triple-click the side button to turn it back on — your test stays paused until then.'
+            ? 'Guided Access was turned off. Triple-click the side button and tap Start to turn it back on — your test stays paused until then.'
             : 'Screen pinning permission was removed, so this test can no longer be locked. Enable it to continue — your test stays paused until then.'}
         </Text>
+        {/* ⚠️ PLATFORM: iOS-only — show HOW to restart Guided Access (GUIDED_ACCESS_OFF is iOS-only). */}
+        {Platform.OS === 'ios' && lockdownLost === 'GUIDED_ACCESS_OFF' ? (
+          <View style={styles.blurGuide}>
+            <GuidedAccessGuide variant="start" />
+          </View>
+        ) : null}
         {Platform.OS === 'android' && lockdownLost === 'DEVICE_ADMIN_OFF' ? (
           <Touchable
             accessibilityLabel="Enable screen pinning"
@@ -1744,6 +1733,9 @@ const SubjectiveFlow = ({
     ];
     return (
       <View style={styles.root}>
+        {/* iOS: leaving this page with Guided Access still on (e.g. Back after the pre-flight)
+            shows the app-wide "Turn off Guided Access" page. Inert on Android. */}
+        <GuidedAccessIntroMarker />
         <ScrollView>
           <View
             style={[styles.gradHead, { paddingTop: insets.top + 14 }]}
@@ -1905,25 +1897,46 @@ const SubjectiveFlow = ({
           <View style={styles.pfOverlay}>
             <View style={styles.pfSheet}>
               <Text style={styles.pfTitle}>Device check failed</Text>
-              <Text style={styles.pfSub}>Resolve the issues below before starting the test.</Text>
+              <Text style={styles.pfSub}>
+                Resolve{' '}
+                {preflightFailures.length === 1
+                  ? 'the issue'
+                  : `these ${preflightFailures.length} issues`}{' '}
+                before starting the test.
+              </Text>
               <ScrollView style={styles.pfList} showsVerticalScrollIndicator={false}>
-                {preflightFailures.map((f) => (
-                  <View key={f.code} style={styles.pfItem}>
-                    <View style={styles.pfDot} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.pfMsg}>{f.message}</Text>
-                      <Text style={styles.pfInstruction}>{f.instruction}</Text>
-                      {grantLabel[f.code] ? (
-                        <Touchable
-                          onPress={() => void handleGrant(f.code)}
-                          style={styles.pfGrantBtn}
-                        >
-                          <Text style={styles.pfGrantTx}>{grantLabel[f.code]}</Text>
-                        </Touchable>
-                      ) : null}
+                {preflightFailures.map((f) =>
+                  // ⚠️ PLATFORM: iOS-only — GUIDED_ACCESS_OFF is only ever raised on iOS. It gets
+                  // the guided two-step setup (Open Settings + animated walk-through) under a normal
+                  // issue row instead of a one-line instruction. Android failures render as before.
+                  Platform.OS === 'ios' && f.code === 'GUIDED_ACCESS_OFF' ? (
+                    <View key={f.code} style={styles.pfItem}>
+                      <View style={styles.pfDot} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.pfMsg}>Guided Access is not turned on</Text>
+                        <View style={styles.pfGuided}>
+                          <GuidedAccessSetupPanel />
+                        </View>
+                      </View>
                     </View>
-                  </View>
-                ))}
+                  ) : (
+                    <View key={f.code} style={styles.pfItem}>
+                      <View style={styles.pfDot} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.pfMsg}>{preflightText(f).message}</Text>
+                        <Text style={styles.pfInstruction}>{preflightText(f).instruction}</Text>
+                        {grantLabel[f.code] ? (
+                          <Touchable
+                            onPress={() => void handleGrant(f.code)}
+                            style={styles.pfGrantBtn}
+                          >
+                            <Text style={styles.pfGrantTx}>{grantLabel[f.code]}</Text>
+                          </Touchable>
+                        ) : null}
+                      </View>
+                    </View>
+                  ),
+                )}
               </ScrollView>
               <View style={styles.pfActions}>
                 <Touchable onPress={() => setPreflightFailures([])} style={styles.pfDismiss}>
@@ -1977,6 +1990,7 @@ const SubjectiveFlow = ({
           disableKiosk: !exam.lockTab,
         }}
       >
+        <GuidedAccessExamMarker />
         <View style={styles.root}>
           {mode === 'perq' && q ? (
             <>
@@ -2564,8 +2578,6 @@ const SubjectiveFlow = ({
             backgroundColor: T.bg,
           }}
         >
-          {/* The iOS "how to exit Guided Access" reminder is now an ALERT fired on every test end
-              (see the screen==='receipt' effect above) instead of this inline note. */}
           <Text style={styles.centerNote}>
             Results will be released by your faculty. You&apos;ll get a notification when grades are
             published.
@@ -2611,6 +2623,7 @@ const styles = StyleSheet.create({
   pfSub: { fontSize: 13, color: T.muted, lineHeight: 19, marginBottom: 12 },
   pfList: { flexGrow: 0 },
   pfItem: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  pfGuided: { marginTop: 4 },
   pfDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: ST.danger, marginTop: 6 },
   pfMsg: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   pfInstruction: { fontSize: 12.5, color: T.muted, lineHeight: 18, marginTop: 2 },
@@ -3106,6 +3119,7 @@ const styles = StyleSheet.create({
   },
   blurTitle: { fontFamily: FONTS.serif, fontSize: 21, color: T.ink, marginBottom: 6 },
   blurBody: { fontSize: 13, color: T.muted, textAlign: 'center', lineHeight: 20, marginBottom: 18 },
+  blurGuide: { alignSelf: 'stretch' },
   blurBtn: {
     height: 46,
     alignSelf: 'stretch',

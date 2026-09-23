@@ -7,4 +7,11 @@ export const messagingStub: MessagingWrapper = {
   onMessage: () => () => {
     /* unsubscribe no-op */
   },
+  setBackgroundMessageHandler: () => {
+    /* no-op */
+  },
+  getInitialNotification: async () => null,
+  onNotificationOpenedApp: () => () => {
+    /* unsubscribe no-op */
+  },
 };

@@ -15,6 +15,7 @@ import { useKeepScreenAwake } from '@core/hooks';
 import { ensureOnline, showConfirm } from '@core/utils';
 
 import {
+  ClockErrorBlock,
   LiveProgressBar,
   mmss,
   PageHeader,
@@ -313,6 +314,14 @@ export const SurveyScreen = (): JSX.Element => {
 
   const [viewer, setViewer] = useState<string | null>(null);
   const [text, setText] = useState('');
+
+  // Close any open full-screen image preview on ANY state change of the live question (advance,
+  // reveal, timeout, submit, completion) — not just the next question — so the student is never left
+  // on a stale image while the question underneath has moved on. `live.phase` covers
+  // getready/live/timeout/reveal/completed; isSubmitted covers the answered-while-live case.
+  useEffect(() => {
+    setViewer(null);
+  }, [live.question?.id, live.phase, live.isSubmitted]);
   const leavingRef = useRef(false); // set when WE navigate away (goHome) so beforeRemove allows it
   const confirmingRef = useRef(false); // a leave confirm is already open
 
@@ -407,7 +416,10 @@ export const SurveyScreen = (): JSX.Element => {
       <ScreenWash soft={tone.soft} />
       <PageHeader title={params.title} subtitle="Live poll" onBack={requestExit} tone={tone} />
 
-      {live.phase === 'getready' ? (
+      {live.clockError ? (
+        /* Device date moved to the PAST mid-poll → block answering until it's fixed. */
+        <ClockErrorBlock onRetry={live.recheckClock} tone={tone} />
+      ) : live.phase === 'getready' ? (
         /* Get-ready lead-in before the question starts (faculty publishes ques_published_time ~10s
            ahead). Big countdown = ques_published_time − now; flips to the live question at 0. */
         <View style={styles.getReadyBox}>

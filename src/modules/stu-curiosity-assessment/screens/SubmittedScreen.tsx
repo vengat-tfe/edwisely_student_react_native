@@ -7,7 +7,7 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { GuidedAccessExitNote, Touchable } from '@core/components';
+import { Touchable } from '@core/components';
 
 import { HeroBackground, cardStyle } from '../components';
 import { Icon } from '../Icons';
@@ -60,11 +60,6 @@ export const SubmittedScreen = (): JSX.Element => {
               We&rsquo;ll notify you when your results are ready to view.
             </Text>
           </View>
-        </View>
-
-        {/* iOS Guided Access exit help — shown above the button when still locked. */}
-        <View style={{ width: '100%', marginTop: 14 }}>
-          <GuidedAccessExitNote />
         </View>
       </ScrollView>
 

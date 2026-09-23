@@ -14,6 +14,7 @@ import { useKeepScreenAwake, useNetwork } from '@core/hooks';
 import { ensureOnline, showConfirm } from '@core/utils';
 
 import {
+  ClockErrorBlock,
   GradientFill,
   LiveProgressBar,
   PageHeader,
@@ -504,6 +505,16 @@ export const LessonScreen = (): JSX.Element => {
   const [viewer, setViewer] = useState<string | null>(null);
   const [result, setResult] = useState<LiveResultData | null>(null);
   const [resultLoading, setResultLoading] = useState(false);
+
+  // Close any open full-screen image preview on ANY state change of the live question — the faculty
+  // moving to a NEW question, the answer being revealed, the timer running out, the answer being
+  // submitted, or the session ending — so the student never stays stuck on a stale image while the
+  // question underneath has moved on. `live.phase` covers getready/live/timeout/reveal/completed;
+  // isSubmitted covers the answered-while-live case phase doesn't distinguish. On the results screen
+  // these are all stable, so a results-image tap is never auto-dismissed.
+  useEffect(() => {
+    setViewer(null);
+  }, [live.question?.id, live.phase, live.isSubmitted]);
   const leavingRef = useRef(false); // set when WE navigate away (goHome) so beforeRemove allows it
   const confirmingRef = useRef(false); // a leave confirm is already open
 
@@ -629,7 +640,10 @@ export const LessonScreen = (): JSX.Element => {
         tone={tone}
       />
 
-      {live.phase === 'getready' ? (
+      {live.clockError ? (
+        /* Device date moved to the PAST mid-assessment → block answering until it's fixed. */
+        <ClockErrorBlock onRetry={live.recheckClock} tone={tone} />
+      ) : live.phase === 'getready' ? (
         /* Get-ready lead-in before the question starts (faculty publishes ques_published_time ~10s
            ahead). Big countdown = ques_published_time − now; flips to the live question at 0. */
         <View style={styles.getReadyBox}>

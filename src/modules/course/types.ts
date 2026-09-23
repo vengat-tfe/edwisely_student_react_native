@@ -286,10 +286,11 @@ export interface CoMaterialTag {
 export interface CoMaterial {
   id: number;
   name: string;
-  file_url: string;
+  /** null for a `ppt_deck` row — a deck is not a file (never download / preview it). */
+  file_url: string | null;
   file_type: string;
   unit_id: number | null;
-  type: 'unit_level' | 'subject_level';
+  type: 'unit_level' | 'subject_level' | 'ppt_deck';
   readtime?: number;
   topics_tagged?: CoMaterialTag[];
   subject_content_category_id?: number;
@@ -297,10 +298,103 @@ export interface CoMaterial {
   subject_name?: string;
   csm_id?: number;
   faculty_id?: number;
+  // ── `ppt_deck` rows only (getStudyContentV2) ──
+  /** pass to getPPTDeck */
+  deck_id?: number;
+  slide_count?: number;
+  theme_id?: string;
+  /** "full" = slides only · "notes" = slides + speaker notes */
+  scope?: 'full' | 'notes';
+  description?: string | null;
+  shared_at?: string;
+}
+/** A course-level simulation (getStudyContentV2) — an interactive HTML page. */
+export interface CoSimulation {
+  id: number;
+  simulation_id: number;
+  name: string;
+  /** presigned S3 link, valid ~24 h (X-Amz-Expires=86400) — refetch, never persist it */
+  url: string;
+  unit_id: number | null;
+  unit_name: string | null;
+  syllabus_name?: string | null;
+  topic_id?: number;
+  topic_type?: string;
+  topic_name?: string | null;
+  order?: number;
+  /** production sends 1 / 0; the handoff doc shows "active" — accept both */
+  active_status?: number | string | boolean | null;
+  type: 'simulation';
 }
 export interface StudyContent {
   units: StudyUnit[];
   materials: CoMaterial[];
+  /** getStudyContentV2 only — absent on an older cached V1 payload */
+  simulations?: CoSimulation[];
+}
+
+// ───── getPPTDeck (one shared PPT Engine deck) ─────
+export interface DeckPalette {
+  bg: string;
+  surface: string;
+  ink: string;
+  subInk: string;
+  accent: string;
+  muted: string;
+}
+export type DeckFontRole = 'serif' | 'sans' | 'mono';
+export interface DeckThemeApi {
+  id: string;
+  name?: string;
+  category?: string;
+  palette: DeckPalette;
+  title_family?: DeckFontRole;
+  body_family?: DeckFontRole;
+  eyebrow_case?: 'upper' | 'small';
+  num_style?: 'pad2' | 'plain' | 'slash' | 'roman';
+}
+export type DeckBlock =
+  | { type: 'heading'; value: string }
+  | { type: 'text'; value: string }
+  | { type: 'bullets'; items: string[] }
+  | { type: 'steps'; steps: { step?: string; description?: string }[] }
+  | { type: 'code'; language?: string; value: string }
+  | { type: 'table'; headers: string[]; rows: string[][] }
+  | { type: 'formula'; value: string }
+  | {
+      type: 'comparison';
+      left: { label: string; points: string[] };
+      right: { label: string; points: string[] };
+    }
+  | { type: 'callout'; variant?: string; value: string }
+  | { type: 'quote'; value: string; attribution?: string }
+  | { type: string; [k: string]: unknown };
+export interface DeckSlide {
+  id: number;
+  position: number;
+  type: string;
+  title: string;
+  subtitle?: string | null;
+  layout?: 'text-only' | 'image-left' | 'image-right' | 'image-full' | string;
+  content: DeckBlock[];
+  image_url?: string | null;
+  notes?: string;
+}
+export interface PPTDeck {
+  id: number;
+  title: string;
+  description?: string | null;
+  subject_name?: string;
+  subject_code?: string;
+  faculty_name?: string;
+  theme_id?: string;
+  /** null when the theme row is missing — use the default palette */
+  theme: DeckThemeApi | null;
+  scope: 'full' | 'notes';
+  has_notes: boolean;
+  slide_count: number;
+  shared_at?: string;
+  slides: DeckSlide[];
 }
 
 // ───── getUnitStudyContent (per-unit topics → decks → HTML cards) ─────
