@@ -20,7 +20,11 @@ import {
 // RN's KeyboardAvoidingView no-ops on Android (behavior=undefined); the keyboard-
 // controller one avoids the keyboard correctly on both platforms (KeyboardProvider
 // is mounted in AppProviders) — same fix as casestudy/screens/CaseStudyScreen.tsx.
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import {
+  KeyboardAvoidingView,
+  useReanimatedKeyboardAnimation,
+} from 'react-native-keyboard-controller';
+import Reanimated, { interpolate, useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useKeepScreenAwake } from '@core/hooks';
@@ -183,6 +187,25 @@ export const AssessmentScreen = (): JSX.Element => {
   // or composing a question can go minutes without touching the display. Same shared hook as
   // the objective/adaptive/subjective exams; released on unmount (submit / leave / removed).
   useKeepScreenAwake(true, 'curiosity-assessment');
+
+  // ── Bottom spacing on a KIOSK screen ────────────────────────────────────
+  // ⚠️ PLATFORM: Android — exam-guard's kiosk HIDES the navigation bar (IMMERSIVE_STICKY in
+  // ExamGuardModule.enterKioskMode) but sets SYSTEM_UI_FLAG_LAYOUT_STABLE with it, so the
+  // system keeps REPORTING the bar's inset: `insets.bottom` stays ~48 px (3-button) / ~16 px
+  // (gesture) for a bar that isn't drawn. Honouring it leaves dead space under the composer —
+  // both bugs reported here (gap above the keyboard, gap with the keyboard closed) are that one
+  // inset. So on Android this screen uses a flat 12 px; iOS keeps the inset (Guided Access does
+  // NOT hide the home indicator). `insets.top` is deliberately still honoured on both: the
+  // display CUTOUT stays even in immersive, so the title must clear it.
+  const bottomPad = Platform.OS === 'android' ? 12 : insets.bottom + 12;
+  // With the keyboard up, even iOS's home-indicator inset is covered by the keyboard — track the
+  // keyboard's animated progress (0 = down, 1 = up) so the composer sits ON the keyboard instead
+  // of snapping at the end of the animation. Same hook as the discussions composer.
+  const { progress: kbProgress } = useReanimatedKeyboardAnimation();
+  const composerPadStyle = useAnimatedStyle(
+    () => ({ paddingBottom: interpolate(kbProgress.value, [0, 1], [bottomPad, 12]) }),
+    [bottomPad],
+  );
 
   const [tab, setTab] = useState<'reading' | 'questions'>('reading');
   const [asked, setAsked] = useState<CuriosityQuestionResult[]>([]);
@@ -903,7 +926,7 @@ export const AssessmentScreen = (): JSX.Element => {
             {/* A retry also refetches mode=live, so an expired presigned reading_url is
                 replaced rather than re-requested. */}
             <PdfReading url={data.reading_url} onRetry={reconcile} />
-            <View style={[styles.readingFooter, { paddingBottom: insets.bottom + 12 }]}>
+            <View style={[styles.readingFooter, { paddingBottom: bottomPad }]}>
               <Touchable onPress={() => setTab('questions')} style={styles.readingCta}>
                 <Text style={styles.readingCtaText}>Back to your questions</Text>
                 <Icon.arrowRight size={15} color="#fff" />
@@ -969,7 +992,7 @@ export const AssessmentScreen = (): JSX.Element => {
         )}
 
         {tab === 'questions' ? (
-          <View style={[styles.composer, { paddingBottom: insets.bottom + 12 }]}>
+          <Reanimated.View style={[styles.composer, composerPadStyle]}>
             {closed ? (
               <View style={styles.closedBanner}>
                 <Icon.flag size={14} color={ST.danger} />
@@ -1036,7 +1059,7 @@ export const AssessmentScreen = (): JSX.Element => {
                 )}
               </>
             )}
-          </View>
+          </Reanimated.View>
         ) : null}
         {/* LOCKDOWN LOST — blocking, no dismiss. The student must restore the lockdown; this
             clears itself via onLockdownRestored once the guard sees it back in force. A plain
