@@ -72,5 +72,5 @@ export const DATADOG = {
   // Session Replay baseline sample rate (%), mirroring web's `sessionReplaySampleRate: 5`. Recording
   // is driven from JS (see datadog.ddog.ts): this % of launches record from start, plus every
   // errored session records via the record-on-error hook.
-  sessionReplaySampleRate: 100,
+  sessionReplaySampleRate: 5,
 } as const;
