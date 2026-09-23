@@ -5,6 +5,8 @@ import {
   Animated,
   Easing,
   FlatList,
+  Keyboard,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -177,6 +179,21 @@ export const TrackDetailScreen = (): JSX.Element => {
   const [pill, setPill] = useState<'all' | 'todo' | 'current' | 'solved'>('all');
   const [sheet, setSheet] = useState<'sort' | null>(null);
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
+  // BUG_005 — track the on-screen keyboard height so the problems list can pad its bottom by it.
+  // While searching, the keyboard covered the lower results and (nothing being scrollable past
+  // them) they couldn't be brought into view. Android (edge-to-edge, SDK 53) doesn't resize for
+  // the keyboard, so this is manual on BOTH platforms — same approach as the editor.
+  const [kb, setKb] = useState(0);
+  useEffect(() => {
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const show = Keyboard.addListener(showEvt, (e) => setKb(e.endCoordinates?.height ?? 0));
+    const hide = Keyboard.addListener(hideEvt, () => setKb(0));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
 
   // GC_012 — re-fetch getGoCodeCategoryQuestions on every focus so a question the student
   // just started shows under "In progress" (and solved/progress counts update) without a
@@ -330,7 +347,8 @@ export const TrackDetailScreen = (): JSX.Element => {
         initialNumToRender={FIRST_BATCH}
         maxToRenderPerBatch={FIRST_BATCH}
         windowSize={11}
-        contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 28 }}
+        // BUG_005 — add the keyboard height so results below it scroll into view while searching.
+        contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 28 + kb }}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
         ListEmptyComponent={
@@ -384,9 +402,12 @@ export const TrackDetailScreen = (): JSX.Element => {
               ) : null}
             </View>
 
-            <SearchBox value={q} onChange={setQ} placeholder="Search problems…" />
-
-            <View style={styles.toolRow}>
+            {/* BUG_002-follow-up — Search + Sort share one row: Search flexes to fill, the
+                Sort button keeps its compact size on the right. */}
+            <View style={styles.searchSortRow}>
+              <View style={{ flex: 1 }}>
+                <SearchBox value={q} onChange={setQ} placeholder="Search problems…" />
+              </View>
               <Touchable
                 accessibilityLabel="Sort"
                 onPress={() => setSheet('sort')}
@@ -557,13 +578,13 @@ const styles = StyleSheet.create({
     color: TONE.ink,
     letterSpacing: 0.4,
   },
-  toolRow: { flexDirection: 'row', gap: 9 },
+  // BUG_004 — Sort is a compact button (hugs its content), now sharing a row with Search.
+  searchSortRow: { flexDirection: 'row', alignItems: 'center', gap: 9 },
   tool: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    height: 38,
+    gap: 6,
+    height: 42,
     paddingHorizontal: 13,
     borderRadius: 10,
     borderWidth: 1,

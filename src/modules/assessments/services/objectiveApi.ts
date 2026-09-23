@@ -490,11 +490,14 @@ export const objectiveApi = {
 
   /** API 5 — POST /objective/recordProctorAction: append ONE proctoring event for this
    *  student+test. `proctorEventId` MUST come from the details `proctorEventIds` catalog
-   *  (never hardcoded). Same Lambda/host as getObjectiveTestDetails. */
+   *  (never hardcoded). Same Lambda/host as getObjectiveTestDetails. Pass `adaptiveTest` = true
+   *  for an ADAPTIVE test — the endpoint is shared, distinguished only by `adaptive_test: 1`
+   *  (the adaptive runner has no dedicated per-event endpoint; it reuses this one). */
   recordProctorAction: (
     questionnaireId: number,
     action: ObjProctorAction,
     proctorEventId: number,
+    adaptiveTest = false,
   ): Promise<ObjProctorActionResult> =>
     core
       .post<ObjEnvelope<ObjProctorActionResult>>(
@@ -504,7 +507,7 @@ export const objectiveApi = {
           action,
           proctor_event_id: proctorEventId,
           random_test: 0,
-          adaptive_test: 0,
+          adaptive_test: adaptiveTest ? 1 : 0,
         },
         // Background telemetry — a persistent 401 must fail this call only, never end the
         // student's session mid-exam.

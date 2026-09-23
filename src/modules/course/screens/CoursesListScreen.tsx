@@ -109,7 +109,7 @@ export const CoursesListScreen = (): JSX.Element => {
     navigation.navigate('CourseDetail', {
       csmId: c.csmId,
       sectionId: c.sectionId,
-      accountId: c.accountId ?? undefined,
+      accountIds: c.accountIds,
       name: c.name,
       code: c.code,
       faculty: c.faculty ?? undefined,

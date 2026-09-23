@@ -21,6 +21,7 @@ import {
   DialogHost,
   ErrorBoundary,
   GlobalErrorHost,
+  GuidedAccessExitHost,
   LoaderHost,
   NotificationBanner,
   OfflineBanner,
@@ -62,6 +63,10 @@ export const AppProviders = ({ children }: AppProvidersProps): JSX.Element => (
                 <OfflineBanner />
                 {children}
                 <GlobalErrorHost />
+                {/* iOS: blocking "Turn off Guided Access" page after ANY exam exit (armed by the
+                    GuidedAccessExamMarker in each exam screen). Before the loader/toast/dialog
+                    hosts so those still paint above it. Inert on Android. */}
+                <GuidedAccessExitHost />
                 {/* LoaderHost before Toast/Dialog so toasts + alerts paint ABOVE the
                     blocking loader (e.g. an error alert after an action fails). */}
                 <LoaderHost />

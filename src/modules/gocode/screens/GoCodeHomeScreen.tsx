@@ -24,7 +24,7 @@ import { useDashboard, useRecentActivities } from '../hooks/useGoCode';
 import { setExplorePill } from '../store/slice';
 import { FONTS, ST, T, TONE, TONE2 } from '../theme';
 import type { CategoryTypeName, GoCodeCategory, GoCodeStackParamList } from '../types';
-import { bestLevel, formatNumber, groupTracks, sumLevels } from '../utils';
+import { bestLevel, formatNumber, groupTracks, sumLevels, timeAgoShort } from '../utils';
 import { ScrollView } from 'react-native';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
@@ -245,7 +245,10 @@ export const GoCodeHomeScreen = (): JSX.Element => {
               {a.marked_completed && a.score > 0 ? (
                 <Text style={styles.recentScore}>+{a.score}</Text>
               ) : null}
-              <Text style={styles.recentWhen}>{a.time_ago}</Text>
+              {/* BUG_011 — compute the relative time on the client from the absolute timestamp
+                  so iOS and Android always agree (the server's pre-formatted time_ago could
+                  differ between two loads a moment apart). */}
+              <Text style={styles.recentWhen}>{timeAgoShort(a.last_submitted_at)}</Text>
               <Icon.chevronRight size={14} color={T.mutedSoft} />
             </Touchable>
           ))}
@@ -424,7 +427,8 @@ export const GoCodeHomeScreen = (): JSX.Element => {
                       {[
                         resumeActivity.category_name,
                         resumeActivity.level_name,
-                        resumeActivity.time_ago,
+                        // BUG_011 — client-computed relative time (see recent list below).
+                        timeAgoShort(resumeActivity.last_submitted_at),
                       ]
                         .filter(Boolean)
                         .join(' · ')}

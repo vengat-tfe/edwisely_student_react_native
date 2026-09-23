@@ -23,8 +23,14 @@ import {
   type PreFlightFailure,
 } from 'react-native-exam-guard';
 
-import { Loader, Skeleton, Touchable } from '@core/components';
-import { showAlert } from '@core/utils';
+import {
+  GuidedAccessIntroMarker,
+  GuidedAccessSetupPanel,
+  Loader,
+  Skeleton,
+  Touchable,
+} from '@core/components';
+import { preflightText, showAlert } from '@core/utils';
 
 import { cardStyle, Eyebrow, GradientHeader, PrimaryButton, SecHead } from '../components';
 import { ADP, OBJ } from '../data/assessments';
@@ -72,7 +78,7 @@ const OBJ_MONITORED_INSTRUCTION =
 const ADP_INSTRUCTIONS = [
   'This is an adaptive test: the difficulty of each question adjusts to your performance.',
   'The total time is fixed, but the number of questions is not predetermined — they keep coming until time runs out.',
-  'You cannot go back to a previous question. Submit each question to receive the next one.',
+  'Use Previous and Next to move between questions; you can review and change an earlier answer before you submit.',
   'The timer runs continuously and the test auto-submits when it ends.',
   'Do not switch apps or tabs — it is logged and may auto-submit your test.',
 ];
@@ -199,9 +205,11 @@ const viewFromAdaptive = (init: AdaptiveInit): IntroView => ({
   adaptiveNote: true,
   instructions: ADP_INSTRUCTIONS,
   startEnabled: true,
-  startLabel: 'Start assessment',
+  // Resumed in-progress attempt → "Resume assessment" + skip the agree checkbox (already agreed on
+  // the first entry), mirroring the objective resume. A fresh attempt reads "Start assessment".
+  startLabel: init.resume ? 'Resume assessment' : 'Start assessment',
   gate: null,
-  resume: false, // adaptive is forward-only — always a fresh attempt
+  resume: init.resume,
   description: '',
 });
 
@@ -267,9 +275,13 @@ export const IntroScreen = (): JSX.Element => {
       ? initQ.data?.name
       : undefined;
   // OPEN BOOK when the backend turned tab-switch monitoring off — don't claim the attempt is
-  // monitored (nothing is logged) and don't gate Start on Device Admin. Defaults to monitored
-  // for the fake/adaptive flow and until details load, so we never under-promise supervision.
-  const monitored = detailsQ.data?.proctoring.tabMonitored ?? true;
+  // monitored (nothing is logged) and don't gate Start on Device Admin. Reads the proctoring
+  // config of whichever real test this is (adaptive init OR objective details); defaults to
+  // monitored for the fake flow and until the data loads, so we never under-promise supervision.
+  const monitored =
+    (isRealAdaptive
+      ? initQ.data?.proctoring.tabMonitored
+      : detailsQ.data?.proctoring.tabMonitored) ?? true;
 
   // ANY error opening the test (403/404/409/422 — attempts exceeded, closed, not found,
   // …, or offline) is terminal: the student can't proceed. Show the backend/offline
@@ -385,15 +397,17 @@ export const IntroScreen = (): JSX.Element => {
 
   const start = (): void => {
     if (!v.startEnabled || (v.gate == null && !agreed && !v.resume) || preflightChecking) return;
-    // Adaptive is a fake/internal flow → no device lockdown gate. For a REAL objective test,
-    // run the exam-guard pre-flight so device requirements + Device Admin are satisfied BEFORE
-    // entering (same pattern as the coding assessment). The library relaxes only the
-    // USB/dev-options/ADB checks in __DEV__; every real check still runs.
-    // Adaptive is a fake/internal flow, and an OPEN BOOK test (proctoring.tabMonitored false)
-    // needs no lockdown — skipping the pre-flight means the student is never asked to grant
-    // Device Admin, so kiosk never engages. Screenshot-blocking is unaffected: it needs no
-    // permission and applies whenever the exam guard is mounted.
-    if (params.kind === 'adp' || !isRealObjective || !monitored) {
+    // Run the exam-guard pre-flight for ANY real, MONITORED test — objective OR adaptive — so device
+    // requirements + Device Admin + the phone/DND runtime permissions are granted BEFORE entering
+    // (same pattern as the coding assessment). The exam's mid-test permission watchdog
+    // (useExamPermissionWatch) then has something legitimate to watch; skipping this for a monitored
+    // adaptive test is what left students trapped on the "Permission revoked" overlay — the watch
+    // fired for permissions entry never requested. The library relaxes only the USB/dev-options/ADB
+    // checks in __DEV__; every real check still runs.
+    // A fake/internal flow (no testId) or an OPEN BOOK test (proctoring.tabMonitored false) needs no
+    // lockdown — enter straight away. Screenshot-blocking is unaffected: it needs no permission and
+    // applies whenever the exam guard is mounted.
+    if (!((isRealObjective || isRealAdaptive) && monitored)) {
       enterExam();
       return;
     }
@@ -498,6 +512,9 @@ export const IntroScreen = (): JSX.Element => {
 
   return (
     <View style={styles.screen}>
+      {/* iOS: leaving this page with Guided Access still on (e.g. Back after the pre-flight)
+          shows the app-wide "Turn off Guided Access" page. Inert on Android. */}
+      <GuidedAccessIntroMarker />
       <GradientHeader
         from={tone.ink}
         to={tone.solid}
@@ -580,7 +597,9 @@ export const IntroScreen = (): JSX.Element => {
             <Text style={styles.adaptiveNoteText}>
               Answer correctly and questions get <Text style={styles.bold}>harder</Text>; miss one
               and they ease off. You&apos;ll see your level adapt live.{' '}
-              <Text style={styles.bold}>You can&apos;t return to a previous question.</Text>
+              <Text style={styles.bold}>
+                You can move between questions and change earlier answers before you submit.
+              </Text>
             </Text>
           </View>
         ) : null}
@@ -678,23 +697,47 @@ export const IntroScreen = (): JSX.Element => {
               <Icon.shield size={18} color={ST.danger} />
               <Text style={styles.pfTitle}>Device check failed</Text>
             </View>
-            <Text style={styles.pfSub}>Resolve the issues below before starting the test.</Text>
+            <Text style={styles.pfSub}>
+              Resolve{' '}
+              {preflightFailures.length === 1
+                ? 'the issue'
+                : `these ${preflightFailures.length} issues`}{' '}
+              before starting the test.
+            </Text>
             <ScrollView style={styles.pfList} showsVerticalScrollIndicator={false}>
-              {preflightFailures.map((f) => (
-                <View key={f.code} style={styles.pfItem}>
-                  <View style={styles.pfDot} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.pfMsg}>{f.message}</Text>
-                    <Text style={styles.pfInstruction}>{f.instruction}</Text>
-                    {grantLabel[f.code] ? (
-                      <Touchable onPress={() => void handleGrant(f.code)} style={styles.pfGrantBtn}>
-                        <Icon.shield size={13} color="#fff" />
-                        <Text style={styles.pfGrantTx}>{grantLabel[f.code]}</Text>
-                      </Touchable>
-                    ) : null}
+              {preflightFailures.map((f) =>
+                // ⚠️ PLATFORM: iOS-only — GUIDED_ACCESS_OFF is only ever raised on iOS. It gets the
+                // guided two-step setup (Open Settings + animated walk-through) under a normal issue
+                // row instead of a one-line instruction. Android failures render exactly as before.
+                Platform.OS === 'ios' && f.code === 'GUIDED_ACCESS_OFF' ? (
+                  <View key={f.code} style={styles.pfItem}>
+                    <View style={styles.pfDot} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.pfMsg}>Guided Access is not turned on</Text>
+                      <View style={styles.pfGuided}>
+                        <GuidedAccessSetupPanel />
+                      </View>
+                    </View>
                   </View>
-                </View>
-              ))}
+                ) : (
+                  <View key={f.code} style={styles.pfItem}>
+                    <View style={styles.pfDot} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.pfMsg}>{preflightText(f).message}</Text>
+                      <Text style={styles.pfInstruction}>{preflightText(f).instruction}</Text>
+                      {grantLabel[f.code] ? (
+                        <Touchable
+                          onPress={() => void handleGrant(f.code)}
+                          style={styles.pfGrantBtn}
+                        >
+                          <Icon.shield size={13} color="#fff" />
+                          <Text style={styles.pfGrantTx}>{grantLabel[f.code]}</Text>
+                        </Touchable>
+                      ) : null}
+                    </View>
+                  </View>
+                ),
+              )}
             </ScrollView>
             <View style={styles.pfActions}>
               <Touchable onPress={() => setPreflightFailures([])} style={styles.pfDismiss}>
@@ -732,6 +775,7 @@ const styles = StyleSheet.create({
   pfSub: { fontSize: 13, color: T.muted, lineHeight: 19, marginBottom: 12 },
   pfList: { flexGrow: 0 },
   pfItem: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  pfGuided: { marginTop: 4 },
   pfDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: ST.danger, marginTop: 6 },
   pfMsg: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   pfInstruction: { fontSize: 12.5, color: T.muted, lineHeight: 18, marginTop: 2 },

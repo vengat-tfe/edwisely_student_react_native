@@ -220,15 +220,13 @@ export const PageHeader = ({
     <Touchable accessibilityLabel="Back" onPress={onBack} style={styles.backBtn}>
       <Icon.chevronLeft size={17} color={T.muted} />
     </Touchable>
+    {/* #2: title and subtitle WRAP instead of truncating to one line. On the case screens the
+        title IS the case study title, and the report/time-out subtitles carry it too — cut to a
+        single line with an ellipsis there was no way for the student to read it in full. Every
+        short, fixed header ("Case study", "Your report") still renders on one line. */}
     <View style={{ flex: 1, minWidth: 0 }}>
-      <Text style={styles.pageTitle} numberOfLines={1}>
-        {title}
-      </Text>
-      {subtitle ? (
-        <Text style={styles.pageSub} numberOfLines={1}>
-          {subtitle}
-        </Text>
-      ) : null}
+      <Text style={styles.pageTitle}>{title}</Text>
+      {subtitle ? <Text style={styles.pageSub}>{subtitle}</Text> : null}
     </View>
     {right}
   </View>
@@ -284,12 +282,21 @@ export const PrimaryButton = ({
   );
 };
 
+// epoch ms → "16:23" (24-hour, device-local time) for the chat timestamp — #22: same format as web.
+const clockLabel = (ms: number): string => {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
+
 export const MsgBubble = ({
   m,
   roleColorFor,
+  showTime,
 }: {
   m: ChatMsg;
   roleColorFor: (name: string) => Tone;
+  /** #22 / #31: render the send time under the bubble (group chat, matching web). */
+  showTime?: boolean;
 }): JSX.Element => {
   const self = m.from === 'student';
   const ai = m.from === 'ai';
@@ -348,6 +355,9 @@ export const MsgBubble = ({
             {m.text}
           </Text>
         </View>
+        {showTime && m.at != null ? (
+          <Text style={[styles.msgTime, self ? styles.msgTimeSelf : null]}>{clockLabel(m.at)}</Text>
+        ) : null}
       </View>
     </View>
   );
@@ -703,6 +713,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   msgName: { fontFamily: FONTS.monoBold, fontSize: 10, marginBottom: 3 },
+  // Same mono 10 as the sender label, muted, so the time reads as metadata rather than content.
+  msgTime: { fontFamily: FONTS.mono, fontSize: 10, color: T.mutedSoft, marginTop: 3 },
+  msgTimeSelf: { textAlign: 'right' },
   bubble: { paddingVertical: 10, paddingHorizontal: 13, borderRadius: 14 },
   typingDots: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 3 },
   typingDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: TONE.solid },

@@ -13,6 +13,7 @@ import {
   Animated,
   Dimensions,
   Easing,
+  Image,
   StyleSheet,
   Text,
   View,
@@ -21,7 +22,9 @@ import {
   type ViewStyle,
 } from 'react-native';
 import * as FileSystem from 'expo-file-system';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Pdf from 'react-native-pdf';
+import Reanimated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
@@ -774,6 +777,99 @@ const downloadReading = (url: string): Promise<string> => {
   return started;
 };
 
+// Faculty can attach an IMAGE as the reading (CreateAssessment's picker accepts
+// `application/pdf` and `image/*`), and the url is served as-is — so a png/jpg must NOT go
+// through react-native-pdf (it fails to parse and shows "Couldn't load the reading").
+// Detected from the S3 object path's extension (the query string is presigned noise).
+const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i;
+const isImageUrl = (url: string): boolean => IMAGE_EXT.test(url.split('?')[0] ?? url);
+
+const MAX_ZOOM = 4;
+const DOUBLE_TAP_ZOOM = 2.5;
+
+/** Pinch-to-zoom + pan + double-tap image viewer for an image reading. Pure JS on
+ *  gesture-handler + reanimated (both already native in the app) — identical on iOS and
+ *  Android (RN's ScrollView `maximumZoomScale` is iOS-only, so it can't be used here). */
+const ZoomableImage = ({
+  uri,
+  width,
+  height,
+  onError,
+}: {
+  uri: string;
+  width: number;
+  height: number;
+  onError: () => void;
+}): JSX.Element => {
+  const scale = useSharedValue(1);
+  const savedScale = useSharedValue(1);
+  const tx = useSharedValue(0);
+  const ty = useSharedValue(0);
+  const savedTx = useSharedValue(0);
+  const savedTy = useSharedValue(0);
+
+  // Keep the zoomed image covering the pane — never let it be dragged off into blank space.
+  const clamp = (v: number, s: number, size: number): number => {
+    'worklet';
+    const max = (size * (s - 1)) / 2;
+    return Math.min(max, Math.max(-max, v));
+  };
+
+  const pinch = Gesture.Pinch()
+    .onUpdate((e) => {
+      scale.value = Math.min(MAX_ZOOM, Math.max(1, savedScale.value * e.scale));
+      tx.value = clamp(tx.value, scale.value, width);
+      ty.value = clamp(ty.value, scale.value, height);
+    })
+    .onEnd(() => {
+      savedScale.value = scale.value;
+      savedTx.value = tx.value;
+      savedTy.value = ty.value;
+    });
+
+  const pan = Gesture.Pan()
+    .averageTouches(true)
+    .onUpdate((e) => {
+      tx.value = clamp(savedTx.value + e.translationX, scale.value, width);
+      ty.value = clamp(savedTy.value + e.translationY, scale.value, height);
+    })
+    .onEnd(() => {
+      savedTx.value = tx.value;
+      savedTy.value = ty.value;
+    });
+
+  const doubleTap = Gesture.Tap()
+    .numberOfTaps(2)
+    .onEnd(() => {
+      const next = scale.value > 1 ? 1 : DOUBLE_TAP_ZOOM;
+      scale.value = withTiming(next);
+      savedScale.value = next;
+      tx.value = withTiming(0);
+      ty.value = withTiming(0);
+      savedTx.value = 0;
+      savedTy.value = 0;
+    });
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: tx.value }, { translateY: ty.value }, { scale: scale.value }],
+  }));
+
+  return (
+    <GestureDetector gesture={Gesture.Simultaneous(pinch, pan, doubleTap)}>
+      <Reanimated.View style={[{ width, height, overflow: 'hidden' }]}>
+        <Reanimated.View style={[{ width, height }, animatedStyle]}>
+          <Image
+            source={{ uri }}
+            style={{ width, height }}
+            resizeMode="contain"
+            onError={onError}
+          />
+        </Reanimated.View>
+      </Reanimated.View>
+    </GestureDetector>
+  );
+};
+
 export const PdfReading = ({
   url,
   onRetry,
@@ -847,6 +943,13 @@ export const PdfReading = ({
             </Touchable>
           ) : null}
         </View>
+      ) : localUri && pageSize.w > 0 && pageSize.h > 0 && isImageUrl(url) ? (
+        <ZoomableImage
+          uri={localUri}
+          width={pageSize.w}
+          height={pageSize.h}
+          onError={() => setFailed(true)}
+        />
       ) : localUri && pageSize.w > 0 && pageSize.h > 0 ? (
         <Pdf
           source={{ uri: localUri, cache: true }}
@@ -857,11 +960,11 @@ export const PdfReading = ({
           enableAnnotationRendering={false}
           spacing={8}
           fitPolicy={0}
-          // This is a read-only passage, not a zoomable document — locking the
-          // scale to 1 stops iOS's native pinch/pan handling from letting the
-          // page drift sideways while the student scrolls vertically.
+          // Pinch-to-zoom (QA: small text in the reading needed zooming). The floor stays at
+          // 1 so the page can never shrink below the pane width — that's what used to let it
+          // drift sideways on iOS; zoomed-in, horizontal pan is expected and returns on zoom-out.
           minScale={1}
-          maxScale={1}
+          maxScale={3}
           scale={1}
           style={{ width: pageSize.w, height: pageSize.h }}
         />

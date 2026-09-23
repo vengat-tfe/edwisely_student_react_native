@@ -22,6 +22,11 @@ export interface NormalizedApiError {
   messageKey: string;
   /** Raw server payload for debugging / field-level errors. */
   details?: unknown;
+  /** The full response envelope of an error that CAME WITH a body (in-body errors and real
+   *  HTTP 4xx/5xx). `details` carries only the `message`; this keeps machine-readable fields
+   *  the backend sends alongside it (e.g. curiosity's lease 409 `{ code, owner_device }`).
+   *  Absent for transport errors (offline / timeout / network). */
+  body?: unknown;
 }
 
 export class ApiError extends Error implements NormalizedApiError {
@@ -29,6 +34,7 @@ export class ApiError extends Error implements NormalizedApiError {
   readonly status?: number;
   readonly messageKey: string;
   readonly details?: unknown;
+  readonly body?: unknown;
 
   constructor(init: NormalizedApiError) {
     super(init.messageKey);
@@ -37,6 +43,7 @@ export class ApiError extends Error implements NormalizedApiError {
     this.status = init.status;
     this.messageKey = init.messageKey;
     this.details = init.details;
+    this.body = init.body;
   }
 }
 
@@ -74,9 +81,19 @@ export const isOfflineError = (error: unknown): boolean =>
   error instanceof ApiError && error.kind === 'offline';
 
 /** Build an ApiError from a numeric status code (used for this backend's IN-BODY errors). */
-export const apiErrorFromStatus = (status: number, serverMessage?: string): ApiError => {
+export const apiErrorFromStatus = (
+  status: number,
+  serverMessage?: string,
+  body?: unknown,
+): ApiError => {
   const kind = kindFromStatus(status);
-  return new ApiError({ kind, status, messageKey: messageKeyFor[kind], details: serverMessage });
+  return new ApiError({
+    kind,
+    status,
+    messageKey: messageKeyFor[kind],
+    details: serverMessage,
+    body,
+  });
 };
 
 /**
@@ -139,6 +156,7 @@ export const normalizeError = (error: unknown): ApiError => {
         // debugging). A string body that's an HTML page is dropped, so the UI shows the generic
         // messageKey for that kind instead of the raw markup.
         details: serverMessage || stringBody || (typeof body === 'object' ? body : undefined),
+        body,
       });
     }
     // NO response: a timeout (ECONNABORTED — how iOS surfaces a hung request) or a network

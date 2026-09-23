@@ -2,7 +2,7 @@
 // value; the caller runs the SAME validateCode + join flow as manual code entry. Absolute-fill
 // overlay (not a native Modal), closes via ✕.
 import { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Keyboard, StyleSheet, Text, View } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -27,6 +27,13 @@ export const QrScanner = ({
   const [code, setCode] = useState<string | null>(null);
   const handledRef = useRef(false);
   const sentRef = useRef(false);
+
+  // Close the keyboard the moment the scanner opens — the code input above may still be focused (the
+  // JoinPanel uses keyboardShouldPersistTaps, so tapping "scan" doesn't blur it), which would leave the
+  // keyboard floating over the camera. Keyboard.dismiss() is cross-platform (iOS + Android).
+  useEffect(() => {
+    Keyboard.dismiss();
+  }, []);
 
   // Ask for camera access on mount (once) if we don't have it yet.
   useEffect(() => {

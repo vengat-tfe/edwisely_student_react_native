@@ -83,6 +83,9 @@ export interface CaseItem {
   tags: string[];
   scenario: string;
   context: string;
+  // Key facts (the facts-and-figures section), joined into one paragraph — shown as "Background —"
+  // in the Case brief, matching web. Optional so the fake prototype dataset needn't carry it.
+  background?: string;
   objectives: string[];
   myRole: string;
   roles: CaseRole[];
@@ -122,6 +125,9 @@ export interface ChatMsg {
   // (re)subscribes, so the same message can arrive from two sources; the id is what lets the
   // screen recognise it and not render it twice.
   id?: number | null;
+  // #22 / #31: when the message was sent (epoch ms) — rendered beside group-chat bubbles, matching
+  // web. From the transcript's `created_at`; live (realtime / optimistic) messages use arrival time.
+  at?: number;
 }
 
 export type CaseStudyStackParamList = {

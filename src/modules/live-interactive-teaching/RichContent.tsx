@@ -400,6 +400,9 @@ export interface RichTextProps {
   fontSize?: number;
   /** When true (default) the WebView ignores touches so a parent Touchable wins. */
   pointerless?: boolean;
+  /** Tap an inline `<img>` → open the full-screen preview (#16). Forwarded to @core RichHtml (native
+   *  path). Pass a STABLE ref (e.g. a setState fn) so `memo` isn't defeated on the per-second runner. */
+  onImagePress?: (uri: string) => void;
 }
 
 // Hybrid renderer. Math (LaTeX) OR code (`<pre>`/`<code>`) takes the WebView path (KaTeX / faithful
@@ -413,21 +416,28 @@ export const RichText = memo(function RichText({
   color = T.ink,
   fontSize = 14.5,
   pointerless = true,
+  onImagePress,
 }: RichTextProps): JSX.Element {
   if (!hasMath(value) && !hasCode(value)) {
-    // pointerEvents mirrors the WebView path so a parent Touchable still wins the tap.
+    // With image-tap enabled the wrapper must let the image's Pressable receive touches — 'box-none'
+    // makes the image tappable while taps on the surrounding text still pass THROUGH to any parent
+    // (e.g. a selectable option row). Otherwise pointerEvents mirrors the WebView path so a parent
+    // Touchable still wins the tap.
+    const pe = onImagePress ? 'box-none' : pointerless ? 'none' : 'auto';
     return (
-      <View pointerEvents={pointerless ? 'none' : 'auto'}>
+      <View pointerEvents={pe}>
         <RichHtml
           html={value}
           fonts={RICH_FONTS}
           colors={RICH_COLORS}
           textStyle={{ color, fontSize }}
           compact
+          onImagePress={onImagePress}
         />
       </View>
     );
   }
+  // WebView (math/code) path: inline-image tap-preview not wired here (images inside LaTeX are rare).
   return <MathWebView value={value} color={color} fontSize={fontSize} pointerless={pointerless} />;
 });
 

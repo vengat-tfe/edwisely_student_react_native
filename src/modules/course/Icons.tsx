@@ -86,6 +86,27 @@ export const Icon = {
     </>
   )),
   play: make(p('M7 4l13 8-13 8V4z')),
+  // A play triangle in a rounded square — the web Study tab's simulation icon.
+  playSquare: make((c, sw) => (
+    <>
+      <Rect x={3.5} y={3.5} width={17} height={17} rx={3} stroke={c} strokeWidth={sw} />
+      {s('M10 8.5l5.5 3.5-5.5 3.5z', c, sw)}
+    </>
+  )),
+  // Notebook with a pen — web "Notes" (speaker notes) button.
+  notebookPen: make((c, sw) => (
+    <>
+      {s('M13.4 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2v-7.4', c, sw)}
+      {s('M2 6h4M2 10h4M2 14h4M2 18h4', c, sw)}
+      {s(
+        'M21.378 5.626a1 1 0 10-3.004-3.004l-5.01 5.012a2 2 0 00-.506.854l-.837 2.87a.5.5 0 00.62.62l2.87-.837a2 2 0 00.854-.506z',
+        c,
+        sw,
+      )}
+    </>
+  )),
+  // Two arrows out to opposite corners — web "Fullscreen".
+  maximize: make(p('M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7')),
   trend: make((c, sw) => (
     <>
       {s('M3 17l6-6 4 4 8-9', c, sw)}

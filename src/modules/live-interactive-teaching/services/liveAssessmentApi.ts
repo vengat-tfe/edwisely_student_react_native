@@ -22,9 +22,8 @@ import type {
 // (env.environment.appEnvironment → staging 'test' · production 'vapt') — same as every other
 // module. Never hardcode the stage here: 'prod' is a legal LambdaEnv value but no environment
 // uses it, and hardcoding it pointed production at a non-existent stage.
-const lambda = apiFor(
-  `https://ycngba0n0j.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}/liveAssessment`,
-);
+const lambdaBase = `https://ycngba0n0j.execute-api.ap-south-1.amazonaws.com/${env.environment.appEnvironment}/liveAssessment`;
+const lambda = apiFor(lambdaBase);
 
 // ── Firestore paths (everything hangs off "{test_id}_{code}") ─────────────────
 export const docId = (testId: number | string, code: string): string => `${testId}_${code}`;
@@ -57,6 +56,12 @@ export const tsToMillis = (v: unknown): number | null => {
  *  system clocks differ still compute the same remaining time and hit 0 at the same real instant
  *  (LIT #2 — the Android/iOS ~3s mismatch that let a device submit after the question really ended).
  *  Defaults to the device clock for callers that don't have an offset (e.g. the coarse lobby gate). */
+// The get-ready lead-in publishes ques_published_time a few seconds AHEAD, so `remaining` legitimately
+// exceeds timelimit by a SMALL amount (that excess is the "starts in Ns" countdown). This caps how far
+// ahead we trust: a device clock changed to the PAST mid-assessment makes `passed` hugely negative and
+// would otherwise show an absurd multi-hour/day timer (the reported bug). Beyond this lead we treat the
+// question as just-starting with a full timelimit. No real faculty lead is anywhere near 2 minutes.
+const MAX_GETREADY_LEAD_SEC = 120;
 export const remainingSecFor = (
   q: LiveQuestionDoc | null | undefined,
   nowMs: number = Date.now(),
@@ -65,8 +70,33 @@ export const remainingSecFor = (
   const publishedMs = tsToMillis(q.ques_published_time);
   if (publishedMs == null) return q.timelimit; // not published yet → full time
   const passed = Math.floor((nowMs - publishedMs) / 1000);
-  return Math.max(0, q.timelimit - passed);
+  const remaining = q.timelimit - passed;
+  if (remaining <= 0) return 0;
+  // Clamp a wrong (past-set) clock's absurd lead back to the full timelimit; keep a real get-ready lead.
+  if (remaining > q.timelimit + MAX_GETREADY_LEAD_SEC) return q.timelimit;
+  return remaining;
 };
+
+/** Mid-assessment clock guard: is the device clock set well into the PAST relative to when the CURRENT
+ *  question was published? With a correct clock `now` is at/after the publish time (minus the small
+ *  get-ready lead the faculty publishes ahead), so `now` being far BEFORE the publish time can only mean
+ *  the device date was moved back after joining. `nowMs` should be the offset-corrected device clock.
+ *  (A future-set clock isn't flagged here — it's indistinguishable from a legitimately expired question;
+ *  the join guard covers entry, and the runner still shows a bounded timer via remainingSecFor's cap.) */
+export const clockLooksWrong = (q: LiveQuestionDoc | null | undefined, nowMs: number): boolean => {
+  if (!q || q.timelimit == null) return false;
+  const publishedMs = tsToMillis(q.ques_published_time);
+  if (publishedMs == null) return false;
+  return (nowMs - publishedMs) / 1000 < -MAX_GETREADY_LEAD_SEC;
+};
+
+/** True for any AUTO-advancing pace — 'auto-paced', 'auto-pilot', 'autopilot', 'auto pilot', … In
+ *  these the questions advance on their OWN (no faculty tap), so the between-questions copy must say
+ *  so, NOT "waiting for your faculty" (LI-MOB-009). Matched loosely on the substring "auto" so a
+ *  hyphen/spelling variant of whatever the backend sends in `pacing_mode` still counts; 'faculty-paced'
+ *  has no "auto", so it is never a false positive. */
+export const isAutoPaced = (pacingMode: string | null | undefined): boolean =>
+  !!pacingMode && pacingMode.toLowerCase().includes('auto');
 
 /** Lobby gate: given the faculty metadata, the ordered bank, and whether THIS student has an
  *  answer doc for the current question, decide whether to drop into the live runner or keep
@@ -75,7 +105,7 @@ export const remainingSecFor = (
  *  - not started (current_question 0)            → wait 'start'
  *  - unanswered & time remaining                 → enter (answer it live)
  *  - answered (published OR not)                  → enter (locked-in answer, then reveal on publish)
- *  - unanswered & timed out (missed it)          → wait 'timeout' */
+ *  - unanswered & timed out (missed it)          → enter (question shown in its "Time's up" state) */
 export type LiveEntryGate =
   | { enter: true }
   | { enter: false; reason: 'start' | 'answered' | 'timeout' };
@@ -90,17 +120,18 @@ export const decideEntry = (
   if (n <= 0) return { enter: false, reason: 'start' };
   const q = bank[n - 1];
   if (!q) return { enter: false, reason: 'start' }; // bank not ready / index out of range
-  const running = (() => {
-    const r = remainingSecFor(q);
-    return r == null || r > 0;
-  })();
   // A student who ALREADY answered the current question enters the runner — which shows their
   // locked-in answer and reveals the correct one when the faculty publishes / moves on. Previously
   // an answered-but-not-yet-published student was parked on the lobby ('answered' wait), so on a
   // rejoin they were stuck on the waiting screen and never saw the question or the follow-up reveal
   // (LIT-S-002). Web enters the runner here, so mobile now matches.
   if (answered) return { enter: true };
-  return running ? { enter: true } : { enter: false, reason: 'timeout' };
+  // An UNanswered question enters the runner whether its timer is still running (answer it live) or
+  // has already expired. On expiry the runner renders the question in its blocked "Time's up" state
+  // — web parity: a student who joins AFTER a question's time is up still sees that question with the
+  // "Time's up" status, instead of being parked on the lobby with a neutral "waiting" message
+  // (LI-MOB-004). The faculty's next advance/reveal drives the runner on from there.
+  return { enter: true };
 };
 
 // ── Dev-only Firestore trace ──────────────────────────────────────────────────
@@ -111,6 +142,37 @@ const readableTs = (v: unknown): string | null => {
   return ms == null ? null : new Date(ms).toISOString();
 };
 const fsLog = (label: string, data: unknown): void => logger.debug(`🔥 FS ${label}`, data);
+
+// ── Join clock guard (#25) ────────────────────────────────────────────────────
+// The biggest gap the device clock may differ from the server clock before we refuse entry — generous
+// enough that normal round-trip jitter never trips it, tight enough to catch a genuinely wrong clock.
+const CLOCK_SKEW_TOLERANCE_MS = 60_000;
+
+/** Device→server skew (ms) read from a REST response's `Date` header — NTP-midpoint style. Hits a
+ *  real always-answering endpoint (a bogus code → 200 `{valid:false}`) with a GET so API Gateway
+ *  returns a normal response whose `Date` header is the server clock. Works with a badly-wrong device
+ *  clock (validateCode already succeeded with it) and, via AbortController, can never hang. Returns
+ *  null on any failure/timeout OR if the `Date` header is unreadable (the caller then falls back). */
+const httpSkewMs = async (timeoutMs = 6000): Promise<number | null> => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const t0 = Date.now();
+  try {
+    const res = await fetch(`${lambdaBase}/validateCode?code=__clockcheck__`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    const t1 = Date.now();
+    const dateHeader = res.headers.get('date');
+    const serverMs = dateHeader ? Date.parse(dateHeader) : NaN;
+    if (Number.isNaN(serverMs)) return null;
+    return Math.round(serverMs - (t0 + t1) / 2); // server − device
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 export const liveApi = {
   // ── REST · Lambda (lifecycle) ──────────────────────────────────────────────
@@ -205,6 +267,45 @@ export const liveApi = {
     }
   },
 
+  /** JOIN clock guard: decide whether the device clock is close enough to the SERVER clock to enter.
+   *  `skewMs = server − device` (negative = device running ahead), `null` = detected via a Firestore
+   *  stall (amount unknown). Robust against a drastically-wrong clock (a past month/year), which makes
+   *  Firestore auth STALL forever — the earlier "join spins, no alert" bug:
+   *   1. Probe the server clock over PLAIN HTTP (the `Date` header of a real always-200 endpoint). HTTP
+   *      has no clock dependency (validateCode already succeeded with the bad clock) and never hangs.
+   *   2. If HTTP can't read the server time, fall back to the Firestore probe but RACE it against a
+   *      timeout — a stall there is itself proof the clock is broken, so we BLOCK on timeout.
+   *  A clean failure (network error, not a stall) → ok:true, so a transient blip never locks a student
+   *  out. Tolerance = CLOCK_SKEW_TOLERANCE_MS. */
+  checkJoinClock: async (
+    id: string,
+    uid: number,
+  ): Promise<{ ok: boolean; skewMs: number | null }> => {
+    const httpSkew = await httpSkewMs();
+    if (httpSkew != null) {
+      fsLog('clock guard (http) ←', { skewMs: httpSkew, tolerance: CLOCK_SKEW_TOLERANCE_MS });
+      return { ok: Math.abs(httpSkew) <= CLOCK_SKEW_TOLERANCE_MS, skewMs: httpSkew };
+    }
+    // HTTP couldn't read the server time → Firestore probe, raced against a timeout. measureServerOffset
+    // HANGS on a badly-wrong clock (never resolves) → the timeout wins → we block.
+    let timedOut = false;
+    const offset = await Promise.race<number>([
+      liveApi.measureServerOffset(id, uid),
+      new Promise<number>((resolve) => {
+        setTimeout(() => {
+          timedOut = true;
+          resolve(Number.NaN);
+        }, 6000);
+      }),
+    ]);
+    if (timedOut) {
+      fsLog('clock guard (Firestore stalled) → block', {});
+      return { ok: false, skewMs: null };
+    }
+    fsLog('clock guard (Firestore) ←', { offset });
+    return { ok: Math.abs(offset) <= CLOCK_SKEW_TOLERANCE_MS, skewMs: offset };
+  },
+
   /** Live count of students who have ACTUALLY joined. Returns an unsubscribe. Used by the lobby
    *  "N joined" badge. In roster/hybrid the faculty pre-seeds the enrolled roster into this
    *  sub-collection, so counting every doc over-reports (e.g. "3 joined" when only 1 really joined —
@@ -237,6 +338,23 @@ export const liveApi = {
       );
       cb(info);
     }),
+
+  /** One-shot read of the faculty control doc. Used to force a fresh sync on network reconnect —
+   *  while offline the Firestore metadata stream goes idle and only wakes on the next WRITE, so a
+   *  student who reconnected mid-question wouldn't advance until their own timer-end write woke it
+   *  (LI-MOB-002). A read on reconnect wakes the stream AND returns the faculty's current question. */
+  readMeta: (id: string): Promise<LiveMetaInfo | null> => {
+    const p = firebase.firestore.getDoc<LiveMetaInfo>(metaPath(id));
+    void p.then((info) =>
+      fsLog(
+        `metadata/info (read) ← ${id}`,
+        info == null
+          ? '(no doc)'
+          : { current_question: info.current_question, status: info.status },
+      ),
+    );
+    return p;
+  },
 
   /** Per-question listener (live timelimit extensions). Returns an unsubscribe. */
   listenQuestion: (

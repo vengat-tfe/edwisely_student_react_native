@@ -33,8 +33,11 @@ import { AI_ENABLED, BRAND_NAME } from '@core/config/brandStrings';
 
 import { PageHeader } from '../components';
 import { GuideHero, GuideSections } from '../components/GuideRenderer';
+import { GuideVideoPlayer } from '../components/GuideVideoPlayer';
 import { applyBrand, type Brand } from '../guides/brand';
 import { getGuide } from '../guides/registry';
+import type { GuideDoc } from '../guides/types';
+import { useCardMedia } from '../hooks/useGuideMedia';
 import { FONTS, PRIMARY, T } from '../theme';
 import type { HelpStackParamList } from '../types';
 
@@ -52,11 +55,19 @@ const JUMP_LOCK_MS = 450;
 
 export const GuideScreen = ({ route, navigation }: Props): JSX.Element => {
   const insets = useSafeAreaInsets();
-  const entry = getGuide(route.params.guide);
+  const { guide, title, desc } = route.params;
+  const media = useCardMedia(title, guide);
   // Guide prose is branded to the ACTIVE brand: {{brand}} → the product form
   // (e.g. "Edwisely.AI" for AI brands, "Rmk" otherwise), {{ai}} → the plain name.
   const brand = useMemo<Brand>(() => ({ name: BRAND_NAME, ai: AI_ENABLED }), []);
-  const doc = useMemo(() => applyBrand(entry.doc, brand), [entry.doc, brand]);
+  // A row with only a video opens on the header and the player — no body, no chips.
+  const doc = useMemo<GuideDoc>(
+    () =>
+      guide
+        ? applyBrand(getGuide(guide).doc, brand)
+        : { eyebrow: 'Walkthrough', title, standfirst: desc ?? '', audiences: [], sections: [] },
+    [guide, title, desc, brand],
+  );
 
   const items = useMemo(
     () => doc.sections.map((s) => ({ id: s.id, title: s.title })),
@@ -216,6 +227,8 @@ export const GuideScreen = ({ route, navigation }: Props): JSX.Element => {
         >
           <View onLayout={(e) => (heroH.current = e.nativeEvent.layout.height)}>
             <GuideHero doc={doc} />
+            {/* Inside the measured hero block, so the chip strip still pins after it. */}
+            {media ? <GuideVideoPlayer media={media} /> : null}
           </View>
 
           {/* Jump-chip strip — scrolls away with the content; the overlay copy takes over on pin. */}

@@ -1,7 +1,19 @@
-// Adaptive (IRT) exam runner — imperative CURSOR over the 4 adaptive endpoints. The engine
-// serves one question at a time (forward-only). `init` (getTest) is a cache-first useQuery so
-// the Intro + Exam share it; the answer loop is imperative local state (like practice-tests'
-// useTestRunner). On a slow/empty next-question the runner falls back to the local bank.
+// Adaptive (IRT) exam runner — a navigable CURSOR over the served questions. The engine still
+// serves ONE question at a time, but (adaptive-only) the frontend now KEEPS every served question
+// in a local `history` so the student can go Previous / Next between them and edit an earlier
+// answer (objective stays forward-only). `init` (getTest) is a cache-first useQuery so the Intro +
+// Exam share it; the answer loop is imperative local state. On a slow/empty next-question the
+// frontier falls back to the local bank.
+//
+// Navigation model (see adaptive-assessment-api-handoff §2 — the submit API is forward-only):
+//   • history[i] = { q, selected, submittedSelected } — `selected` is the live (editable) choice;
+//     `submittedSelected` is what was last POSTed for that question (drives the "dirty" check).
+//   • Previous / cached-forward Next = pure local index moves, NO API call.
+//   • Frontier Next = POST adaptiveMcqQuestionSubmission (today's behavior): submit → append the
+//     returned question → jump to it.
+//   • Editing an EARLIER answer then Next re-POSTs it — the backend updates that answer by
+//     question_id and returns a fresh question (confirmed 2026-09-10). We call the API again ONLY
+//     when the option changed from the last-submitted value; otherwise Next is a pure local move.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
@@ -20,6 +32,15 @@ export const adaptiveKeys = {
   all: ['adaptive'] as const,
   init: (testId: number) => [...adaptiveKeys.all, 'init', testId] as const,
 };
+
+// ── Point 4 — re-submit an EDITED earlier question to update it + pull a fresh next question ──
+// Confirmed by the backend (2026-09-10): re-POSTing adaptiveMcqQuestionSubmission for an
+// already-answered question_id UPDATES that answer and returns a new question. So on Next from an
+// earlier question we call the API again ONLY when the option changed from the last-submitted value
+// ("update only if the option is changed from earlier; otherwise don't call it on Next"); the new
+// question is appended and we jump to it. Set to `false` to fall back to review-only (edits held
+// locally, never persisted) if the backend behavior ever regresses.
+const ADAPTIVE_RESUBMIT_ENABLED = true;
 
 /** Lightweight init query (getTest) — shared cache key so the Intro fetches the meta and the
  *  Exam reuses it (cache-first, no double fetch). The runner consumes this same query below. */
@@ -76,105 +97,202 @@ const pickFallback = (
   })[0]!;
 };
 
+/** One served question + the student's live and last-submitted selection. */
+export interface AdaptiveEntry {
+  q: AdaptiveQ;
+  selected: number[]; // live (editable) choice — [] when unanswered
+  submittedSelected: number[] | null; // last selection POSTed for this question (null = never)
+}
+
+const sameSel = (a: number[], b: number[] | null): boolean =>
+  b != null && a.length === b.length && a.every((x, i) => x === b[i]);
+
+const withSubmitted = (h: AdaptiveEntry[], i: number, submitted: number[]): AdaptiveEntry[] => {
+  if (i < 0 || i >= h.length) return h;
+  const next = h.slice();
+  next[i] = { ...next[i]!, submittedSelected: submitted };
+  return next;
+};
+
 export interface AdaptiveRunner {
   init: ReturnType<typeof useQuery<AdaptiveInit, Error>>;
   current: AdaptiveQ | null;
-  /** How many questions have been served so far (1-based while a question is showing). */
-  count: number;
+  /** Selected option ids for the currently displayed question. */
+  selected: number[];
+  /** 1-based position of the displayed question (0 while loading). */
+  position: number;
+  /** How many questions have been served so far. */
+  total: number;
+  atFirst: boolean;
+  atFrontier: boolean;
+  /** The displayed (already-submitted) answer changed → Next will re-POST it (network). */
+  currentDirty: boolean;
   noMore: boolean;
   advancing: boolean;
   submitting: boolean;
-  /** Submit the current answer + fetch the next question (or fall back / end). */
-  advance: (optionIds: number[]) => Promise<void>;
+  /** Set the selection for the current question (SCQ: replaces). */
+  select: (optionId: number) => void;
+  /** Go back one question (local, no API). */
+  goPrev: () => void;
+  /** Advance: cached-forward (local) at a middle question, or submit-and-fetch at the frontier. */
+  goNext: () => Promise<void>;
   /** Final submission. Even on network error it resolves (test is considered done). */
-  finalSubmit: (
-    optionIds: number[],
-    trigger: AdaptiveSubmitReasonKey,
-  ) => Promise<AdaptiveSubmitResult>;
+  finalSubmit: (trigger: AdaptiveSubmitReasonKey) => Promise<AdaptiveSubmitResult>;
   logTabSwitch: () => void;
 }
 
 export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
   const init = useAdaptiveInit(testId);
 
-  const [current, setCurrent] = useState<AdaptiveQ | null>(null);
-  const [count, setCount] = useState(0);
+  const [history, setHistory] = useState<AdaptiveEntry[]>([]);
+  const [index, setIndex] = useState(0);
   const [noMore, setNoMore] = useState(false);
   const [advancing, setAdvancing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const seenRef = useRef<Set<number>>(new Set());
-  const startedAtRef = useRef(Date.now());
+  // When the displayed question was last shown — drives per-question total_timetaken.
+  const shownAtRef = useRef(Date.now());
   const doneRef = useRef(false);
 
-  // Seed the first question once init resolves.
+  // Seed the history once init resolves. On a FRESH start this is the single first question; on
+  // RESUME it's every already-served question in order, each with its saved answer restored (an
+  // answered question counts as already submitted). Start the student at the LAST (current) one.
   useEffect(() => {
-    if (init.data?.first && current == null && !noMore && seenRef.current.size === 0) {
-      seenRef.current.add(init.data.first.id);
-      setCurrent(init.data.first);
-      setCount(1);
-      startedAtRef.current = Date.now();
-    }
-  }, [init.data, current, noMore]);
+    if (!init.data || history.length !== 0 || seenRef.current.size !== 0) return;
+    const qs = init.data.questions;
+    if (qs.length === 0) return;
+    const entries: AdaptiveEntry[] = qs.map((q) => ({
+      q,
+      selected: q.selectedOptionIds,
+      submittedSelected: q.selectedOptionIds.length > 0 ? q.selectedOptionIds : null,
+    }));
+    qs.forEach((q) => seenRef.current.add(q.id));
+    setHistory(entries);
+    setIndex(entries.length - 1);
+    shownAtRef.current = Date.now();
+  }, [init.data, history.length]);
+
+  // Reset the per-question timer whenever the displayed question changes.
+  useEffect(() => {
+    shownAtRef.current = Date.now();
+  }, [index]);
 
   const answerOf = useCallback(
-    (q: AdaptiveQ, optionIds: number[]): AdaptiveAnswer => ({
-      questionId: q.id,
-      fieldType: q.fieldType,
-      sectionId: q.sectionId,
-      sectionMarks: q.marks,
-      optionIds,
-      startedTimeMs: startedAtRef.current,
-      totalTimetaken: Math.max(0, Math.round((Date.now() - startedAtRef.current) / 1000)),
-      isAiPicker: q.isAiPicker,
+    (entry: AdaptiveEntry): AdaptiveAnswer => ({
+      questionId: entry.q.id,
+      fieldType: entry.q.fieldType,
+      sectionId: entry.q.sectionId,
+      sectionMarks: entry.q.marks,
+      optionIds: entry.selected,
+      startedTimeMs: shownAtRef.current,
+      totalTimetaken: Math.max(0, Math.round((Date.now() - shownAtRef.current) / 1000)),
+      isAiPicker: entry.q.isAiPicker,
     }),
     [],
   );
 
-  const showNext = useCallback((q: AdaptiveQ): void => {
-    seenRef.current.add(q.id);
-    setCurrent(q);
-    setCount((c) => c + 1);
-    startedAtRef.current = Date.now();
-  }, []);
+  const select = useCallback(
+    (optionId: number): void => {
+      setHistory((h) => {
+        if (index < 0 || index >= h.length) return h;
+        const next = h.slice();
+        // SCQ single-select: replace. (MCQ/numeric not handled yet — same as before.)
+        next[index] = { ...next[index]!, selected: [optionId] };
+        return next;
+      });
+    },
+    [index],
+  );
 
-  const advance = useCallback(
-    async (optionIds: number[]): Promise<void> => {
-      const q = current;
-      if (!q || advancing || noMore) return;
+  const goPrev = useCallback((): void => {
+    if (advancing || submitting) return;
+    setIndex((i) => Math.max(0, i - 1));
+  }, [advancing, submitting]);
+
+  // Submit the current entry's answer, append the returned question at the END, and jump to it.
+  // Shared by the frontier Next and (flag ON) the edited-earlier re-submit — both "keep + append".
+  const submitAndAppend = useCallback(
+    async (entry: AdaptiveEntry, at: number): Promise<void> => {
       setAdvancing(true);
+      const submitted = entry.selected;
+      const wasFrontier = at === history.length - 1;
       try {
-        const res = await adaptiveApi.submitQuestion(testId, answerOf(q, optionIds));
-        if (res.noMore || !res.next) setNoMore(true);
-        else showNext(res.next);
+        const res = await adaptiveApi.submitQuestion(testId, answerOf(entry));
+        if (res.noMore || !res.next) {
+          // No new question came back. Two cases:
+          //   • re-submit of an EARLIER question with no theta change (question: null) → the answer
+          //     is recorded; just continue to the already-served next question (don't dead-end).
+          //   • frontier with nothing new → the engine has no more questions → Submit is the action.
+          setHistory((h) => withSubmitted(h, at, submitted));
+          if (wasFrontier) setNoMore(true);
+          else setIndex(() => Math.min(history.length - 1, at + 1));
+        } else {
+          const nq = res.next;
+          seenRef.current.add(nq.id);
+          setHistory((h) => [
+            ...withSubmitted(h, at, submitted),
+            { q: nq, selected: [], submittedSelected: null },
+          ]);
+          setIndex((_) => history.length); // appended item sits at the old length
+          setNoMore(false); // a fresh frontier exists again (matters for the point-4 re-submit path)
+        }
       } catch {
         // 4.5s timeout / error → local fallback bank; exhausted → end.
-        const fb = pickFallback(init.data?.bank ?? {}, q, seenRef.current);
-        if (fb) showNext(fb);
-        else setNoMore(true);
+        const fb = pickFallback(init.data?.bank ?? {}, entry.q, seenRef.current);
+        if (fb) {
+          seenRef.current.add(fb.id);
+          setHistory((h) => [
+            ...withSubmitted(h, at, submitted),
+            { q: fb, selected: [], submittedSelected: null },
+          ]);
+          setIndex((_) => history.length);
+        } else {
+          setHistory((h) => withSubmitted(h, at, submitted));
+          setNoMore(true);
+        }
       } finally {
         setAdvancing(false);
       }
     },
-    [current, advancing, noMore, testId, answerOf, showNext, init.data],
+    [testId, answerOf, history.length, init.data],
   );
 
+  const goNext = useCallback(async (): Promise<void> => {
+    if (advancing || submitting) return;
+    const entry = history[index];
+    if (!entry) return;
+    const atFrontier = index === history.length - 1;
+
+    if (!atFrontier) {
+      // Re-submit ONLY an already-submitted question whose option changed from earlier (the user's
+      // rule). A never-submitted buried question (submittedSelected == null) is not re-POSTed here.
+      const dirty =
+        entry.submittedSelected != null && !sameSel(entry.selected, entry.submittedSelected);
+      if (ADAPTIVE_RESUBMIT_ENABLED && dirty) {
+        // Re-submit the edited answer → backend updates it + returns a new question → append + jump.
+        await submitAndAppend(entry, index);
+        return;
+      }
+      // Unchanged → pure local move to the next already-served question (no API call).
+      setIndex((i) => Math.min(history.length - 1, i + 1));
+      return;
+    }
+
+    if (noMore) return; // frontier + engine exhausted → Submit is the action, not Next
+    await submitAndAppend(entry, index);
+  }, [advancing, submitting, history, index, noMore, submitAndAppend]);
+
   const finalSubmit = useCallback(
-    async (
-      optionIds: number[],
-      trigger: AdaptiveSubmitReasonKey,
-    ): Promise<AdaptiveSubmitResult> => {
+    async (trigger: AdaptiveSubmitReasonKey): Promise<AdaptiveSubmitResult> => {
       if (doneRef.current) return { submissionId: '', submittedCount: 0 };
       doneRef.current = true;
       setSubmitting(true);
       const { type, reason } = AdaptiveSubmitReason[trigger];
+      // The frontier (last served) question is the one never POSTed via Next — send it with next:0.
+      const frontier = history[history.length - 1];
       try {
-        if (!current) return { submissionId: '', submittedCount: 0 };
-        const result = await adaptiveApi.submitTestFinal(
-          testId,
-          answerOf(current, optionIds),
-          type,
-          reason,
-        );
+        if (!frontier) return { submissionId: '', submittedCount: 0 };
+        const result = await adaptiveApi.submitTestFinal(testId, answerOf(frontier), type, reason);
         // Datadog custom action — support/debug signal for adaptive exam submission.
         datadog.rum.addAction('assessment.submit_succeeded', { test_id: testId, adaptive: true });
         return result;
@@ -192,21 +310,31 @@ export const useAdaptiveRunner = (testId: number): AdaptiveRunner => {
         setSubmitting(false);
       }
     },
-    [current, testId, answerOf],
+    [history, testId, answerOf],
   );
 
   const logTabSwitch = useCallback((): void => {
     void adaptiveApi.logTabSwitch(testId).catch(() => {});
   }, [testId]);
 
+  const entry = history[index];
+  const currentDirty =
+    !!entry && entry.submittedSelected != null && !sameSel(entry.selected, entry.submittedSelected);
   return {
     init,
-    current,
-    count,
+    current: entry?.q ?? null,
+    selected: entry?.selected ?? [],
+    position: history.length ? index + 1 : 0,
+    total: history.length,
+    atFirst: index <= 0,
+    atFrontier: index === history.length - 1,
+    currentDirty,
     noMore,
     advancing,
     submitting,
-    advance,
+    select,
+    goPrev,
+    goNext,
     finalSubmit,
     logTabSwitch,
   };

@@ -135,13 +135,71 @@ const SMART_PUNCT: Array<[RegExp, string]> = [
 export const normalizeSmartPunctuation = (s: string): string =>
   SMART_PUNCT.reduce((acc, [re, rep]) => acc.replace(re, rep), s);
 
+// BUG_009 — problem descriptions/constraints carry plain-text math like "10^9" and "a_i" (NOT
+// wrapped in $…$, so the KaTeX path in MathText doesn't apply). Render the common cases as real
+// super/subscript Unicode so "-10^9 ≤ a_i ≤ 10^9" reads as "-10⁹ ≤ aᵢ ≤ 10⁹" — device-consistent,
+// no WebView. Conservative on purpose: only a digit run after `^` (optionally signed) and either
+// a digit run or a single index letter (i/j/k/n/m) after `_`, and only at a word boundary, so
+// ordinary prose ("some_word", "x^2y") is left untouched.
+const SUPERSCRIPT: Record<string, string> = {
+  '0': '⁰',
+  '1': '¹',
+  '2': '²',
+  '3': '³',
+  '4': '⁴',
+  '5': '⁵',
+  '6': '⁶',
+  '7': '⁷',
+  '8': '⁸',
+  '9': '⁹',
+  '+': '⁺',
+  '-': '⁻', // prettier-ignore
+};
+const SUBSCRIPT: Record<string, string> = {
+  '0': '₀',
+  '1': '₁',
+  '2': '₂',
+  '3': '₃',
+  '4': '₄',
+  '5': '₅',
+  '6': '₆',
+  '7': '₇',
+  '8': '₈',
+  '9': '₉',
+  i: 'ᵢ',
+  j: 'ⱼ',
+  k: 'ₖ',
+  n: 'ₙ',
+  m: 'ₘ', // prettier-ignore
+};
+const mapChars = (body: string, table: Record<string, string>): string =>
+  [...body].map((c) => table[c] ?? c).join('');
+export const toMathNotation = (s?: string | null): string =>
+  (s ?? '')
+    .replace(/\^(-?\d+)(?![A-Za-z\d])/gu, (_m, d: string) => mapChars(d, SUPERSCRIPT))
+    .replace(/_(\d+|[ijknm])(?![A-Za-z\d])/gu, (_m, d: string) => mapChars(d, SUBSCRIPT));
+
+/**
+ * BUG_011 — server datetimes arrive as IST wall-clock with NO timezone
+ * ("YYYY-MM-DD HH:mm:ss"). Parse them AS IST (+05:30) so relative/absolute times are correct
+ * regardless of the DEVICE's timezone — a device (or emulator) set to a non-IST zone would
+ * otherwise read them as ITS local time and be off by the tz gap (which is why the web/IST and a
+ * non-IST emulator disagreed by ~1h). If a string ever arrives already zoned, that zone is kept.
+ * All Edwisely tenants are in India, so IST is the server's zone.
+ */
+export const parseServerDate = (timestamp: string): Date => {
+  const iso = timestamp.trim().replace(' ', 'T');
+  const zoned = /([zZ]|[+-]\d\d:?\d\d)$/u.test(iso) ? iso : `${iso}+05:30`;
+  return new Date(zoned);
+};
+
 /**
  * Uppercase relative-time label ("2 HR AGO") from an API datetime string
  * ("YYYY-MM-DD HH:mm:ss"). The submission-history endpoint returns an absolute
  * timestamp (no pre-formatted `time_ago`), so we derive it for display.
  */
 export const timeAgo = (timestamp: string): string => {
-  const then = new Date(timestamp.replace(' ', 'T')).getTime();
+  const then = parseServerDate(timestamp).getTime();
   if (Number.isNaN(then)) return '';
   const secs = Math.max(0, Math.floor((Date.now() - then) / 1000));
   if (secs < 60) return 'JUST NOW';
@@ -158,6 +216,33 @@ export const timeAgo = (timestamp: string): string => {
   return `${Math.floor(days / 365)} YR AGO`;
 };
 
+/**
+ * BUG_011 — compact relative time ("2h ago") derived on the CLIENT from the absolute
+ * `last_submitted_at`, matching the web's format. Recent Activity used the server's
+ * pre-formatted `time_ago`, which is generated per response and so could differ between two
+ * devices that loaded a moment apart (the reported iOS-vs-Android mismatch). Computing it here
+ * from the timestamp makes it deterministic — same absolute time + same "now" ⇒ same label on
+ * every device — and keeps it live. Parsed as IST via `parseServerDate` so the device's own
+ * timezone can't skew it (BUG_011).
+ */
+export const timeAgoShort = (timestamp: string): string => {
+  const then = parseServerDate(timestamp).getTime();
+  if (Number.isNaN(then)) return '';
+  const secs = Math.max(0, Math.floor((Date.now() - then) / 1000));
+  if (secs < 60) return 'just now';
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 7) return `${days}d ago`;
+  const weeks = Math.floor(days / 7);
+  if (weeks < 5) return `${weeks}w ago`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months}mo ago`;
+  return `${Math.floor(days / 365)}y ago`;
+};
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /**
@@ -165,7 +250,7 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
  * Returns the raw string if it can't be parsed.
  */
 export const formatSubmissionDate = (timestamp: string): string => {
-  const d = new Date(timestamp.replace(' ', 'T'));
+  const d = parseServerDate(timestamp);
   if (Number.isNaN(d.getTime())) return timestamp;
   const day = d.getDate();
   const month = MONTHS[d.getMonth()];

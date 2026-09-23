@@ -28,6 +28,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { isOfflineError } from '@core/api';
 import {
   ExamCallOverlay,
+  GuidedAccessExamMarker,
+  GuidedAccessGuide,
   Loader,
   Skeleton,
   Touchable,
@@ -930,6 +932,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         disableKiosk: !(details?.proctoring.tabMonitored ?? true),
       }}
     >
+      <GuidedAccessExamMarker />
       <View style={styles.screen}>
         {/* top bar */}
         <View style={[styles.topBar, { paddingTop: insets.top + 12 }]}>
@@ -1426,9 +1429,15 @@ export const ObjectiveExamScreen = (): JSX.Element => {
               <Text style={styles.pauseTitle}>Exam lock removed</Text>
               <Text style={styles.pauseSub}>
                 {lockdownLost === 'GUIDED_ACCESS_OFF'
-                  ? 'Guided Access was turned off. Triple-click the side button to turn it back on — your test stays paused until then.'
+                  ? 'Guided Access was turned off. Triple-click the side button and tap Start to turn it back on — your test stays paused until then.'
                   : 'Screen pinning permission was removed, so this test can no longer be locked. Enable it to continue — your test stays paused until then.'}
               </Text>
+              {/* ⚠️ PLATFORM: iOS-only — show HOW to restart Guided Access. */}
+              {Platform.OS === 'ios' && lockdownLost === 'GUIDED_ACCESS_OFF' ? (
+                <View style={styles.lockGuide}>
+                  <GuidedAccessGuide variant="start" />
+                </View>
+              ) : null}
               {Platform.OS === 'android' && lockdownLost === 'DEVICE_ADMIN_OFF' ? (
                 <PrimaryButton
                   label="Enable"
@@ -1767,6 +1776,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 28,
   },
+  lockGuide: { alignSelf: 'stretch', marginTop: 14 },
   pauseCard: {
     width: '100%',
     backgroundColor: T.surface,
