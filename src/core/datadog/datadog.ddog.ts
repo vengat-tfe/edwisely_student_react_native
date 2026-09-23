@@ -140,15 +140,17 @@ const datadogDdog: DatadogSeam = {
         // (a plain replaySampleRate:5 would let the SDK drop replay for 95% of sessions, so an
         // errored non-sampled session could never be forced to record). Actual recording = a 5%
         // baseline roll here + startRecording() on every RUM error (errorEventMapper above). Privacy:
-        // mask text/inputs/images (student PII) and hide touches — relax later if replays need detail.
+        // masking is tuned for readable replays — only SENSITIVE inputs (passwords etc.) are masked;
+        // static UI text, images, and tap indicators are visible for debugging; tighten back toward
+        // MASK_ALL if a screen leaks real PII.
         const sr = getSr();
         if (sr) {
           await sr.SessionReplay.enable({
             replaySampleRate: 100,
             startRecordingImmediately: false,
-            textAndInputPrivacyLevel: sr.TextAndInputPrivacyLevel.MASK_ALL,
-            imagePrivacyLevel: sr.ImagePrivacyLevel.MASK_ALL,
-            touchPrivacyLevel: sr.TouchPrivacyLevel.HIDE,
+            textAndInputPrivacyLevel: sr.TextAndInputPrivacyLevel.MASK_SENSITIVE_INPUTS,
+            imagePrivacyLevel: sr.ImagePrivacyLevel.MASK_NONE,
+            touchPrivacyLevel: sr.TouchPrivacyLevel.SHOW,
           });
           // 5% baseline: record this session from the start with `sessionReplaySampleRate`% odds.
           // (Per app launch rather than per RUM session — the SDK exposes no session-start hook;
