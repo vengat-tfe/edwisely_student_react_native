@@ -5,7 +5,7 @@
   "ios": {
     "bundleIdentifier": "com.edwisely.galgotias.collegestudent",
     "buildNumber": "1",
-    "version": "1.1",
+    "version": "1.2",
     "appStoreId": "6801400226"
   },
   "android": {

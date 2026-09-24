@@ -1,4 +1,4 @@
-import { NativeModules, Platform } from 'react-native';
+import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
 
 const { ExamGuardNative } = NativeModules;
 
@@ -64,5 +64,34 @@ export function requestCallScreeningRole(): void {
     (
       ExamGuardNative as { requestCallScreeningRole?: () => void } | undefined
     )?.requestCallScreeningRole?.();
+  }
+}
+
+/**
+ * Subscribe to Guided Access SESSION start/end (iOS). Backed by iOS's own
+ * `UIAccessibilityGuidedAccessStatusDidChangeNotification`, so the callback fires the instant a
+ * session begins or ends — no polling delay. It also fires once on subscribe with the current
+ * state.
+ *
+ * ⚠️ This reports a RUNNING SESSION, never the Settings > Accessibility > Guided Access toggle:
+ * iOS exposes no API for that toggle, so "on in Settings but not started" looks exactly like
+ * "off". Android → no-op (returns a no-op unsubscribe).
+ *
+ * @returns unsubscribe — always call it from the effect cleanup.
+ */
+export function onGuidedAccessChange(listener: (active: boolean) => void): () => void {
+  if (Platform.OS !== 'ios' || !ExamGuardNative) return () => {};
+  try {
+    const emitter = new NativeEventEmitter(ExamGuardNative);
+    const sub = emitter.addListener('onGuidedAccessStatusChange', (e: { active?: boolean }) =>
+      listener(!!e?.active),
+    );
+    (ExamGuardNative as { startGuidedAccessMonitor?: () => void }).startGuidedAccessMonitor?.();
+    return () => {
+      sub.remove();
+      (ExamGuardNative as { stopGuidedAccessMonitor?: () => void }).stopGuidedAccessMonitor?.();
+    };
+  } catch {
+    return () => {}; // native unavailable → caller falls back to polling
   }
 }

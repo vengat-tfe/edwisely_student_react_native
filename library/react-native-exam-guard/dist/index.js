@@ -52,6 +52,7 @@ __export(index_exports, {
   ViolationBanner: () => ViolationBanner,
   isDndAccessGranted: () => isDndAccessGranted,
   isGuidedAccessActive: () => isGuidedAccessActive,
+  onGuidedAccessChange: () => onGuidedAccessChange,
   requestCallScreeningRole: () => requestCallScreeningRole,
   requestDndAccess: () => requestDndAccess,
   requestExamAdmin: () => requestExamAdmin,
@@ -1902,6 +1903,27 @@ function requestCallScreeningRole() {
   var _a;
   if (import_react_native17.Platform.OS === "android") {
     (_a = ExamGuardNative15 == null ? void 0 : ExamGuardNative15.requestCallScreeningRole) == null ? void 0 : _a.call(ExamGuardNative15);
+  }
+}
+function onGuidedAccessChange(listener) {
+  var _a;
+  if (import_react_native17.Platform.OS !== "ios" || !ExamGuardNative15) return () => {
+  };
+  try {
+    const emitter = new import_react_native17.NativeEventEmitter(ExamGuardNative15);
+    const sub = emitter.addListener(
+      "onGuidedAccessStatusChange",
+      (e) => listener(!!(e == null ? void 0 : e.active))
+    );
+    (_a = ExamGuardNative15.startGuidedAccessMonitor) == null ? void 0 : _a.call(ExamGuardNative15);
+    return () => {
+      var _a2;
+      sub.remove();
+      (_a2 = ExamGuardNative15.stopGuidedAccessMonitor) == null ? void 0 : _a2.call(ExamGuardNative15);
+    };
+  } catch (e) {
+    return () => {
+    };
   }
 }
 //# sourceMappingURL=index.js.map
