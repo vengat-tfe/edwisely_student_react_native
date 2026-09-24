@@ -22,7 +22,7 @@ import { DateTimeModal, Loader, Touchable } from '@core/components';
 import { showAlert, showToast } from '@core/utils';
 
 import { AttendanceSkeleton, Bar, EInput, ELabel, PageHeader, Ring } from '../components';
-import { fmtDateLabel, fromISO, REG_WINDOW, toISO } from '../data/attendance';
+import { fmtDateLabel, fromISO, toISO } from '../data/attendance';
 import {
   attendanceKeys,
   useClassesForDate,
@@ -259,8 +259,6 @@ export const AttendanceScreen = (): JSX.Element => {
   }, [semestersQ.isError, semestersQ.isSuccess, semestersQ.error, semesters.length, navigation]);
 
   const today = new Date();
-  const minDate = new Date();
-  minDate.setDate(today.getDate() - REG_WINDOW);
 
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>): void => {
     if (tab !== 'log') return;
@@ -869,9 +867,6 @@ export const AttendanceScreen = (): JSX.Element => {
                     {form.dateLabel || 'Select a date'}
                   </Text>
                 </Touchable>
-                <Text style={styles.windowHint}>
-                  Only the last {REG_WINDOW} days can be regularized.
-                </Text>
                 {triedReq && reqErr.date ? (
                   <Text style={styles.fieldErr}>{reqErr.date}</Text>
                 ) : null}
@@ -879,7 +874,6 @@ export const AttendanceScreen = (): JSX.Element => {
                   visible={showDate}
                   mode="date"
                   value={form.dateISO ? fromISO(form.dateISO) : today}
-                  minimumDate={minDate}
                   maximumDate={today}
                   onConfirm={(d) => {
                     setShowDate(false);
@@ -1504,7 +1498,6 @@ const styles = StyleSheet.create({
     backgroundColor: T.surface,
   },
   dateFieldText: { fontSize: 13, fontFamily: FONTS.sans },
-  windowHint: { fontSize: 10, color: T.mutedSoft, marginTop: 5 },
   fieldErr: { fontSize: 11, color: ST.danger, marginTop: 4 },
   segment: {
     flexDirection: 'row',

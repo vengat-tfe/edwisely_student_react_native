@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useQueryClient } from '@tanstack/react-query';
 import * as Clipboard from 'expo-clipboard';
 import {
   ExamSessionGuard,
@@ -19,12 +20,18 @@ import {
 // RN's KeyboardAvoidingView no-ops on Android (behavior=undefined); the keyboard-
 // controller one avoids the keyboard correctly on both platforms (KeyboardProvider
 // is mounted in AppProviders) — same fix as casestudy/screens/CaseStudyScreen.tsx.
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import {
+  KeyboardAvoidingView,
+  useReanimatedKeyboardAnimation,
+} from 'react-native-keyboard-controller';
+import Reanimated, { interpolate, useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Loader, Touchable } from '@core/components';
+import { useKeepScreenAwake } from '@core/hooks';
+import { isOfflineError } from '@core/api';
+import { GuidedAccessExamMarker, GuidedAccessGuide, Loader, Touchable } from '@core/components';
 import { useRealtimeSubscription } from '@core/realtime';
-import { hideLoader, logger, showConfirm, showLoader, showToast } from '@core/utils';
+import { hideLoader, logger, showAlert, showConfirm, showLoader, showToast } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 
@@ -39,14 +46,20 @@ import {
   TimeWarningToast,
 } from '../components';
 import {
+  stuCuriosityAssessmentKeys,
   useCuriosityAttemptLive,
   useGradeQuestion,
   useSubmitCuriosity,
 } from '../hooks/useStuCuriosityAssessment';
-import { stuCuriosityAssessmentApi } from '../services/stuCuriosityAssessmentApi';
+import {
+  attemptTokenStore,
+  leaseErrorOf,
+  stuCuriosityAssessmentApi,
+} from '../services/stuCuriosityAssessmentApi';
 import { Icon } from '../Icons';
 import { FONTS, PRIMARY, ST, T } from '../theme';
 import type {
+  CuriosityAttemptLive,
   CuriosityLiveCard,
   CuriosityQuestionResult,
   StuCuriosityAssessmentStackParamList,
@@ -55,12 +68,70 @@ import type {
 type Nav = NativeStackNavigationProp<StuCuriosityAssessmentStackParamList, 'Assessment'>;
 type Route = RouteProp<StuCuriosityAssessmentStackParamList, 'Assessment'>;
 
-/** Which 409s from gradeCuriosityQuestion mean the ASSESSMENT IS OVER (leave) rather than
- *  just "no more questions allowed" (stay, so the student can still submit). Per the handoff's
- *  409 table the three messages are "This assessment is closed." / "You have already
- *  submitted." / "You have reached the question limit for this assessment." — only the first
- *  two end the attempt. */
+/** Which NON-lease 409s mean the ASSESSMENT IS OVER (leave) rather than just "no more
+ *  questions allowed" (stay, so the student can still submit). Lease 409s carry a `code`
+ *  (ATTEMPT_*) and are branched on that FIRST (handleTerminalError) — they are a lockout, never
+ *  a closure, and must never trigger a submit. The remaining 409s have only a message: "This
+ *  assessment is closed." / "You have already submitted." / "You have reached the question
+ *  limit for this assessment." — only the first two end the attempt. */
 const ASSESSMENT_OVER_409 = /clos(ed|ing)|already submitted/i;
+
+/** One wording for every "removed by faculty" exit — realtime broadcast or a 403 from ANY
+ *  curiosity call (enter / read / grade / submit) — so the student always learns WHY they were
+ *  sent back (QA si-10: they were bounced out with only a generic "not assigned" line). Wording
+ *  per the realtime handoff §2.1. */
+const REMOVED_MESSAGE =
+  'Your faculty removed you from this assessment. Your attempt has been closed.';
+
+/** This device lost the one-device lease (handoff §2.2) — socket kick or a 409
+ *  ATTEMPT_TAKEN_OVER on any call. */
+const TAKEN_OVER_MESSAGE =
+  'This assessment was opened on another device, so this one is no longer active.';
+
+/** `owner_device` from the ATTEMPT_IN_PROGRESS_ELSEWHERE 409 → readable text for the prompt. */
+const describeDevice = (d?: string): string => {
+  if (d === 'web') return 'the web app';
+  if (d === 'android') return 'an Android device';
+  if (d === 'ios') return 'an iPhone/iPad';
+  return 'another device';
+};
+
+/** `new_doe` ("YYYY-MM-DD HH:MM:SS") → "HH:MM" for the end-time toast; null if unparseable. */
+const doeClock = (doe: unknown): string | null =>
+  typeof doe === 'string' && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(doe)
+    ? doe.slice(11, 16)
+    : null;
+
+/** Realtime envelope `ts` → epoch ms. The handoff documents unix SECONDS; tolerate ms too. */
+const tsToMs = (ts: number): number => (ts > 1e12 ? ts : ts * 1000);
+
+/** Tap-to-start hints on the empty Questions state: each chip seeds the composer with a starter
+ *  for that kind of question (mechanism / comparison / defense — the "strong ones" the copy names). */
+const HINT_STARTERS: readonly { word: string; starter: string }[] = [
+  { word: 'mechanism', starter: 'What is the mechanism by which ' },
+  { word: 'comparison', starter: 'How does this compare with ' },
+  { word: 'defense', starter: 'How could this be defended against ' },
+];
+
+/** `exam.student_removed`'s `student_ids`, normalised to numbers. The faculty app posts it as a
+ *  JSON STRING (`"[123]"`) to removeStudentFromOngoingTest, and the broadcast may echo it back
+ *  as-is, as a number array, or as string ids. A bare `.includes()` on the raw value silently
+ *  misbehaved: on a string it's a SUBSTRING test (123 matched "[1234]"), on string ids it never
+ *  matched a numeric user_id. `null` = no list = broadcast to everyone. */
+const parseStudentIds = (raw: unknown): number[] | null => {
+  let v: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      v = JSON.parse(raw);
+    } catch {
+      v = raw.split(',');
+    }
+  }
+  if (typeof v === 'number') v = [v];
+  if (!Array.isArray(v)) return null;
+  const ids = v.map(Number).filter((n) => Number.isFinite(n));
+  return ids.length > 0 ? ids : null;
+};
 
 const fmtClock = (totalSec: number): string =>
   `${String(Math.floor(totalSec / 60)).padStart(2, '0')}:${String(totalSec % 60).padStart(2, '0')}`;
@@ -101,11 +172,40 @@ export const AssessmentScreen = (): JSX.Element => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Route>();
   const insets = useSafeAreaInsets();
-  // Needed to tell whether an `exam.student_removed` broadcast names US (shared channel).
+  const queryClient = useQueryClient();
+  const assessmentId = Number(params.assessmentId);
+  // Needed to tell whether an `exam.student_removed` broadcast names US (shared channel), and
+  // to scope the stored lease token to this student.
   const myUserId = useAppSelector(selectAuthProfile)?.user_id;
-  const { data, isError, error, refetch } = useCuriosityAttemptLive(params.assessmentId);
+  // `force` flips to true only when the student picks "Continue here" on the
+  // ATTEMPT_IN_PROGRESS_ELSEWHERE prompt — that re-runs the ENTRY once with force=1.
+  const [force, setForce] = useState(false);
+  const { data, isError, error } = useCuriosityAttemptLive(params.assessmentId, myUserId, force);
   const gradeQuestion = useGradeQuestion();
   const submitCuriosity = useSubmitCuriosity();
+  // Screen stays on (no dim / auto-lock) for the whole attempt — a student reading the passage
+  // or composing a question can go minutes without touching the display. Same shared hook as
+  // the objective/adaptive/subjective exams; released on unmount (submit / leave / removed).
+  useKeepScreenAwake(true, 'curiosity-assessment');
+
+  // ── Bottom spacing on a KIOSK screen ────────────────────────────────────
+  // ⚠️ PLATFORM: Android — exam-guard's kiosk HIDES the navigation bar (IMMERSIVE_STICKY in
+  // ExamGuardModule.enterKioskMode) but sets SYSTEM_UI_FLAG_LAYOUT_STABLE with it, so the
+  // system keeps REPORTING the bar's inset: `insets.bottom` stays ~48 px (3-button) / ~16 px
+  // (gesture) for a bar that isn't drawn. Honouring it leaves dead space under the composer —
+  // both bugs reported here (gap above the keyboard, gap with the keyboard closed) are that one
+  // inset. So on Android this screen uses a flat 12 px; iOS keeps the inset (Guided Access does
+  // NOT hide the home indicator). `insets.top` is deliberately still honoured on both: the
+  // display CUTOUT stays even in immersive, so the title must clear it.
+  const bottomPad = Platform.OS === 'android' ? 12 : insets.bottom + 12;
+  // With the keyboard up, even iOS's home-indicator inset is covered by the keyboard — track the
+  // keyboard's animated progress (0 = down, 1 = up) so the composer sits ON the keyboard instead
+  // of snapping at the end of the animation. Same hook as the discussions composer.
+  const { progress: kbProgress } = useReanimatedKeyboardAnimation();
+  const composerPadStyle = useAnimatedStyle(
+    () => ({ paddingBottom: interpolate(kbProgress.value, [0, 1], [bottomPad, 12]) }),
+    [bottomPad],
+  );
 
   const [tab, setTab] = useState<'reading' | 'questions'>('reading');
   const [asked, setAsked] = useState<CuriosityQuestionResult[]>([]);
@@ -113,39 +213,59 @@ export const AssessmentScreen = (): JSX.Element => {
   const [draft, setDraft] = useState('');
   const [pendingText, setPendingText] = useState('');
   const [questionError, setQuestionError] = useState<string | null>(null);
-  // 409 — question limit reached / assessment closed / already submitted:
-  // "stop input" per FRONTEND_HANDOFF_FINAL.md §2.2.
+  // 409 — question limit reached: "stop input" per FRONTEND_HANDOFF_FINAL.md §2.2.
   const [closed, setClosed] = useState(false);
   const [sec, setSec] = useState<number | null>(null);
   const [showTimeWarning, setShowTimeWarning] = useState(false);
   const finishedRef = useRef(false);
   const timeWarnedRef = useRef(false);
   const scrollRef = useRef<ScrollView>(null);
+  const inputRef = useRef<TextInput>(null);
   const initialSecRef = useRef<number | null>(null);
   const cardsInitRef = useRef(false);
-  const redirectedRef = useRef(false);
+  const handledErrorRef = useRef<unknown>(null);
+  // Latest values for callbacks that outlive a render (realtime handlers, async exits).
+  const askedRef = useRef(asked);
+  askedRef.current = asked;
+  const secRef = useRef(sec);
+  secRef.current = sec;
 
-  // mode=live can't be entered (403 not assigned; 409 already submitted / assessment
-  // closed / not open / reading still preparing) — block the screen and leave the
-  // whole assessment flow instead of the global error popup (see
-  // useCuriosityAttemptLive). `getParent()?.goBack()` (not `popToTop()`) so this
-  // returns to wherever the student entered from — the module's own list screen,
-  // or Activity Wall when opened directly at Intro/Assessment.
+  // ── Attempt lease (handoff §2.2) ─────────────────────────────────────────
+  // The token this device holds, and WHEN it claimed the lease (for the replayed-kick guard).
+  const tokenRef = useRef<string | undefined>(undefined);
+  const leaseClaimedAtRef = useRef<number | null>(null);
   useEffect(() => {
-    if (isError && !redirectedRef.current) {
-      redirectedRef.current = true;
-      showToast(typeof error.details === 'string' ? error.details : 'Something went wrong.');
-      navigation.getParent()?.goBack();
+    const t = data?.attempt_token;
+    if (t && t !== tokenRef.current) {
+      tokenRef.current = t;
+      leaseClaimedAtRef.current = Date.now();
     }
-  }, [isError, error, navigation]);
+  }, [data?.attempt_token]);
 
-  // Anchor the countdown to the server's remaining time once the attempt loads.
+  // ── Countdown anchored to a WALL-CLOCK deadline (handoff §2 point 2) ─────
+  // A decrementing counter drifts while the app is backgrounded (timers are throttled/paused),
+  // and an extension written into the displayed seconds would be overwritten by the next tick.
+  // So the truth is `deadlineRef` (epoch ms); `sec` is only ever recomputed from it.
+  const deadlineRef = useRef<number | null>(null);
+  const recomputeSec = useCallback((): void => {
+    if (deadlineRef.current === null) return;
+    setSec(Math.max(0, Math.ceil((deadlineRef.current - Date.now()) / 1000)));
+  }, []);
+  const setRemaining = useCallback(
+    (remaining: number): void => {
+      deadlineRef.current = Date.now() + remaining * 1000;
+      recomputeSec();
+    },
+    [recomputeSec],
+  );
+
+  // Seed the deadline from the server's remaining time once the attempt loads.
   useEffect(() => {
-    if (data && sec === null) {
-      setSec(data.seconds_remaining);
+    if (data && initialSecRef.current === null) {
       initialSecRef.current = data.seconds_remaining;
+      setRemaining(data.seconds_remaining);
     }
-  }, [data, sec]);
+  }, [data, setRemaining]);
 
   // Resume any already-scored questions from a previous session (mode=live's
   // `cards`) — once, so re-renders don't stomp on newly-asked questions.
@@ -172,51 +292,114 @@ export const AssessmentScreen = (): JSX.Element => {
     }
   }, [asked.length]);
 
-  // ── Removed by faculty mid-attempt ───────────────────────────────────────
-  // Leave the attempt immediately with the server's own wording. Deliberately does NOT
-  // submit: the student is no longer assigned, so submitCuriosity would just 403 again.
-  // `finishedRef` is set so the countdown's auto-submit can't fire on the way out.
-  const removedRef = useRef(false);
-  const exitRemoved = useCallback(
-    (message: string): void => {
-      // Guarded ONLY on removedRef — `finish()` sets finishedRef before its request, so a 403
-      // coming back from that very submit must still be able to exit through here.
-      if (removedRef.current) return;
-      removedRef.current = true;
+  // ── Leaving WITHOUT submitting: removed by faculty / lease taken over ────
+  // Handoff §2.1: never call submit (a removal 403s; a lost lease 409s) — that's what produced
+  // web's fake success screen. Order: mark the attempt ending FIRST (isExamEnding reads
+  // finishedRef, so the guard releases kiosk/proctoring on unmount without a violation or a
+  // re-pin), clear the stored token, leave to wherever the student entered from, then ONE
+  // persistent message (showAlert, not a toast — a toast was easy to miss). Runs once, whichever
+  // trigger (socket event or HTTP 403/409 from any call) lands first.
+  const leftRef = useRef(false);
+  const leaveWithoutSubmit = useCallback(
+    (message: string, why: 'removed' | 'takenOver'): void => {
+      if (leftRef.current) return;
+      leftRef.current = true;
       finishedRef.current = true;
-      // ALWAYS say why, whichever path noticed the removal (realtime broadcast, a 403 from
-      // grading, or a 403 from the submit) — being thrown out of a live assessment with no
-      // explanation is what was reported. Toasted AFTER the screen is gone: this one is a
-      // full-screen exam UI (kiosk guard + native sheets), and a JS overlay can render BEHIND
-      // a native Modal, so the message is queued for the screen we land on instead.
+      logger.info(`[RT][curiosity] leaving without submit (${why})`);
+      if (myUserId != null) attemptTokenStore.clear(myUserId, assessmentId);
       navigation.getParent()?.goBack();
-      requestAnimationFrame(() => showToast(message));
+      // After the exam screen (and its native guard) is gone — a JS overlay can render behind a
+      // native Modal, so the popup is raised on the screen we land on.
+      requestAnimationFrame(() => showAlert(message, undefined, 'Assessment closed'));
     },
-    [navigation],
+    [navigation, myUserId, assessmentId],
+  );
+  const exitRemoved = useCallback(
+    () => leaveWithoutSubmit(REMOVED_MESSAGE, 'removed'),
+    [leaveWithoutSubmit],
+  );
+  const exitTakenOver = useCallback(
+    () => leaveWithoutSubmit(TAKEN_OVER_MESSAGE, 'takenOver'),
+    [leaveWithoutSubmit],
   );
 
-  // ── Faculty ended the assessment ─────────────────────────────────────────
-  // Unlike a removal, the student IS still assigned, so their work is finalized first with
-  // `reason: 'flag'` — the API's own auto-submit reason (matches what the web client sends
-  // after an endTest). Fire-and-forget on the raw api (NOT the mutation) so a failure can't
-  // raise the global error popup over the Activity Wall we're already leaving for.
-  const closedRef = useRef(false);
-  const exitClosed = useCallback(
-    (message: string): void => {
-      if (closedRef.current || removedRef.current) return;
-      closedRef.current = true;
-      finishedRef.current = true; // stops the countdown's auto-submit path
-      if (data) {
-        void stuCuriosityAssessmentApi.submitCuriosity(data.id, 'flag').catch(() => {});
+  /** Route a failure from ANY curiosity call to the right teardown. Returns true if handled. */
+  const handleTerminalError = useCallback(
+    (err: unknown): boolean => {
+      if (leaseErrorOf(err)?.code === 'ATTEMPT_TAKEN_OVER') {
+        exitTakenOver();
+        return true;
       }
-      // Back to Activity Wall — the assessment is over, so there's nothing to acknowledge on
-      // a Submitted screen (the student didn't choose to submit). Toast after the exit, for the
-      // same reason as `exitRemoved`, so both exits announce themselves identically.
-      navigation.getParent()?.goBack();
-      requestAnimationFrame(() => showToast(message));
+      if ((err as { status?: number } | null)?.status === 403) {
+        exitRemoved();
+        return true;
+      }
+      return false;
     },
-    [data, navigation],
+    [exitRemoved, exitTakenOver],
   );
+
+  // ── Faculty ended the assessment (exam.ended) ────────────────────────────
+  // Unlike a removal the student IS still assigned, so their work is submitted (`reason: 'flag'`
+  // — the API's own auto-submit reason, what web sends after endTest) and they land on the
+  // Submitted screen with "Your faculty ended this assessment." A 409 "already submitted" (the
+  // backend may have finalized it already) still lands there; a 403 / lease 409 means they
+  // weren't ours to submit → the no-submit exits above.
+  const closedRef = useRef(false);
+  const exitClosed = useCallback((): void => {
+    if (closedRef.current || leftRef.current || !data) return;
+    closedRef.current = true;
+    finishedRef.current = true; // stops the countdown's auto-submit path
+    const list = askedRef.current;
+    const best = list.length ? Math.max(...list.map((q) => q.score)) : 0;
+    const timeUsed = (initialSecRef.current ?? 0) - (secRef.current ?? 0);
+    showLoader('Submitting…');
+    void stuCuriosityAssessmentApi
+      .submitCuriosity(data.id, 'flag', tokenRef.current)
+      .then(
+        (res) => (typeof res.questions_submitted === 'number' ? res.questions_submitted : null),
+        (err: unknown) => (handleTerminalError(err) ? 'left' : null),
+      )
+      .then((submitted) => {
+        hideLoader();
+        if (submitted === 'left' || leftRef.current) return;
+        if (myUserId != null) attemptTokenStore.clear(myUserId, data.id);
+        navigation.replace('Submitted', {
+          assessmentId: String(data.id),
+          asked: submitted ?? list.length,
+          best,
+          timeUsed,
+          reason: 'facultyEnded',
+        });
+      });
+  }, [data, navigation, myUserId, handleTerminalError]);
+
+  // ── Entry failures (mode=live WITH device) ───────────────────────────────
+  useEffect(() => {
+    if (!isError || handledErrorRef.current === error) return;
+    handledErrorRef.current = error;
+    const lease = leaseErrorOf(error);
+    if (lease?.code === 'ATTEMPT_IN_PROGRESS_ELSEWHERE') {
+      // Never fail or silently take over — ask (handoff §2.2). Exam-guard isn't mounted yet
+      // (the screen is still on its loader), so nothing is locked while this is up.
+      showConfirm({
+        title: 'You’re already writing on another device',
+        message: `This assessment is open on ${describeDevice(lease.ownerDevice)}. Continuing here will close it there. Every question you have already submitted is saved.`,
+        confirmText: 'Continue here',
+        cancelText: 'Cancel',
+        // Re-enter with force=1 → this device takes the lease, the other is kicked.
+        onConfirm: () => setForce(true),
+        // Stay out: back to the instructions screen; the other device is untouched.
+        onCancel: () => navigation.goBack(),
+      });
+      return;
+    }
+    if (handleTerminalError(error)) return;
+    // 409 already submitted / closed / not open / reading still preparing — leave with the
+    // server's reason instead of the global popup (see useCuriosityAttemptLive).
+    showToast(typeof error.details === 'string' ? error.details : 'Something went wrong.');
+    navigation.getParent()?.goBack();
+  }, [isError, error, navigation, handleTerminalError]);
 
   const finish = (reason: 'time' | 'ended'): void => {
     if (finishedRef.current || !data) return;
@@ -228,9 +411,14 @@ export const AssessmentScreen = (): JSX.Element => {
     // stops a stray tap from reaching whatever renders next while this is in flight.
     showLoader('Submitting…');
     submitCuriosity.mutate(
-      { id: data.id, reason: reason === 'time' ? 'timer' : 'button' },
+      {
+        id: data.id,
+        reason: reason === 'time' ? 'timer' : 'button',
+        attemptToken: tokenRef.current,
+      },
       {
         onSuccess: (result) => {
+          if (myUserId != null) attemptTokenStore.clear(myUserId, data.id);
           navigation.replace('Submitted', {
             assessmentId: String(data.id),
             asked:
@@ -242,26 +430,21 @@ export const AssessmentScreen = (): JSX.Element => {
             reason,
           });
         },
-        onError: (error) => {
-          // 403 = the faculty removed this student mid-attempt. Retrying can never succeed,
-          // so leave the assessment instead of showing "Something went wrong. You are not
-          // assigned to this assessment." over a screen that stays fully usable — which
-          // previously needed a force-close of the app to clear.
-          if (error.status === 403) {
-            // Removed mid-attempt. `exitRemoved` leaves AND toasts the server's wording; the
-            // mutation silences the global popup for 403 only (see useSubmitCuriosity), so
-            // the student gets exactly one message instead of a "Something went wrong" alert.
-            exitRemoved(
-              typeof error.details === 'string'
-                ? error.details
-                : 'You are not assigned to this assessment.',
-            );
-            return;
-          }
+        onError: (err) => {
+          // 403 (removed) / 409 ATTEMPT_TAKEN_OVER → leave without a success screen.
+          if (handleTerminalError(err)) return;
           // A real submit can genuinely fail (network/server) — let the student retry
           // instead of getting stuck (finishedRef would otherwise block every retry).
-          // The global error popup shows the server message (no meta:silent here).
           finishedRef.current = false;
+          // The mutation is silent (see useSubmitCuriosity), so the popup is raised here. An
+          // offline abort was already alerted by the api layer — don't double it.
+          if (!isOfflineError(err)) {
+            showAlert(
+              typeof err.details === 'string'
+                ? err.details
+                : 'Couldn’t submit the assessment. Please try again.',
+            );
+          }
         },
         onSettled: () => {
           hideLoader();
@@ -270,15 +453,18 @@ export const AssessmentScreen = (): JSX.Element => {
     );
   };
 
-  // Whole-attempt timer — counts down to 0, then auto-submits (no confirmation).
+  // Tick from the deadline. 500 ms so the display never lags a whole second behind it; a tick
+  // after a long background jumps straight to the true remaining time.
+  const timerArmed = sec !== null;
   useEffect(() => {
-    if (sec === null) return;
-    if (sec <= 0) {
-      finish('time');
-      return;
-    }
-    const t = setTimeout(() => setSec((s) => (s ?? 1) - 1), 1000);
-    return () => clearTimeout(t);
+    if (!timerArmed) return undefined;
+    const t = setInterval(recomputeSec, 500);
+    return () => clearInterval(t);
+  }, [timerArmed, recomputeSec]);
+
+  // Out of time → auto-submit (no confirmation).
+  useEffect(() => {
+    if (sec !== null && sec <= 0) finish('time');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sec]);
 
@@ -291,35 +477,149 @@ export const AssessmentScreen = (): JSX.Element => {
     }
   }, [sec]);
 
-  // Faculty's removeStudentFromOngoingTest publishes on the assessment's ACTIVITY channel
-  // (its response returns `realtime_channel: "curiosity:{env}.{college}.activity.{id}"`,
-  // which is exactly this intent). Without this the student kept reading and answering until
-  // a grade call happened to 403 — the reported bug.
-  //
-  // This channel is a shared room, so `student_ids` must be checked against our own user id.
-  // Same broadcast convention as the objective exam: an absent/empty list means EVERYONE.
-  useRealtimeSubscription<{ student_ids?: number[] }>(
-    { featureId: 44, scope: 'activity', activityId: Number(params.assessmentId) },
+  /** Push the deadline out by `extra` seconds (exam.duration_extended). */
+  const extendBy = useCallback(
+    (extra: number): void => {
+      if (deadlineRef.current === null) return;
+      deadlineRef.current += extra * 1000;
+      if (initialSecRef.current !== null) initialSecRef.current += extra; // keeps timeUsed honest
+      // Back above the 1-minute mark → re-arm the "1 minute left" notice for later.
+      if (deadlineRef.current - Date.now() > 60_000) {
+        timeWarnedRef.current = false;
+        setShowTimeWarning(false);
+      }
+      recomputeSec();
+    },
+    [recomputeSec],
+  );
+
+  // ── REST reconcile (handoff §2 point 4) ──────────────────────────────────
+  // A PLAIN READ (token, no `device` — never a re-entry) after a socket gap / unrecovered
+  // reconnect, on return to the foreground, and on the reading's Retry. Re-anchors the deadline,
+  // refreshes the presigned reading_url, and is the backstop for a missed removal / takeover /
+  // end (403 / lease 409 / closed 409). Raw api (no global popup); an offline GET aborts
+  // silently, so any other failure is ignored.
+  const reconcilingRef = useRef(false);
+  const reconcile = useCallback((): void => {
+    if (finishedRef.current || reconcilingRef.current || !data) return;
+    reconcilingRef.current = true;
+    stuCuriosityAssessmentApi
+      .readAttemptLive(assessmentId, tokenRef.current)
+      .then((fresh) => {
+        if (finishedRef.current) return;
+        setRemaining(fresh.seconds_remaining);
+        queryClient.setQueryData<CuriosityAttemptLive>(
+          stuCuriosityAssessmentKeys.live(params.assessmentId, force),
+          (old) => ({ ...fresh, attempt_token: fresh.attempt_token ?? old?.attempt_token }),
+        );
+      })
+      .catch((err: unknown) => {
+        if (handleTerminalError(err)) return;
+        const msg = (err as { status?: number; details?: unknown } | null) ?? {};
+        if (msg.status === 409 && ASSESSMENT_OVER_409.test(String(msg.details ?? ''))) {
+          exitClosed();
+        }
+      })
+      .finally(() => {
+        reconcilingRef.current = false;
+      });
+  }, [
+    data,
+    assessmentId,
+    params.assessmentId,
+    force,
+    queryClient,
+    setRemaining,
+    handleTerminalError,
+    exitClosed,
+  ]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') reconcile();
+    });
+    return () => sub.remove();
+  }, [reconcile]);
+
+  // ── Realtime (handoff §1–2): BOTH channels, only while the attempt is open ──
+  // ROOM channel — shared by the faculty and every student writing this assessment.
+  //  - exam.duration_extended {extra_seconds} → push the deadline out + toast
+  //  - exam.end_time_extended {new_doe}       → WINDOW moved: toast only, countdown untouched
+  //  - exam.ended                             → submit, then the Submitted screen
+  //  - exam.student_removed {student_ids}     → if it names us (or is empty): leave, NO submit
+  // (exam.paused/resumed/force_submit/time_updated are not published for curiosity.)
+  const attemptOpen = Boolean(data);
+  useRealtimeSubscription<{ student_ids?: unknown; extra_seconds?: number; new_doe?: string }>(
+    { featureId: 44, scope: 'activity', activityId: assessmentId },
     {
       onEvent: (e) => {
+        logger.info(`[RT][curiosity] ${e.type} ${JSON.stringify(e.payload ?? null)}`);
+        if (finishedRef.current) return;
         switch (e.type) {
-          // Faculty pressed End (common/assessment/endTest, which returns this very channel
-          // as `realtime_channel`). Everyone in the room is done — finalize and leave.
           case 'exam.ended':
-          case 'exam.force_submit':
-            exitClosed('This assessment has closed.');
+            exitClosed();
             break;
+          case 'exam.duration_extended': {
+            // No amount → nothing safe to apply (the server still honours it at submit).
+            const extra = Number(e.payload?.extra_seconds);
+            if (!Number.isFinite(extra) || extra <= 0) return;
+            extendBy(extra);
+            const mins = Math.round(extra / 60);
+            showToast(
+              mins >= 1
+                ? `Your faculty extended the time by ${mins} minute${mins !== 1 ? 's' : ''}.`
+                : `Your faculty extended the time by ${extra} seconds.`,
+            );
+            break;
+          }
+          case 'exam.end_time_extended': {
+            // Informational (handoff si-9): the assessment WINDOW moved, not this attempt's
+            // time limit — never touch the countdown here.
+            const at = doeClock(e.payload?.new_doe);
+            showToast(
+              at
+                ? `Your faculty extended the assessment window to ${at}.`
+                : 'Your faculty extended the assessment window.',
+            );
+            break;
+          }
           case 'exam.student_removed': {
-            const ids = e.payload?.student_ids;
-            const mine = !ids || ids.length === 0 || (myUserId != null && ids.includes(myUserId));
-            if (mine) exitRemoved('You are not assigned to this assessment.');
+            // Empty/absent list = everyone (same broadcast convention as the objective exam).
+            const ids = parseStudentIds(e.payload?.student_ids);
+            const mine = !ids || (myUserId != null && ids.includes(Number(myUserId)));
+            if (mine) exitRemoved();
             break;
           }
           default:
-            break; // monitor.* / faculty-grid signals → ignore
+            break; // monitor.* → faculty-only signals
         }
       },
+      onGap: reconcile,
     },
+    attemptOpen,
+  );
+
+  // PER-STUDENT channel — pinned by the backend to the caller (no studentId sent). Carries the
+  // lease kick, which is NOT on the room channel. It's per STUDENT, not per device: the device
+  // that just TOOK the attempt is subscribed too, so act only when the kick names OUR token.
+  useRealtimeSubscription<{ evicted_token?: string }>(
+    { featureId: 44, scope: 'student', activityId: assessmentId },
+    {
+      onEvent: (e) => {
+        logger.info(`[RT][curiosity:student] ${e.type} ${JSON.stringify(e.payload ?? null)}`);
+        if (e.type !== 'exam.attempt_taken_over' || finishedRef.current) return;
+        const evicted = e.payload?.evicted_token;
+        // Missing evicted_token (older backend) → ignore; the 409 / reconcile will catch it.
+        if (!evicted || evicted !== tokenRef.current) return;
+        // Recoverable channel → history replays on reconnect. A kick older than our own claim
+        // (1 s skew allowance) is a stale one from an earlier takeover — ignore it.
+        const claimedAt = leaseClaimedAtRef.current;
+        if (claimedAt !== null && e.ts != null && tsToMs(e.ts) < claimedAt - 1000) return;
+        exitTakenOver();
+      },
+      onGap: reconcile,
+    },
+    attemptOpen,
   );
 
   // ── Proctoring (exam-guard / "SEB") ──────────────────────────────────────
@@ -501,7 +801,7 @@ export const AssessmentScreen = (): JSX.Element => {
     setPendingText(text);
     setDraft('');
     gradeQuestion.mutate(
-      { id: data.id, question: text },
+      { id: data.id, question: text, attemptToken: tokenRef.current },
       {
         onSuccess: (card) => {
           setAsked((prev) => [...prev, cardToQuestion(card)]);
@@ -509,12 +809,10 @@ export const AssessmentScreen = (): JSX.Element => {
         },
         onError: (error) => {
           const message = typeof error.details === 'string' ? error.details : null;
-          if (error.status === 403) {
-            // No longer assigned — the faculty removed this student. Leave the attempt with
-            // the server's message instead of stranding them on a dead assessment behind an
-            // inline error. This is the REST backstop for the realtime handler above (it
-            // covers a missed/undelivered event).
-            exitRemoved(message ?? 'You are not assigned to this assessment.');
+          if (handleTerminalError(error)) {
+            // 403 = removed by faculty / 409 ATTEMPT_TAKEN_OVER = lease lost. The REST backstop
+            // for the realtime handlers above (covers a missed/undelivered event): leave without
+            // submitting instead of stranding the student behind an inline error.
           } else if (error.status === 409 && ASSESSMENT_OVER_409.test(message ?? '')) {
             // The assessment itself is over (faculty ended it / already submitted) — REST
             // backstop for the realtime handler above, covering a missed event. Leave, so the
@@ -523,7 +821,7 @@ export const AssessmentScreen = (): JSX.Element => {
             // question limit", which must NOT exit — that student still has work to submit
             // (see the handoff's 409 table). A message we don't recognise falls through to
             // the stop-input banner below, which is the safe default.
-            exitClosed(message ?? 'This assessment has closed.');
+            exitClosed();
           } else if (error.status === 409) {
             // Question limit reached — stop input but keep them here so they can submit.
             setClosed(true);
@@ -555,6 +853,7 @@ export const AssessmentScreen = (): JSX.Element => {
       candidateId={String(data.id)}
       config={{ onViolation, isExamEnding, onLockdownLost, onLockdownRestored }}
     >
+      <GuidedAccessExamMarker />
       <KeyboardAvoidingView style={styles.screen} behavior="padding" keyboardVerticalOffset={0}>
         <TimeWarningToast
           visible={showTimeWarning}
@@ -626,8 +925,8 @@ export const AssessmentScreen = (): JSX.Element => {
           <View style={styles.readingPane}>
             {/* A retry also refetches mode=live, so an expired presigned reading_url is
                 replaced rather than re-requested. */}
-            <PdfReading url={data.reading_url} onRetry={() => void refetch()} />
-            <View style={[styles.readingFooter, { paddingBottom: insets.bottom + 12 }]}>
+            <PdfReading url={data.reading_url} onRetry={reconcile} />
+            <View style={[styles.readingFooter, { paddingBottom: bottomPad }]}>
               <Touchable onPress={() => setTab('questions')} style={styles.readingCta}>
                 <Text style={styles.readingCtaText}>Back to your questions</Text>
                 <Icon.arrowRight size={15} color="#fff" />
@@ -655,10 +954,24 @@ export const AssessmentScreen = (): JSX.Element => {
                     or stress-test a defense.
                   </Text>
                   <View style={styles.emptyChipsRow}>
-                    {['mechanism', 'comparison', 'defense'].map((word) => (
-                      <Chip key={word} bg={PRIMARY.soft} color={PRIMARY.ink}>
-                        + {word}
-                      </Chip>
+                    {HINT_STARTERS.map(({ word, starter }) => (
+                      <Touchable
+                        key={word}
+                        accessibilityLabel={`Start a ${word} question`}
+                        onPress={() => {
+                          if (gradeQuestion.isPending || closed) return;
+                          // Seed an empty box; otherwise append so a half-typed draft isn't lost.
+                          // Set directly (not via onDraftChange) — the paste guard would read a
+                          // 30-char insert as a paste.
+                          setDraft((d) => (d.trim() ? `${d.trimEnd()} ${starter}` : starter));
+                          setQuestionError(null);
+                          inputRef.current?.focus();
+                        }}
+                      >
+                        <Chip bg={PRIMARY.soft} color={PRIMARY.ink}>
+                          + {word}
+                        </Chip>
+                      </Touchable>
                     ))}
                   </View>
                 </View>
@@ -679,7 +992,7 @@ export const AssessmentScreen = (): JSX.Element => {
         )}
 
         {tab === 'questions' ? (
-          <View style={[styles.composer, { paddingBottom: insets.bottom + 12 }]}>
+          <Reanimated.View style={[styles.composer, composerPadStyle]}>
             {closed ? (
               <View style={styles.closedBanner}>
                 <Icon.flag size={14} color={ST.danger} />
@@ -694,6 +1007,7 @@ export const AssessmentScreen = (): JSX.Element => {
               <>
                 <View style={styles.composerRow}>
                   <TextInput
+                    ref={inputRef}
                     value={draft}
                     onChangeText={onDraftChange}
                     editable={!gradeQuestion.isPending}
@@ -745,7 +1059,7 @@ export const AssessmentScreen = (): JSX.Element => {
                 )}
               </>
             )}
-          </View>
+          </Reanimated.View>
         ) : null}
         {/* LOCKDOWN LOST — blocking, no dismiss. The student must restore the lockdown; this
             clears itself via onLockdownRestored once the guard sees it back in force. A plain
@@ -760,11 +1074,17 @@ export const AssessmentScreen = (): JSX.Element => {
               <Text style={styles.lockTitle}>Assessment lock removed</Text>
               <Text style={styles.lockBody}>
                 {lockdownLost === 'GUIDED_ACCESS_OFF'
-                  ? 'Guided Access was turned off. Triple-click the side button to turn it back on — your assessment stays blocked until then.'
+                  ? 'Guided Access was turned off. Triple-click the side button and tap Start to turn it back on — your assessment stays blocked until then.'
                   : 'Screen pinning permission was removed, so this assessment can no longer be locked. Enable it to continue — your assessment stays blocked until then.'}
               </Text>
               {/* Your timer keeps running behind this — say so, don't let them think it paused. */}
               <Text style={styles.lockNote}>The countdown keeps running.</Text>
+              {/* ⚠️ PLATFORM: iOS-only — show HOW to restart Guided Access. */}
+              {Platform.OS === 'ios' && lockdownLost === 'GUIDED_ACCESS_OFF' ? (
+                <View style={styles.lockGuide}>
+                  <GuidedAccessGuide variant="start" />
+                </View>
+              ) : null}
               {Platform.OS === 'android' && lockdownLost === 'DEVICE_ADMIN_OFF' ? (
                 <Touchable
                   accessibilityLabel="Enable screen pinning"
@@ -781,7 +1101,14 @@ export const AssessmentScreen = (): JSX.Element => {
       {/* Live violation alerts — the library's own banner, same as the objective exam. This is
           what tells the student a detection was recorded (there's no faculty-side proctor log
           endpoint for curiosity yet — see the Proctoring block above). */}
-      <ViolationBanner />
+      {/* The library pins its banner at `top: 0`, which on this full-bleed screen put the
+          tab-switch warning under the status bar / notch (QA). Offset it below the safe area here
+          instead of patching the vendored library. `box-none` keeps the wrapper itself from
+          swallowing touches; `overflow: hidden` clips the banner's slide-out so it never
+          animates up over the status bar. */}
+      <View pointerEvents="box-none" style={[styles.violationSlot, { top: insets.top }]}>
+        <ViolationBanner />
+      </View>
     </ExamSessionGuard>
   );
 };
@@ -789,6 +1116,14 @@ export const AssessmentScreen = (): JSX.Element => {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: T.bg },
   flex1: { flex: 1 },
+  violationSlot: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    height: 160, // tallest banner (header + 2-line description + critical footer) fits
+    overflow: 'hidden',
+    zIndex: 9999,
+  },
   // ── lockdown-lost blocking overlay ──
   lockOverlay: {
     position: 'absolute',
@@ -821,6 +1156,7 @@ const styles = StyleSheet.create({
   },
   lockTitle: { fontFamily: FONTS.serif, fontSize: 21, color: T.ink },
   lockBody: { fontSize: 13, color: T.muted, lineHeight: 19, textAlign: 'center', marginTop: 8 },
+  lockGuide: { alignSelf: 'stretch', marginTop: 14 },
   lockNote: {
     fontFamily: FONTS.mono,
     fontSize: 10.5,

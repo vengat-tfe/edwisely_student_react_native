@@ -39,6 +39,9 @@ export interface CuriosityAttemptLive {
   reading_url: string;
   reading_text: string;
   cards: CuriosityLiveCard[];
+  /** One-device lease token (handoff §2.2) — send on every later read/write. Optional: the
+   *  lease fails open server-side, and an older backend may not send it. */
+  attempt_token?: string;
 }
 
 /** Raw response from the real `POST /gradeCuriosityQuestion` endpoint
@@ -85,7 +88,9 @@ export interface CuriosityQuestionResult {
   classRank?: number;
 }
 
-export type CuriosityAttemptReason = 'time' | 'ended' | 'questions';
+/** Why the attempt ended — drives the Submitted screen copy. `facultyEnded` = the faculty
+ *  closed the assessment (exam.ended); the app submitted on the student's behalf. */
+export type CuriosityAttemptReason = 'time' | 'ended' | 'questions' | 'facultyEnded';
 
 // Observed values include GTopic/GSubTopic/GGrandTopic (and possibly more) —
 // not a closed set, so keep this a plain string rather than a strict union.

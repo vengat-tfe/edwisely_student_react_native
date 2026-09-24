@@ -1,6 +1,5 @@
 // Date helpers for the Attendance regularization form. (Attendance data is now
 // API-driven — see services/attendanceApi.ts; only these pure helpers remain.)
-export const REG_WINDOW = 15; // regularization allowed within the last N days
 const WDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 

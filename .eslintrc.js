@@ -94,6 +94,14 @@ module.exports = {
                 message: 'Call @core/realtime (useRealtimeSubscription), never the Centrifugo SDK.',
               },
               {
+                name: '@datadog/mobile-react-native',
+                message: 'Call @core/datadog wrappers, never the Datadog SDK directly.',
+              },
+              {
+                name: '@datadog/mobile-react-native-session-replay',
+                message: 'Session Replay is wired in @core/datadog; never import the SDK directly.',
+              },
+              {
                 name: 'socket.io-client',
                 message:
                   'Socket.IO is retired — the /app-socket stack was deleted. Use @core/realtime.',
@@ -103,6 +111,10 @@ module.exports = {
               {
                 group: ['@react-native-firebase/*'],
                 message: 'Call @core/firebase wrappers, never the Firebase SDK directly.',
+              },
+              {
+                group: ['@datadog/mobile-react-native/*'],
+                message: 'Call @core/datadog wrappers, never the Datadog SDK directly.',
               },
               {
                 // Reaching OUT of the module via relative paths (../../core, ../../store...).

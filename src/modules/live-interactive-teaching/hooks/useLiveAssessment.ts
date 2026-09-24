@@ -10,6 +10,7 @@ import { useNetwork } from '@core/hooks';
 
 import {
   liveApi,
+  clockLooksWrong,
   docId,
   isAutoPaced,
   remainingSecFor,
@@ -52,6 +53,7 @@ export interface LiveState {
   isReveal: boolean; // the correct answer is revealed (answer timer ended, auto_result 1)
   timedOut: boolean; // this question's own answering timer reached 0 (vs closed early / untimed)
   autoSubmitted: boolean; // the answer was locked in by the timer (not a manual Submit)
+  clockError: boolean; // device date moved to the PAST mid-assessment → block answering until fixed
   revealMode: boolean; // per-question reveal is on (auto_result === 1)
   neverGraded: boolean; // "Never Graded" method (reveal_correct 'never') — answers/scores never shown
   autoPaced: boolean; // pacing_mode 'auto-paced' — questions advance automatically (copy: no "faculty")
@@ -90,6 +92,9 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
   // the effect would otherwise fire before the async restore and record an EMPTY timeout — overwriting
   // the answer they really submitted, so it wrongly showed "Time's up — no answer submitted".
   const [restorePending, setRestorePending] = useState(false);
+  // Mid-assessment clock guard: the device date was moved to the PAST after the join-time check passed,
+  // so the live timer can't be trusted → block answering until it's corrected (the reported bug).
+  const [clockError, setClockError] = useState(false);
   const [chips, setChips] = useState<LiveState['chips']>(emptyChips());
   const [pauseLeft, setPauseLeft] = useState<number | null>(null);
   const [completed, setCompleted] = useState(false);
@@ -117,6 +122,8 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
   const endedRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const expiredRef = useRef(false); // guards the timer-expiry auto-submit to fire once per question
+  const clockErrorRef = useRef(false);
+  clockErrorRef.current = clockError;
   // Device→server clock offset (ms), measured once on entry (LIT #2). All remaining-time math runs on
   // `Date.now() + offset` so devices with differing system clocks agree with the server.
   const clockOffsetRef = useRef(0);
@@ -458,7 +465,10 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
   // remainingSec via the question listener and this same interval carries on. ──
   useEffect(() => {
     if (timerRef.current) clearInterval(timerRef.current);
-    if (remainingSec == null || remainingSec <= 0 || isReveal || completed) return undefined;
+    // clockError pauses the countdown — while the device clock is flagged wrong the question is blocked
+    // behind the "fix your time" overlay, so it must not tick down or auto-submit at a bogus 0.
+    if (remainingSec == null || remainingSec <= 0 || isReveal || completed || clockError)
+      return undefined;
     // PURE tick — only decrement. The at-zero side effect (auto-submit) lives in its own effect
     // below, NOT inside this updater: a setState updater must be pure, and reading selectedRef from
     // inside it missed a selection tapped in the final second (setSelectedId hadn't committed yet),
@@ -475,7 +485,7 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     // on this boundary boolean (not remainingSec itself) restarts the countdown without recreating
     // the interval on every per-second tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveQ?.id, isReveal, completed, remainingSec === 0]);
+  }, [liveQ?.id, isReveal, completed, clockError, remainingSec === 0]);
 
   // ── Timer-expiry auto-submit (S_LI_002) ─────────────────────────────────────
   // Runs as its OWN effect the moment remainingSec reaches 0 — i.e. AFTER the render that set it to
@@ -493,6 +503,8 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     // restore's completion re-runs this effect (restorePending is a dep). loadQuestion already set
     // `timedOut` for an already-expired load, so the "Time's up" chip still shows meanwhile.
     if (restorePending) return;
+    // While the clock is flagged wrong the question is blocked — don't auto-submit at a bogus 0.
+    if (clockError) return;
     if (isReveal || completed || expiredRef.current) return;
     expiredRef.current = true;
     setTimedOut(true); // the student's OWN answering timer genuinely ran out (LI-MOB-003)
@@ -507,7 +519,35 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
       // its blocked "Time's up" state (no "Answer locked in").
       timeoutRef.current();
     }
-  }, [remainingSec, isReveal, completed, restorePending]);
+  }, [remainingSec, isReveal, completed, restorePending, clockError]);
+
+  // ── Mid-assessment clock guard (device date changed to the PAST after joining) ──────────────
+  // Re-verify every second that the offset-corrected device clock still lines up with when the CURRENT
+  // question was published. If the student moved their device date back, block answering (the runner
+  // shows a "fix your time" overlay) and pause the countdown; it auto-recovers the instant the clock is
+  // corrected. Local + cheap — no network per tick. `recheckClock` lets a button force an immediate
+  // re-check. Cleared outright once the session completes.
+  useEffect(() => {
+    if (completed) {
+      setClockError(false);
+      return undefined;
+    }
+    // SET-ONLY: this fast local check can only RAISE the block (a same-session past-set clock the
+    // offset doesn't hide). CLEARING is done exclusively by the HTTP re-verify (foreground handler /
+    // recheckClock) — the offset feeding this heuristic can be masked (esp. on iOS after a relaunch),
+    // and a masked offset must never be allowed to silently clear a block the reliable HTTP check set.
+    const check = (): void => {
+      if (
+        !clockErrorRef.current &&
+        clockLooksWrong(liveQRef.current, Date.now() + clockOffsetRef.current)
+      ) {
+        setClockError(true);
+      }
+    };
+    check();
+    const t = setInterval(check, 1000);
+    return () => clearInterval(t);
+  }, [completed]);
 
   // ── Deferred reveal ─────────────────────────────────────────────────────────
   // The faculty published this question's answer while the student's timer was still running, so
@@ -532,7 +572,11 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
       setPauseLeft(null);
       return undefined;
     }
-    const compute = (): number => Math.max(0, Math.ceil((revealEndsAt - Date.now()) / 1000));
+    // Use the SERVER-synced clock (Date.now() + offset), same as the question timer — reveal_ends_at is
+    // a server timestamp, so comparing it to the raw device clock made this countdown wrong by the
+    // device↔server skew (visible on iOS as a bad "next question in Ns").
+    const compute = (): number =>
+      Math.max(0, Math.ceil((revealEndsAt - (Date.now() + clockOffsetRef.current)) / 1000));
     setPauseLeft(compute());
     const t = setInterval(() => {
       const left = compute();
@@ -542,20 +586,34 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     return () => clearInterval(t);
   }, [revealEndsAt]);
 
-  // ── Re-sync the countdown on foreground (LIT-S-005) ─────────────────────────
-  // JS timers are throttled/paused while the app is backgrounded (or the tab is switched away on
-  // web), so on return the interval would resume ticking from the STALE value it held when we left.
-  // Recompute remainingSec from ques_published_time — the shared session clock — so the timer
-  // reflects the real elapsed time, exactly like the faculty and every other student.
+  // ── Re-sync + re-verify the clock on foreground (LIT-S-005 + clock guard) ────────────────────
+  // JS timers pause while backgrounded, so on return the countdown must be recomputed from the shared
+  // session clock (ques_published_time). CRUCIALLY this is also where we re-verify the device clock:
+  // iOS changes the system time via Settings, which BACKGROUNDS the app, so the foreground event is
+  // exactly when the clock may have changed. We check it over HTTP (checkJoinClock) rather than the
+  // local Date heuristic — HTTP measures device↔server skew directly, so it can't be fooled by a stale
+  // or re-measured clock offset (the reason the local per-second check missed it on iOS). Wrong clock →
+  // block; correct clock → refresh the offset from the fresh reading and clear any block.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (s) => {
-      if (s !== 'active') return;
+      if (s !== 'active' || completedRef.current) return;
       const q = liveQRef.current;
-      if (!q || isReveal || completed) return;
-      setRemainingSec(computeRemaining(q));
+      if (q && !isRevealRef.current) setRemainingSec(computeRemaining(q));
+      void liveApi.checkJoinClock(id, uid).then((clock) => {
+        if (completedRef.current) return;
+        if (!clock.ok) {
+          setClockError(true);
+          return;
+        }
+        // Correct clock → adopt the fresh server offset and clear any block, then resync the timer.
+        if (clock.skewMs != null) clockOffsetRef.current = clock.skewMs;
+        setClockError(false);
+        const cur = liveQRef.current;
+        if (cur && !isRevealRef.current) setRemainingSec(computeRemaining(cur));
+      });
     });
     return () => sub.remove();
-  }, [computeRemaining, isReveal, completed]);
+  }, [id, uid, computeRemaining]);
 
   // Cleanup all listeners on unmount.
   useEffect(
@@ -576,6 +634,23 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
   );
 
   const submit = useCallback(() => submitRef.current(false), []);
+
+  // The "I've fixed the time" button on the block overlay: re-verify over HTTP (the reliable path, not
+  // the offset-dependent local heuristic). Correct clock → adopt the fresh offset, clear the block and
+  // resync the timer; still wrong → keep it blocked.
+  const recheckClock = useCallback(() => {
+    void liveApi.checkJoinClock(id, uid).then((clock) => {
+      if (completedRef.current) return;
+      if (!clock.ok) {
+        setClockError(true);
+        return;
+      }
+      if (clock.skewMs != null) clockOffsetRef.current = clock.skewMs;
+      setClockError(false);
+      const q = liveQRef.current;
+      if (q && !isRevealRef.current) setRemainingSec(computeRemaining(q));
+    });
+  }, [id, uid, computeRemaining]);
 
   const end = useCallback(
     async (isExit: boolean, autoSubmitted = false): Promise<void> => {
@@ -636,6 +711,7 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     isReveal,
     timedOut,
     autoSubmitted,
+    clockError,
     revealMode,
     neverGraded,
     autoPaced,
@@ -643,5 +719,5 @@ export const useLiveAssessment = (input: LiveSessionInput) => {
     chips,
   };
 
-  return { ...state, select, submit, end, completed };
+  return { ...state, select, submit, end, recheckClock, completed };
 };

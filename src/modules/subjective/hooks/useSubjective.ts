@@ -6,6 +6,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 
 import { ApiError, isOfflineError } from '@core/api';
+import { datadog } from '@core/datadog';
 
 import { mapApiToExam } from '../data/exam';
 import { mapApiToResult } from '../data/results';
@@ -128,6 +129,17 @@ export const useUploadAnswerSheet = () =>
     retry: retryTransient,
     retryDelay: retryTransientDelay,
     meta: { silent: true },
+    // Datadog custom actions — support/debug signal for answer-sheet uploads. Fire-and-forget
+    // (the seam swallows); the screen still owns its own failure Alert.
+    onSuccess: (_d, input) =>
+      datadog.rum.addAction('upload.succeeded', { questionnaire_id: input.questionnaireId }),
+    onError: (e: unknown, input) => {
+      if (isOfflineError(e)) return;
+      datadog.rum.addAction('upload.failed', {
+        questionnaire_id: input.questionnaireId,
+        reason: e instanceof ApiError ? e.kind : String(e),
+      });
+    },
   });
 
 /** POST recordProctorAction — log a tab-switch / full-screen event; returns the
@@ -154,4 +166,16 @@ export const useSubmitTest = () =>
     retry: retryTransient,
     retryDelay: retryTransientDelay,
     meta: { silent: true },
+    // Datadog custom actions — support/debug signal for subjective exam submission outcomes.
+    onSuccess: (_d, vars) =>
+      datadog.rum.addAction('subjective.submit_succeeded', {
+        questionnaire_id: vars.questionnaireId,
+      }),
+    onError: (e: unknown, vars) => {
+      if (isOfflineError(e)) return;
+      datadog.rum.addAction('subjective.submit_failed', {
+        questionnaire_id: vars.questionnaireId,
+        reason: e instanceof ApiError ? e.kind : String(e),
+      });
+    },
   });

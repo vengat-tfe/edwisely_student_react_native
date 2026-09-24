@@ -7,7 +7,7 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { GuidedAccessExitNote, Touchable } from '@core/components';
+import { Touchable } from '@core/components';
 
 import { HeroBackground, cardStyle } from '../components';
 import { Icon } from '../Icons';
@@ -22,6 +22,10 @@ export const SubmittedScreen = (): JSX.Element => {
   const { params } = useRoute<Route>();
   const insets = useSafeAreaInsets();
   const asked = params.asked;
+  // Faculty closed the assessment (exam.ended) and the app submitted on the student's behalf —
+  // say so, so landing here isn't mistaken for something the student did. This IS a real
+  // submission (unlike a removal/takeover, which never reaches this screen).
+  const facultyEnded = params.reason === 'facultyEnded';
 
   return (
     <View style={styles.screen}>
@@ -36,6 +40,9 @@ export const SubmittedScreen = (): JSX.Element => {
           <Icon.check size={38} color={ST.success} strokeWidth={2.6} />
         </View>
         <Text style={styles.title}>Submitted.</Text>
+        {facultyEnded ? (
+          <Text style={styles.endedNote}>Your faculty ended this assessment.</Text>
+        ) : null}
         <Text style={styles.body1}>
           {asked > 0
             ? `Your ${asked} response${asked !== 1 ? 's have' : ' has'} been sent for evaluation. `
@@ -53,11 +60,6 @@ export const SubmittedScreen = (): JSX.Element => {
               We&rsquo;ll notify you when your results are ready to view.
             </Text>
           </View>
-        </View>
-
-        {/* iOS Guided Access exit help — shown above the button when still locked. */}
-        <View style={{ width: '100%', marginTop: 14 }}>
-          <GuidedAccessExitNote />
         </View>
       </ScrollView>
 
@@ -111,6 +113,13 @@ const styles = StyleSheet.create({
     color: T.ink,
     letterSpacing: -0.4,
     marginTop: 18,
+  },
+  endedNote: {
+    fontSize: 13.5,
+    fontFamily: FONTS.sansSemibold,
+    color: T.ink,
+    marginTop: 8,
+    textAlign: 'center',
   },
   body1: {
     fontSize: 13.5,

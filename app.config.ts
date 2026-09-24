@@ -11,6 +11,11 @@ import type { NativeBrandConfig } from './src/core/config/native';
 export default ({ config }: ConfigContext): ExpoConfig => {
   const brand = process.env.APP_BRAND ?? 'edwisely';
   const appEnv = process.env.APP_ENV ?? 'staging'; // 'staging' | 'production'
+  // Gate Datadog symbol-upload steps on DATADOG_API_KEY (see the expo-datadog plugin below): the
+  // key is set in CI → uploads run; it's absent locally → the steps are omitted so the build can't
+  // hard-fail on the missing key. Evaluated at prebuild/config time, so CI must export the key
+  // before `expo prebuild` / EAS build.
+  const ddUpload = Boolean(process.env.DATADOG_API_KEY);
   const brandRoot = `./brands/${brand}`;
 
   // Require the JSON (Node-safe). The sibling native.ts type-checks this shape.
@@ -155,6 +160,26 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       'expo-secure-store',
       'expo-localization',
       'expo-asset',
+      // Datadog (RUM + Logs + Trace). Unconditional — the native Datadog SDK is wired at prebuild;
+      // the @core/datadog seam no-ops until the rebuilt binary contains it. Consumed only via
+      // '@core/datadog' (SDK import is ESLint-banned in src/modules).
+      // ⚠️ Symbol-upload steps (iOS dSYMs/sourcemaps, Android Proguard mappings/sourcemaps) HARD-FAIL
+      // the build when DATADOG_API_KEY is unset — datadog-ci's `dsyms upload` breaks `expo run:ios`,
+      // and the `uploadRelease*` Gradle tasks fail a release build ("DATADOG_API_KEY … not set").
+      // So gate every upload on the key (`ddUpload`): present (CI) → symbolication uploads; absent
+      // (local/dev) → the step is omitted and the build proceeds. Set DATADOG_API_KEY in CI before
+      // prebuild/EAS build to enable production symbolication for both platforms.
+      [
+        'expo-datadog',
+        {
+          errorTracking: {
+            iosDsyms: ddUpload,
+            iosSourcemaps: ddUpload,
+            androidProguardMappingFiles: ddUpload,
+            androidSourcemaps: ddUpload,
+          },
+        },
+      ],
       // Help Center walkthrough videos (fullscreen + audio session setup).
       'expo-video',
       // Firebase (FCM push). Added ONLY when the brand ships Firebase config files, so a
@@ -212,6 +237,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Pins Android ABIs to arm64-v8a on every prebuild (smaller/faster builds;
       // no need to pass -PreactNativeArchitectures by hand). See plugins/withAbiFilter.js.
       './plugins/withAbiFilter',
+      // Raises the Gradle JVM heap (dual-ABI + New Arch + Datadog builds need more than the
+      // 2048m default). See plugins/withGradleMemory.js.
+      './plugins/withGradleMemory',
       // Re-applies Android release signing on every prebuild (creds come from
       // Gradle properties; safe/no-op for debug builds). See LOCAL_BUILD.md.
       './plugins/withReleaseSigning',

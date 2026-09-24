@@ -130,6 +130,12 @@ export interface PlanEntry {
 
 export type WallTab = 'all' | 'todo' | 'done';
 
+/** Push-notification deep link into the wall: find this card, scroll to it and tap it. */
+export interface WallFocus {
+  featureId: number;
+  activityId: number;
+}
+
 export type ActivitywallStackParamList = {
-  ActivitywallHome: undefined;
+  ActivitywallHome: { focus?: WallFocus } | undefined;
 };
