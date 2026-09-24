@@ -10,8 +10,8 @@
   },
   "android": {
     "package": "takshashila.collegestudent.edwisely.com",
-    "versionCode": 3,
-    "version": "2.1"
+    "versionCode": 4,
+    "version": "2.2"
   },
   "assets": {
     "icon": "./assets/icon.png",
