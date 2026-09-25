@@ -28,14 +28,13 @@
 
         <androidx.appcompat.widget.AppCompatTextView
             android:id="@+id/tv_subject"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_centerInParent="true"
+            android:layout_centerVertical="true"
             android:layout_toEndOf="@id/iv_header_back"
-            android:ellipsize="marquee"
+            android:layout_marginEnd="10dp"
             android:fontFamily="@font/sfuitext_medium"
-            android:gravity="center"
-            android:singleLine="true"
+            android:gravity="center_vertical|start"
             android:text="Subject (Unit)"
             android:textColor="@color/black"
             android:textSize="15sp" />

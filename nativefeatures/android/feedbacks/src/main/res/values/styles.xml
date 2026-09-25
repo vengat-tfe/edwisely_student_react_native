@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <style name="MyRatingBar" parent="@android:style/Widget.DeviceDefault.RatingBar.Indicator">
         <item name="android:minHeight">30dp</item>
         <item name="android:maxHeight">30dp</item>
@@ -16,5 +16,10 @@
         <item name="colorOnPrimary">@color/white</item>
         <item name="colorSecondary">@color/colorAccent</item>
         <item name="colorOnSecondary">@color/white</item>
+        <!-- These are legacy (non-edge-to-edge) screens. On Android 15 (targetSdk 35) edge-to-edge
+             is enforced and Window.setStatusBarColor() is ignored; opt out here (scoped to the
+             feedback flow only, NOT the RN app) so BaseActivity.applyStatusBarColor() can tint the
+             status bar with the app's primary colour. -->
+        <item name="android:windowOptOutEdgeToEdgeEnforcement" tools:targetApi="35">true</item>
     </style>
 </resources>

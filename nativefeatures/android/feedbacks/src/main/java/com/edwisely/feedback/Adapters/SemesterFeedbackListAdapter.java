@@ -58,7 +58,15 @@ public class SemesterFeedbackListAdapter extends RecyclerView.Adapter<SemesterFe
         SemesterFeedbackListModel item = items.get(position);
 
         holder.binding.tvTitle.setText(item.getTitle());
-        holder.binding.tvDesc.setText(Html.fromHtml(item.getDescription()));
+        // description is optional (the activity-wall / dashboard card sends only id/title/submitted),
+        // so guard against null — Html.fromHtml(null) throws an NPE.
+        String desc = item.getDescription();
+        if (desc == null || desc.isEmpty()) {
+            holder.binding.tvDesc.setVisibility(View.GONE);
+        } else {
+            holder.binding.tvDesc.setVisibility(View.VISIBLE);
+            holder.binding.tvDesc.setText(Html.fromHtml(desc));
+        }
 
         holder.binding.tvStatus.setVisibility(View.GONE);
         holder.binding.tvStart.setVisibility(View.GONE);

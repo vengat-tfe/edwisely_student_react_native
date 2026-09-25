@@ -64,7 +64,10 @@ public class SemesterFeedbackPresenterImpl implements SemesterFeedbackContract.S
                 @Override
                 public Map<String, String> getHeaders() throws AuthFailureError {
                     HashMap<String, String> headers = new HashMap<>();
-                    headers.put("Authorization", "Bearer " + baseActivity.getUserToken());
+                    // getUserToken() already returns "Bearer <jwt>" (Common_SharedPreferences
+                    // normalizes it), so use it as-is — prepending "Bearer " again produced
+                    // "Bearer Bearer <jwt>" and the server rejected it with "Invalid token".
+                    headers.put("Authorization", baseActivity.getUserToken());
                     return headers;
                 }
             };
@@ -107,7 +110,10 @@ public class SemesterFeedbackPresenterImpl implements SemesterFeedbackContract.S
                 @Override
                 public Map<String, String> getHeaders() throws AuthFailureError {
                     HashMap<String, String> headers = new HashMap<>();
-                    headers.put("Authorization", "Bearer " + baseActivity.getUserToken());
+                    // getUserToken() already returns "Bearer <jwt>" (Common_SharedPreferences
+                    // normalizes it), so use it as-is — prepending "Bearer " again produced
+                    // "Bearer Bearer <jwt>" and the server rejected it with "Invalid token".
+                    headers.put("Authorization", baseActivity.getUserToken());
                     return headers;
                 }
             };
