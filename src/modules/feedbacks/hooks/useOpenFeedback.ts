@@ -49,9 +49,11 @@ export interface OpenFeedbackState {
 export const useOpenFeedback = (): OpenFeedbackState => {
   const { colors } = useTheme();
 
-  // ⚠️ PLATFORM: iOS-only — the feedback flows are ported UIKit screens with no Android
-  // port yet. Android (and a pre-port iOS binary) gets a toast instead of a flow.
-  const available = Platform.OS === 'ios' && isFeedbacksNativeAvailable();
+  // PLATFORM: iOS (ported UIKit) + Android (ported native library — nativefeatures/android/
+  // feedbacks/, exposed through the same FeedbacksNative bridge). A binary that predates the
+  // port (module absent) gets a toast instead of a flow.
+  const available =
+    (Platform.OS === 'ios' || Platform.OS === 'android') && isFeedbacksNativeAvailable();
 
   const openFeedback = useCallback(
     async (params: FeedbackOpenParams, options?: OpenFeedbackOptions): Promise<void> => {

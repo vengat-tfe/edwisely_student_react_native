@@ -2,10 +2,10 @@
  * Thin, typed wrapper over the `FeedbacksNative` bridge module — the ONLY place in JS
  * that touches NativeModules for Feedbacks. Same shape as courseRegistrationNative.
  *
- * ⚠️ PLATFORM: iOS-only — the Feedback screens are ported UIKit
- * (nativefeatures/ios/feedbacks/); there is no Android port yet, so on Android
- * `NativeModules.FeedbacksNative` is undefined and `isFeedbacksNativeAvailable()` is
- * false. Callers gate on that and show a "not available" toast instead.
+ * PLATFORM: iOS (ported UIKit, nativefeatures/ios/feedbacks/) and Android (ported native
+ * library, nativefeatures/android/feedbacks/) — both expose the same `FeedbacksNative`
+ * bridge. On a binary that predates the port `NativeModules.FeedbacksNative` is undefined and
+ * `isFeedbacksNativeAvailable()` is false; callers gate on that and show a toast instead.
  */
 import { NativeEventEmitter, NativeModules } from 'react-native';
 
@@ -28,13 +28,13 @@ interface FeedbacksNativeSpec {
 
 const native = NativeModules.FeedbacksNative as FeedbacksNativeSpec | undefined;
 
-/** True when the native feature is present in this binary (iOS builds after the port). */
+/** True when the native feature is present in this binary (iOS/Android builds after the port). */
 export const isFeedbacksNativeAvailable = (): boolean => native != null;
 
 const unavailable = (action: string): Error =>
   new Error(
     `Feedbacks native module missing while trying to ${action}. ` +
-      'On iOS, the binary predates the port — run `npx expo prebuild --clean` and rebuild.',
+      'The binary predates the port — run `npx expo prebuild --clean` and rebuild.',
   );
 
 /** Codes the bridge rejects with (see FeedbacksNativeModule.swift). */

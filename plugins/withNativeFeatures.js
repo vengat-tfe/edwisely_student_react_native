@@ -109,10 +109,26 @@ const FEATURES = [
   {
     /**
      * Unit / Subjective (semester) / General feedback + the points "Congrats" sheet.
-     * iOS-only for now (no `android` key → the Android wiring below skips it).
+     * Ported on BOTH platforms: iOS UIKit (the `pod` below) and an Android Gradle library
+     * (the `android` key below, at nativefeatures/android/feedbacks/). Both are driven by the
+     * same JS seam (src/modules/feedbacks/) through the `FeedbacksNative` bridge.
      */
     dir: 'feedbacks',
     pod: 'FeedbacksNative',
+    /**
+     * ANDROID: self-contained Gradle library at nativefeatures/android/feedbacks/ — it bundles
+     * the shared core classes (com.edwisely.core.*) alongside the feedback flow
+     * (com.edwisely.feedback.*), the same single-module-per-feature shape coursereg uses. Copied
+     * into android/<moduleDir>/ and wired (settings include, app dependency, MainApplication
+     * reactPackage) on every prebuild.
+     */
+    android: {
+      moduleDir: 'FeedbacksNative',
+      gradleProject: ':FeedbacksNative',
+      reactPackage: 'com.edwisely.feedback.rn.FeedbackReactPackage',
+      // BaseActivity uses DataBindingUtil.setContentView → the app needs the root DataBinderMapperImpl.
+      dataBinding: true,
+    },
     /**
      * Roboto is what the legacy storyboard/xibs set (Roboto-Regular/-Medium) and what
      * the semester list sets in code (Roboto-Medium/-Bold). Poppins (UIFont.font(weight:)

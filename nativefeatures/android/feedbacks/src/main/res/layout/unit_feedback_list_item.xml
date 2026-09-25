@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.cardview.widget.CardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_white_shadow"
+    android:orientation="vertical"
+    android:padding="5dp"
+    app:cardCornerRadius="10dp"
+    app:cardUseCompatPadding="true"
+    app:cardElevation="2dp"
+    tools:ignore="HardcodedText">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/white"
+        android:orientation="vertical"
+        android:padding="15dp">
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:id="@+id/tv_feedback_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="@font/sfui_family"
+            android:gravity="start"
+            android:text="Feedback title"
+            android:textColor="@color/black"
+            android:textSize="14sp" />
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:id="@+id/tv_no_questions"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Q : 5"
+            android:textColor="@color/gray"
+            android:layout_marginTop="6dp"
+            android:textSize="13sp"
+            app:fontFamily="@font/sfui_family" />
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:id="@+id/tv_from_date"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="From Date"
+            android:layout_marginTop="6dp"
+            android:textColor="@color/gray"
+            android:textSize="13sp"
+            app:fontFamily="@font/sfui_family" />
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:id="@+id/tv_to_date"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="To Date"
+            android:textColor="@color/gray"
+            android:textSize="13sp"
+            app:fontFamily="@font/sfui_family" />
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:id="@+id/tv_give_feedback"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end"
+            android:layout_marginTop="5dp"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/btn_bg_new"
+            android:paddingStart="11dp"
+            android:paddingTop="5dp"
+            android:paddingEnd="11dp"
+            android:paddingBottom="5dp"
+            android:text="Give Feedback"
+            android:textColor="@color/black"
+            android:textSize="14sp"
+            app:fontFamily="@font/sfui_family" />
+    </LinearLayout>
+</androidx.cardview.widget.CardView>
