@@ -10,8 +10,8 @@
   },
   "android": {
     "package": "cvr.collegestudent.edwisely.com",
-    "versionCode": 5,
-    "version": "2.1"
+    "versionCode": 6,
+    "version": "2.2"
   },
   "assets": {
     "icon": "./assets/icon.png",
