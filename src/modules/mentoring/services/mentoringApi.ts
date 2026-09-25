@@ -328,6 +328,33 @@ export const TERMS: Term[] = [
   { id: 'sem4', label: 'Sem 4 · 2025' },
 ];
 
+// The task write (PATCH/POST) and the detail refetch after it are two separate
+// requests. If the write lands but only the refetch fails (network blip, or a
+// group member's concurrent action briefly locking the row), the ACTION already
+// succeeded with the mentor — reporting "failed" would be wrong. Swallow a
+// refetch-only failure; the hooks' invalidateQueries (or the task realtime
+// nudge) picks up the authoritative state. Mirrors web mentoringApi._afterWrite.
+const afterTaskWrite = (id: string): Promise<MentoringTask | null> =>
+  mentoringApi.getTaskDetail(id).catch(() => null);
+
+// Assumed length when the mentor never set one — a typical 1:1 slot, long
+// enough that a meeting genuinely still in progress is never mistaken for over.
+const DEFAULT_MEETING_DURATION_MINUTES = 60;
+
+/** True once a meeting's real end time has passed, independent of its
+ * (possibly stale) server-side status — a meeting the mentor never closed out
+ * otherwise stays "scheduled"/"ongoing" forever, and Join / Add to calendar /
+ * Request a new time then fail against it. A meeting with no real `startsAt`
+ * (an unconfirmed "preferred window" request) is treated as not ended.
+ * Mirrors web mentoringHelpers.hasMeetingEnded. */
+export const hasMeetingEnded = (m: { startsAt?: string; durationMinutes?: number }): boolean => {
+  if (!m.startsAt) return false;
+  const start = new Date(m.startsAt).getTime();
+  if (Number.isNaN(start)) return false;
+  const durationMs = (m.durationMinutes ?? DEFAULT_MEETING_DURATION_MINUTES) * 60_000;
+  return Date.now() > start + durationMs;
+};
+
 export const slotLabel = (sel: SlotSelection | null): string =>
   !sel ? '' : sel.mode === 'slot' ? `${sel.day} · ${sel.time}` : sel.window;
 
@@ -415,17 +442,17 @@ export const mentoringApi = {
       .get<Envelope<TaskDetailDTO>>(`/studentMentoring/tasks/${Number(id)}`)
       .then((res) => mapTaskDetail(res.data)),
 
-  markTaskDone: async (id: string): Promise<MentoringTask> => {
+  markTaskDone: async (id: string): Promise<MentoringTask | null> => {
     await api.patch(`/studentMentoring/tasks/${Number(id)}/me`, { status: 'done' });
-    return mentoringApi.getTaskDetail(id);
+    return afterTaskWrite(id);
   },
 
-  addTaskUpdate: async (id: string, text: string): Promise<MentoringTask> => {
+  addTaskUpdate: async (id: string, text: string): Promise<MentoringTask | null> => {
     await api.post(`/studentMentoring/tasks/${Number(id)}/updates`, { text });
-    return mentoringApi.getTaskDetail(id);
+    return afterTaskWrite(id);
   },
 
-  submitTask: async (id: string, file: PickedFile): Promise<MentoringTask> => {
+  submitTask: async (id: string, file: PickedFile): Promise<MentoringTask | null> => {
     const fd = new FormData();
     fd.append('file', {
       uri: file.uri,
@@ -439,7 +466,7 @@ export const mentoringApi = {
       headers: { 'Content-Type': undefined },
       transformRequest: (d) => d,
     });
-    return mentoringApi.getTaskDetail(id);
+    return afterTaskWrite(id);
   },
 
   sendMessage: async (text: string): Promise<ChatMessage> => {
@@ -468,6 +495,10 @@ export const mentoringApi = {
     await api.post(`/studentMentoring/meetings/${Number(id)}/reschedule`, {
       slot_label: label,
       note,
+      // Same as requestMeeting: a real mentor slot is booked immediately by
+      // the backend (it derives when_text from it); a free-text "preferred
+      // window" has no slot_id and stays a request.
+      slot_id: sel.mode === 'slot' ? Number(sel.slotId) : undefined,
     });
   },
 

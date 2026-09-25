@@ -189,10 +189,9 @@ export const CounsellingTab = ({
             </Touchable>
             <Touchable
               accessibilityLabel="Book a session"
-              onPress={() => {
-                onOpenRequest();
-                onDismissInvite();
-              }}
+              // Only opens the request — dismissing here would lose the invite if the
+              // student backs out of the sheet without actually booking (web parity).
+              onPress={() => onOpenRequest()}
               style={[styles.smallBtn, styles.smallBtnPrimary, { flex: 1 }]}
             >
               <Text style={styles.smallBtnPrimaryText}>Book a session</Text>
@@ -300,6 +299,10 @@ export const CounsellingTab = ({
         <View>
           <SubHead label="Open slots" />
           <Card>
+            <Text style={styles.introText}>
+              {defaultCounsellor.slotMinutes ?? 50}-minute sessions inside working hours. Pick one
+              to start a request.
+            </Text>
             <CounselSlotGrid
               counsellorId={defaultCounsellor.id}
               counsellorName={defaultCounsellor.name}

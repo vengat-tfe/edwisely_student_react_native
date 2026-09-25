@@ -55,6 +55,10 @@ export const useRequestCounsellingSession = () => {
   return useMutation({
     mutationFn: (input: RequestCounsellingInput) => counsellingApi.requestSession(input),
     onSuccess: () => qc.invalidateQueries({ queryKey: counsellingKeys.all }),
+    // Also refetch on failure (most likely a 409 slot conflict) - CounselSlotGrid
+    // owns its own slots query keyed off counsellingKeys.all, so this is what
+    // drops the now-taken slot from the picker instead of leaving it selectable.
+    onError: () => qc.invalidateQueries({ queryKey: counsellingKeys.all }),
     // The screen shows its own tailored "slot just got taken" message for any failure
     // here — skip the global popup so it isn't double-messaged.
     meta: { silent: true },
@@ -66,6 +70,9 @@ export const useRescheduleCounsellingSession = () => {
   return useMutation({
     mutationFn: (input: RescheduleCounsellingInput) => counsellingApi.rescheduleSession(input),
     onSuccess: () => qc.invalidateQueries({ queryKey: counsellingKeys.all }),
+    // Same as above - refetch the slot grid so a losing 409 doesn't leave the
+    // now-taken slot looking pickable.
+    onError: () => qc.invalidateQueries({ queryKey: counsellingKeys.all }),
     // Same as above — the screen owns the error message for this mutation.
     meta: { silent: true },
   });

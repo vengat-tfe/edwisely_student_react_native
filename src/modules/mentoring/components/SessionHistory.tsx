@@ -5,7 +5,7 @@ import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Touchable } from '@core/components';
 
-import { concernLabel, fallbackCounsellor } from '../counsellingConstants';
+import { concernLabel, fallbackCounsellor, hasTakeaways } from '../counsellingConstants';
 import { formatCounsellingDate } from '../services/counsellingApi';
 import { C, FONTS, T } from '../theme';
 import type { Counsellor, CounsellingSession } from '../types';
@@ -59,14 +59,13 @@ export const SessionHistory = ({
     }
     if (filter === 'completed') return s.status === 'completed';
     if (filter === 'cancelled') return s.status === 'cancelled';
-    if (filter === 'shared') return !!s.outcomeShared;
+    if (filter === 'shared') return hasTakeaways(s);
     return true;
   };
   const list = sessions.filter(matchesFilter);
   const countFor = (k: FilterKey): number =>
-    sessions.filter((s) =>
-      k === 'all' ? true : k === 'shared' ? !!s.outcomeShared : s.status === k,
-    ).length;
+    sessions.filter((s) => (k === 'all' ? true : k === 'shared' ? hasTakeaways(s) : s.status === k))
+      .length;
 
   const counsellorFor = (id: string): Counsellor =>
     counsellors.find((c) => c.id === id) ?? fallbackCounsellor(id);

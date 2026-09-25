@@ -72,6 +72,7 @@ import {
   useTerms,
   useUnreadMessageCount,
 } from '../hooks/useMentoring';
+import { hasMeetingEnded } from '../services/mentoringApi';
 import { C, FONTS, ST, T, feedMeta } from '../theme';
 import { CounsellingTab, type RequestSheetTarget } from './CounsellingTab';
 import type {
@@ -264,19 +265,24 @@ export const MentoringHomeScreen = (): JSX.Element => {
   );
   const inTerm = (m: Meeting): boolean => term === 'all' || m.term === term;
   // 'ongoing' (mentor started the meeting) counts as upcoming, not history — it's
-  // still in progress, not done/cancelled.
+  // still in progress, not done/cancelled. hasMeetingEnded moves a meeting whose
+  // real time has passed (but whose status the mentor never closed out) into
+  // history, instead of it occupying "Upcoming"/"Up next" indefinitely.
   const upcoming = meetings.filter(
-    (m: Meeting) => m.status === 'scheduled' || m.status === 'requested' || m.status === 'ongoing',
+    (m: Meeting) =>
+      (m.status === 'scheduled' || m.status === 'requested' || m.status === 'ongoing') &&
+      !hasMeetingEnded(m),
   );
   const pastAll = meetings.filter(
-    (m: Meeting) => (m.status === 'done' || m.status === 'cancelled') && inTerm(m),
+    (m: Meeting) =>
+      (m.status === 'done' || m.status === 'cancelled' || hasMeetingEnded(m)) && inTerm(m),
   );
   const historyMeetings = pastAll.filter((m: Meeting) => mtype === 'all' || m.mode === mtype);
   // An ongoing meeting is the most urgent "up next" card, so it wins over a merely
   // scheduled one.
   const nextMeeting =
-    meetings.find((m: Meeting) => m.status === 'ongoing') ??
-    meetings.find((m: Meeting) => m.status === 'scheduled');
+    meetings.find((m: Meeting) => m.status === 'ongoing' && !hasMeetingEnded(m)) ??
+    meetings.find((m: Meeting) => m.status === 'scheduled' && !hasMeetingEnded(m));
   const unreadFeed = feed.filter((f: FeedItem) => f.kind === 'nudge' && !f.ack).length;
 
   const counsellingReady =

@@ -4,7 +4,7 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { Touchable } from '@core/components';
 
-import { concernLabel, urgencyMeta } from '../counsellingConstants';
+import { concernLabel, hasTakeaways, urgencyMeta } from '../counsellingConstants';
 import { Icon } from '../Icons';
 import { formatCounsellingDate } from '../services/counsellingApi';
 import { C, FONTS, ST, T } from '../theme';
@@ -142,7 +142,7 @@ export const SessionCard = ({
                 {um.label}
               </Chip>
             ) : null}
-            {completed && session.outcomeShared ? (
+            {completed && hasTakeaways(session) ? (
               <Chip
                 bg={ST.successSoft}
                 color={ST.success}

@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { Touchable } from '@core/components';
 
+import { hasMeetingEnded } from '../services/mentoringApi';
 import type { Meeting } from '../types';
 import { C, FONTS, ST, T } from '../theme';
 import { ActionItems, Card, Chip, ExpandText, Icon } from './atoms';
@@ -21,10 +22,12 @@ export const MeetingCard = ({
 }): JSX.Element => {
   const group = meeting.mode === 'group';
   const parent = meeting.mode === 'parent';
-  const past = meeting.status === 'done';
+  // Fold in hasMeetingEnded so a meeting the mentor never closed out stops
+  // offering Join / Add to calendar / Request a new time once it's actually over.
+  const past = meeting.status === 'done' || hasMeetingEnded(meeting);
   const requested = meeting.status === 'requested';
   const cancelled = meeting.status === 'cancelled';
-  const ongoing = meeting.status === 'ongoing';
+  const ongoing = meeting.status === 'ongoing' && !past;
   const online = meeting.online;
   const platformLabel =
     meeting.platform === 'zoom' ? 'Zoom' : meeting.platform === 'meet' ? 'Meet' : '';

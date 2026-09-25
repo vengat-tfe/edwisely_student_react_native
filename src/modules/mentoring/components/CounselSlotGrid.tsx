@@ -32,6 +32,23 @@ const shortDayLabel = (day: string): string => {
 // which would make the effect below re-run on every render (unstable dep).
 const EMPTY_DAYS: CounselSlotDay[] = [];
 
+const pad2 = (n: number): string => String(n).padStart(2, '0');
+
+// Slot times are counsellor-local IST (Asia/Kolkata, UTC+5:30, no DST) — compare
+// against the IST clock, not the device timezone.
+const IST_OFFSET_MS = 330 * 60_000;
+
+/** The backend drops already-past slots only when the list is FETCHED — a list
+ * left open (or served from cache) keeps offering slots the clock has since
+ * passed. Gate on the current IST time here too (web CounselSlotGrid parity).
+ * Day ids are `YYYY-MM-DD` and `time24` is `HH:MM`, so string compare works. */
+const isSlotPast = (dayId: string, time24: string): boolean => {
+  const ist = new Date(Date.now() + IST_OFFSET_MS);
+  const todayId = `${ist.getUTCFullYear()}-${pad2(ist.getUTCMonth() + 1)}-${pad2(ist.getUTCDate())}`;
+  const nowTime24 = `${pad2(ist.getUTCHours())}:${pad2(ist.getUTCMinutes())}`;
+  return dayId < todayId || (dayId === todayId && time24 <= nowTime24);
+};
+
 export const CounselSlotGrid = ({
   counsellorId,
   counsellorName,
@@ -65,7 +82,9 @@ export const CounselSlotGrid = ({
   useEffect(() => {
     if (!autoSelect || value) return;
     const day = days.find((d) => d.id === autoSelect.date);
-    const slot = day?.slots.find((s) => s.time24 === autoSelect.time24 && !s.taken);
+    const slot = day?.slots.find(
+      (s) => s.time24 === autoSelect.time24 && !s.taken && !isSlotPast(autoSelect.date, s.time24),
+    );
     if (day && slot) {
       setDayId(day.id);
       onChange({ date: day.id, time24: slot.time24, time: slot.time });
@@ -83,11 +102,12 @@ export const CounselSlotGrid = ({
     );
   }
   if (days.length === 0) {
-    return <Text style={styles.empty}>No open slots in the next couple of weeks.</Text>;
+    return <Text style={styles.empty}>No open slots in this window.</Text>;
   }
 
   const day: CounselSlotDay = days.find((d) => d.id === dayId) ?? days[0]!;
-  const openN = (d: CounselSlotDay): number => d.slots.filter((s) => !s.taken).length;
+  const openN = (d: CounselSlotDay): number =>
+    d.slots.filter((s) => !s.taken && !isSlotPast(d.id, s.time24)).length;
 
   return (
     <View style={{ gap: 11 }}>
@@ -140,17 +160,18 @@ export const CounselSlotGrid = ({
         <View style={styles.slotWrap}>
           {day.slots.map((s) => {
             const on = value?.date === day.id && value?.time24 === s.time24;
+            const blocked = s.taken || isSlotPast(day.id, s.time24);
             return (
               <Touchable
                 key={s.time24}
                 accessibilityLabel={s.time}
-                disabled={s.taken}
+                disabled={blocked}
                 onPress={() => onChange({ date: day.id, time24: s.time24, time: s.time })}
                 style={[
                   styles.slot,
                   {
                     borderColor: on ? C.plum.solid : T.line,
-                    backgroundColor: on ? C.plum.soft : s.taken ? T.surfaceAlt : T.surface,
+                    backgroundColor: on ? C.plum.soft : blocked ? T.surfaceAlt : T.surface,
                   },
                 ]}
               >
@@ -159,15 +180,17 @@ export const CounselSlotGrid = ({
                   style={[
                     styles.slotText,
                     {
-                      color: s.taken ? T.mutedSoft : on ? C.plum.ink : T.ink,
+                      color: blocked ? T.mutedSoft : on ? C.plum.ink : T.ink,
                       fontFamily: on ? FONTS.sansBold : FONTS.sansSemibold,
-                      textDecorationLine: s.taken ? 'line-through' : 'none',
+                      textDecorationLine: blocked ? 'line-through' : 'none',
                     },
                   ]}
                 >
                   {s.time}
                 </Text>
-                {s.taken ? <Text style={styles.takenLabel}>taken</Text> : null}
+                {blocked ? (
+                  <Text style={styles.takenLabel}>{s.taken ? 'taken' : 'past'}</Text>
+                ) : null}
               </Touchable>
             );
           })}

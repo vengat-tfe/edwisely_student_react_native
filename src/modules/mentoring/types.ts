@@ -238,6 +238,9 @@ export interface Counsellor {
   /** Only present on the directory list endpoint. */
   openSlotsThisWeek?: number;
   nextOpen?: { day: string; time: string } | null;
+  /** Length of one session slot in minutes (the counsellor's per-college
+   * availability config). Only present on the directory list endpoint. */
+  slotMinutes?: number;
 }
 
 export interface CounselSlotTime {

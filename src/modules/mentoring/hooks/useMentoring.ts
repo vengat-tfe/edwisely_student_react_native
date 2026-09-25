@@ -140,6 +140,10 @@ export const useSendMessage = () => {
   return useMutation({
     mutationFn: (text: string) => mentoringApi.sendMessage(text),
     onSuccess: () => qc.invalidateQueries({ queryKey: mentoringKeys.thread() }),
+    // A 404 (mentor unassigned/reassigned) is owned by MessagesScreen's tailored
+    // toast + mentor refetch; every other failure still gets the global popup
+    // with the backend's real message.
+    meta: { silentKinds: ['notFound'] },
   });
 };
 

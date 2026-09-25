@@ -4,7 +4,7 @@
 // vocabulary is only used inside the mentoring module's Counselling tab.
 import type { IconName } from './Icons';
 import { ST } from './theme';
-import type { ConcernType, Counsellor, UrgencyLevel } from './types';
+import type { ConcernType, Counsellor, CounsellingSession, UrgencyLevel } from './types';
 
 /** Placeholder shown when a session/waitlist entry references a counsellor
  * that isn't in the current `counsellors` list (e.g. cache still settling). */
@@ -29,6 +29,12 @@ export const counsellorMatches = (c: Counsellor, query: string): boolean => {
     (c.languages ?? '').toLowerCase().includes(t)
   );
 };
+
+/** A session only counts as "with takeaways" once the counsellor has shared
+ * the outcome AND that outcome actually lists a takeaway — `outcomeShared`
+ * alone can be true for a wrap-up that only recorded discussion points. */
+export const hasTakeaways = (s: CounsellingSession): boolean =>
+  Boolean(s.outcomeShared && s.outcome && s.outcome.takeaways.length > 0);
 
 export interface ConcernTypeDef {
   id: ConcernType;

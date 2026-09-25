@@ -76,6 +76,7 @@ interface CounsellorDTO {
   location: string | null;
   openSlotsThisWeek?: number;
   nextOpen?: { day: string; time: string } | null;
+  slotMinutes?: number | null;
 }
 interface SlotTimeDTO {
   time: string;
@@ -149,6 +150,9 @@ const mapCounsellor = (d: CounsellorDTO): Counsellor => ({
   location: d.location,
   openSlotsThisWeek: d.openSlotsThisWeek,
   nextOpen: d.nextOpen ?? null,
+  // Backend falls back to 50 when the counsellor has no config row — mirror
+  // that here too for older responses that predate the field.
+  slotMinutes: d.slotMinutes ?? 50,
 });
 
 const mapSlotDay = (d: SlotDayDTO): CounselSlotDay => ({
