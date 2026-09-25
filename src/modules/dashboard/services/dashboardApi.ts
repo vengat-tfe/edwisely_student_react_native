@@ -9,6 +9,7 @@ import {
   COURSE_REGISTRATION_STATS_KEY,
   readCourseRegistrationWindow,
 } from '@modules/course-registration';
+import { toFeedbackSubjects } from '@modules/feedbacks';
 
 import type {
   ChallengesDeck,
@@ -432,6 +433,12 @@ interface RawFaculty {
   // Curiosity Assessment: student_phase said 'view_results' with attempted:false) — this is
   // the field that catches it.
   student_status_pill?: string | null;
+  // Feedback cards (opened natively via @modules/feedbacks): Unit Feedback (7) carries its
+  // unit_id, Subject Feedback (8) its subjects_list — same fields as getActivityWall.
+  unit_id?: number | null;
+  subjects_list?:
+    | { id: number; subject_name?: string | null; taught_by?: string | null; submitted?: number }[]
+    | null;
 }
 // display_name (Subjective / Objective / Coding / Live) → the label FAC_ICON & the card key on.
 const FAC_TYPE: Record<string, string> = {
@@ -562,6 +569,8 @@ const mapFaculty = (rows: RawFaculty[]): FacultyItem[] =>
       startTime: r.start_time ?? null,
       endTime: r.end_time ?? null,
       groupsForming,
+      unitId: r.unit_id ?? null,
+      feedbackSubjects: toFeedbackSubjects(r.subjects_list),
     };
   });
 

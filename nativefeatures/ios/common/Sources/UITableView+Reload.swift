@@ -1,6 +1,6 @@
 //
 //  UITableView+Reload.swift
-//  CourseRegistrationNative
+//  NativeFeaturesCommon (moved from CourseRegistrationNative — shared by every ported feature)
 //
 //  Ported verbatim from the iOS app's Features/UserPoints/XIBs/PointsEarnedListTableCell.swift,
 //  where this extension happened to live. Course registration calls it 3x
@@ -17,7 +17,7 @@ import UIKit
 
 extension UITableView {
 
-    func reloadData(completion: @escaping () -> Void) {
+    public func reloadData(completion: @escaping () -> Void) {
         UIView.animate(withDuration: 0, animations: reloadData) { _ in completion() }
     }
 }

@@ -1,12 +1,12 @@
 //
-//  CRPushTransition.swift
-//  CourseRegistrationNative
+//  PushTransition.swift
+//  NativeFeaturesCommon (moved from CourseRegistrationNative — shared by every ported feature)
 //
-//  Makes the modally-presented course-registration flow animate like a NAVIGATION PUSH
+//  Makes a modally-presented ported flow (course registration, Feedbacks) animate like a NAVIGATION PUSH
 //  (slide in from the trailing edge, parallax the presenter out) instead of the
 //  default `coverVertical` slide-up.
 //
-//  WHY: the course-registration flow has to be *presented* — React Native's root is not a
+//  WHY: each ported flow has to be *presented* — React Native's root is not a
 //  UINavigationController, so there is no stack to push onto — but every other feature
 //  in the app is an RN screen pushed onto a native stack. Left as a modal it read as a
 //  bottom-up sheet and felt like a different app. UIKit ships no built-in
@@ -20,28 +20,28 @@
 
 import UIKit
 
-final class CRPushTransitionDelegate: NSObject, UIViewControllerTransitioningDelegate {
+public final class NFPushTransitionDelegate: NSObject, UIViewControllerTransitioningDelegate {
 
     /// Held by the presented controller (`transitioningDelegate` is weak), so the
     /// bridge keeps a strong reference on the nav controller it creates.
-    static let shared = CRPushTransitionDelegate()
+    public static let shared = NFPushTransitionDelegate()
 
-    func animationController(
+    public func animationController(
         forPresented presented: UIViewController,
         presenting: UIViewController,
         source: UIViewController
     ) -> UIViewControllerAnimatedTransitioning? {
-        CRPushAnimator(isPresenting: true)
+        NFPushAnimator(isPresenting: true)
     }
 
-    func animationController(
+    public func animationController(
         forDismissed dismissed: UIViewController
     ) -> UIViewControllerAnimatedTransitioning? {
-        CRPushAnimator(isPresenting: false)
+        NFPushAnimator(isPresenting: false)
     }
 }
 
-final class CRPushAnimator: NSObject, UIViewControllerAnimatedTransitioning {
+final class NFPushAnimator: NSObject, UIViewControllerAnimatedTransitioning {
 
     private let isPresenting: Bool
     private let duration: TimeInterval = 0.35

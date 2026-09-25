@@ -1,20 +1,23 @@
 //
 //  Utils.swift
-//  CourseRegistrationNative
+//  NativeFeaturesCommon (moved from CourseRegistrationNative — shared by every ported feature)
 //
-//  SLIM port of the iOS app's Utils.swift (1,304 lines). The course-registration
-//  feature calls exactly two members — showToast (8x) and setStatusBarBackgroundColor
-//  (3x). The rest of the original pulls in app screens, media players and share sheets
-//  that have nothing to do with this feature, so they're deliberately left behind.
+//  SLIM port of the iOS app's Utils.swift (1,304 lines): only the members shared by
+//  more than one ported feature — showToast and the status-bar fill. The rest of the
+//  original pulls in app screens, media players and share sheets, so it's left behind.
+//
+//  A feature that needs one of the legacy date helpers adds it as an `extension Utils`
+//  inside its OWN pod (see FeedbacksNative/Sources/Shared/Utils+Feedbacks.swift) —
+//  that keeps this class free of feature logic.
 //
 //  Class + singleton names are kept so the ported files compile unchanged.
 //
 
 import UIKit
 
-class Utils: NSObject {
+open class Utils: NSObject {
 
-    static let sharedInstance: Utils = {
+    public static let sharedInstance: Utils = {
         return Utils()
     }()
 
@@ -28,7 +31,7 @@ class Utils: NSObject {
     /// returns whichever window happens to be key at that instant — sometimes one that
     /// is then torn down, taking the toast with it. It was also never dispatched to the
     /// main thread, and most call sites are Firestore/Alamofire completion handlers.
-    func showToast(_ message: String) {
+    public func showToast(_ message: String) {
         DispatchQueue.main.async {
             guard let windowScene = UIApplication.shared.connectedScenes
                 .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene
@@ -44,11 +47,11 @@ class Utils: NSObject {
             let messageLbl = UILabel()
             messageLbl.text = message
             messageLbl.textAlignment = .center
-            messageLbl.font = UIFont(name: fontRailwayMedium, size: 16)
+            messageLbl.font = UIFont(name: NFConfig.shared.toastFontName, size: 16)
                 ?? UIFont.systemFont(ofSize: 16, weight: .medium)
             messageLbl.textColor = .white
             messageLbl.numberOfLines = 0
-            messageLbl.backgroundColor = UIColor(hexString: appSecondColor)
+            messageLbl.backgroundColor = UIColor(hexString: NFConfig.shared.toastBackgroundHex)
 
             let textSize = messageLbl.intrinsicContentSize
             messageLbl.frame = CGRect(x: 0,
@@ -84,7 +87,7 @@ class Utils: NSObject {
     }
 
     /// The legacy Utils declared both spellings; keep both so ported call sites match.
-    func showToast(strMsg: String) {
+    public func showToast(strMsg: String) {
         showToast(strMsg)
     }
 
@@ -94,13 +97,13 @@ class Utils: NSObject {
 
     /// Paints the status-bar area to match the feature's header colour.
     ///
-    /// Called from `viewWillAppear` on all three ported VCs. The legacy version added
+    /// Called from `viewWillAppear` on the ported course-registration VCs. The legacy version added
     /// a fresh subview to `keyWindow` EVERY time — over a push/pop cycle that stacked
     /// dozens of invisible views on the app window and, once RN owned that window,
     /// left them behind after the feature was dismissed. This keeps a single tagged
     /// view and updates it in place, and it is removed by `clearStatusBarBackground()`
     /// when the flow ends.
-    func setStatusBarBackgroundColor(color: UIColor) {
+    public func setStatusBarBackgroundColor(color: UIColor) {
         DispatchQueue.main.async {
             guard let windowScene = UIApplication.shared.connectedScenes
                 .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene,
@@ -124,10 +127,10 @@ class Utils: NSObject {
         }
     }
 
-    /// Removes the status-bar fill. Called by the bridge when the feature is
-    /// dismissed — without it the course-registration header colour would stay
-    /// painted over React Native's own screens.
-    func clearStatusBarBackground() {
+    /// Removes the status-bar fill. Called by each feature's bridge when its flow is
+    /// dismissed — without it the feature's header colour would stay painted over
+    /// React Native's own screens.
+    public func clearStatusBarBackground() {
         DispatchQueue.main.async {
             UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }

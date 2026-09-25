@@ -6,6 +6,7 @@
 //
 
 import UIKit
+import NativeFeaturesCommon
 
 class CourseRegGroupItemInsideTableVC: UITableViewCell {
     @IBOutlet weak var mainView_conTrailing: NSLayoutConstraint!

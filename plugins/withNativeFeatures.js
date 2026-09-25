@@ -48,8 +48,25 @@ const path = require('path');
  * them is how silent per-repo breakage creeps in.
  */
 
-/** Features to link. Add a row here when a second native feature is ported. */
+/**
+ * Features to link. Add a row here when another native feature is ported.
+ *
+ * ORDER MATTERS only for readability of the generated Podfile — CocoaPods resolves the
+ * local-pod dependency graph itself — but `common` stays first because every feature
+ * pod depends on it.
+ */
 const FEATURES = [
+  {
+    /**
+     * Shared helpers every ported feature imports (`import NativeFeaturesCommon`):
+     * ProgressView, alerts, toast/status-bar Utils, UIColor hex, the Alamofire 4
+     * WebServices base (with and without the legacy Bearer token), and the push-style
+     * modal transition. No UI resources, no Android side.
+     */
+    dir: 'common',
+    pod: 'NativeFeaturesCommon',
+    fonts: [],
+  },
   {
     /** Folder name under nativefeatures/ios/ */
     dir: 'courseregistration',
@@ -88,6 +105,26 @@ const FEATURES = [
        */
       dataBinding: true,
     },
+  },
+  {
+    /**
+     * Unit / Subjective (semester) / General feedback + the points "Congrats" sheet.
+     * iOS-only for now (no `android` key → the Android wiring below skips it).
+     */
+    dir: 'feedbacks',
+    pod: 'FeedbacksNative',
+    /**
+     * Roboto is what the legacy storyboard/xibs set (Roboto-Regular/-Medium) and what
+     * the semester list sets in code (Roboto-Medium/-Bold). Poppins (UIFont.font(weight:)
+     * and the Congrats sheet) is already shipped + registered by course registration.
+     */
+    fonts: ['Roboto-Regular.ttf', 'Roboto-Medium.ttf', 'Roboto-Bold.ttf'],
+    /**
+     * Third-party modules the storyboard/xibs legitimately name in `customModule`
+     * (CosmosView, SteppableSlider, LottieAnimationView). Every OTHER customModule must
+     * be this pod — see assertIBModulesMatch.
+     */
+    ibModules: ['Cosmos', 'SteppableSlider', 'Lottie'],
   },
 ];
 
@@ -188,8 +225,8 @@ function referencedLottieNames(featureDest) {
 }
 
 /**
- * Every `customClass` in a storyboard/xib must name the POD's module, not the legacy
- * app's.
+ * Every `customClass` in a storyboard/xib must name the POD's module (or a third-party
+ * module the feature lists in `ibModules`), not the legacy app's.
  *
  * Swift classes are module-scoped, so Interface Builder stores `Module.ClassName` and
  * resolves it at runtime. The files ported out of the legacy iOS app carry that app's
@@ -211,7 +248,7 @@ function assertIBModulesMatch(featureDest, feature) {
       if (!/\.(xib|storyboard)$/.test(e.name)) continue;
       const src = fs.readFileSync(p, 'utf8');
       for (const m of src.matchAll(/customModule="([^"]+)"/g)) {
-        if (m[1] !== feature.pod) {
+        if (m[1] !== feature.pod && !(feature.ibModules ?? []).includes(m[1])) {
           wrong.push(`${path.basename(p)} → customModule="${m[1]}"`);
         }
       }

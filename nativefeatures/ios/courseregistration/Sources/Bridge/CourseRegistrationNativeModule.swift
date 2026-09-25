@@ -16,6 +16,7 @@
 
 import UIKit
 import React
+import NativeFeaturesCommon
 
 @objc(CourseRegistrationNative)
 final class CourseRegistrationNativeModule: RCTEventEmitter {
@@ -269,8 +270,8 @@ final class CourseRegistrationNativeModule: RCTEventEmitter {
         // feature feels like every other screen in the app. `transitioningDelegate` is
         // weak — the nav controller holds the delegate too, or the transition silently
         // falls back to coverVertical.
-        nav.transitioningDelegate = CRPushTransitionDelegate.shared
-        nav.crTransitionDelegate = CRPushTransitionDelegate.shared
+        nav.transitioningDelegate = NFPushTransitionDelegate.shared
+        nav.crTransitionDelegate = NFPushTransitionDelegate.shared
 
         presenter.present(nav, animated: true) { resolve(nil) }
     }

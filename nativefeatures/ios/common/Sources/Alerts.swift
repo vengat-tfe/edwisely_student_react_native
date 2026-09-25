@@ -1,9 +1,9 @@
 //
 //  Alerts.swift
-//  CourseRegistrationNative
+//  NativeFeaturesCommon (moved from CourseRegistrationNative — shared by every ported feature)
 //
 //  Ported from the iOS app's Supporting_Files/Constants.swift — the two free
-//  functions the course-registration code calls (ShowAlertMessage 5x, and
+//  alert functions every ported feature calls (ShowAlertMessage, and
 //  showAlertMsgOnMainWindow, used by the offline guard in WebServices).
 //
 //  Kept as FREE FUNCTIONS with the original argument labels (`ErrorMessage:` included)
@@ -19,7 +19,7 @@ import UIKit
 /// has already been popped — reachable here, because several call sites fire from a
 /// Firestore completion that can outlive the screen. Falls back to the main window in
 /// that case rather than dropping the message.
-func ShowAlertMessage(ErrorMessage: String, title: String, view: UIViewController) {
+public func ShowAlertMessage(ErrorMessage: String, title: String, view: UIViewController) {
     DispatchQueue.main.async {
         let alert = UIAlertController(title: title,
                                       message: ErrorMessage,
@@ -42,7 +42,7 @@ func ShowAlertMessage(ErrorMessage: String, title: String, view: UIViewControlle
 /// `UIWindow(frame:)` + `makeKeyAndVisible`, which steals key status from the app
 /// window and dismisses the keyboard. This holds the window only until the alert is
 /// dismissed, and never takes key status.
-func showAlertMsgOnMainWindow(title: String, message: String) {
+public func showAlertMsgOnMainWindow(title: String, message: String) {
     DispatchQueue.main.async {
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
@@ -62,16 +62,16 @@ func showAlertMsgOnMainWindow(title: String, message: String) {
         alert.view.tintColor = UIColor(hexString: appPrimaryColor)
         alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
             alertWindow.isHidden = true
-            CRAlertWindows.retained.removeAll { $0 === alertWindow }
+            NFAlertWindows.retained.removeAll { $0 === alertWindow }
         })
 
         // Held until dismissed — otherwise ARC releases the window as this function
         // returns and the alert disappears with it.
-        CRAlertWindows.retained.append(alertWindow)
+        NFAlertWindows.retained.append(alertWindow)
         alertWindow.rootViewController?.present(alert, animated: true, completion: nil)
     }
 }
 
-private enum CRAlertWindows {
+private enum NFAlertWindows {
     static var retained: [UIWindow] = []
 }

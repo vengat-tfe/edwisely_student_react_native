@@ -23,6 +23,7 @@ import {
   refreshCourseRegistration,
   useCourseRegistrationClosed,
 } from '@modules/course-registration';
+import { feedbackParamsForCard, useOpenFeedback } from '@modules/feedbacks';
 import { plannerApi } from '@modules/planner';
 
 import {
@@ -225,6 +226,8 @@ export const HomeScreen = (): JSX.Element => {
   const liveQ = useLive(has('live_activity'));
   const timetableQ = useTimetable(has('today_timetable'));
   const facultyQ = useFaculty(has('faculty_feed'));
+  // Native (iOS) feedback flows — Feedback / Unit / Subject Feedback cards open directly.
+  const { openFeedback } = useOpenFeedback();
   const challengeQ = useChallenge(has('challenges'));
   const plannerQ = usePlanner(has('my_planner'));
   const coursesQ = useCourses(has('my_courses'));
@@ -567,6 +570,17 @@ export const HomeScreen = (): JSX.Element => {
       parent?.navigate('stu-curiosity-assessment', {
         screen: wantsResult ? 'Results' : 'Intro',
         params: { assessmentId: String(activityId) },
+      });
+      return;
+    }
+    // Feedback cards (6 General, 7 Unit, 8 Subject) → the ported native flow, same as the
+    // Activity Wall. ⚠️ PLATFORM: iOS-only; on Android useOpenFeedback shows the
+    // "isn't available" toast. The flow is a native modal, so Home never loses focus and
+    // `pendingRef` never fires — refetch the feed on close instead.
+    const feedbackParams = item ? feedbackParamsForCard({ ...item, featureId, activityId }) : null;
+    if (feedbackParams) {
+      void openFeedback(feedbackParams, {
+        onClosed: () => void facultyQ.refetch(),
       });
       return;
     }

@@ -1,6 +1,6 @@
 //
 //  UIColor+Hex.swift
-//  CourseRegistrationNative
+//  NativeFeaturesCommon (moved from CourseRegistrationNative — shared by every ported feature)
 //
 //  Ported from the iOS app's Supporting_Files/Extensions/Extentions.swift. Only the
 //  hex initialisers the course-registration code relies on:
@@ -18,7 +18,7 @@ import UIKit
 extension UIColor {
 
     /// Accepts "#RGB", "#RRGGBB" or "#AARRGGBB" (leading '#' optional).
-    convenience init(hexString: String) {
+    public convenience init(hexString: String) {
         let hex = hexString.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
         var int: UInt64 = 0
         Scanner(string: hex).scanHexInt64(&int)
@@ -45,17 +45,34 @@ extension UIColor {
     }
 
     /// The spelling the ported cells use most (`UIColor(hex: "F4F6F8")`).
-    convenience init(hex: String) {
+    public convenience init(hex: String) {
         self.init(hexString: hex)
     }
 
     /// Numeric form, used by ProgressView's overlay colours. Ported verbatim from the
     /// legacy `convenience init(hex: UInt32, alpha: CGFloat)`.
-    convenience init(hex: UInt32, alpha: CGFloat) {
+    public convenience init(hex: UInt32, alpha: CGFloat) {
         let red = CGFloat((hex & 0xFF0000) >> 16) / 256.0
         let green = CGFloat((hex & 0xFF00) >> 8) / 256.0
         let blue = CGFloat(hex & 0xFF) / 256.0
 
         self.init(red: red, green: green, blue: blue, alpha: alpha)
+    }
+
+    /// `UIColor(rgb: 0xCF2852)` — the Feedback screens' star tint. Ported verbatim from
+    /// the legacy Extentions.swift `convenience init(rgb:)`.
+    public convenience init(rgb: Int) {
+        self.init(red: CGFloat((rgb >> 16) & 0xFF) / 255.0,
+                  green: CGFloat((rgb >> 8) & 0xFF) / 255.0,
+                  blue: CGFloat(rgb & 0xFF) / 255.0,
+                  alpha: 1.0)
+    }
+
+    /// `UIColor(hexString: "#4E54C8", alpha: 0.1)` — legacy Extentions.swift spelling.
+    public convenience init(hexString: String, alpha: CGFloat) {
+        let base = UIColor(hexString: hexString)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        base.getRed(&r, green: &g, blue: &b, alpha: &a)
+        self.init(red: r, green: g, blue: b, alpha: alpha)
     }
 }

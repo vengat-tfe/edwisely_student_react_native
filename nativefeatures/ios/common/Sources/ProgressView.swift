@@ -1,9 +1,10 @@
 //
 //  ProgressView.swift
-//  CourseRegistrationNative
+//  NativeFeaturesCommon (moved from CourseRegistrationNative — shared by every ported feature)
 //
 //  Ported from the iOS app's Supporting_Files/ProgressView.swift, narrowed to the two
-//  members course registration calls: showProgressView (9x) / hideProgressView (24x).
+//  members the ported features call: showProgressView / hideProgressView. (The legacy
+//  Feedback screens drove SVProgressHUD through the same two calls; they use this now.)
 //
 //  PORTED WITH FIXES. The legacy version attached the spinner to
 //  `UIApplication.shared.keyWindow`, which is wrong three ways in this app and would
@@ -32,7 +33,9 @@ import UIKit
 
 open class ProgressView {
 
-    static let shared = ProgressView()
+    public static let shared = ProgressView()
+
+    public init() {}
 
     var containerView = UIView()
     var progressView = UIView()
