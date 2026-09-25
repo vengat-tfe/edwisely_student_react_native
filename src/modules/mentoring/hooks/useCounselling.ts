@@ -124,6 +124,9 @@ export const useAcceptWaitlistOffer = () => {
   return useMutation({
     mutationFn: (id: string) => counsellingApi.acceptWaitlistOffer(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: counsellingKeys.all }),
+    // Refetch on failure too - a 404/409 means the offer expired, was withdrawn,
+    // or its slot got taken/blocked, so the stale "Take this slot" card must go.
+    onError: () => qc.invalidateQueries({ queryKey: counsellingKeys.all }),
   });
 };
 
