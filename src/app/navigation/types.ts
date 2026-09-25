@@ -23,6 +23,7 @@ import type { PlannerStackParamList } from '@modules/planner';
 import type { PracticeTestsStackParamList } from '@modules/practice-tests';
 import type { ProfileStackParamList } from '@modules/profile';
 import type { ProjectsStackParamList } from '@modules/projects';
+import type { FeedbackStackParamList } from '@modules/feedback';
 import type { SampleStackParamList } from '@modules/sample';
 import type { StuCuriosityAssessmentStackParamList } from '@modules/stu-curiosity-assessment';
 import type { SubjectiveStackParamList } from '@modules/subjective';
@@ -39,6 +40,7 @@ export type RootStackParamList = {
   course: NavigatorScreenParams<CourseStackParamList>;
   assignment: NavigatorScreenParams<AssignmentStackParamList>;
   projects: NavigatorScreenParams<ProjectsStackParamList>;
+  feedback: NavigatorScreenParams<FeedbackStackParamList>;
   personality: NavigatorScreenParams<PersonalityStackParamList>;
   planner: NavigatorScreenParams<PlannerStackParamList>;
   timetable: NavigatorScreenParams<TimetableStackParamList>;
