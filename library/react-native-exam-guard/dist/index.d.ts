@@ -202,6 +202,14 @@ export function isDndAccessGranted(): Promise<boolean>;
  *  "how to exit Guided Access" reminder only when the student actually turned it on. */
 export function isGuidedAccessActive(): Promise<boolean>;
 
+/**
+ * Subscribe to Guided Access SESSION start/end (iOS), via iOS's own status-change notification —
+ * fires instantly, and once on subscribe with the current state. Reports a RUNNING SESSION, never
+ * the Settings toggle (iOS exposes no API for that). Android → no-op.
+ * @returns unsubscribe
+ */
+export function onGuidedAccessChange(listener: (active: boolean) => void): () => void;
+
 // ── Exam admin grant ──────────────────────────────────────────────────────
 
 /**

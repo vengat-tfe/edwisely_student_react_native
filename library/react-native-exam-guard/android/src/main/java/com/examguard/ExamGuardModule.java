@@ -898,6 +898,14 @@ public class ExamGuardModule extends ReactContextBaseJavaModule {
             }
         } catch (Exception e) { promise.resolve(false); }
     }
+    // iOS-only (Guided Access session notifications). No-ops here so JS can call them on both
+    // platforms; Android's lockdown state is polled through isInKioskMode instead.
+    @ReactMethod
+    public void startGuidedAccessMonitor() {}
+
+    @ReactMethod
+    public void stopGuidedAccessMonitor() {}
+
     @ReactMethod
     public void isDeviceAdminActive(Promise promise) {
         try {
