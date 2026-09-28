@@ -1913,9 +1913,9 @@ const SubjectiveFlow = ({
                     <View key={f.code} style={styles.pfItem}>
                       <View style={styles.pfDot} />
                       <View style={{ flex: 1 }}>
-                        <Text style={styles.pfMsg}>Guided Access is not turned on</Text>
+                        <Text style={styles.pfMsg}>Guided Access is not started</Text>
                         <View style={styles.pfGuided}>
-                          <GuidedAccessSetupPanel />
+                          <GuidedAccessSetupPanel onStarted={() => void recheck()} />
                         </View>
                       </View>
                     </View>

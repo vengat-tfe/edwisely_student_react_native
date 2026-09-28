@@ -117,6 +117,7 @@ import {
   ExamSessionGuard, // <ExamSessionGuard examId candidateId config?>{children}</…>
   useExamSession, // () => { violations: Violation[]; … }  (inside the guard)
   ViolationBanner, // optional live-alert UI component
+  onGuidedAccessChange, // iOS: subscribe to Guided Access SESSION start/end (instant, no polling)
   violationBus, // advanced: subscribe to violations directly
 } from 'react-native-exam-guard';
 
@@ -336,6 +337,13 @@ manual bit is `NSFaceIDUsageDescription` in `app.config.ts`.
   (`isDevBuild`); every real check (secure lock, Device Admin, AI apps…) still runs. So a dev build
   will legitimately prompt for Device Admin.
 - **iOS lockdown is user-driven** (Guided Access) — never assume it's programmatic.
+- **iOS can't see the Guided Access TOGGLE.** `isGuidedAccessEnabled` / `isGuidedAccessActive` /
+  `onGuidedAccessChange` all report whether a **session is running**, not whether
+  _Settings → Accessibility → Guided Access_ is switched on; "on but not started" is
+  indistinguishable from "off". There is no API, notification or entitlement for that toggle
+  (`UIAccessibilityRequestGuidedAccessSession` is MDM/supervised-only), and the private
+  `App-Prefs:` deep links are an App Store rejection risk. So never show the student a
+  "Guided Access is ON/OFF in Settings" status — say "not started" and let them start it.
 - **Store review:** Device Admin + `PACKAGE_USAGE_STATS` (Android) and monitoring APIs (iOS) are
   _sensitive_ — need a privacy policy + disclosure. Do **not** add `QUERY_ALL_PACKAGES` without Play's
   declaration. Guided Access via instructions is Apple-acceptable.

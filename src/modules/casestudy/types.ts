@@ -86,6 +86,8 @@ export interface CaseItem {
   // Key facts (the facts-and-figures section), joined into one paragraph — shown as "Background —"
   // in the Case brief, matching web. Optional so the fake prototype dataset needn't carry it.
   background?: string;
+  // The 'Key Facts' section as separate points — the picker's details sheet lists them as bullets.
+  keyFacts?: string[];
   objectives: string[];
   myRole: string;
   roles: CaseRole[];

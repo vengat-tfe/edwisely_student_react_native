@@ -583,6 +583,16 @@ export const CourseDetailScreen = (): JSX.Element => {
   // Open a task in its own flow — transcribed from the Activity Wall's onAction so
   // both surfaces route identically (origin 'course' returns here after submit).
   const onTaskAction = (a: FacultyItem): void => {
+    // Video Assessment (36) — no in-app flow; it's web-only. Any tap shows an OK dialog pointing
+    // the student to the web app, matching the Activity Wall + Home behaviour.
+    if (a.featureId === 36) {
+      showAlert(
+        'Video Assessments can only be completed on the web app. Please use the web app to attempt and submit this assessment.',
+        undefined,
+        'Video Assessment',
+      );
+      return;
+    }
     const isCaseStudyOpen = a.featureId === 34 && a.action === 'Open';
     const chip = taskChip(a);
     // Graded tasks route to their results even when button_phase is absent (SGC-43).
