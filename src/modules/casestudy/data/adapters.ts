@@ -56,6 +56,15 @@ const sectionOf = (study: RawCaseStudy | null | undefined, keyword: string): Raw
   const items = (sec?.content ?? []).filter((s) => typeof s === 'string' && s.trim() !== '');
   return { text: sec ? sec.content.join('\n\n') : '', items };
 };
+// The section whose title is EXACTLY `title` (case/whitespace-insensitive) — the backend sends fixed
+// titles: 'Context', 'Problem Statement', 'Key Facts', 'Discussion Questions'. Blank items dropped.
+const itemsTitled = (study: RawCaseStudy | null | undefined, title: string): string[] => {
+  const want = title.trim().toLowerCase();
+  const sec = study?.content?.find((c) => c.section_title.trim().toLowerCase() === want);
+  return (sec?.content ?? [])
+    .filter((it) => typeof it === 'string' && it.trim() !== '')
+    .map((it) => it.trim());
+};
 interface RawContentMatch {
   text: string;
   items: string[];
@@ -130,6 +139,7 @@ const adaptAssignedCase = (d: RawStudentView): CaseItem => {
     scenario: sectionOf(study, 'problem statement').text,
     context: sectionOf(study, 'context').text,
     background: keyFactsOf(study),
+    keyFacts: itemsTitled(study, 'Key Facts'),
     objectives: sectionOf(study, 'discussion').items,
     myRole: myRoleId,
     roles,
@@ -159,6 +169,7 @@ const adaptChoiceCase = (cs: RawChoiceCaseStudy, a: RawAssignment, status: strin
   scenario: sectionOf(cs, 'problem statement').text,
   context: sectionOf(cs, 'context').text,
   background: keyFactsOf(cs),
+  keyFacts: itemsTitled(cs, 'Key Facts'),
   objectives: sectionOf(cs, 'discussion').items,
   myRole: '',
   roles: [],
@@ -225,6 +236,7 @@ export const adaptCaseFromGroupDetails = (gd: RawGroupDetails): CaseItem | null 
     scenario: sectionOf(study, 'problem statement').text,
     context: sectionOf(study, 'context').text,
     background: keyFactsOf(study),
+    keyFacts: itemsTitled(study, 'Key Facts'),
     objectives: sectionOf(study, 'discussion').items,
     myRole: slug(me?.role?.title),
     roles,

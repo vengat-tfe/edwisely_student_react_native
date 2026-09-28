@@ -304,6 +304,16 @@ export function WallScreen(): JSX.Element {
   // (feature 34), and Curiosity Assessment (feature 44) are wired; other
   // features toast until their flows exist.
   const onAction = (a: FacultyItem): void => {
+    // Video Assessment (36) — no in-app flow; it's web-only. Any tap (Start/Resume/etc.) shows an
+    // OK dialog pointing the student to the web app, instead of the generic "not available" toast.
+    if (a.featureId === 36) {
+      showAlert(
+        'Video Assessments can only be completed on the web app. Please use the web app to attempt and submit this assessment.',
+        undefined,
+        'Video Assessment',
+      );
+      return;
+    }
     // A submitted case study resolves to "Open" (csSel injects action:'Open') — open it so its own
     // flow resumes to the report (CaseStudyScreen runs studentViewCaseStudies + viewGroupDetails).
     const isCaseStudyOpen = a.featureId === 34 && a.action === 'Open';
