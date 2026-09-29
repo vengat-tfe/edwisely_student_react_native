@@ -5,7 +5,7 @@
         android:angle="270"
         android:endColor="@color/white"
         android:centerColor="@color/white"
-        android:startColor="@color/colorPrimaryDark"
+        android:startColor="@color/feedback_primary_dark"
         android:type="linear" />
 
 </shape>

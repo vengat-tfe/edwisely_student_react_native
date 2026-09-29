@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Tag for the status-bar strip BaseActivity adds at runtime, so re-entering onContentChanged
+         reuses the same view instead of stacking a new one. -->
+    <item name="feedback_status_bar_strip" type="id" />
+</resources>

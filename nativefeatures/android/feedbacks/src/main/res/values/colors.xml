@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- These are deliberately NOT named colorPrimary / colorPrimaryDark / colorAccent: the host
+         app module defines those same names (colorPrimaryDark = #F6F3EC cream) and an app-module
+         resource WINS over a library one at merge time, which silently turned this flow's header
+         gradient, alert text and selected dot near-white. Keep every new colour prefixed. -->
     <color name="white">#FFFFFFFF</color>
     <color name="black">#FF000000</color>
     <color name="black_pure">#FF000000</color>
@@ -8,9 +12,9 @@
     <color name="btn_bg_normal">#FF4E54C8</color>
     <color name="btn_bg_clicking">#FF3B43B8</color>
     <color name="chal_bg">#FFFF004E</color>
-    <color name="colorAccent">#FF4E54C8</color>
-    <color name="colorPrimary">#FF614DC6</color>
-    <color name="colorPrimaryDark">#FF3B43B8</color>
+    <color name="feedback_accent">#FF4E54C8</color>
+    <color name="feedback_primary">#FF614DC6</color>
+    <color name="feedback_primary_dark">#FF3B43B8</color>
     <color name="dark_gray">#FF444444</color>
     <color name="gray">#FF676767</color>
     <color name="gray_dark">#FF4F4F4F</color>

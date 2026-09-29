@@ -61,7 +61,7 @@
             android:padding="10dp"
             android:text="Data not available!"
             android:textAppearance="?android:attr/textAppearanceMedium"
-            android:textColor="@color/colorAccent"
+            android:textColor="@color/feedback_accent"
             app:fontFamily="@font/sfui_family" />
 
     </RelativeLayout>

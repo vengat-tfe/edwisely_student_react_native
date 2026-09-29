@@ -76,7 +76,7 @@
                         android:paddingEnd="25dp"
                         android:paddingBottom="5dp"
                         android:text="Start"
-                        android:textColor="@color/black"
+                        android:textColor="@color/white"
                         android:textSize="11sp"
                         app:fontFamily="@font/sfui_family" />
 
