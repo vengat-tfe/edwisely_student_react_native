@@ -12,6 +12,7 @@ import type {
   RawStudentView,
 } from '../services/caseStudyApi';
 import type {
+  BriefSection,
   CaseReport,
   CaseItem,
   CaseMember,
@@ -21,13 +22,17 @@ import type {
   RubricRow,
 } from '../types';
 
-// IOS_009: the web "Your contribution" / "Key contributions" dimension names, used as the
-// fallback labels when the evaluation payload doesn't carry key_contributions.categories.
+// Contribution dimension names — ONE rule for both charts (individual "Your contribution" and group
+// "Key contributions"): ALWAYS use the API's names, key_contributions.seriesData[].name
+// (individual: members[me].evaluations.individual; group: group_evaluation). Only when the API
+// sends none — no key_contributions, or series without names — use this static list, paired with
+// the values by position. (Today the individual evaluation carries no key_contributions, only
+// bare `dimension_scores`, so the individual chart shows these; the group chart shows the API's.)
 const CONTRIBUTION_LABELS = [
-  'Participation Frequency',
-  'Content Quality',
-  'Role Effectiveness',
-  'Collaboration Skills',
+  'Task Coverage',
+  'Case Analysis',
+  'Critical Thinking',
+  'Concept Application',
 ];
 
 const slug = (s?: string | null): string =>
@@ -82,6 +87,23 @@ interface RawContentMatch {
 // field names — `scenario` arrives as "Problem Statement"), so match it by keyword first, and
 // otherwise take the one section that is none of the three known ones. Items are joined into a
 // single paragraph, exactly as web renders them. '' when there's no such section.
+// The Case brief's content sections, rendered one by one under their own headings exactly like
+// web's Case brief (CONTEXT / PROBLEM STATEMENT / KEY FACTS …), in the API's section_order. The
+// Discussion Questions section is left out here — the brief already lists it as OBJECTIVES. Blank
+// items are dropped, and a section with nothing left is skipped.
+const briefSectionsOf = (study: RawCaseStudy | null | undefined): BriefSection[] =>
+  (study?.content ?? [])
+    .slice()
+    .sort((a, b) => (a.section_order ?? 0) - (b.section_order ?? 0))
+    .filter((sec) => !/discussion/i.test(sec.section_title))
+    .map((sec) => ({
+      title: (sec.section_title ?? '').trim(),
+      items: (sec.content ?? [])
+        .filter((it) => typeof it === 'string' && it.trim() !== '')
+        .map((it) => it.trim()),
+    }))
+    .filter((sec) => sec.title !== '' && sec.items.length > 0);
+
 const KNOWN_SECTIONS = ['problem statement', 'context', 'discussion'];
 const keyFactsOf = (study: RawCaseStudy | null | undefined): string => {
   const sections = study?.content ?? [];
@@ -139,6 +161,7 @@ const adaptAssignedCase = (d: RawStudentView): CaseItem => {
     scenario: sectionOf(study, 'problem statement').text,
     context: sectionOf(study, 'context').text,
     background: keyFactsOf(study),
+    briefSections: briefSectionsOf(study),
     keyFacts: itemsTitled(study, 'Key Facts'),
     objectives: sectionOf(study, 'discussion').items,
     myRole: myRoleId,
@@ -169,6 +192,7 @@ const adaptChoiceCase = (cs: RawChoiceCaseStudy, a: RawAssignment, status: strin
   scenario: sectionOf(cs, 'problem statement').text,
   context: sectionOf(cs, 'context').text,
   background: keyFactsOf(cs),
+  briefSections: briefSectionsOf(cs),
   keyFacts: itemsTitled(cs, 'Key Facts'),
   objectives: sectionOf(cs, 'discussion').items,
   myRole: '',
@@ -236,6 +260,7 @@ export const adaptCaseFromGroupDetails = (gd: RawGroupDetails): CaseItem | null 
     scenario: sectionOf(study, 'problem statement').text,
     context: sectionOf(study, 'context').text,
     background: keyFactsOf(study),
+    briefSections: briefSectionsOf(study),
     keyFacts: itemsTitled(study, 'Key Facts'),
     objectives: sectionOf(study, 'discussion').items,
     myRole: slug(me?.role?.title),
@@ -323,7 +348,8 @@ const contributions = (ev: RawEvaluation): Record<string, number[]> => {
   const kc = ev.key_contributions;
   const out: Record<string, number[]> = {};
   (kc?.categories ?? []).forEach((name, i) => {
-    out[name] = (kc?.seriesData ?? []).map((s) => Math.round(s.data[i] ?? 0));
+    // One decimal, like web (48.1 / 3.7) — rounding to whole numbers turned 3.7 into 4.
+    out[name] = (kc?.seriesData ?? []).map((s) => Math.round((s.data[i] ?? 0) * 10) / 10);
   });
   return out;
 };
@@ -339,12 +365,19 @@ const contributionLabels = (ev: RawEvaluation): string[] => {
 // Prefer key_contributions (one member → each series' first value); fall back to dimension_scores.
 const individualContribution = (ev: RawEvaluation): ContributionDim[] => {
   const labels = contributionLabels(ev);
-  const kcValues = (ev.key_contributions?.seriesData ?? []).map((s) => Math.round(s.data[0] ?? 0));
+  // One decimal, like web (and like the group chart) — whole-number rounding hid e.g. 3.7 as 4.
+  const kcValues = (ev.key_contributions?.seriesData ?? []).map(
+    (s) => Math.round((s.data[0] ?? 0) * 10) / 10,
+  );
   if ((ev.key_contributions?.seriesData?.length ?? 0) > 0 && kcValues.length) {
     return labels.map((label, i) => ({ label, value: kcValues[i] ?? 0 }));
   }
+  // No key_contributions → `labels` is the static list (contributionLabels found no API names).
   const dims = ev.dimension_scores ?? [];
-  return CONTRIBUTION_LABELS.map((label, i) => ({ label, value: Math.round(dims[i] ?? 0) }));
+  return labels.map((label, i) => ({
+    label,
+    value: Math.round((dims[i] ?? 0) * 10) / 10,
+  }));
 };
 
 /** Individual report from a member's evaluations.individual block. */
@@ -361,12 +394,16 @@ export const adaptIndividualReport = (ev: RawEvaluation): CaseReport => {
       : (ev.key_findings ?? []).map((f) => ({ head: prettify(f.title), items: clean(f.content) }))
   ).filter((f) => f.items.length > 0);
   const contribution = individualContribution(ev);
-  const cq = contribution.find((d) => /content\s*quality/i.test(d.label));
+  // The Content Quality dimension — "Case Analysis" in the static list, "Content Quality" if the API
+  // names it that way; either is matched, else it's position 1 (the same slot in both lists).
+  const cq = contribution.find((d) => /case\s*analysis|content\s*quality/i.test(d.label));
   return {
     individualScore: perfNum(ev, 'overall_score'),
     dimensions: dims.length ? dims.slice(0, 4) : [0, 0, 0, 0],
     contribution,
     contentQuality: cq?.value ?? contribution[1]?.value ?? 0,
+    // The badge shows this dimension under the same name the chart uses (API name, else static).
+    contentQualityLabel: cq?.label ?? contribution[1]?.label,
     strengths: perf(ev, 'strengths'),
     improve: perf(ev, 'areas_to_improve'),
     rubric: mapRubric(ev),
