@@ -2618,24 +2618,26 @@ export const CaseStudyScreen = (): JSX.Element => {
   // ════════════ SCENARIO ════════════
   // Case-study issues #4 / #5 — ONE renderer for the scenario, used by both the Case brief drawer
   // and the Individual-Phase-Start "Scenario" card, so the two can never disagree again (#5).
-  // Matches web's Case brief: a "Background —" box holding the case's KEY FACTS (#4). If a case has
-  // no key-facts section, fall back to what mobile showed before (the problem statement, with the
-  // narrative context as Background) so the scenario is never left blank.
+  //
+  // Matches web: the Problem Statement as the scenario paragraph, then a "Background —" box holding
+  // the case's KEY FACTS (#4). (Confirmed against a live studentViewCaseStudies payload — sections
+  // "Context", "Problem Statement", "Key Facts", "Discussion Questions" — and web's scenario view,
+  // which shows the paragraph AND the box.) A case with no Key Facts section falls back to the
+  // narrative Context in the box, so it's never left empty. Either part is skipped when blank.
   const renderScenario = (): JSX.Element | null => {
     if (!c) return null;
-    const background = (label: string, body: string): JSX.Element => (
-      <View style={styles.bgBox}>
-        <Text style={styles.bodyMuted}>
-          <Text style={{ color: T.ink, fontFamily: FONTS.sansSemibold }}>{label} </Text>
-          {body}
-        </Text>
-      </View>
-    );
-    if (c.background) return background('Background —', c.background);
+    const background = c.background || c.context;
     return (
       <>
         {c.scenario ? <Text style={styles.bodyInk}>{c.scenario}</Text> : null}
-        {c.context ? background('Background —', c.context) : null}
+        {background ? (
+          <View style={styles.bgBox}>
+            <Text style={styles.bodyMuted}>
+              <Text style={{ color: T.ink, fontFamily: FONTS.sansSemibold }}>Background — </Text>
+              {background}
+            </Text>
+          </View>
+        ) : null}
       </>
     );
   };
