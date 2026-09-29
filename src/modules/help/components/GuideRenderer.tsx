@@ -19,15 +19,18 @@ export const GuideHero = ({ doc }: { doc: GuideDoc }): JSX.Element => (
     </View>
     <Text style={styles.title}>{doc.title}</Text>
     <Text style={styles.standfirst}>{doc.standfirst}</Text>
-    <View style={styles.meta}>
-      <Text style={styles.metaLabel}>Made for</Text>
-      {doc.audiences.map((a) => (
-        <View key={a} style={styles.persona}>
-          <View style={styles.personaDot} />
-          <Text style={styles.personaText}>{a}</Text>
-        </View>
-      ))}
-    </View>
+    {/* A video-only row has no audience list — drop the row rather than show an empty label. */}
+    {doc.audiences.length ? (
+      <View style={styles.meta}>
+        <Text style={styles.metaLabel}>Made for</Text>
+        {doc.audiences.map((a) => (
+          <View key={a} style={styles.persona}>
+            <View style={styles.personaDot} />
+            <Text style={styles.personaText}>{a}</Text>
+          </View>
+        ))}
+      </View>
+    ) : null}
   </View>
 );
 

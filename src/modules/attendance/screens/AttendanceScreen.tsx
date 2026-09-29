@@ -22,7 +22,7 @@ import { DateTimeModal, Loader, Touchable } from '@core/components';
 import { showAlert, showToast } from '@core/utils';
 
 import { AttendanceSkeleton, Bar, EInput, ELabel, PageHeader, Ring } from '../components';
-import { fmtDateLabel, fromISO, REG_WINDOW, toISO } from '../data/attendance';
+import { fmtDateLabel, fromISO, toISO } from '../data/attendance';
 import {
   attendanceKeys,
   useClassesForDate,
@@ -259,8 +259,6 @@ export const AttendanceScreen = (): JSX.Element => {
   }, [semestersQ.isError, semestersQ.isSuccess, semestersQ.error, semesters.length, navigation]);
 
   const today = new Date();
-  const minDate = new Date();
-  minDate.setDate(today.getDate() - REG_WINDOW);
 
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>): void => {
     if (tab !== 'log') return;
@@ -375,7 +373,9 @@ export const AttendanceScreen = (): JSX.Element => {
               <View style={styles.card}>
                 <View style={styles.overallRow}>
                   <Ring value={A.overall} size={76} stroke={8} color={ring}>
-                    <Text style={styles.overallPct}>{A.overall}%</Text>
+                    <Text style={styles.overallPct} numberOfLines={1}>
+                      {A.overall}%
+                    </Text>
                   </Ring>
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={styles.overallTitle}>Overall attendance</Text>
@@ -867,9 +867,6 @@ export const AttendanceScreen = (): JSX.Element => {
                     {form.dateLabel || 'Select a date'}
                   </Text>
                 </Touchable>
-                <Text style={styles.windowHint}>
-                  Only the last {REG_WINDOW} days can be regularized.
-                </Text>
                 {triedReq && reqErr.date ? (
                   <Text style={styles.fieldErr}>{reqErr.date}</Text>
                 ) : null}
@@ -877,7 +874,6 @@ export const AttendanceScreen = (): JSX.Element => {
                   visible={showDate}
                   mode="date"
                   value={form.dateISO ? fromISO(form.dateISO) : today}
-                  minimumDate={minDate}
                   maximumDate={today}
                   onConfirm={(d) => {
                     setShowDate(false);
@@ -1194,7 +1190,8 @@ const styles = StyleSheet.create({
     marginTop: -4,
   },
   overallRow: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-  overallPct: { fontSize: 18, fontFamily: FONTS.monoBold, color: T.ink },
+  // Sized to fit a 2-decimal value (e.g. "46.94%") inside the ring, not just "47%".
+  overallPct: { fontSize: 14, fontFamily: FONTS.monoBold, color: T.ink },
   overallTitle: { fontSize: 15.5, fontFamily: FONTS.sansBold, color: T.ink },
   overallSub: { fontSize: 12, color: T.muted, fontFamily: FONTS.mono, marginTop: 3 },
   pillRow: { flexDirection: 'row', gap: 6, marginTop: 9, flexWrap: 'wrap' },
@@ -1501,7 +1498,6 @@ const styles = StyleSheet.create({
     backgroundColor: T.surface,
   },
   dateFieldText: { fontSize: 13, fontFamily: FONTS.sans },
-  windowHint: { fontSize: 10, color: T.mutedSoft, marginTop: 5 },
   fieldErr: { fontSize: 11, color: ST.danger, marginTop: 4 },
   segment: {
     flexDirection: 'row',

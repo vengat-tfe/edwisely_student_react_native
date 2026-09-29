@@ -14,16 +14,19 @@ import { env } from '@core/config/env';
 import { storage, useStoredBoolean } from '@core/storage';
 
 /** Runtime-gated features. Add a key here + its storage key + brand default to grow the set. */
-export type FeatureKey = 'attendance';
+export type FeatureKey = 'attendance' | 'courseRegistration';
 
 const STORAGE_KEY: Record<FeatureKey, string> = {
   attendance: 'feature:attendance',
+  courseRegistration: 'feature:courseRegistration',
 };
 
 const brandDefault = (key: FeatureKey): boolean => {
   switch (key) {
     case 'attendance':
       return env.flavor.featureFlags.needAttendance;
+    case 'courseRegistration':
+      return env.flavor.featureFlags.needCourseRegistration;
     default:
       return false;
   }

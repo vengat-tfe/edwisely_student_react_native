@@ -20,7 +20,6 @@ import { useNavigation, useRoute, type RouteProp } from '@react-navigation/nativ
 import * as Clipboard from 'expo-clipboard';
 import {
   ExamSessionGuard,
-  isGuidedAccessActive,
   requestDndAccess,
   requestExamAdmin,
   runPreFlightCheck,
@@ -37,9 +36,15 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ApiError, isOfflineError } from '@core/api';
 import {
   ErrorState,
+  ExamCallOverlay,
   FacultyEndedNotice,
+  GuidedAccessExamMarker,
+  GuidedAccessIntroMarker,
+  GuidedAccessGuide,
+  GuidedAccessSetupPanel,
   Loader,
   Touchable,
+  type ExamCallPhase,
   type FacultyEndedVariant,
 } from '@core/components';
 import { useExamPermissionWatch, useKeepScreenAwake, useNetwork } from '@core/hooks';
@@ -49,6 +54,7 @@ import {
   hideLoader,
   isOnline,
   logger,
+  preflightText,
   showAlert,
   showLoader,
   showOfflineAlert,
@@ -124,6 +130,24 @@ const EMOJI_RE = new RegExp(
   'g',
 );
 const stripEmoji = (s: string): string => s.replace(EMOJI_RE, '');
+// The contiguous run of characters a change INSERTED, via a common prefix/suffix diff. A paste
+// drops the whole clipboard in as ONE such run (even when it replaces a selection); typing /
+// gesture / autocorrect never insert a run equal to the clipboard in a single change. The paste
+// guard matches this run against the cached clipboard so even a SHORT paste is caught with no
+// length threshold and no false positives.
+const insertedRun = (before: string, after: string): string => {
+  let p = 0;
+  while (p < before.length && p < after.length && before[p] === after[p]) p += 1;
+  let s = 0;
+  while (
+    s < after.length - p &&
+    s < before.length - p &&
+    before[before.length - 1 - s] === after[after.length - 1 - s]
+  ) {
+    s += 1;
+  }
+  return after.slice(p, after.length - s);
+};
 // READ_PHONE_STATE — a standard Android runtime permission powering incoming-call detection
 // during the exam (blur + log). Not one the exam-guard library grants, so it's checked/requested
 // app-side and folded into the same pre-flight gate (mirrors IntroScreen). Android-only.
@@ -131,10 +155,6 @@ const READ_PHONE_STATE = PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE;
 const hasReadPhoneState = async (): Promise<boolean> => {
   if (Platform.OS !== 'android' || !READ_PHONE_STATE) return true;
   return PermissionsAndroid.check(READ_PHONE_STATE);
-};
-const requestReadPhoneState = (): void => {
-  if (Platform.OS !== 'android' || !READ_PHONE_STATE) return;
-  void PermissionsAndroid.request(READ_PHONE_STATE);
 };
 // Per-question upload rules (PERQ_FORMATS / PERQ_MAX_FILES / PERQ_MAX_SIZE_MB) now live in
 // data/exam.ts so the instructions line and the attach UI advertise the SAME rules.
@@ -216,10 +236,37 @@ export const SubjectiveScreen = (): JSX.Element => {
   // NOTE: mark-seen + tracking-session are fired inside SubjectiveFlow when the student
   // actually STARTS answering (screen → 'test'), not here on the instructions screen.
 
-  // Completed test (wall said view_result) OR getSubjectiveTest 204 (attempt over,
-  // results generating) → go straight to the results screen (fetches its own data).
-  if (viewResult || (isError && error instanceof ApiError && error.status === 204)) {
+  // Explicit "view results" (the activity wall's view_result → the "View result" action) → the
+  // results screen, which fetches its own data.
+  if (viewResult) {
     return <SubjectiveResultsScreen testId={questionnaireId} onExit={() => navigation.goBack()} />;
+  }
+  // getSubjectiveTest in-body 204 = a TERMINAL business message from the backend — e.g. "You have
+  // exceeded the allowed tab switch limit … You cannot continue the test", or the attempt is over.
+  // SHOW that message (error.details) instead of routing to the results screen: routing there fired
+  // getStudentSubjectiveTestResults and replaced the real reason with a generic "results not
+  // available" flow. Results stay reachable from the activity wall (view_result → the branch above)
+  // once released.
+  if (isError && error instanceof ApiError && error.status === 204) {
+    const msg =
+      typeof error.details === 'string' && error.details.trim().length > 0
+        ? error.details
+        : 'You can’t continue this test.';
+    return (
+      <View style={[styles.root, styles.notice]}>
+        <View style={styles.noticeIcon}>
+          <Icon.shield size={26} color={ST.warning} />
+        </View>
+        <Text style={styles.noticeText}>{msg}</Text>
+        <Touchable
+          accessibilityLabel="Back to tests"
+          onPress={() => navigation.goBack()}
+          style={[styles.lgPrimary, { alignSelf: 'stretch', marginTop: 22 }]}
+        >
+          <Text style={styles.lgPrimaryText}>Back to tests</Text>
+        </Touchable>
+      </View>
+    );
   }
   if (isError) {
     return (
@@ -362,9 +409,6 @@ const SubjectiveFlow = ({
   const [secs, setSecs] = useState(exam.remainingSec);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  // "Flag for review" marks in the question palette (local UI aid, not submitted).
-  // Toggled by long-pressing a palette cell.
-  const [flagged, setFlagged] = useState<boolean[]>(() => exam.questions.map(() => false));
   // Which target the attach chooser is open for (null = closed). Per-question files
   // go to the current question; bulk files are validated against the one_go rules.
   const [attachKind, setAttachKind] = useState<'perq' | 'bulk' | null>(null);
@@ -508,6 +552,9 @@ const SubjectiveFlow = ({
   const [preflightChecking, setPreflightChecking] = useState(false);
   const [preflightFailures, setPreflightFailures] = useState<PreFlightFailure[]>([]);
   const pendingModeRef = useRef<AnswerMode | null>(null);
+  // Guards overlapping device re-checks — the awaited runtime-permission grant AND the
+  // return-to-foreground listener can both fire for a single grant.
+  const rechecking = useRef(false);
   const reportTabRef = useRef(proctor.reportTabSwitch);
   reportTabRef.current = proctor.reportTabSwitch;
   // Latest telemetry-event reporter (reportProctorEvent, defined below) behind a ref, so the
@@ -536,15 +583,30 @@ const SubjectiveFlow = ({
     setLockdownLost(null);
   }, []);
 
-  // Phone call during the test → blocking blur until the call ends (IDLE). The OS shows its own
-  // call UI over the app; we blur the answer sheet so nothing can be read/edited while a call is
-  // active. Cleared automatically when the call is declined or hung up.
-  const [callActive, setCallActive] = useState(false);
+  // Phone call during the test. Two cases:
+  //   • RINGING  → incoming call (usually auto-declined). Dismissible "Continue exam" popup; no
+  //                penalty. Clears on IDLE if declined.
+  //   • OFFHOOK  → the call was ANSWERED anyway. Non-dismissible popup + proctoring: log it and
+  //                count it toward the tab-switch threshold → auto-submit if exceeded. Once per call.
+  const [callPhase, setCallPhase] = useState<ExamCallPhase | null>(null);
+  const [ringDismissed, setRingDismissed] = useState(false);
+  const callAnsweredRef = useRef(false);
+  // Assigned later (after enforceTabAway/sendProctorAction are defined) — invoked on 'answered'.
+  const onCallAnsweredRef = useRef<() => void>(() => {});
   const handleCallStateChange = useCallback((s: 'RINGING' | 'OFFHOOK' | 'IDLE') => {
-    logger.info(
-      `[SEB][subjective] call state: ${s}${s === 'IDLE' ? ' → blur cleared' : ' → blur'}`,
-    );
-    setCallActive(s !== 'IDLE');
+    logger.info(`[SEB][subjective] call state: ${s}`);
+    if (s === 'IDLE') {
+      setCallPhase(null);
+      setRingDismissed(false);
+      callAnsweredRef.current = false;
+      return;
+    }
+    if (s === 'RINGING') {
+      setCallPhase('ringing'); // dismissible, no penalty
+      return;
+    }
+    setCallPhase('answered'); // OFFHOOK = answered
+    onCallAnsweredRef.current();
   }, []);
 
   // Mid-test permission watchdog — block the exam if the student revokes call detection /
@@ -588,6 +650,9 @@ const SubjectiveFlow = ({
     } else if (v.type === 'SPLIT_SCREEN_DETECTED' && forceFullscreenRef.current) {
       setSplitScreen(true);
       reportFullScreenRef.current();
+    } else if (v.type === 'PHONE_CALL_DETECTED') {
+      // Handled via handleCallStateChange (distinguishes a ringing call from an ANSWERED one) —
+      // skip here to avoid double logging.
     } else {
       // Every OTHER SDK violation → its proctoring_events catalog code (or warningIssued), so
       // nothing detected on device is silently dropped from the proctoring log.
@@ -619,11 +684,7 @@ const SubjectiveFlow = ({
   // grants, returns, and taps "Retry check". Everything else stays instruction-only. Mirrors the
   // objective IntroScreen. NOTE: CALL_SCREENING_ROLE_MISSING is intentionally NOT handled — the
   // call-screening role is disabled for Play/regular-use reasons, so pre-flight never raises it.
-  const grantActions: Partial<Record<string, () => void>> = {
-    DEVICE_ADMIN_OFF: requestExamAdmin, // Device Admin activation dialog
-    DND_ACCESS_MISSING: requestDndAccess, // DND / notification-policy access settings
-    PHONE_STATE_MISSING: requestReadPhoneState, // runtime phone-state permission dialog
-  };
+  // grantLabel's keys ARE the resolvable set — a code here gets a grant button (see handleGrant).
   const grantLabel: Record<string, string> = {
     DEVICE_ADMIN_OFF: 'Grant Device Admin',
     DND_ACCESS_MISSING: 'Allow Do Not Disturb access',
@@ -637,27 +698,6 @@ const SubjectiveFlow = ({
   useEffect(() => {
     const plum = screen === 'instructions';
     SystemBars.setStyle({ statusBar: plum ? 'light' : 'dark' });
-  }, [screen]);
-
-  // iOS: when the test ENDS (→ receipt), pop an alert reminding the student how to EXIT Guided
-  // Access — otherwise they can be stuck (it needs a triple-click + passcode). Shown as an alert
-  // (not just an inline note) so it can't be missed. Gated on the ACTUAL Guided-Access state
-  // (isGuidedAccessActive) so it only appears when the student really turned it on — not on every
-  // exam end. iOS-only (the helper returns false on Android). Fires once per end (deps: screen).
-  useEffect(() => {
-    if (Platform.OS !== 'ios' || screen !== 'receipt') return;
-    let alive = true;
-    void isGuidedAccessActive().then((active) => {
-      if (!alive || !active) return;
-      showAlert(
-        'Guided Access is still on. Triple-click the side button (or Home button) and enter your passcode to exit it.',
-        undefined,
-        'Exit Guided Access',
-      );
-    });
-    return () => {
-      alive = false;
-    };
   }, [screen]);
 
   // Keep the screen awake for the WHOLE subjective flow (instructions → test → receipt),
@@ -899,21 +939,57 @@ const SubjectiveFlow = ({
       .finally(() => setPreflightChecking(false));
   };
 
+  // Re-run the gate and refresh the modal's list so a granted requirement drops off on its own.
+  // When nothing is left, enter the test straight away (using the mode the student chose, held in
+  // pendingModeRef) — same outcome as tapping "Retry check" on a clean device.
+  const recheck = useCallback(async (): Promise<void> => {
+    if (rechecking.current) return;
+    rechecking.current = true;
+    try {
+      const failures = await collectPreflightFailures();
+      if (failures.length === 0) {
+        setPreflightFailures([]);
+        const m = pendingModeRef.current;
+        if (m) enterTest(m);
+      } else {
+        setPreflightFailures(failures);
+      }
+    } catch {
+      /* transient check error — leave the current list untouched */
+    } finally {
+      rechecking.current = false;
+    }
+    // enterTest is a stable in-render closure; collectPreflightFailures is memoized.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collectPreflightFailures]);
+
+  // Fire the OS prompt/settings for a resolvable failure, then re-check so the item disappears on
+  // its own. A RUNTIME permission dialog (phone) resolves its own promise when the student responds
+  // — await THAT (AppState may not fire for an in-task permission dialog, which is why the item
+  // used to linger). SETTINGS-based grants (DND / Device Admin) leave the app, so their re-check is
+  // driven by the AppState 'active' listener below instead.
+  const handleGrant = async (code: string): Promise<void> => {
+    if (code === 'PHONE_STATE_MISSING' && READ_PHONE_STATE) {
+      await PermissionsAndroid.request(READ_PHONE_STATE);
+      await recheck();
+    } else if (code === 'DND_ACCESS_MISSING') {
+      requestDndAccess();
+    } else if (code === 'DEVICE_ADMIN_OFF') {
+      requestExamAdmin();
+    }
+  };
+
   // Auto-refresh the pre-flight failures when the student returns to the app from device Settings
-  // (e.g. after granting Do Not Disturb access or enabling a required setting). Without this a
-  // resolved item lingers in the "Device check failed" popup — and its grant button stays — until
-  // the student manually taps "Retry check". Only active while the popup is showing; a resolved
-  // check drops out of the list, and an empty list closes the popup (its `visible` is length-gated).
+  // (e.g. after granting Do Not Disturb access or enabling Device Admin). Without this a resolved
+  // item lingers in the "Device check failed" popup — and its grant button stays — until the student
+  // manually taps "Retry check". Only active while the popup is showing.
   useEffect(() => {
     if (preflightFailures.length === 0) return undefined;
     const sub = AppState.addEventListener('change', (state) => {
-      if (state !== 'active') return;
-      void collectPreflightFailures()
-        .then(setPreflightFailures)
-        .catch(() => {});
+      if (state === 'active') void recheck();
     });
     return () => sub.remove();
-  }, [preflightFailures.length, collectPreflightFailures]);
+  }, [preflightFailures.length, recheck]);
   const goReceipt = (): void => {
     // Attempt is over — drop the pinned timer deadline AND any queued time-spent so a future
     // (re)attempt starts clean and can't inherit a stale subtraction.
@@ -1104,15 +1180,20 @@ const SubjectiveFlow = ({
     // submit that can't complete. Offline manual aborts with an alert; offline auto is deferred
     // to the reconnect effect. Only proceed when we can actually finish.
     if (!canSubmitNow(type)) return;
-    // Cover the whole sequence (time-spent + per-Q save + final submit) with the opaque
-    // "Submitting…" screen, not just the final submit.
-    setFinalizing(true);
     const q = exam.questions[qi];
     const hasInput = (answers[qi] ?? '').trim().length > 0 || (attachments[qi]?.length ?? 0) > 0;
     // A previously-uploaded file removed on this (current) question also needs persisting.
     const origSaved = exam.questions[qi]?.savedFileUrls?.length ?? 0;
     const curSaved = savedUrls[qi]?.length ?? 0;
     const savedRemoved = curSaved < origSaved;
+    const manual = type === SubmissionType.manual;
+    // AUTO/timer submit → show the opaque "Submitting…" screen immediately (nothing to validate;
+    // it must submit regardless of any conflict). MANUAL submit → DON'T open it yet: we validate
+    // + persist the current question below while the exam guard is still mounted (pinned), so a
+    // conflict (400) is caught WITHOUT the unpin→re-pin flicker the "Submitting…" screen caused
+    // (SUB-S-015). The quick per-question save shows the dim "Saving…" loader over the still-pinned
+    // test; only once it succeeds do we open the "Submitting…" screen (which unpins) and finalize.
+    if (!manual) setFinalizing(true);
     if (q?.id) {
       // 1. Time spent FIRST — the backend's submit logic keys off updateSubjectiveTimespent.
       //    Through the ledger, so a failure is retried then queued; `report` never throws.
@@ -1151,19 +1232,20 @@ const SubjectiveFlow = ({
           // The per-question save failed — most importantly the backend's similar-answer /
           // conflict detection (400). For a MANUAL "Submit now" / "Review & submit" this must
           // VALIDATE BEFORE SUBMITTING: block the final submit and keep the student on this
-          // question to fix it (previously the error was swallowed and the test submitted
-          // anyway, so the conflict only showed on the receipt). Drop the "Submitting…" screen
-          // and alert. Auto/timer submits can't block (time's up / system-driven) → fall
-          // through and finalize regardless. Offline returns silently (already alerted).
-          if (type === SubmissionType.manual) {
-            setFinalizing(false);
+          // question to fix it. Because we haven't opened the "Submitting…" screen yet (manual
+          // path), the exam guard never unmounted — the app stayed pinned, so the conflict alert
+          // shows with no unpin→re-pin flicker (SUB-S-015). Auto/timer submits can't block (time's
+          // up / system-driven) → fall through and finalize regardless. Offline returns silently.
+          if (manual) {
             alertSubmitFailure(e);
             return;
           }
         }
       }
     }
-    // 3. Only now initiate the final submit (submitSubjectiveTest).
+    // 3. Validation passed (or auto-submit): open the "Submitting…" screen (manual path — this is
+    //    the first unpin, now that we know the answer is accepted) and initiate the final submit.
+    if (manual) setFinalizing(true);
     finalizeTest(type);
   };
 
@@ -1254,20 +1336,20 @@ const SubjectiveFlow = ({
     sendProctorAction('full_screen');
   };
 
-  // Clipboard cache for the paste guard. Refreshed on test entry, when the app returns to the
-  // foreground (student copied in another app), and via the OS clipboard-change listener — NOT
-  // on every keystroke, so we don't fire Android 12's "pasted from clipboard" toast while the
-  // student types. Only maintained for non-open-book tests (open book allows paste).
+  // Clipboard cache for the paste guard. Refreshed on test entry and when the app returns to the
+  // foreground, plus (Android) via the OS clipboard-change listener. Only maintained for
+  // non-open-book tests (open book allows paste).
   //
-  // ⚠️ PLATFORM: ANDROID-ONLY. On iOS 16+, READING the clipboard (getStringAsync / the change
-  // listener) triggers the system "Allow Paste" prompt every single time — and it would fire
-  // during the exam even though paste is already blocked here, which is confusing (nothing can
-  // actually be pasted). So on iOS we never read the clipboard: paste is blocked by
-  // `contextMenuHidden` (hides the edit/paste menu) with the PASTE_CHAR_THRESHOLD length check in
-  // onAnswerChange as the backstop (e.g. an iPad hardware ⌘V) — neither needs a clipboard read.
+  // ⚠️ PLATFORM: on iOS 16+, READING the clipboard (getStringAsync) shows the system "Allow Paste"
+  // prompt, so we must NOT attach the per-change listener there (it would prompt on every clipboard
+  // change). Instead we read only on entry + foreground — the prompt then appears at most once per
+  // entry/return, a bounded cost that lets us actually block SHORT pastes on iOS (SUB-S-013). In a
+  // monitored exam, external clipboard content requires leaving the app (itself a logged
+  // tab-switch), so a fresh read on return covers it. Android reads don't prompt, so it also gets
+  // the live listener. (Open book skips all of this — paste is allowed there.)
   const clipboardRef = useRef('');
   useEffect(() => {
-    if (screen !== 'test' || exam.openBook || Platform.OS !== 'android') return undefined;
+    if (screen !== 'test' || exam.openBook) return undefined;
     let alive = true;
     const refresh = (): void => {
       Clipboard.getStringAsync()
@@ -1277,13 +1359,16 @@ const SubjectiveFlow = ({
         .catch(() => {});
     };
     refresh();
-    // Guard the native listener: if expo-clipboard isn't in the native build yet, this throws —
-    // fall back to the length-based paste check (the getStringAsync above also no-ops via catch).
+    // Live clipboard-change listener: ANDROID ONLY (an iOS read prompts, so we can't read on every
+    // change). Guarded: if expo-clipboard isn't in the native build yet, this throws — the entry /
+    // foreground refresh + the length backstop still guard pastes.
     let clipSub: { remove: () => void } | null = null;
-    try {
-      clipSub = Clipboard.addClipboardListener(refresh);
-    } catch {
-      /* native module unavailable — the PASTE_CHAR_THRESHOLD fallback still guards pastes */
+    if (Platform.OS === 'android') {
+      try {
+        clipSub = Clipboard.addClipboardListener(refresh);
+      } catch {
+        /* native module unavailable — the PASTE_CHAR_THRESHOLD fallback still guards pastes */
+      }
     }
     const appSub = AppState.addEventListener('change', (st) => {
       if (st === 'active') refresh();
@@ -1295,21 +1380,22 @@ const SubjectiveFlow = ({
     };
   }, [screen, exam.openBook]);
 
-  // Answer field change with a PASTE GUARD. Paste is blocked in EVERY mode except open book
-  // (per requirement — only open book allows copy/paste). `contextMenuHidden` hides the
-  // long-press copy/paste menu, but the keyboard clipboard strip (Gboard) and hardware paste
-  // bypass it, so we also detect the paste here: a paste inserts the clipboard's contents in a
-  // single change event, so if this change added a run equal to the cached clipboard text, drop
-  // it. Typing (incl. gesture/autocorrect) never matches the clipboard, so it's untouched. The
-  // length fallback catches a large paste even if the clipboard cache is momentarily stale.
-  // NOTE: the clipboard-content match (`pastedClip`) is ANDROID-ONLY — on iOS `clipboardRef`
-  // stays empty (we never read the clipboard, to avoid the "Allow Paste" prompt), so iOS relies
-  // on `contextMenuHidden` + the `pastedBlock` length check alone.
+  // Answer field change with a PASTE GUARD. Paste is blocked in EVERY mode except open book (per
+  // requirement — only open book allows copy/paste). `contextMenuHidden` hides the long-press
+  // copy/paste menu, but the keyboard clipboard strip (Gboard/QuickType) and hardware paste bypass
+  // it, so we also detect the paste here: a paste inserts a contiguous run equal to the cached
+  // clipboard text in a single change. We compare the EXACT inserted run (prefix/suffix diff)
+  // against the clipboard — so even a SHORT paste, and re-pasting text already in the field, is
+  // caught, with no length threshold and no false positives (typing / gesture / autocorrect never
+  // insert a run equal to the clipboard). The length fallback still catches a large paste when the
+  // clipboard cache is unavailable/stale (e.g. an in-app copy on iOS we didn't read). Both
+  // platforms now maintain the clipboard cache (see above), so the content match applies to iOS too.
   const onAnswerChange = (next: string): void => {
     const prev = answers[qi] ?? '';
-    if (!exam.openBook && next.length > prev.length) {
+    if (!exam.openBook && next !== prev) {
       const clip = clipboardRef.current;
-      const pastedClip = clip.length >= 2 && next.includes(clip) && !prev.includes(clip);
+      const inserted = insertedRun(prev, next).trim();
+      const pastedClip = clip.length >= 2 && inserted === clip;
       const pastedBlock = next.length - prev.length > PASTE_CHAR_THRESHOLD;
       if (pastedClip || pastedBlock) {
         showToast('Pasting is disabled for this test.');
@@ -1351,6 +1437,18 @@ const SubjectiveFlow = ({
         `Warning ${count}/${threshold}: leaving the test is monitored — ${left} more will auto-submit your test.`,
       );
     }
+  };
+
+  // Phone call ANSWERED → treat as a distraction: log it, then count it as a tab-away so the same
+  // threshold enforcement (→ auto-submit) applies. Fires once per call episode.
+  onCallAnsweredRef.current = () => {
+    if (callAnsweredRef.current) return;
+    callAnsweredRef.current = true;
+    logger.info('[SEB][subjective] phone call answered → count as tab-away');
+    reportProctorEvent('warningIssued'); // proctoring log: "phone call answered"
+    tabAwayRef.current += 1;
+    enforceTabAway(tabAwayRef.current);
+    sendProctorAction('tab_switch'); // server-side count (reconciles the threshold)
   };
 
   // Reconcile with the SERVER's cumulative count when recordProctorAction returns — the server
@@ -1443,9 +1541,15 @@ const SubjectiveFlow = ({
         <Text style={styles.blurTitle}>Exam lock removed</Text>
         <Text style={styles.blurBody}>
           {lockdownLost === 'GUIDED_ACCESS_OFF'
-            ? 'Guided Access was turned off. Triple-click the side button to turn it back on — your test stays paused until then.'
+            ? 'Guided Access was turned off. Triple-click the side button and tap Start to turn it back on — your test stays paused until then.'
             : 'Screen pinning permission was removed, so this test can no longer be locked. Enable it to continue — your test stays paused until then.'}
         </Text>
+        {/* ⚠️ PLATFORM: iOS-only — show HOW to restart Guided Access (GUIDED_ACCESS_OFF is iOS-only). */}
+        {Platform.OS === 'ios' && lockdownLost === 'GUIDED_ACCESS_OFF' ? (
+          <View style={styles.blurGuide}>
+            <GuidedAccessGuide variant="start" />
+          </View>
+        ) : null}
         {Platform.OS === 'android' && lockdownLost === 'DEVICE_ADMIN_OFF' ? (
           <Touchable
             accessibilityLabel="Enable screen pinning"
@@ -1460,19 +1564,13 @@ const SubjectiveFlow = ({
   ) : null;
 
   // PHONE CALL active — blocking, no dismiss. Clears itself when the call ends (IDLE).
-  const callOverlay = callActive ? (
-    <View style={styles.blur}>
-      <View style={styles.blurCard}>
-        <View style={styles.blurIcon}>
-          <Icon.shield size={26} color={ST.danger} />
-        </View>
-        <Text style={styles.blurTitle}>Phone call detected</Text>
-        <Text style={styles.blurBody}>
-          Decline or end the call to continue your test. Your test stays paused until the call ends.
-        </Text>
-      </View>
-    </View>
-  ) : null;
+  const callOverlay =
+    callPhase && !(callPhase === 'ringing' && ringDismissed) ? (
+      <ExamCallOverlay
+        phase={callPhase}
+        onContinue={callPhase === 'ringing' ? () => setRingDismissed(true) : undefined}
+      />
+    ) : null;
 
   // REQUIRED PERMISSION revoked mid-test — blocking + re-grant, clears once restored.
   const permOverlay = permWatch.lost ? (
@@ -1553,7 +1651,9 @@ const SubjectiveFlow = ({
       <View style={styles.blur}>
         <View style={styles.blurCard}>
           <ActivityIndicator size="large" color={PRIMARY.solid} style={{ marginBottom: 14 }} />
-          <Text style={styles.blurTitle}>Time&apos;s up</Text>
+          {/* Title was "Time's up" — misleading, since this overlay also covers a proctor
+            auto-submit, and the real blocker is being offline, not the timer (SUB-S-016). */}
+          <Text style={styles.blurTitle}>Waiting for connection</Text>
           <Text style={styles.blurBody}>
             You&apos;re offline. Your assessment will be submitted automatically as soon as the
             connection is back — please stay on this screen.
@@ -1633,6 +1733,9 @@ const SubjectiveFlow = ({
     ];
     return (
       <View style={styles.root}>
+        {/* iOS: leaving this page with Guided Access still on (e.g. Back after the pre-flight)
+            shows the app-wide "Turn off Guided Access" page. Inert on Android. */}
+        <GuidedAccessIntroMarker />
         <ScrollView>
           <View
             style={[styles.gradHead, { paddingTop: insets.top + 14 }]}
@@ -1794,27 +1897,46 @@ const SubjectiveFlow = ({
           <View style={styles.pfOverlay}>
             <View style={styles.pfSheet}>
               <Text style={styles.pfTitle}>Device check failed</Text>
-              <Text style={styles.pfSub}>Resolve the issues below before starting the test.</Text>
+              <Text style={styles.pfSub}>
+                Resolve{' '}
+                {preflightFailures.length === 1
+                  ? 'the issue'
+                  : `these ${preflightFailures.length} issues`}{' '}
+                before starting the test.
+              </Text>
               <ScrollView style={styles.pfList} showsVerticalScrollIndicator={false}>
-                {preflightFailures.map((f) => (
-                  <View key={f.code} style={styles.pfItem}>
-                    <View style={styles.pfDot} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.pfMsg}>{f.message}</Text>
-                      <Text style={styles.pfInstruction}>{f.instruction}</Text>
-                      {(() => {
-                        const grant = grantActions[f.code];
-                        return grant ? (
-                          <Touchable onPress={grant} style={styles.pfGrantBtn}>
-                            <Text style={styles.pfGrantTx}>
-                              {grantLabel[f.code] ?? 'Open settings'}
-                            </Text>
-                          </Touchable>
-                        ) : null;
-                      })()}
+                {preflightFailures.map((f) =>
+                  // ⚠️ PLATFORM: iOS-only — GUIDED_ACCESS_OFF is only ever raised on iOS. It gets
+                  // the guided two-step setup (Open Settings + animated walk-through) under a normal
+                  // issue row instead of a one-line instruction. Android failures render as before.
+                  Platform.OS === 'ios' && f.code === 'GUIDED_ACCESS_OFF' ? (
+                    <View key={f.code} style={styles.pfItem}>
+                      <View style={styles.pfDot} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.pfMsg}>Guided Access is not started</Text>
+                        <View style={styles.pfGuided}>
+                          <GuidedAccessSetupPanel onStarted={() => void recheck()} />
+                        </View>
+                      </View>
                     </View>
-                  </View>
-                ))}
+                  ) : (
+                    <View key={f.code} style={styles.pfItem}>
+                      <View style={styles.pfDot} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.pfMsg}>{preflightText(f).message}</Text>
+                        <Text style={styles.pfInstruction}>{preflightText(f).instruction}</Text>
+                        {grantLabel[f.code] ? (
+                          <Touchable
+                            onPress={() => void handleGrant(f.code)}
+                            style={styles.pfGrantBtn}
+                          >
+                            <Text style={styles.pfGrantTx}>{grantLabel[f.code]}</Text>
+                          </Touchable>
+                        ) : null}
+                      </View>
+                    </View>
+                  ),
+                )}
               </ScrollView>
               <View style={styles.pfActions}>
                 <Touchable onPress={() => setPreflightFailures([])} style={styles.pfDismiss}>
@@ -1868,6 +1990,7 @@ const SubjectiveFlow = ({
           disableKiosk: !exam.lockTab,
         }}
       >
+        <GuidedAccessExamMarker />
         <View style={styles.root}>
           {mode === 'perq' && q ? (
             <>
@@ -2157,7 +2280,6 @@ const SubjectiveFlow = ({
                   {exam.questions.map((_, i) => {
                     const done = saved[i] ?? false;
                     const cur = i === qi;
-                    const isFlagged = flagged[i] ?? false;
                     return (
                       <Touchable
                         key={i}
@@ -2167,7 +2289,6 @@ const SubjectiveFlow = ({
                           goToQuestion(i);
                           setPaletteOpen(false);
                         }}
-                        onLongPress={() => setFlagged((f) => f.map((v, k) => (k === i ? !v : v)))}
                         style={[
                           styles.palCell,
                           cur
@@ -2190,7 +2311,6 @@ const SubjectiveFlow = ({
                         >
                           {i + 1}
                         </Text>
-                        {isFlagged ? <View style={styles.palFlag} /> : null}
                       </Touchable>
                     );
                   })}
@@ -2217,10 +2337,6 @@ const SubjectiveFlow = ({
                   <View style={styles.legItem}>
                     <View style={[styles.legDot, { borderWidth: 1, borderColor: T.line }]} />
                     <Text style={styles.legText}>Not answered</Text>
-                  </View>
-                  <View style={styles.legItem}>
-                    <View style={[styles.legDot, { backgroundColor: ST.warning }]} />
-                    <Text style={styles.legText}>Flagged</Text>
                   </View>
                 </View>
                 <Touchable
@@ -2462,8 +2578,6 @@ const SubjectiveFlow = ({
             backgroundColor: T.bg,
           }}
         >
-          {/* The iOS "how to exit Guided Access" reminder is now an ALERT fired on every test end
-              (see the screen==='receipt' effect above) instead of this inline note. */}
           <Text style={styles.centerNote}>
             Results will be released by your faculty. You&apos;ll get a notification when grades are
             published.
@@ -2490,6 +2604,18 @@ const SubjectiveFlow = ({
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: T.bg },
+  // Terminal-message screen (getSubjectiveTest in-body 204, e.g. tab-switch limit exceeded).
+  notice: { alignItems: 'center', justifyContent: 'center', padding: 28 },
+  noticeIcon: {
+    width: 60,
+    height: 60,
+    borderRadius: 18,
+    backgroundColor: ST.warningSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  noticeText: { fontSize: 14.5, color: T.ink, textAlign: 'center', lineHeight: 22 },
   // Exam-guard pre-flight failure sheet.
   pfOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 24 },
   pfSheet: { backgroundColor: T.surface, borderRadius: 18, padding: 18, maxHeight: '80%' },
@@ -2497,6 +2623,7 @@ const styles = StyleSheet.create({
   pfSub: { fontSize: 13, color: T.muted, lineHeight: 19, marginBottom: 12 },
   pfList: { flexGrow: 0 },
   pfItem: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  pfGuided: { marginTop: 4 },
   pfDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: ST.danger, marginTop: 6 },
   pfMsg: { fontSize: 13.5, fontFamily: FONTS.sansBold, color: T.ink },
   pfInstruction: { fontSize: 12.5, color: T.muted, lineHeight: 18, marginTop: 2 },
@@ -2936,16 +3063,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  // Amber corner marker on a flagged palette cell (overlays any base state).
-  palFlag: {
-    position: 'absolute',
-    top: 3,
-    right: 3,
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: ST.warning,
-  },
   palLegend: { flexDirection: 'row', flexWrap: 'wrap', gap: 14, marginTop: 14 },
   legItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   legDot: { width: 12, height: 12, borderRadius: 4, backgroundColor: T.surface },
@@ -3002,6 +3119,7 @@ const styles = StyleSheet.create({
   },
   blurTitle: { fontFamily: FONTS.serif, fontSize: 21, color: T.ink, marginBottom: 6 },
   blurBody: { fontSize: 13, color: T.muted, textAlign: 'center', lineHeight: 20, marginBottom: 18 },
+  blurGuide: { alignSelf: 'stretch' },
   blurBtn: {
     height: 46,
     alignSelf: 'stretch',

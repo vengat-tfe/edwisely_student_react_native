@@ -1,7 +1,18 @@
 // Track detail — the questions inside one level (getGoCodeCategoryQuestions),
 // with search, sort (bottom sheet), and status pills.
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Animated, Easing, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Animated,
+  Easing,
+  FlatList,
+  Keyboard,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type ListRenderItemInfo,
+} from 'react-native';
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -44,6 +55,12 @@ const isSolved = (q: GoCodeQuestionSummary): boolean => q.status > 0;
 const isInProgress = (q: GoCodeQuestionSummary): boolean => q.status === 0;
 const isTodo = (q: GoCodeQuestionSummary): boolean => q.status < 0;
 
+// GC_040 — how many rows to lay out on the first pass. A track can hold 584 problems; the list
+// used to render EVERY one of them into a plain ScrollView, so a filter tap re-rendered ~600
+// rows synchronously and the chip took about a second to respond. Virtualized now, so only what
+// is on screen (plus a small buffer) is built.
+const FIRST_BATCH = 12;
+
 // In-progress indicator — a solid amber dot with a slow pulsing ring behind it
 // so the "In progress" state reads as live.
 const ProgressDot = (): JSX.Element => {
@@ -70,6 +87,87 @@ const ProgressDot = (): JSX.Element => {
   );
 };
 
+/**
+ * One problem row. GC_040 — `memo`ized and lifted out of the screen so a re-render of the
+ * screen (a keystroke in Search, a sort change, the focus refetch) doesn't rebuild every row.
+ * `onPress` takes the item so the callback can stay identity-stable across renders — an inline
+ * `() => open(item)` would defeat the memo.
+ *
+ * The rows used to sit inside one bordered `cardStyle` View. A virtualized list can't wrap its
+ * items, so the card is drawn BY the rows: side borders on every row, and the top/bottom border
+ * plus corner radius on the first/last. Same 14px radius and `T.line` border as `cardStyle`.
+ */
+const QuestionRow = memo(function QuestionRow({
+  item,
+  first,
+  last,
+  onPress,
+}: {
+  item: GoCodeQuestionSummary;
+  first: boolean;
+  last: boolean;
+  onPress: (item: GoCodeQuestionSummary) => void;
+}) {
+  const locked = item.is_locked === 1;
+  const solved = isSolved(item);
+  const current = isInProgress(item);
+  return (
+    <Touchable
+      accessibilityLabel={item.title}
+      disabled={locked}
+      onPress={() => onPress(item)}
+      style={[
+        styles.qRow,
+        styles.qCardSides,
+        first ? styles.qCardTop : null,
+        last ? styles.qCardBottom : null,
+        !last ? styles.qDivider : null,
+        current ? styles.qCurrent : null,
+        { opacity: locked ? 0.55 : 1 },
+      ]}
+    >
+      <Text style={styles.qIndex}>{String(item.order_index).padStart(2, '0')}</Text>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <View style={styles.qTitleRow}>
+          <Text style={styles.qTitle}>{item.title}</Text>
+          {current ? (
+            <Chip bg={TONE.soft} color={TONE.ink} mono>
+              Up next
+            </Chip>
+          ) : null}
+        </View>
+        <View style={styles.qMetaRow}>
+          <Diff d={item.difficulty} />
+          <Text style={styles.qAcc}>{Math.round(item.acceptance_rate)}% ACC</Text>
+          {locked ? (
+            <Chip bg={T.surfaceAlt} color={T.muted} mono>
+              Locked
+            </Chip>
+          ) : null}
+        </View>
+        {item.topics.length ? (
+          <View style={styles.qTags}>
+            {item.topics.slice(0, 3).map((t) => (
+              <Text key={t} style={styles.qTag}>
+                {t}
+              </Text>
+            ))}
+          </View>
+        ) : null}
+      </View>
+      {solved ? (
+        <View style={styles.qSolved}>
+          <Icon.check size={13} color={ST.success} strokeWidth={2.4} />
+        </View>
+      ) : current ? (
+        <ProgressDot />
+      ) : (
+        <View style={styles.qTodo} />
+      )}
+    </Touchable>
+  );
+});
+
 export const TrackDetailScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
@@ -81,6 +179,21 @@ export const TrackDetailScreen = (): JSX.Element => {
   const [pill, setPill] = useState<'all' | 'todo' | 'current' | 'solved'>('all');
   const [sheet, setSheet] = useState<'sort' | null>(null);
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
+  // BUG_005 — track the on-screen keyboard height so the problems list can pad its bottom by it.
+  // While searching, the keyboard covered the lower results and (nothing being scrollable past
+  // them) they couldn't be brought into view. Android (edge-to-edge, SDK 53) doesn't resize for
+  // the keyboard, so this is manual on BOTH platforms — same approach as the editor.
+  const [kb, setKb] = useState(0);
+  useEffect(() => {
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const show = Keyboard.addListener(showEvt, (e) => setKb(e.endCoordinates?.height ?? 0));
+    const hide = Keyboard.addListener(hideEvt, () => setKb(0));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
 
   // GC_012 — re-fetch getGoCodeCategoryQuestions on every focus so a question the student
   // just started shows under "In progress" (and solved/progress counts update) without a
@@ -98,55 +211,86 @@ export const TrackDetailScreen = (): JSX.Element => {
   );
 
   const norm = q.trim().toLowerCase();
-  const all = data?.questions ?? [];
+  // GC_040 — `data?.questions ?? []` built a NEW empty array on every render, which would
+  // invalidate every memo below and undo the point of them. The query's own array is already
+  // stable, so only the fallback needs holding.
+  const questions = data?.questions;
+  const all = useMemo(() => questions ?? [], [questions]);
   const activeSort = trackSort;
   // GC_011 — "Up next" marks EVERY in-progress problem (status === 0), not just the first
   // one, so multiple in-progress questions all show the badge + highlight.
-  let filtered = all.filter((item) => {
-    if (pill === 'todo' && !isTodo(item)) return false;
-    if (pill === 'current' && !isInProgress(item)) return false;
-    if (pill === 'solved' && !isSolved(item)) return false;
-    if (
-      norm &&
-      !item.title.toLowerCase().includes(norm) &&
-      !item.topics.some((t) => t.toLowerCase().includes(norm))
-    )
-      return false;
-    return true;
-  });
-  if (activeSort === 'accHigh')
-    filtered = [...filtered].sort((a, b) => b.acceptance_rate - a.acceptance_rate);
-  else if (activeSort === 'accLow')
-    filtered = [...filtered].sort((a, b) => a.acceptance_rate - b.acceptance_rate);
+  // GC_040 — memoized: this ran on EVERY render (including each keystroke in Search and the
+  // per-second-ish focus refetch), filtering and re-sorting all 584 problems each time.
+  const filtered = useMemo(() => {
+    const list = all.filter((item) => {
+      if (pill === 'todo' && !isTodo(item)) return false;
+      if (pill === 'current' && !isInProgress(item)) return false;
+      if (pill === 'solved' && !isSolved(item)) return false;
+      if (
+        norm &&
+        !item.title.toLowerCase().includes(norm) &&
+        !item.topics.some((t) => t.toLowerCase().includes(norm))
+      )
+        return false;
+      return true;
+    });
+    if (activeSort === 'accHigh')
+      return [...list].sort((a, b) => b.acceptance_rate - a.acceptance_rate);
+    if (activeSort === 'accLow')
+      return [...list].sort((a, b) => a.acceptance_rate - b.acceptance_rate);
+    return list;
+  }, [all, pill, norm, activeSort]);
 
-  const solvedCount = data?.solved_questions ?? all.filter(isSolved).length;
   const total = data?.total_questions ?? all.length;
+  // GC_040 — one pass for all four pill counts instead of four full scans per render.
+  const counts = useMemo(() => {
+    const c = { all: all.length, todo: 0, current: 0, solved: 0 };
+    for (const x of all) {
+      if (isSolved(x)) c.solved += 1;
+      else if (isInProgress(x)) c.current += 1;
+      else c.todo += 1;
+    }
+    return c;
+  }, [all]);
+  const diffCounts = useMemo(() => {
+    const c = { Easy: 0, Medium: 0, Hard: 0 };
+    for (const x of all) if (x.difficulty in c) c[x.difficulty] += 1;
+    return c;
+  }, [all]);
+  const solvedCount = data?.solved_questions ?? counts.solved;
   const pct = total ? (solvedCount / total) * 100 : 0;
-  const counts = {
-    all: all.length,
-    todo: all.filter(isTodo).length,
-    current: all.filter(isInProgress).length,
-    solved: all.filter(isSolved).length,
-  };
-  const diffCounts = {
-    Easy: all.filter((x) => x.difficulty === 'Easy').length,
-    Medium: all.filter((x) => x.difficulty === 'Medium').length,
-    Hard: all.filter((x) => x.difficulty === 'Hard').length,
-  };
   const headerName = data?.category_name ?? params.categoryName ?? 'Track';
   const headerLevel = data?.level_name ?? params.levelName ?? '';
   const headerMeta = langMeta(headerName);
 
-  const openQuestion = (item: GoCodeQuestionSummary): void => {
-    if (item.is_locked === 1) return;
-    navigation.navigate('ProblemDetail', {
-      categoryLevelId: params.categoryLevelId,
-      questionId: item.question_id,
-      categoryName: headerName,
-      levelName: headerLevel || undefined,
-      lockLanguage: params.lockLanguage,
-    });
-  };
+  // GC_040 — identity-stable so the memoized rows don't re-render when the screen does.
+  const openQuestion = useCallback(
+    (item: GoCodeQuestionSummary): void => {
+      if (item.is_locked === 1) return;
+      navigation.navigate('ProblemDetail', {
+        categoryLevelId: params.categoryLevelId,
+        questionId: item.question_id,
+        categoryName: headerName,
+        levelName: headerLevel || undefined,
+        lockLanguage: params.lockLanguage,
+      });
+    },
+    [navigation, params.categoryLevelId, params.lockLanguage, headerName, headerLevel],
+  );
+
+  const keyExtractor = useCallback((item: GoCodeQuestionSummary) => String(item.question_id), []);
+  const lastIndex = filtered.length - 1;
+  const renderRow = useCallback(
+    ({ item, index }: ListRenderItemInfo<GoCodeQuestionSummary>) => (
+      <QuestionRow
+        item={item}
+        first={index === 0}
+        last={index === lastIndex}
+        onPress={openQuestion}
+      />
+    ),
+    [lastIndex, openQuestion],
+  );
 
   const hero = (
     <View
@@ -166,7 +310,7 @@ export const TrackDetailScreen = (): JSX.Element => {
           <Icon.chevronLeft size={17} color="#fff" />
         </Touchable>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={styles.heroEyebrow}>ADAPTIVE TRACK</Text>
+          <Text style={styles.heroEyebrow}>GOCODE · TRACKS</Text>
           <Text style={styles.heroTitle} numberOfLines={1}>
             {headerName}
             {headerLevel ? ` · ${headerLevel}` : ''}
@@ -190,180 +334,143 @@ export const TrackDetailScreen = (): JSX.Element => {
     <View style={styles.fill}>
       {hero}
 
-      <ScrollView
-        contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 28, gap: 14 }}
+      {/* GC_040 — a VIRTUALIZED list. Everything above the problems is the list HEADER, so the
+          screen still scrolls as one piece. Previously all 584 rows were mapped into a plain
+          ScrollView, so the first paint and every filter tap built the lot — which is what made
+          a pill take about a second to respond. `gap` moves off the content container onto the
+          header's own wrapper: on a FlatList it would also space the ROWS apart and break the
+          flush card. */}
+      <FlatList
+        data={filtered}
+        keyExtractor={keyExtractor}
+        renderItem={renderRow}
+        initialNumToRender={FIRST_BATCH}
+        maxToRenderPerBatch={FIRST_BATCH}
+        windowSize={11}
+        // BUG_005 — add the keyboard height so results below it scroll into view while searching.
+        contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 28 + kb }}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
-      >
-        <View style={cardStyle}>
-          {/* Language/track identity row (#4) — the prototype's card header. */}
-          <View style={styles.trackHeadRow}>
-            <View style={styles.trackEmojiBox}>
-              <Text style={styles.trackEmoji}>{headerMeta.emoji}</Text>
-            </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.trackName} numberOfLines={1}>
-                {headerName}
-                {headerLevel ? ` · ${headerLevel}` : ''}
-              </Text>
-              <Text style={styles.trackMeta}>{total} PROBLEMS</Text>
-            </View>
-          </View>
-          <View style={[styles.progressRow, { marginTop: 14 }]}>
-            <Text style={styles.progressLeft}>
-              {solvedCount} / {total} · {Math.round(pct)}%
-            </Text>
-          </View>
-          <Bar
-            value={pct}
-            color={pct >= 80 ? ST.success : TONE2.solid}
-            height={6}
-            style={{ marginTop: 8 }}
-          />
-          {diffCounts.Easy + diffCounts.Medium + diffCounts.Hard > 0 ? (
-            <View style={styles.diffChips}>
-              {diffCounts.Easy > 0 ? (
-                <Chip bg={ST.successSoft} color={ST.success} mono>
-                  {diffCounts.Easy} Easy
-                </Chip>
+        ListEmptyComponent={
+          <EmptyState title="No problems match." body="Try changing the filters or search." />
+        }
+        ListHeaderComponent={
+          <View style={{ gap: 14 }}>
+            <View style={cardStyle}>
+              {/* Language/track identity row (#4) — the prototype's card header. */}
+              <View style={styles.trackHeadRow}>
+                <View style={styles.trackEmojiBox}>
+                  <Text style={styles.trackEmoji}>{headerMeta.emoji}</Text>
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.trackName} numberOfLines={1}>
+                    {headerName}
+                    {headerLevel ? ` · ${headerLevel}` : ''}
+                  </Text>
+                  <Text style={styles.trackMeta}>{total} PROBLEMS</Text>
+                </View>
+              </View>
+              <View style={[styles.progressRow, { marginTop: 14 }]}>
+                <Text style={styles.progressLeft}>
+                  {solvedCount} / {total} · {Math.round(pct)}%
+                </Text>
+              </View>
+              <Bar
+                value={pct}
+                color={pct >= 80 ? ST.success : TONE2.solid}
+                height={6}
+                style={{ marginTop: 8 }}
+              />
+              {diffCounts.Easy + diffCounts.Medium + diffCounts.Hard > 0 ? (
+                <View style={styles.diffChips}>
+                  {diffCounts.Easy > 0 ? (
+                    <Chip bg={ST.successSoft} color={ST.success} mono>
+                      {diffCounts.Easy} Easy
+                    </Chip>
+                  ) : null}
+                  {diffCounts.Medium > 0 ? (
+                    <Chip bg={ST.warningSoft} color={ST.warning} mono>
+                      {diffCounts.Medium} Medium
+                    </Chip>
+                  ) : null}
+                  {diffCounts.Hard > 0 ? (
+                    <Chip bg={ST.dangerSoft} color={ST.danger} mono>
+                      {diffCounts.Hard} Hard
+                    </Chip>
+                  ) : null}
+                </View>
               ) : null}
-              {diffCounts.Medium > 0 ? (
-                <Chip bg={ST.warningSoft} color={ST.warning} mono>
-                  {diffCounts.Medium} Medium
-                </Chip>
-              ) : null}
-              {diffCounts.Hard > 0 ? (
-                <Chip bg={ST.dangerSoft} color={ST.danger} mono>
-                  {diffCounts.Hard} Hard
-                </Chip>
-              ) : null}
             </View>
-          ) : null}
-        </View>
 
-        <SearchBox value={q} onChange={setQ} placeholder="Search problems…" />
+            {/* BUG_002-follow-up — Search + Sort share one row: Search flexes to fill, the
+                Sort button keeps its compact size on the right. */}
+            <View style={styles.searchSortRow}>
+              <View style={{ flex: 1 }}>
+                <SearchBox value={q} onChange={setQ} placeholder="Search problems…" />
+              </View>
+              <Touchable
+                accessibilityLabel="Sort"
+                onPress={() => setSheet('sort')}
+                style={[styles.tool, activeSort !== 'default' ? styles.toolOn : null]}
+              >
+                <Text
+                  style={[
+                    styles.toolText,
+                    { color: activeSort !== 'default' ? TONE.ink : T.muted },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {activeSort === 'default'
+                    ? 'Sort'
+                    : SORTS.find((s) => s.id === activeSort)?.label}
+                </Text>
+                <Icon.chevronDown
+                  size={13}
+                  color={activeSort !== 'default' ? TONE.solid : T.mutedSoft}
+                />
+              </Touchable>
+            </View>
 
-        <View style={styles.toolRow}>
-          <Touchable
-            accessibilityLabel="Sort"
-            onPress={() => setSheet('sort')}
-            style={[styles.tool, activeSort !== 'default' ? styles.toolOn : null]}
-          >
-            <Text
-              style={[styles.toolText, { color: activeSort !== 'default' ? TONE.ink : T.muted }]}
-              numberOfLines={1}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: 7 }}
             >
-              {activeSort === 'default' ? 'Sort' : SORTS.find((s) => s.id === activeSort)?.label}
-            </Text>
-            <Icon.chevronDown
-              size={13}
-              color={activeSort !== 'default' ? TONE.solid : T.mutedSoft}
-            />
-          </Touchable>
-        </View>
+              {(
+                [
+                  ['all', `All · ${counts.all}`],
+                  ['todo', `To do · ${counts.todo}`],
+                  ['current', `In progress · ${counts.current}`],
+                  ['solved', `Solved · ${counts.solved}`],
+                ] as const
+              ).map(([id, label]) => (
+                <FilterPill key={id} label={label} on={pill === id} onPress={() => setPill(id)} />
+              ))}
+            </ScrollView>
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ gap: 7 }}
-        >
-          {(
-            [
-              ['all', `All · ${counts.all}`],
-              ['todo', `To do · ${counts.todo}`],
-              ['current', `In progress · ${counts.current}`],
-              ['solved', `Solved · ${counts.solved}`],
-            ] as const
-          ).map(([id, label]) => (
-            <FilterPill key={id} label={label} on={pill === id} onPress={() => setPill(id)} />
-          ))}
-        </ScrollView>
+            {/* Applied sort as a removable chip (#25). */}
+            {activeSort !== 'default' ? (
+              <View style={styles.appliedRow}>
+                <Touchable
+                  accessibilityLabel="Clear sort"
+                  onPress={() => dispatch(setTrackSort('default'))}
+                  style={styles.appliedChip}
+                >
+                  <Icon.list size={11} color={TONE.ink} />
+                  <Text style={styles.appliedChipText}>
+                    {SORTS.find((sortItem) => sortItem.id === activeSort)?.label.toUpperCase()}
+                  </Text>
+                  <Icon.x size={10} color={TONE.ink} />
+                </Touchable>
+              </View>
+            ) : null}
 
-        {/* Applied sort as a removable chip (#25). */}
-        {activeSort !== 'default' ? (
-          <View style={styles.appliedRow}>
-            <Touchable
-              accessibilityLabel="Clear sort"
-              onPress={() => dispatch(setTrackSort('default'))}
-              style={styles.appliedChip}
-            >
-              <Icon.list size={11} color={TONE.ink} />
-              <Text style={styles.appliedChipText}>
-                {SORTS.find((sortItem) => sortItem.id === activeSort)?.label.toUpperCase()}
-              </Text>
-              <Icon.x size={10} color={TONE.ink} />
-            </Touchable>
+            {/* Last header child: no trailing gap, so the first row sits flush under it —
+                exactly as when SecHead and the card shared one View. */}
+            <SecHead label={`Problems · ${filtered.length}`} />
           </View>
-        ) : null}
-
-        <View>
-          <SecHead label={`Problems · ${filtered.length}`} />
-          {filtered.length === 0 ? (
-            <EmptyState title="No problems match." body="Try changing the filters or search." />
-          ) : (
-            <View style={[cardStyle, { padding: 0, overflow: 'hidden' }]}>
-              {filtered.map((item, i) => {
-                const locked = item.is_locked === 1;
-                const solved = isSolved(item);
-                const current = isInProgress(item);
-                return (
-                  <Touchable
-                    key={item.question_id}
-                    accessibilityLabel={item.title}
-                    disabled={locked}
-                    onPress={() => openQuestion(item)}
-                    style={[
-                      styles.qRow,
-                      i < filtered.length - 1 ? styles.qDivider : null,
-                      current ? styles.qCurrent : null,
-                      { opacity: locked ? 0.55 : 1 },
-                    ]}
-                  >
-                    <Text style={styles.qIndex}>{String(item.order_index).padStart(2, '0')}</Text>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <View style={styles.qTitleRow}>
-                        <Text style={styles.qTitle}>{item.title}</Text>
-                        {current ? (
-                          <Chip bg={TONE.soft} color={TONE.ink} mono>
-                            Up next
-                          </Chip>
-                        ) : null}
-                      </View>
-                      <View style={styles.qMetaRow}>
-                        <Diff d={item.difficulty} />
-                        <Text style={styles.qAcc}>{Math.round(item.acceptance_rate)}% ACC</Text>
-                        {locked ? (
-                          <Chip bg={T.surfaceAlt} color={T.muted} mono>
-                            Locked
-                          </Chip>
-                        ) : null}
-                      </View>
-                      {item.topics.length ? (
-                        <View style={styles.qTags}>
-                          {item.topics.slice(0, 3).map((t) => (
-                            <Text key={t} style={styles.qTag}>
-                              {t}
-                            </Text>
-                          ))}
-                        </View>
-                      ) : null}
-                    </View>
-                    {solved ? (
-                      <View style={styles.qSolved}>
-                        <Icon.check size={13} color={ST.success} strokeWidth={2.4} />
-                      </View>
-                    ) : isInProgress(item) ? (
-                      <ProgressDot />
-                    ) : (
-                      <View style={styles.qTodo} />
-                    )}
-                  </Touchable>
-                );
-              })}
-            </View>
-          )}
-        </View>
-      </ScrollView>
+        }
+      />
 
       <BottomSheet
         visible={sheet === 'sort'}
@@ -471,13 +578,13 @@ const styles = StyleSheet.create({
     color: TONE.ink,
     letterSpacing: 0.4,
   },
-  toolRow: { flexDirection: 'row', gap: 9 },
+  // BUG_004 — Sort is a compact button (hugs its content), now sharing a row with Search.
+  searchSortRow: { flexDirection: 'row', alignItems: 'center', gap: 9 },
   tool: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    height: 38,
+    gap: 6,
+    height: 42,
     paddingHorizontal: 13,
     borderRadius: 10,
     borderWidth: 1,
@@ -494,6 +601,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   qDivider: { borderBottomWidth: 1, borderBottomColor: T.lineSoft },
+  // GC_040 — the bordered card that used to WRAP the rows, drawn by the rows themselves (a
+  // virtualized list can't wrap its items). Values transcribed from `cardStyle`: 1px T.line
+  // border, 14px radius, T.surface fill.
+  qCardSides: {
+    backgroundColor: T.surface,
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    borderColor: T.line,
+  },
+  qCardTop: { borderTopWidth: 1, borderTopLeftRadius: 14, borderTopRightRadius: 14 },
+  qCardBottom: { borderBottomWidth: 1, borderBottomLeftRadius: 14, borderBottomRightRadius: 14 },
   qCurrent: { backgroundColor: `${TONE.solid}0A` },
   qIndex: {
     fontFamily: FONTS.monoBold,

@@ -25,6 +25,9 @@
 <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
 <uses-permission android:name="android.permission.READ_PHONE_STATE" />
 <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+<!-- Auto-DECLINE incoming calls during the exam via TelecomManager.endCall() (lightweight path,
+     no call-screening role). Dangerous runtime permission — granted at pre-flight. -->
+<uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
 
 <!--
   Required for CallDetectionGuard's auto-reject-incoming-calls feature.

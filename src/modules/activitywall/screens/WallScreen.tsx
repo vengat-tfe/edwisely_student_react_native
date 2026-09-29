@@ -14,7 +14,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { type RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -40,16 +40,21 @@ import {
   type FeatureOpt,
   type SubjectCount,
 } from '../services/activityWallApi';
-import type { FacultyItem, WallTab } from '../types';
+import type { ActivitywallStackParamList, FacultyItem, WallTab } from '../types';
 import { FONTS, inkOn, PRIMARY, T } from '../theme';
 import { WallSkeleton } from './WallSkeleton';
 
 const PAGE_SIZE = 20;
+// Push-notification focus: how many wall pages to load looking for the pushed card before giving
+// up and just staying on the wall (the server order isn't meaningful, so it may not be on page 1).
+const FOCUS_MAX_PAGES = 5;
+// Pause after scrolling to the focused card so the student sees which one opens.
+const FOCUS_TAP_DELAY_MS = 450;
 const ALL_TYPES = 'All types';
 
 // Parse the wall's "YYYY-MM-DD HH:MM:SS" (local, no timezone) start into epoch ms. Used only to
 // know WHEN an upcoming activity is due, so the wall can auto-refresh at that boundary (#4).
-const parseStartMs = (s: string | null): number | null => {
+const parseMs = (s: string | null): number | null => {
   if (!s) return null;
   const [datePart, timePart] = s.split(' ');
   const [y, mo, d] = (datePart ?? '').split('-').map(Number);
@@ -145,9 +150,59 @@ export function WallScreen(): JSX.Element {
     staleTime: 0,
   });
 
-  // Render in the exact server order — no client-side reordering (getActivityWall already
-  // orders the list; we don't float upcoming to the top).
-  const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
+  // Ordering. getActivityWall returns no meaningful order (it sent an activity that ended 4 days
+  // ago above one that ended today) and the request carries no sort param, so the wall orders
+  // what it has — by what the student can DO with it, then by date within each group:
+  //   0. live now and NOT yet submitted — Start / Resume / Join. Most recently STARTED first.
+  //   1. upcoming — soonest start first (what's next).
+  //   2. results available ("View Results") — most recently ended first.
+  //   3. everything else (already submitted, awaiting results, missed, no CTA) — most recently
+  //      ended first.
+  // Undated activities keep server order at the bottom of their group rather than jumping around.
+  //
+  // Activity Wall issue #1 (QA 2026-09-03): "the latest activity should be displayed first".
+  // Group 0 used to be every upcoming/ongoing activity ordered by SOONEST DEADLINE, and it went by
+  // the activity's own status alone — so something the student had ALREADY SUBMITTED still sat in
+  // the top group, and because it started earlier its deadline was earlier, so it was listed above
+  // an activity that had just started. Now a submitted activity drops to group 3 (nothing left to
+  // do), live activities show newest first, and upcoming ones get their own group so a future start
+  // can't outrank something live now. Trade-off, accepted: among live activities, one that started
+  // earlier and closes soon is no longer pinned to the very top.
+  //
+  // ⚠️ This can only order the pages ALREADY FETCHED (PAGE_SIZE at a time). If the server's own
+  // order is arbitrary, a later page can hold an item that belongs higher up, so the list
+  // re-orders as it pages in. The durable fix is an `order_by` on getActivityWall.
+  const items = useMemo(() => {
+    const all = query.data?.pages.flatMap((p) => p.items) ?? [];
+    const rank = (a: FacultyItem): 0 | 1 | 2 | 3 =>
+      a.status === 'ongoing' && !a.submitted
+        ? 0
+        : a.status === 'upcoming'
+          ? 1
+          : a.buttonPhase === 'view_results'
+            ? 2
+            : 3;
+    // The date each group sorts on, and its direction:
+    //   0 → start, newest first · 1 → start, soonest first · 2/3 → end, most recent first.
+    const at = (a: FacultyItem, r: number): number | null =>
+      r === 0 || r === 1
+        ? (parseMs(a.start) ?? parseMs(a.end))
+        : (parseMs(a.end) ?? parseMs(a.start));
+    return all
+      .map((a, i) => ({ a, i })) // index keeps the sort stable for equal/absent dates
+      .sort((x, y) => {
+        const rx = rank(x.a);
+        const ry = rank(y.a);
+        if (rx !== ry) return rx - ry;
+        const tx = at(x.a, rx);
+        const ty = at(y.a, ry);
+        if (tx == null || ty == null)
+          return tx == null && ty == null ? x.i - y.i : tx == null ? 1 : -1;
+        // Upcoming counts UP to its start; every other group lists the most recent first.
+        return rx === 1 ? tx - ty : ty - tx;
+      })
+      .map((e) => e.a);
+  }, [query.data]);
 
   // #4 — auto-refresh when an upcoming activity reaches its start time. The card's status and CTA
   // come straight from the backend `activity_phase`; a student sitting on the wall when a test's
@@ -160,7 +215,7 @@ export function WallScreen(): JSX.Element {
     const now = Date.now();
     const future = items
       .filter((a) => a.status === 'upcoming')
-      .map((a) => parseStartMs(a.start))
+      .map((a) => parseMs(a.start))
       .filter((t): t is number => t != null && t > now);
     if (!future.length) return undefined;
     const delay = Math.min(...future) - now + 2000;
@@ -227,6 +282,10 @@ export function WallScreen(): JSX.Element {
   });
   const phaseCounts = (contentFiltered ? filteredCountsQuery.data : facetsQuery.data)?.counts
     ?.phase ?? { all: 0, to_do: 0, graded: 0 };
+  // The subject-chip "All" shows the UNFILTERED grand total for the semester and must stay STABLE —
+  // it must NOT shrink when a subject/type/search filter is picked (only the All/To-do/Graded TAB
+  // counts below reflect the active filter). Always from the unfiltered facets query.
+  const totalCount = facetsQuery.data?.counts?.phase?.all ?? 0;
 
   // Switching semester resets the course/type selection.
   useEffect(() => {
@@ -245,6 +304,16 @@ export function WallScreen(): JSX.Element {
   // (feature 34), and Curiosity Assessment (feature 44) are wired; other
   // features toast until their flows exist.
   const onAction = (a: FacultyItem): void => {
+    // Video Assessment (36) — no in-app flow; it's web-only. Any tap (Start/Resume/etc.) shows an
+    // OK dialog pointing the student to the web app, instead of the generic "not available" toast.
+    if (a.featureId === 36) {
+      showAlert(
+        'Video Assessments can only be completed on the web app. Please use the web app to attempt and submit this assessment.',
+        undefined,
+        'Video Assessment',
+      );
+      return;
+    }
     // A submitted case study resolves to "Open" (csSel injects action:'Open') — open it so its own
     // flow resumes to the report (CaseStudyScreen runs studentViewCaseStudies + viewGroupDetails).
     const isCaseStudyOpen = a.featureId === 34 && a.action === 'Open';
@@ -436,7 +505,8 @@ export function WallScreen(): JSX.Element {
   const addToPlan = (a: FacultyItem, target: string): void => {
     if (isPlanned(a)) return; // already in the planner → no duplicate insert
     if (!ensureOnline()) return;
-    const { dueISO, bucketHint } = planDeadline(target);
+    // Clamped to the activity's end — on its last day, 23:59 would be past the close time.
+    const { dueISO, bucketHint } = planDeadline(target, a.end);
     void withLoader('Adding…', () =>
       plannerApi.insertTask({
         title: a.title.slice(0, 250),
@@ -467,6 +537,71 @@ export function WallScreen(): JSX.Element {
   const loadMore = (): void => {
     if (query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage();
   };
+
+  // ── Push-notification focus ───────────────────────────────────────────────────────────────────
+  // A tapped activity push that has no direct screen lands here with `focus` → reset to the full
+  // (unfiltered) list, find that card (loading up to FOCUS_MAX_PAGES), scroll to it and TAP it
+  // programmatically — so the card's own logic runs (case study selection screen, announcement
+  // popup + mark-read, "not available yet" toast, …). Not found → just stay on the wall.
+  const route = useRoute<RouteProp<ActivitywallStackParamList, 'ActivitywallHome'>>();
+  const focus = route.params?.focus;
+  const listRef = useRef<FlatList<FacultyItem>>(null);
+  const focusTapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (focusTapTimer.current) clearTimeout(focusTapTimer.current);
+    },
+    [],
+  );
+
+  // New focus → clear every filter so the search covers the whole current-semester list.
+  useEffect(() => {
+    if (!focus) return;
+    setTab('all');
+    setCourseSel('all');
+    setTypeSel('all');
+    setSearch('');
+    setDebounced('');
+    if (currentSem > 0) setSemId(currentSem);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus]);
+
+  const focusReady =
+    !!focus &&
+    tab === 'all' &&
+    courseSel === 'all' &&
+    typeSel === 'all' &&
+    !debounced &&
+    semId != null &&
+    semId === currentSem;
+  useEffect(() => {
+    if (!focus || !focusReady) return;
+    // Wait for FRESH page(s) — a cached page could carry a stale button_phase for the auto-tap.
+    if (query.isPending || query.isFetching) return;
+    const idx = items.findIndex(
+      (a) => a.featureId === focus.featureId && a.activityId === focus.activityId,
+    );
+    if (idx < 0) {
+      const loadedPages = query.data?.pages.length ?? 0;
+      if (query.hasNextPage && loadedPages < FOCUS_MAX_PAGES) {
+        void query.fetchNextPage();
+        return;
+      }
+    }
+    // Consume the focus (found or not) so a refocus / refetch doesn't re-trigger it.
+    (navigation as unknown as { setParams: (p: object) => void }).setParams({ focus: undefined });
+    const item = items[idx];
+    if (!item) return; // not found → just stay on the wall
+    listRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.3 });
+    if (focusTapTimer.current) clearTimeout(focusTapTimer.current);
+    // Timer lives in a ref (not the effect cleanup): consuming the focus above re-runs this effect.
+    focusTapTimer.current = setTimeout(() => {
+      focusTapTimer.current = null;
+      if (item.featureId === 26) markRead(item);
+      else onAction(item);
+    }, FOCUS_TAP_DELAY_MS);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus, focusReady, items, query.isPending, query.isFetching, query.hasNextPage]);
 
   return (
     <View style={styles.root}>
@@ -500,7 +635,7 @@ export function WallScreen(): JSX.Element {
           contentContainerStyle={styles.courseRow}
         >
           {[
-            { key: 'all' as const, label: 'All', count: phaseCounts.all, sel: 'all' as const },
+            { key: 'all' as const, label: 'All', count: totalCount, sel: 'all' as const },
             ...subjects.map((s) => ({
               key: `s${s.id}`,
               label: s.name.trim(),
@@ -609,8 +744,26 @@ export function WallScreen(): JSX.Element {
           // Remount per tab so switching tabs resets the scroll to the top (a cached tab
           // otherwise keeps the previous tab's scroll position).
           key={tab}
+          ref={listRef}
           data={items}
           keyExtractor={(a) => a.id}
+          // Rows vary in height, so scrollToIndex (push focus) can target an unmeasured row: jump
+          // near it by the average height, then retry once it's laid out.
+          onScrollToIndexFailed={(info) => {
+            listRef.current?.scrollToOffset({
+              offset: info.averageItemLength * info.index,
+              animated: false,
+            });
+            setTimeout(
+              () =>
+                listRef.current?.scrollToIndex({
+                  index: info.index,
+                  animated: true,
+                  viewPosition: 0.3,
+                }),
+              200,
+            );
+          }}
           renderItem={({ item }) => (
             <FacultyActivity
               a={item.isRead || read.has(item.activityId) ? { ...item, isRead: true } : item}

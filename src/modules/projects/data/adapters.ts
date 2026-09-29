@@ -10,7 +10,6 @@ import type {
   RawGroupMember,
   RawInvitationEntry,
   RawMentorPoolItem,
-  RawNomination,
   RawProjectCore,
   RawProjectDetails,
   RawProjectListItem,
@@ -23,6 +22,7 @@ import type {
   GroupMember,
   Mentor,
   MentorMode,
+  MentorNomination,
   MentorPoolItem,
   PendingInvite,
   ProjectMode,
@@ -30,6 +30,7 @@ import type {
   ProjFile,
   RejectedInvite,
   RubricItem,
+  RubricLevel,
   Step,
   StepSub,
 } from '../types';
@@ -169,10 +170,12 @@ const adaptStepSub = (cp: RawCheckpoint): StepSub | undefined => {
 
 // ── rubric (best-effort: only emits criteria that clearly have a name; otherwise
 //    the "How this is graded" / "Rubric breakdown" sections hide — never wrong data) ──
-const levelText = (d: string | RawRubricLevel): string =>
-  typeof d === 'string'
-    ? d
-    : str(d?.level_name || d?.descriptor || d?.description || d?.label || d?.text);
+const levelName = (d: string | RawRubricLevel): string =>
+  typeof d === 'string' ? d : str(d?.level_name || d?.label);
+const levelDescText = (d: string | RawRubricLevel): string =>
+  typeof d === 'string' ? '' : str(d?.description || d?.descriptor || d?.text);
+const levelPct = (d: string | RawRubricLevel): number =>
+  typeof d === 'string' ? 0 : Number(d?.level_percentage ?? 0);
 
 const levelOrder = (d: string | RawRubricLevel): number =>
   typeof d === 'string' ? 0 : (d?.level_order ?? d?.level ?? 0);
@@ -182,23 +185,23 @@ const adaptRubric = (cp: RawCheckpoint): RubricItem[] =>
     .map((r, i) => {
       const criterion = str(r?.criterion_name || r?.criterion || r?.name || r?.title);
       if (!criterion) return null; // unknown shape → skip (section stays hidden)
-      const levels = [...(r?.levels ?? r?.descriptors ?? [])].sort(
+      const raw = [...(r?.levels ?? r?.descriptors ?? [])].sort(
         (a, b) => levelOrder(a) - levelOrder(b),
       );
       // `rubric_scores` selects a level by its INDEX in this array, so the array must stay
-      // index-aligned with `levels`. Dropping unnamed entries (the old `.filter(Boolean)`)
-      // shifted every later index and highlighted the wrong option (#010) — so a nameless
-      // level keeps its slot under a positional label instead. If NONE of them are named
-      // the shape is unrecognised and we emit nothing, which hides the section as before.
-      const names = levels.map(levelText);
-      const descriptors = names.some((n) => n.trim())
-        ? names.map((n, li) => n.trim() || `Level ${li + 1}`)
-        : [];
+      // index-aligned with the source order (#010) — every level keeps its slot. Carry the
+      // name, descriptor text AND percentage so the feedback breakdown can show the
+      // per-level points, exactly like web.
+      const levels: RubricLevel[] = raw.map((d, li) => ({
+        name: levelName(d).trim() || `Level ${li + 1}`,
+        description: levelDescText(d).trim(),
+        percentage: levelPct(d),
+      }));
       return {
         id: String(r?.id ?? `r${i + 1}`),
         criterion,
         weight: r?.weight ?? r?.weightage ?? 0,
-        descriptors,
+        levels,
       };
     })
     .filter((r): r is RubricItem => r != null);
@@ -290,6 +293,12 @@ const adaptGroup = (
   currentUserId: number,
   mentorMode: MentorMode | null,
 ): Project['myGroup'] => {
+  // The backend can send an all-null creator placeholder ({name:null, student_id:null})
+  // when there's no distinct creator record. Treat that as "no creator": otherwise it was
+  // added as a phantom, nameless member — and since `null === null`, wrongly tagged
+  // "Creator" (PRJ_STU_033). A creator is real only with an id or a name.
+  const realCreator: RawGroupMember | null =
+    g.creator && (g.creator.student_id != null || !!str(g.creator.name).trim()) ? g.creator : null;
   const seen = new Set<string>();
   const members: GroupMember[] = [];
   const add = (m: RawGroupMember, pending: boolean): void => {
@@ -303,17 +312,26 @@ const adaptGroup = (
       name: str(m.name),
       av: mIni(m.name),
       you: m.student_id === currentUserId,
-      role: m.student_id === g.creator?.student_id ? 'Creator' : undefined,
+      // Only a real creator with a matching id earns the badge — never null === null.
+      role:
+        realCreator?.student_id != null && m.student_id === realCreator.student_id
+          ? 'Creator'
+          : undefined,
       pending,
     });
   };
   (g.members ?? []).forEach((m) => add(m, false));
-  if (g.creator) add(g.creator, false); // creator may be omitted from members[]
+  if (realCreator) add(realCreator, false); // creator may be omitted from members[]
   (g.pending_invitations ?? []).forEach((m) => add(m, true));
   return {
     name: g.team_name,
     members,
-    mentor: g.mentor ? adaptMentor(g.mentor, mentorMode) : null,
+    // The APPROVED mentor comes on group.mentor. When absent, surface a still-Pending (or
+    // Approved-but-not-yet-on-mentor) student-sourced request from group.mentor_nominations
+    // so the nominated mentor + its status shows on mobile, matching web (PRJ_STU_030).
+    mentor: g.mentor
+      ? adaptMentor(g.mentor, mentorMode)
+      : adaptNominationMentor(g.mentor_nominations ?? []),
     mentorLog: [],
   };
 };
@@ -355,6 +373,10 @@ export const adaptDetails = (raw: RawProjectDetails, currentUserId: number): Pro
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
       .map(adaptStep),
     myGroup: hasRealGroup(raw.group) ? adaptGroup(raw.group, currentUserId, mMode) : null,
+    // Full nomination history for a GROUP student-sourced project comes inline on
+    // group.mentor_nominations. (Individual projects fill this from get_nominations in the
+    // hook.) Empty for pool/mapped/no-mentor — the history section then stays hidden.
+    mentorNominations: adaptNominations(raw.group?.mentor_nominations ?? []),
     // Individual projects carry their APPROVED mentor on solo_mentor — including
     // student-sourced ones once faculty approves a nomination. solo_mentor is the source
     // of truth for the approved mentor (this is what fixes showing the latest-*nominated*
@@ -450,15 +472,50 @@ export const adaptFaculties = (raw: RawFaculties): FacultyDir[] => [
 // recent one that isn't rejected (get_nominations returns newest first). An "Approved"
 // nomination is the confirmed mentor (no Pending pill); a "Pending" one is still
 // awaiting faculty approval. Rejected-only history → no mentor.
-export const adaptNominationMentor = (noms: RawNomination[]): Mentor | null => {
-  const norm = (s: string | null | undefined): string => (s || '').toLowerCase();
-  const active = noms.find((n) => norm(n.status) !== 'rejected');
+/** Minimal shape both get_nominations (RawNomination) and group.mentor_nominations
+ *  (RawGroupNomination) satisfy — only these fields drive the mentor card. */
+type NominationLike = {
+  mentor_name?: string | null;
+  mentor_email?: string | null;
+  status?: string | null;
+  mentor_type?: string | null;
+  /** The backend stores the mentor's ORGANISATION here (not a free-form note) — the app
+   *  sends the org as context_note when nominating, so read it back the same way. */
+  context_note?: string | null;
+  affiliation?: string | null;
+};
+const nomOrg = (n: NominationLike): string =>
+  str(n.context_note).trim() || str(n.affiliation).trim();
+const nomStatus = (s: string | null | undefined): 'pending' | 'approved' | 'rejected' => {
+  const v = (s || '').toLowerCase();
+  return v === 'approved' ? 'approved' : v === 'rejected' ? 'rejected' : 'pending';
+};
+
+export const adaptNominationMentor = (noms: NominationLike[]): Mentor | null => {
+  const active = noms.find((n) => nomStatus(n.status) !== 'rejected');
   if (!active) return null;
+  const org = nomOrg(active);
   return {
     name: str(active.mentor_name) || 'Nominated mentor',
     role: 'Nominated mentor',
+    affiliation: org || undefined,
     email: str(active.mentor_email),
     source: 'external',
-    status: norm(active.status) === 'approved' ? 'confirmed' : 'pending',
+    status: nomStatus(active.status) === 'approved' ? 'confirmed' : 'pending',
   };
 };
+
+/** Full nomination history (every status), newest-first as the backend returns it. Drives
+ *  the "Nomination history · N" list under the mentor card (PRJ_STU_030). */
+export const adaptNominations = (noms: NominationLike[]): MentorNomination[] =>
+  (noms ?? []).map((n) => {
+    const org = nomOrg(n);
+    const role = str(n.mentor_type).trim();
+    return {
+      name: str(n.mentor_name) || 'Nominated mentor',
+      email: str(n.mentor_email) || undefined,
+      org: org || undefined,
+      role: role || undefined,
+      status: nomStatus(n.status),
+    };
+  });

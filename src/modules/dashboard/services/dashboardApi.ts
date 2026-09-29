@@ -5,6 +5,10 @@
 // non-endpoint bits left are the header gamification (xp/level/streak/rank), which are zeroed
 // out and the points pill removed. Momentum + resume were removed from the design.
 import { env } from '@core/config/env';
+import {
+  COURSE_REGISTRATION_STATS_KEY,
+  readCourseRegistrationWindow,
+} from '@modules/course-registration';
 
 import type {
   ChallengesDeck,
@@ -606,6 +610,16 @@ const mapCourses = (rows: RawCourse[]): Course[] =>
       sectionId: r.section_id ?? 0,
       // The detail API requires college_account_id — take the first assigned faculty account.
       accountId: accts.find((a) => a?.college_account_id != null)?.college_account_id ?? 0,
+      accountIds: [
+        ...new Set(
+          accts
+            .map((a) => a?.college_account_id)
+            .filter((id): id is number => typeof id === 'number'),
+        ),
+      ],
+      facultyNames: [
+        ...new Set(accts.map((a) => (a?.faculty_name ?? '').trim()).filter((n) => n)),
+      ].join(', '),
     };
   });
 
@@ -847,6 +861,10 @@ export const dashboardApi = {
         typeof raw?.attendance?.attendance_enabled === 'boolean'
           ? raw.attendance.attendance_enabled
           : env.flavor.featureFlags.needAttendance,
+      // Same response, no extra request — see StatsData.courseRegistration.
+      courseRegistration: readCourseRegistrationWindow(
+        (raw as Record<string, unknown> | undefined)?.[COURSE_REGISTRATION_STATS_KEY],
+      ),
     };
   },
   getTimetable: async (): Promise<ClassSlot[]> => {

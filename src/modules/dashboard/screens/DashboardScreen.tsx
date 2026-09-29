@@ -13,7 +13,7 @@ import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
-import { env } from '@core/config/env';
+import { BRAND_LETTER, PRODUCT_NAME } from '@core/config/brandStrings';
 import { Loader, Screen, Touchable } from '@core/components';
 import { useDoubleBackExit } from '@core/hooks';
 import { showConfirm } from '@core/utils';
@@ -118,9 +118,6 @@ export const DashboardScreen = (): JSX.Element => {
     (navigation.getParent() as { navigate: (n: string) => void } | undefined)?.navigate(name);
   };
 
-  const appName = env.flavor.login.displayName.toUpperCase();
-  const logoLetter = env.flavor.login.displayName.charAt(0).toUpperCase();
-
   if (!profile) {
     return (
       <Screen scroll={false}>
@@ -143,10 +140,10 @@ export const DashboardScreen = (): JSX.Element => {
         <HeroBg width={heroSize.w} height={heroSize.h} />
         <View style={styles.topRow}>
           <View style={styles.logoBox}>
-            <Text style={styles.logoLetter}>{logoLetter}</Text>
+            <Text style={styles.logoLetter}>{BRAND_LETTER}</Text>
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={styles.appName}>{appName}</Text>
+            <Text style={styles.appName}>{PRODUCT_NAME}</Text>
             <Text style={styles.poweredBy}>Powered by Edwisely</Text>
           </View>
           <Touchable

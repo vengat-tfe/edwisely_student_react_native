@@ -11,8 +11,14 @@ import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { firebase } from '@core/firebase';
+import { logPushReceived } from '@core/push';
 import { useTheme } from '@core/theme';
-import { type InAppNotification, setNotificationHandler, showNotification } from '@core/utils';
+import {
+  handleNotificationTap,
+  type InAppNotification,
+  setNotificationHandler,
+  showNotification,
+} from '@core/utils';
 
 const VISIBLE_MS = 5000; // auto-dismiss after 5s (longer than a toast — it carries real content)
 
@@ -49,6 +55,7 @@ export const NotificationBanner = (): JSX.Element | null => {
   // Foreground FCM messages → banner. onMessage returns an unsubscribe.
   useEffect(() => {
     const unsub = firebase.messaging.onMessage((payload) => {
+      logPushReceived('foreground', payload);
       const parsed = parseRemoteMessage(payload);
       if (parsed) showNotification(parsed);
     });
@@ -79,7 +86,10 @@ export const NotificationBanner = (): JSX.Element | null => {
   };
 
   const onPress = (): void => {
-    banner?.onPress?.();
+    // An explicit onPress wins; otherwise a push banner routes via the app's tap handler (same
+    // destination as tapping the tray notification).
+    if (banner?.onPress) banner.onPress();
+    else handleNotificationTap(banner?.data);
     dismiss();
   };
 

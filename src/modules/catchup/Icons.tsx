@@ -31,6 +31,14 @@ export const Icon = {
   plus: make(p('M12 5v14M5 12h14')),
   chevronRight: make(p('M9 6l6 6-6 6')),
   chevronLeft: make(p('M15 6l-6 6 6 6')),
+  chevronDown: make(p('M6 9l6 6 6-6')),
+  // Speaker with two arcs — the "Listen" affordance on a read step's card.
+  volume: make((c, sw) => (
+    <>
+      {s('M4 9v6h3l5 4V5L7 9H4z', c, sw)}
+      {s('M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12', c, sw)}
+    </>
+  )),
   arrowRight: make(p('M5 12h14M13 6l6 6-6 6')),
   arrowUp: make(p('M12 19V5M6 11l6-6 6 6')),
   arrowDown: make(p('M12 5v14M6 13l6 6 6-6')),

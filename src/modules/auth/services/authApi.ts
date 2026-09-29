@@ -116,6 +116,11 @@ export const authApi = {
       batch: p.batch ?? '',
       college: p.college?.college_short_name ?? '',
       college_full: p.college?.college_full_name ?? '',
+      // NUMERIC college id of THIS student. Distinct from `meta.collegeId`, which is
+      // `env.collegeIds[0]` — the first entry of the brand's college list, and so wrong
+      // for any brand serving more than one college (edwisely serves 21). Anything
+      // keyed on the student's real college must use this.
+      college_id: p.college?.id ?? 0,
       attendance_percentage: p.attendance_percentage ?? 0,
       total_points: p.total_points ?? 0,
     };

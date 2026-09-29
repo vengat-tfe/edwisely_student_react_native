@@ -8,9 +8,11 @@ import { Keyboard, StyleSheet, Text, type TextInput, View } from 'react-native';
 
 import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
-import { secondsUntilIST, showToast } from '@core/utils';
+import { showToast } from '@core/utils';
 
 import { Icon } from '../Icons';
+import { stripHtml } from '../RichText';
+import { isLockState, isRateLimitState, waitSeconds } from '../response';
 import { OTP_EXPIRY_SECONDS, OTP_MAX_RESENDS, OTP_RESEND_SECONDS } from '../constants';
 import { useCountdown } from '../hooks/useCountdown';
 import { useEstablishSession } from '../hooks/useLogin';
@@ -67,6 +69,13 @@ export const PasswordReset = ({
   const [showNp2, setShowNp2] = useState(false);
   const [busy, setBusy] = useState(false);
   const [lockUntil, setLockUntil] = useState<number | null>(null);
+  // TRUE for a timer-less lock (state:'locked' with no retry_after/blocked_time — a permanent
+  // "contact support" block). The banner then shows the message with no countdown.
+  const [permanentLock, setPermanentLock] = useState(false);
+  // Server `message` captured when a lock/cooldown is applied — the banner shows THIS
+  // (message-driven) with the live timer appended, not a hardcoded string.
+  const [lockMsg, setLockMsg] = useState('');
+  const [rateMsg, setRateMsg] = useState('');
   // Inline error banner (shared spot with the lock timer) — keeps the whole auth
   // flow on one theme instead of native alert popups.
   const [error, setError] = useState('');
@@ -80,7 +89,8 @@ export const PasswordReset = ({
   const lockLeft = useCountdown(lockUntil);
   const rateLeft = useCountdown(rateLimitUntil);
 
-  const locked = lockLeft > 0;
+  // Locked = an active countdown OR a timer-less permanent lock.
+  const locked = lockLeft > 0 || permanentLock;
   const rateLimited = rateLeft > 0;
   // Resend stays available once the code has EXPIRED so the user can get a fresh
   // one; the per-session cap only limits resends while a code is still valid. A lock
@@ -94,15 +104,20 @@ export const PasswordReset = ({
     if (bannerShown()) bumpShake();
     setError(msg);
   };
-  const applyLock = (seconds: number): void => {
+  const applyLock = (seconds: number, message: string): void => {
     if (bannerShown()) bumpShake();
+    setLockMsg(message);
     setLockUntil(seconds > 0 ? Date.now() + seconds * 1000 : null);
+    // No timer (state:'locked' with no retry_after/blocked_time) → permanent lock: show the
+    // message persistently with no countdown, instead of silently dropping it.
+    setPermanentLock(seconds <= 0);
     setError(''); // lock banner has display priority
   };
-  /** Rate-limited sendOtp → a self-counting "wait Ns" banner that auto-dismisses. */
-  const applyRateLimit = (seconds: number): void => {
+  /** Rate-limited sendOtp → a self-counting "wait Ns" banner (server message + timer). */
+  const applyRateLimit = (seconds: number, message: string): void => {
     if (bannerShown()) bumpShake();
     setError('');
+    setRateMsg(message);
     setRateLimitUntil(seconds > 0 ? Date.now() + seconds * 1000 : null);
   };
 
@@ -119,9 +134,15 @@ export const PasswordReset = ({
     setBusy(true);
     try {
       const res = await authApi.sendOtp({ ...id, opType: 2, deviceType });
-      // Rate-limited (body status_code 422 with data.retry_after) → live "wait Ns" banner.
-      if (typeof res.data?.retry_after === 'number') {
-        applyRateLimit(res.data.retry_after);
+      // A blocked response → inline lock timer (checked FIRST: a lock also carries
+      // retry_after, so a retry_after-first check would misread it as a cooldown).
+      if (isLockState(res.data?.state)) {
+        applyLock(waitSeconds(res.data), res.message);
+        return;
+      }
+      // Rate-limited (state 'rate_limited', or a legacy retry_after) → live "wait Ns" banner.
+      if (isRateLimitState(res.data)) {
+        applyRateLimit(waitSeconds(res.data), res.message);
         return;
       }
       if (res.data?.next === 'otp_verification' || res.data?.next === 'otp_verify') {
@@ -131,7 +152,7 @@ export const PasswordReset = ({
         setOtpExpiryUntil(Date.now() + OTP_EXPIRY_SECONDS * 1000);
         setResends((r) => r + 1);
         setStep(2);
-        showToast(res.message || 'OTP sent');
+        showToast(stripHtml(res.message) || 'OTP sent'); // toast = plain text (no HTML)
         setTimeout(() => otpRefs.current[0]?.focus(), 50);
       } else {
         showError(res.message);
@@ -193,8 +214,8 @@ export const PasswordReset = ({
         setStep(3);
         return;
       }
-      if (message === 'Multiple incorrect attempts') {
-        applyLock(secondsUntilIST(data?.blocked_time ?? ''));
+      if (isLockState(data?.state)) {
+        applyLock(waitSeconds(data), message);
         return;
       }
       // Keep the entered code on screen after an error so the user can fix a digit
@@ -333,21 +354,22 @@ export const PasswordReset = ({
           the prototype: after the stepper, before the step content). */}
       {locked || rateLimited || error ? (
         <View style={{ marginBottom: 14 }}>
-          <ShakeBanner nonce={shakeNonce} kind={locked ? 'lock' : 'error'}>
-            {locked ? (
-              <>
-                Sign-in paused — try again in{' '}
-                <Text style={{ fontFamily: FONTS.monoBold }}>{fmt(lockLeft)}</Text>
-              </>
-            ) : rateLimited ? (
-              <>
-                Please wait <Text style={{ fontFamily: FONTS.monoBold }}>{rateLeft}s</Text> before
-                requesting another OTP.
-              </>
-            ) : (
-              error
-            )}
-          </ShakeBanner>
+          {/* Message-driven: server text (lockMsg / rateMsg, may contain HTML) with the
+              live countdown appended inline (timer wrapped in <b>). A plain `error`
+              string passes through AuthRichText's <Text> fast path. */}
+          <ShakeBanner
+            nonce={shakeNonce}
+            kind={locked ? 'lock' : 'error'}
+            message={
+              locked
+                ? lockLeft > 0
+                  ? `${lockMsg || 'Sign-in temporarily blocked.'} — try again in <b>${fmt(lockLeft)}</b>`
+                  : lockMsg || 'Your account has been blocked.' // permanent lock: no countdown
+                : rateLimited
+                  ? `${rateMsg || 'Please wait before requesting another OTP.'} — try again in <b>${rateLeft}s</b>`
+                  : error
+            }
+          />
         </View>
       ) : null}
 

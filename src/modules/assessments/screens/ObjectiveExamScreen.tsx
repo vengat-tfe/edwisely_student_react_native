@@ -26,7 +26,16 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { isOfflineError } from '@core/api';
-import { Loader, Skeleton, Touchable, type FacultyEndedVariant } from '@core/components';
+import {
+  ExamCallOverlay,
+  GuidedAccessExamMarker,
+  GuidedAccessGuide,
+  Loader,
+  Skeleton,
+  Touchable,
+  type ExamCallPhase,
+  type FacultyEndedVariant,
+} from '@core/components';
 import { useExamPermissionWatch, useKeepScreenAwake, type ExamPermission } from '@core/hooks';
 import { useRealtimeSubscription } from '@core/realtime';
 import {
@@ -437,6 +446,9 @@ export const ObjectiveExamScreen = (): JSX.Element => {
       // threshold, no auto-submit. The guard itself stays mounted so SCREENSHOT-BLOCKING still
       // applies (it needs no permission and isn't one of the mode controls).
       if (!monitoredRef.current) return;
+      // Phone calls are handled entirely via onCallStateChange (which distinguishes a ringing call
+      // from an ANSWERED one) — skip the generic PHONE_CALL_DETECTED violation to avoid double logging.
+      if (v.type === 'PHONE_CALL_DETECTED') return;
       // The away family goes through the per-away-period dedupe + local threshold; every OTHER
       // violation the SDK raises (screenshot, screen-record, VPN, external display, AI apps,
       // USB debug…) is reported straight to the proctoring log via its catalog code.
@@ -483,20 +495,54 @@ export const ObjectiveExamScreen = (): JSX.Element => {
     setLockdownLost(null);
   }, []);
 
-  // Phone call during the test → blocking blur until the call ends (IDLE). The OS shows its own
-  // incoming-call UI over the app (we can't suppress that), but we blur the questions so nothing
-  // can be read/answered while a call is active. Cleared automatically when the call is declined
-  // or hung up. The call itself is logged via PHONE_CALL_DETECTED (→ recordProctorAction).
-  const [callActive, setCallActive] = useState(false);
+  // Phone call during the test → a blocking overlay covering the questions. Two cases:
+  //   • RINGING  → incoming call (usually AUTO-DECLINED on Android). Dismissible "Continue exam"
+  //                popup; no penalty. If the ring is declined it clears itself on IDLE.
+  //   • OFFHOOK  → the call was ANSWERED anyway (auto-decline didn't happen). Non-dismissible popup +
+  //                proctoring: log it, report it, and count it toward the tab-switch threshold →
+  //                auto-submit if the limit is exceeded. Fires ONCE per call episode.
+  const [callPhase, setCallPhase] = useState<ExamCallPhase | null>(null);
+  const [ringDismissed, setRingDismissed] = useState(false);
+  const callAnsweredRef = useRef(false);
+  // Answered-call penalty — a fresh closure each render (current `details`/threshold), like tabRef.
+  const onCallAnsweredRef = useRef<() => void>(() => {});
+  onCallAnsweredRef.current = () => {
+    if (callAnsweredRef.current || doneRef.current) return;
+    callAnsweredRef.current = true;
+    tabCountRef.current += 1;
+    appendObjProctorLog(testId, `Phone call answered #${tabCountRef.current}`);
+    reportRef.current(VIOLATION_PROCTOR.PHONE_CALL_DETECTED);
+    const threshold = details?.proctoring.tabSwitchThreshold ?? 0;
+    logger.info(
+      `[SEB][objective] phone call answered #${tabCountRef.current}` +
+        (threshold > 0 ? ` / ${threshold}` : ' (unlimited)'),
+    );
+    if (threshold > 0 && tabCountRef.current > threshold) {
+      logger.info('[SEB][objective] tab-switch limit exceeded (call answered) → auto-submit');
+      reportRef.current(PROCTOR_AUTO_SUBMIT);
+      submitRef.current(ObjSubmissionType.tabSwitch, 'Phone call answered during exam');
+    }
+  };
   const onCallStateChange = useCallback((s: 'RINGING' | 'OFFHOOK' | 'IDLE') => {
-    logger.info(`[SEB][objective] call state: ${s}${s === 'IDLE' ? ' → blur cleared' : ' → blur'}`);
-    // Faculty-PAUSED → proctoring suspended: the student may freely attend a call, so never blur
-    // (the pause overlay already covers the screen).
+    logger.info(`[SEB][objective] call state: ${s}`);
+    // Faculty-PAUSED → proctoring suspended: no call popup/penalty (pause overlay covers the screen).
     if (pausedRef.current) {
-      setCallActive(false);
+      setCallPhase(null);
       return;
     }
-    setCallActive(s !== 'IDLE');
+    if (s === 'IDLE') {
+      // Call ended / declined → clear the popup and reset the episode.
+      setCallPhase(null);
+      setRingDismissed(false);
+      callAnsweredRef.current = false;
+      return;
+    }
+    if (s === 'RINGING') {
+      setCallPhase('ringing'); // dismissible popup, no penalty
+      return;
+    }
+    setCallPhase('answered'); // OFFHOOK = answered
+    onCallAnsweredRef.current();
   }, []);
 
   // Mid-test permission watchdog — a student mustn't be able to disable call detection / ringer
@@ -886,6 +932,7 @@ export const ObjectiveExamScreen = (): JSX.Element => {
         disableKiosk: !(details?.proctoring.tabMonitored ?? true),
       }}
     >
+      <GuidedAccessExamMarker />
       <View style={styles.screen}>
         {/* top bar */}
         <View style={[styles.topBar, { paddingTop: insets.top + 12 }]}>
@@ -1382,9 +1429,15 @@ export const ObjectiveExamScreen = (): JSX.Element => {
               <Text style={styles.pauseTitle}>Exam lock removed</Text>
               <Text style={styles.pauseSub}>
                 {lockdownLost === 'GUIDED_ACCESS_OFF'
-                  ? 'Guided Access was turned off. Triple-click the side button to turn it back on — your test stays paused until then.'
+                  ? 'Guided Access was turned off. Triple-click the side button and tap Start to turn it back on — your test stays paused until then.'
                   : 'Screen pinning permission was removed, so this test can no longer be locked. Enable it to continue — your test stays paused until then.'}
               </Text>
+              {/* ⚠️ PLATFORM: iOS-only — show HOW to restart Guided Access. */}
+              {Platform.OS === 'ios' && lockdownLost === 'GUIDED_ACCESS_OFF' ? (
+                <View style={styles.lockGuide}>
+                  <GuidedAccessGuide variant="start" />
+                </View>
+              ) : null}
               {Platform.OS === 'android' && lockdownLost === 'DEVICE_ADMIN_OFF' ? (
                 <PrimaryButton
                   label="Enable"
@@ -1398,21 +1451,13 @@ export const ObjectiveExamScreen = (): JSX.Element => {
           </View>
         ) : null}
 
-        {/* PHONE CALL active — blocking, no dismiss. Clears itself when the call ends (IDLE).
-            Suppressed while faculty-paused (proctoring suspended → the pause overlay covers it). */}
-        {callActive && !paused ? (
-          <View style={styles.pauseOverlay}>
-            <View style={styles.pauseCard}>
-              <View style={[styles.pauseIcon, { backgroundColor: ST.dangerSoft }]}>
-                <Icon.bell size={22} color={ST.danger} />
-              </View>
-              <Text style={styles.pauseTitle}>Phone call detected</Text>
-              <Text style={styles.pauseSub}>
-                Decline or end the call to continue your test. Your test stays paused and this call
-                is logged.
-              </Text>
-            </View>
-          </View>
+        {/* PHONE CALL — 'ringing' is dismissible via "Continue exam"; 'answered' is blocking (clears
+            on IDLE) and was penalised above. Suppressed while faculty-paused. */}
+        {callPhase && !paused && !(callPhase === 'ringing' && ringDismissed) ? (
+          <ExamCallOverlay
+            phase={callPhase}
+            onContinue={callPhase === 'ringing' ? () => setRingDismissed(true) : undefined}
+          />
         ) : null}
 
         {/* REQUIRED PERMISSION revoked mid-test — blocking + re-grant, clears once restored.
@@ -1731,6 +1776,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 28,
   },
+  lockGuide: { alignSelf: 'stretch', marginTop: 14 },
   pauseCard: {
     width: '100%',
     backgroundColor: T.surface,

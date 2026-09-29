@@ -55,11 +55,24 @@ const ENTITY_RE = /&(?:nbsp|amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);/i;
 export const isRichContent = (s: string | null | undefined): boolean =>
   !!s && (HTML_RE.test(s) || ENTITY_RE.test(s) || /\$[^$]+\$/.test(s) || /\\\(|\\\[/.test(s));
 
+// A backslash-prefixed LaTeX macro (\left, \dfrac, \tan, \sqrt, …) is an UNAMBIGUOUS math signal —
+// far more reliable than the `$…$` delimiter heuristic, and (unlike it) it survives a formula that
+// spans multiple LINES. That's the fix for stems whose `$…$` block wraps across a newline: the
+// `$…$` check below keeps its `\n` guard on purpose (so plain text carrying two `$` amounts —
+// currency — isn't mis-routed to KaTeX), and this macro check catches the real multi-line formula
+// that guard would otherwise miss. Curated to genuine math commands, `\b`-terminated, so prose and
+// Windows-ish paths don't false-positive; and a false positive only keeps the safe WebView path.
+const LATEX_MACRO_RE =
+  /\\(left|right|frac|dfrac|tfrac|cdot|times|div|sqrt|sum|prod|int|lim|infty|pi|theta|alpha|beta|gamma|delta|lambda|sigma|omega|phi|rho|tau|mu|nu|sin|cos|tan|cot|sec|csc|log|ln|exp|leq|geq|neq|approx|equiv|pm|mp|vec|hat|overline|underline|begin|end|binom|partial|nabla|forall|exists|subset|supset|cup|cap|rightarrow|leftarrow|Rightarrow|angle|circ|prime|ldots|cdots|mathbb|mathrm|mathbf|boldsymbol|text)\b/;
+
 /** True when the string carries LaTeX math — must use the WebView+KaTeX path (RichHtml,
  *  the native renderer, can't typeset math). HTML-without-math renders natively instead.
  *  Errs toward the WebView (a false positive only keeps the safe math path). */
 const hasMath = (s: string): boolean =>
-  /data-latex|pr-eq|katex/i.test(s) || /\$[^$\n]+\$/.test(s) || /\\\(|\\\[/.test(s);
+  /data-latex|pr-eq|katex/i.test(s) ||
+  /\$[^$\n]+\$/.test(s) ||
+  /\\\(|\\\[/.test(s) ||
+  LATEX_MACRO_RE.test(s);
 
 /** True when the string carries a code block (`<pre>` / `<code>`). Code MUST take the WebView
  *  path: buildHtml preserves indentation + newlines (white-space:pre-wrap) and rescues code
@@ -349,18 +362,77 @@ const buildHtml = (
   /* Belt-and-braces for the same phantom-line problem sanitize() trims: an empty block or a
      trailing <br> still reserves a line box, inflating the measured height. */
   #c p:empty,#c div:empty,#c br:last-child{display:none;}
-  .katex{font-size:1.02em;}${selectable ? '' : NO_SELECT_CSS}
+  .katex{font-size:1.02em;}
+  /* A formula wider than the screen used to clip off the right edge (the WebView doesn't scroll).
+     Display math ($$…$$) scrolls horizontally in its own box; a wide INLINE formula is shrunk to
+     fit by fitMath() below — which reduces the KaTeX font-size (em-based, so the whole formula
+     reflows SMALLER in width AND height, no clipping), and only falls back to horizontal scroll if
+     fitting would make it too small to read. */
+  .katex-display{overflow-x:auto;overflow-y:hidden;padding:2px 0;}
+  /* Only the EXTREME case (a formula still too wide after shrinking to the readability floor) gets
+     this scroll box. No fixed height and no overflow-y clip — height is auto, so tall fractions
+     are never cut top/bottom (the earlier vertical-clip bug). */
+  .katex-fit{display:block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;}${selectable ? '' : NO_SELECT_CSS}
 </style></head>
 <body>
   <div id="c">${sanitize(value)}</div>
   <script>
     function post(){try{window.ReactNativeWebView.postMessage(String(document.body.scrollHeight));}catch(e){}}
+    // Shrink any INLINE formula wider than the content to fit (so the whole thing shows instead of
+    // clipping off the right edge). We reduce the KaTeX font-size — em-based, so the formula reflows
+    // proportionally SMALLER in width AND height (no fixed-height wrapper, so nothing clips
+    // vertically). Idempotent + re-measured each pass: the font-size is reset first, so a re-run
+    // after the KaTeX web-fonts load (formula grows) recomputes from the true natural size instead
+    // of locking in a stale one. Below a readable floor we cap the shrink and let the box scroll.
+    var MIN_FIT=0.5;
+    function unwrap(k){ // undo a prior .katex-fit wrap when the formula now fits naturally
+      var p=k.parentNode;
+      if(p&&p.className==='katex-fit'){p.parentNode.insertBefore(k,p);p.parentNode.removeChild(p);}
+    }
+    function fitMath(c){
+      try{
+        var cw=c.clientWidth; if(!cw) return;
+        Array.prototype.forEach.call(c.querySelectorAll('.katex'),function(k){
+          if(k.closest && k.closest('.katex-display')) return; // display math scrolls via CSS
+          k.style.fontSize=''; // back to natural size before measuring (fonts may have changed it)
+          var r=k.getBoundingClientRect();
+          if(r.width<=cw+1||r.width===0){ unwrap(k); return; }
+          var ratio=cw/r.width;
+          var s=Math.max(ratio,MIN_FIT);
+          var base=parseFloat((window.getComputedStyle(k).fontSize))||16;
+          k.style.fontSize=(base*s)+'px';
+          // Common case: after shrinking, the formula fits the width — it reflows inline on its own
+          // and the line box grows to fit it, so NO wrapper is added (a box with overflow was what
+          // clipped the fractions vertically). Only when it's STILL too wide at the floor do we add
+          // the horizontal-scroll box.
+          if(ratio<MIN_FIT){
+            if(!(k.parentNode&&k.parentNode.className==='katex-fit')){
+              var wrap=document.createElement('span');
+              wrap.className='katex-fit';
+              k.parentNode.insertBefore(wrap,k);
+              wrap.appendChild(k);
+            }
+          } else {
+            unwrap(k);
+          }
+        });
+      }catch(e){}
+    }
     function go(){
       var c=document.getElementById('c');
       try{renderMathInElement(c,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false},
         {left:'\\\\(',right:'\\\\)',display:false},{left:'\\\\[',right:'\\\\]',display:true}],throwOnError:false});}catch(e){}
-      try{Array.prototype.forEach.call(c.getElementsByTagName('img'),function(im){im.onload=post;im.onerror=post;});}catch(e){}
-      post();setTimeout(post,250);setTimeout(post,700);
+      try{Array.prototype.forEach.call(c.getElementsByTagName('img'),function(im){im.onload=fp;im.onerror=fp;});}catch(e){}
+      // Re-fit after KaTeX web-fonts load (a formula reflows WIDER then) and at the height-measure
+      // beats, so the fit uses the final glyph metrics, not the fallback-font width. fitMath resets
+      // each formula's size before measuring, so these repeats are idempotent (no accumulation).
+      function fp(){fitMath(c);post();}
+      fp();
+      if(document.fonts&&document.fonts.ready){try{document.fonts.ready.then(fp);}catch(e){}}
+      setTimeout(fp,250);setTimeout(fp,700);
+      // Re-fit on width changes (rotation portrait<->landscape) — the WebView reflows but doesn't
+      // reload, so without this a formula fitted for one orientation stays wrong in the other.
+      window.addEventListener('resize',fp);
     }
     window.addEventListener('load',go);${selectable ? '' : NO_SELECT_JS}
   </script>

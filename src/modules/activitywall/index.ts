@@ -21,3 +21,7 @@ export type { FacultyItem, ButtonPhase, ActivityStatus } from './types';
 // Shared "add to plan" bits — reused by the dashboard "From your faculty" feed so its + button
 // behaves exactly like the wall's (deadline chooser → planner task).
 export { DeadlineChooser, planDeadline } from './components';
+
+// Push-notification tap → activity screen (used by @app's usePushNotificationRedirect).
+export { resolvePushTarget, pushDataOf, ACTIVITY_WALL_ROUTE } from './pushTarget';
+export type { PushTarget } from './pushTarget';

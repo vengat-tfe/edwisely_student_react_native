@@ -26,6 +26,7 @@ RCT_EXPORT_MODULE();
         @"onBluetoothDeviceConnected",
         @"onPhoneCallStateChange",
         @"onExternalDisplayConnected",
+        @"onGuidedAccessStatusChange",
     ];
 }
 
@@ -106,8 +107,33 @@ RCT_EXPORT_METHOD(isVpnActive:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromi
 }
 
 // ── Guided Access ─────────────────────────────────────────────────────────────
+// NOTE: despite the name, UIAccessibilityIsGuidedAccessEnabled() reports whether a Guided Access
+// SESSION IS RUNNING — not whether the toggle in Settings > Accessibility > Guided Access is on.
+// iOS exposes no API for that toggle, so "on in Settings but not started" is indistinguishable
+// from "off". Callers must treat this as "a session is active right now".
 RCT_EXPORT_METHOD(isGuidedAccessEnabled:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
     resolve(@(UIAccessibilityIsGuidedAccessEnabled()));
+}
+
+// Push session start/end to JS the instant iOS posts it, instead of making JS poll. Same caveat as
+// above: this fires when a SESSION begins or ends, never when the Settings toggle changes.
+RCT_EXPORT_METHOD(startGuidedAccessMonitor) {
+    [[NSNotificationCenter defaultCenter]
+        addObserver:self
+        selector:@selector(guidedAccessStatusChanged)
+        name:UIAccessibilityGuidedAccessStatusDidChangeNotification
+        object:nil];
+    [self guidedAccessStatusChanged]; // sync JS to the current state on subscribe
+}
+
+- (void)guidedAccessStatusChanged {
+    [self sendEventWithName:@"onGuidedAccessStatusChange"
+                      body:@{@"active": @(UIAccessibilityIsGuidedAccessEnabled())}];
+}
+
+RCT_EXPORT_METHOD(stopGuidedAccessMonitor) {
+    [[NSNotificationCenter defaultCenter] removeObserver:self
+        name:UIAccessibilityGuidedAccessStatusDidChangeNotification object:nil];
 }
 
 // ── Bluetooth Detection ───────────────────────────────────────────────────────

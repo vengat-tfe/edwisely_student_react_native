@@ -9,14 +9,23 @@
         install; this vendored copy AUTO-MERGES instead, so both our device-admin receiver and
         the upstream call-screening entries live here.)
     -->
-    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
-        tools:ignore="ProtectedPermissions" />
+    <!--
+        PACKAGE_USAGE_STATS intentionally REMOVED. It required a manual "Usage Access" grant,
+        never gated real detection (Device Admin kiosk + obscured-touch handle lockdown/overlays),
+        and a lingering grant caused getForegroundApp to report the exam app itself as a
+        "suspicious app". Foreground polling now degrades to inert without it, which is intended.
+        Do NOT re-add without a decision to bring UsageStats-based detection back.
+    -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
     <!-- CallDetectionGuard (upstream): READ_PHONE_STATE = call detection; ACCESS_NOTIFICATION_POLICY
          = full ringer silencing (DND). Both need a runtime/settings grant — see requestDndAccess. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- ANSWER_PHONE_CALLS = auto-DECLINE an incoming call during the exam via
+         TelecomManager.endCall() (see ExamGuardModule.rejectRingingCall). Dangerous runtime
+         permission — granted at pre-flight (ANSWER_PHONE_CALLS_MISSING). -->
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
 
     <application>
         <!--

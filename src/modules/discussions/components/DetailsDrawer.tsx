@@ -65,6 +65,7 @@ export const DetailsDrawer = ({
   selfId,
   visible,
   onClose,
+  onTogglePin,
 }: {
   detail: ChannelDetail;
   files: Attachment[];
@@ -72,6 +73,8 @@ export const DetailsDrawer = ({
   selfId: number;
   visible: boolean;
   onClose: () => void;
+  /** Pin / unpin this channel for the current user. Absent → the control is hidden. */
+  onTogglePin?: () => void;
 }): JSX.Element | null => {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
@@ -144,6 +147,23 @@ export const DetailsDrawer = ({
             </Touchable>
           ) : null}
           <Text style={styles.panelTitle}>{title}</Text>
+          {/* Pin / unpin this channel — only on the details home view, before the close
+              icon. Filled + tinted when pinned. */}
+          {view === 'home' && onTogglePin ? (
+            <Touchable
+              accessibilityLabel={
+                detail.isPinned ? t('discussions.unpinChannel') : t('discussions.pinChannel')
+              }
+              onPress={onTogglePin}
+              style={styles.panelHeadBtn}
+            >
+              {detail.isPinned ? (
+                <Icon.pinFilled size={16} color={PRIMARY} />
+              ) : (
+                <Icon.pin size={16} color={T.muted} />
+              )}
+            </Touchable>
+          ) : null}
           <Touchable
             accessibilityLabel={t('discussions.cancel')}
             onPress={onClose}

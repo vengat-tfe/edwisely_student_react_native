@@ -26,6 +26,7 @@ import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg
 import { Touchable } from '@core/components';
 
 import { Icon } from '../Icons';
+import { AuthRichText } from '../RichText';
 import { FONTS, HERO_GRADIENT, inkOn, ST, T, TONE } from '../theme';
 
 /** Six points of a flat-top hexagon (prototype clipPath) inside box (bx,by,w,h). */
@@ -182,18 +183,25 @@ export const TextField = forwardRef<TextInput, React.ComponentProps<typeof TextI
 TextField.displayName = 'TextField';
 
 /**
- * Shared props for masked password inputs. Fixes the iOS bug where a
- * secureTextEntry field clears its WHOLE value on backspace: that's triggered by
- * iOS's strong-password autofill taking over the field, so we opt out of autofill
- * entirely (`textContentType:'none'` + `autoComplete:'off'`). Using 'none' (rather
- * than the 'oneTimeCode' hack) also avoids iOS offering the just-received reset SMS
- * code as a suggestion inside the password field. Spread onto every secure input.
+ * Shared props for masked password inputs.
+ *
+ * iOS: opts OUT of autofill (`textContentType:'none'`) to fix the bug where iOS's
+ * strong-password autofill takes over a secureTextEntry field and clears its WHOLE value
+ * on backspace. 'none' (not the 'oneTimeCode' hack) also stops iOS offering the reset SMS
+ * code inside the password field. DO NOT change the iOS side — this is the wipe fix.
+ *
+ * Android: tagged as a REAL password field (`autoComplete:'password'`) instead of 'off'.
+ * With 'off' (→ importantForAutofill="no") Samsung Pass still offered the saved credential
+ * but filled the field with the MASKED bullets, not the real password → login failed with
+ * "invalid credentials" (verified on a Galaxy M14). `textContentType` is iOS-only so it
+ * doesn't affect Android, and the Android secure-font swap / value handling is unchanged.
  */
 export const securePasswordProps: Partial<TextInputProps> = {
   autoCapitalize: 'none',
   autoCorrect: false,
   spellCheck: false,
-  autoComplete: 'off',
+  // ⚠️ PLATFORM: Android = real credential field (working autofill); iOS stays opted out.
+  autoComplete: Platform.OS === 'android' ? 'password' : 'off',
   textContentType: 'none',
 };
 
@@ -359,13 +367,14 @@ export const OtpRow = ({
   );
 };
 
-/** Inline status row (danger / success / info). */
+/** Inline status row (danger / success / info). `message` is the server text and may
+ *  contain HTML — rendered via AuthRichText (plain string → plain <Text> fast path). */
 export const AlertRow = ({
   kind,
-  children,
+  message,
 }: {
   kind: 'danger' | 'success';
-  children: React.ReactNode;
+  message: string;
 }): JSX.Element => {
   const danger = kind === 'danger';
   return (
@@ -383,7 +392,7 @@ export const AlertRow = ({
       ) : (
         <Icon.check size={14} color={ST.success} />
       )}
-      <Text style={[styles.alertText, { color: danger ? ST.danger : T.ink }]}>{children}</Text>
+      <AuthRichText html={message} color={danger ? ST.danger : T.ink} style={styles.alertText} />
     </View>
   );
 };
@@ -400,11 +409,12 @@ export const AlertRow = ({
 export const ShakeBanner = ({
   nonce,
   kind,
-  children,
+  message,
 }: {
   nonce: number;
   kind: 'lock' | 'error';
-  children: React.ReactNode;
+  /** Server text, possibly with an inline timer / HTML — rendered via AuthRichText. */
+  message: string;
 }): JSX.Element => {
   const tx = useRef(new Animated.Value(0)).current;
   const flash = useRef(new Animated.Value(0)).current;
@@ -458,7 +468,7 @@ export const ShakeBanner = ({
       ) : (
         <Icon.bell size={14} color={ST.danger} style={{ marginTop: 1 }} />
       )}
-      <Text style={[styles.alertText, { color: lock ? T.ink : ST.danger }]}>{children}</Text>
+      <AuthRichText html={message} color={lock ? T.ink : ST.danger} style={styles.alertText} />
     </Animated.View>
   );
 };

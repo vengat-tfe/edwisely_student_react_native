@@ -247,7 +247,12 @@ in `RootNavigator` (`useRealtimeLifecycle`) off "authenticated + foreground" —
 - **Apply-then-reconcile:** in `onEvent`, apply the payload directly (nudge); only on a
   `version`/`epoch` gap does the seam call `onGap` → do a **silent** `invalidateQueries` (REST is
   truth; cache-first keeps the UI stable). The seam already dedupes on `event_id`.
-- **`casestudy` stays on `socket.io-client`** (different backend) — only `centrifuge` is banned.
+- **`casestudy` is now on this seam too** (migrated 2026-08). Its old private `socket.io` client
+  talked to `app_socket.py` at `/app-socket/socket.io`; that stack was DELETED backend-side and
+  404s on production, so case-study realtime had silently been dead. It now uses
+  `useRealtimeSubscription({ featureId: 34, scope: 'group', activityId: groupId })`. **Both**
+  `centrifuge` and `socket.io-client` are ESLint-banned inside `src/modules`. Still outstanding:
+  native presence (the "in the room" green dots are hard-coded on) — see `REALTIME.md`.
 - Missing a client method? EXTEND the seam (`types.ts` interface → `client.ts`), don't reach around it.
 - Pure-JS dep (no native) → JS-only change, no rebuild. Full contract + usage: **`REALTIME.md`**.
 

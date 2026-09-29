@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Drop Shadow Stack -->
+    <item
+        android:left="3dp"
+        android:top="3dp">
+        <shape>
+            <padding
+                android:bottom="3dp"
+                android:left="0dp"
+                android:right="3dp"
+                android:top="0dp" />
+
+            <solid android:color="#F4F6F8" />
+            <corners android:radius="15dp" />
+        </shape>
+    </item>
+
+    <!-- Background -->
+    <item>
+        <shape>
+            <solid android:color="#FFFFFF" />
+            <stroke
+                android:width=".5dp"
+                android:color="#F4F6F8" />
+
+            <padding
+                android:bottom="5dp"
+                android:left="5dp"
+                android:right="5dp"
+                android:top="5dp" />
+            <corners android:radius="15dp" />
+        </shape>
+    </item>
+
+</layer-list>

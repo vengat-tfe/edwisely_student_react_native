@@ -95,55 +95,84 @@ export interface GoCodeQuestionDetails {
   last_submitted_language_id: number | null;
 }
 
-// ── submitGoCodeQuestion ────────────────────────────────────────────
+// ── submitGoCodeQuestion / judge0 submitCode ────────────────────────
 export interface SubmitGoCodeBody {
   time_spent: number;
   source: string;
   submission_type: SubmissionTypeValue;
-  /** = se_language_id (e.g. 116), NOT platform language_id. */
+  /** = se_language_id (e.g. 116), NOT platform language_id. Judge0 maps it to its own slug. */
   compiler_id: number;
   input_data: string;
-  sphere_engine_problem_id: number;
   question_id: number;
-  assignment_type_id: number;
-  /** = se_language_id (the naming trap). */
-  language_id: number;
   category_level_id: number;
+  /** Sphere Engine path only — judge0's submitCode takes neither of these (handoff §2). */
+  sphere_engine_problem_id: number;
+  assignment_type_id: number;
+  /** = se_language_id (the naming trap). Sphere Engine path only. */
+  language_id: number;
 }
+
+/** `POST /goCode/judge0/submitCode` → 202. The result arrives later on the ticket channel. */
+export interface Judge0Ticket {
+  ticketId: string;
+  executing: boolean;
+}
+
+/**
+ * Judge0 execution is ASYNC, but its result payload keeps the Sphere Engine field names and
+ * status scale (handoff §4), so `RunResult`/`SubmitResult` describe BOTH engines. Judge0
+ * only relaxes them: `time_taken`/`memory`/`output` come back null when nothing executed
+ * (e.g. a compile error), and per-test-case timings are gone (handoff §5.2).
+ */
 export interface RunResult {
   submission_type: 1;
   status_code: number;
   status_name: string;
-  output: string;
+  output: string | null;
   error: string | null;
   cmpinfo: string | null;
-  time_taken: number;
-  memory: number;
+  /** Judge0: MILLISECONDS for the whole run (Sphere Engine reported seconds). */
+  time_taken: number | null;
+  /** Judge0: MEGABYTES for the whole run (Sphere Engine reported KB). */
+  memory: number | null;
+  /** Judge0 only — the run's handle. */
+  ticket_id?: string;
+  question_id?: number;
+  input?: string | null;
 }
 export interface TestResult {
   test_case_no: number;
-  status: string;
   status_code: number;
   score: number;
   passed: boolean;
-  time_taken: number;
-  memory: number;
+  /** Judge0 names the per-case verdict; Sphere Engine used `status`. */
+  status_name?: string;
+  status?: string;
+  error_message?: string | null;
+  /** Sphere Engine only — judge0 reports timings per submission, not per case (§5.2). */
+  time_taken?: number;
+  memory?: number;
 }
 export interface SubmitResult {
   submission_type: 2;
   status_code: number;
   status_name: string;
-  output: string;
+  output: string | null;
   error: string | null;
   cmpinfo: string | null;
-  time_taken: number;
-  memory: number;
+  time_taken: number | null;
+  memory: number | null;
   score: number;
   points_earned: number;
   test_results: TestResult[];
   all_tests_passed: boolean;
   completion_status: number;
   current_streak: number;
+  ticket_id?: string;
+  question_id?: number;
+  input?: string | null;
+  /** Judge0: this ticket had already been graded (a repeat of an identical submit). */
+  already_completed?: boolean;
 }
 export type SubmitResponse = RunResult | SubmitResult;
 
@@ -304,6 +333,7 @@ export interface HintTier {
 // ── Navigation ──────────────────────────────────────────────────────
 export type GoCodeStackParamList = {
   GoCodeHome: undefined;
+  GoCodeExplore: undefined;
   TrackDetail: {
     categoryLevelId: number;
     categoryName?: string;

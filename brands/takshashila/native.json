@@ -1,16 +1,17 @@
 {
-  "appName": "Takshashila Student",
+  "appName": "Takshashila.ai Student",
   "slug": "takshashila-student-v2",
   "scheme": "takshashilastudent",
   "ios": {
     "bundleIdentifier": "com.edwisely.takshashila.collegestudent",
     "buildNumber": "1",
-    "version": "1.0.0"
+    "version": "1.2",
+    "appStoreId": "6801897729"
   },
   "android": {
     "package": "takshashila.collegestudent.edwisely.com",
-    "versionCode": 1,
-    "version": "2.0"
+    "versionCode": 4,
+    "version": "2.2"
   },
   "assets": {
     "icon": "./assets/icon.png",

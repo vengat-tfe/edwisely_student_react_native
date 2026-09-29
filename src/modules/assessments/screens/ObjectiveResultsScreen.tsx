@@ -76,7 +76,7 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
     );
   }
 
-  const { result: A, computed: d, showAnswers }: ObjResultVM = resultsQ.data;
+  const { result: A, computed: d }: ObjResultVM = resultsQ.data;
 
   const reviewItems: ReviewItem[] = A.questions.map((q, i) => ({
     q: q.q,
@@ -462,7 +462,7 @@ export const ObjectiveResultsScreen = (): JSX.Element => {
         {tab === 'integrity' ? <IntegrityTab proctor={A.proctor} /> : null}
 
         {tab === 'review' ? (
-          showAnswers === 'with_answers' ? (
+          reviewItems.length > 0 ? (
             <ReviewTab items={reviewItems} tone={tone} />
           ) : (
             <View style={cardStyle}>

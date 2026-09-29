@@ -126,7 +126,7 @@ export const ADP: AdaptiveAssessment = {
   instructions: [
     'This is an adaptive test: the difficulty of each question adjusts to your performance.',
     'The total time is fixed at 20 minutes, but the number of questions is not predetermined — they keep coming until time runs out.',
-    'You cannot go back to a previous question. Submit each question to receive the next one.',
+    'Use Previous and Next to move between questions; you can review and change an earlier answer before you submit.',
     'There is no negative marking. Answer every question to the best of your ability.',
     'The test is monitored. Leaving the app or losing network is flagged.',
   ],

@@ -17,7 +17,13 @@ import { useQuestionDetails, useSubmitQuestion } from '../hooks/useGoCode';
 import { selectGoCodeState, selectRunResult } from '../store/slice';
 import { FONTS, ST, T, TONE } from '../theme';
 import type { GoCodeStackParamList } from '../types';
-import { buildSubmitBody, resolveLanguage, verdictMeta } from '../utils';
+import {
+  buildSubmitBody,
+  formatMemory,
+  formatRuntime,
+  resolveLanguage,
+  verdictMeta,
+} from '../utils';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
 type Rt = RouteProp<GoCodeStackParamList, 'RunOutput'>;
@@ -68,8 +74,13 @@ export const RunOutputScreen = (): JSX.Element => {
   // submitted → first), so Submit here uses the SAME compiler_id as the Run that produced
   // this screen, instead of always falling back to languages[0] (C).
   const language = resolveLanguage(d, languageByQuestion[params.questionId]);
+  // GC_039 — drafts are per question AND per language, so read the one for the language this
+  // run was made in.
   const code =
-    draftByQuestion[params.questionId] ?? d?.last_submitted_source ?? language?.boiler_plate ?? '';
+    (language ? draftByQuestion[params.questionId]?.[language.se_language_id] : undefined) ??
+    d?.last_submitted_source ??
+    language?.boiler_plate ??
+    '';
   const startedAt = editorStartedAt[params.questionId];
   const timeSpent = (): number =>
     startedAt ? Math.max(0, Math.round((Date.now() - startedAt) / 1000)) : 0;
@@ -192,7 +203,7 @@ export const RunOutputScreen = (): JSX.Element => {
                 <Text style={[styles.verdict, { color: runMeta.fg }]}>{runMeta.label}</Text>
               </View>
               <Text style={styles.metrics}>
-                {result.time_taken}s · {result.memory}KB
+                {formatRuntime(result)} · {formatMemory(result)}
               </Text>
             </View>
 

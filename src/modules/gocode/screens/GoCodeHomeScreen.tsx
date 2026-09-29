@@ -6,12 +6,13 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
+import { useAppDispatch } from '@store/hooks';
 
 import { GoCodeHomeSkeleton } from '../skeletons';
 import {
   Bar,
-  Chip,
   HeroHeader,
+  OutlineButton,
   PrimaryButton,
   SecHead,
   StatusChip,
@@ -19,22 +20,46 @@ import {
 } from '../components';
 import { Icon } from '../Icons';
 import { langMeta } from '../constants';
-import { useCategories, useDashboard, useRecentActivities } from '../hooks/useGoCode';
-import { diffMeta, FONTS, ST, T, TONE, TONE2 } from '../theme';
-import type { GoCodeCategory, GoCodeStackParamList } from '../types';
-import { bestLevel, formatNumber, groupTracks, sumLevels } from '../utils';
+import { useDashboard, useRecentActivities } from '../hooks/useGoCode';
+import { setExplorePill } from '../store/slice';
+import { FONTS, ST, T, TONE, TONE2 } from '../theme';
+import type { CategoryTypeName, GoCodeCategory, GoCodeStackParamList } from '../types';
+import { bestLevel, formatNumber, groupTracks, sumLevels, timeAgoShort } from '../utils';
 import { ScrollView } from 'react-native';
 
 type Nav = NativeStackNavigationProp<GoCodeStackParamList>;
 
+/** Static "What you'll find" highlights on the first-time GoCode home (prototype spec). */
+const WHAT_YOULL_FIND: { icon: keyof typeof Icon; title: string; sub: string }[] = [
+  { icon: 'code', title: '45 languages', sub: 'Python, JS, Java, C++, Go, Rust + 39 more' },
+  { icon: 'layers', title: '500+ curated problems', sub: 'Easy → Hard, adaptive difficulty' },
+  { icon: 'briefcase', title: 'Interview & company tracks', sub: 'FAANG, Startup, System Design' },
+  { icon: 'bulb', title: 'Hints + solutions', sub: 'Tiered hints, walkthroughs, complexity' },
+];
+
+/** Recommended-track emoji by category type (the API carries no icon). */
+const RECIPE_EMOJI: Partial<Record<CategoryTypeName, string>> = {
+  company: '🏢',
+  interview: '🎯',
+  difficulty: '📊',
+  topic: '🧩',
+  language: '💻',
+};
+
 export const GoCodeHomeScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
+  const dispatch = useAppDispatch();
   const dashboard = useDashboard();
   // Resume card + Recent activity list (GC_006/GC_026).
   const recent = useRecentActivities();
-  // By-difficulty section on the landing (GC_010) — replaces "Browse all tracks".
-  const categories = useCategories();
+  // "Browse all tracks" → Explore "All"; language "See all" → Explore "Language".
+  // Always set the pill so a previously-selected tab doesn't persist and land
+  // "Browse all tracks" on the wrong list (#4).
+  const goExplore = (pill: 'all' | 'language' = 'all'): void => {
+    dispatch(setExplorePill(pill));
+    navigation.navigate('GoCodeExplore');
+  };
 
   if (dashboard.isLoading) {
     // Initial fetch — keep the hero chrome and show a screen-shaped skeleton
@@ -60,6 +85,8 @@ export const GoCodeHomeScreen = (): JSX.Element => {
   // completed. Pick the most recent not-yet-completed activity (null → hide the card).
   const resumeActivity = activities.find((a) => !a.marked_completed) ?? null;
   const currentlyLearning = groupTracks(dashboard.data?.currently_learning ?? []);
+  const languageStarters = groupTracks(dashboard.data?.language_tracks ?? []);
+  const recommended = dashboard.data?.recommended_tracks ?? [];
   const firstTime = !stats || (stats.solved === 0 && currentlyLearning.length === 0);
 
   const goTrack = (cat: GoCodeCategory, lockLanguage = false): void => {
@@ -149,7 +176,8 @@ export const GoCodeHomeScreen = (): JSX.Element => {
                         {solved} OF {total} SOLVED
                       </Text>
                     </View>
-                    <StatusChip solved={solved} total={total} />
+                    {/* ISS_015 — no "In progress" status pill on the Currently-learning cards,
+                        matching the web (the progress bar + "n OF n SOLVED" already convey state). */}
                     <Icon.chevronRight size={16} color={T.mutedSoft} />
                   </View>
                   <Bar
@@ -167,53 +195,8 @@ export const GoCodeHomeScreen = (): JSX.Element => {
     );
   };
 
-  // GC_010/GC_030 — the difficulty levels (Beginner/Intermediate/Advanced) from
-  // getGoCodeCategories, shown on the landing so students pick a level directly (and the
-  // old topic-tile misrouting to Beginner goes away with the removed Browse section).
-  const diffGroup = categories.data?.find((g) => g.category_type_name === 'difficulty');
-  const diffRows = (diffGroup?.categories ?? []).flatMap((cat) =>
-    cat.levels.map((lvl) => ({ cat, lvl })),
-  );
-
-  const difficultySection =
-    diffRows.length > 0 ? (
-      <View>
-        <SecHead label="By difficulty level" />
-        <View style={{ gap: 10 }}>
-          {diffRows.map(({ cat, lvl }) => {
-            const m = diffMeta(lvl.level_name ?? '');
-            const pct = lvl.total_questions
-              ? (lvl.solved_questions / lvl.total_questions) * 100
-              : 0;
-            return (
-              <Touchable
-                key={lvl.category_level_id}
-                accessibilityLabel={lvl.level_name ?? cat.category_name}
-                onPress={() =>
-                  navigation.navigate('TrackDetail', {
-                    categoryLevelId: lvl.category_level_id,
-                    categoryName: cat.category_name,
-                    levelName: lvl.level_name ?? undefined,
-                  })
-                }
-                style={cardStyle}
-              >
-                <View style={styles.diffHeadRow}>
-                  <Text style={styles.diffTitle}>{lvl.level_name ?? cat.category_name}</Text>
-                  <Chip bg={m.bg} color={m.fg} mono>
-                    {lvl.solved_questions}/{lvl.total_questions}
-                  </Chip>
-                </View>
-                {(lvl.topics ?? []).length ? (
-                  <Text style={styles.diffSub}>{(lvl.topics ?? []).join(' · ')}</Text>
-                ) : null}
-                <Bar value={pct} color={m.fg} height={6} style={{ marginTop: 10 }} />
-              </Touchable>
-            );
-          })}
-        </View>
-      </View>
-    ) : null;
+  // Prototype: By-difficulty / By-language live only on the Explore screen (reached via
+  // "Browse all tracks"), NOT on the Home — so no difficulty/language sections are built here.
 
   // GC_006/GC_026 — "Recent activity" (last few sessions). Tapping a row opens that
   // question's detail (Description) page.
@@ -256,8 +239,16 @@ export const GoCodeHomeScreen = (): JSX.Element => {
                   {[a.category_name, a.level_name].filter(Boolean).join(' · ')}
                 </Text>
               </View>
-              {a.score > 0 ? <Text style={styles.recentScore}>+{a.score}</Text> : null}
-              <Text style={styles.recentWhen}>{a.time_ago}</Text>
+              {/* ISS_004 — the score (+N) shows only for COMPLETED activities, matching the
+                  web: an in-progress row (▶, not yet solved) has earned no points, so a score
+                  there is misleading. Gated on marked_completed, same signal the row icon uses. */}
+              {a.marked_completed && a.score > 0 ? (
+                <Text style={styles.recentScore}>+{a.score}</Text>
+              ) : null}
+              {/* BUG_011 — compute the relative time on the client from the absolute timestamp
+                  so iOS and Android always agree (the server's pre-formatted time_ago could
+                  differ between two loads a moment apart). */}
+              <Text style={styles.recentWhen}>{timeAgoShort(a.last_submitted_at)}</Text>
               <Icon.chevronRight size={14} color={T.mutedSoft} />
             </Touchable>
           ))}
@@ -273,7 +264,7 @@ export const GoCodeHomeScreen = (): JSX.Element => {
           eyebrow="Welcome to GoCode"
           title={'Let’s write your '}
           titleAccent="first line."
-          sub="Pick a starter track to begin."
+          sub="Pick a starter track to begin, or let AI generate one tuned to your goals."
           onBack={() => navigation.getParent()?.goBack()}
         />
       ) : (
@@ -297,10 +288,87 @@ export const GoCodeHomeScreen = (): JSX.Element => {
       >
         {firstTime ? (
           <>
-            {/* "Recommended for you" (redundant with the difficulty levels) and the empty
-                "Start with a language" section were removed — the by-difficulty list is the
-                only first-time content. */}
-            {difficultySection}
+            {recommended.length > 0 ? (
+              <View>
+                <SecHead label="Recommended for you" />
+                <View style={styles.recipeRow}>
+                  {recommended.slice(0, 3).map((r, i) => {
+                    const tone = i % 2 === 0 ? TONE : TONE2;
+                    return (
+                      <Touchable
+                        key={r.category_level_id}
+                        accessibilityLabel={r.category_name}
+                        onPress={() =>
+                          navigation.navigate('TrackDetail', {
+                            categoryLevelId: r.category_level_id,
+                            categoryName: r.category_name,
+                            levelName: r.level_name ?? undefined,
+                          })
+                        }
+                        style={[cardStyle, styles.recipe]}
+                      >
+                        <View style={[styles.recipeIcon, { backgroundColor: tone.soft }]}>
+                          <Text style={styles.recipeEmoji}>
+                            {RECIPE_EMOJI[r.category_type_name] ?? '🧩'}
+                          </Text>
+                        </View>
+                        <View>
+                          {/* Level name (bold) over the category (regular) — e.g.
+                              "Beginner" / "Difficulty". Falls back to the category name
+                              alone when a track has no level. */}
+                          <Text style={styles.recipeName}>{r.level_name ?? r.category_name}</Text>
+                          {r.level_name ? (
+                            <Text style={styles.recipeSub}>{r.category_name}</Text>
+                          ) : null}
+                        </View>
+                        <Text style={styles.recipeMeta}>{r.total_questions} PROBLEMS</Text>
+                      </Touchable>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
+
+            {/* Only when language_tracks has entries — otherwise the whole "Start with a
+                language" section (incl. "See all") is hidden rather than showing "No tracks yet". */}
+            {languageStarters.length > 0
+              ? languageSection(
+                  'Start with a language',
+                  'starter',
+                  languageStarters,
+                  undefined,
+                  () => goExplore('language'),
+                )
+              : null}
+
+            {/* Always-visible entry into the full Explore browse screen (restored). */}
+            <OutlineButton
+              label="Browse all tracks"
+              leftIcon="search"
+              onPress={() => goExplore()}
+              height={46}
+            />
+
+            {/* Prototype first-time "What you'll find" — static platform highlights. */}
+            <View>
+              <SecHead label="What you'll find" />
+              <View style={{ gap: 4 }}>
+                {WHAT_YOULL_FIND.map((f) => {
+                  const FI = Icon[f.icon];
+                  return (
+                    <View key={f.title} style={styles.findRow}>
+                      <View style={styles.findIcon}>
+                        <FI size={15} color={T.muted} />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.findTitle}>{f.title}</Text>
+                        <Text style={styles.findSub}>{f.sub}</Text>
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
           </>
         ) : (
           <>
@@ -359,7 +427,8 @@ export const GoCodeHomeScreen = (): JSX.Element => {
                       {[
                         resumeActivity.category_name,
                         resumeActivity.level_name,
-                        resumeActivity.time_ago,
+                        // BUG_011 — client-computed relative time (see recent list below).
+                        timeAgoShort(resumeActivity.last_submitted_at),
                       ]
                         .filter(Boolean)
                         .join(' · ')}
@@ -368,11 +437,13 @@ export const GoCodeHomeScreen = (): JSX.Element => {
                   <PrimaryButton
                     label="Resume"
                     onPress={() =>
-                      navigation.navigate('ProblemDetail', {
+                      // ISS_006 — Resume jumps STRAIGHT into the editor (the coding part),
+                      // skipping ProblemDetail and its "Start coding" / "best on a larger
+                      // screen" popup. Deliberately NOT `fresh`: the editor restores the draft
+                      // (or last submission) so the student picks up exactly where they left off.
+                      navigation.navigate('Editor', {
                         categoryLevelId: resumeActivity.category_level_id,
                         questionId: resumeActivity.question_id,
-                        categoryName: resumeActivity.category_name,
-                        levelName: resumeActivity.level_name ?? undefined,
                       })
                     }
                     height={32}
@@ -382,10 +453,19 @@ export const GoCodeHomeScreen = (): JSX.Element => {
               </View>
             ) : null}
 
-            {languageSection('Currently learning', 'learning', currentlyLearning, 3)}
+            {currentlyLearning.length > 0
+              ? languageSection('Currently learning', 'learning', currentlyLearning, 3)
+              : null}
 
-            {/* GC_010 — difficulty section replaces "Browse all tracks". */}
-            {difficultySection}
+            {/* Prototype entry into the full Explore browse screen (By difficulty / By
+                language / By topic all live there, not on the Home). */}
+            <OutlineButton
+              label="Browse all tracks"
+              leftIcon="search"
+              rightIcon="chevronRight"
+              onPress={() => goExplore()}
+              height={46}
+            />
 
             {/* GC_006/GC_026 — recent sessions at the bottom. */}
             {recentSection}
@@ -423,6 +503,31 @@ const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: T.bg },
   emptyLine: { fontSize: 13, color: T.muted, paddingVertical: 8 },
   seeAllText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: TONE.solid },
+  findRow: { flexDirection: 'row', gap: 12, alignItems: 'center', paddingVertical: 10 },
+  findIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    backgroundColor: T.surfaceAlt,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  findTitle: { fontSize: 14, fontFamily: FONTS.sansBold, color: T.ink },
+  findSub: { fontSize: 12, color: T.muted, marginTop: 1 },
+  recipeRow: { flexDirection: 'row', gap: 9 },
+  recipe: { flex: 1, padding: 12, gap: 10 },
+  recipeIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  recipeEmoji: { fontSize: 18 },
+  recipeName: { fontSize: 13, fontFamily: FONTS.sansBold, color: T.ink, lineHeight: 17 },
+  recipeSub: { fontSize: 11, color: T.muted, marginTop: 1 },
+  recipeMeta: { fontSize: 9.5, fontFamily: FONTS.mono, color: T.mutedSoft, marginTop: 3 },
   langRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   langEmojiBox: {
     width: 38,

@@ -3,9 +3,23 @@
 
 export type UserNameType = 'roll_number' | 'mobile_number' | 'email';
 
+/** Machine-readable outcome the backend puts on `data.state` — the message-agnostic
+ *  discriminator every handler should branch on (the human `message` is for display
+ *  only). `blocked`/`locked` → hard lock; `rate_limited` → short OTP cooldown; both
+ *  also carry `retry_after`, so `state` is the ONLY reliable way to tell them apart. */
+export type AuthResponseState =
+  | 'success'
+  | 'error'
+  | 'blocked'
+  | 'locked'
+  | 'rate_limited'
+  | string;
+
 /** Loose union of every `data` field the auth endpoints can return. */
 export interface AuthData {
   next?: 'dashboard' | 'password_setup' | 'otp_verification' | 'otp_verify' | 'login' | string;
+  /** Outcome discriminator — see AuthResponseState. Present on lock/cooldown/success/error. */
+  state?: AuthResponseState;
   token?: string;
   csrf_token?: string;
   user_id?: number;
@@ -13,8 +27,9 @@ export interface AuthData {
   roll_number?: string;
   allowed?: number; // 1 = retries remain, 0 = locked
   password_incorrect_attempts?: number;
-  blocked_time?: string; // IST "YYYY-MM-DD HH:mm:ss" unlock time
-  retry_after?: number; // sendOtp rate-limit (HTTP 200, body status_code 422): seconds to wait
+  blocked_time?: string; // IST "YYYY-MM-DD HH:mm:ss" unlock time (lock only)
+  last_password_incorrect?: string; // IST timestamp of the last wrong attempt (lock only)
+  retry_after?: number; // seconds to wait — present on BOTH rate_limited and blocked
   otp_valid?: boolean;
   access_token?: string; // /auth/v2/refresh
   refresh_token_renewed?: boolean;
@@ -95,6 +110,11 @@ export interface ProfileData {
   batch?: string; // e.g. "2023-2027"
   college?: string; // college.college_short_name, e.g. "SNIST"
   college_full?: string; // college.college_full_name
+  /** college.id — the student's NUMERIC college id. Not the same as `LoginMeta.collegeId`,
+   *  which holds the brand's FIRST configured college and is only used to scope the login
+   *  request. Use this wherever the student's actual college identifies data (e.g. course
+   *  registration keys its Firestore documents on it). */
+  college_id?: number;
   attendance_percentage?: number;
   total_points?: number;
 }

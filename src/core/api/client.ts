@@ -235,7 +235,7 @@ apiClient.interceptors.response.use(
         if (!bestEffort) onUnauthorized?.();
         throw apiErrorFromStatus(401, serverMessage);
       }
-      throw apiErrorFromStatus(status, serverMessage);
+      throw apiErrorFromStatus(status, serverMessage, response.data);
     }
     // Success (real 200): log a concise one-line trace only — the response BODY is
     // printed only for non-200 (in-body errors above, transport errors below).

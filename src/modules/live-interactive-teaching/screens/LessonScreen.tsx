@@ -10,10 +10,11 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Loader, Touchable } from '@core/components';
-import { useKeepScreenAwake } from '@core/hooks';
+import { useKeepScreenAwake, useNetwork } from '@core/hooks';
 import { ensureOnline, showConfirm } from '@core/utils';
 
 import {
+  ClockErrorBlock,
   GradientFill,
   LiveProgressBar,
   PageHeader,
@@ -26,11 +27,11 @@ import {
 import type { TabDef } from '../components';
 import { useLiveAssessment } from '../hooks/useLiveAssessment';
 import { Icon } from '../Icons';
-import { ImageViewer, isRichContent, RichText } from '../RichContent';
+import { ImageViewer, InlineImage, isRichContent, RichText } from '../RichContent';
 import { liveApi } from '../services/liveAssessmentApi';
 import type { LiveOption, LiveResultData, LiveResultQuestion } from '../services/liveTypes';
 import type { Tone } from '../theme';
-import { FONTS, ORANGE, ST, T, TEAL } from '../theme';
+import { FONTS, ST, T, TEAL } from '../theme';
 import type { LiveInteractiveTeachingStackParamList } from '../types';
 
 type Nav = NativeStackNavigationProp<LiveInteractiveTeachingStackParamList>;
@@ -45,15 +46,19 @@ const AnsweredWaiting = ({
   revealMode,
   neverGraded,
   autoPaced,
+  autoSubmitted,
   remainingSec,
   pauseLeft,
+  isLast,
   tone,
 }: {
   revealMode: boolean;
   neverGraded: boolean;
   autoPaced: boolean;
+  autoSubmitted: boolean;
   remainingSec: number | null;
   pauseLeft: number | null;
+  isLast: boolean;
   tone: typeof TEAL;
 }): JSX.Element => {
   // Three grading methods → three messages: per-question reveal (auto_result 1), reveal-at-end
@@ -70,38 +75,108 @@ const AnsweredWaiting = ({
       ? "Time's up for this question"
       : 'Hang tight — the class is still answering'
     : neverGraded
-      ? 'Answer locked in'
+      ? 'Results are hidden for this one'
       : 'Scores revealed at the end';
   const sub = revealMode
     ? timerEnded
       ? 'The correct answer appears once your faculty shares it.'
       : 'The correct answer appears when the timer ends, so nobody sees it early.'
     : neverGraded
-      ? "You're all set for this question."
+      ? 'Your faculty will share the responses with the class. Your answer was still counted.'
       : 'Your faculty is showing all answers and your score on the results page once the class finishes.';
   return (
     <View style={{ marginTop: 16 }}>
       <View style={styles.lockedChip}>
         <Icon.check size={14} color={ST.success} />
-        <Text style={styles.lockedChipText}>Answer locked in</Text>
+        {/* S_LI_002: make it explicit when the timer locked the answer in, vs a manual Submit. */}
+        <Text style={styles.lockedChipText}>
+          {autoSubmitted ? 'Answer submitted automatically' : 'Answer locked in'}
+        </Text>
       </View>
       <View style={styles.waitCard}>
         <View style={styles.waitCardIcon}>
-          <Icon.clock size={18} color={T.mutedSoft} />
+          {/* Results-hidden state → a shield (privacy), matching web; otherwise the timer clock. */}
+          {neverGraded ? (
+            <Icon.shield size={18} color={T.mutedSoft} />
+          ) : (
+            <Icon.clock size={18} color={T.mutedSoft} />
+          )}
         </View>
         <Text style={styles.waitCardHead}>{head}</Text>
-        <Text style={styles.waitCardSub}>{sub}</Text>
+        <Text style={styles.waitCardSub}>
+          {autoSubmitted ? 'Your selected answer was submitted when the timer ended. ' : ''}
+          {sub}
+        </Text>
       </View>
       <View style={styles.waitFooter}>
         <PulseDot size={7} color={tone.solid} />
         <Text style={styles.waitFooterText}>
           {remainingSec != null && remainingSec > 0
             ? `Question closes in ${mmss(remainingSec)}${paceTail}`
+            : // S_LI_007 / S_LI_009: on the LAST question the faculty ends (not advances) next, so
+              // never show a "Next question" countdown or "waiting to continue" — match web's "Wrapping up".
+              isLast
+              ? 'Wrapping up…'
+              : pauseLeft != null && pauseLeft > 0
+                ? `Next question in ${mmss(pauseLeft)}${paceTail}`
+                : autoPaced
+                  ? 'Question closed · loading the next question…'
+                  : 'Question closed · waiting for your faculty to continue…'}
+        </Text>
+      </View>
+    </View>
+  );
+};
+
+/* ── Timed out with NO answer submitted — the "Time's up" locked state. Web (and the prototype's
+   `closed` state) NEVER leaves the answerable options on screen once the timer ends; it shows this
+   status instead. So a student whose timer ran out — or who joined after the question already
+   expired (LI-MOB-004) — sees "Time's up", not a dead, un-submittable option list. ── */
+const TimedOutWaiting = ({
+  revealMode,
+  neverGraded,
+  autoPaced,
+  pauseLeft,
+  isLast,
+  tone,
+}: {
+  revealMode: boolean;
+  neverGraded: boolean;
+  autoPaced: boolean;
+  pauseLeft: number | null;
+  isLast: boolean;
+  tone: typeof TEAL;
+}): JSX.Element => {
+  const sub = revealMode
+    ? 'The correct answer appears once your faculty shares it.'
+    : neverGraded
+      ? "You're all set for this question."
+      : 'Your score appears on the results page once the class finishes.';
+  return (
+    <View style={{ marginTop: 16 }}>
+      <View style={[styles.revealChip, { backgroundColor: T.surfaceAlt, marginTop: 0 }]}>
+        <Icon.x size={14} color={T.mutedSoft} />
+        <Text style={[styles.revealChipText, { color: T.mutedSoft }]}>
+          Time’s up — no answer submitted
+        </Text>
+      </View>
+      <View style={styles.waitCard}>
+        <View style={styles.waitCardIcon}>
+          <Icon.clock size={18} color={T.mutedSoft} />
+        </View>
+        <Text style={styles.waitCardHead}>Time’s up for this question</Text>
+        <Text style={styles.waitCardSub}>{sub}</Text>
+      </View>
+      <View style={styles.waitFooter}>
+        <PulseDot size={7} color={tone.solid} />
+        <Text style={styles.waitFooterText}>
+          {isLast
+            ? 'Wrapping up…'
             : pauseLeft != null && pauseLeft > 0
-              ? `Next question in ${mmss(pauseLeft)}${paceTail}`
+              ? `Next question in ${mmss(pauseLeft)}`
               : autoPaced
-                ? 'Question closed · loading the next question…'
-                : 'Question closed · waiting for your faculty to continue…'}
+                ? 'Loading the next question…'
+                : 'Waiting for your faculty to continue…'}
         </Text>
       </View>
     </View>
@@ -162,17 +237,17 @@ const OptionRow = ({
       </View>
       <View style={{ flex: 1 }}>
         {isRichContent(name) ? (
-          <RichText value={name} fontSize={13.5} />
-        ) : (
+          <RichText value={name} fontSize={13.5} onImagePress={onImage} />
+        ) : name ? (
           <Text style={styles.optText}>{name}</Text>
-        )}
+        ) : null}
+        {/* Option image shown inline (LIT-S-009), tap to zoom — not a "View image" text link. */}
         {opt.option_image ? (
-          <Touchable
-            accessibilityLabel="View option image"
+          <InlineImage
+            uri={opt.option_image}
+            height={130}
             onPress={() => onImage(opt.option_image!)}
-          >
-            <Text style={styles.imgLink}>View image</Text>
-          </Touchable>
+          />
         ) : null}
       </View>
     </Touchable>
@@ -184,7 +259,15 @@ const OptionRow = ({
    topic/Bloom badges, explanation box and points are omitted — getLiveAssessmentResult returns
    none of those. ── */
 const plain = (s: string | undefined): string => (s ?? '').replace(/<[^>]+>/g, '').trim();
-const ReviewCard = ({ q, index }: { q: LiveResultQuestion; index: number }): JSX.Element => {
+const ReviewCard = ({
+  q,
+  index,
+  onImagePress,
+}: {
+  q: LiveResultQuestion;
+  index: number;
+  onImagePress: (uri: string) => void;
+}): JSX.Element => {
   const answered = q.selected_option_id != null && q.selected_option_id !== 0;
   const ok = q.answer_status === 1;
   // 3-way: correct (green ✓) · answered-wrong (red ✗) · not answered (grey dash — NOT red, since
@@ -195,6 +278,8 @@ const ReviewCard = ({ q, index }: { q: LiveResultQuestion; index: number }): JSX
     ? plain(q.options.find((o) => o.option_id === q.selected_option_id)?.name) || 'Your choice'
     : 'Not answered';
   const correctLabel = plain(q.options.find((o) => o.is_answer === 1)?.name);
+  const qText = q.question_name ?? '';
+  const hasQ = !!plain(qText);
   return (
     <View style={[styles.revCard, { borderLeftColor: accent }]}>
       <View style={styles.revHead}>
@@ -208,12 +293,24 @@ const ReviewCard = ({ q, index }: { q: LiveResultQuestion; index: number }): JSX
           )}
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
-          {isRichContent(q.question_name ?? '') ? (
-            <RichText value={`${index + 1}. ${q.question_name}`} fontSize={12.5} />
+          {/* LIT-S-011: keep the question number on the SAME line as the text — render it as a
+              leading inline sibling instead of prepending "N. " into the HTML string (which pushes
+              the number onto its own line when the body starts with a block element). LIT-S-010: if
+              the body is missing/empty, still show a stable "Question N" header so the card never
+              renders as bare options. */}
+          {hasQ ? (
+            <View style={styles.revQRow}>
+              <Text style={styles.revQNum}>{index + 1}.</Text>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                {isRichContent(qText) ? (
+                  <RichText value={qText} fontSize={12.5} onImagePress={onImagePress} />
+                ) : (
+                  <Text style={styles.revQ}>{qText}</Text>
+                )}
+              </View>
+            </View>
           ) : (
-            <Text style={styles.revQ}>
-              {index + 1}. {q.question_name}
-            </Text>
+            <Text style={styles.revQ}>Question {index + 1}</Text>
           )}
           <Text style={[styles.revAns, { color: accent }]}>
             Your answer: <Text style={styles.revAnsStrong}>{yourLabel}</Text>
@@ -247,7 +344,7 @@ const ReviewCard = ({ q, index }: { q: LiveResultQuestion; index: number }): JSX
                     <Text style={styles.revOptLetter}>{letter(oi)}.</Text>
                     <View style={{ flex: 1, minWidth: 0 }}>
                       {isRichContent(optName) ? (
-                        <RichText value={optName} fontSize={12} />
+                        <RichText value={optName} fontSize={12} onImagePress={onImagePress} />
                       ) : (
                         <Text style={styles.revOptText}>{optName}</Text>
                       )}
@@ -270,7 +367,15 @@ const ReviewCard = ({ q, index }: { q: LiveResultQuestion; index: number }): JSX
 
 /* ── REST results — score hero + Overview / Questions tabs (1:1 with the prototype layout,
    adapted to the data the getLiveAssessmentResult endpoint returns). ── */
-export const ResultsView = ({ data, tone }: { data: LiveResultData; tone: Tone }): JSX.Element => {
+export const ResultsView = ({
+  data,
+  tone,
+  onImagePress,
+}: {
+  data: LiveResultData;
+  tone: Tone;
+  onImagePress: (uri: string) => void;
+}): JSX.Element => {
   const s = data.student_data;
   const [tab, setTab] = useState('overview');
   const acc = Math.round(s.percentage_scored);
@@ -365,7 +470,7 @@ export const ResultsView = ({ data, tone }: { data: LiveResultData; tone: Tone }
         ) : questions.length ? (
           <View style={{ gap: 9 }}>
             {questions.map((qq, i) => (
-              <ReviewCard key={qq.question_id ?? i} q={qq} index={i} />
+              <ReviewCard key={qq.question_id ?? i} q={qq} index={i} onImagePress={onImagePress} />
             ))}
           </View>
         ) : (
@@ -383,6 +488,10 @@ export const LessonScreen = (): JSX.Element => {
   const { params } = useRoute<Rt>();
   const insets = useSafeAreaInsets();
   const tone = TEAL;
+  // Live network state (LIT-S-007 / LIT-M-S-05): while offline, block option selection AND disable
+  // Submit so the student is told up front — not only when they tap Submit. The @core request
+  // chokepoint still guards the actual write; this is the pre-emptive UI gate the QA asked for.
+  const { isConnected } = useNetwork();
 
   const live = useLiveAssessment({
     testId: params.testId,
@@ -396,6 +505,16 @@ export const LessonScreen = (): JSX.Element => {
   const [viewer, setViewer] = useState<string | null>(null);
   const [result, setResult] = useState<LiveResultData | null>(null);
   const [resultLoading, setResultLoading] = useState(false);
+
+  // Close any open full-screen image preview on ANY state change of the live question — the faculty
+  // moving to a NEW question, the answer being revealed, the timer running out, the answer being
+  // submitted, or the session ending — so the student never stays stuck on a stale image while the
+  // question underneath has moved on. `live.phase` covers getready/live/timeout/reveal/completed;
+  // isSubmitted covers the answered-while-live case phase doesn't distinguish. On the results screen
+  // these are all stable, so a results-image tap is never auto-dismissed.
+  useEffect(() => {
+    setViewer(null);
+  }, [live.question?.id, live.phase, live.isSubmitted]);
   const leavingRef = useRef(false); // set when WE navigate away (goHome) so beforeRemove allows it
   const confirmingRef = useRef(false); // a leave confirm is already open
 
@@ -476,8 +595,13 @@ export const LessonScreen = (): JSX.Element => {
     answered && live.options.find((o) => o.id === live.selectedId)?.is_answer === 1;
   // Reveal outcome: correct (green) · wrong (red) · not answered (grey — "No answer", not "Wrong Answer").
   const revealTone = !answered ? T.mutedSoft : answeredCorrect ? ST.success : ST.danger;
+  // LI-MOB-003: only say "Time's up" when the student's own timer actually ran out. If the question
+  // was closed with time still on the clock (the faculty moved on early, or it's untimed), "Time's
+  // up" is wrong — show just "No answer submitted".
   const revealLabel = !answered
-    ? 'Time’s up — no answer submitted'
+    ? live.timedOut
+      ? 'Time’s up — no answer submitted'
+      : 'No answer submitted'
     : answeredCorrect
       ? 'Correct'
       : 'Wrong Answer';
@@ -491,13 +615,16 @@ export const LessonScreen = (): JSX.Element => {
         <ScreenWash soft={tone.soft} />
         <PageHeader title="Results" subtitle={params.title} onBack={goHome} tone={tone} />
         {result ? (
-          <ResultsView data={result} tone={tone} />
+          <ResultsView data={result} tone={tone} onImagePress={setViewer} />
         ) : (
           <Loader label={resultLoading ? 'Loading your results…' : 'Test ended'} />
         )}
         <View style={[styles.footer, { paddingBottom: insets.bottom + 18 }]}>
           <PrimaryButton label="Back to home" tone={tone} onPress={goHome} height={46} />
         </View>
+        {/* #16: full-screen preview for a tapped result image (must be a root overlay, not inside a
+            card — the ImageViewer fills its parent). */}
+        {viewer ? <ImageViewer uri={viewer} onClose={() => setViewer(null)} /> : null}
       </View>
     );
   }
@@ -508,12 +635,15 @@ export const LessonScreen = (): JSX.Element => {
       <ScreenWash soft={tone.soft} />
       <PageHeader
         title={params.title}
-        subtitle="Live Assessment"
+        subtitle="Live Interactive Teaching"
         onBack={requestExit}
         tone={tone}
       />
 
-      {live.phase === 'getready' ? (
+      {live.clockError ? (
+        /* Device date moved to the PAST mid-assessment → block answering until it's fixed. */
+        <ClockErrorBlock onRetry={live.recheckClock} tone={tone} />
+      ) : live.phase === 'getready' ? (
         /* Get-ready lead-in before the question starts (faculty publishes ques_published_time ~10s
            ahead). Big countdown = ques_published_time − now; flips to the live question at 0. */
         <View style={styles.getReadyBox}>
@@ -538,18 +668,17 @@ export const LessonScreen = (): JSX.Element => {
           <ScrollView contentContainerStyle={styles.qBody} showsVerticalScrollIndicator={false}>
             <Text style={styles.qNum}>Question {live.currentIndex}</Text>
             {isRichContent(q.name ?? '') ? (
-              <RichText value={q.name ?? ''} fontSize={16} />
+              <RichText value={q.name ?? ''} fontSize={16} onImagePress={setViewer} />
             ) : (
               <Text style={styles.qText}>{q.name}</Text>
             )}
+            {/* Question image shown inline (LIT-S-009), tap to zoom — not a "View image" text link. */}
             {q.question_image ? (
-              <Touchable
-                accessibilityLabel="View question image"
+              <InlineImage
+                uri={q.question_image}
+                height={200}
                 onPress={() => setViewer(q.question_image!)}
-                style={styles.qImgBtn}
-              >
-                <Text style={styles.imgLink}>View question image</Text>
-              </Touchable>
+              />
             ) : null}
 
             {live.isReveal ? (
@@ -611,8 +740,21 @@ export const LessonScreen = (): JSX.Element => {
                 revealMode={live.revealMode}
                 neverGraded={live.neverGraded}
                 autoPaced={live.autoPaced}
+                autoSubmitted={live.autoSubmitted}
                 remainingSec={live.remainingSec}
                 pauseLeft={live.pauseLeft}
+                isLast={isLast}
+                tone={tone}
+              />
+            ) : live.phase === 'timeout' ? (
+              /* ── Timed out with NO answer — show the "Time's up" locked state, NOT the answerable
+                 options (web parity: options never linger past the timer). ── */
+              <TimedOutWaiting
+                revealMode={live.revealMode}
+                neverGraded={live.neverGraded}
+                autoPaced={live.autoPaced}
+                pauseLeft={live.pauseLeft}
+                isLast={isLast}
                 tone={tone}
               />
             ) : (
@@ -626,19 +768,15 @@ export const LessonScreen = (): JSX.Element => {
                       index={i}
                       selected={live.selectedId === opt.id}
                       reveal={false}
-                      disabled={live.phase === 'timeout'}
+                      disabled={!isConnected}
                       onPress={() => opt.id != null && live.select(opt.id)}
                       onImage={setViewer}
                     />
                   ))}
                 </View>
                 <Text style={styles.autoLockHint}>
-                  {live.phase === 'timeout'
-                    ? live.pauseLeft != null && live.pauseLeft > 0
-                      ? `Time’s up · next question in ${mmss(live.pauseLeft)}`
-                      : live.autoPaced
-                        ? 'Time’s up · loading the next question…'
-                        : 'Time’s up · waiting for your faculty to move on.'
+                  {!isConnected
+                    ? 'You’re offline — reconnect to select and submit your answer.'
                     : 'Locks automatically when the timer ends.'}
                 </Text>
               </>
@@ -650,9 +788,10 @@ export const LessonScreen = (): JSX.Element => {
               <PrimaryButton
                 label="Submit answer"
                 tone={tone}
-                disabled={!canSubmit}
-                // Block submission when offline (S-05): ensureOnline() shows the standard offline
-                // alert and returns false, so the answer is never locked in without connectivity.
+                // Disabled while offline (LIT-S-007) so the student sees the blocked state before
+                // tapping. ensureOnline() in onPress stays as a final guard (shows the standard
+                // offline alert) so the answer is never locked in without connectivity (LIT-M-S-05).
+                disabled={!canSubmit || !isConnected}
                 onPress={() => {
                   if (ensureOnline()) live.submit();
                 }}
@@ -691,8 +830,6 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   qText: { fontFamily: FONTS.sans, fontSize: 16, color: T.ink, lineHeight: 24 },
-  qImgBtn: { marginTop: 10 },
-  imgLink: { fontFamily: FONTS.sansSemibold, fontSize: 12, color: ORANGE.solid, marginTop: 6 },
   optRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -877,6 +1014,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   revQ: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: T.ink, lineHeight: 18 },
+  // Number + question body on one line (LIT-S-011).
+  revQRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 4 },
+  revQNum: { fontFamily: FONTS.sansSemibold, fontSize: 12.5, color: T.ink, lineHeight: 18 },
   revDash: { width: 9, height: 2, borderRadius: 1, backgroundColor: T.mutedSoft },
   revAns: { fontFamily: FONTS.sans, fontSize: 11.5, marginTop: 6, lineHeight: 16 },
   revAnsStrong: { fontFamily: FONTS.sansBold },

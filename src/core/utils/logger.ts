@@ -1,9 +1,11 @@
 /**
- * Central logger seam. No-op in production builds; routes to console in dev.
- * The ErrorBoundary and api error path call `logger.error`. Crashlytics tracks only
- * fatal crashes + ANRs (automatic) — non-fatal forwarding is intentionally off (see
- * `logger.error`); flip it back on via `firebase.crashlytics.recordError` if ever needed.
+ * Central logger seam. Console output is dev-only; `error`/`warn` ALSO forward to Datadog (a Log,
+ * plus a RUM error for `error` so the session is flagged errored). `info`/`debug` stay dev-console
+ * only. Crashlytics still tracks only fatal crashes + ANRs (automatic). The Datadog forward no-ops
+ * until a rebuilt binary contains the native SDK and never throws (the @core/datadog seam swallows).
  */
+import { datadog } from '@core/datadog';
+
 type LogArgs = readonly unknown[];
 
 const isDev = typeof __DEV__ !== 'undefined' ? __DEV__ : process.env.NODE_ENV !== 'production';
@@ -30,6 +32,10 @@ const formatBody = (value: unknown): string => {
   }
 };
 
+// Join a variadic log call into one message string for Datadog (strings as-is, objects pretty).
+const toMessage = (args: LogArgs): string =>
+  args.map((a) => (typeof a === 'string' ? a : formatBody(a))).join(' ');
+
 export const logger = {
   debug: (...args: LogArgs): void => {
     if (isDev) console.log('[debug]', ...args);
@@ -39,12 +45,20 @@ export const logger = {
   },
   warn: (...args: LogArgs): void => {
     if (isDev) console.warn('[warn]', ...args);
+    // Forward to Datadog Logs (dev/prod alike — no-op until the native SDK is in the binary).
+    datadog.logs.warn(toMessage(args));
   },
   error: (error: unknown, context?: Record<string, unknown>): void => {
     if (isDev) console.error('[error]', error, context ?? '');
-    // NOTE: non-fatal reporting is intentionally OFF for now — Crashlytics tracks only
-    // fatal crashes + ANRs (both automatic). The recordError wrapper stays available in
-    // @core/firebase if we later decide to report handled errors; we just don't call it.
+    // Forward to Datadog: a Log (searchable in Logs Explorer) AND a RUM error (flags the session
+    // as errored). Both no-op until the rebuilt binary contains the native SDK.
+    const message = error instanceof Error ? error.message : String(error);
+    datadog.logs.error(message, {
+      error_kind: error instanceof Error ? error.name : typeof error,
+      ...(error instanceof Error && error.stack ? { error_stack: error.stack } : {}),
+      ...(context ?? {}),
+    });
+    datadog.rum.addError(message, error, context);
   },
   /**
    * Dev-only API channel. `title` is the one-line headline (method + url + status);

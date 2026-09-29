@@ -21,14 +21,25 @@ export interface FeatureFlags {
    *  `attendance_enabled`) overrides this; this value is the fallback before/without the API.
    *  Resolve + read via `useFeature('attendance')`. */
   needAttendance: boolean;
+  /** Brand DEFAULT for course registration. Same contract as `needAttendance`: the
+   *  runtime API value (`should_display_course_registration`) overrides this, and this
+   *  is only the fallback before/without the API. Resolve + read via
+   *  `useFeature('courseRegistration')`.
+   *
+   *  NOTE the feature is iOS-only today (a UIKit port — see nativefeatures/README.md);
+   *  turning this on for a brand does not make it appear on Android. */
+  needCourseRegistration: boolean;
   /** Open module ids gate further flags as the product grows. */
   [flag: string]: boolean;
 }
 
 /** Per-brand login-screen display config (set when authoring a brand). */
 export interface LoginBranding {
-  /** Short app name shown UPPERCASE on the login header; its first letter fills
-   *  the logo box. NOT the native app name — purely the login display label. */
+  /** Brand display name driving all product / AI branding. A trailing ".ai"
+   *  (case-insensitive) opts the brand INTO AI branding (AI labels + a ".ai" logo,
+   *  e.g. 'Edwisely.ai'); a plain name (e.g. 'Rmk', 'SAIL') turns it off. This is
+   *  the single data toggle — derived strings live in @core/config/brandStrings.
+   *  NOT the native app name — purely the display label. */
   displayName: string;
   /** Domain shown after the static "Secure sign-in · " text (e.g. 'edwisely.com'). */
   domain: string;

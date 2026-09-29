@@ -14,6 +14,8 @@ import { ChatDialog } from '../components/ChatDialog';
 import { PageHeader, SecHead } from '../components';
 import { HELP_DOCS, HELP_FAQS } from '../data/help';
 import { useCreateTicket, useTicketsList } from '../hooks/useTickets';
+import { useGuideMedia } from '../hooks/useGuideMedia';
+import { mediaFor } from '../services/guideMedia';
 import { Icon } from '../Icons';
 import { RaiseTicketModal } from '../RaiseTicketModal';
 import { FONTS, PRIMARY, T, TONE, TONE2, type Tone } from '../theme';
@@ -36,6 +38,8 @@ export const HelpHomeScreen = (): JSX.Element => {
   const { tickets } = useTicketsList();
   const createTicket = useCreateTicket();
   const [q, setQ] = useState('');
+  // Walkthrough videos for this college — empty until (and unless) the S3 listing lands.
+  const media = useGuideMedia();
   const [openFaq, setOpenFaq] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   // Freshchat widget as a floating overlay popup (Faculty parity) — kept mounted so
@@ -165,14 +169,20 @@ export const HelpHomeScreen = (): JSX.Element => {
                   .filter((d) => d.cat === cat)
                   .map((d) => {
                     const DI = Icon[d.icon];
+                    // Openable with a written guide OR a walkthrough video.
+                    const soon = !d.guide && !mediaFor(media, d.title);
                     return (
                       <Touchable
                         key={d.title}
                         accessibilityLabel={d.title}
                         onPress={() =>
-                          d.guide
-                            ? navigation.navigate('HelpGuide', { guide: d.guide })
-                            : showToast(`${d.title} — coming soon`)
+                          soon
+                            ? showToast(`${d.title} — coming soon`)
+                            : navigation.navigate('HelpGuide', {
+                                guide: d.guide,
+                                title: d.title,
+                                desc: d.desc,
+                              })
                         }
                         style={styles.docRow}
                       >
@@ -185,12 +195,12 @@ export const HelpHomeScreen = (): JSX.Element => {
                             {d.desc}
                           </Text>
                         </View>
-                        {d.guide ? (
-                          <Icon.chevronRight size={15} color={T.muted} />
-                        ) : (
+                        {soon ? (
                           <View style={styles.soonBadge}>
                             <Text style={styles.soonText}>SOON</Text>
                           </View>
+                        ) : (
+                          <Icon.chevronRight size={15} color={T.muted} />
                         )}
                       </Touchable>
                     );

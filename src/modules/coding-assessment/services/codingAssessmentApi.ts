@@ -1,3 +1,5 @@
+import type { ViolationType } from 'react-native-exam-guard';
+
 import { api } from '@core/api';
 
 import type {
@@ -8,6 +10,7 @@ import type {
   Problem,
   ProblemResult,
   ProctoringConfig,
+  SubmissionRecord,
 } from '../types';
 
 // ─── Sphere Engine compiler IDs for endpoint 241fe65b ────────────────────────
@@ -30,6 +33,17 @@ export const JUDGE0_LANGUAGES: Record<Language, string> = {
 };
 
 const ALL_LANGUAGES: Language[] = ['JavaScript', 'Python', 'Java', 'C++', 'C'];
+
+/** JUDGE0_LANGUAGES inverted — getSubmissionHistory reports the compiler by that same lowercase
+ *  name (`"python"`, `"cpp"`), so this turns a stored submission back into our own label. */
+const LANGUAGE_BY_COMPILER_NAME: Record<string, Language> = Object.fromEntries(
+  (Object.entries(JUDGE0_LANGUAGES) as [Language, string][]).map(([lang, name]) => [name, lang]),
+);
+
+/** Undefined for a name we don't recognise — `SubmissionRecord.lang` is display-only and the
+ *  history row simply omits it, which beats mislabelling someone's submission. */
+const languageFromCompilerName = (name: string | undefined): Language | undefined =>
+  name ? LANGUAGE_BY_COMPILER_NAME[name.trim().toLowerCase()] : undefined;
 
 // getTestDetails' `allowed_language_ids` restricts a specific test to a subset of
 // compilers — filters ALL_LANGUAGES down to just those (in our canonical order),
@@ -71,6 +85,20 @@ interface TestDetailsData {
   // Sphere Engine compiler ids this specific test allows (see COMPILER_IDS below) —
   // absent/empty means no restriction, so every language stays available.
   allowed_language_ids?: number[];
+  /** The same allowed languages with the backend's own display names ("Python 3.x", "C").
+   *  Documented for completeness but deliberately NOT rendered — the names carry compiler
+   *  versions. `allowed_language_ids` → COMPILER_IDS → our own `Language` labels is the
+   *  single source for what a student sees (see languagesFromAllowedIds). */
+  allowed_languages?: { id: number; name: string }[];
+  attempts_used?: number;
+  max_attempts?: number;
+  /** Attempts left INCLUDING the one about to be started — so `1` means this is the last
+   *  one (see the last-attempt banner on the Instructions screen). */
+  attempts_remaining?: number;
+  /** Faculty reopened the assessment after the student had spent every attempt. Sent on the
+   *  403 refusal as `false`; a reopened test has simply been observed WITHOUT the field, which
+   *  is why the mapping below also infers it (see `reopened`). */
+  is_reopen?: boolean;
   proctoring_config?: {
     mode: string;
     disable_copy_paste: number | boolean;
@@ -80,7 +108,161 @@ interface TestDetailsData {
     tab_switch_threshold: number;
     webcam_snapshots: number | boolean;
   };
+  /** 0/false ⇒ this test isn't proctored at all, so nothing is reported (the catalog is still
+   *  sent). Absent on older responses — treated as enabled, since a proctored test that
+   *  predates the field must keep logging. */
+  proctoring_enabled?: number | boolean;
+  /** Canonical proctoring event catalog — `recordProctorAction`'s REQUIRED `proctor_event_id`
+   *  is resolved from this by `event_code` at RUNTIME. Never hardcode an id: the seed values
+   *  differ per environment (staging's `monitoringStarted` is 20 — production's need not be). */
+  proctoring_events?: { id: number; event_code: string; severity?: string; description?: string }[];
 }
+
+// ─── Proctoring event log (recordProctorAction) ──────────────────────────────
+// Same contract the web app uses: POST test_id + action + proctor_event_id, one call per
+// event. `action` is a free string server-side; `proctor_event_id` is what actually links the
+// row to the catalog, so the two must agree (see PROCTOR_* below, where each pairs its own code).
+
+/** The `proctoring_events` catalog codes. Identical union to the objective module's — it's the
+ *  same backend catalog, seeded per test, not a coding-specific list. */
+export type CodingProctorEventCode =
+  | 'fullscreenEntered'
+  | 'fullscreenExited'
+  | 'tabHidden'
+  | 'tabVisible'
+  | 'windowFocused'
+  | 'windowBlurred'
+  | 'navigationAttempted'
+  | 'copyAttempted'
+  | 'pasteAttempted'
+  | 'cutAttempted'
+  | 'rightClickAttempted'
+  | 'networkDisconnected'
+  | 'networkReconnected'
+  | 'sessionExpired'
+  | 'keyboardShortcutBlocked'
+  | 'screenCaptureAttempted'
+  | 'multiMonitorDetected'
+  | 'autoSubmitTriggered'
+  | 'warningIssued'
+  | 'monitoringStarted'
+  | 'windowResized'
+  /** MOBILE-ONLY (id 23; there is no id 22 in the observed catalog). Seeded for the app: the
+   *  student dropped the device lockdown mid-test. Named after iOS Guided Access, but it is
+   *  equally the code for Android's screen-pinning being switched off — the SDK raises one
+   *  KIOSK_DISABLED for both. */
+  | 'guidedAccessExited';
+
+/** `action` sent to recordProctorAction — the catalog code itself, matching what the web sends
+ *  (`action: "windowBlurred"`, `action: "monitoringStarted"`, …). */
+export type CodingProctorAction = CodingProctorEventCode;
+
+/** One reportable event: the `action` string plus the `event_code` its REQUIRED
+ *  proctor_event_id is resolved from (at runtime, via the details catalog). */
+export interface CodingProctorReport {
+  action: CodingProctorAction;
+  eventCode: CodingProctorEventCode;
+  /**
+   * `'once'` — a PERSISTENT device STATE, not a discrete action: no secure lock screen, a VPN
+   * up, developer options on, an external display plugged in. The SDK re-raises these on every
+   * poll for as long as the condition holds, so a time-window throttle doesn't collapse them —
+   * it just spaces the same fact out across the whole test (which is exactly what happened:
+   * `DEVICE_NOT_SECURE` logged itself again and again). Reported once per attempt instead; the
+   * condition either held or it didn't, and repeats tell faculty nothing new.
+   */
+  dedupe?: 'once';
+}
+
+const report = (code: CodingProctorEventCode): CodingProctorReport => ({
+  action: code,
+  eventCode: code,
+});
+
+/** A persistent-state variant of `report` — see CodingProctorReport.dedupe. */
+const stateReport = (code: CodingProctorEventCode): CodingProctorReport => ({
+  action: code,
+  eventCode: code,
+  dedupe: 'once',
+});
+
+/** The catalog has no code for the device-integrity family (VPN, USB debug, app cloner, AI
+ *  apps, overlays…), so they land as the generic `warningIssued` — the specific violation is
+ *  still visible in the log's `action`… which is why THIS one keeps its own action string.
+ *
+ *  All of them are polled device STATE, hence `dedupe: 'once'`. The reporter keys that on
+ *  action + event_code, so a VPN warning still can't be swallowed by an earlier USB-debug one
+ *  just because both are filed under `warningIssued`. */
+const warn = (action: string): CodingProctorReport => ({
+  action: action as CodingProctorAction,
+  eventCode: 'warningIssued',
+  dedupe: 'once',
+});
+
+/**
+ * exam-guard violation → recordProctorAction report, or `null` for events reported elsewhere.
+ *
+ * ⚠️ The APP_BACKGROUNDED family is deliberately `null`: the screen's own AppState listener
+ * owns `windowBlurred`/`windowFocused` because it can see BOTH edges (the SDK raises nothing on
+ * the way back), and reporting from both places would double-log every tab switch.
+ */
+export const VIOLATION_PROCTOR: Record<ViolationType, CodingProctorReport | null> = {
+  // ── left the exam — see the note above; AppState reports these as windowBlurred/Focused ──
+  APP_BACKGROUNDED: null,
+  HOME_BUTTON_PRESSED: null,
+  RECENT_APPS_PRESSED: null,
+  // Split screen doesn't background the app, so AppState never sees it — and shrinking the app
+  // to half the display IS the mobile `windowResized`.
+  SPLIT_SCREEN_DETECTED: report('windowResized'),
+  // ── navigation / capture / display ──
+  BACK_BUTTON_PRESSED: report('navigationAttempted'),
+  SCREENSHOT_TAKEN: report('screenCaptureAttempted'),
+  SCREEN_RECORD_STARTED: report('screenCaptureAttempted'),
+  SCREEN_MIRROR_DETECTED: report('screenCaptureAttempted'),
+  SCREEN_SHARING_DETECTED: report('screenCaptureAttempted'),
+  // Both are polled STATE (a display stays plugged in, Wi-Fi stays off) — once per attempt, or
+  // they repeat for as long as the condition lasts. There's no `networkReconnected` violation
+  // to pair the second one with, so the log records that it happened, not for how long.
+  EXTERNAL_DISPLAY_DETECTED: stateReport('multiMonitorDetected'),
+  WIFI_DISABLED_DURING_EXAM: stateReport('networkDisconnected'),
+  // Kiosk lockdown dropped mid-test (unpinned / Device Admin revoked / Guided Access ended).
+  // The catalog carries a code seeded specifically for this (id 23) — more precise than the
+  // `fullscreenExited` the web would use, and it tells faculty the lock was defeated rather
+  // than merely that the app lost focus.
+  KIOSK_DISABLED: report('guidedAccessExited'),
+  // ── device integrity / environment (no dedicated catalog code → warningIssued) ──
+  AI_CLIPBOARD_CONTENT: warn('AI_CLIPBOARD_CONTENT'),
+  SUSPICIOUS_APP_FOREGROUND: warn('SUSPICIOUS_APP_FOREGROUND'),
+  AI_APP_DETECTED: warn('AI_APP_DETECTED'),
+  AI_API_CALL_DETECTED: warn('AI_API_CALL_DETECTED'),
+  AI_ACCESSIBILITY_SERVICE: warn('AI_ACCESSIBILITY_SERVICE'),
+  USB_DEBUG_ENABLED: warn('USB_DEBUG_ENABLED'),
+  ADB_CONNECTION_DETECTED: warn('ADB_CONNECTION_DETECTED'),
+  DEVELOPER_OPTIONS_ENABLED: warn('DEVELOPER_OPTIONS_ENABLED'),
+  MULTI_TOUCH_SUSPICIOUS: warn('MULTI_TOUCH_SUSPICIOUS'),
+  DEVICE_NOT_SECURE: warn('DEVICE_NOT_SECURE'),
+  VOICE_ASSISTANT_TRIGGERED: warn('VOICE_ASSISTANT_TRIGGERED'),
+  PHONE_CALL_DETECTED: warn('PHONE_CALL_DETECTED'),
+  OVERLAY_APP_DETECTED: warn('OVERLAY_APP_DETECTED'),
+  VPN_DETECTED: warn('VPN_DETECTED'),
+  BLUETOOTH_DEVICE_CONNECTED: warn('BLUETOOTH_DEVICE_CONNECTED'),
+  PHYSICAL_KEYBOARD_DETECTED: warn('PHYSICAL_KEYBOARD_DETECTED'),
+  MOCK_LOCATION_DETECTED: warn('MOCK_LOCATION_DETECTED'),
+  APP_CLONER_DETECTED: warn('APP_CLONER_DETECTED'),
+  HOTSPOT_SHARING_DETECTED: warn('HOTSPOT_SHARING_DETECTED'),
+  EMULATOR_DETECTED: warn('EMULATOR_DETECTED'),
+  APP_INTEGRITY_COMPROMISED: warn('APP_INTEGRITY_COMPROMISED'),
+  VOIP_CALL_DETECTED: warn('VOIP_CALL_DETECTED'),
+};
+
+/** Lifecycle reports the screen fires itself (they are not SDK violations). The web fires the
+ *  same set: monitoringStarted on entering the test, the fullscreen pair around full-screen
+ *  mode, the window pair around focus, autoSubmitTriggered when the attempt ends itself. */
+export const PROCTOR_MONITORING_STARTED = report('monitoringStarted');
+export const PROCTOR_FULLSCREEN_ENTERED = report('fullscreenEntered');
+export const PROCTOR_FULLSCREEN_EXITED = report('fullscreenExited');
+export const PROCTOR_WINDOW_FOCUSED = report('windowFocused');
+export const PROCTOR_WINDOW_BLURRED = report('windowBlurred');
+export const PROCTOR_AUTO_SUBMIT = report('autoSubmitTriggered');
 
 function parseProctoringConfig(
   raw: TestDetailsData['proctoring_config'],
@@ -348,12 +530,17 @@ export const codingAssessmentApi = {
     ];
   },
 
-  // API 1 + API 2: load test metadata and problems in parallel
+  // API 1 ONLY — test metadata for the Instructions screen.
+  //
+  // ⚠️ Deliberately does NOT fetch getTestProblems (API 2). That endpoint OPENS the test
+  // server-side (it publishes `in_progress` and counts against the student's attempts), so
+  // pairing it with the details call meant merely LOOKING at the instructions burned an
+  // attempt. Problems are fetched once the student actually taps Start (see getTestProblems
+  // below, which seeds them into this same query's cache) — so `problems` is [] here.
   detail: async (id: string): Promise<CodingTest> => {
-    const [detailsEnv, problemsEnv] = await Promise.all([
-      api.get<ApiEnvelope<TestDetailsData>>(`/codingAssessment/getTestDetails?test_id=${id}`),
-      api.get<ApiEnvelope<ProblemsData>>(`/codingAssessment/getTestProblems?test_id=${id}`),
-    ]);
+    const detailsEnv = await api.get<ApiEnvelope<TestDetailsData>>(
+      `/codingAssessment/getTestDetails?test_id=${id}`,
+    );
 
     // When the student has already started, getTestDetails returns the full
     // TestDetailsData with already_started: true (data is never emptied). A response
@@ -370,18 +557,11 @@ export const codingAssessmentApi = {
       rawData?.message === 'Student has already started this test!';
     const details = rawData;
 
-    const problemsData = problemsEnv.data;
-    if (problemsData?.status && problemsData.status !== '200') {
-      throw new Error(problemsData.message ?? 'Failed to load problems');
-    }
-    const problems = problemsData?.problems ?? [];
-
     const languages = languagesFromAllowedIds(details?.allowed_language_ids);
     const proctoringConfig = parseProctoringConfig(details?.proctoring_config);
 
     const testId = details?.id != null ? String(details.id) : id;
     const durationMin = durationMinFromTimeLimit(details?.timeLimit);
-    const totalMarks = details?.total_marks ?? problems.reduce((s, p) => s + p.marks, 0);
 
     return {
       id: testId,
@@ -389,18 +569,51 @@ export const codingAssessmentApi = {
       course: details?.subject_name ?? 'Assessment',
       code: `TEST-${testId}`,
       durationMin,
-      totalMarks,
-      totalProblems: details?.no_of_questions ?? problems.length,
+      totalMarks: details?.total_marks ?? 0,
+      totalProblems: details?.no_of_questions ?? 0,
       languages,
+      attemptsUsed: details?.attempts_used,
+      maxAttempts: details?.max_attempts,
+      // Server's own count when it sends one; otherwise the same arithmetic the attempts stat
+      // chip already displays (max − used), so the last-attempt warning still fires on a
+      // response that predates the field. Left undefined when there's no limit at all.
+      // REOPENED — faculty granted entry past the limit. Three signals, most authoritative
+      // first:
+      //   • `is_reopen` from the server, when it sends it;
+      //   • used > max — the count only exceeds the limit because entry was granted past it;
+      //   • remaining === 0 on a SUCCESSFUL fetch — without a reopen this endpoint answers 403
+      //     ("max_attempts_reached"), so a 200 that reports nothing left can only be a reopen.
+      reopened:
+        details?.is_reopen === true ||
+        (details?.attempts_used != null &&
+          details?.max_attempts != null &&
+          details.attempts_used > details.max_attempts) ||
+        details?.attempts_remaining === 0,
+      attemptsRemaining:
+        details?.attempts_remaining ??
+        (details?.max_attempts != null
+          ? Math.max(0, details.max_attempts - (details.attempts_used ?? 0))
+          : undefined),
       collegeSubjectMappingId: details?.college_subject_mapping_id,
       alreadyStarted,
       remainingTimeSecs: details?.remaining_time_seconds,
       proctoringConfig,
+      proctoringEnabled: details?.proctoring_enabled == null || !!details.proctoring_enabled,
+      // event_code → id, for recordProctorAction. An empty object simply means this test sent
+      // no catalog, and every proctor report is then skipped rather than sent with a guessed id.
+      proctorEventIds: (details?.proctoring_events ?? []).reduce<Record<string, number>>(
+        (acc, e) => {
+          if (e?.event_code && typeof e.id === 'number') acc[e.event_code] = e.id;
+          return acc;
+        },
+        {},
+      ),
       instructions:
         proctoringConfig?.mode === 'open_book'
           ? CORE_INSTRUCTIONS
           : [...CORE_INSTRUCTIONS, MONITORED_INSTRUCTION],
-      problems: parseProblems(problems),
+      // Populated by getTestProblems when the student taps Start — see the note above.
+      problems: [],
     };
   },
 
@@ -434,6 +647,27 @@ export const codingAssessmentApi = {
     form.append('action_type', String(params.actionType));
     form.append('time_spent', String(Math.min(params.timeSpent, 3600)));
     await api.post<ApiEnvelope<unknown>>('/codingAssessment/trackStudentCodingActivity', form, {
+      headers: { 'Content-Type': null },
+    });
+  },
+
+  /** POST recordProctorAction — append ONE proctoring event for this student+test, exactly as
+   *  the web app does (`test_id` / `action` / `proctor_event_id`, multipart like every other
+   *  form endpoint in this module).
+   *
+   *  `proctorEventId` MUST come from the details catalog (`CodingTest.proctorEventIds`) resolved
+   *  by event_code — an id that isn't in this test's catalog is rejected. Best-effort telemetry:
+   *  callers swallow the error, since a proctor log must never interrupt a timed test. */
+  recordProctorAction: async (
+    testId: number,
+    action: CodingProctorAction,
+    proctorEventId: number,
+  ): Promise<void> => {
+    const form = new FormData();
+    form.append('test_id', String(testId));
+    form.append('action', action);
+    form.append('proctor_event_id', String(proctorEventId));
+    await api.post<ApiEnvelope<unknown>>('/codingAssessment/recordProctorAction', form, {
       headers: { 'Content-Type': null },
     });
   },
@@ -494,7 +728,77 @@ export const codingAssessmentApi = {
     }>(`/codingAssessment/judge0/getSubmissionStatus/${ticketId}`);
     return { executing: env.executing !== false, data: env.data ?? null };
   },
+
+  /** API 7 — every stored submission for one problem, newest first, as the Submissions panel's
+   *  own record type. Read-only: it neither opens the test nor counts an attempt (unlike
+   *  getTestProblems), and it's only ever called from inside an already-started attempt.
+   *
+   *  A response carries entries the CURRENT session knows nothing about (an earlier attempt, or
+   *  the same attempt before the app was reopened) — which is why the panel used to read "No
+   *  submissions yet" on a resume: nothing ever loaded them (SGC-16). */
+  getSubmissionHistory: async (testId: number, problemId: number): Promise<SubmissionRecord[]> => {
+    const env = await api.get<ApiEnvelope<SubmissionHistoryData>>(
+      `/codingAssessment/getSubmissionHistory?test_id=${testId}&problem_id=${problemId}`,
+    );
+    return (env.data?.submissions ?? []).map(mapHistoryEntry);
+  },
 };
+
+interface SubmissionHistoryEntry {
+  submission_id: number;
+  source: string;
+  compiler_name: string;
+  compiler_version: string;
+  status_code: number;
+  status_name: string;
+  submission_type: string;
+  submitted_at: string;
+  marks_scored: number;
+  score_percentage: number;
+  error: string;
+  compilation_data: string;
+  executing: boolean;
+  input: string;
+  output: string;
+  /** Seconds here (the result API's `total_timetaken` is ms — don't confuse them). */
+  time_taken: number;
+  /** KB, as everywhere else in this API (see the result screen's `memory / 1024`). */
+  memory: number;
+  /** Per-case verdicts. Observed EMPTY on real records even for graded submissions, hence the
+   *  0/0 fallback below. Typed loosely because a populated one hasn't been seen yet. */
+  test_cases: { status_code?: number }[];
+}
+
+interface SubmissionHistoryData {
+  marks_assigned: number;
+  submissions: SubmissionHistoryEntry[];
+}
+
+function mapHistoryEntry(s: SubmissionHistoryEntry): SubmissionRecord {
+  const cases = s.test_cases ?? [];
+  return {
+    // The real numeric id — stable across app restarts, so it can't collide with an in-session
+    // record (those key on judge0's ticket) and the expand/collapse state stays per-attempt.
+    id: String(s.submission_id),
+    // `submit_code` is the only type that counts as a real Submit — everything else
+    // (run_test_cases / run_code) is the student trying things out.
+    kind: s.submission_type === 'submit_code' ? 'submit' : 'run',
+    scorePercent: typeof s.score_percentage === 'number' ? s.score_percentage : undefined,
+    lang: languageFromCompilerName(s.compiler_name),
+    // 0/0 when the API sends no per-case detail. The panel already treats 0/0 as NOT accepted
+    // (SGC-11), so an ungraded row can't masquerade as a pass.
+    passed: cases.filter((tc) => tc.status_code === JUDGE0_ACCEPTED).length,
+    total: cases.length,
+    // The server's own verdict ("Wrong Answer", "Compilation Error") — the panel prefers this
+    // over its derived label.
+    verdict: s.status_name || undefined,
+    // 0 means "not measured" (judge0 reports neither), NOT a 0 ms / 0 MB result — so leave both
+    // undefined and let the meta line drop them rather than printing a fake zero.
+    runtimeMs: s.time_taken > 0 ? Math.round(s.time_taken * 1000) : undefined,
+    memMb: s.memory > 0 ? parseFloat((s.memory / 1024).toFixed(1)) : undefined,
+    code: s.source ?? '',
+  };
+}
 
 // ─── Result API types ─────────────────────────────────────────────────────────
 

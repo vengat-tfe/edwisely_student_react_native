@@ -21,7 +21,8 @@ import { Touchable } from '@core/components';
 import { PageHeader, TimetableSkeleton } from '../components';
 import { useTimetable } from '../hooks/useTimetable';
 import { Icon } from '../Icons';
-import type { DayVM, Lecture, PeriodSlot } from '../types';
+import { LectureDetailsSheet } from '../LectureDetailsSheet';
+import type { DayVM, Lecture, Material, PeriodSlot } from '../types';
 import { FONTS, inkOn, PRIMARY, ST, T, toneOf } from '../theme';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -59,18 +60,27 @@ const LivePulse = (): JSX.Element => {
   return <Animated.View style={[styles.liveDot, { opacity: a }]} />;
 };
 
-const ClassCard = ({ lec }: { lec: Lecture }): JSX.Element => {
+const ClassCard = ({ lec, onPress }: { lec: Lecture; onPress: () => void }): JSX.Element => {
   const tone = toneOf(lec.tone);
   return (
-    <View
+    <Touchable
+      accessibilityLabel={`${lec.subj} details`}
+      onPress={onPress}
       style={[
         styles.card,
         { backgroundColor: tone.soft, borderColor: `${tone.solid}44`, borderLeftColor: tone.solid },
       ]}
     >
       <View style={styles.cardTop}>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={[styles.cardSubj, { color: tone.ink }]}>{lec.subj}</Text>
+        <View style={[{ flex: 1, minWidth: 0 }, lec.attendance ? styles.contentInsetRight : null]}>
+          <Text style={[styles.cardSubj, { color: tone.ink }]} numberOfLines={1}>
+            {lec.subj}
+          </Text>
+          {lec.facultyNames.length > 0 ? (
+            <Text style={[styles.cardFaculty, { color: tone.ink }]} numberOfLines={1}>
+              {lec.facultyNames.join(', ')}
+            </Text>
+          ) : null}
           <View style={styles.cardMeta}>
             <View style={styles.metaItem}>
               <Icon.clock size={11} color={tone.solid} />
@@ -86,18 +96,64 @@ const ClassCard = ({ lec }: { lec: Lecture }): JSX.Element => {
             ) : null}
           </View>
         </View>
-        {lec.live ? (
-          <View style={styles.livePill}>
-            <LivePulse />
-            <Text style={styles.liveText}>Live</Text>
+        {/* Right cluster: LIVE pill (left) then the attachment clip pinned to the RIGHT
+            end. The clip is the rightmost element, so it sits at the card's right edge on
+            every card — aligned whether or not a LIVE pill precedes it. Cards with neither
+            render nothing here, so the title keeps full width. */}
+        {lec.materials.length > 0 || lec.live ? (
+          <View style={styles.cardRight}>
+            {lec.live ? (
+              <View style={styles.livePill}>
+                <LivePulse />
+                <Text style={styles.liveText}>Live</Text>
+              </View>
+            ) : null}
+            {lec.materials.length > 0 ? (
+              <View style={styles.clipBadge}>
+                <Icon.paperclip size={13} color={tone.solid} />
+                {lec.materials.length > 1 ? (
+                  <Text style={[styles.clipCount, { color: tone.ink }]}>
+                    {lec.materials.length}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
           </View>
         ) : null}
       </View>
-    </View>
+
+      {/* Attendance result — shown once marked. Right-CENTER of the card (below the
+          attachment/live cluster): green tick = present, red cross = absent. */}
+      {lec.attendance ? (
+        <View
+          style={[
+            styles.attendanceBadge,
+            // When the attachment/live cluster sits top-right, drop the status icon below it
+            // so they aren't cramped; with no cluster it stays vertically centered.
+            lec.materials.length > 0 || lec.live ? styles.attendanceBadgeBelow : null,
+          ]}
+          pointerEvents="none"
+        >
+          {lec.attendance === 'present' ? (
+            <Icon.check size={18} color={ST.success} strokeWidth={2.6} />
+          ) : (
+            <Icon.x size={17} color={ST.danger} strokeWidth={2.6} />
+          )}
+        </View>
+      ) : null}
+    </Touchable>
   );
 };
 
-const SlotRow = ({ slot, last }: { slot: PeriodSlot; last: boolean }): JSX.Element => {
+const SlotRow = ({
+  slot,
+  last,
+  onSelect,
+}: {
+  slot: PeriodSlot;
+  last: boolean;
+  onSelect: (lec: Lecture) => void;
+}): JSX.Element => {
   const tone = toneOf(slot.tone);
   const dotColor = slot.live ? tone.ink : tone.solid; // live → darker dot
   return (
@@ -118,7 +174,7 @@ const SlotRow = ({ slot, last }: { slot: PeriodSlot; last: boolean }): JSX.Eleme
             key={`${lec.subj}-${j}`}
             style={{ marginBottom: j < slot.lectures.length - 1 ? 8 : 0 }}
           >
-            <ClassCard lec={lec} />
+            <ClassCard lec={lec} onPress={() => onSelect(lec)} />
           </View>
         ))}
       </View>
@@ -135,6 +191,14 @@ export const TimetableScreen = (): JSX.Element => {
   // Selected day tracked by POSITION (0–5) so it persists across weeks; resolved
   // to the active day on the first (current-week) load.
   const [selIdx, setSelIdx] = useState<number | null>(null);
+  // Lecture whose details popup is open (null = closed).
+  const [detailLec, setDetailLec] = useState<Lecture | null>(null);
+
+  const openMaterial = (m: Material): void => {
+    // Preview via the shared WebView route — it wraps PDFs/Office docs for viewing so they
+    // render instead of spinning (Android can't show a raw PDF in a WebView).
+    navigation.navigate('WebView', { url: m.url, title: m.name });
+  };
 
   const query = useTimetable(week);
   const days: DayVM[] = query.data ?? [];
@@ -287,6 +351,7 @@ export const TimetableScreen = (): JSX.Element => {
                         key={`${slot.s}-${slot.e}`}
                         slot={slot}
                         last={i === curDay.slots.length - 1}
+                        onSelect={setDetailLec}
                       />
                     ))}
                   </View>
@@ -326,6 +391,12 @@ export const TimetableScreen = (): JSX.Element => {
           </ScrollView>
         </>
       )}
+
+      <LectureDetailsSheet
+        lecture={detailLec}
+        onClose={() => setDetailLec(null)}
+        onPreview={openMaterial}
+      />
     </View>
   );
 };
@@ -469,10 +540,28 @@ const styles = StyleSheet.create({
   },
   cardTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   cardSubj: { fontFamily: FONTS.sansBold, fontSize: 14.5, lineHeight: 19 },
+  // Faculty line under the subject — regular app font, single line (ellipsized).
+  cardFaculty: {
+    fontFamily: FONTS.sans,
+    fontSize: 12,
+    lineHeight: 16,
+    marginTop: 2,
+    opacity: 0.85,
+  },
   cardMeta: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 5, flexWrap: 'wrap' },
   metaItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   metaMono: { fontFamily: FONTS.mono, fontSize: 11.5 },
   metaText: { fontFamily: FONTS.sans, fontSize: 11.5 },
+  // Right cluster: [LIVE] then the clip; the clip is last so it pins to the right edge.
+  cardRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  clipBadge: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  clipCount: { fontFamily: FONTS.monoBold, fontSize: 11 },
+  // Keep long titles from running under the right-center attendance badge.
+  contentInsetRight: { paddingRight: 26 },
+  // Attendance tick/cross: pinned to the vertical CENTER of the card, on the right.
+  attendanceBadge: { position: 'absolute', right: 12, top: 0, bottom: 0, justifyContent: 'center' },
+  // Extra top space so the icon clears the attachment/live cluster when one is present.
+  attendanceBadgeBelow: { paddingTop: 26 },
   livePill: {
     flexDirection: 'row',
     alignItems: 'center',

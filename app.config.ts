@@ -11,6 +11,11 @@ import type { NativeBrandConfig } from './src/core/config/native';
 export default ({ config }: ConfigContext): ExpoConfig => {
   const brand = process.env.APP_BRAND ?? 'edwisely';
   const appEnv = process.env.APP_ENV ?? 'staging'; // 'staging' | 'production'
+  // Gate Datadog symbol-upload steps on DATADOG_API_KEY (see the expo-datadog plugin below): the
+  // key is set in CI → uploads run; it's absent locally → the steps are omitted so the build can't
+  // hard-fail on the missing key. Evaluated at prebuild/config time, so CI must export the key
+  // before `expo prebuild` / EAS build.
+  const ddUpload = Boolean(process.env.DATADOG_API_KEY);
   const brandRoot = `./brands/${brand}`;
 
   // Require the JSON (Node-safe). The sibling native.ts type-checks this shape.
@@ -55,10 +60,16 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         // installed native pod cover it (nothing to list here).
         [
           'expo-build-properties',
-          // targetSdk 35 (Android 15) for Play Store's target-API requirement. compileSdk stays
-          // at the Expo SDK 52 default (35). The app is already edge-to-edge, so the main API-35
-          // behaviour change is handled. (Bumping to 36 needs an Expo SDK upgrade — not forced here.)
-          { android: { targetSdkVersion: 35 }, ios: { useFrameworks: 'static' } },
+          // targetSdk 36 (Android 16) for Play Store's target-API requirement. compileSdk is
+          // pinned to 36 too (you can't target higher than you compile against). The app is
+          // already edge-to-edge, so the main API-35/36 behaviour change is handled. Requires
+          // Android SDK Platform 36 + build-tools 36 installed and AGP >= 8.6 (here: 8.8.2).
+          // minSdk 29 (Android 10) — drops Android 7/8/9. Android 9 (and older) can't validate
+          // the GlobalSign Root R6 cert chain, so login fails there anyway; the Expo default is 24.
+          {
+            android: { minSdkVersion: 29, targetSdkVersion: 36, compileSdkVersion: 36 },
+            ios: { useFrameworks: 'static' },
+          },
         ],
       ]
     : [];
@@ -149,6 +160,28 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       'expo-secure-store',
       'expo-localization',
       'expo-asset',
+      // Datadog (RUM + Logs + Trace). Unconditional — the native Datadog SDK is wired at prebuild;
+      // the @core/datadog seam no-ops until the rebuilt binary contains it. Consumed only via
+      // '@core/datadog' (SDK import is ESLint-banned in src/modules).
+      // ⚠️ Symbol-upload steps (iOS dSYMs/sourcemaps, Android Proguard mappings/sourcemaps) HARD-FAIL
+      // the build when DATADOG_API_KEY is unset — datadog-ci's `dsyms upload` breaks `expo run:ios`,
+      // and the `uploadRelease*` Gradle tasks fail a release build ("DATADOG_API_KEY … not set").
+      // So gate every upload on the key (`ddUpload`): present (CI) → symbolication uploads; absent
+      // (local/dev) → the step is omitted and the build proceeds. Set DATADOG_API_KEY in CI before
+      // prebuild/EAS build to enable production symbolication for both platforms.
+      [
+        'expo-datadog',
+        {
+          errorTracking: {
+            iosDsyms: ddUpload,
+            iosSourcemaps: ddUpload,
+            androidProguardMappingFiles: ddUpload,
+            androidSourcemaps: ddUpload,
+          },
+        },
+      ],
+      // Help Center walkthrough videos (fullscreen + audio session setup).
+      'expo-video',
       // Firebase (FCM push). Added ONLY when the brand ships Firebase config files, so a
       // brand without Firebase prebuilds cleanly. `useFrameworks: static` is REQUIRED by
       // @react-native-firebase on iOS. Prebuild wires google-services.json (Android) +
@@ -208,6 +241,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // for why the generic expo-build-properties `android.ndkVersion` override doesn't
       // take effect on this project's generated template.
       './plugins/withNdkVersion',
+      // Raises the Gradle JVM heap (dual-ABI + New Arch + Datadog builds need more than the
+      // 2048m default). See plugins/withGradleMemory.js.
+      './plugins/withGradleMemory',
       // Re-applies Android release signing on every prebuild (creds come from
       // Gradle properties; safe/no-op for debug builds). See LOCAL_BUILD.md.
       './plugins/withReleaseSigning',
@@ -216,6 +252,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // for the binary; the in-app SPLIT_SCREEN_DETECTED handler is the backstop. iOS equivalent
       // is UIRequiresFullScreen below. See plugins/withForceFullscreen.js.
       './plugins/withForceFullscreen',
+      // Opts out of Android predictive back (enableOnBackInvokedCallback=false). On Android 16+
+      // with targetSdk 36 it's on by default and bypasses onBackPressed → RN never sees back, so
+      // every back press closed the app. See plugins/withDisablePredictiveBack.js.
+      './plugins/withDisablePredictiveBack',
       // Adds exam-guard Android permissions, Device Admin receiver, and
       // copies device_admin.xml — survives every expo prebuild.
       // ⛔ TEMPORARILY DISABLED: the react-native-exam-guard package ships NO android/
@@ -234,6 +274,25 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // Xcode 26.4 / clang 21 (sets FMT_USE_CONSTEVAL=0). Remove once RN ships
       // an fmt that compiles cleanly on current Xcode.
       './plugins/withFmtConstevalFix',
+      // Raises every pod / privacy-bundle target's IPHONEOS_DEPLOYMENT_TARGET to the app
+      // minimum (Podfile platform, 15.1) in post_install — individual podspecs declare
+      // 9.0–15.0 and Xcode 26+ warns on each. Injected on every prebuild because ios/
+      // is regenerated. See plugins/withPodsDeploymentTarget.js.
+      './plugins/withPodsDeploymentTarget',
+      // Adopts the UIKit scene life cycle (Info.plist UIApplicationSceneManifest + a
+      // SceneDelegate appended to AppDelegate.swift) so the app launches when built with
+      // Xcode 27 / the iOS 27 SDK ("UIScene life cycle is required for apps built with
+      // this SDK"). Expo only ships this from SDK 57.0.20 / 58 — DELETE this plugin and
+      // use expo-build-properties `enableSceneSupport` once the project upgrades.
+      // See plugins/withSceneLifecycle.js for the dev-client / deep-link details.
+      './plugins/withSceneLifecycle',
+      // Links the UIKit features ported from the legacy iOS student app (today:
+      // course registration). Their source of truth is nativefeatures/ios/<feature>/
+      // because ios/ is regenerated by every prebuild — the plugin copies each feature
+      // into ios/<PodName>/, injects a local pod, merges its asset catalog into the
+      // app's Images.xcassets and registers its fonts. iOS-only; Android is not ported.
+      // See nativefeatures/README.md and plugins/withNativeFeatures.js.
+      './plugins/withNativeFeatures',
       // Per-platform marketing version: Expo's top-level `version` is shared across iOS + Android,
       // so this overrides each platform independently on prebuild (iOS CFBundleShortVersionString /
       // Android build.gradle versionName) from native.ios.version / native.android.version.
@@ -257,6 +316,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       appBrand: brand,
       appEnv: process.env.APP_ENV ?? 'staging', // 'staging' | 'production'
       eas: { projectId: process.env.EAS_PROJECT_ID ?? '' },
+      // iOS App Store numeric id (per brand) — used only to build the force-update store link.
+      // Surfaced to runtime via expo-constants (Constants.expoConfig.extra.appStoreId).
+      appStoreId: native.ios.appStoreId,
       // Freshworks (Freshdesk/Freshchat) is NOT wired through .env anymore — it's
       // committed source: @core/config/environments (domain/apiKey/script src) +
       // the brand flavor config (widget id).

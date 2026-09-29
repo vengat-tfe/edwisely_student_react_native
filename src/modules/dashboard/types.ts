@@ -1,3 +1,5 @@
+import type { CourseRegistrationWindow } from '@modules/course-registration';
+
 import type { Icon } from './Icons';
 
 export type DashboardStackParamList = {
@@ -42,6 +44,14 @@ export interface Kpi {
 export interface StatsData {
   kpis: Kpi[];
   attendanceEnabled: boolean;
+  /**
+   * `stats.course_registration`, mapped. Null when this college has no registration.
+   *
+   * Carried here rather than fetched by the course-registration module because this
+   * section's request already returns it — a second identical GET on every home load
+   * was pure waste.
+   */
+  courseRegistration: CourseRegistrationWindow | null;
 }
 
 export type ClassMode = 'Lecture' | 'Lab' | 'Tutorial';
@@ -99,6 +109,12 @@ export interface Course {
   csmId: number;
   sectionId: number;
   accountId: number;
+  /** Every faculty account on the subject — the course page needs all of them, or unit-level
+   *  materials uploaded by any faculty but the first never load. */
+  accountIds: number[];
+  /** Every assigned faculty name, comma-joined, for the course page header (the card itself
+   *  keeps showing just the first name via `faculty`). */
+  facultyNames: string;
 }
 
 export interface MomentumItem {

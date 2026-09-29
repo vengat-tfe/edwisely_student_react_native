@@ -56,10 +56,43 @@ const sectionOf = (study: RawCaseStudy | null | undefined, keyword: string): Raw
   const items = (sec?.content ?? []).filter((s) => typeof s === 'string' && s.trim() !== '');
   return { text: sec ? sec.content.join('\n\n') : '', items };
 };
+// The section whose title is EXACTLY `title` (case/whitespace-insensitive) — the backend sends fixed
+// titles: 'Context', 'Problem Statement', 'Key Facts', 'Discussion Questions'. Blank items dropped.
+const itemsTitled = (study: RawCaseStudy | null | undefined, title: string): string[] => {
+  const want = title.trim().toLowerCase();
+  const sec = study?.content?.find((c) => c.section_title.trim().toLowerCase() === want);
+  return (sec?.content ?? [])
+    .filter((it) => typeof it === 'string' && it.trim() !== '')
+    .map((it) => it.trim());
+};
 interface RawContentMatch {
   text: string;
   items: string[];
 }
+
+// Case-study issues #4 / #5: the KEY FACTS section — what web shows as "Background —" in the Case
+// brief. A case study is authored as four fields (faculty createCaseBankEntry / updateCaseBankEntry:
+// `context`, `scenario`, `key_facts[]`, `discussion_questions[]`), which the student APIs return as
+// titled `content` sections. Mobile read only three (context → "Background", problem statement →
+// "The scenario", discussion → Objectives) and never the key facts — so its "Background" showed the
+// narrative context while web's showed the facts and figures, reported as "the scenario on web and
+// mobile is different".
+//
+// The student API's exact title for this section isn't documented (titles don't simply mirror the
+// field names — `scenario` arrives as "Problem Statement"), so match it by keyword first, and
+// otherwise take the one section that is none of the three known ones. Items are joined into a
+// single paragraph, exactly as web renders them. '' when there's no such section.
+const KNOWN_SECTIONS = ['problem statement', 'context', 'discussion'];
+const keyFactsOf = (study: RawCaseStudy | null | undefined): string => {
+  const sections = study?.content ?? [];
+  const sec =
+    sections.find((c) => /key\s*facts?|facts?\b|background/i.test(c.section_title)) ??
+    sections.find((c) => !KNOWN_SECTIONS.some((k) => c.section_title.toLowerCase().includes(k)));
+  return (sec?.content ?? [])
+    .filter((it) => typeof it === 'string' && it.trim() !== '')
+    .map((it) => it.trim())
+    .join(' ');
+};
 
 // assignment_status "completed" → read-only completed UI; else available/pickable.
 const completedStatus = (s?: string): boolean => (s ?? '').toLowerCase().includes('completed');
@@ -105,6 +138,8 @@ const adaptAssignedCase = (d: RawStudentView): CaseItem => {
     tags: study?.topics_covered?.map((t) => t.name) ?? [],
     scenario: sectionOf(study, 'problem statement').text,
     context: sectionOf(study, 'context').text,
+    background: keyFactsOf(study),
+    keyFacts: itemsTitled(study, 'Key Facts'),
     objectives: sectionOf(study, 'discussion').items,
     myRole: myRoleId,
     roles,
@@ -133,6 +168,8 @@ const adaptChoiceCase = (cs: RawChoiceCaseStudy, a: RawAssignment, status: strin
   tags: cs.topics_covered?.map((t) => t.name) ?? [],
   scenario: sectionOf(cs, 'problem statement').text,
   context: sectionOf(cs, 'context').text,
+  background: keyFactsOf(cs),
+  keyFacts: itemsTitled(cs, 'Key Facts'),
   objectives: sectionOf(cs, 'discussion').items,
   myRole: '',
   roles: [],
@@ -198,6 +235,8 @@ export const adaptCaseFromGroupDetails = (gd: RawGroupDetails): CaseItem | null 
     tags: study?.topics_covered?.map((t) => t.name) ?? [],
     scenario: sectionOf(study, 'problem statement').text,
     context: sectionOf(study, 'context').text,
+    background: keyFactsOf(study),
+    keyFacts: itemsTitled(study, 'Key Facts'),
     objectives: sectionOf(study, 'discussion').items,
     myRole: slug(me?.role?.title),
     roles,
@@ -220,12 +259,28 @@ export const adaptMessages = (
   // `id` is carried through so the screen can recognise a socket REPLAY of a message the
   // transcript already contains (the server re-emits the last `response` on re-subscribe).
   (messages ?? []).map((m) => {
-    if (m.speaker_type === 'ai') return { from: 'ai', text: m.content, id: m.id };
+    const at = messageTime(m.created_at);
+    if (m.speaker_type === 'ai') return { from: 'ai', text: m.content, id: m.id, at };
     const isMe = (m.speaker_name ?? '') === currentUserName;
     return isMe
-      ? { from: 'student', text: m.content, id: m.id }
-      : { from: 'member', who: m.speaker_name ?? 'Teammate', text: m.content, id: m.id };
+      ? { from: 'student', text: m.content, id: m.id, at }
+      : { from: 'member', who: m.speaker_name ?? 'Teammate', text: m.content, id: m.id, at };
   });
+
+// "2026-09-17 10:53:12" → epoch ms. undefined when absent/unparseable, so a bad value just hides
+// the timestamp.
+//
+// #22: message `created_at` is UTC, sent WITHOUT a zone designator — unlike the assignment times
+// (start_time / end_time / selection deadlines), which really are local. Parsing it as local put
+// every chat timestamp 5h30m behind in IST: a message web showed at 16:23 read 10:53 AM on mobile.
+// Treat a zone-less value as UTC ('Z'); a value that already carries a zone is left as-is.
+const messageTime = (s?: string | null): number | undefined => {
+  if (!s) return undefined;
+  const iso = s.trim().replace(' ', 'T');
+  const hasZone = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(iso);
+  const ms = new Date(hasZone ? iso : `${iso}Z`).getTime();
+  return Number.isFinite(ms) ? ms : undefined;
+};
 
 // ─────────────────────── evaluation → report ───────────────────────
 const prettify = (s: string): string =>

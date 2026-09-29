@@ -11,7 +11,7 @@ import { showConfirm } from '@core/utils';
 
 import { LobbyBadge, PageHeader, Pill, PulseDot, ScreenWash } from '../components';
 import { Icon } from '../Icons';
-import { decideEntry, docId, liveApi } from '../services/liveAssessmentApi';
+import { decideEntry, docId, isAutoPaced, liveApi } from '../services/liveAssessmentApi';
 import type { LiveMetaInfo, LiveQuestionDoc } from '../services/liveTypes';
 import { FONTS, ORANGE, ST, T } from '../theme';
 import type { LiveInteractiveTeachingStackParamList } from '../types';
@@ -155,7 +155,7 @@ export const SurveyLobbyScreen = (): JSX.Element => {
   // 'start' = pre-start intro; once it's live (answered / timeout wait) drop the "it'll begin when
   // your faculty starts" copy + poll pill for a neutral in-progress state + a Live pill.
   const isLive = waitReason !== 'start';
-  const autoPaced = params.pacingMode.trim().toLowerCase() === 'auto-paced';
+  const autoPaced = isAutoPaced(params.pacingMode);
   // The "N joined" count is only meaningful for a fixed enrolled roster → show it in roster/hybrid
   // only; hide it in open mode (LIT-M-S-02).
   const showJoined = ['roster', 'hybrid'].includes(params.audienceMode.trim().toLowerCase());

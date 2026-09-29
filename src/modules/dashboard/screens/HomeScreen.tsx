@@ -10,14 +10,19 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { flavorConfig } from '@brand';
 import { isOfflineError } from '@core/api';
 import { Touchable } from '@core/components';
+import { BRAND_LETTER, PRODUCT_NAME } from '@core/config/brandStrings';
 import { mirrorFeature, useDoubleBackExit, useFeature } from '@core/hooks';
 import { ensurePushDeviceSynced } from '@core/push';
 import { ensureOnline, showAlert, showConfirm, showToast, withLoader } from '@core/utils';
 import { DeadlineChooser, planDeadline } from '@modules/activitywall';
 import { selectAuthProfile, useLogout } from '@modules/auth';
+import {
+  CourseRegistrationSection,
+  refreshCourseRegistration,
+  useCourseRegistrationClosed,
+} from '@modules/course-registration';
 import { plannerApi } from '@modules/planner';
 
 import {
@@ -147,11 +152,6 @@ const sectionLabel = (section: string): string => {
   return /section/i.test(s) ? s : `Section ${s}`;
 };
 
-// Header brand: name from the active brand config, ".ai" is a static suffix (Edwisely → Edwisely.ai).
-const BRAND_NAME = flavorConfig.login.displayName;
-const APP_NAME = `${BRAND_NAME}.ai`;
-const BRAND_LETTER = BRAND_NAME.charAt(0).toUpperCase();
-
 // Sections that can be hidden/re-added in Customize (the API-backed, layout-tracked ones).
 // `stats` is intentionally absent — it's pinned at the top and not customizable (backend rule).
 const ADDABLE = [
@@ -251,6 +251,14 @@ export const HomeScreen = (): JSX.Element => {
 
   // Drag-to-refresh — re-fetch the layout (order can change) plus every currently-enabled
   // section, same "one gesture, everything current" behaviour as the Activity Wall's
+  // Coming back out of the native course-registration flow: the student may have just
+  // enrolled. The WINDOW rides on statsQ (same response), and the enrolment doc + subject
+  // list are Firestore reads owned by that module — so refresh both.
+  useCourseRegistrationClosed(() => {
+    void statsQ.refetch();
+    void refreshCourseRegistration();
+  });
+
   // RefreshControl. Sections gated off by the layout (has(k) === false) are cheap no-ops.
   const [refreshing, setRefreshing] = useState(false);
   const onRefresh = useCallback(() => {
@@ -269,6 +277,10 @@ export const HomeScreen = (): JSX.Element => {
       knowledgeQ.refetch(),
       peersQ.refetch(),
       facPlannedQuery.refetch(),
+      // Course registration owns its own queries (window + enrolment), so they are not
+      // in the list above. Without this a pull refreshed everything EXCEPT the
+      // registration card, which then kept rendering a window the backend had changed.
+      refreshCourseRegistration(),
     ]).finally(() => setRefreshing(false));
   }, [
     layoutQ,
@@ -336,8 +348,9 @@ export const HomeScreen = (): JSX.Element => {
         csmId: c.csmId,
         sectionId: c.sectionId,
         accountId: c.accountId || undefined,
+        accountIds: c.accountIds,
         name: c.name,
-        faculty: c.faculty || undefined,
+        faculty: c.facultyNames || c.faculty || undefined,
         completionPct: c.progress,
       },
     });
@@ -411,7 +424,9 @@ export const HomeScreen = (): JSX.Element => {
     const activityType = a.featureId;
     if (activityId == null || activityType == null || isFacPlanned(a)) return;
     if (!ensureOnline()) return;
-    const { dueISO, bucketHint } = planDeadline(target);
+    // `endTime` is the raw activity end ("YYYY-MM-DD HH:MM:SS"); a target deadline never goes
+    // past it (the wall's + button behaves the same).
+    const { dueISO, bucketHint } = planDeadline(target, a.endTime);
     void withLoader('Adding…', () =>
       plannerApi.insertTask({
         title: a.title.slice(0, 250),
@@ -454,6 +469,16 @@ export const HomeScreen = (): JSX.Element => {
     action?: string,
     item?: FacultyItem,
   ): void => {
+    // Video Assessment (36) — no in-app flow; it's web-only. Any tap shows an OK dialog pointing
+    // the student to the web app, matching the Activity Wall + Course Detail behaviour.
+    if (featureId === 36) {
+      showAlert(
+        'Video Assessments can only be completed on the web app. Please use the web app to attempt and submit this assessment.',
+        undefined,
+        'Video Assessment',
+      );
+      return;
+    }
     // Non-actionable states (backend button_phase was null → these labels): don't navigate into
     // the flow — e.g. an already-Submitted test must NOT re-open the answering screen, and a
     // missed activity has no results to view. Just toast.
@@ -578,7 +603,7 @@ export const HomeScreen = (): JSX.Element => {
         <View style={styles.logoBadge}>
           <Text style={styles.logoLetter}>{BRAND_LETTER}</Text>
         </View>
-        <Text style={styles.appName}>{APP_NAME}</Text>
+        <Text style={styles.appName}>{PRODUCT_NAME}</Text>
       </View>
       <View style={{ flex: 1 }} />
       <Touchable
@@ -1019,7 +1044,13 @@ export const HomeScreen = (): JSX.Element => {
         </ScrollView>
 
         <View style={styles.sections}>
-          {/* Quick stats — pinned at the top, NOT customizable (backend: fixed, not in layout). */}
+          {/* Course registration — sits between the quick actions and Quick stats, matching
+              the legacy iOS dashboard's placement. PINNED: not part of the customizable
+              layout, so it can't be reordered or removed. The card renders null (heading
+              included) unless the runtime gate is on AND there's a registration window, so it
+              costs nothing for colleges that don't use it. */}
+          <CourseRegistrationSection window={statsQ.data?.courseRegistration ?? null} />
+          {/* Quick stats — pinned, NOT customizable (backend: fixed, not in layout). */}
           {renderSection('stats')}
           {/* While the layout is still loading, the sections below are unknown — show a few
               placeholder skeletons (header + quick actions + stats above already render). */}
@@ -1341,6 +1372,8 @@ const FacultyCard = ({
       </View>
       {canPlan && picking && !added ? (
         <DeadlineChooser
+          // A target deadline can't be later than the activity's own close time.
+          maxEnd={a.endTime}
           onPick={(d) => {
             onAdd?.(a, d);
             setPicking(false);

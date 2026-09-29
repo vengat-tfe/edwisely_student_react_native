@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   DarkTheme,
   DefaultTheme,
@@ -12,10 +12,12 @@ import { SystemBars } from 'react-native-edge-to-edge';
 import { setUnauthorizedHandler } from '@core/api';
 import { WebViewScreen } from '@core/components';
 import { env } from '@core/config/env';
+import { datadog } from '@core/datadog';
 import { firebase } from '@core/firebase';
 import { resolveEnabledModules } from '@core/module';
 import { useRealtimeLifecycle } from '@core/realtime';
 import { FONT_MAP, useTheme } from '@core/theme';
+import { ForceUpdateScreen, useAppUpdate } from '@core/update';
 import { ALL_MODULES } from '@modules';
 import {
   authLoggedOut,
@@ -29,6 +31,7 @@ import { SplashScreen } from '../SplashScreen';
 import { linking } from './linking';
 import { navigationRef } from './navigationRef';
 import type { RootStackParamList } from './types';
+import { usePushNotificationRedirect } from './usePushNotificationRedirect';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
@@ -87,9 +90,14 @@ export const RootNavigator = (): JSX.Element => {
   // the prototype fonts regardless of the native binary. Same family names → nothing else changes.
   const [fontsLoaded, fontError] = useFonts(FONT_MAP);
   const isAuthed = useAppSelector(selectIsAuthenticated);
-  const userId = useAppSelector(selectAuthProfile)?.user_id;
+  const profile = useAppSelector(selectAuthProfile);
+  const userId = profile?.user_id;
   const dispatch = useAppDispatch();
   const theme = useTheme();
+  // Always-force store update check (runs once, async, non-blocking). Flips to true when a mandatory
+  // update is live → the blocking ForceUpdateScreen is shown below (Android also launches Play's native
+  // IMMEDIATE flow over it). No-op until a 2nd version is live on both stores.
+  const { forceUpdate, triggerUpdate } = useAppUpdate();
 
   // Tag Crashlytics reports (fatal crashes + ANRs) with the signed-in student so a report
   // is traceable to a user. ONE place: login, cold-start restore, and logout all flow
@@ -99,9 +107,42 @@ export const RootNavigator = (): JSX.Element => {
     firebase.crashlytics.setUserId(isAuthed && userId ? String(userId) : null);
   }, [isAuthed, userId]);
 
+  // Tag the Datadog RUM session with the signed-in student — driven by the SAME [isAuthed, userId]
+  // signal as the Crashlytics tag above, so login / cold-start restore / logout are all covered.
+  // Cleared to anonymous on logout / guest. (Datadog is one shared RUM app; `user_type:'student'`
+  // is a constant since this is the student app — ProfileData has no user_type field.)
+  useEffect(() => {
+    if (isAuthed && userId) {
+      datadog.rum.setUser({
+        id: String(userId),
+        name: profile?.name,
+        email: profile?.email,
+        extraInfo: {
+          user_type: 'student',
+          ...(profile?.college_id != null ? { college_id: profile.college_id } : {}),
+          ...(profile?.college ? { college: profile.college } : {}),
+          ...(profile?.semester != null ? { semester: profile.semester } : {}),
+        },
+      });
+    } else {
+      datadog.rum.setUser(null);
+    }
+  }, [isAuthed, userId, profile]);
+
   // Realtime (Centrifugo) socket: driven by "authenticated session + app foreground",
   // so it (re)connects on every launch with a valid session and disconnects on logout.
   useRealtimeLifecycle(isAuthed);
+
+  // Push-notification tap (killed / background / foreground banner) → the activity's start page,
+  // or the Activity Wall. Waits for the navigator + a logged-in session; logged out → login first.
+  const [navReady, setNavReady] = useState(false);
+  usePushNotificationRedirect(isAuthed, navReady);
+  const onNavReady = useCallback(() => {
+    setNavReady(true);
+    // Start RUM view tracking once the container is ready (navigationRef is now attached).
+    datadog.startNavigationTracking(navigationRef);
+    syncStatusBar();
+  }, []);
 
   const modules = useMemo(() => resolveEnabledModules(ALL_MODULES, env.flavor.enabledModules), []);
   const visible = modules.filter((m) => (isAuthed ? m.navEntry.protected : !m.navEntry.protected));
@@ -134,12 +175,19 @@ export const RootNavigator = (): JSX.Element => {
     return <SplashScreen />;
   }
 
+  // A mandatory store update is available → block the whole app behind the update screen. It's
+  // rendered INSTEAD of the navigator (no route/back to dismiss). On Android it also sits behind Play's
+  // native IMMEDIATE flow, so tapping Play's ✕ lands here instead of the app.
+  if (forceUpdate) {
+    return <ForceUpdateScreen onUpdate={triggerUpdate} />;
+  }
+
   return (
     <NavigationContainer
       ref={navigationRef}
       linking={linking}
       theme={navTheme}
-      onReady={syncStatusBar}
+      onReady={onNavReady}
       onStateChange={syncStatusBar}
     >
       {/* GC_015 — disable the iOS left→right swipe-back gesture app-wide (module-to-module

@@ -1,8 +1,14 @@
 // Public types for the realtime (Centrifugo) seam. Modules import these from
 // '@core/realtime' — they never touch the `centrifuge` SDK (ESLint-banned in modules).
 
-/** Channel scope — the backend builds the channel string from this + ids. */
-export type SubScope = 'activity' | 'student' | 'feature' | 'ticket';
+/**
+ * Channel scope — the backend builds the channel string from this + ids.
+ *
+ * `group` is the case-study scope: `activityId` is the GROUP id (not the assignment id), and
+ * the backend authorizes it against `case_study_has_students` — a student who isn't in the
+ * group gets a terminal `403 not_in_group`. The sibling `assignment` scope is faculty-only.
+ */
+export type SubScope = 'activity' | 'student' | 'feature' | 'ticket' | 'group';
 
 /**
  * Subscription INTENT. You never format channel strings — you send this to the

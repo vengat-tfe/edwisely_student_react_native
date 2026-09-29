@@ -117,8 +117,11 @@ export interface LiveJoinParams {
    *  for your faculty". Advancement is still Firestore-driven — the student stays a listener. */
   pacingMode: string;
   /** `audience_mode` from validateCode ('roster' | 'open' | 'hybrid'). The lobby "N joined" count is
-   *  shown only for 'roster'/'hybrid' (a fixed enrolled roster); it's hidden in 'open'. */
+   *  now shown in every mode (LIT-S-004). */
   audienceMode: string;
+  /** Faculty-authored session description from validateCode (LIT-S-006). Shown in the lobby when the
+   *  backend returns it; optional/empty otherwise. */
+  description?: string;
   student: LiveStudentDoc;
 }
 

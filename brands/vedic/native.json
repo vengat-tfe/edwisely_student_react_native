@@ -5,12 +5,13 @@
   "ios": {
     "bundleIdentifier": "com.vedic.bvrit.collegestudent",
     "buildNumber": "1",
-    "version": "1.0.0"
+    "version": "3.3",
+    "appStoreId": "6748309097"
   },
   "android": {
     "package": "vedic.collegestudent.edwisely.com",
-    "versionCode": 19,
-    "version": "2.0"
+    "versionCode": 23,
+    "version": "2.3"
   },
   "assets": {
     "icon": "./assets/icon.png",

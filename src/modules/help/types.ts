@@ -79,5 +79,6 @@ export type HelpStackParamList = {
   /** Detail is keyed by the Freshdesk numeric id (+ subject for the header). */
   TicketDetail: { numericId: number; subject: string };
   /** One feature guide's content, keyed by the guide registry. */
-  HelpGuide: { guide: GuideKey };
+  /** `guide` is absent for a row that only has a walkthrough video (no written guide). */
+  HelpGuide: { guide?: GuideKey; title: string; desc?: string };
 };

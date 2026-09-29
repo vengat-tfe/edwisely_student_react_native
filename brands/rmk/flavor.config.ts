@@ -15,10 +15,11 @@ export const flavorConfig = defineFlavor({
     colors: {},
   },
   login: {
-    // Short name shown UPPERCASE on the login header; first letter fills the logo box.
-    displayName: 'Rmk',
+    // Brand display name. A trailing '.ai' (case-insensitive) turns ON AI branding
+    // (AI labels + '.ai' in the logo); omit it for a plain name (this brand). See @core/config/brandStrings.
+    displayName: 'RMK NextGen',
     // Shown after the static "Secure sign-in · " text on the login screen.
-    domain: 'rmk.com',
+    domain: 'RMK NextGen',
   },
   enabledModules: [
     'auth',
@@ -34,6 +35,7 @@ export const flavorConfig = defineFlavor({
     'catchup',
     'outcomes',
     'course',
+    'course-registration',
     'assignment',
     'planner',
     'timetable',
@@ -49,7 +51,12 @@ export const flavorConfig = defineFlavor({
     'mentoring',
   ],
   // NOTE: base URL is environment-driven (see @core/config/environments), not here.
-  featureFlags: { biometricLogin: true, offlineBanner: true, needAttendance: true },
+  featureFlags: {
+    biometricLogin: true,
+    offlineBanner: true,
+    needAttendance: true,
+    needCourseRegistration: false,
+  },
   // Freshchat "Chat with us" widget id — pairs with the environment-level loader
   // src in @core/config/environments.
   freshchat: { widgetId: '43c81822-58f7-47cc-b08b-bb22a2f97e4c' },

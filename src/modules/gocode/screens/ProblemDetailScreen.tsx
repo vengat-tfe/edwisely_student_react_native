@@ -20,6 +20,7 @@ import {
   cardStyle,
 } from '../components';
 import { ProblemDetailSkeleton } from '../skeletons';
+import { MathOrText } from '../MathText';
 import { Icon } from '../Icons';
 import { useCategoryQuestions, useQuestionDetails, useSubmissionHistory } from '../hooks/useGoCode';
 import { STATUS_ACCEPTED, SUBMISSION_TYPE } from '../constants';
@@ -34,8 +35,6 @@ export const ProblemDetailScreen = (): JSX.Element => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<Rt>();
-  // GC_013 — each hint reveals only on its own tap; `revealed` holds the peeked indices.
-  const [revealed, setRevealed] = useState<Set<number>>(new Set());
 
   const details = useQuestionDetails(params.categoryLevelId, params.questionId);
   const history = useSubmissionHistory(params.categoryLevelId, params.questionId);
@@ -56,6 +55,10 @@ export const ProblemDetailScreen = (): JSX.Element => {
 
   const d = details.data;
   const subs = history.data ?? [];
+  // ISS_020 — the count reflects graded SUBMITS only; a Run is recorded server-side but is
+  // not a submission, so it must not inflate this number. The list below still shows runs
+  // (each row labelled "run"), so nothing recorded disappears.
+  const submitCount = subs.filter((s) => s.submission_type === SUBMISSION_TYPE.Submit).length;
   const solved = (d?.student_status ?? -1) > 0 || subs.some((s) => s.marked_completed === 1);
   // GC_013 — hints come from the API `hint` field ONLY (newline-separated), never fabricated
   // "sample" placeholders. Empty → the Hints tab shows an empty state.
@@ -141,7 +144,7 @@ export const ProblemDetailScreen = (): JSX.Element => {
               options={[
                 { id: 'desc', label: 'Description' },
                 { id: 'hints', label: `Hints · ${hints.length}` },
-                { id: 'subs', label: `Submissions · ${subs.length}` },
+                { id: 'subs', label: `Submissions · ${submitCount}` },
               ]}
               value={tab}
               onChange={(id) => setTab(id as typeof tab)}
@@ -166,7 +169,13 @@ export const ProblemDetailScreen = (): JSX.Element => {
                   </View>
                 ) : null}
                 <Eyebrow>Problem</Eyebrow>
-                <Text style={styles.body}>{d.description}</Text>
+                {/* BUG_008 — typeset LaTeX (e.g. $10^2$) with KaTeX; plain text when there's none. */}
+                <MathOrText
+                  value={d.description}
+                  style={styles.body}
+                  color={T.ink}
+                  fontSize={14.5}
+                />
 
                 {d.examples ? (
                   <>
@@ -194,9 +203,20 @@ export const ProblemDetailScreen = (): JSX.Element => {
                 ) : null}
 
                 <Eyebrow style={{ marginTop: 20 }}>Constraints</Eyebrow>
-                <Text style={styles.constraint}>{d.constraints_for_input}</Text>
+                {/* BUG_008 — constraints are where powers/inequalities ($10^9$) usually live. */}
+                <MathOrText
+                  value={d.constraints_for_input}
+                  style={styles.constraint}
+                  color={T.muted}
+                  fontSize={12}
+                />
                 {d.constraints_for_output ? (
-                  <Text style={styles.constraint}>{d.constraints_for_output}</Text>
+                  <MathOrText
+                    value={d.constraints_for_output}
+                    style={styles.constraint}
+                    color={T.muted}
+                    fontSize={12}
+                  />
                 ) : null}
 
                 {d.sample_input || d.sample_output ? (
@@ -221,35 +241,27 @@ export const ProblemDetailScreen = (): JSX.Element => {
                 {hints.length === 0 ? (
                   <Text style={styles.emptyLine}>No hints available</Text>
                 ) : (
-                  hints.map((text, i) => {
-                    const open = revealed.has(i);
-                    return (
-                      <Touchable
-                        key={i}
-                        accessibilityLabel={`Hint ${i + 1}`}
-                        onPress={() => setRevealed((prev) => new Set(prev).add(i))}
-                        style={[
-                          cardStyle,
-                          {
-                            backgroundColor: open ? TONE.soft : T.surface,
-                            borderColor: open ? `${TONE.solid}33` : T.line,
-                          },
-                        ]}
-                      >
-                        <View style={styles.hintRow}>
-                          <Icon.bulb size={18} color={TONE.solid} />
-                          <View style={{ flex: 1, minWidth: 0 }}>
-                            <Eyebrow color={TONE.ink}>
-                              Hint {i + 1} / {hints.length}
-                            </Eyebrow>
-                            <Text style={[styles.hintText, { color: open ? T.ink : T.mutedSoft }]}>
-                              {open ? text : 'Tap to reveal this hint — costs nothing.'}
-                            </Text>
-                          </View>
+                  // ISS_003 — hints are ALWAYS shown (no tap-to-reveal). The card is
+                  // non-interactive; the hint text is visible as soon as the Hints tab opens.
+                  hints.map((text, i) => (
+                    <View
+                      key={i}
+                      style={[
+                        cardStyle,
+                        { backgroundColor: TONE.soft, borderColor: `${TONE.solid}33` },
+                      ]}
+                    >
+                      <View style={styles.hintRow}>
+                        <Icon.bulb size={18} color={TONE.solid} />
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Eyebrow color={TONE.ink}>
+                            Hint {i + 1} / {hints.length}
+                          </Eyebrow>
+                          <Text style={[styles.hintText, { color: T.ink }]}>{text}</Text>
                         </View>
-                      </Touchable>
-                    );
-                  })
+                      </View>
+                    </View>
+                  ))
                 )}
               </View>
             ) : null}

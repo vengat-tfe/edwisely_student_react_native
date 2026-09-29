@@ -15,18 +15,13 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { flavorConfig } from '@brand';
 import { Touchable } from '@core/components';
+import { BRAND_LETTER, PRODUCT_NAME } from '@core/config/brandStrings';
 import { useFeature } from '@core/hooks';
 
 import { GradientFill } from './primitives';
 import { Icon, type IconProps } from '../Icons';
 import { C, FONTS, PRIMARY, ST, T } from '../theme';
-
-// Brand name from the active brand config; ".ai" is a static suffix (Edwisely → Edwisely.ai).
-const BRAND_NAME = flavorConfig.login.displayName;
-const APP_NAME = `${BRAND_NAME}.ai`;
-const BRAND_LETTER = BRAND_NAME.charAt(0).toUpperCase();
 
 type IconCmp = (p: IconProps) => JSX.Element;
 interface NavItem {
@@ -277,7 +272,7 @@ export const NavDrawer = ({
           <View style={styles.footerLogo}>
             <Text style={styles.footerLogoText}>{BRAND_LETTER}</Text>
           </View>
-          <Text style={styles.footerText}>{APP_NAME} · v2.0</Text>
+          <Text style={styles.footerText}>{PRODUCT_NAME} · v2.0</Text>
         </View>
       </Animated.View>
     </View>

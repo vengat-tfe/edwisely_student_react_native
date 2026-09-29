@@ -5,9 +5,15 @@ import * as NativeSplash from 'expo-splash-screen';
 
 import { RootNavigator } from '@app/navigation';
 import { AppProviders } from '@app/providers/AppProviders';
+import { datadog } from '@core/datadog';
 import { FONT_MAP } from '@core/theme';
 
 void NativeSplash.preventAutoHideAsync();
+
+// Initialise Datadog (RUM + Logs + Trace) ONCE at startup — BEFORE the auth/session bootstrap in
+// RootNavigator — so RUM captures the splash + login. Fire-and-forget + idempotent; no-ops until a
+// rebuilt binary contains the native SDK, and never throws (the seam swallows its own errors).
+datadog.init();
 
 // GLOBAL default font: any <Text>/<TextInput> WITHOUT an explicit fontFamily now
 // uses the app's Inter instead of the device's system font. A per-style

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- No app_name here: that is the host app's. Only flow-internal strings live in the library. -->
+    <string name="api_base_url_python">https://dbchangesstudent.edwisely.com/</string>
+    <string name="something_went_wrong">Something went wrong. Please try again.</string>
+    <string name="failure">Failure. Please try again.</string>
+    <string name="strErrorMessage">Something went wrong. Please try again.</string>
+</resources>

@@ -38,6 +38,7 @@ export {
   requestCallScreeningRole,
   isDndAccessGranted,
   isGuidedAccessActive,
+  onGuidedAccessChange,
 } from './utils/requestPermissions';
 
 // Advanced: access the violation bus directly for custom integrations

@@ -4,8 +4,8 @@ import type { ReactNode } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
 import Svg, { Circle, Defs, G, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
 
-import { flavorConfig } from '@brand';
 import { Touchable } from '@core/components';
+import { PRODUCT_NAME } from '@core/config/brandStrings';
 
 import { Icon } from './Icons';
 import {
@@ -22,10 +22,6 @@ import {
 } from './theme';
 import type { TestResult } from './types';
 import { stripEmoji } from './utils';
-
-// App name from the active brand (e.g. "Edwisely.ai") — never hardcode a brand here.
-// ".ai" is the shared suffix, matching the nav drawer (dashboard/components/NavDrawer).
-const APP_NAME = `${flavorConfig.login.displayName}.ai`;
 
 // ── card style helper ───────────────────────────────────────────────
 export const cardStyle = {
@@ -492,7 +488,7 @@ export const HeroHeader = ({
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.heroBrand}>GoCode</Text>
-          <Text style={styles.heroBrandSub}>{APP_NAME} · Practice</Text>
+          <Text style={styles.heroBrandSub}>{PRODUCT_NAME} · Practice</Text>
         </View>
       </View>
       {eyebrow ? <Text style={styles.heroEyebrow}>{eyebrow}</Text> : null}
@@ -560,7 +556,13 @@ export const SearchBox = ({
       placeholder={placeholder}
       placeholderTextColor={T.mutedSoft}
       style={styles.searchInput}
-      maxLength={20}
+      // BUG_012 — force a SINGLE line so a long query scrolls horizontally inside the box
+      // instead of wrapping onto a second line and spilling out over the search bar.
+      multiline={false}
+      numberOfLines={1}
+      // ISS_019 — 20 chars truncated real searches (e.g. long problem/track titles on
+      // Browse All Tracks). Filtering is client-side, so there's no backend reason to cap it low.
+      maxLength={60}
     />
     {value ? (
       <Touchable accessibilityLabel="Clear" onPress={() => onChange('')}>
@@ -841,20 +843,23 @@ const styles = StyleSheet.create({
     borderRadius: 11,
     borderWidth: 1.5,
     backgroundColor: T.surface,
+    // BUG_012 — clip anything that would otherwise spill past the box (belt-and-braces with the
+    // single-line input) so text can never render over the border.
+    overflow: 'hidden',
   },
   searchInput: {
     flex: 1,
-    height: '100%',
     fontFamily: FONTS.sans,
     fontSize: 13.5,
-    // Explicit lineHeight + full-height fill keep the placeholder vertically
-    // centred; without lineHeight the fractional fontSize clipped descenders
-    // (Python/Google…) at the bottom on both platforms (#5).
-    lineHeight: 18,
     color: T.ink,
     paddingVertical: 0,
     includeFontPadding: false,
     textAlignVertical: 'center',
+    // BUG_012 — NO `lineHeight` and NO `height:'100%'` here. On iOS a `lineHeight` on a
+    // single-line TextInput gives its text container a paragraph style that lets long text WRAP
+    // onto a second line (overriding `multiline={false}`) and spill over the bar; the full-height
+    // fill only existed to pair with it. Natural height + the row's `alignItems:'center'` keep it
+    // vertically centred, and dropping the forced fill also avoids the descender clip #5 fixed.
   },
   segmented: {
     flexDirection: 'row',
