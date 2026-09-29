@@ -248,6 +248,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       // for the binary; the in-app SPLIT_SCREEN_DETECTED handler is the backstop. iOS equivalent
       // is UIRequiresFullScreen below. See plugins/withForceFullscreen.js.
       './plugins/withForceFullscreen',
+      // Opts out of Android predictive back (enableOnBackInvokedCallback=false). On Android 16+
+      // with targetSdk 36 it's on by default and bypasses onBackPressed → RN never sees back, so
+      // every back press closed the app. See plugins/withDisablePredictiveBack.js.
+      './plugins/withDisablePredictiveBack',
       // Adds exam-guard Android permissions, Device Admin receiver, and
       // copies device_admin.xml — survives every expo prebuild.
       // ⛔ TEMPORARILY DISABLED: the react-native-exam-guard package ships NO android/

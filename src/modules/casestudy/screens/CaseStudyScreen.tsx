@@ -33,7 +33,7 @@ import { normalizeError } from '@core/api';
 import { ErrorState, Loader, Touchable } from '@core/components';
 import { useNetwork } from '@core/hooks';
 import { storage } from '@core/storage';
-import { logger, showAlert, showToast } from '@core/utils';
+import { hideLoader, logger, showAlert, showLoader, showToast } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 
@@ -42,6 +42,7 @@ import {
   Bar,
   Card,
   CardList,
+  CaseDetailSheet,
   Chip,
   CreditChip,
   MsgBubble,
@@ -424,6 +425,10 @@ export const CaseStudyScreen = (): JSX.Element => {
 
   const [phase, setPhase] = useState<CasePhase>('select');
   const [caseId, setCaseId] = useState<string | null>(null);
+  // Picker: the case whose full details are open in the bottom sheet (null → sheet closed).
+  // Tapping a card only opens this sheet — the pick happens from the sheet's CTA.
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const closeDetail = useCallback((): void => setDetailId(null), []);
   const [now, setNow] = useState(() => Date.now()); // ticks every second (countdowns + gating)
 
   // ── entry gating (Activity Wall params) ──
@@ -1428,13 +1433,19 @@ export const CaseStudyScreen = (): JSX.Element => {
     storage.setBoolean(groupAckKey, true);
   };
 
+  // Leaving the picker (window closed, focus reset, advance) closes any open details sheet so a
+  // stale one never reappears on the next visit to 'select'.
+  useEffect(() => {
+    if (phase !== 'select') setDetailId(null);
+  }, [phase]);
+
   // ── pre-select the case the server already marked as selected (is_selected === 1) ──
   useEffect(() => {
     if (preselected.current || phase !== 'select') return;
     const sel = cases.find((x) => x.selected);
     if (sel) {
       preselected.current = true;
-      setCaseId(sel.id); // highlights it (SELECTED / "Your pick") + enables Confirm
+      setCaseId(sel.id); // the confirmed case (the card highlight itself reads is_selected)
     }
   }, [cases, phase]);
 
@@ -1979,15 +1990,19 @@ export const CaseStudyScreen = (): JSX.Element => {
     showAlert(msg);
   };
 
-  const doConfirm = async (): Promise<void> => {
-    if (!caseId) return;
+  // Pick a case from the details sheet (students_choose): POST selectCaseStudy behind the global
+  // blocking loader, then close the sheet.
+  const doConfirm = async (id: string): Promise<void> => {
+    setCaseId(id);
     setConfirming(true);
+    showLoader('Selecting case…');
     try {
       await caseStudyApi.selectCaseStudy({
         assignment_id: assignmentId,
-        case_study_id: Number(caseId),
+        case_study_id: Number(id),
         student_id: studentId,
       });
+      setDetailId(null);
       if (newFlow) {
         // Selection-window flow: the case is only SELECTED now — the actual case study
         // starts after the selection deadline. Re-pull studentViewCaseStudies so is_selected
@@ -1995,12 +2010,16 @@ export const CaseStudyScreen = (): JSX.Element => {
         // pick until the deadline). No group-formation poll here.
         await detailQ.refetch();
         setConfirming(false);
+        const until = dateTimeLabel(headCase?.selectionEndAt);
+        showToast(until ? `Case selected — you can change it until ${until}` : 'Case selected');
       } else {
         setPolling(true); // legacy: wait for the group to form, then brief
       }
     } catch (e) {
       setConfirming(false); // allow retry
       alertError(e);
+    } finally {
+      hideLoader();
     }
   };
 
@@ -3008,22 +3027,47 @@ export const CaseStudyScreen = (): JSX.Element => {
         // Pin the confirmed selection (student_selection.is_selected === 1) to the top.
         .sort((a, b) => Number(!!b.selected) - Number(!!a.selected));
       const completed = cases.filter((x) => x.status === 'completed');
-      // CSM-S07: the case the server already has on record (student_selection). The Confirm
-      // button must stay disabled while the current pick equals it — it only re-enables once
-      // the student taps a DIFFERENT case to update their selection.
+      // CSM-S07: the case the server already has on record (student_selection). Its details sheet
+      // shows a disabled "Your current pick" — the student changes it by picking a DIFFERENT case.
       const confirmedId = cases.find((x) => x.selected)?.id ?? null;
       // Selection can't begin until the selection window opens.
       const selectionNotOpen = selStartMs !== null && now < selStartMs;
+      // Details sheet: the tapped case + its CTA. Completed cases are read-only (no button);
+      // otherwise the button is disabled with the reason when the case can't be picked.
+      const detailCase = cases.find((x) => x.id === detailId) ?? null;
+      const detailAction = ((): {
+        label: string;
+        disabled: boolean;
+        onPress: () => void;
+      } | null => {
+        if (!detailCase || detailCase.status === 'completed') return null;
+        const pick = (): void => void doConfirm(detailCase.id);
+        if (detailCase.id === confirmedId)
+          return { label: 'Your current pick', disabled: true, onPress: pick };
+        if (detailCase.availableSlots === 0)
+          return { label: 'No slots available', disabled: true, onPress: pick };
+        if (selectionNotOpen) {
+          const at = dateTimeLabel(headCase?.selectionStartAt);
+          return {
+            label: at ? `Selection opens ${at}` : 'Selection not open yet',
+            disabled: true,
+            onPress: pick,
+          };
+        }
+        return { label: 'Pick this case', disabled: confirming, onPress: pick };
+      })();
       const renderCard = (x: CaseItem, done: boolean): JSX.Element => {
-        const picked = x.id === caseId;
-        // The already-confirmed selection is non-actionable (matches iOS); non-selected cases
-        // stay tappable so the student can change their pick until the deadline.
-        const isConfirmedPick = newFlow && !!x.selected;
+        // SELECTED / "Your pick" marks only the case the SERVER has on record (is_selected) — a
+        // tap merely opens the details sheet, it never selects. Legacy flow (no is_selected in
+        // the window sense) highlights the case being confirmed while the group forms.
+        const picked = newFlow ? !!x.selected : x.id === caseId;
         // No slots left (selection_info.available_slots === 0) → the case is full and can't be
         // picked. Guard on !x.selected so a case the student already confirmed never locks even
         // if its slots hit 0. (Assigned-case shape leaves availableSlots undefined → never full.)
         const soldOut = !done && x.availableSlots === 0 && !x.selected;
-        const locked = done || selectionNotOpen || confirming || isConfirmedPick || soldOut;
+        // Every card opens its details sheet (even completed / full / not-yet-open ones — the
+        // sheet explains why it can't be picked); only a pick in flight locks the list.
+        const locked = confirming;
         // Fade genuinely unavailable cards (completed / window-closed / mid-confirm / full) — but
         // NOT the confirmed selection: it's the highlighted pick, so it stays full-opacity.
         const faded = done || selectionNotOpen || confirming || soldOut;
@@ -3032,7 +3076,7 @@ export const CaseStudyScreen = (): JSX.Element => {
             key={x.id}
             accessibilityLabel={x.title}
             disabled={locked}
-            onPress={() => !locked && setCaseId(x.id)}
+            onPress={() => !locked && setDetailId(x.id)}
             style={[
               styles.caseCard,
               {
@@ -3090,7 +3134,7 @@ export const CaseStudyScreen = (): JSX.Element => {
                 <Text style={styles.pickRight}>No slots available</Text>
               ) : (
                 <View style={[styles.row2, styles.pickRightWrap]}>
-                  <Text style={[styles.pickRight, { color: TONE.ink }]}>Pick this</Text>
+                  <Text style={[styles.pickRight, { color: TONE.ink }]}>View details</Text>
                   <Icon.arrowRight size={12} color={TONE.solid} />
                 </View>
               )}
@@ -3135,21 +3179,14 @@ export const CaseStudyScreen = (): JSX.Element => {
               ) : null}
             </ScrollView>
           )}
-          <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
-            <PrimaryButton
-              label={
-                !caseId
-                  ? 'Pick a case to continue'
-                  : caseId === confirmedId
-                    ? 'Case confirmed'
-                    : 'Confirm this case'
-              }
-              icon={caseId ? 'check' : null}
-              disabled={!caseId || confirming || caseId === confirmedId}
-              loading={confirming}
-              onPress={() => void doConfirm()}
-            />
-          </View>
+          {/* Legacy flow only: after a pick we wait here for the group to form — keep a visible
+              "in progress" footer, since the sheet (and its button) has closed. */}
+          {!newFlow && confirming ? (
+            <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
+              <PrimaryButton label="Confirming…" loading onPress={() => undefined} />
+            </View>
+          ) : null}
+          <CaseDetailSheet item={detailCase} onClose={closeDetail} action={detailAction} />
         </View>
       );
     }

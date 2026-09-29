@@ -10,9 +10,11 @@ export { useExamPermissionWatch } from './useExamPermissionWatch';
 export type { ExamPermission } from './useExamPermissionWatch';
 export {
   useGuidedAccessActive,
+  useGuidedAccessSetup,
   hasUsedGuidedAccess,
   checkGuidedAccess,
 } from './useGuidedAccessActive';
+export type { GuidedAccessSetup } from './useGuidedAccessActive';
 export { useFeature, mirrorFeature, clearFeatureFlags } from './useFeature';
 export type { FeatureKey } from './useFeature';
 export { registerSessionTeardown, runSessionTeardown } from './sessionTeardown';

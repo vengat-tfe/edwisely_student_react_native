@@ -1,13 +1,24 @@
 // Shared presentational pieces for the Case Study module (1:1 with the prototype).
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Animated, Dimensions, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Animated,
+  BackHandler,
+  Dimensions,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Defs, G, LinearGradient, Rect, Stop } from 'react-native-svg';
 
 import { Skeleton, Touchable } from '@core/components';
 
 import { Icon } from './Icons';
 import { FONTS, inkOn, ORANGE, ST, T, TONE, type Tone } from './theme';
-import type { ChatMsg, RubricRow } from './types';
+import type { CaseItem, ChatMsg, RubricRow } from './types';
 import { RUBRIC_STATUS } from './data/caseStudy';
 
 // seconds → "HH:MM:SS" (always shows the hours group, e.g. 00:07:30).
@@ -637,6 +648,189 @@ const SkelCard = (): JSX.Element => (
  * that mirror the real card layout so there's no jump when data arrives. Pure RN +
  * core `<Skeleton>` (cross-platform).
  */
+// Bottom sheet that slides up from the bottom edge. A plain absolute-fill overlay (NOT a native
+// Modal) so the global loader / toast / alert hosts still render above it. Stays mounted through
+// the exit animation, then unmounts. `footer` is pinned below the scrollable body.
+const SCREEN_H = Dimensions.get('window').height;
+export const BottomSheet = ({
+  open,
+  onClose,
+  footer,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  footer?: ReactNode;
+  children: ReactNode;
+}): JSX.Element | null => {
+  const insets = useSafeAreaInsets();
+  const [mounted, setMounted] = useState(open);
+  const ty = useRef(new Animated.Value(SCREEN_H)).current;
+  const backdrop = useRef(new Animated.Value(0)).current;
+  // Keep the last content visible while sliding out (the parent clears it on close).
+  const retained = useRef<{ body: ReactNode; footer: ReactNode }>({ body: null, footer: null });
+  if (open) retained.current = { body: children, footer };
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      Animated.parallel([
+        Animated.timing(ty, { toValue: 0, duration: 260, useNativeDriver: true }),
+        Animated.timing(backdrop, { toValue: 1, duration: 260, useNativeDriver: true }),
+      ]).start();
+    } else {
+      Animated.parallel([
+        Animated.timing(ty, { toValue: SCREEN_H, duration: 220, useNativeDriver: true }),
+        Animated.timing(backdrop, { toValue: 0, duration: 220, useNativeDriver: true }),
+      ]).start(({ finished }) => {
+        if (finished) setMounted(false);
+      });
+    }
+  }, [open, ty, backdrop]);
+  // ⚠️ PLATFORM: Android-only — the hardware back button closes the sheet (instead of leaving the
+  // screen). iOS has no hardware back; there the sheet closes via the backdrop / close button.
+  useEffect(() => {
+    if (!open || Platform.OS !== 'android') return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [open, onClose]);
+  if (!mounted) return null;
+  const body = open ? children : retained.current.body;
+  const foot = open ? footer : retained.current.footer;
+  return (
+    <View style={styles.sheetOverlay}>
+      <Animated.View
+        style={[StyleSheet.absoluteFill, styles.drawerBackdrop, { opacity: backdrop }]}
+      >
+        <Touchable accessibilityLabel="Close" onPress={onClose} style={StyleSheet.absoluteFill}>
+          <View style={StyleSheet.absoluteFill} />
+        </Touchable>
+      </Animated.View>
+      <Animated.View
+        style={[
+          styles.sheetPanel,
+          { maxHeight: SCREEN_H * 0.88 - insets.top, transform: [{ translateY: ty }] },
+        ]}
+      >
+        <View style={styles.sheetGrip} />
+        <ScrollView
+          style={styles.sheetScroll}
+          contentContainerStyle={styles.sheetBody}
+          showsVerticalScrollIndicator={false}
+        >
+          {body}
+        </ScrollView>
+        {foot ? (
+          <View style={[styles.sheetFooter, { paddingBottom: insets.bottom + 12 }]}>{foot}</View>
+        ) : (
+          <View style={{ height: insets.bottom }} />
+        )}
+      </Animated.View>
+    </View>
+  );
+};
+
+/** Full details of one case on the picker, shown in a BottomSheet before the student picks it. */
+export const CaseDetailSheet = ({
+  item,
+  onClose,
+  action,
+}: {
+  item: CaseItem | null;
+  onClose: () => void;
+  /** Footer CTA. `null` → read-only (e.g. a completed case): no pick button. */
+  action: { label: string; disabled: boolean; onPress: () => void } | null;
+}): JSX.Element | null => (
+  <BottomSheet
+    open={!!item}
+    onClose={onClose}
+    footer={
+      item && action ? (
+        <PrimaryButton
+          label={action.label}
+          icon={action.disabled ? null : 'check'}
+          disabled={action.disabled}
+          onPress={action.onPress}
+        />
+      ) : null
+    }
+  >
+    {item ? (
+      <>
+        <View style={styles.sheetHeadRow}>
+          <View style={styles.sheetTags}>
+            <Chip
+              mono
+              color={item.mode === 'solo' ? ORANGE.ink : TONE.ink}
+              bg={item.mode === 'solo' ? ORANGE.soft : TONE.soft}
+            >
+              {item.mode === 'solo' ? 'Solo' : 'Group'}
+            </Chip>
+            {item.bloom ? <Chip mono>{item.bloom}</Chip> : null}
+            {item.durationMins > 0 ? (
+              <View style={styles.row2}>
+                <Icon.clock size={12} color={T.mutedSoft} />
+                <Text style={styles.sheetMeta}>{item.durationMins}m</Text>
+              </View>
+            ) : null}
+            {item.selected ? (
+              <View style={[styles.sheetPill, { backgroundColor: TONE.solid }]}>
+                <Icon.check size={10} color={inkOn(TONE.solid)} />
+                <Text style={[styles.sheetPillText, { color: inkOn(TONE.solid) }]}>YOUR PICK</Text>
+              </View>
+            ) : null}
+          </View>
+          <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.sheetClose}>
+            <Icon.x size={15} color={T.muted} />
+          </Touchable>
+        </View>
+        <Text style={styles.sheetTitle}>{item.title}</Text>
+        {item.subject ? <Text style={styles.sheetSubject}>{item.subject}</Text> : null}
+        {/* Exactly the case's Context → Problem Statement → Key Facts sections (matched by their
+            fixed section_title), then the topics. Discussion questions stay in the case brief. */}
+        {item.context ? (
+          <View style={styles.sheetSection}>
+            <Text style={styles.sheetEyebrow}>CONTEXT</Text>
+            <Text style={styles.sheetBodyInk}>{item.context}</Text>
+          </View>
+        ) : null}
+        {item.scenario ? (
+          <View style={styles.sheetSection}>
+            <Text style={styles.sheetEyebrow}>PROBLEM STATEMENT</Text>
+            <Text style={styles.sheetBodyInk}>{item.scenario}</Text>
+          </View>
+        ) : null}
+        {item.keyFacts?.length ? (
+          <View style={styles.sheetSection}>
+            <Text style={styles.sheetEyebrow}>KEY FACTS</Text>
+            {/* Matches web: plain list, round plum dot + ink text, roomy spacing (no shaded box). */}
+            <View style={styles.sheetFacts}>
+              {item.keyFacts.map((f, i) => (
+                <View key={i} style={styles.sheetFactRow}>
+                  <View style={styles.sheetDot} />
+                  <Text style={styles.sheetFactText}>{f}</Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : null}
+        {item.tags.length > 0 ? (
+          <View style={styles.sheetSection}>
+            <Text style={styles.sheetEyebrow}>TOPICS COVERED</Text>
+            <View style={styles.sheetTags}>
+              {item.tags.map((t) => (
+                <Chip key={t}>{t}</Chip>
+              ))}
+            </View>
+          </View>
+        ) : null}
+      </>
+    ) : null}
+  </BottomSheet>
+);
+
 export const CaseStudyListSkeleton = (): JSX.Element => (
   <View style={styles.skelScreen}>
     {Array.from({ length: 6 }).map((_, i) => (
@@ -725,6 +919,69 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'flex-end',
   },
+  sheetOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 130, justifyContent: 'flex-end' },
+  sheetPanel: {
+    backgroundColor: T.bg,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    overflow: 'hidden',
+  },
+  sheetGrip: {
+    alignSelf: 'center',
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: T.line,
+    marginTop: 8,
+    marginBottom: 4,
+  },
+  sheetScroll: { flexGrow: 0 },
+  sheetBody: { paddingHorizontal: 18, paddingTop: 8, paddingBottom: 18 },
+  sheetFooter: {
+    paddingTop: 12,
+    paddingHorizontal: 16,
+    borderTopWidth: 1,
+    borderTopColor: T.line,
+    backgroundColor: T.surface,
+  },
+  sheetHeadRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginBottom: 10 },
+  sheetTags: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' },
+  sheetMeta: { fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft },
+  sheetPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 2,
+    paddingHorizontal: 8,
+    borderRadius: 999,
+  },
+  sheetPillText: { fontFamily: FONTS.monoBold, fontSize: 10, letterSpacing: 0.4 },
+  sheetClose: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: T.surfaceAlt,
+  },
+  sheetTitle: { fontFamily: FONTS.sansBold, fontSize: 18, lineHeight: 24, color: T.ink },
+  sheetSubject: { fontSize: 12.5, color: T.muted, marginTop: 3 },
+  sheetSection: { marginTop: 18 },
+  // Section headings: bold mono at 11px in ink (the 10px muted version read as regular text).
+  sheetEyebrow: {
+    fontFamily: FONTS.monoBold,
+    fontSize: 11,
+    color: T.ink,
+    letterSpacing: 0.4,
+    marginBottom: 7,
+  },
+  sheetBodyInk: { fontSize: 13, color: T.ink, lineHeight: 21 },
+  sheetBodyMuted: { flex: 1, fontSize: 12.5, color: T.muted, lineHeight: 20 },
+  sheetFacts: { gap: 12 },
+  sheetFactRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  // Centred on the first line: (lineHeight 21 - dot 7) / 2 = 7.
+  sheetDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: TONE.solid, marginTop: 7 },
+  sheetFactText: { flex: 1, fontSize: 13, color: T.ink, lineHeight: 21 },
   drawerBackdrop: { backgroundColor: 'rgba(18,16,14,0.5)' },
   drawerPanel: { width: '92%', maxWidth: 380, height: '100%', backgroundColor: T.bg },
   perfHero: {

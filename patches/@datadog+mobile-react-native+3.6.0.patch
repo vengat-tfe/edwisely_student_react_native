@@ -1,0 +1,70 @@
+diff --git a/node_modules/@datadog/mobile-react-native/ios/Sources/DdFlags.mm b/node_modules/@datadog/mobile-react-native/ios/Sources/DdFlags.mm
+index 4cbe7a4..8491b89 100644
+--- a/node_modules/@datadog/mobile-react-native/ios/Sources/DdFlags.mm
++++ b/node_modules/@datadog/mobile-react-native/ios/Sources/DdFlags.mm
+@@ -5,6 +5,9 @@
+  */
+ 
+ // Import this first to prevent require cycles
++// Xcode 27: ObjC++ has modules off, so the Swift header's `@import React;` is skipped.
++// Import React first so RCTPromiseResolveBlock/RejectBlock are declared.
++#import <React/RCTBridgeModule.h>
+ #if __has_include("DatadogSDKReactNative-Swift.h")
+ #import <DatadogSDKReactNative-Swift.h>
+ #else
+diff --git a/node_modules/@datadog/mobile-react-native/ios/Sources/DdLogs.mm b/node_modules/@datadog/mobile-react-native/ios/Sources/DdLogs.mm
+index 6cc530d..cd553d5 100644
+--- a/node_modules/@datadog/mobile-react-native/ios/Sources/DdLogs.mm
++++ b/node_modules/@datadog/mobile-react-native/ios/Sources/DdLogs.mm
+@@ -4,6 +4,9 @@
+  * Copyright 2016-Present Datadog, Inc.
+  */
+ // Import this first to prevent require cycles
++// Xcode 27: ObjC++ has modules off, so the Swift header's `@import React;` is skipped.
++// Import React first so RCTPromiseResolveBlock/RejectBlock are declared.
++#import <React/RCTBridgeModule.h>
+ #if __has_include("DatadogSDKReactNative-Swift.h")
+ #import <DatadogSDKReactNative-Swift.h>
+ #else
+diff --git a/node_modules/@datadog/mobile-react-native/ios/Sources/DdRum.mm b/node_modules/@datadog/mobile-react-native/ios/Sources/DdRum.mm
+index 58c9938..8eb4a78 100644
+--- a/node_modules/@datadog/mobile-react-native/ios/Sources/DdRum.mm
++++ b/node_modules/@datadog/mobile-react-native/ios/Sources/DdRum.mm
+@@ -4,6 +4,9 @@
+  * Copyright 2016-Present Datadog, Inc.
+  */
+ // Import this first to prevent require cycles
++// Xcode 27: ObjC++ has modules off, so the Swift header's `@import React;` is skipped.
++// Import React first so RCTPromiseResolveBlock/RejectBlock are declared.
++#import <React/RCTBridgeModule.h>
+ #if __has_include("DatadogSDKReactNative-Swift.h")
+ #import <DatadogSDKReactNative-Swift.h>
+ #else
+diff --git a/node_modules/@datadog/mobile-react-native/ios/Sources/DdSdk.mm b/node_modules/@datadog/mobile-react-native/ios/Sources/DdSdk.mm
+index fabbfff..0459635 100644
+--- a/node_modules/@datadog/mobile-react-native/ios/Sources/DdSdk.mm
++++ b/node_modules/@datadog/mobile-react-native/ios/Sources/DdSdk.mm
+@@ -4,6 +4,9 @@
+  * Copyright 2016-Present Datadog, Inc.
+  */
+ // Import this first to prevent require cycles
++// Xcode 27: ObjC++ has modules off, so the Swift header's `@import React;` is skipped.
++// Import React first so RCTPromiseResolveBlock/RejectBlock are declared.
++#import <React/RCTBridgeModule.h>
+ #if __has_include("DatadogSDKReactNative-Swift.h")
+ #import <DatadogSDKReactNative-Swift.h>
+ #else
+diff --git a/node_modules/@datadog/mobile-react-native/ios/Sources/DdTrace.mm b/node_modules/@datadog/mobile-react-native/ios/Sources/DdTrace.mm
+index 8eb234c..eb3f6ea 100644
+--- a/node_modules/@datadog/mobile-react-native/ios/Sources/DdTrace.mm
++++ b/node_modules/@datadog/mobile-react-native/ios/Sources/DdTrace.mm
+@@ -4,6 +4,9 @@
+  * Copyright 2016-Present Datadog, Inc.
+  */
+ // Import this first to prevent require cycles
++// Xcode 27: ObjC++ has modules off, so the Swift header's `@import React;` is skipped.
++// Import React first so RCTPromiseResolveBlock/RejectBlock are declared.
++#import <React/RCTBridgeModule.h>
+ #if __has_include("DatadogSDKReactNative-Swift.h")
+ #import <DatadogSDKReactNative-Swift.h>
+ #else

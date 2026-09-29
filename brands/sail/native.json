@@ -5,13 +5,13 @@
   "ios": {
     "bundleIdentifier": "com.edwisely.sairam.collegestudent",
     "buildNumber": "1",
-    "version": "2.2",
+    "version": "2.4",
     "appStoreId": "6749270781"
   },
   "android": {
     "package": "sail.collegestudent.edwisely.com",
-    "versionCode": 46,
-    "version": "2.2"
+    "versionCode": 47,
+    "version": "2.3"
   },
   "assets": {
     "icon": "./assets/icon.png",
