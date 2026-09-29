@@ -3,11 +3,20 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { Touchable } from '@core/components';
 
+import { useTerms } from '../hooks/useMentoring';
 import { hasMeetingEnded } from '../services/mentoringApi';
 import type { Meeting } from '../types';
 import { C, FONTS, ST, T } from '../theme';
 import { ActionItems, Card, Chip, ExpandText, Icon } from './atoms';
-import { termLabel } from './terms';
+
+// 30 → "30 mins", 60 → "1 hr", 90 → "1 hr 30 mins", 120 → "2 hrs".
+const durationLabel = (mins: number): string => {
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  const hr = h ? `${h} hr${h === 1 ? '' : 's'}` : '';
+  const mn = m ? `${m} min${m === 1 ? '' : 's'}` : '';
+  return [hr, mn].filter(Boolean).join(' ');
+};
 
 export const MeetingCard = ({
   meeting,
@@ -29,6 +38,10 @@ export const MeetingCard = ({
   const cancelled = meeting.status === 'cancelled';
   const ongoing = meeting.status === 'ongoing' && !past;
   const online = meeting.online;
+  // Real term name from /studentMentoring/terms (cached, shared with the screen's term
+  // filter). No match → no chip, rather than an empty pill.
+  const terms = useTerms().data;
+  const termName = meeting.term ? (terms?.find((t) => t.id === meeting.term)?.label ?? '') : '';
   const platformLabel =
     meeting.platform === 'zoom' ? 'Zoom' : meeting.platform === 'meet' ? 'Meet' : '';
 
@@ -64,9 +77,14 @@ export const MeetingCard = ({
             >
               {parent ? 'Parent' : group ? 'Group' : '1:1'}
             </Chip>
-            {meeting.term ? (
+            {meeting.durationMinutes ? (
+              <Chip bg={T.chip} color={T.muted} icon={<Icon.clock size={10} color={T.muted} />}>
+                {durationLabel(meeting.durationMinutes)}
+              </Chip>
+            ) : null}
+            {termName ? (
               <Chip bg={T.chip} color={T.mutedSoft}>
-                {termLabel(meeting.term)}
+                {termName}
               </Chip>
             ) : null}
             {requested ? (

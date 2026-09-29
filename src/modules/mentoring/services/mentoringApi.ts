@@ -204,14 +204,23 @@ const mapMentor = (d: MentorDTO): MentorProfile => {
   };
 };
 
-const mapHistory = (rows: MentorHistoryEntryDTO[]): MentorHistoryEntry[] =>
-  rows.map((row, i) => ({
-    id: String(row.id),
-    when: timeAgo(row.assigned_at) || row.assigned_at,
-    to: row.mentor_name,
-    from: i === 0 ? null : (rows[i - 1]?.mentor_name ?? null),
-    reason: row.reason,
-  }));
+// `from` (the previous mentor) is derived in CHRONOLOGICAL order, then the list is
+// flipped so the LATEST change is first — the history sheet shows newest on top, and the
+// Overview's "Reassigned … on <date>" banner reads `history[0]` as the most recent change.
+const mapHistory = (rows: MentorHistoryEntryDTO[]): MentorHistoryEntry[] => {
+  const chrono = [...rows].sort(
+    (a, b) => new Date(a.assigned_at).getTime() - new Date(b.assigned_at).getTime(),
+  );
+  return chrono
+    .map((row, i) => ({
+      id: String(row.id),
+      when: timeAgo(row.assigned_at) || row.assigned_at,
+      to: row.mentor_name,
+      from: i === 0 ? null : (chrono[i - 1]?.mentor_name ?? null),
+      reason: row.reason,
+    }))
+    .reverse();
+};
 
 // The list endpoint only returns a thread COUNT (not the full thread — that's a
 // separate detail-view fetch). TaskRow only ever reads `thread.length` for its

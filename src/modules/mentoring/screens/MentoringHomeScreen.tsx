@@ -824,7 +824,15 @@ const OverviewTab = ({
         {stats.map((s, i) => (
           <Card key={i} style={styles.statCard}>
             <s.Ic size={14} color={s.tone.solid} />
-            <Text style={styles.statValue}>{s.v}</Text>
+            {/* Word values ("Needs support") shrink to fit 2 lines instead of breaking mid-word. */}
+            <Text
+              style={styles.statValue}
+              numberOfLines={2}
+              adjustsFontSizeToFit
+              minimumFontScale={0.6}
+            >
+              {s.v}
+            </Text>
             <Text style={styles.statLabel}>{s.l}</Text>
           </Card>
         ))}

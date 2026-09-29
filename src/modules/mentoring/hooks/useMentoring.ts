@@ -54,6 +54,10 @@ const EV_ACTIVITY = 'mentoring.activity';
 interface EvTask {
   task_id?: number | string;
 }
+interface EvActivity {
+  activity_log_id?: number;
+  kind?: string;
+}
 
 // The mentoring module's live feed on the student channel
 // (`mentoring:{env}.{college}.activity.{mentor_id}.student.{student_id}`). Mounted ONCE,
@@ -94,11 +98,21 @@ export const useMentoringLiveFeed = (): void => {
           case EV_NUDGE:
             void qc.invalidateQueries({ queryKey: mentoringKeys.feed() });
             break;
-          case EV_ACTIVITY:
+          case EV_ACTIVITY: {
             void qc.invalidateQueries({ queryKey: mentoringKeys.feed() });
             void qc.invalidateQueries({ queryKey: mentoringKeys.mentor() });
             void qc.invalidateQueries({ queryKey: mentoringKeys.mentorHistory() });
+            // The backend reports a mentor creating/updating a meeting or task as an ACTIVITY
+            // (`{ kind: 'meeting' }`) — not always as `mentoring.meeting`/`mentoring.task` — so
+            // route on `kind` too, or the Meetings/To-dos tabs stay stale until remount.
+            // No kind → refresh both (a spare refetch beats a stale tab).
+            const kind = (e.payload as EvActivity | undefined)?.kind?.toLowerCase();
+            if (!kind || kind.includes('meeting'))
+              void qc.invalidateQueries({ queryKey: mentoringKeys.meetings() });
+            if (!kind || kind.includes('task'))
+              void qc.invalidateQueries({ queryKey: mentoringKeys.tasks() });
             break;
+          }
           default:
             break;
         }
