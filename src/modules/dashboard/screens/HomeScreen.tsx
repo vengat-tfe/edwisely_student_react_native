@@ -75,6 +75,7 @@ const ROUTE: Record<string, string> = {
   around: 'around',
   personality: 'personality',
   projects: 'projects',
+  feedbacks: 'feedback',
   attendance: 'attendance',
   gocode: 'gocode',
   catchup: 'catchup',

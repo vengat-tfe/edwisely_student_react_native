@@ -28,6 +28,7 @@ export const flavorConfig = defineFlavor({
     'subjective',
     'challenges',
     'projects',
+    'feedback',
     'personality',
     'profile',
     'attendance',
