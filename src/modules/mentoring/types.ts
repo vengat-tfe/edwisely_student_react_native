@@ -9,6 +9,8 @@ export type MentoringStackParamList = {
 };
 
 export interface MentorProfile {
+  /** Mentor's college_account_id — the `activityId` of the student realtime channel. */
+  id: number;
   name: string;
   first: string;
   last: string;

@@ -185,6 +185,7 @@ interface GrowthDTO {
 const mapMentor = (d: MentorDTO): MentorProfile => {
   const [first, ...rest] = (d.name ?? '').split(' ');
   return {
+    id: d.mentor_college_account_id,
     name: d.name,
     first: first ?? '',
     last: rest.join(' '),

@@ -2,7 +2,7 @@
 import { useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { realtime, type RealtimeEnvelope } from '@core/realtime';
+import { realtime, useRealtimeChannel, type RealtimeEnvelope } from '@core/realtime';
 
 import type { PickedFile } from '../pickers';
 import { mentoringApi } from '../services/mentoringApi';
@@ -39,6 +39,74 @@ export const useMentorChangedRealtime = (): void => {
           void qc.invalidateQueries({ queryKey: mentoringKeys.all });
       }),
     [qc],
+  );
+};
+
+// Student-channel events (mentor → this student). All are nudge-only (no version/
+// epoch) — REST stays the source of truth, so each one just invalidates the same keys
+// the matching mutation already does instead of hand-rolling cache rows.
+const EV_MESSAGE = 'mentoring.message';
+const EV_TASK = 'mentoring.task';
+const EV_MEETING = 'mentoring.meeting';
+const EV_NUDGE = 'mentoring.nudge';
+const EV_ACTIVITY = 'mentoring.activity';
+
+interface EvTask {
+  task_id?: number | string;
+}
+
+// The mentoring module's live feed on the student channel
+// (`mentoring:{env}.{college}.activity.{mentor_id}.student.{student_id}`). Mounted ONCE,
+// mount-scoped, from the module's navigator (routes.tsx) — a focus-scoped subscription
+// would be torn down and re-created on every MentoringHome ↔ Messages push/pop (the push
+// blurs Home), dropping any event that lands in between. Mirrors the faculty app's
+// useMentoringMessagesFeed placement.
+//
+// `activityId` = the mentor's college_account_id; the backend pins `student_id` to the
+// caller and rejects a mentor id that isn't ours. No mentor yet → no subscription; a
+// reassignment changes the intent key → re-subscribes to the new mentor's channel.
+export const useMentoringLiveFeed = (): void => {
+  const qc = useQueryClient();
+  const mentorId = useMentor().data?.id;
+
+  useRealtimeChannel(
+    mentorId != null ? { featureId: 'mentoring', scope: 'student', activityId: mentorId } : null,
+    {
+      onEvent: (e: RealtimeEnvelope) => {
+        switch (e.type) {
+          case EV_MESSAGE:
+            // Thread + the header's Messages badge. MessagesScreen re-marks read when a
+            // mentor message lands while it's open, so the badge doesn't go stale.
+            void qc.invalidateQueries({ queryKey: mentoringKeys.thread() });
+            void qc.invalidateQueries({ queryKey: mentoringKeys.unreadMessageCount() });
+            break;
+          case EV_TASK: {
+            void qc.invalidateQueries({ queryKey: mentoringKeys.tasks() });
+            // Only refetches if that task's sheet is open (inactive = just marked stale).
+            const taskId = (e.payload as EvTask | undefined)?.task_id;
+            if (taskId != null)
+              void qc.invalidateQueries({ queryKey: mentoringKeys.taskDetail(String(taskId)) });
+            break;
+          }
+          case EV_MEETING:
+            void qc.invalidateQueries({ queryKey: mentoringKeys.meetings() });
+            break;
+          case EV_NUDGE:
+            void qc.invalidateQueries({ queryKey: mentoringKeys.feed() });
+            break;
+          case EV_ACTIVITY:
+            void qc.invalidateQueries({ queryKey: mentoringKeys.feed() });
+            void qc.invalidateQueries({ queryKey: mentoringKeys.mentor() });
+            void qc.invalidateQueries({ queryKey: mentoringKeys.mentorHistory() });
+            break;
+          default:
+            break;
+        }
+      },
+      // No version/epoch on this feed — a gap only means "reconnected after a drop" and
+      // missed events are never redelivered, so reconcile everything once.
+      onGap: () => void qc.invalidateQueries({ queryKey: mentoringKeys.all }),
+    },
   );
 };
 

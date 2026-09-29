@@ -45,6 +45,18 @@ export const MessagesScreen = (): JSX.Element => {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fire-once-on-mount by design
   }, []);
 
+  // A mentor message that arrives WHILE the thread is open (live feed refetches the
+  // thread) is already seen — re-mark read so the badge underneath doesn't go stale.
+  const mentorMsgCount = threadQ.data?.filter((m) => m.who === 'mentor').length;
+  const prevMentorMsgCount = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (mentorMsgCount == null) return;
+    const prev = prevMentorMsgCount.current;
+    prevMentorMsgCount.current = mentorMsgCount;
+    if (prev != null && mentorMsgCount > prev) markRead.mutate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- markRead identity is unstable
+  }, [mentorMsgCount]);
+
   if (!mentorQ.data || !threadQ.data) {
     return (
       <View style={styles.fill}>
