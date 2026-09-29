@@ -78,9 +78,12 @@ export const resolvePushTarget = (
         route: 'projects',
         params: { screen: 'ProjectsDetail', params: { projectId: String(id) } },
       };
-    case 2: // Live Interactive Teaching / Live survey — the push has no session code, so open the
-    case 10: // code-entry (JoinSession without a code) screen.
+    case 2: // Live Interactive Teaching — the push has no session code, so open the code-entry
+      // (JoinSession without a code) screen.
       return { route: 'live-interactive-teaching', params: { screen: 'JoinSession' } };
+    case 10: // Live Survey — same (no code), but its own code entry: survey codes are validated by
+      // /live_survey/validateCode, which LIT's JoinSession doesn't call.
+      return { route: 'live-survey', params: { screen: 'LiveSurveyHome' } };
     // Case study (34 — needs the wall's selection window), announcements (26) and anything else →
     // the wall, focused on this card (auto scroll + tap). Not found → the wall as-is.
     default:

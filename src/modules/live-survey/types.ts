@@ -1,5 +1,6 @@
 // Live Survey — the screen-facing model, derived from the Firestore session tree
 // (see services/liveSurveyTypes.ts for the raw wire shapes).
+import type { RevealResults } from './services/liveSurveyTypes';
 
 /** The nine question renderers the prototype supports. */
 export type SurveyKind =
@@ -73,11 +74,13 @@ export type LiveSurveyStackParamList = {
   /** Final results once the faculty has ended the session. */
   /** `anonymous` hides other students' responses on the results. */
   /** `sid` (the Firestore session id) lets the results read back multi-select picks. */
+  /** `reveal` = the session's results-visibility; 'never' hides the class results too. */
   LiveSurveyResult: {
     surveyId: number;
     name?: string;
     faculty?: string;
     anonymous?: boolean;
     sid?: string;
+    reveal?: RevealResults;
   };
 };

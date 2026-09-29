@@ -599,10 +599,13 @@ export const CourseDetailScreen = (): JSX.Element => {
     // A submitted/awaiting-evaluation item has NO valid action (results aren't out), so it
     // must never navigate — even if button_phase is present — otherwise "Awaiting Results"
     // re-opens the (already-ended) exam. Defensive: the button is hidden for these too.
+    // Live Survey (10): submitted → "View Results" (web parity), even while the session is open.
+    const surveyResults = a.featureId === 10 && (a.buttonPhase === 'view_results' || a.submitted);
     const actionable =
-      (a.buttonPhase != null || isCaseStudyOpen || chip === 'graded') &&
-      chip !== 'submitted' &&
-      chip !== 'awaiting';
+      surveyResults ||
+      ((a.buttonPhase != null || isCaseStudyOpen || chip === 'graded') &&
+        chip !== 'submitted' &&
+        chip !== 'awaiting');
     if (!actionable) {
       showToast(a.phaseLabel || a.action);
       return;
@@ -620,12 +623,28 @@ export const CourseDetailScreen = (): JSX.Element => {
       (a.buttonPhase === 'view_results' || Boolean(a.resultsReleased && a.submitted));
     const parent = navigation.getParent() as RootNav;
     if (viewResults) void markSeenResults(a.activityId, a.featureId).catch(() => {});
-    if (a.featureId === 2 || a.featureId === 10) {
-      // Live Interactive Teaching (2 = live lesson/assessment, 10 = live survey). A completed
-      // assessment (feature 2) with view_results deep-links straight to the standalone results
-      // screen — the session is over, so there's nothing to join. Survey (10) has no results
-      // view, so it always falls through to the join flow below (matches WallScreen.tsx).
-      if (viewResults && a.featureId === 2) {
+    if (a.featureId === 10) {
+      if (surveyResults) {
+        // Submitted / results out → the survey results screen (activity_id = survey_id).
+        parent?.navigate('live-survey', {
+          screen: 'LiveSurveyResult',
+          params: { surveyId: a.activityId, name: a.title, faculty: a.from },
+        });
+        return;
+      }
+      // Live Survey — validated by /live_survey/validateCode, so it opens the Live Survey module
+      // (auto-joins with the code), not LIT's JoinSession (matches WallScreen.tsx).
+      parent?.navigate('live-survey', {
+        screen: 'LiveSurveyHome',
+        params: a.code ? { code: a.code } : undefined,
+      });
+      return;
+    }
+    if (a.featureId === 2) {
+      // Live Interactive Teaching (2 = live lesson/assessment). A completed assessment with
+      // view_results deep-links straight to the standalone results screen — the session is over,
+      // so there's nothing to join (matches WallScreen.tsx).
+      if (viewResults) {
         parent?.navigate('live-interactive-teaching', {
           screen: 'LessonResult',
           params: { testId: a.activityId, title: a.title },
@@ -2135,19 +2154,23 @@ const TasksTab = ({
                     // A graded task is always actionable (view its results) — otherwise a
                     // graded item with no button_phase fell through to the raw `a.action`
                     // text, which could read "Resume" on a graded card (SGC-43).
+                    // Live Survey (10): submitted → "View Results" (web parity).
+                    const surveyResults =
+                      a.featureId === 10 && (a.buttonPhase === 'view_results' || a.submitted);
                     const actionable =
-                      (a.buttonPhase != null ||
+                      surveyResults ||
+                      ((a.buttonPhase != null ||
                         (a.featureId === 34 && a.action === 'Open') ||
                         chip === 'graded') &&
-                      // SC-14: a submitted item awaiting evaluation has no action — never
-                      // show "Resume"/an action button on an "Awaiting results" card.
-                      chip !== 'awaiting' &&
-                      // A submitted-but-not-yet-graded attempt has no valid action either: results
-                      // aren't out, so the button ("Awaiting Results") must NOT re-open the exam
-                      // flow. Show the "Awaiting grading" note instead (see the chip branch below).
-                      chip !== 'submitted' &&
-                      // SC-051: a not-attempted item has no result to view — no button (matches web).
-                      chip !== 'missed';
+                        // SC-14: a submitted item awaiting evaluation has no action — never
+                        // show "Resume"/an action button on an "Awaiting results" card.
+                        chip !== 'awaiting' &&
+                        // A submitted-but-not-yet-graded attempt has no valid action either: results
+                        // aren't out, so the button ("Awaiting Results") must NOT re-open the exam
+                        // flow. Show the "Awaiting grading" note instead (see the chip branch below).
+                        chip !== 'submitted' &&
+                        // SC-051: a not-attempted item has no result to view — no button (matches web).
+                        chip !== 'missed');
                     // SC-01: match the web exactly. The web renders a graded task as the
                     // PERCENTAGE ("scored N%"), never a score/marks fraction — because the
                     // activity-wall `marks` total is often 0 (which is what produced "5/0").
@@ -2289,7 +2312,9 @@ const TasksTab = ({
                                 // SGC-43: a graded task must never show "Resume" — the CTA
                                 // reads "View Results" once results are out, even if the
                                 // stale button_phase still said resume_test.
-                                label={chip === 'graded' ? 'View Results' : a.action}
+                                label={
+                                  chip === 'graded' || surveyResults ? 'View Results' : a.action
+                                }
                                 tone={tone.solid}
                                 height={34}
                                 onPress={() => onAction(a)}

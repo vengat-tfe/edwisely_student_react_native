@@ -41,6 +41,8 @@ export interface SurveyMetaDoc {
   anonymous?: boolean;
   pacing?: { mode?: string; defaultSeconds?: number };
   name?: string;
+  /** shared instant the between-questions pause ends (Firestore Timestamp), when the faculty sets one */
+  reveal_ends_at?: unknown;
 }
 
 export interface SurveyStudentDoc {

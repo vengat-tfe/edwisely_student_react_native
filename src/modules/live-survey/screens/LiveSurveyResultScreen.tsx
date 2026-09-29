@@ -2,10 +2,11 @@
 // getLiveSurveyResult and renders it in the Live Interactive Teaching results layout
 // (gradient header, ring hero, Overview / Questions tabs, review cards, fixed CTA),
 // with every value taken from that module so both live results pages read alike.
-// A survey has no correct answer, so the ring/tiles count answered vs skipped and the
-// review cards mark only "Your answer". When the survey is anonymous, other students'
-// responses (class percentages, words, text answers) are never shown — only the
-// student's own answers.
+// A survey has no correct answer, so the ring/tiles count answered vs skipped. Each review
+// card shows the whole class's responses like web — the same bars / word cloud / answers
+// as the live screen, with this student's pick tagged YOU ("You didn't answer this one" /
+// "No one answered this question." otherwise). Anonymity hides WHO answered, not the class
+// results; only results visibility "Never" hides them (then just the student's own answers).
 //
 // Every <Text> sets an explicit `fontFamily` (see theme.ts FONTS).
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -19,12 +20,13 @@ import { selectAuthProfile } from '@modules/auth';
 import { useAppSelector } from '@store/hooks';
 
 import { decodeDoc, hasAnswer, toResultView, type ResultView } from '../answers';
+import { SurveyResult } from '../components';
 import { Icon } from '../Icons';
 import { useLiveSurveyResult } from '../hooks/useLiveSurveyResult';
 import { SV_EMOJI, SV_LIKERT } from '../scales';
 import { liveSurveyApi } from '../services/liveSurveyApi';
 import type { SurveyAnswerDoc } from '../services/liveSurveyTypes';
-import type { LiveSurveyStackParamList, SurveyAnswer } from '../types';
+import type { LiveSurveyStackParamList, SurveyAnswer, SurveyTally } from '../types';
 import { FONTS, ORANGE, T, inkOn, type Tone } from '../theme';
 
 const tone: Tone = ORANGE;
@@ -316,14 +318,74 @@ const answerLabel = (v: ResultView): string => {
   }
 };
 
+/**
+ * The results API counts INCLUDE this student, but SurveyResult (shared with the live screen)
+ * takes everyone ELSE's tally and adds the student's own pick back as its +1 — so take it out.
+ */
+const othersTally = (v: ResultView): SurveyTally => {
+  const { question: q, mine, tally } = v;
+  if (!hasAnswer(mine)) return tally;
+  const dist = [...tally.dist];
+  const dec = (i: number): void => {
+    dist[i] = Math.max(0, (dist[i] ?? 0) - 1);
+  };
+  if (Array.isArray(mine)) mine.forEach(dec);
+  else if (typeof mine === 'number') dec(q.kind === 'rating-5' ? mine - 1 : mine);
+  let words = tally.words;
+  let samples = tally.samples;
+  if (typeof mine === 'string') {
+    const key = mine.trim().toLowerCase();
+    if (q.kind === 'word-cloud') {
+      words = tally.words
+        .map((w) => (w.t.trim().toLowerCase() === key ? { ...w, n: w.n - 1 } : w))
+        .filter((w) => w.n > 0);
+    } else {
+      const i = samples.findIndex((t) => t.trim().toLowerCase() === key);
+      if (i >= 0) samples = [...samples.slice(0, i), ...samples.slice(i + 1)];
+    }
+  }
+  return { dist, words, samples, respondents: Math.max(0, tally.respondents - 1) };
+};
+
+/** Web-style class results for one question: YOU-tagged bars / cloud / answers. */
+function ClassReviewCard({ v, index }: { v: ResultView; index: number }): JSX.Element {
+  const answered = hasAnswer(v.mine);
+  const accent = answered ? tone.solid : T.mutedSoft;
+  const { question: q } = v;
+  return (
+    <View style={[s.revCard, { borderLeftColor: accent }]}>
+      <View style={s.revHead}>
+        <View style={[s.revBadge, { backgroundColor: answered ? tone.soft : T.surfaceAlt }]}>
+          {answered ? <Icon.check size={13} color={tone.solid} /> : <View style={s.revDash} />}
+        </View>
+        <View style={s.revBody}>
+          <View style={s.revQRow}>
+            <Text style={s.revQNum}>{index + 1}.</Text>
+            <Text style={[s.revQ, s.revQText]}>{q.prompt || `Question ${index + 1}`}</Text>
+          </View>
+          {!answered ? <Text style={s.notAnswered}>You didn&apos;t answer this one</Text> : null}
+          <View style={s.classBody}>
+            {v.tally.respondents > 0 ? (
+              <SurveyResult q={q} mine={v.mine} tone={tone} tally={othersTally(v)} />
+            ) : (
+              <Text style={s.noOne}>No one answered this question.</Text>
+            )}
+          </View>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+/** Results visibility "Never": only this student's own answers — no class data. */
 function ReviewCard({
   v,
   index,
-  anonymous,
+  hideClass,
 }: {
   v: ResultView;
   index: number;
-  anonymous: boolean;
+  hideClass: boolean;
 }): JSX.Element {
   const answered = hasAnswer(v.mine);
   const accent = answered ? tone.solid : T.mutedSoft;
@@ -384,15 +446,15 @@ function ReviewCard({
                   {c.mine ? (
                     <Text style={[s.revOptTag, { color: tone.ink }]}>Your answer</Text>
                   ) : null}
-                  {anonymous ? null : <Text style={s.revOptPct}>{c.pct}%</Text>}
+                  {hideClass ? null : <Text style={s.revOptPct}>{c.pct}%</Text>}
                 </View>
               ))}
             </View>
           ) : null}
 
-          {!anonymous && npsLine ? <Text style={s.classNote}>{npsLine}</Text> : null}
+          {!hideClass && npsLine ? <Text style={s.classNote}>{npsLine}</Text> : null}
 
-          {!anonymous && otherTexts.length > 0 ? (
+          {!hideClass && otherTexts.length > 0 ? (
             <View style={s.revOpts}>
               <Text style={s.classLabel}>CLASS RESPONSES</Text>
               {otherTexts.map((t, ti) => (
@@ -416,6 +478,9 @@ export function LiveSurveyResultScreen(): JSX.Element {
   const { params } = useRoute<RouteProp<LiveSurveyStackParamList, 'LiveSurveyResult'>>();
   const result = useLiveSurveyResult(params.surveyId);
   const anonymous = params.anonymous === true;
+  // Anonymous still shows the class results (web: "Here's what the class said"); only
+  // results visibility "Never" hides them.
+  const hideClass = params.reveal === 'never';
   const [tab, setTab] = useState<TabKey>('overview');
   const uid = useAppSelector(selectAuthProfile)?.user_id ?? 0;
 
@@ -471,7 +536,11 @@ export function LiveSurveyResultScreen(): JSX.Element {
   return (
     <View style={s.flex}>
       <ScreenWash />
-      <ResultsHeader title="Results" subtitle={result.data?.name || params.name} onBack={goHome} />
+      <ResultsHeader
+        title="Live survey results"
+        subtitle={result.data?.name || params.name}
+        onBack={goHome}
+      />
 
       {result.isError ? (
         <ErrorState error={result.error} onRetry={() => void result.refetch()} />
@@ -539,9 +608,13 @@ export function LiveSurveyResultScreen(): JSX.Element {
               </>
             ) : total > 0 ? (
               <View style={s.revList}>
-                {views.map((v, i) => (
-                  <ReviewCard key={v.question.id} v={v} index={i} anonymous={anonymous} />
-                ))}
+                {views.map((v, i) =>
+                  hideClass ? (
+                    <ReviewCard key={v.question.id} v={v} index={i} hideClass />
+                  ) : (
+                    <ClassReviewCard key={v.question.id} v={v} index={i} />
+                  ),
+                )}
               </View>
             ) : (
               <Text style={s.emptyReview}>
@@ -733,6 +806,9 @@ const s = StyleSheet.create({
     lineHeight: 16,
     marginTop: 8,
   },
+  notAnswered: { fontFamily: FONTS.mono, fontSize: 11.5, color: T.mutedSoft, marginTop: 6 },
+  classBody: { marginTop: 12 },
+  noOne: { fontFamily: FONTS.sans, fontSize: 12.5, color: T.muted },
   emptyReview: {
     fontFamily: FONTS.sans,
     fontSize: 13,

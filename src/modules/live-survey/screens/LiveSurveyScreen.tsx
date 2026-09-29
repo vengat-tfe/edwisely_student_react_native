@@ -1,12 +1,13 @@
 // Live Survey — 1:1 with the prototype's LiveSurveyPage, driven by the real session.
-// Phases: code (join by code / QR → validateCode) → lobby (you're in, until the
-// faculty opens question 1) → live (per-question clock from Firestore, submit,
-// locked + live class results) → done (faculty ended the session). All real-time
-// rules live in hooks/useLiveSurvey — this file only renders.
+// Phases: code (join by code / QR → validateCode + device-clock guard) → lobby (you're in,
+// until the faculty opens question 1) → live (get-ready lead-in, per-question clock from
+// Firestore, submit, locked + live class results, time's up) → done (faculty ended the
+// session). All real-time rules live in hooks/useLiveSurvey (the Live Interactive Teaching
+// engine, ported) — this file only renders.
 //
 // Every <Text>/<TextInput> sets an explicit `fontFamily` — Android does not
 // inherit a default family, so nothing is left unset (see theme.ts FONTS).
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -14,7 +15,8 @@ import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Touchable } from '@core/components';
-import { ensureOnline, hideLoader, showLoader } from '@core/utils';
+import { useKeepScreenAwake } from '@core/hooks';
+import { ensureOnline, hideLoader, showAlert, showConfirm, showLoader } from '@core/utils';
 import { selectAuthProfile } from '@modules/auth';
 import { QrScanner } from '@modules/live-interactive-teaching';
 import { useAppSelector } from '@store/hooks';
@@ -41,6 +43,26 @@ const tone: Tone = ORANGE;
 
 const mmss = (t: number): string =>
   `${Math.floor(Math.max(0, t) / 60)}:${String(Math.max(0, t) % 60).padStart(2, '0')}`;
+
+/** Join-time block copy. `offsetMs = server − device` (negative = device ahead); null = unknown. */
+const clockSkewMessage = (offsetMs: number | null): string => {
+  const tail =
+    `so the live survey can't stay in sync. Please set the correct date & time on your device — ` +
+    `turn on automatic date & time — then join again.`;
+  if (offsetMs == null) return `Your device time doesn't match the correct time, ${tail}`;
+  const sec = Math.round(Math.abs(offsetMs) / 1000);
+  const unit = (n: number, u: string): string => `${n} ${u}${n === 1 ? '' : 's'}`;
+  const amount =
+    sec >= 86400
+      ? unit(Math.round(sec / 86400), 'day')
+      : sec >= 3600
+        ? unit(Math.round(sec / 3600), 'hour')
+        : sec >= 60
+          ? unit(Math.round(sec / 60), 'minute')
+          : unit(sec, 'second');
+  const dir = offsetMs < 0 ? 'ahead of' : 'behind';
+  return `Your device clock is about ${amount} ${dir} the correct time, ${tail}`;
+};
 
 /** A scanned QR carries `…/join?code=48219073`; typed input is the code itself. */
 const parseCode = (raw: string): string => {
@@ -339,10 +361,18 @@ export function LiveSurveyScreen(): JSX.Element {
     showLoader('Joining…');
     try {
       const d = await liveSurveyApi.validateCode(value);
+      const sid = sessionId(d.survey_id, d.code);
+      // Block entry when the device clock is too far off the server clock — a wrong system time
+      // desyncs the live timer (same guard as Live Interactive Teaching).
+      const clock = await liveSurveyApi.checkJoinClock(sid, uid);
+      if (!clock.ok) {
+        showAlert(clockSkewMessage(clock.skewMs), undefined, 'Device time is incorrect');
+        return;
+      }
       setSession({
         surveyId: d.survey_id,
         code: String(d.code),
-        sid: sessionId(d.survey_id, d.code),
+        sid,
         name: d.name,
         faculty: d.faculty_name,
         anonymous: d.anonymous,
@@ -370,24 +400,72 @@ export function LiveSurveyScreen(): JSX.Element {
   }, [autoCode]);
 
   const phase = session ? live.phase : 'code';
+  const inSession = session != null && phase !== 'done';
+
+  // Keep the screen on for the whole joined session (a student can sit on one question for
+  // a while without touching the screen).
+  useKeepScreenAwake(inSession, 'live-survey');
+
+  const leavingRef = useRef(false); // set when WE navigate away so beforeRemove lets it through
+  const confirmingRef = useRef(false); // a leave confirm is already open
 
   // The faculty ended the session → the final results replace the live screen, so
   // Back from the results returns to wherever the student came from.
   useEffect(() => {
     if (!session || phase !== 'done') return;
+    leavingRef.current = true;
     navigation.replace('LiveSurveyResult', {
       surveyId: session.surveyId,
       name: session.name,
       faculty: session.faculty,
       anonymous: live.anonymous,
       sid: session.sid,
+      reveal: live.reveal,
     });
-  }, [session, phase, navigation, live.anonymous]);
+  }, [session, phase, navigation, live.anonymous, live.reveal]);
 
-  const onBack = (): void => {
-    if (session && phase !== 'done') liveSurveyApi.updateSeenStatus(session.surveyId);
+  const leave = useCallback((): void => {
+    leavingRef.current = true;
     navigation.goBack();
-  };
+  }, [navigation]);
+
+  // While joined, confirm before leaving (the student misses questions meanwhile). Leaving never
+  // ends the survey — they can rejoin with the code while it's running.
+  const requestExit = useCallback((): void => {
+    if (!inSession) {
+      leave();
+      return;
+    }
+    if (confirmingRef.current) return;
+    confirmingRef.current = true;
+    showConfirm({
+      title: 'Leave the live survey?',
+      message:
+        "The survey is still live. You can rejoin while it's running, but you'll miss any questions asked in the meantime.",
+      confirmText: 'Leave',
+      cancelText: 'Stay',
+      destructive: true,
+      onConfirm: () => {
+        confirmingRef.current = false;
+        leave();
+      },
+      onCancel: () => {
+        confirmingRef.current = false;
+      },
+    });
+  }, [inSession, leave]);
+
+  // Intercept ALL back navigation (header back AND Android hardware back) while joined.
+  useEffect(() => {
+    const unsub = navigation.addListener('beforeRemove', (e) => {
+      if (leavingRef.current || !inSession) return;
+      e.preventDefault();
+      requestExit();
+    });
+    return unsub;
+  }, [navigation, inSession, requestExit]);
+
+  const onBack = requestExit;
 
   // ── Join by code / QR ──
   if (!session) {
@@ -395,7 +473,7 @@ export function LiveSurveyScreen(): JSX.Element {
       <View style={s.root}>
         <PhaseGradient from={tone.soft} stopAt={0.4} />
         <PageHeader
-          title="Join a live session"
+          title="Join a live survey"
           subtitle="Enter the code or scan the QR"
           onBack={onBack}
           topInset={insets.top}
@@ -416,7 +494,7 @@ export function LiveSurveyScreen(): JSX.Element {
             >
               <Icon.chat size={26} color="#fff" />
             </GradientBadge>
-            <Text style={s.joinTitle}>Join a live session</Text>
+            <Text style={s.joinTitle}>Join a live survey</Text>
             <Text style={s.joinBody}>
               When your faculty starts a live survey or poll, scan the QR on the class screen or
               type the code they show. You&apos;ll see the survey the moment you&apos;re in.
@@ -474,9 +552,8 @@ export function LiveSurveyScreen(): JSX.Element {
                 {codeError}
               </Text>
             ) : (
-              <Text style={s.codeHint}>
-                Codes look like <Text style={s.codeHintMono}>XX-0000</Text>
-              </Text>
+              // Same hint as web.
+              <Text style={s.codeHint}>Codes are 8 characters</Text>
             )}
             <PrimaryButton
               label="Join"
@@ -504,12 +581,10 @@ export function LiveSurveyScreen(): JSX.Element {
 
   const faculty = session.faculty;
   const anonymous = live.anonymous;
-  const total = live.questions.length;
+  const total = live.total;
   const q = live.current;
-  const last = live.qIdx + 1 >= total;
-  // Time is up on the last question → the prototype's done screen, until the faculty
-  // re-opens it or ends the session.
-  const lastExpired = phase === 'live' && live.clock === 'expired' && last;
+  const qNo = live.currentIndex; // 1-based
+  const last = total > 0 && qNo >= total;
 
   // ── Lobby ──
   if (phase === 'lobby') {
@@ -567,45 +642,34 @@ export function LiveSurveyScreen(): JSX.Element {
   // Ended — the results screen is replacing this one.
   if (phase === 'done') return <View style={s.root} />;
 
-  // ── Done (time is up on the last question; the faculty hasn't ended yet) ──
-  if (lastExpired || !q) {
-    return (
-      <View style={s.root}>
-        <PhaseGradient from={TEAL.soft} stopAt={0.45} />
-        <PageHeader title="Live survey" onBack={onBack} topInset={insets.top} />
-        <View style={s.centerBody}>
-          <View style={s.doneBadge}>
-            <Icon.check size={38} color={ST.success} />
-          </View>
-          <Text style={s.bigSerif26}>All done — thank you!</Text>
-          <Text style={s.centerMuted}>
-            Your responses are in{anonymous ? ' anonymously' : ''}. {faculty} can see the class
-            results live.
-          </Text>
-          <PrimaryButton
-            label="Back to dashboard"
-            tone={TEAL}
-            onPress={onBack}
-            height={44}
-            fontSize={14}
-            style={s.doneBtn}
-          />
-        </View>
-      </View>
-    );
-  }
-
   // ── Live ──
-  const qIdx = live.qIdx;
   const timeLeft = live.timeLeft;
-  const urgent = live.clock === 'open' && timeLeft <= 5;
+  const getReady = live.clock === 'getready';
+  // Time ran out with nothing locked — web parity: the question stays on screen, closed, with a
+  // "Time's up · no answer submitted" pill + the class results until the faculty moves on / ends.
+  const timedOut = live.clock === 'timeout';
+  // Red in the last 5s and at 0:00 (also after time's up), like web.
+  const urgent = !getReady && timeLeft != null && timeLeft <= 5;
   const showResults = live.reveal === 'on-submit';
-  const canSubmit = hasAnswer(live.draft) && !live.submitting;
-  // Between questions: the next one isn't open yet (or its pre-roll is running), or
-  // time ran out here and the faculty hasn't moved on.
-  const waiting = live.clock === 'pending' || live.clock === 'preroll';
-  const transitioning = waiting || live.clock === 'expired';
-  const comingUp = waiting ? qIdx + 1 : qIdx + 2;
+  const canSubmit = hasAnswer(live.draft) && !live.locked && live.clock === 'open';
+  const pauseLeft = live.pauseLeft != null && live.pauseLeft > 0 ? live.pauseLeft : null;
+  // Before the question: the get-ready lead-in. `!q` = a question kind the app can't render —
+  // wait for the next one rather than showing a broken input.
+  const transitioning = getReady || !q;
+  const transTitle = getReady ? 'Get ready' : `${faculty} is moving on…`;
+  const transSub = getReady
+    ? `Question ${qNo} of ${total} starts in ${live.getReadyLeft ?? 0}s`
+    : pauseLeft != null
+      ? `Next question in ${mmss(pauseLeft)}`
+      : last
+        ? `${faculty} will end the survey`
+        : `Question ${qNo + 1} of ${total} coming up`;
+  const nextLine =
+    pauseLeft != null
+      ? `Next question in ${mmss(pauseLeft)} · ${faculty} sets the pace`
+      : timeLeft != null && timeLeft > 0
+        ? `${last ? 'Wrapping up' : 'Next question'} in ${mmss(timeLeft)} · ${faculty} sets the pace`
+        : `Waiting for ${last ? 'the survey to end' : 'the next question'} · ${faculty} sets the pace`;
   return (
     <View style={s.root}>
       <PageHeader
@@ -631,33 +695,35 @@ export function LiveSurveyScreen(): JSX.Element {
               <View />
             </Blink>
             <Text style={s.liveTagText}>
-              LIVE · Question {qIdx + 1} of {total}
+              LIVE · Question {qNo} of {total}
             </Text>
           </View>
-          <View
-            style={[
-              s.timer,
-              {
-                backgroundColor: urgent ? ST.danger : tone.soft,
-                borderColor: urgent ? ST.danger : `${tone.solid}44`,
-              },
-            ]}
-          >
-            <Icon.clock size={13} color={urgent ? '#fff' : tone.solid} />
-            <Text style={[s.timerText, { color: urgent ? '#fff' : tone.ink }]}>
-              {mmss(timeLeft)}
-            </Text>
-          </View>
+          {timeLeft != null && !getReady ? (
+            <View
+              style={[
+                s.timer,
+                {
+                  backgroundColor: urgent ? ST.danger : tone.soft,
+                  borderColor: urgent ? ST.danger : `${tone.solid}44`,
+                },
+              ]}
+            >
+              <Icon.clock size={13} color={urgent ? '#fff' : tone.solid} />
+              <Text style={[s.timerText, { color: urgent ? '#fff' : tone.ink }]}>
+                {mmss(timeLeft)}
+              </Text>
+            </View>
+          ) : null}
         </View>
         <View style={s.segRow}>
-          {live.questions.map((item, i) => (
+          {Array.from({ length: total }).map((_, i) => (
             <View
-              key={item.id}
+              key={i}
               style={[
                 s.seg,
                 {
                   backgroundColor:
-                    i < qIdx ? tone.solid : i === qIdx ? `${tone.solid}99` : T.surfaceAlt,
+                    i < qNo - 1 ? tone.solid : i === qNo - 1 ? `${tone.solid}99` : T.surfaceAlt,
                 },
               ]}
             />
@@ -665,20 +731,43 @@ export function LiveSurveyScreen(): JSX.Element {
         </View>
       </View>
 
-      {transitioning ? (
+      {live.clockError ? (
+        // Device date moved to the PAST mid-session → answering is blocked until it's fixed.
+        <View style={s.centerBody}>
+          <View style={s.clockIcon}>
+            <Icon.clock size={30} color={ST.danger} />
+          </View>
+          <Text style={s.bigSerif24}>Device time is incorrect</Text>
+          <Text style={s.centerMuted}>
+            Your device clock doesn&apos;t match the correct time, so the live survey can&apos;t
+            stay in sync. Please set the correct date &amp; time on your device — turn on automatic
+            date &amp; time — then tap below to continue.
+          </Text>
+          <PrimaryButton
+            label="I've fixed the time"
+            tone={tone}
+            onPress={live.recheckClock}
+            height={44}
+            fontSize={14}
+            style={s.doneBtn}
+          />
+        </View>
+      ) : transitioning ? (
         <View style={s.centerBody}>
           <View style={s.transBadgeWrap}>
             <PulseRing color={`${tone.solid}22`} size={60} />
             <GradientBadge size={44} radius={22} from={tone.solid} to={tone.ink}>
-              <Icon.arrowRight size={22} color="#fff" />
+              {getReady ? (
+                <Text style={s.getReadyNum}>{live.getReadyLeft ?? ''}</Text>
+              ) : (
+                <Icon.arrowRight size={22} color="#fff" />
+              )}
             </GradientBadge>
           </View>
-          <Text style={s.transTitle}>{faculty} is moving on…</Text>
-          <Text style={s.transSub}>
-            Question {comingUp} of {total} coming up
-          </Text>
+          <Text style={s.transTitle}>{transTitle}</Text>
+          <Text style={s.transSub}>{transSub}</Text>
         </View>
-      ) : (
+      ) : !q ? null : (
         <KeyboardAwareScrollView
           bottomOffset={24}
           keyboardShouldPersistTaps="handled"
@@ -687,7 +776,7 @@ export function LiveSurveyScreen(): JSX.Element {
         >
           <Text style={s.prompt}>{q.prompt}</Text>
 
-          {!live.locked ? (
+          {!live.locked && !timedOut ? (
             <>
               <QuestionInput
                 q={q}
@@ -700,17 +789,25 @@ export function LiveSurveyScreen(): JSX.Element {
                 tone={tone}
                 trailingArrow
                 disabled={!canSubmit}
-                onPress={() => void live.submit()}
+                onPress={live.submit}
                 height={48}
                 style={s.submitBtn}
               />
-              <Text style={s.autoLock}>Locks automatically when the timer ends.</Text>
+              {timeLeft != null ? (
+                <Text style={s.autoLock}>Locks automatically when the timer ends.</Text>
+              ) : null}
             </>
           ) : (
             <View>
               <View style={s.lockedPill}>
                 <Icon.check size={14} color={ST.success} />
-                <Text style={s.lockedPillText}>Answer locked in</Text>
+                <Text style={s.lockedPillText}>
+                  {!live.locked
+                    ? 'Time’s up · no answer submitted'
+                    : live.autoSubmitted
+                      ? 'Answer submitted automatically'
+                      : 'Answer locked in'}
+                </Text>
               </View>
               {showResults && live.tally ? (
                 <View style={s.resultsCard}>
@@ -729,8 +826,8 @@ export function LiveSurveyScreen(): JSX.Element {
                   </View>
                   <Text style={s.hiddenTitle}>Results are hidden for this one</Text>
                   <Text style={s.hiddenBody}>
-                    {faculty} will share the responses with the class. Your answer was still
-                    counted.
+                    {faculty} will share the responses with the class.
+                    {live.locked ? ' Your answer was still counted.' : ''}
                   </Text>
                 </View>
               )}
@@ -738,10 +835,7 @@ export function LiveSurveyScreen(): JSX.Element {
                 <Blink style={[s.nextDot, { backgroundColor: tone.solid }]}>
                   <View />
                 </Blink>
-                <Text style={s.nextText}>
-                  {last ? 'Wrapping up' : 'Next question'} in {mmss(timeLeft)} · {faculty} sets the
-                  pace
-                </Text>
+                <Text style={s.nextText}>{nextLine}</Text>
               </View>
             </View>
           )}
@@ -832,7 +926,6 @@ const s = StyleSheet.create({
     backgroundColor: T.surface,
   },
   codeHint: { fontFamily: FONTS.sans, fontSize: 11, color: T.mutedSoft, marginTop: 8 },
-  codeHintMono: { fontFamily: FONTS.mono },
   codeError: {
     fontFamily: FONTS.sans,
     fontSize: 11,
@@ -1161,6 +1254,18 @@ const s = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 18,
   },
-  transTitle: { fontFamily: FONTS.sansBold, fontSize: 16, color: T.ink },
+  transTitle: { fontFamily: FONTS.sansBold, fontSize: 16, color: T.ink, textAlign: 'center' },
+  getReadyNum: { fontFamily: FONTS.monoBold, fontSize: 20, color: '#fff' },
+
+  // Clock guard
+  clockIcon: {
+    width: 60,
+    height: 60,
+    borderRadius: 18,
+    backgroundColor: ST.dangerSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
   transSub: { fontFamily: FONTS.mono, fontSize: 12.5, color: T.muted, marginTop: 5 },
 });

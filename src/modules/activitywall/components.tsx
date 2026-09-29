@@ -610,8 +610,16 @@ export function FacultyActivity({
   const isLive = a.featureId === 2 || a.featureId === 10;
   // A real, tappable navigation button (Start / Resume / View Results). view_test_disabled renders
   // a disabled button; awaiting_results renders as plain text — neither is "actionable".
-  const actionable = bp === 'start_test' || bp === 'resume_test' || bp === 'view_results';
-  const displayAction = isLive && (bp === 'start_test' || bp === 'resume_test') ? 'Join' : a.action;
+  // Live Survey (10): once this student has submitted, web shows "View Results" — even while the
+  // session is still open — whatever button_phase says. Opens the survey results screen.
+  const surveyResults = a.featureId === 10 && (bp === 'view_results' || a.submitted);
+  const actionable =
+    surveyResults || bp === 'start_test' || bp === 'resume_test' || bp === 'view_results';
+  const displayAction = surveyResults
+    ? 'View Results'
+    : isLive && (bp === 'start_test' || bp === 'resume_test')
+      ? 'Join'
+      : a.action;
   const actionColor = inkOn(PRIMARY);
 
   return (

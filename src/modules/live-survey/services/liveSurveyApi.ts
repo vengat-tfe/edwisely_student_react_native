@@ -5,6 +5,7 @@
 // is the Firestore answer doc (awaited, the UI trusts it) AND submitAnswer
 // (fire-and-forget). All Firestore access goes through the @core/firebase seam.
 import { ApiError, api } from '@core/api';
+import { env } from '@core/config/env';
 import { firebase } from '@core/firebase';
 import { logger } from '@core/utils';
 
@@ -46,6 +47,7 @@ export const sessionId = (surveyId: number, code: number | string): string => `$
 const root = (sid: string): string => `live_surveys/${sid}`;
 const metaPath = (sid: string): string => `${root(sid)}/metadata/info`;
 const questionsPath = (sid: string): string => `${root(sid)}/Questions`;
+const questionPath = (sid: string, qid: number): string => `${questionsPath(sid)}/${qid}`;
 const answersPath = (sid: string, qid: number): string => `${questionsPath(sid)}/${qid}/students`;
 const answerPath = (sid: string, qid: number, uid: number): string =>
   `${answersPath(sid, qid)}/${uid}`;
@@ -67,6 +69,91 @@ export const tsToMillis = (v: unknown): number | null => {
 };
 
 const fsLog = (label: string, data: unknown): void => logger.debug(`🔥 LS ${label}`, data);
+const readableTs = (v: unknown): string | null => {
+  const ms = tsToMillis(v);
+  return ms == null ? null : new Date(ms).toISOString();
+};
+
+// ── Timer math — same model as Live Interactive Teaching's remainingSecFor ─────
+// The faculty publishes `ques_published_time` a few seconds AHEAD for the get-ready lead-in, so
+// `remaining` legitimately exceeds the timelimit by that lead. Beyond this cap the device clock
+// must be wrong (set to the past), so we fall back to a full timelimit instead of an absurd timer.
+const MAX_GETREADY_LEAD_SEC = 120;
+
+/** Seconds allowed for a question: its own `timelimit`, else the session default; null = untimed. */
+export const timelimitOf = (q: SurveyQuestionDoc, defaultSeconds: number): number | null => {
+  if ((q.timelimit ?? 0) > 0) return q.timelimit!;
+  return defaultSeconds > 0 ? defaultSeconds : null;
+};
+
+/**
+ * Seconds left, ROUNDED UP: ceil((timelimit·1000 − (now − ques_published_time)) / 1000), clamped
+ * to 0 — so it reaches 0 exactly when the full timelimit has elapsed (the expiry trigger). The
+ * clock shown to the student is one less (the hook's `timeLeft`), i.e. a 60s question reads 0:59
+ * from its first instant and 0:00 during its final second. Above the timelimit = the get-ready
+ * lead-in (`remaining − timelimit` = whole seconds until it starts). `nowMs` is the server-synced
+ * clock (device + measured offset); a paused question is frozen at `paused_at`.
+ * null = untimed; not yet published = the full timelimit.
+ */
+export const remainingSecFor = (
+  q: SurveyQuestionDoc | null | undefined,
+  defaultSeconds: number,
+  nowMs: number = Date.now(),
+): number | null => {
+  if (!q) return null;
+  const limit = timelimitOf(q, defaultSeconds);
+  if (limit == null) return null;
+  const publishedMs = tsToMillis(q.ques_published_time);
+  if (publishedMs == null) return limit;
+  const pausedMs = q.is_paused ? tsToMillis(q.paused_at) : null;
+  const leftMs = limit * 1000 - ((pausedMs ?? nowMs) - publishedMs);
+  if (leftMs <= 0) return 0;
+  const remaining = Math.ceil(leftMs / 1000);
+  if (remaining > limit + MAX_GETREADY_LEAD_SEC) return limit;
+  return remaining;
+};
+
+/** Mid-session clock guard: the (offset-corrected) device clock is far BEFORE the publish time,
+ *  which can only mean the device date was moved back after joining. */
+export const clockLooksWrong = (
+  q: SurveyQuestionDoc | null | undefined,
+  defaultSeconds: number,
+  nowMs: number,
+): boolean => {
+  if (!q || timelimitOf(q, defaultSeconds) == null) return false;
+  const publishedMs = tsToMillis(q.ques_published_time);
+  if (publishedMs == null) return false;
+  return (nowMs - publishedMs) / 1000 < -MAX_GETREADY_LEAD_SEC;
+};
+
+// ── Join clock guard ─────────────────────────────────────────────────────────
+// Largest device↔server skew allowed before entry is refused (same tolerance as LIT).
+const CLOCK_SKEW_TOLERANCE_MS = 60_000;
+
+/** Device→server skew (ms) from the `Date` header of the survey host's existing validateCode
+ *  endpoint (a bogus code — only the header is read). Works with a badly-wrong device clock and
+ *  can never hang. null on any failure (the caller then falls back to the Firestore probe). */
+const httpSkewMs = async (timeoutMs = 6000): Promise<number | null> => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const t0 = Date.now();
+  try {
+    const base = env.apiBaseUrl.replace(/\/$/, '');
+    const res = await fetch(`${base}/live_survey/validateCode?code=__clockcheck__`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    const t1 = Date.now();
+    const dateHeader = res.headers.get('date');
+    const serverMs = dateHeader ? Date.parse(dateHeader) : NaN;
+    if (Number.isNaN(serverMs)) return null;
+    return Math.round(serverMs - (t0 + t1) / 2);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 export const liveSurveyApi = {
   // ── REST ───────────────────────────────────────────────────────────────────
@@ -102,6 +189,60 @@ export const liveSurveyApi = {
         `/live_survey/getLiveSurveyResult?survey_id=${surveyId}`,
       ),
     ),
+
+  // ── Firestore · reads ──────────────────────────────────────────────────────
+  /** One-time read of the question bank, sorted by `order` (current_question indexes into it). */
+  readQuestions: async (sid: string): Promise<SurveyQuestionDoc[]> => {
+    const qs = await firebase.firestore.queryCollection<SurveyQuestionDoc>(questionsPath(sid));
+    const sorted = [...qs].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    fsLog(`Questions bank ← ${sid}`, {
+      count: sorted.length,
+      questions: sorted.map((q) => ({
+        id: q.id,
+        kind: q.kind,
+        order: q.order,
+        timelimit: q.timelimit,
+      })),
+    });
+    return sorted;
+  },
+
+  /** One-shot read of the faculty control doc — forces a fresh sync on network reconnect. */
+  readMeta: (sid: string): Promise<SurveyMetaDoc | null> =>
+    firebase.firestore.getDoc<SurveyMetaDoc>(metaPath(sid)),
+
+  /**
+   * JOIN clock guard: is the device clock close enough to the server clock to enter?
+   * `skewMs = server − device`; null = detected via a Firestore stall (amount unknown).
+   * HTTP first (never hangs, works with a badly-wrong clock); else the Firestore probe raced
+   * against a timeout — a stall there is itself proof the clock is broken. A clean failure → ok.
+   */
+  checkJoinClock: async (
+    sid: string,
+    uid: number,
+  ): Promise<{ ok: boolean; skewMs: number | null }> => {
+    const httpSkew = await httpSkewMs();
+    if (httpSkew != null) {
+      fsLog('clock guard (http) ←', { skewMs: httpSkew });
+      return { ok: Math.abs(httpSkew) <= CLOCK_SKEW_TOLERANCE_MS, skewMs: httpSkew };
+    }
+    let timedOut = false;
+    const offset = await Promise.race<number>([
+      liveSurveyApi.measureServerOffset(sid, uid),
+      new Promise<number>((resolve) => {
+        setTimeout(() => {
+          timedOut = true;
+          resolve(Number.NaN);
+        }, 6000);
+      }),
+    ]);
+    if (timedOut) {
+      fsLog('clock guard (Firestore stalled) → block', {});
+      return { ok: false, skewMs: null };
+    }
+    fsLog('clock guard (Firestore) ←', { offset });
+    return { ok: Math.abs(offset) <= CLOCK_SKEW_TOLERANCE_MS, skewMs: offset };
+  },
 
   // ── Firestore · writes ─────────────────────────────────────────────────────
   /**
@@ -142,7 +283,9 @@ export const liveSurveyApi = {
       const serverMs = tsToMillis(doc?.client_clock_ping ?? null);
       if (serverMs == null) return 0;
       const t1 = Date.now();
-      return Math.round(serverMs - (t0 + t1) / 2);
+      const offset = Math.round(serverMs - (t0 + t1) / 2);
+      fsLog(`clock offset ← ${sid}`, { serverMs, roundTripMs: t1 - t0, offset });
+      return offset;
     } catch {
       return 0;
     }
@@ -167,30 +310,50 @@ export const liveSurveyApi = {
   readAnswer: (sid: string, qid: number, uid: number): Promise<SurveyAnswerDoc | null> =>
     firebase.firestore.getDoc<SurveyAnswerDoc>(answerPath(sid, qid, uid)),
 
-  /** A re-opened question: drop the stale answer so faculty's tallies stop counting it. */
-  deleteAnswer: (sid: string, qid: number, uid: number): Promise<void> =>
-    firebase.firestore.deleteDoc(answerPath(sid, qid, uid)),
+  /** Final participation status once the session has ended. Merge write. */
+  setStudentStatus: (sid: string, uid: number, status: string): Promise<void> =>
+    firebase.firestore.setDoc<Partial<SurveyStudentDoc>>(studentPath(sid, uid), { status }),
 
   // ── Firestore · listeners (each returns an unsubscribe) ────────────────────
+  /** Master state listener (faculty control). */
   listenMeta: (sid: string, cb: (m: SurveyMetaDoc | null) => void): (() => void) =>
     firebase.firestore.onDoc<SurveyMetaDoc>(metaPath(sid), (m) => {
-      fsLog(`metadata ← ${sid}`, m);
+      fsLog(
+        `metadata ← ${sid}`,
+        m == null
+          ? '(no doc)'
+          : {
+              current_question: m.current_question,
+              status: m.status,
+              reveal_results: m.reveal_results,
+              reveal_ends_at: readableTs(m.reveal_ends_at),
+              pacing: m.pacing,
+            },
+      );
       cb(m);
     }),
 
-  /** The whole question list — also carries each question's clock fields. */
-  listenQuestions: (sid: string, cb: (qs: SurveyQuestionDoc[]) => void): (() => void) =>
-    firebase.firestore.onCollection<SurveyQuestionDoc>(questionsPath(sid), (qs) => {
-      fsLog(`Questions ← ${sid}`, {
-        count: qs.length,
-        clocks: qs.map((q) => ({
-          id: q.id,
-          order: q.order,
-          published: tsToMillis(q.ques_published_time),
-          timelimit: q.timelimit,
-        })),
-      });
-      cb(qs);
+  /** Per-question listener — live timelimit extensions, pause/resume, publish time. */
+  listenQuestion: (
+    sid: string,
+    qid: number,
+    cb: (q: SurveyQuestionDoc | null) => void,
+  ): (() => void) =>
+    firebase.firestore.onDoc<SurveyQuestionDoc>(questionPath(sid, qid), (q) => {
+      fsLog(
+        `Questions/${qid} ← ${sid}`,
+        q == null
+          ? '(no doc)'
+          : {
+              id: q.id,
+              kind: q.kind,
+              timelimit: q.timelimit,
+              ques_published_time: readableTs(q.ques_published_time),
+              is_paused: q.is_paused,
+              paused_at: readableTs(q.paused_at),
+            },
+      );
+      cb(q);
     }),
 
   /** Every answer doc for one question — this student's own lock state + the class tally. */

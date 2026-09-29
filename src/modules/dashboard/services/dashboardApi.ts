@@ -390,7 +390,8 @@ const mapLive = (r: RawLiveActivity | null): import('../types').LiveActivity | n
     ? {
         activityId: r.activity_id,
         featureId: r.feature_id,
-        kind: r.display_name ?? '',
+        // Feature 10 = Live Survey (never the live-assessment label display_name carries).
+        kind: r.feature_id === 10 ? 'Live Survey' : (r.display_name ?? ''),
         title: r.activity_name ?? '',
         subject: r.subject_name ?? '',
         faculty: (r.faculty_name ?? '').trim(),
@@ -543,7 +544,8 @@ const mapFaculty = (rows: RawFaculty[]): FacultyItem[] =>
       id: `f${r.activity_id}`,
       activityId: r.activity_id,
       featureId: r.feature_id,
-      type: FAC_TYPE[r.display_name] ?? r.display_name,
+      // Feature 10 = Live Survey (display_name would map it to the live class/assessment label).
+      type: r.feature_id === 10 ? 'Live Survey' : (FAC_TYPE[r.display_name] ?? r.display_name),
       from: (r.faculty_name ?? '').trim() || 'Faculty',
       course: (r.subject_name ?? '').trim(),
       title: r.activity_name,

@@ -319,7 +319,10 @@ export function WallScreen(): JSX.Element {
     const isCaseStudyOpen = a.featureId === 34 && a.action === 'Open';
     // Projects go through the SAME gate as objective/subjective — a button only navigates when the
     // backend sent a button_phase (Start/Resume/View Results). No project-specific "always open".
-    const actionable = a.buttonPhase != null || isCaseStudyOpen;
+    // A submitted Live Survey (10) shows "View Results" with no button_phase (web parity) — let
+    // it through to the survey results routing below.
+    const surveyResults = a.featureId === 10 && (a.buttonPhase === 'view_results' || a.submitted);
+    const actionable = a.buttonPhase != null || isCaseStudyOpen || surveyResults;
     if (!actionable) {
       showToast(a.phaseLabel || a.action);
       return;
@@ -437,13 +440,31 @@ export function WallScreen(): JSX.Element {
       });
       return;
     }
-    if (a.featureId === 2 || a.featureId === 10) {
-      // Live Interactive Teaching (2 = live assessment/lesson, 10 = live survey).
-      // A completed live ASSESSMENT (feature 2) with view_results deep-links straight to the
-      // standalone results screen — the session is over, so there's nothing to "join". It fetches
-      // getLiveAssessmentResult by test_id (= the wall's activity_id). Survey (10) has no results
-      // view, so it always falls through to the join flow below.
-      if (viewResults && a.featureId === 2) {
+    if (a.featureId === 10) {
+      // Live Survey — submitted (or results out) → its results screen, like web's "View Results"
+      // (the wall's activity_id is the survey_id).
+      if (surveyResults) {
+        parent?.navigate('live-survey', {
+          screen: 'LiveSurveyResult',
+          params: { surveyId: a.activityId, name: a.title, faculty: a.from },
+        });
+        return;
+      }
+      // Otherwise join: its code is validated by /live_survey/validateCode, so it must open the
+      // Live Survey module (LiveSurveyHome auto-joins with the code). The Live Interactive Teaching
+      // JoinSession validates against the live-assessment Lambda, which rejects survey codes.
+      parent?.navigate('live-survey', {
+        screen: 'LiveSurveyHome',
+        params: a.code ? { code: a.code } : undefined,
+      });
+      return;
+    }
+    if (a.featureId === 2) {
+      // Live Interactive Teaching (2 = live assessment/lesson).
+      // A completed live ASSESSMENT with view_results deep-links straight to the standalone
+      // results screen — the session is over, so there's nothing to "join". It fetches
+      // getLiveAssessmentResult by test_id (= the wall's activity_id).
+      if (viewResults) {
         parent?.navigate('live-interactive-teaching', {
           screen: 'LessonResult',
           params: { testId: a.activityId, title: a.title },

@@ -132,7 +132,9 @@ const map = (a: RawActivity): FacultyItem => {
     activityId: a.activity_id,
     featureId: a.feature_id,
     code: a.code != null ? String(a.code) : null,
-    type: a.display_name ?? 'Activity',
+    // Feature 10 is always a Live Survey — the backend's display_name reads as the live
+    // assessment label for it, so the survey flow shows its own name.
+    type: a.feature_id === 10 ? 'Live Survey' : (a.display_name ?? 'Activity'),
     from: (a.faculty_name ?? '').trim() || 'Faculty',
     course: a.subject_name ?? '',
     courseId: a.college_subject_mapping_id,

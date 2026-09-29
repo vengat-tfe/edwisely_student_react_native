@@ -128,6 +128,9 @@ const HIDDEN_SECTIONS = new Set([
 const QUICK: { label: string; icon: IconCmp; k: string; m?: string }[] = [
   { label: 'Ask AI', icon: Icon.sparkles, k: 'ai', m: 'Ask AI tutor — coming soon' },
   { label: 'Join code', icon: Icon.chat, k: 'join' },
+  // Opens the Live Survey module on its join page (code / QR) — survey codes are validated by
+  // /live_survey/validateCode, which the "Join code" (live class) flow doesn't call.
+  { label: 'Join survey', icon: Icon.barChart, k: 'live-survey' },
   { label: 'Timetable', icon: Icon.calendar, k: 'timetable' },
   { label: 'Planner', icon: Icon.list, k: 'planner' },
   { label: 'Discussions', icon: Icon.chat, k: 'discussions' },
