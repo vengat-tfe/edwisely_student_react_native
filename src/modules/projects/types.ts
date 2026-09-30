@@ -134,6 +134,8 @@ export interface PendingInvite {
 /** A group invitation the student sent that was declined — shown in the group card. */
 export interface RejectedInvite {
   name: string;
+  /** Invited student's roll number — shown beside the name, as on web. */
+  roll?: string;
   /** Reason the invited student gave (may be empty). */
   note: string;
 }
@@ -172,7 +174,11 @@ export interface Project {
    *  `null` = nothing pending, so the footer falls back to the project's close date. */
   nextCheckpoint?: NextCheckpoint | null;
   formationDeadlineISO?: string;
+  /** First pending invitation (kept for callers that only need "is there one"). */
   pendingInvite?: PendingInvite | null;
+  /** EVERY pending invitation — several groups can invite the same student at once, and
+   *  all of them must be visible together, not revealed one per decline (#89). */
+  pendingInvites?: PendingInvite[];
   /** Invitations the student sent that were declined (with the decliner's reason). */
   rejectedInvites?: RejectedInvite[];
   myGroup?: Group | null;
