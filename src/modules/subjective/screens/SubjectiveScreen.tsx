@@ -34,6 +34,7 @@ import Svg, { Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg
 import { useQueryClient } from '@tanstack/react-query';
 
 import { ApiError, isOfflineError } from '@core/api';
+import { datadog } from '@core/datadog';
 import {
   ErrorState,
   ExamCallOverlay,
@@ -61,6 +62,8 @@ import {
   showToast,
 } from '@core/utils';
 
+import { ImageViewer, WebViewPrewarm } from '@modules/assessments';
+
 import { QuestionBody } from '../components';
 import { FileViewer } from '../FileViewer';
 import {
@@ -80,7 +83,9 @@ import {
   PERQ_FORMATS,
   PERQ_MAX_FILES,
   PERQ_MAX_SIZE_MB,
+  PROCTOR_DETAIL,
   PROCTOR_EVENT_CODE,
+  safeViolationMeta,
   VIOLATION_EVENT,
 } from '../data/exam';
 import { pickAttachment, type AttachSource, type PickedFile } from '../pickers';
@@ -94,6 +99,7 @@ import {
   type ProctorAction,
   type ProctorActionResult,
   type ProctorEventCode,
+  type Question,
   type SubjectiveScreenName,
   type SubjectiveStackParamList,
   type SubmissionTypeValue,
@@ -112,6 +118,21 @@ const PASTE_CHAR_THRESHOLD = 20;
 // objective exam's PROCTOR_THROTTLE_MS. Does NOT apply to the counted tab_switch / full_screen
 // path (those go through sendProctorAction, which the threshold logic depends on).
 const PROCTOR_THROTTLE_MS = 10_000;
+// one_go (bulk) time reporting cadence — mirrors web (30 s). The backend computes the bulk
+// countdown as timelimit − recorded time, so without these deltas a resume handed the student
+// their FULL duration back. Plus a report on backgrounding and right before the final submit.
+const BULK_TIME_REPORT_MS = 30_000;
+
+/** Questions grouped by their PART (section), in order — questions are already sorted by
+ *  section in mapApiToExam, so a part is a consecutive run. Used for parts segregation in the
+ *  palette and the one_go question list. `indices` are the questions' positions in the exam. */
+const groupByPart = (qs: Question[]): { name: string; instructions: string; indices: number[] }[] =>
+  qs.reduce<{ name: string; instructions: string; indices: number[] }[]>((groups, q, i) => {
+    const last = groups[groups.length - 1];
+    if (last && last.name === q.topic) last.indices.push(i);
+    else groups.push({ name: q.topic, instructions: q.partInstructions ?? '', indices: [i] });
+    return groups;
+  }, []);
 // Strip emoji from answer text — emoji are not valid answer content and must not be entered
 // (there's no RN prop to hide the keyboard's emoji key, so we filter on input). Covers
 // supplementary-plane emoji (surrogate pairs U+1F000–U+1FFFF via high surrogates \uD83C–\uD83E)
@@ -373,7 +394,13 @@ const SubjectiveFlow = ({
   // (proctor_actions), the SAME log the results screen shows. Replaces the old in-memory
   // proctor.events, which weren't retained across a resume (the reported bug). Fetched only once
   // the student reaches the receipt; when the server reports no events the section is hidden.
-  const receiptResults = useSubjectiveResults(questionnaireId, screen === 'receipt');
+  // Only fetch the receipt's proctoring log for a MONITORED test — open-book is unproctored, so
+  // there's nothing to show and no reason to call the results endpoint (SUB issue 19: proctoring
+  // log only for monitored tests, never open-book).
+  const receiptResults = useSubjectiveResults(
+    questionnaireId,
+    screen === 'receipt' && exam.monitored,
+  );
   const receiptProctorLog = receiptResults.data?.proctorActions ?? [];
   const [agreed, setAgreed] = useState(false);
   const [mode, setMode] = useState<AnswerMode>('perq');
@@ -406,6 +433,13 @@ const SubjectiveFlow = ({
     exam.questions.map((q) => Boolean(q.savedAnswer?.trim()) || (q.savedFileUrls?.length ?? 0) > 0),
   );
   const [bulkAttachments, setBulkAttachments] = useState<PickedFile[]>([]);
+  // one_go resume: the combined sheet ALREADY on the server (getSubjectiveTest.answer_sheet_*).
+  // Shown in the upload box instead of an empty box (the "existing submissions not retained on
+  // resume" fix), and it satisfies "file required" on submit. ✕ clears it locally so the student
+  // can pick a replacement (one_go allows a single file); a new upload replaces it server-side.
+  const [savedSheet, setSavedSheet] = useState<Exam['savedAnswerSheet']>(exam.savedAnswerSheet);
+  // Files in the combined submission = kept server sheet + newly picked ones.
+  const bulkFileCount = bulkAttachments.length + (savedSheet ? 1 : 0);
   const [secs, setSecs] = useState(exam.remainingSec);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -415,6 +449,12 @@ const SubjectiveFlow = ({
   // File open in the in-app viewer (null = closed). Handles both locally-picked files
   // (uri = file://) and already-uploaded ones from a resume (uri = https URL).
   const [viewTarget, setViewTarget] = useState<{ uri: string; name?: string } | null>(null);
+  // Inline question image open in the full-screen preview (null = closed). Fed by QuestionBody's
+  // onImagePress — the state setter itself is passed (stable identity → memoised RichText intact).
+  const [imageViewer, setImageViewer] = useState<string | null>(null);
+  // Part-instructions note on the test screen — opened via the ⓘ next to the PART label (web
+  // shows them behind an ⓘ toggle during the test). Stays as toggled while moving questions.
+  const [partInsOpen, setPartInsOpen] = useState(false);
   const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
   const startEpoch = useRef(Date.now());
   // Fires the one-time "5 minutes remaining" heads-up (before the final red-timer urgency).
@@ -458,7 +498,7 @@ const SubjectiveFlow = ({
     {
       onEvent: (e) => {
         if (e.type === 'exam.ended') {
-          forceFacultyEnd('Your faculty ended this assessment for everyone.', 'ended');
+          forceFacultyEnd('Faculty ended this test', 'ended');
         }
       },
       onGap: reconcile,
@@ -490,7 +530,7 @@ const SubjectiveFlow = ({
           }
           case 'exam.student_removed':
             // This channel is ours → receiving it means WE were removed.
-            forceFacultyEnd('Your faculty removed you from this assessment.', 'removed');
+            forceFacultyEnd('Faculty removed you from this test', 'removed');
             break;
           default:
             break; // student.detail_update etc. → ignore
@@ -560,7 +600,7 @@ const SubjectiveFlow = ({
   // Latest telemetry-event reporter (reportProctorEvent, defined below) behind a ref, so the
   // STABLE guard callbacks (handleViolation / handleLockdownLost, captured once on mount) can
   // report catalog events without being re-created.
-  const reportProctorEventRef = useRef<(code: ProctorEventCode) => void>(() => {});
+  const reportProctorEventRef = useRef<(code: ProctorEventCode, detail?: string) => void>(() => {});
   // ── Lockdown lost mid-exam (unpinned / Device Admin revoked / Guided Access ended) ──
   // `UNPINNED` self-heals (the guard re-pins immediately) → logged, never blocks. The other
   // two need the STUDENT to act, so the exam is blocked until it's restored.
@@ -572,9 +612,11 @@ const SubjectiveFlow = ({
       `[SEB][subjective] lockdown lost: ${reason}${reason === 'UNPINNED' ? ' (self-heals)' : ' → blocking'}`,
     );
     // Record it to the proctoring log: iOS Guided-Access exit has its own catalog code; the
-    // Android unpin / Device-Admin-revoked cases have none → warningIssued.
+    // Android unpin / Device-Admin-revoked cases have none → warningIssued, with WHICH of the
+    // two it was in extra_details.
     reportProctorEventRef.current(
       reason === 'GUIDED_ACCESS_OFF' ? 'guidedAccessExited' : 'warningIssued',
+      reason, // UNPINNED / DEVICE_ADMIN_OFF / GUIDED_ACCESS_OFF — already a canonical token
     );
     if (reason !== 'UNPINNED') setLockdownLost(reason);
   }, []);
@@ -593,7 +635,12 @@ const SubjectiveFlow = ({
   const callAnsweredRef = useRef(false);
   // Assigned later (after enforceTabAway/sendProctorAction are defined) — invoked on 'answered'.
   const onCallAnsweredRef = useRef<() => void>(() => {});
+  // Open-book = no proctoring, so call-blur must NOT run there. Gate the guard's captured
+  // callback via a ref (keeps its identity stable while always reading the latest `monitored`).
+  const monitoredRef = useRef(exam.monitored);
+  monitoredRef.current = exam.monitored;
   const handleCallStateChange = useCallback((s: 'RINGING' | 'OFFHOOK' | 'IDLE') => {
+    if (!monitoredRef.current) return; // open-book / unmonitored → ignore calls (no blur, no log)
     logger.info(`[SEB][subjective] call state: ${s}`);
     if (s === 'IDLE') {
       setCallPhase(null);
@@ -612,9 +659,18 @@ const SubjectiveFlow = ({
   // Mid-test permission watchdog — block the exam if the student revokes call detection /
   // ringer-silencing permission after the pre-flight passed. (Subjective's recordProctorAction
   // has no catalog code for this, so it's logged locally; the blocking overlay is the enforcement.)
-  const permWatch = useExamPermissionWatch(screen === 'test', (perm) => {
-    // No dedicated catalog code for a revoked permission → warningIssued (faculty still sees it).
-    reportProctorEventRef.current('warningIssued');
+  // Only watch mid-exam permissions (phone-state / DND) for a MONITORED test. Open-book is
+  // unmonitored — we never ask for these up front (pre-flight is skipped), so we must not block
+  // mid-exam demanding them either.
+  const permWatch = useExamPermissionWatch(screen === 'test' && exam.monitored, (perm) => {
+    // No dedicated catalog code for a revoked permission → warningIssued, with WHICH permission
+    // it was in extra_details.
+    reportProctorEventRef.current(
+      'warningIssued',
+      perm === 'DND'
+        ? PROCTOR_DETAIL.permissionRevokedDnd
+        : PROCTOR_DETAIL.permissionRevokedPhoneState,
+    );
     logger.info(
       `[SEB][subjective] permission revoked mid-exam: ${perm} → blocking + warningIssued`,
     );
@@ -645,6 +701,16 @@ const SubjectiveFlow = ({
 
   const handleViolation = useCallback((v: Violation) => {
     logger.info(`[SEB][subjective] violation: ${v.type}`);
+    // FULL-FIDELITY record — unthrottled, undeduped, with the SDK's own description/metadata.
+    // The proctor API keeps one event per code per throttle window, so this is the only
+    // complete, durable trace of what the device actually reported during the attempt.
+    datadog.rum.addAction('proctor_violation', {
+      type: v.type,
+      severity: v.severity,
+      description: v.description,
+      metadata: safeViolationMeta(v.metadata),
+      flow: 'subjective',
+    });
     if (v.type === 'APP_BACKGROUNDED') {
       reportTabRef.current();
     } else if (v.type === 'SPLIT_SCREEN_DETECTED' && forceFullscreenRef.current) {
@@ -657,7 +723,8 @@ const SubjectiveFlow = ({
       // Every OTHER SDK violation → its proctoring_events catalog code (or warningIssued), so
       // nothing detected on device is silently dropped from the proctoring log.
       const code = VIOLATION_EVENT[v.type];
-      if (code) reportProctorEventRef.current(code);
+      // The ViolationType itself IS the detail token — ~23 of these map onto `warningIssued`.
+      if (code) reportProctorEventRef.current(code, v.type);
     }
   }, []);
 
@@ -735,7 +802,7 @@ const SubjectiveFlow = ({
     if (screen !== 'test') return;
     if (secs <= 0) {
       if (mode === 'perq') void finalizePerQ(SubmissionType.timerExpired);
-      else finalizeTest(SubmissionType.timerExpired);
+      else void finalizeBulk(SubmissionType.timerExpired);
       return;
     }
     // One-time heads-up near the end so the student can wrap up before auto-submit. The
@@ -765,6 +832,24 @@ const SubjectiveFlow = ({
     });
     return () => sub.remove();
   }, [screen, deadlineKey]);
+
+  // one_go (bulk) time reporting while the student is in the bulk test screen: a delta every
+  // BULK_TIME_REPORT_MS (web uses 30 s) + one when the app leaves the foreground (so a kill loses
+  // at most the time since then). Without these the backend recorded no bulk time, so the server
+  // countdown (timelimit − recorded) handed back the FULL duration on every resume. The final
+  // flush before submit is in finalizeBulk. reportBulkTime only touches refs + the stable ledger.
+  useEffect(() => {
+    if (screen !== 'test' || mode !== 'bulk') return undefined;
+    const id = setInterval(() => void reportBulkTime(), BULK_TIME_REPORT_MS);
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st !== 'active') void reportBulkTime();
+    });
+    return () => {
+      clearInterval(id);
+      sub.remove();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, mode]);
 
   const backHome = (): void => navigation.goBack();
 
@@ -1135,9 +1220,32 @@ const SubjectiveFlow = ({
     const spent = currentQuestionSecs();
     qShownAt.current = Date.now();
     if (mode === 'perq' && q?.id && spent > 0) void ledger.report(q.id, spent);
+    // one_go: bank the test-level time too (no question_id) — queued while offline.
+    else if (mode === 'bulk' && spent > 0) void ledger.report(null, spent);
     setFinalizing(false);
     setPendingSubmit(type);
     return false;
+  };
+
+  // one_go (bulk) TIME REPORTING. Bulk has no per-question clock, so `qShownAt` is reused as
+  // "time since the last report": report that delta as TEST-level time (question_id omitted —
+  // the backend accrues it on the submission, which its bulk countdown is computed from) and
+  // restart the clock. Called every BULK_TIME_REPORT_MS, on backgrounding, and before the final
+  // submit. Never throws — a failed push is retried then queued by the ledger.
+  const reportBulkTime = (): Promise<void> => {
+    const spent = currentQuestionSecs();
+    qShownAt.current = Date.now();
+    return spent > 0 ? ledger.report(null, spent) : Promise.resolve();
+  };
+
+  // Bulk FINAL submit (any type): flush the last stretch of bulk time first (only when online —
+  // offline, finalizeTest's gate banks it via canSubmitNow), then the normal final submit.
+  const finalizeBulk = async (type: SubmissionTypeValue): Promise<void> => {
+    if (isOnline()) {
+      await reportBulkTime();
+      await ledger.flush();
+    }
+    finalizeTest(type);
   };
 
   // Final submission (type: 1 timer / 2 system / 3 manual). Success and `expired`
@@ -1274,7 +1382,7 @@ const SubjectiveFlow = ({
     const type = pendingSubmit;
     setPendingSubmit(null);
     if (mode === 'perq') void finalizePerQ(type);
-    else finalizeTest(type);
+    else void finalizeBulk(type);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingSubmit, proctor.online]);
 
@@ -1301,18 +1409,23 @@ const SubjectiveFlow = ({
   // proctor_event_id from this test's catalog by the same code — skipping if the catalog lacks it
   // (an unknown id would 400). Suppressed entirely for unmonitored (open-book) tests, and
   // throttled per code so a chatty signal can't flood the API.
+  // `extraDetails` is the canonical token saying WHICH detection/reason this was — the
+  // ViolationType name for an SDK detection, or a PROCTOR_DETAIL constant. Without it the ~23
+  // device detections that share `warningIssued` are indistinguishable in the server log.
   const lastProctorAtRef = useRef<Map<string, number>>(new Map());
-  const reportProctorEvent = (eventCode: ProctorEventCode): void => {
+  const reportProctorEvent = (eventCode: ProctorEventCode, extraDetails = ''): void => {
     if (!exam.monitored) return;
     const proctorEventId = exam.proctorEventIds[eventCode];
     if (proctorEventId == null) {
-      logger.warn(`[subjective] no proctor_event_id for "${eventCode}" — skipping report`);
+      logger.warn(
+        `[subjective] no proctor_event_id for "${eventCode}" — skipping report (detail=${extraDetails || '-'})`,
+      );
       return;
     }
     const now = Date.now();
     if (now - (lastProctorAtRef.current.get(eventCode) ?? 0) < PROCTOR_THROTTLE_MS) return;
     lastProctorAtRef.current.set(eventCode, now);
-    recordProctor.mutate({ questionnaireId, action: eventCode, proctorEventId });
+    recordProctor.mutate({ questionnaireId, action: eventCode, proctorEventId, extraDetails });
   };
   reportProctorEventRef.current = reportProctorEvent;
 
@@ -1421,15 +1534,16 @@ const SubjectiveFlow = ({
     if (count > threshold) {
       logger.info('[SEB][subjective] tab-switch limit exceeded → auto-submit');
       enforcedRef.current = true;
-      // Log the policy-driven automatic submission to the proctoring record.
-      reportProctorEvent('autoSubmitTriggered');
+      // Log the policy-driven automatic submission to the proctoring record, with WHY — every
+      // auto-submit path shares the one `autoSubmitTriggered` code.
+      reportProctorEvent('autoSubmitTriggered', PROCTOR_DETAIL.tabSwitchLimit);
       showAlert(
         `You've left the test ${count} times, exceeding the allowed limit of ${threshold}. Your test has been submitted automatically.`,
         undefined,
         'Test auto-submitted',
       );
       if (mode === 'perq') void finalizePerQ(SubmissionType.systemAuto);
-      else finalizeTest(SubmissionType.systemAuto);
+      else void finalizeBulk(SubmissionType.systemAuto);
     } else {
       // Switches remaining before the auto-submit (which fires on switch number threshold + 1).
       const left = threshold + 1 - count;
@@ -1445,7 +1559,7 @@ const SubjectiveFlow = ({
     if (callAnsweredRef.current) return;
     callAnsweredRef.current = true;
     logger.info('[SEB][subjective] phone call answered → count as tab-away');
-    reportProctorEvent('warningIssued'); // proctoring log: "phone call answered"
+    reportProctorEvent('warningIssued', 'PHONE_CALL_DETECTED'); // proctoring log: call answered
     tabAwayRef.current += 1;
     enforceTabAway(tabAwayRef.current);
     sendProctorAction('tab_switch'); // server-side count (reconciles the threshold)
@@ -1468,9 +1582,10 @@ const SubjectiveFlow = ({
   // (one call per file, sequentially), then finalize the test. If any upload
   // fails its error surfaces via the global popup and we stop before finalizing.
   const submitBulk = async (): Promise<void> => {
-    // Bulk mode REQUIRES the combined answer file — never finalize with nothing uploaded
-    // (the empty loop would otherwise submit an assignment with no file).
-    if (bulkAttachments.length === 0) {
+    // Bulk mode REQUIRES the combined answer file — never finalize with nothing uploaded. A sheet
+    // already on the server from an earlier session (savedSheet) counts: then there may be
+    // nothing new to upload and we go straight to the final submit.
+    if (bulkFileCount === 0) {
       setSubmitOpen(false);
       showAlert('Please upload your answer file before submitting.');
       return;
@@ -1484,7 +1599,8 @@ const SubjectiveFlow = ({
       for (const file of bulkAttachments) {
         await uploadSheet.mutateAsync({ questionnaireId, file });
       }
-      finalizeTest(SubmissionType.manual);
+      // Report the last stretch of bulk time, then finalize (finalizeBulk never throws).
+      await finalizeBulk(SubmissionType.manual);
     } catch (e) {
       // Upload failed (e.g. a conflicting file). Validate before finalizing: drop the
       // "Submitting…" screen so the student stays on the test to fix it, and alert ("Alert").
@@ -1669,7 +1785,7 @@ const SubjectiveFlow = ({
     // questions (palette jump / next / prev). Bulk mode: bar = files added / max files.
     const progress = withPalette
       ? Math.round((completedCount / Math.max(1, exam.qCount)) * 100)
-      : Math.round((bulkAttachments.length / Math.max(1, exam.upload.maxFiles)) * 100);
+      : Math.round((bulkFileCount / Math.max(1, exam.upload.maxFiles)) * 100);
     return (
       <View style={[styles.examTop, { paddingTop: insets.top + 10 }]}>
         <View style={styles.etRow1}>
@@ -1688,7 +1804,10 @@ const SubjectiveFlow = ({
         </View>
         <View style={styles.etRow2}>
           <Text style={styles.etQn}>
-            {withPalette ? `Q ${qi + 1} / ${exam.qCount}` : 'Single-file submission'}
+            {/* ANSWERED count (same source as the progress bar beside it) — NOT the current
+                position, so it doesn't change when the student moves between questions (SUB
+                issue 16). The current position is in the subtitle ("Question x of y"). */}
+            {withPalette ? `Q ${completedCount} / ${exam.qCount}` : 'Single-file submission'}
           </Text>
           <View style={styles.barTrack}>
             <View style={[styles.barFill, { width: `${progress}%` }]} />
@@ -1736,6 +1855,9 @@ const SubjectiveFlow = ({
         {/* iOS: leaving this page with Guided Access still on (e.g. Back after the pre-flight)
             shows the app-wide "Turn off Guided Access" page. Inert on Android. */}
         <GuidedAccessIntroMarker />
+        {/* Pay the WebView engine's one-time cold-start HERE, while the student reads — not on the
+            first math question mid-exam (that froze the app for ~1–2 s). Invisible, 1×1. */}
+        <WebViewPrewarm />
         <ScrollView>
           <View
             style={[styles.gradHead, { paddingTop: insets.top + 14 }]}
@@ -1798,7 +1920,14 @@ const SubjectiveFlow = ({
                   <View style={styles.num}>
                     <Text style={styles.numText}>{i + 1}</Text>
                   </View>
-                  <Text style={styles.secT}>{sec.n}</Text>
+                  <View style={styles.secBody}>
+                    <Text style={styles.secT}>{sec.n}</Text>
+                    {/* Part instructions (SUB issue 32) — straight from the API
+                        (sections[].instructions); '' → nothing rendered. */}
+                    {sec.instructions ? (
+                      <Text style={styles.secIns}>{sec.instructions}</Text>
+                    ) : null}
+                  </View>
                   <Text style={styles.secR}>{sec.range}</Text>
                 </View>
               ))}
@@ -1988,6 +2117,11 @@ const SubjectiveFlow = ({
           // stopped). Open book forces lock_tab off (see exam.ts). Screenshot-block is a
           // separate guard and still applies regardless.
           disableKiosk: !exam.lockTab,
+          // Open-book / unmonitored → start NONE of the detection monitors (AI-app, network,
+          // accessibility, voice, call/DND, Bluetooth/system, process, integrity, clipboard). A
+          // non-proctored test must neither flag violations nor request those permissions
+          // (fixes the iOS Bluetooth prompt + mid-exam DND/phone-state demands for open book).
+          disableMonitoring: !exam.monitored,
         }}
       >
         <GuidedAccessExamMarker />
@@ -2006,8 +2140,28 @@ const SubjectiveFlow = ({
                     <Text style={styles.numText}>{qi + 1}</Text>
                   </View>
                   <Text style={styles.label}>{q.topic.toUpperCase()}</Text>
+                  {/* ⓘ toggles this part's instructions (only when the API sent some). */}
+                  {q.partInstructions ? (
+                    <Touchable
+                      accessibilityLabel={
+                        partInsOpen ? 'Hide part instructions' : 'Show part instructions'
+                      }
+                      onPress={() => setPartInsOpen((v) => !v)}
+                      style={styles.partInsBtn}
+                    >
+                      <Icon.info size={14} color={partInsOpen ? PRIMARY.solid : T.mutedSoft} />
+                    </Touchable>
+                  ) : null}
                   <Text style={styles.marks}>{q.marks} marks</Text>
                 </View>
+                {/* This question's PART instructions (issue 32) — behind the ⓘ toggle above, like
+                    web. Available on every question of the part (palette jumps). '' → nothing. */}
+                {q.partInstructions && partInsOpen ? (
+                  <View style={styles.partIns}>
+                    <Icon.info size={13} color={T.mutedSoft} />
+                    <Text style={styles.partInsText}>{q.partInstructions}</Text>
+                  </View>
+                ) : null}
                 {/* Cap the question height so a very long prompt scrolls WITHIN this box
                   instead of pushing the answer input far down the page. Short questions
                   render fully (content below the cap → no inner scroll). */}
@@ -2017,7 +2171,7 @@ const SubjectiveFlow = ({
                   showsVerticalScrollIndicator
                   keyboardShouldPersistTaps="handled"
                 >
-                  <QuestionBody html={q.q} textStyle={styles.qText} />
+                  <QuestionBody html={q.q} textStyle={styles.qText} onImagePress={setImageViewer} />
                 </ScrollView>
                 <Text style={[styles.label, { marginBottom: 8 }]}>YOUR ANSWER</Text>
                 <TextInput
@@ -2166,19 +2320,47 @@ const SubjectiveFlow = ({
                 <Text style={[styles.label, { marginBottom: 11 }]}>
                   ALL QUESTIONS · {exam.totalMarks} MARKS
                 </Text>
-                <View style={{ gap: 10 }}>
-                  {exam.questions.map((qq, i) => (
-                    <View key={i} style={[styles.card, { padding: 13 }]}>
-                      <View style={styles.qmetaSm}>
-                        <View style={styles.numSm}>
-                          <Text style={styles.numSmText}>{i + 1}</Text>
-                        </View>
-                        <Text style={styles.label}>{qq.topic.toUpperCase()}</Text>
-                        <Text style={styles.marks}>{qq.marks} marks</Text>
+                {/* PARTS SEGREGATION (issue 8): questions grouped under their part, each part
+                    headed by its name + its instructions (sections[].instructions). Headers only
+                    when there's more than one part or a part has instructions. */}
+                <View style={{ gap: 16 }}>
+                  {(() => {
+                    const groups = groupByPart(exam.questions);
+                    const showHeads = groups.length > 1 || groups.some((g) => g.instructions);
+                    return groups.map((g) => (
+                      <View key={`${g.name}-${g.indices[0] ?? 0}`} style={{ gap: 10 }}>
+                        {showHeads ? (
+                          <View style={styles.partHead}>
+                            <Text style={styles.partHeadName}>{g.name.toUpperCase()}</Text>
+                            {g.instructions ? (
+                              <Text style={styles.partHeadIns}>{g.instructions}</Text>
+                            ) : null}
+                          </View>
+                        ) : null}
+                        {g.indices.map((i) => {
+                          const qq = exam.questions[i];
+                          if (!qq) return null;
+                          return (
+                            <View key={i} style={[styles.card, { padding: 13 }]}>
+                              <View style={styles.qmetaSm}>
+                                <View style={styles.numSm}>
+                                  <Text style={styles.numSmText}>{i + 1}</Text>
+                                </View>
+                                <Text style={styles.label}>{qq.topic.toUpperCase()}</Text>
+                                <Text style={styles.marks}>{qq.marks} marks</Text>
+                              </View>
+                              <QuestionBody
+                                html={qq.q}
+                                textStyle={styles.qCardText}
+                                imageHeight={140}
+                                onImagePress={setImageViewer}
+                              />
+                            </View>
+                          );
+                        })}
                       </View>
-                      <QuestionBody html={qq.q} textStyle={styles.qCardText} imageHeight={140} />
-                    </View>
-                  ))}
+                    ));
+                  })()}
                 </View>
                 <View style={styles.uploadBox}>
                   <Text style={styles.uploadTitle}>Upload your answer file</Text>
@@ -2187,6 +2369,33 @@ const SubjectiveFlow = ({
                     {exam.upload.maxFiles === 1 ? '1 file' : `Up to ${exam.upload.maxFiles} files`}{' '}
                     · {exam.upload.formats.join(', ')} · max {exam.upload.maxSizeMB} MB.
                   </Text>
+                  {/* Already-uploaded sheet from a previous session (resume) — tap to view; ✕ to
+                      replace it with a new file (a new upload overwrites it server-side). */}
+                  {savedSheet ? (
+                    <View style={styles.fileChip}>
+                      <Touchable
+                        accessibilityLabel="View uploaded answer sheet"
+                        onPress={() =>
+                          setViewTarget({ uri: savedSheet.url, name: savedSheet.name })
+                        }
+                        style={styles.fileChipMain}
+                      >
+                        <Icon.file size={16} color={ST.successInk} />
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={styles.fileName} numberOfLines={1}>
+                            {savedSheet.name}
+                          </Text>
+                          <Text style={styles.fileMeta}>Uploaded · tap to view</Text>
+                        </View>
+                      </Touchable>
+                      <Touchable
+                        accessibilityLabel="Replace uploaded answer sheet"
+                        onPress={() => setSavedSheet(null)}
+                      >
+                        <Icon.x size={14} color={ST.successInk} />
+                      </Touchable>
+                    </View>
+                  ) : null}
                   {bulkAttachments.map((file, i) => (
                     <View key={`${file.uri}-${i}`} style={styles.fileChip}>
                       <Touchable
@@ -2210,7 +2419,7 @@ const SubjectiveFlow = ({
                       </Touchable>
                     </View>
                   ))}
-                  {bulkAttachments.length < exam.upload.maxFiles ? (
+                  {bulkFileCount < exam.upload.maxFiles ? (
                     <Touchable
                       accessibilityLabel="Add a file"
                       onPress={() => openAttach('bulk')}
@@ -2242,13 +2451,13 @@ const SubjectiveFlow = ({
                   accessibilityLabel="Submit assignment"
                   disabled={offline}
                   onPress={() =>
-                    bulkAttachments.length === 0
+                    bulkFileCount === 0
                       ? showAlert('Please upload your answer file before submitting.')
                       : setSubmitOpen(true)
                   }
                   style={[
                     styles.footPrimary,
-                    { flex: 1, opacity: offline || bulkAttachments.length === 0 ? 0.5 : 1 },
+                    { flex: 1, opacity: offline || bulkFileCount === 0 ? 0.5 : 1 },
                   ]}
                 >
                   <Icon.check size={15} color="#fff" />
@@ -2276,44 +2485,58 @@ const SubjectiveFlow = ({
                     ? 'You’re offline — reconnect to switch questions.'
                     : 'Tap any question to jump to it.'}
                 </Text>
-                <View style={[styles.palGrid, offline ? { opacity: 0.4 } : null]}>
-                  {exam.questions.map((_, i) => {
-                    const done = saved[i] ?? false;
-                    const cur = i === qi;
-                    return (
-                      <Touchable
-                        key={i}
-                        accessibilityLabel={`Question ${i + 1}`}
-                        disabled={offline}
-                        onPress={() => {
-                          goToQuestion(i);
-                          setPaletteOpen(false);
-                        }}
-                        style={[
-                          styles.palCell,
-                          cur
-                            ? {
-                                borderColor: PRIMARY.solid,
-                                borderWidth: 2,
-                                backgroundColor: PRIMARY.soft,
-                              }
-                            : done
-                              ? { backgroundColor: PRIMARY.solid, borderColor: PRIMARY.solid }
-                              : null,
-                        ]}
-                      >
-                        <Text
-                          style={{
-                            fontFamily: FONTS.monoBold,
-                            fontSize: 13,
-                            color: cur ? PRIMARY.ink : done ? '#fff' : T.muted,
+                {/* PARTS SEGREGATION (issue 8): cells grouped under their part's name when the
+                    test has more than one part. Numbering stays global (Q1…Qn). */}
+                <View style={[{ gap: 12 }, offline ? { opacity: 0.4 } : null]}>
+                  {(() => {
+                    const groups = groupByPart(exam.questions);
+                    const showHeads = groups.length > 1;
+                    const cell = (i: number): JSX.Element => {
+                      const done = saved[i] ?? false;
+                      const cur = i === qi;
+                      return (
+                        <Touchable
+                          key={i}
+                          accessibilityLabel={`Question ${i + 1}`}
+                          disabled={offline}
+                          onPress={() => {
+                            goToQuestion(i);
+                            setPaletteOpen(false);
                           }}
+                          style={[
+                            styles.palCell,
+                            cur
+                              ? {
+                                  borderColor: PRIMARY.solid,
+                                  borderWidth: 2,
+                                  backgroundColor: PRIMARY.soft,
+                                }
+                              : done
+                                ? { backgroundColor: PRIMARY.solid, borderColor: PRIMARY.solid }
+                                : null,
+                          ]}
                         >
-                          {i + 1}
-                        </Text>
-                      </Touchable>
-                    );
-                  })}
+                          <Text
+                            style={{
+                              fontFamily: FONTS.monoBold,
+                              fontSize: 13,
+                              color: cur ? PRIMARY.ink : done ? '#fff' : T.muted,
+                            }}
+                          >
+                            {i + 1}
+                          </Text>
+                        </Touchable>
+                      );
+                    };
+                    return groups.map((g) => (
+                      <View key={`${g.name}-${g.indices[0] ?? 0}`} style={{ gap: 7 }}>
+                        {showHeads ? (
+                          <Text style={styles.partHeadName}>{g.name.toUpperCase()}</Text>
+                        ) : null}
+                        <View style={styles.palGrid}>{g.indices.map(cell)}</View>
+                      </View>
+                    ));
+                  })()}
                 </View>
                 {/* Status legend — matches the palette cell states. */}
                 <View style={styles.palLegend}>
@@ -2387,7 +2610,7 @@ const SubjectiveFlow = ({
                     <View style={styles.summaryRow}>
                       <Text style={styles.summaryL}>Files attached</Text>
                       <Text style={styles.summaryV}>
-                        {bulkAttachments.length} of {exam.upload.maxFiles}
+                        {bulkFileCount} of {exam.upload.maxFiles}
                       </Text>
                     </View>
                   ) : (
@@ -2485,6 +2708,18 @@ const SubjectiveFlow = ({
             name={viewTarget?.name}
             onClose={() => setViewTarget(null)}
           />
+          {/* Question-image preview (SUB issue 28). It's zIndex 100 — above the blocking overlays
+              (zIndex 50) — so hide it while any blocker is up, or an open preview would cover the
+              tab-switch / call / lockdown / permission / reconnect overlay. */}
+          {imageViewer &&
+          !blurOverlay &&
+          !splitScreenOverlay &&
+          !lockdownOverlay &&
+          !callOverlay &&
+          !permOverlay &&
+          !reconnectOverlay ? (
+            <ImageViewer uri={imageViewer} onClose={() => setImageViewer(null)} />
+          ) : null}
         </View>
       </ExamSessionGuard>
     );
@@ -2494,13 +2729,21 @@ const SubjectiveFlow = ({
   if (screen === 'receipt') {
     const summary =
       mode === 'bulk'
-        ? `${bulkAttachments.length} file${bulkAttachments.length !== 1 ? 's' : ''} uploaded · combined submission`
+        ? `${bulkFileCount} file${bulkFileCount !== 1 ? 's' : ''} uploaded · combined submission`
         : // Count what actually reached the server (saved answers), so it matches the
           // faculty side — not local typed text. Fixes "0 of 3" when Q1 was auto-saved
           // on timer expiry.
           `${completedCount} of ${exam.qCount} submitted${
             fileCount > 0 ? ` · ${fileCount} file${fileCount !== 1 ? 's' : ''} attached` : ''
           }`;
+    // Faculty ended the test / removed the student over realtime → don't present it as a normal
+    // "Answers submitted" success: the work IS saved, but the reason differs (handoff §5).
+    const endedTitle =
+      endedVariant === 'removed'
+        ? 'Faculty removed you from this test'
+        : endedVariant === 'ended'
+          ? 'Faculty ended this test'
+          : null;
     return (
       <View style={[styles.root, { paddingTop: insets.top }]}>
         <View style={styles.head}>
@@ -2508,7 +2751,9 @@ const SubjectiveFlow = ({
             <Icon.back size={16} color={T.muted} />
           </Touchable>
           <View style={{ flex: 1 }}>
-            <Text style={styles.headTitle}>Submission received</Text>
+            <Text style={styles.headTitle}>
+              {endedTitle ? 'Test ended' : 'Submission received'}
+            </Text>
             <Text style={styles.headSub}>{exam.title}</Text>
           </View>
         </View>
@@ -2521,14 +2766,17 @@ const SubjectiveFlow = ({
               <Icon.check size={25} color={ST.success} strokeWidth={2.4} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.receiptTitle}>Answers submitted</Text>
+              <Text style={styles.receiptTitle}>
+                {endedTitle ? 'Your work was saved' : 'Answers submitted'}
+              </Text>
               <Text style={styles.receiptSub}>{summary}</Text>
             </View>
           </View>
           {/* Faculty ended / removed via realtime — the reason the test was submitted for you. */}
           {endedVariant ? (
             <View style={{ marginTop: 12 }}>
-              <FacultyEndedNotice variant={endedVariant} />
+              {/* Distinct heading per reason (matches web); the shared body copy stays. */}
+              <FacultyEndedNotice variant={endedVariant} title={endedTitle ?? undefined} />
             </View>
           ) : null}
         </View>
@@ -2741,7 +2989,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   numSmText: { fontFamily: FONTS.monoBold, fontSize: 11, color: PRIMARY.ink },
-  secT: { flex: 1, fontFamily: FONTS.sansSemibold, fontSize: 14, color: T.ink },
+  // Name + part instructions stacked; the column (not the Text) takes the row's free width.
+  secBody: { flex: 1, minWidth: 0, gap: 3 },
+  secT: { fontFamily: FONTS.sansSemibold, fontSize: 14, color: T.ink },
+  secIns: { fontSize: 12, color: T.muted, lineHeight: 18 },
   secR: { fontFamily: FONTS.mono, fontSize: 11.5, color: T.mutedSoft },
   insHead: {
     flexDirection: 'row',
@@ -2905,6 +3156,29 @@ const styles = StyleSheet.create({
   netText: { flex: 1, fontFamily: FONTS.sansSemibold, fontSize: 12 },
   // perq
   qmeta: { flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 12 },
+  // Part-instructions note under the question header (test screen).
+  partIns: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 7,
+    backgroundColor: T.surfaceAlt,
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    marginBottom: 12,
+  },
+  partInsText: { flex: 1, fontSize: 12, color: T.muted, lineHeight: 17 },
+  // ⓘ hit target next to the PART label (small icon → pad it to a comfortable tap size).
+  partInsBtn: { padding: 6, margin: -6 },
+  // Part header in the one_go question list + the palette (parts segregation).
+  partHead: { gap: 3, paddingHorizontal: 2 },
+  partHeadName: {
+    fontFamily: FONTS.monoBold,
+    fontSize: 11,
+    color: PRIMARY.ink,
+    letterSpacing: 0.5,
+  },
+  partHeadIns: { fontSize: 12, color: T.muted, lineHeight: 18 },
   qmetaSm: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
   label: { fontFamily: FONTS.monoBold, fontSize: 10.5, color: T.muted, letterSpacing: 0.4 },
   marks: { marginLeft: 'auto', fontFamily: FONTS.monoBold, fontSize: 11.5, color: PRIMARY.ink },

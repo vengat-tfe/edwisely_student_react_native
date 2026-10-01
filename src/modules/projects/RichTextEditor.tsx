@@ -66,8 +66,10 @@ const BOX_RADIUS = 12;
 
 const PLACEHOLDER_TEXT = 'Write something …';
 
-/** True when the HTML carries no actual text (an empty editor still emits `<p></p>`). */
+/** True when the HTML carries no actual content (an empty editor still emits `<p></p>`).
+ *  Embedded media counts as content, so an image-only response still paints (#35). */
 const isEmptyHtml = (html: string): boolean =>
+  !/<(img|video|iframe|svg|table)\b/i.test(html) &&
   html
     .replace(/<[^>]*>/g, '')
     .replace(/&nbsp;/gi, '')

@@ -1,6 +1,6 @@
 // Bottom-sheet modals for Projects: group formation, decline invite, confirm,
 // mentor select, mentor log, file preview. All pure-JS Modals — iOS + Android.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   ActivityIndicator,
@@ -21,15 +21,18 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as FileSystem from 'expo-file-system';
+import { useEvent } from 'expo';
+import { useVideoPlayer, VideoView } from 'expo-video';
 import Pdf from 'react-native-pdf';
 import { WebView } from 'react-native-webview';
 
-import { LoaderHost, Skeleton, Touchable } from '@core/components';
+import { Loader, LoaderHost, Touchable } from '@core/components';
 import { BRAND_NAME } from '@core/config/brandStrings';
 import { downloadToDevice } from '@core/utils';
 
 import { Avatar, Bar } from '../components';
 import { mentorAllowed, mIni } from '../data/projects';
+import { attachmentHeaders } from '../services/projectsApi';
 import { Icon } from '../Icons';
 import { colorForName, FONTS, inkOn, PT, ST, T } from '../theme';
 
@@ -44,6 +47,7 @@ import type {
   MentorLogEntry,
   MentorMode,
   MentorPoolItem,
+  PendingInvite,
   ProjFile,
   Project,
 } from '../types';
@@ -244,12 +248,13 @@ const DECLINE_NOTE_MAX = 240;
 
 export const DeclineSheet = ({
   visible,
-  project,
+  invite,
   onClose,
   onConfirm,
 }: {
   visible: boolean;
-  project: Project;
+  /** The specific invitation being declined (several can be pending at once — #89). */
+  invite: PendingInvite | null;
   onClose: () => void;
   /** Receives the (trimmed) decline note so it can be sent to the backend. */
   onConfirm: (note: string) => void;
@@ -260,7 +265,7 @@ export const DeclineSheet = ({
   useEffect(() => {
     if (visible) setNote('');
   }, [visible]);
-  const inv = project.pendingInvite;
+  const inv = invite;
   return (
     <Sheet visible={visible} onClose={onClose} maxHeightPct={62}>
       <View style={{ padding: 20 }}>
@@ -308,12 +313,21 @@ export const GroupModal = ({
   students,
   mode = 'create',
   existingCount = 0,
+  loading = false,
+  failed = false,
+  onRetry,
   onClose,
   onForm,
 }: {
   visible: boolean;
   project: Project;
   students: Classmate[];
+  /** Roster still loading (no data yet) — show a loader, NOT "No classmates are
+   *  available", which is what flashed before the fetch landed (#93). */
+  loading?: boolean;
+  /** Roster fetch failed — say so (with Retry) rather than claiming nobody exists. */
+  failed?: boolean;
+  onRetry?: () => void;
   /** 'create' = form a new group (team name required); 'invite' = add to an existing
    *  group (no team name; fills the remaining slots). */
   mode?: 'create' | 'invite';
@@ -456,7 +470,20 @@ export const GroupModal = ({
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
       >
-        {roster.length === 0 ? (
+        {loading ? (
+          <View style={styles.rosterLoading}>
+            <Loader />
+          </View>
+        ) : failed && students.length === 0 ? (
+          <View style={styles.rosterLoading}>
+            <Text style={styles.empty}>Couldn&apos;t load your classmates.</Text>
+            {onRetry ? (
+              <Touchable accessibilityLabel="Retry" onPress={onRetry} style={styles.retryBtn}>
+                <Text style={styles.retryText}>Retry</Text>
+              </Touchable>
+            ) : null}
+          </View>
+        ) : roster.length === 0 ? (
           <Text style={styles.empty}>
             {q.trim()
               ? `No classmates match "${q.trim()}".`
@@ -675,9 +702,20 @@ export const MentorSheet = ({
   // matching web's inline nomination edit (PRJ_STU_030).
   const editing = !!current && mode === 'student-sourced';
   const activeTab: MentorTab = editing ? 'external' : tab;
-  // Adding a new external mentor needs name + organisation; an edit only needs a name (a
-  // nominated faculty carries no org, exactly as web leaves it blank yet still lets you Save).
-  const okExt = editing ? !!ext.name.trim() : !!ext.name.trim() && !!ext.org.trim();
+  // Name and Organisation are both marked required (*) — enforce exactly that in add AND
+  // edit mode. Edit used to accept a blank organisation, so the "*" was a lie (#32).
+  const okExt = !!ext.name.trim() && !!ext.org.trim();
+  // Keyboard (#31): the sheet shrinks above the keyboard, but a focused field lower in the
+  // form stayed hidden behind it (a ScrollView doesn't auto-reveal the focused input inside
+  // a Modal). Track each field's offset and scroll it into view once the keyboard settles.
+  const formScroll = useRef<ScrollView>(null);
+  const fieldY = useRef<Record<string, number>>({});
+  const revealField = (k: string): void => {
+    setTimeout(() => {
+      const y = fieldY.current[k];
+      if (y != null) formScroll.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
+    }, 280);
+  };
   // The sheet stays mounted between opens; reset the tab/search each time it reopens, and
   // seed the form: prefilled from the current mentor when editing, else blank.
   useEffect(() => {
@@ -700,15 +738,7 @@ export const MentorSheet = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
 
-  const title = editing
-    ? 'Edit mentor'
-    : current
-      ? 'Change mentor'
-      : mode === 'pool'
-        ? 'Claim a mentor'
-        : mode === 'student-sourced'
-          ? 'Add your mentor'
-          : 'Add a mentor';
+  const title = editing ? 'Edit mentor' : current ? 'Change mentor' : 'Add a mentor';
   const choose = (m: Mentor | null): void => {
     onChoose(m);
     onClose();
@@ -721,24 +751,16 @@ export const MentorSheet = ({
   return (
     <Sheet visible={visible} onClose={onClose}>
       <View style={{ paddingHorizontal: 16, paddingBottom: 10 }}>
-        <Text style={styles.serifTitle}>{title}</Text>
-        <Text style={styles.sheetBodyTight} numberOfLines={1}>
+        {/* Web header: the project name sits above the title. */}
+        <Text style={styles.sheetProject} numberOfLines={1}>
           {project.title}
         </Text>
+        <Text style={styles.sheetMentorTitle}>{title}</Text>
         {mode === 'pool' ? (
           <View style={styles.modeHint}>
             <Icon.users size={13} color={PT.solid} style={{ marginTop: 1 }} />
             <Text style={styles.modeHintText}>
               Faculty published this pool — claim a slot with a mentor who still has space.
-            </Text>
-          </View>
-        ) : null}
-        {mode === 'student-sourced' ? (
-          <View style={styles.modeHint}>
-            <Icon.shield size={13} color={PT.solid} style={{ marginTop: 1 }} />
-            <Text style={styles.modeHintText}>
-              Bring your own mentor — any college faculty or an external expert. {project.from}{' '}
-              reviews and approves them.
             </Text>
           </View>
         ) : null}
@@ -767,7 +789,7 @@ export const MentorSheet = ({
                   onPress={() => setTab(k)}
                   style={[styles.tab, on ? styles.tabOn : null]}
                 >
-                  <Text style={[styles.tabText, { color: on ? T.ink : T.muted }]}>{l}</Text>
+                  <Text style={[styles.tabText, { color: on ? PT.ink : T.muted }]}>{l}</Text>
                 </Touchable>
               );
             })}
@@ -780,6 +802,7 @@ export const MentorSheet = ({
           keyboard inset double-counted on iOS and made the content over-scroll upward on
           focus (Android was unaffected because that prop is iOS-only). */}
       <ScrollView
+        ref={formScroll}
         // flexShrink so the form shrinks under the keyboard and the footer stays visible.
         style={{ flexShrink: 1 }}
         contentContainerStyle={{ paddingHorizontal: 16, gap: 9, paddingBottom: 6 }}
@@ -822,7 +845,7 @@ export const MentorSheet = ({
                           choose({
                             name: m.name,
                             role: m.role,
-                            affiliation: `${m.dept} · ${COLLEGE}`,
+                            affiliation: m.dept || COLLEGE,
                             email: m.email,
                             source: 'pool',
                             poolId: m.id,
@@ -854,12 +877,15 @@ export const MentorSheet = ({
 
         {activeTab === 'college' ? (
           <>
+            <Text style={styles.extHint}>
+              Request any faculty in the college — no capacity limit here.
+            </Text>
             <View style={styles.searchBoxAlt}>
               <Icon.search size={15} color={T.muted} />
               <TextInput
                 value={q}
                 onChangeText={setQ}
-                placeholder="Search any faculty…"
+                placeholder="Search by name…"
                 placeholderTextColor={T.mutedSoft}
                 style={styles.searchInput}
               />
@@ -874,8 +900,10 @@ export const MentorSheet = ({
                 <Avatar initials={mIni(f.name)} size={32} tone={colorForName(f.name)} />
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={styles.facName}>{f.name}</Text>
+                  {/* The V3 list has no department, so join only the parts present —
+                      never a dangling "Faculty ·". */}
                   <Text style={styles.poolRole}>
-                    {f.role} · {f.dept}
+                    {[f.role, f.dept].filter((v) => v?.trim()).join(' · ')}
                   </Text>
                 </View>
                 <Touchable
@@ -884,9 +912,12 @@ export const MentorSheet = ({
                     choose({
                       name: f.name,
                       role: f.role,
-                      affiliation: `${f.dept} · ${COLLEGE}`,
+                      affiliation: [f.dept, COLLEGE].filter((v) => v?.trim()).join(' · '),
                       email: f.email,
                       source: 'college',
+                      // college_account_id for nominate_mentor, so the request links to
+                      // the actual faculty account (API contract).
+                      poolId: f.id,
                     })
                   }
                   style={styles.requestBtn}
@@ -920,7 +951,13 @@ export const MentorSheet = ({
                 ['email', 'Email', 'name@example.com'],
               ] as [keyof typeof ext, string, string][]
             ).map(([k, l, ph]) => (
-              <View key={k} style={{ gap: 4 }}>
+              <View
+                key={k}
+                style={{ gap: 4 }}
+                onLayout={(e) => {
+                  fieldY.current[k] = e.nativeEvent.layout.y;
+                }}
+              >
                 <Text style={styles.fieldLabel}>
                   {l}
                   {k === 'name' || k === 'org' ? ' *' : ''}
@@ -928,8 +965,11 @@ export const MentorSheet = ({
                 <TextInput
                   value={ext[k]}
                   onChangeText={(v) => setExt((x) => ({ ...x, [k]: v }))}
+                  onFocus={() => revealField(k)}
                   placeholder={ph}
                   placeholderTextColor={T.mutedSoft}
+                  keyboardType={k === 'email' ? 'email-address' : 'default'}
+                  autoCapitalize={k === 'email' ? 'none' : 'sentences'}
                   style={styles.fieldInput}
                 />
               </View>
@@ -974,8 +1014,29 @@ export const MentorSheet = ({
   );
 };
 
-const IMG_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'];
-const OFFICE_EXT = ['doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx'];
+// Viewer coverage mirrors the faculty "Accepted submission formats" list: PDF · PPT/PPTX ·
+// JPG/JPEG/PNG/GIF/BMP/TIFF/WEBP · XLS/XLSX/CSV · DOC/DOCX/ODT/RTF/TXT ·
+// MP4/AVI/MOV/WMV/MKV/FLV/WEBM · ZIP · C/CPP/JAVA/PY/JS/TS/IPYNB.
+const IMG_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'];
+// ⚠️ PLATFORM: TIFF decodes natively on iOS only — Android's image decoder (and WebView)
+// can't read it, so Android shows a remote TIFF through Google's viewer instead.
+const TIFF_EXT = ['tif', 'tiff'];
+// Office-family documents → Google's embedded viewer (they need a remote converter).
+const OFFICE_EXT = ['doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'odt', 'ods', 'odp', 'rtf'];
+// Archives can't be previewed — the viewer says so and offers Download.
+const ARCHIVE_EXT = ['zip', 'rar', '7z', 'tar', 'gz'];
+// Rendered natively as monospace text (#82) — a WebView reflowed source files into one
+// unformatted blob, or offered them as a download, because S3 serves them as octet-stream.
+const TEXT_EXT = (
+  'txt md csv log json xml yml yaml ini java kt py c h cpp hpp cc cs js jsx ts tsx go rb php ' +
+  'swift sql sh html css scss r dart rs scala pl ipynb'
+).split(' ');
+// Played with the native player (#85) — the WebView fallback couldn't open videos.
+// ⚠️ PLATFORM: codec support differs. iOS (AVPlayer) plays MP4/MOV/M4V only; Android
+// (ExoPlayer) also plays MKV/WEBM/FLV/3GP. AVI and WMV often can't be decoded on-device —
+// any format the device can't play falls back to a "download to watch" message (DocVideo).
+const VIDEO_EXT = ['mp4', 'mov', 'm4v', 'webm', '3gp', 'mkv', 'avi', 'wmv', 'flv'];
+const TEXT_MAX_CHARS = 300_000;
 const MIME: Record<string, string> = {
   pdf: 'application/pdf',
   doc: 'application/msword',
@@ -987,30 +1048,33 @@ const MIME: Record<string, string> = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   gif: 'image/gif',
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  wmv: 'video/x-ms-wmv',
+  flv: 'video/x-flv',
+  bmp: 'image/bmp',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  webp: 'image/webp',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  csv: 'text/csv',
+  odt: 'application/vnd.oasis.opendocument.text',
+  rtf: 'application/rtf',
+  zip: 'application/zip',
 };
-// Height of the bounded preview card (the document renders inside it, with padding
-// around it — mirrors the prototype's preview block rather than a full-bleed view).
-const PREVIEW_CARD_H = Math.round(Dimensions.get('window').height * 0.46);
-const SHIM_WIDTHS = [95, 82, 90, 60, 92, 74, 86, 55, 90, 68];
-// Enough rows to overflow the card on any device; the card clips them.
-const SKELETON_ROWS = Math.ceil(PREVIEW_CARD_H / 22) + 2;
-const PreviewSkeleton = (): JSX.Element => (
-  // flex:1 fills the absolute overlay (which fills the whole preview area), so the
-  // shimmer always covers the entire space — no empty bottom half.
-  <View style={{ flex: 1, padding: 18, overflow: 'hidden' }}>
-    {Array.from({ length: SKELETON_ROWS }, (_, i) => (
-      <Skeleton
-        key={i}
-        width={`${SHIM_WIDTHS[i % SHIM_WIDTHS.length] ?? 80}%`}
-        height={11}
-        radius={5}
-        color={i === 0 ? PT.soft : T.lineSoft}
-        style={{ marginBottom: 12 }}
-      />
-    ))}
+type Headers = Record<string, string> | undefined;
+const isRemote = (u: string): boolean => /^https?:\/\//i.test(u);
+
+const PreviewError = (): JSX.Element => (
+  <View style={styles.previewError}>
+    <Text style={styles.previewErrorTitle}>Couldn&apos;t load the preview</Text>
+    <Text style={styles.previewNote}>Check your connection, or download the file to view it.</Text>
   </View>
 );
-
 /**
  * Document preview WebView with its own loading overlay + resilient error handling.
  * The Google embedded viewer occasionally fails (net::ERR_FAILED / rate-limit), so we
@@ -1022,14 +1086,19 @@ const DocWebView = ({
   uri,
   loading,
   showRetry = false,
+  headers,
 }: {
   uri: string;
   loading: ReactNode;
   showRetry?: boolean;
+  /** Auth for an attachment served from our API host (see attachmentHeaders). */
+  headers?: Headers;
 }): JSX.Element => {
   const [done, setDone] = useState(false);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // Stable source object — an inline `{ uri }` reloads the WebView on every parent render.
+  const source = useMemo(() => (headers ? { uri, headers } : { uri }), [uri, headers]);
   const again = (): void => {
     setFailed(false);
     setDone(false);
@@ -1054,7 +1123,7 @@ const DocWebView = ({
     <View style={{ flex: 1 }}>
       <WebView
         key={attempt}
-        source={{ uri }}
+        source={source}
         originWhitelist={['*']}
         onLoadEnd={() => setDone(true)}
         onError={() => (attempt < 2 ? again() : setFailed(true))}
@@ -1084,12 +1153,14 @@ const DocPdf = ({
   loading,
   interactive = true,
   onFail,
+  headers,
 }: {
   uri: string;
   loading: ReactNode;
   /** false for the non-interactive thumbnail card (parent sets pointerEvents="none"). */
   interactive?: boolean;
   onFail?: () => void;
+  headers?: Headers;
 }): JSX.Element => {
   const remote = /^https?:\/\//i.test(uri);
   const [local, setLocal] = useState<string | null>(remote ? null : uri);
@@ -1112,7 +1183,11 @@ const DocPdf = ({
         const dl = await FileSystem.downloadAsync(
           uri,
           FileSystem.cacheDirectory + pdfCacheName(uri),
+          headers ? { headers } : undefined,
         );
+        // downloadAsync doesn't throw on 4xx/5xx — without this the viewer got the error
+        // body and failed opaquely.
+        if (dl.status < 200 || dl.status >= 300) throw new Error(`HTTP ${dl.status}`);
         if (!cancelled) setLocal(dl.uri);
       } catch {
         if (!cancelled) {
@@ -1125,18 +1200,9 @@ const DocPdf = ({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uri, remote]);
+  }, [uri, remote, headers]);
 
-  if (failed) {
-    return (
-      <View style={styles.previewError}>
-        <Text style={styles.previewErrorTitle}>Couldn&apos;t load the preview</Text>
-        <Text style={styles.previewNote}>
-          Check your connection, or download the file to view it.
-        </Text>
-      </View>
-    );
-  }
+  if (failed) return <PreviewError />;
   return (
     <View
       style={{ flex: 1, backgroundColor: T.surfaceAlt }}
@@ -1169,6 +1235,154 @@ const DocPdf = ({
   );
 };
 
+/**
+ * Plain-text / source-code preview (#82). Reads the bytes (downloading a remote file to
+ * cache first) and renders them natively: monospace, whitespace preserved, tabs expanded,
+ * horizontally scrollable so long lines aren't wrapped. Very large files are truncated.
+ */
+/** A Jupyter notebook (.ipynb) as readable text — each cell's source (markdown / code with
+ *  its execution count) and its text outputs — instead of the raw notebook JSON. Returns
+ *  the input untouched if it isn't a notebook. */
+const notebookToText = (raw: string): string => {
+  try {
+    const nb = JSON.parse(raw) as {
+      cells?: {
+        cell_type?: string;
+        source?: string | string[];
+        execution_count?: number | null;
+        outputs?: {
+          text?: string | string[];
+          data?: Record<string, string | string[]>;
+          ename?: string;
+          evalue?: string;
+        }[];
+      }[];
+    };
+    if (!Array.isArray(nb.cells)) return raw;
+    const join = (v?: string | string[]): string => (Array.isArray(v) ? v.join('') : (v ?? ''));
+    return nb.cells
+      .map((c) => {
+        const head =
+          c.cell_type === 'code' ? `── In [${c.execution_count ?? ' '}] ──` : '── Markdown ──';
+        const outs = (c.outputs ?? [])
+          .map((o) =>
+            o.ename
+              ? `${o.ename}: ${o.evalue ?? ''}`
+              : join(o.text) || join(o.data?.['text/plain']),
+          )
+          .filter((t) => t.trim())
+          .join('\n');
+        return [head, join(c.source).trimEnd(), outs ? `── Out ──\n${outs.trimEnd()}` : '']
+          .filter(Boolean)
+          .join('\n');
+      })
+      .join('\n\n');
+  } catch {
+    return raw;
+  }
+};
+
+const DocText = ({
+  uri,
+  headers,
+  loading,
+  notebook = false,
+}: {
+  uri: string;
+  headers?: Headers;
+  loading: ReactNode;
+  /** .ipynb — render the cells rather than the notebook JSON. */
+  notebook?: boolean;
+}): JSX.Element => {
+  const [text, setText] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    setText(null);
+    setFailed(false);
+    (async () => {
+      try {
+        let local = uri;
+        if (isRemote(uri)) {
+          const dl = await FileSystem.downloadAsync(
+            uri,
+            `${FileSystem.cacheDirectory ?? ''}pr-text-${Date.now()}`,
+            headers ? { headers } : undefined,
+          );
+          if (dl.status < 200 || dl.status >= 300) throw new Error(`HTTP ${dl.status}`);
+          local = dl.uri;
+        }
+        const raw = await FileSystem.readAsStringAsync(local);
+        const body = notebook ? notebookToText(raw) : raw;
+        if (cancelled) return;
+        setText(
+          body.length > TEXT_MAX_CHARS
+            ? `${body.slice(0, TEXT_MAX_CHARS)}\n\n… truncated — download the file to see all of it.`
+            : body,
+        );
+      } catch {
+        if (!cancelled) setFailed(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [uri, headers, notebook]);
+
+  if (failed) return <PreviewError />;
+  if (text == null) return <View style={{ flex: 1 }}>{loading}</View>;
+  return (
+    <ScrollView
+      style={{ flex: 1, backgroundColor: T.surface }}
+      contentContainerStyle={{ padding: 14 }}
+      nestedScrollEnabled
+    >
+      <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator>
+        <Text selectable style={styles.codeText}>
+          {text.replace(/\t/g, '    ')}
+        </Text>
+      </ScrollView>
+    </ScrollView>
+  );
+};
+
+/** Native video playback (#85) via expo-video — the WebView fallback couldn't open videos. */
+const DocVideo = ({ uri, headers }: { uri: string; headers?: Headers }): JSX.Element => {
+  const source = useMemo(() => (headers ? { uri, headers } : { uri }), [uri, headers]);
+  const player = useVideoPlayer(source, (p) => {
+    p.loop = false;
+  });
+  const { status } = useEvent(player, 'statusChange', { status: player.status });
+  // Unsupported codec/container on this device (common for AVI/WMV, and anything but
+  // MP4/MOV on iOS) — say so plainly instead of a black, silent player.
+  if (status === 'error') {
+    return (
+      <View style={styles.previewEmpty}>
+        <Text style={styles.previewErrorTitle}>This video can&apos;t be played here</Text>
+        <Text style={styles.previewNote}>
+          This device doesn&apos;t support the video&apos;s format. Use Download to watch it in
+          another app.
+        </Text>
+      </View>
+    );
+  }
+  return (
+    <VideoView
+      player={player}
+      style={{ flex: 1, backgroundColor: '#000' }}
+      contentFit="contain"
+      nativeControls
+      allowsFullscreen
+    />
+  );
+};
+
+/**
+ * File preview — opens STRAIGHT into the full-screen viewer. (There used to be an
+ * intermediate sheet with a small thumbnail and an "Open full" button; tapping a file now
+ * goes directly to the full view.) The header carries the file name, a Download button
+ * (submitted files only — a just-picked local file is already on the device) and Close.
+ */
 export const FilePreview = ({
   visible,
   file,
@@ -1176,207 +1390,176 @@ export const FilePreview = ({
   onToast,
 }: {
   visible: boolean;
-  /** null while closed; the sheet retains the last file so it can slide out cleanly. */
+  /** null while closed; the viewer retains the last file so it can slide out cleanly. */
   file: ProjFile | null;
   onClose: () => void;
   onToast: (m: string) => void;
 }): JSX.Element => {
   const [downloading, setDownloading] = useState(false);
-  const [expanded, setExpanded] = useState(false);
   const insets = useSafeAreaInsets();
-  // The sheet stays mounted through its slide-out, but the parent clears `file` on close.
-  // Retain the last non-null file so the content doesn't blank out mid-animation.
+  // The parent clears `file` on close; retain the last one so the content doesn't blank out
+  // while the viewer slides away.
   const lastFile = useRef<ProjFile | null>(null);
   if (file) lastFile.current = file;
   const shown = file ?? lastFile.current;
-  // Reset the transient UI each time the sheet reopens.
+  // Reset the transient UI each time the viewer reopens.
   useEffect(() => {
-    if (visible) {
-      setDownloading(false);
-      setExpanded(false);
-    }
+    if (visible) setDownloading(false);
   }, [visible]);
-  // Inside a Modal, react-native-safe-area-context reports 0 top inset on Android, so the
-  // header would tuck under the status bar — fall back to the native status-bar height.
+  // Auth headers for this file (Bearer only when it's served from our own API host — see
+  // attachmentHeaders). Resolved BEFORE the viewers mount so their first request already
+  // carries them; without auth an API-gated file showed "Couldn't load the preview" and
+  // "Download failed" (#81). Local (just-picked) files need none.
+  const rawUri = shown?.uri ?? '';
+  const [hdr, setHdr] = useState<{ uri: string; headers: Headers } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    if (!rawUri || !isRemote(rawUri)) {
+      setHdr({ uri: rawUri, headers: undefined });
+      return undefined;
+    }
+    void attachmentHeaders(rawUri).then((h) => {
+      if (!cancelled) setHdr({ uri: rawUri, headers: h });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [rawUri]);
+  const headersReady = hdr?.uri === rawUri;
+  const headers = headersReady ? hdr?.headers : undefined;
+  // Inside a Modal, react-native-safe-area-context reports 0 insets on Android, so floor
+  // them: the header must clear the status bar and the content the gesture/nav bar.
   const topInset = insets.top || (Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0);
+  const bottomInset = Math.max(insets.bottom, Platform.OS === 'android' ? 12 : 0);
 
-  // Nothing chosen yet (before the first open): keep the sheet mounted but empty so
-  // `visible` can drive it later. Everything below can assume `shown` is present.
-  if (!shown) {
-    return (
-      <Sheet visible={visible} onClose={onClose} maxHeightPct={92}>
-        <View />
-      </Sheet>
-    );
-  }
-
-  const ext = (shown.name.split('.').pop() || '').toLowerCase();
-  const isImg = IMG_EXT.includes(ext);
+  const ext = ((shown?.name ?? '').split('.').pop() || '').toLowerCase();
+  const isTiff = TIFF_EXT.includes(ext);
+  // ⚠️ PLATFORM: TIFF renders as a native image on iOS only (see TIFF_EXT).
+  const isImg = IMG_EXT.includes(ext) || (isTiff && Platform.OS === 'ios');
   const isPdf = ext === 'pdf';
-  const uri = shown.uri ?? '';
-  // PDFs render NATIVELY in-app (DocPdf / react-native-pdf) — no Google round-trip, so a
-  // presigned S3 URL that Google couldn't fetch no longer blanks out (#007). Office docs
-  // still go through Google's embedded viewer (they need a remote converter); a direct
-  // WebView load would show the raw bytes as text since S3 omits the content-type.
-  const useGViewer = OFFICE_EXT.includes(ext);
+  const isText = TEXT_EXT.includes(ext);
+  const isVideo = VIDEO_EXT.includes(ext);
+  const isArchive = ARCHIVE_EXT.includes(ext);
+  const uri = shown?.uri ?? '';
+  // A file the student just picked (not yet submitted) — previewable from the device, but
+  // there's nothing to "download" and Google's viewer can't reach a local path.
+  const local = !!uri && !isRemote(uri);
+  // PDFs render NATIVELY in-app (DocPdf / react-native-pdf). Office docs go through Google's
+  // embedded viewer (they need a remote converter).
+  // Android TIFF goes through Google's viewer too (it converts TIFF server-side).
+  const isOffice = OFFICE_EXT.includes(ext) || (isTiff && !isImg);
+  const useGViewer = isOffice && !local;
   const previewUri = useGViewer
     ? `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(uri)}`
     : uri;
+  // Google fetches the file itself, so it can't use our auth; everything else can.
+  const viewHeaders = useGViewer ? undefined : headers;
+  const loading = (
+    <View style={[StyleSheet.absoluteFill, styles.fullLoading]}>
+      <ActivityIndicator size="large" color={PT.solid} />
+    </View>
+  );
 
   // Save the file to the device via the shared @core downloader — Android drops it into
-  // the public Downloads folder + notification; iOS presents a single share/"Save to
-  // Files" sheet. Toast on completion.
+  // the public Downloads folder + notification; iOS presents a share/"Save to Files" sheet.
   const download = async (): Promise<void> => {
-    if (!uri || downloading) return;
+    if (!shown || !uri || downloading) return;
     setDownloading(true);
     try {
-      await downloadToDevice({ url: uri, filename: shown.name, mimeType: MIME[ext] });
-      // The toast host renders at the app root, behind this Modal — close the sheet
-      // first so the "Download completed" toast is actually visible underneath.
+      await downloadToDevice({ url: uri, filename: shown.name, mimeType: MIME[ext], headers });
+      // The toast host renders at the app root, behind this Modal — close first so the
+      // "Download completed" toast is actually visible.
       onClose();
       onToast('Download completed');
     } catch {
       setDownloading(false);
-      onClose();
       onToast('Download failed');
     }
   };
 
   return (
-    <Sheet visible={visible} onClose={onClose} maxHeightPct={92}>
-      <View style={styles.previewHead}>
-        <View style={styles.previewIcon}>
-          <Icon.docs size={16} color={PT.solid} />
+    <Modal
+      visible={visible && !!shown}
+      animationType="slide"
+      statusBarTranslucent
+      onRequestClose={onClose}
+    >
+      <View style={[styles.fullWrap, { paddingTop: topInset, paddingBottom: bottomInset }]}>
+        <View style={styles.fullHead}>
+          <View style={styles.previewIcon}>
+            <Icon.docs size={16} color={PT.solid} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.previewName} numberOfLines={1}>
+              {shown?.name ?? ''}
+            </Text>
+            <Text style={styles.previewMeta}>
+              {(ext || 'file').toUpperCase()}
+              {shown?.size ? ` · ${shown.size}` : ''}
+            </Text>
+          </View>
+          {uri && !local ? (
+            <Touchable
+              accessibilityLabel="Download"
+              disabled={downloading}
+              onPress={() => void download()}
+              style={[styles.fullDownload, { opacity: downloading ? 0.6 : 1 }]}
+            >
+              {downloading ? (
+                <ActivityIndicator size="small" color={inkOn(PT.solid)} />
+              ) : (
+                <Icon.arrowDown size={15} color={inkOn(PT.solid)} />
+              )}
+              <Text style={styles.fullDownloadText}>
+                {downloading ? 'Downloading…' : 'Download'}
+              </Text>
+            </Touchable>
+          ) : null}
+          <Touchable
+            accessibilityLabel="Close preview"
+            onPress={onClose}
+            style={styles.previewClose}
+          >
+            <Icon.x size={15} color={T.muted} />
+          </Touchable>
         </View>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={styles.previewName} numberOfLines={1}>
-            {shown.name}
-          </Text>
-          <Text style={styles.previewMeta}>
-            {(ext || 'file').toUpperCase()}
-            {shown.size ? ` · ${shown.size}` : ''}
-          </Text>
-        </View>
-        <Touchable accessibilityLabel="Close" onPress={onClose} style={styles.previewClose}>
-          <Icon.x size={15} color={T.muted} />
-        </Touchable>
-      </View>
-
-      <View style={styles.previewBodyWrap}>
-        <View style={styles.previewCard}>
-          {!uri ? (
+        <View style={{ flex: 1, backgroundColor: T.surfaceAlt }}>
+          {!visible || !shown ? null : !uri ? (
             <View style={styles.previewEmpty}>
               <Text style={styles.previewNote}>This file is unavailable.</Text>
             </View>
-          ) : (
-            <>
-              {isImg ? (
-                <Image source={{ uri }} resizeMode="contain" style={{ flex: 1 }} />
-              ) : (
-                // The card is a tappable thumbnail — disable interaction so the tap opens
-                // the full-screen viewer instead of scrolling the thumbnail.
-                <View pointerEvents="none" style={{ flex: 1 }}>
-                  {isPdf ? (
-                    <DocPdf uri={uri} interactive={false} loading={<PreviewSkeleton />} />
-                  ) : (
-                    <DocWebView uri={previewUri} loading={<PreviewSkeleton />} />
-                  )}
-                </View>
-              )}
-              <Touchable
-                accessibilityLabel="Open full preview"
-                onPress={() => setExpanded(true)}
-                style={StyleSheet.absoluteFill}
-              >
-                <View style={styles.expandPill}>
-                  <Icon.eye size={13} color="#fff" />
-                  <Text style={styles.expandPillText}>Open full</Text>
-                </View>
-              </Touchable>
-            </>
-          )}
-        </View>
-        <Text style={styles.previewNote}>
-          Preview only — open or download to see the full file.
-        </Text>
-      </View>
-
-      <View style={styles.sheetFooter}>
-        <Touchable
-          accessibilityLabel="Close"
-          onPress={onClose}
-          style={[styles.outlineBtn, { flex: 1 }]}
-        >
-          <Text style={styles.outlineTextInk}>Close</Text>
-        </Touchable>
-        <Touchable
-          accessibilityLabel="Download"
-          disabled={downloading}
-          onPress={() => void download()}
-          style={[styles.solidBtn, { flex: 1.3, opacity: downloading ? 0.6 : 1 }]}
-        >
-          {downloading ? (
-            <ActivityIndicator size="small" color={inkOn(PT.solid)} />
-          ) : (
-            <Icon.arrowDown size={16} color={inkOn(PT.solid)} />
-          )}
-          <Text style={styles.solidText}>{downloading ? 'Downloading…' : 'Download'}</Text>
-        </Touchable>
-      </View>
-
-      {/* Full-screen in-app document viewer (interactive: scroll / zoom / page nav). */}
-      <Modal
-        visible={expanded}
-        animationType="slide"
-        statusBarTranslucent
-        onRequestClose={() => setExpanded(false)}
-      >
-        <View style={[styles.fullWrap, { paddingTop: topInset }]}>
-          <View style={styles.fullHead}>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.previewName} numberOfLines={1}>
-                {shown.name}
-              </Text>
-              <Text style={styles.previewMeta}>
-                {(ext || 'file').toUpperCase()}
-                {shown.size ? ` · ${shown.size}` : ''}
+          ) : !headersReady ? (
+            loading
+          ) : isImg ? (
+            <Image source={{ uri, headers }} resizeMode="contain" style={{ flex: 1 }} />
+          ) : isVideo ? (
+            <DocVideo uri={uri} headers={headers} />
+          ) : isPdf ? (
+            <DocPdf uri={uri} headers={headers} loading={loading} />
+          ) : isText ? (
+            <DocText uri={uri} headers={headers} loading={loading} notebook={ext === 'ipynb'} />
+          ) : isArchive ? (
+            <View style={styles.previewEmpty}>
+              <Icon.docs size={26} color={PT.solid} />
+              <Text style={styles.previewErrorTitle}>{ext.toUpperCase()} archive</Text>
+              <Text style={styles.previewNote}>
+                {local
+                  ? 'Archives can’t be previewed. It will be attached as-is.'
+                  : 'Archives can’t be previewed. Use Download to open it on your device.'}
               </Text>
             </View>
-            <Touchable
-              accessibilityLabel="Close full preview"
-              onPress={() => setExpanded(false)}
-              style={styles.previewClose}
-            >
-              <Icon.x size={15} color={T.muted} />
-            </Touchable>
-          </View>
-          <View style={{ flex: 1, backgroundColor: T.surfaceAlt }}>
-            {!expanded ? null : isImg ? (
-              <Image source={{ uri }} resizeMode="contain" style={{ flex: 1 }} />
-            ) : isPdf ? (
-              <DocPdf
-                uri={uri}
-                loading={
-                  <View style={[StyleSheet.absoluteFill, styles.fullLoading]}>
-                    <ActivityIndicator size="large" color={PT.solid} />
-                  </View>
-                }
-              />
-            ) : (
-              <DocWebView
-                uri={previewUri}
-                showRetry
-                loading={
-                  <View style={[StyleSheet.absoluteFill, styles.fullLoading]}>
-                    <ActivityIndicator size="large" color={PT.solid} />
-                  </View>
-                }
-              />
-            )}
-          </View>
+          ) : local && isOffice ? (
+            <View style={styles.previewEmpty}>
+              <Text style={styles.previewNote}>
+                Preview for this file type is available after you submit.
+              </Text>
+            </View>
+          ) : (
+            <DocWebView uri={previewUri} headers={viewHeaders} showRetry loading={loading} />
+          )}
         </View>
-      </Modal>
-    </Sheet>
+      </View>
+    </Modal>
   );
 };
 
@@ -1400,6 +1583,9 @@ const styles = StyleSheet.create({
   },
   sheetTitle: { fontFamily: FONTS.serif, fontSize: 20, color: T.ink },
   serifTitle: { fontFamily: FONTS.serif, fontSize: 19, color: T.ink },
+  // Mentor sheet header (web): small mono project name above a bold title.
+  sheetProject: { fontFamily: FONTS.mono, fontSize: 11, color: T.mutedSoft },
+  sheetMentorTitle: { fontFamily: FONTS.sansBold, fontSize: 18, color: T.ink, marginTop: 3 },
   sheetBody: { fontSize: 13, color: T.muted, marginTop: 6, lineHeight: 20 },
   sheetBodyTight: { fontSize: 12.5, color: T.muted, marginTop: 4, lineHeight: 18 },
   modeHint: { flexDirection: 'row', gap: 6, alignItems: 'flex-start', marginTop: 9 },
@@ -1576,20 +1762,18 @@ const styles = StyleSheet.create({
   },
   currentText: { flex: 1, fontSize: 11.5, color: T.ink },
   removeText: { color: ST.danger, fontSize: 11, fontFamily: FONTS.sansBold },
-  tabRow: {
-    flexDirection: 'row',
-    alignSelf: 'flex-start',
-    backgroundColor: T.surfaceAlt,
+  // Web-style pill tabs: bordered; the selected one tinted.
+  tabRow: { flexDirection: 'row', alignSelf: 'flex-start', gap: 8, marginTop: 12 },
+  tab: {
+    paddingVertical: 7,
+    paddingHorizontal: 16,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: T.line,
-    borderRadius: 10,
-    padding: 3,
-    gap: 2,
-    marginTop: 11,
+    backgroundColor: T.surface,
   },
-  tab: { paddingVertical: 6, paddingHorizontal: 14, borderRadius: 8 },
-  tabOn: { backgroundColor: T.surface },
-  tabText: { fontFamily: FONTS.sansSemibold, fontSize: 12.5 },
+  tabOn: { backgroundColor: PT.soft, borderColor: `${PT.solid}88` },
+  tabText: { fontFamily: FONTS.sansSemibold, fontSize: 13 },
   poolCard: {
     backgroundColor: T.surface,
     borderWidth: 1,
@@ -1623,14 +1807,15 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     padding: 10,
   },
-  facName: { fontSize: 12.5, fontFamily: FONTS.sansSemibold, color: T.ink },
+  facName: { fontSize: 14, fontFamily: FONTS.sansSemibold, color: T.ink },
+  // Web: outlined Request button.
   requestBtn: {
-    height: 31,
-    paddingHorizontal: 12,
+    height: 34,
+    paddingHorizontal: 16,
     borderRadius: 9,
     borderWidth: 1,
     borderColor: PT.solid,
-    backgroundColor: PT.soft,
+    backgroundColor: T.surface,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1647,15 +1832,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: T.ink,
     backgroundColor: T.bg,
-  },
-  previewHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 11,
-    paddingHorizontal: 18,
-    paddingBottom: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: T.lineSoft,
   },
   previewIcon: {
     width: 34,
@@ -1676,31 +1852,27 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  // Padded body around the preview card — the "space around the preview".
-  previewBodyWrap: { padding: 18, backgroundColor: T.surfaceAlt },
-  // Bounded preview block: the document/shimmer renders inside this card.
-  previewCard: {
-    height: PREVIEW_CARD_H,
-    backgroundColor: T.surface,
-    borderWidth: 1,
-    borderColor: T.line,
-    borderRadius: 12,
-    overflow: 'hidden',
+  previewEmpty: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 22,
+    gap: 8,
   },
-  previewEmpty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 22 },
-  expandPill: {
-    position: 'absolute',
-    top: 8,
-    right: 8,
+  rosterLoading: { alignItems: 'center', justifyContent: 'center', paddingVertical: 40, gap: 10 },
+  // Full-view header Download button.
+  fullDownload: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    backgroundColor: 'rgba(18,16,14,0.62)',
-    paddingVertical: 5,
-    paddingHorizontal: 9,
-    borderRadius: 8,
+    gap: 6,
+    height: 34,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+    backgroundColor: PT.solid,
   },
-  expandPillText: { color: '#fff', fontSize: 11, fontFamily: FONTS.sansSemibold },
+  fullDownloadText: { fontSize: 13, fontFamily: FONTS.sansSemibold, color: inkOn(PT.solid) },
+  // Source/text files (#82) — monospace with preserved whitespace.
+  codeText: { fontFamily: FONTS.mono, fontSize: 12, lineHeight: 18, color: T.ink },
   fullWrap: { flex: 1, backgroundColor: T.bg },
   fullHead: {
     flexDirection: 'row',

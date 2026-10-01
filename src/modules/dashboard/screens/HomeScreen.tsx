@@ -1360,8 +1360,10 @@ const FacultyCard = ({
             <Text style={styles.facMetaText}>{a.mins} min</Text>
           </View>
         ) : null}
-        {/* CSM-S01: Case Studies (feature 34) have no questions — hide the count for them. */}
-        {a.questions != null && a.featureId !== 34 ? (
+        {/* CSM-S01: Case Studies (feature 34) have no questions — hide the count for them.
+            A zero count is also hidden: activities without questions (e.g. Projects) came
+            back as questions_count 0 and showed a meaningless "0 questions" (#75). */}
+        {a.questions != null && a.questions > 0 && a.featureId !== 34 ? (
           <View style={styles.facMeta}>
             <Icon.docs size={10} color={T.mutedSoft} />
             <Text style={styles.facMetaText}>{a.questions} questions</Text>

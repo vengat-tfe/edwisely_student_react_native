@@ -31,6 +31,12 @@ export interface RubricRow {
   status: 'Exceeded' | 'Met' | 'Not met';
 }
 
+/** One titled content section of a case study, as shown in the Case brief. */
+export interface BriefSection {
+  title: string;
+  items: string[];
+}
+
 export interface FindingBlock {
   head: string;
   items: string[];
@@ -48,7 +54,8 @@ export interface CaseReport {
   // IOS_009: labelled contribution dimensions from key_contributions (Participation Frequency /
   // Content Quality / Role Effectiveness / Collaboration Skills) — the web "Your contribution".
   contribution?: ContributionDim[];
-  contentQuality?: number; // the "Content Quality: N" hero badge value
+  contentQuality?: number; // the hero badge value (the Content Quality dimension)
+  contentQualityLabel?: string; // …and its name, as the chart shows it (API name, else static)
   strengths: string[];
   improve: string[];
   rubric: RubricRow[];
@@ -86,6 +93,10 @@ export interface CaseItem {
   // Key facts (the facts-and-figures section), joined into one paragraph — shown as "Background —"
   // in the Case brief, matching web. Optional so the fake prototype dataset needn't carry it.
   background?: string;
+  // Every content section except Discussion Questions, in order, for the Case brief drawer (matches
+  // web: CONTEXT / PROBLEM STATEMENT / KEY FACTS each under its own heading). Optional so the fake
+  // prototype dataset needn't carry it.
+  briefSections?: BriefSection[];
   // The 'Key Facts' section as separate points — the picker's details sheet lists them as bullets.
   keyFacts?: string[];
   objectives: string[];

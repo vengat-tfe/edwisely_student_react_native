@@ -23,6 +23,7 @@ import type {
   Mentor,
   MentorAction,
   MentorLogEntry,
+  PendingInvite,
   ProjectsStackParamList,
 } from '../types';
 import { DetailView } from './DetailView';
@@ -53,6 +54,8 @@ export const ProjectsDetailScreen = (): JSX.Element => {
   const [groupOpen, setGroupOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [declineOpen, setDeclineOpen] = useState(false);
+  // Which invitation the decline sheet is for — several can be pending at once (#89).
+  const [declineTarget, setDeclineTarget] = useState<PendingInvite | null>(null);
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [mentorOpen, setMentorOpen] = useState(false);
   const [mentorLogOpen, setMentorLogOpen] = useState(false);
@@ -153,6 +156,7 @@ export const ProjectsDetailScreen = (): JSX.Element => {
           mentorName: m.name,
           mentorEmail: m.email ?? '',
           contextNote: m.affiliation || m.role || 'Mentor nomination',
+          collegeAccountId: m.source === 'college' ? m.poolId : undefined,
         })
         .then(() => {
           pushLog(action, prevName, m.name);
@@ -177,8 +181,8 @@ export const ProjectsDetailScreen = (): JSX.Element => {
         onInviteMore={() => setInviteOpen(true)}
         onChooseMentor={() => setMentorOpen(true)}
         onOpenMentorLog={() => setMentorLogOpen(true)}
-        onAcceptInvite={() => {
-          const invId = p.pendingInvite?.invitationId;
+        onAcceptInvite={(inv) => {
+          const invId = inv.invitationId;
           if (invId == null) {
             showToast('Invitation unavailable');
             return;
@@ -188,7 +192,10 @@ export const ProjectsDetailScreen = (): JSX.Element => {
             .then(() => showToast('Joined group'))
             .catch(() => undefined);
         }}
-        onDeclineInvite={() => setDeclineOpen(true)}
+        onDeclineInvite={(inv) => {
+          setDeclineTarget(inv);
+          setDeclineOpen(true);
+        }}
         onLeaveGroup={() => setLeaveOpen(true)}
       />
 
@@ -196,6 +203,9 @@ export const ProjectsDetailScreen = (): JSX.Element => {
         visible={groupOpen || inviteOpen}
         project={p}
         students={studentsQuery.data ?? []}
+        loading={studentsQuery.isPending}
+        failed={studentsQuery.isError}
+        onRetry={() => void studentsQuery.refetch()}
         mode={inviteOpen ? 'invite' : 'create'}
         existingCount={p.myGroup?.members.length ?? 0}
         onClose={() => {
@@ -236,10 +246,10 @@ export const ProjectsDetailScreen = (): JSX.Element => {
 
       <DeclineSheet
         visible={declineOpen}
-        project={p}
+        invite={declineTarget}
         onClose={() => setDeclineOpen(false)}
         onConfirm={(note) => {
-          const invId = p.pendingInvite?.invitationId;
+          const invId = declineTarget?.invitationId;
           if (invId == null) {
             setDeclineOpen(false);
             showToast('Invitation unavailable');

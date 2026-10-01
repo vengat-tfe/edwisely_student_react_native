@@ -69,7 +69,9 @@ export const FeedbackView = ({
             Evaluator comments{sub.gradedBy ? ` · ${sub.gradedBy}` : ''}
           </Eyebrow>
           {sub.feedback?.trim() ? (
-            <Text style={styles.comments}>{sub.feedback}</Text>
+            // Trimmed — faculty comments often carry leading/trailing blank lines, which
+            // rendered as empty space above the actual text (#91).
+            <Text style={styles.comments}>{sub.feedback.trim()}</Text>
           ) : (
             <Text style={[styles.comments, styles.commentsEmpty]}>NA</Text>
           )}

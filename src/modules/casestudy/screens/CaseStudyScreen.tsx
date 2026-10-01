@@ -146,25 +146,27 @@ const CS_EMOJI = new RegExp(
     '|\\uFE0F|\\uFE0E|\\u200D|\\u20E3',
   'g',
 );
-// IOS_009: the web report's four contribution dimensions (fallback labels) + their stack colours
-// (dark→light plum, matching the web "Key contributions" chart).
+// IOS_009: the static fallback for the contribution dimension names — used only when the API sends
+// no names (see CONTRIBUTION_LABELS in data/adapters.ts for the rule) — + the group chart's stack
+// colours (dark→light plum, matching the web "Key contributions" chart).
 const CONTRIBUTION_LABELS = [
-  'Participation Frequency',
-  'Content Quality',
-  'Role Effectiveness',
-  'Collaboration Skills',
+  'Task Coverage',
+  'Case Analysis',
+  'Critical Thinking',
+  'Concept Application',
 ];
 const CONTRIB_COLORS = ['#5A3066', '#7E4A8E', '#9A6AA8', '#C4A6CE'];
 // IOS_009: the web "Your contribution" chart uses a TEAL ramp (dark → pale), distinct from the
 // plum group palette above.
 //
-// #17: the old pale end of the ramp was near-invisible — '#CFE9E1' measured 1.14:1 against the bar's
-// own track (T.surfaceAlt) and '#7CC0B1' 1.86:1, so two of the four dimensions effectively
-// disappeared. These are the SAME teal hue at lightness steps chosen so every segment clears the
-// WCAG 3:1 minimum for graphics against the track (11.23 / 6.60 / 4.56 / 3.27 :1) and ≥3.68:1 as a
-// legend swatch on the white card.
-const CONTRIB_TEAL = ['#133932', '#205F53', '#297A6A', '#339482'];
-const SEG_DIVIDER = 2;
+// Exactly web's ramp, sampled from web's own "Your contribution" chart (legend + value list agree):
+// Participation Frequency / Content Quality / Role Effectiveness / Collaboration Skills. Chosen
+// over the higher-contrast ramp QA #17 had prompted, on request, so the chart reads the same as web.
+// Trade-off, accepted: the palest step (#C7E5E3) is faint on a white card, as it is on web.
+const CONTRIB_TEAL = ['#285B57', '#428882', '#75BBB5', '#C7E5E3'];
+// Each dimension's minimum stripe in the individual chart — web's measured ~2pt (four stacked
+// stripes even at 0).
+const CONTRIB_STRIPE = 2;
 // CS-STU-010 / duplicate AI reply on re-entry: the server REPLAYS the last `response` to a
 // socket the moment it (re)subscribes, and the REST transcript already contains that message —
 // so a blind append renders it twice. Match on the server message id when both sides have one;
@@ -236,41 +238,72 @@ const initialsOf = (name: string): string =>
 const ContribStackBar = ({
   values,
   colors,
+  scale,
   height = 176,
   width = 46,
+  stripe = 0,
 }: {
   values: number[];
   colors: string[];
+  /**
+   * The total the bar's full height represents. Group "Key contributions" passes the LARGEST
+   * member total, so bars compare across members as on web (3.7 is a sliver next to 48.1); the
+   * individual "Your contribution" passes the student's own total, so the bar fills in proportion.
+   * Zero-valued dimensions are never drawn, and a zero scale leaves an empty track.
+   *
+   * This replaced a mode that scaled each bar to itself and gave every dimension an 8px minimum band
+   * — so a member with 4 looked the same as one with 48, and an all-zero result rendered as four
+   * EQUAL slices (a zero total fell back to height / 4).
+   */
+  scale: number;
   height?: number;
   width?: number;
+  /**
+   * Individual "Your contribution": every dimension keeps a thin stripe of this height even at 0, so
+   * an all-zero result reads as four stacked stripes at the bottom of the bar (as on web) rather
+   * than an empty box. 0 (default, group chart) → zero-valued dimensions aren't drawn.
+   * Both charts keep the rounded track behind the bar; segments sit flush, with no dividers.
+   */
+  stripe?: number;
 }): JSX.Element => {
-  const total = values.reduce((s, v) => s + Math.max(0, v), 0);
-  // #17: 8 (was 5) so a zero-valued dimension still reads as a visible band after its divider.
-  const MIN = 8;
-  const usable = Math.max(0, height - MIN * values.length);
-  const segH = values.map((v) =>
-    total > 0 ? MIN + (Math.max(0, v) / total) * usable : height / values.length,
-  );
+  const MIN_NONZERO = 3; // a tiny non-zero value stays visible
+  const usable = Math.max(0, height - stripe * values.length);
+  const segs = values
+    .map((v, i) => ({ i, v: Math.max(0, v) }))
+    .filter((sg) => stripe > 0 || sg.v > 0)
+    .map((sg) => ({
+      ...sg,
+      h:
+        stripe > 0
+          ? stripe + (scale > 0 ? (sg.v / scale) * usable : 0)
+          : scale > 0
+            ? Math.max(MIN_NONZERO, (sg.v / scale) * height)
+            : 0,
+    }));
   return (
     <View
-      style={{ width, height, borderRadius: 10, overflow: 'hidden', backgroundColor: T.surfaceAlt }}
+      style={{
+        width,
+        height,
+        borderRadius: 10,
+        overflow: 'hidden',
+        backgroundColor: T.surfaceAlt,
+        justifyContent: 'flex-end', // grow up from the bottom over the empty track
+      }}
     >
-      {values.map((_, idx) => {
-        const i = values.length - 1 - idx; // render top→bottom so index 0 lands at the bottom
-        return (
+      {segs
+        .slice()
+        .reverse() // render top→bottom so dimension 0 lands at the bottom
+        .map((sg) => (
           <View
-            key={i}
+            key={sg.i}
             style={{
-              height: segH[i],
-              backgroundColor: colors[i] ?? TONE.solid,
-              // #17: a thin card-colour divider between stacked segments — neighbouring shades of
-              // one hue are only ~1.4–1.7:1 apart, so without it the boundaries blur together.
-              borderTopWidth: idx === 0 ? 0 : SEG_DIVIDER,
-              borderTopColor: T.surface,
+              height: sg.h,
+              // Segments sit flush — no divider lines between them, matching web.
+              backgroundColor: colors[sg.i] ?? TONE.solid,
             }}
           />
-        );
-      })}
+        ))}
     </View>
   );
 };
@@ -297,6 +330,12 @@ const KeyContributions = ({
   const perRow = n === 4 ? 2 : Math.min(3, Math.max(1, n));
   const GAP = 16;
   const colW = gridW > 0 ? Math.floor((gridW - GAP * (perRow - 1)) / perRow) : 0;
+  // One scale for the whole group — the largest member total — so bar heights compare across
+  // members exactly as on web (a member with 3.7 is a sliver next to one with 48.1).
+  const scale = Math.max(
+    0,
+    ...members.map(([, vals]) => vals.reduce((t, v) => t + Math.max(0, v), 0)),
+  );
   return (
     <View
       onLayout={(e) => setGridW(e.nativeEvent.layout.width)}
@@ -307,12 +346,12 @@ const KeyContributions = ({
             const isMe = name === 'You' || (!!myName && name === myName);
             return (
               <View key={name} style={[styles.contribCol, { width: colW }]}>
-                <ContribStackBar values={vals} colors={colors} />
+                <ContribStackBar values={vals} colors={colors} scale={scale} />
                 <View style={styles.contribColTile}>
                   <Avatar
-                    // #18: real initials for the student too (was hard-coded 'AM' — the prototype's sample
-                    // student, Aarav Menon) so their tile matches how every teammate's is derived.
-                    initials={initialsOf(isMe && myName ? myName : name)}
+                    // The student's own tile reads "You" (as on web); teammates show their initials.
+                    // (#18 removed the hard-coded 'AM' from the prototype's sample student.)
+                    initials={isMe ? 'You' : initialsOf(name)}
                     size={28}
                     tone={toneFor(name, isMe)}
                   />
@@ -2434,11 +2473,16 @@ export const CaseStudyScreen = (): JSX.Element => {
         : CONTRIBUTION_LABELS.map((label, i) => ({ label, value: rep.dimensions?.[i] ?? 0 }));
     return (
       <>
-        {/* Hero: overall score + Content Quality badge (IOS_004 / IOS_009). */}
+        {/* Hero: overall score + the Content Quality dimension's badge (IOS_004 / IOS_009), named
+            exactly as the chart below names it — API name first, else the static list. */}
         <PerfHero
           score={rep.individualScore}
           label="Overall score"
-          badge={rep.contentQuality != null ? `Content Quality: ${rep.contentQuality}` : undefined}
+          badge={
+            rep.contentQuality != null
+              ? `${rep.contentQualityLabel ?? CONTRIBUTION_LABELS[1]}: ${rep.contentQuality}`
+              : undefined
+          }
         />
         {/* IOS_008: Strengths — rendered whenever the evaluation carries them (same path both
             platforms). Missed points live in the findings blocks below. */}
@@ -2459,10 +2503,29 @@ export const CaseStudyScreen = (): JSX.Element => {
           <Text style={styles.contribSub}>
             How your participation broke down across the assessed dimensions.
           </Text>
+          {/* Laid out like web's "Your contribution": a legend row, then the bar (a thin stripe per
+              dimension even at 0) beside the values. */}
+          <View style={styles.contribLegend}>
+            {contribution.map((d, i) => (
+              <View key={d.label} style={styles.contribLegendItem}>
+                <View
+                  style={[styles.contribSwatch, { backgroundColor: CONTRIB_TEAL[i] ?? TONE.solid }]}
+                />
+                <Text style={styles.contribLegendText}>{d.label}</Text>
+              </View>
+            ))}
+          </View>
           <View style={styles.contribChartRow}>
             <View style={styles.contribBarCol}>
-              <ContribStackBar values={contribution.map((d) => d.value)} colors={CONTRIB_TEAL} />
-              <Text style={styles.contribBarCaption}>You</Text>
+              <ContribStackBar
+                values={contribution.map((d) => d.value)}
+                colors={CONTRIB_TEAL}
+                scale={contribution.reduce((t, d) => t + Math.max(0, d.value), 0)}
+                stripe={CONTRIB_STRIPE}
+              />
+              <Text style={styles.contribBarCaption} numberOfLines={1}>
+                You
+              </Text>
             </View>
             <View style={styles.contribValueCol}>
               {contribution.map((d, i) => (
@@ -2527,7 +2590,11 @@ export const CaseStudyScreen = (): JSX.Element => {
     }
     const g = rep.group;
     const labels = g.contributionLabels.length ? g.contributionLabels : CONTRIBUTION_LABELS;
-    const members = Object.entries(g.contributions);
+    // The student first ("You"), then teammates in server order — web lists them the same way.
+    const isMine = (name: string): boolean => name === 'You' || (!!myName && name === myName);
+    const members = Object.entries(g.contributions).sort(
+      ([a], [b]) => Number(isMine(b)) - Number(isMine(a)),
+    );
     return (
       <>
         <PerfHero score={g.overall} label="Overall score" />
@@ -2618,27 +2685,54 @@ export const CaseStudyScreen = (): JSX.Element => {
   // ════════════ SCENARIO ════════════
   // Case-study issues #4 / #5 — ONE renderer for the scenario, used by both the Case brief drawer
   // and the Individual-Phase-Start "Scenario" card, so the two can never disagree again (#5).
-  // Matches web's Case brief: a "Background —" box holding the case's KEY FACTS (#4). If a case has
-  // no key-facts section, fall back to what mobile showed before (the problem statement, with the
-  // narrative context as Background) so the scenario is never left blank.
+  //
+  // Matches web: the Problem Statement as the scenario paragraph, then a "Background —" box holding
+  // the case's KEY FACTS (#4). (Confirmed against a live studentViewCaseStudies payload — sections
+  // "Context", "Problem Statement", "Key Facts", "Discussion Questions" — and web's scenario view,
+  // which shows the paragraph AND the box.) A case with no Key Facts section falls back to the
+  // narrative Context in the box, so it's never left empty. Either part is skipped when blank.
   const renderScenario = (): JSX.Element | null => {
     if (!c) return null;
-    const background = (label: string, body: string): JSX.Element => (
-      <View style={styles.bgBox}>
-        <Text style={styles.bodyMuted}>
-          <Text style={{ color: T.ink, fontFamily: FONTS.sansSemibold }}>{label} </Text>
-          {body}
-        </Text>
-      </View>
-    );
-    if (c.background) return background('Background —', c.background);
+    const background = c.background || c.context;
     return (
       <>
         {c.scenario ? <Text style={styles.bodyInk}>{c.scenario}</Text> : null}
-        {c.context ? background('Background —', c.context) : null}
+        {background ? (
+          <View style={styles.bgBox}>
+            <Text style={styles.bodyMuted}>
+              <Text style={{ color: T.ink, fontFamily: FONTS.sansSemibold }}>Background — </Text>
+              {background}
+            </Text>
+          </View>
+        ) : null}
       </>
     );
   };
+
+  // The case's content sections, each under its own heading, in the API's order — CONTEXT,
+  // PROBLEM STATEMENT, KEY FACTS … exactly like web's Case brief. A one-item section reads as a
+  // paragraph, a multi-item one as a bullet list (web's KEY FACTS). Discussion Questions aren't
+  // here — they're OBJECTIVES. Shared by the Case brief drawer AND the phase-start "Scenario"
+  // card, so both show the same thing. null when the case has no sections (the caller falls back
+  // to renderScenario's combined scenario + Background block).
+  const renderBriefSections = (): JSX.Element[] | null =>
+    c?.briefSections?.length
+      ? c.briefSections.map((sec) => (
+          <View key={sec.title}>
+            <Text style={styles.eyebrow}>{sec.title.toUpperCase()}</Text>
+            {sec.items.length === 1 ? (
+              <Text style={styles.bodyInk}>{sec.items[0]}</Text>
+            ) : (
+              sec.items.map((it, i) => (
+                <View key={i} style={styles.listItem}>
+                  <Text style={{ color: TONE.solid }}>•</Text>
+                  <Text style={styles.bodyInk}>{it}</Text>
+                </View>
+              ))
+            )}
+          </View>
+        ))
+      : null;
 
   // ════════════ OVERLAYS ════════════
   const briefDrawer = (
@@ -2671,10 +2765,13 @@ export const CaseStudyScreen = (): JSX.Element => {
             contentContainerStyle={{ padding: 16, gap: 15, paddingBottom: insets.bottom + 24 }}
           >
             <Text style={styles.briefTitle}>{c.title}</Text>
-            <View>
-              <Text style={styles.eyebrow}>THE SCENARIO</Text>
-              {renderScenario()}
-            </View>
+            {/* Section by section, like web's Case brief (see renderBriefSections). */}
+            {renderBriefSections() ?? (
+              <View>
+                <Text style={styles.eyebrow}>THE SCENARIO</Text>
+                {renderScenario()}
+              </View>
+            )}
             {showRoom && roomMembers.length > 0 ? (
               <View>
                 <Text style={styles.eyebrow}>IN THE ROOM</Text>
@@ -3284,8 +3381,11 @@ export const CaseStudyScreen = (): JSX.Element => {
               </View>
             ) : null}
             <Card>
-              <SecHead label="Scenario" />
-              {renderScenario()}
+              {/* Same sections as the Case brief — CONTEXT, PROBLEM STATEMENT, KEY FACTS … — each
+                  under its own heading, so the card carries no "Scenario" title of its own. */}
+              <View style={styles.scenarioSections}>
+                {renderBriefSections() ?? renderScenario()}
+              </View>
             </Card>
             <Card>
               <SecHead label="Objectives" />
@@ -4459,6 +4559,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   briefTitle: { fontFamily: FONTS.sansBold, fontSize: 16, color: T.ink, lineHeight: 21 },
+  // Spacing between the content sections inside the phase-start "Scenario" card (the drawer gets
+  // the same rhythm from its ScrollView's gap).
+  scenarioSections: { gap: 14 },
   bgBox: { marginTop: 10, padding: 12, backgroundColor: T.surfaceAlt, borderRadius: 11 },
   emptyMsg: { fontSize: 12.5, color: T.mutedSoft, textAlign: 'center', paddingVertical: 30 },
   // Group report tab empty state (group phase not completed in time → no report generated).

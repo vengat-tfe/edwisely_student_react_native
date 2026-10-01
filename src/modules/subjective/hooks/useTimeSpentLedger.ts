@@ -22,13 +22,16 @@ import { logger } from '@core/utils';
 import { useUpdateTimeSpent } from './useSubjective';
 
 interface PendingEntry {
-  questionId: number;
+  /** The question the time belongs to, or null = TEST-level time (one_go / bulk: the backend
+   *  accrues it on the submission when question_id is omitted). */
+  questionId: number | null;
   secs: number;
 }
 
 export interface TimeSpentLedger {
-  /** Report time on a question. Never throws — a failure is queued locally instead. */
-  report: (questionId: number, secs: number) => Promise<void>;
+  /** Report time (a delta). questionId = per-question; null = test-level (one_go). Never throws —
+   *  a failure is queued locally instead. */
+  report: (questionId: number | null, secs: number) => Promise<void>;
   /** Re-push everything queued, each under its OWN question id. Safe to call anytime. */
   flush: () => Promise<void>;
   /** Seconds the server does NOT know about yet (queued + the live current question). */
@@ -40,7 +43,7 @@ export interface TimeSpentLedger {
 const isEntry = (v: unknown): v is PendingEntry =>
   typeof v === 'object' &&
   v !== null &&
-  typeof (v as PendingEntry).questionId === 'number' &&
+  (typeof (v as PendingEntry).questionId === 'number' || (v as PendingEntry).questionId === null) &&
   typeof (v as PendingEntry).secs === 'number' &&
   (v as PendingEntry).secs > 0;
 
@@ -75,9 +78,14 @@ export const useTimeSpentLedger = (questionnaireId: number): TimeSpentLedger => 
 
   /** One push (the mutation already retries once internally). true = the server took it. */
   const push = useCallback(
-    async (questionId: number, secs: number): Promise<boolean> => {
+    async (questionId: number | null, secs: number): Promise<boolean> => {
       try {
-        await mutateAsync({ questionnaireId, questionId, timetaken: secs });
+        // null → question_id omitted (one_go test-level time).
+        await mutateAsync({
+          questionnaireId,
+          questionId: questionId ?? undefined,
+          timetaken: secs,
+        });
         return true;
       } catch (err) {
         logger.error(err, { label: 'subjective:timeSpent', questionnaireId, questionId, secs });
@@ -102,8 +110,9 @@ export const useTimeSpentLedger = (questionnaireId: number): TimeSpentLedger => 
   }, [read, write, push]);
 
   const reportNow = useCallback(
-    async (questionId: number, secs: number): Promise<void> => {
-      if (!questionId || secs <= 0) return;
+    async (questionId: number | null, secs: number): Promise<void> => {
+      // null is a valid TEST-level report; a per-question report needs a real (positive) id.
+      if (secs <= 0 || (questionId !== null && !(questionId > 0))) return;
       if (await push(questionId, secs)) {
         // The connection is clearly working — heal anything queued from earlier failures.
         await flushNow();
@@ -134,7 +143,7 @@ export const useTimeSpentLedger = (questionnaireId: number): TimeSpentLedger => 
 
   const flush = useCallback((): Promise<void> => serialize(flushNow), [serialize, flushNow]);
   const report = useCallback(
-    (questionId: number, secs: number): Promise<void> =>
+    (questionId: number | null, secs: number): Promise<void> =>
       serialize(() => reportNow(questionId, secs)),
     [serialize, reportNow],
   );

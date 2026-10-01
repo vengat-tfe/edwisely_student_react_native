@@ -1,0 +1,48 @@
+diff --git a/node_modules/@react-native/dev-middleware/dist/utils/DefaultBrowserLauncher.js b/node_modules/@react-native/dev-middleware/dist/utils/DefaultBrowserLauncher.js
+index 3306b7c..6af4538 100644
+--- a/node_modules/@react-native/dev-middleware/dist/utils/DefaultBrowserLauncher.js
++++ b/node_modules/@react-native/dev-middleware/dist/utils/DefaultBrowserLauncher.js
+@@ -5,6 +5,8 @@ Object.defineProperty(exports, "__esModule", {
+ });
+ exports.default = void 0;
+ const { spawn } = require("child_process");
++const os = require("os");
++const path = require("path");
+ const ChromeLauncher = require("chrome-launcher");
+ const { Launcher: EdgeLauncher } = require("chromium-edge-launcher");
+ const open = require("open");
+@@ -20,7 +22,19 @@ const DefaultBrowserLauncher = {
+       await open(url);
+       return;
+     }
+-    const chromeFlags = [`--app=${url}`, "--window-size=1200,600"];
++    // [edwisely patch] Launch DevTools in its OWN Chrome profile. With only `--app`, Chrome joins
++    // the user's default profile, and on macOS that launch exits immediately with code 21 (handed
++    // to another running Chrome, no window) whenever some Chrome is already open — e.g. one started
++    // by a debugging/automation tool with its own --user-data-dir. A dedicated profile directory is
++    // a separate Chrome instance, so the window always opens (verified: default profile → exit 21;
++    // dedicated profile → window stays open).
++    const chromeFlags = [
++      `--user-data-dir=${path.join(os.tmpdir(), "react-native-devtools-chrome")}`,
++      "--no-first-run",
++      "--no-default-browser-check",
++      `--app=${url}`,
++      "--window-size=1200,600",
++    ];
+     return new Promise((resolve, reject) => {
+       const childProcess = spawn(chromePath, chromeFlags, {
+         detached: true,
+@@ -30,6 +44,13 @@ const DefaultBrowserLauncher = {
+         resolve();
+       });
+       childProcess.on("close", (code) => {
++        // [edwisely patch] With a dedicated profile, 21 only happens when a DevTools Chrome using
++        // that same profile is already running — it receives the request and opens the window
++        // itself, so this is success, not "Failed to launch".
++        if (code === 21) {
++          resolve();
++          return;
++        }
+         if (code !== 0) {
+           reject(
+             new Error(

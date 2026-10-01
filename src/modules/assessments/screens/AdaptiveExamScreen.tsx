@@ -16,6 +16,7 @@ import {
   type ViolationType,
 } from 'react-native-exam-guard';
 
+import { datadog } from '@core/datadog';
 import {
   ErrorState,
   ExamCallOverlay,
@@ -35,10 +36,16 @@ import { PrimaryButton } from '../components';
 import { Icon } from '../Icons';
 import { isRichContent, RichText } from '../RichContent';
 import { useAdaptiveRunner, type AdaptiveSubmitReasonKey } from '../hooks/useAdaptiveRunner';
-import { appendAdpProctorLog, labelForViolation } from '../proctorLog';
+import {
+  appendAdpProctorLog,
+  isPolledViolation,
+  labelForViolation,
+  safeViolationMeta,
+} from '../proctorLog';
 import {
   objectiveApi,
   PROCTOR_AUTO_SUBMIT,
+  PROCTOR_DETAIL,
   PROCTOR_MONITORING_STARTED,
   VIOLATION_PROCTOR,
   type ObjProctorReport,
@@ -132,25 +139,46 @@ export const AdaptiveExamScreen = (): JSX.Element => {
   // (meta.proctorEventIds). Reassigned every render so the stable onViolation / tab / call handlers
   // below always see the latest meta + paused/finishing state. Suspended while faculty-paused, and
   // once the test is finishing. An event_code not in the catalog is skipped (an unknown id 400s).
-  const reportRef = useRef<(rep: ObjProctorReport) => void>(() => {});
+  // `detail` (→ `extra_details`) is the canonical token saying WHICH detection/reason this was:
+  // rep.detail by default (the ViolationType name), overridden for the auto-submit REASON.
+  const reportRef = useRef<(rep: ObjProctorReport, detail?: string) => void>(() => {});
   const lastReportRef = useRef<Map<string, number>>(new Map());
-  reportRef.current = (rep) => {
+  reportRef.current = (rep, detail) => {
     if (finishingRef.current || pausedRef.current) return;
     const eventId = meta?.proctorEventIds[rep.eventCode];
-    if (eventId == null) return;
+    if (eventId == null) {
+      // Was a silent return — a catalog missing a code drops those events with no trace at all.
+      logger.warn(
+        `[SEB][adaptive] no proctor_event_id for "${rep.eventCode}" — event NOT reported ` +
+          `(action=${rep.action} detail=${detail ?? rep.detail ?? '-'} test=${testId})`,
+      );
+      return;
+    }
     const now = Date.now();
     const last = lastReportRef.current.get(rep.eventCode) ?? 0;
     if (now - last < PROCTOR_THROTTLE_MS) return;
     lastReportRef.current.set(rep.eventCode, now);
-    void objectiveApi.recordProctorAction(testId, rep.action, eventId, true).catch(() => {});
+    void objectiveApi
+      .recordProctorAction(testId, rep.action, eventId, true, detail ?? rep.detail)
+      .catch((e: unknown) => {
+        logger.warn(
+          `[SEB][adaptive] recordProctorAction failed: action=${rep.action} id=${eventId} ` +
+            `detail=${detail ?? rep.detail ?? '-'} test=${testId} — ${e instanceof Error ? e.message : String(e)}`,
+        );
+      });
   };
 
   // Final submit (stable — reads the latest selection via ref) → receipt.
   const submitFinal = useCallback(
     async (trigger: AdaptiveSubmitReasonKey): Promise<void> => {
       if (finishingRef.current) return;
-      // Record the POLICY auto-submit before teardown (reportRef skips once finishing is set).
-      if (trigger === 'timeout' || trigger === 'tabSwitch') reportRef.current(PROCTOR_AUTO_SUBMIT);
+      // Record the POLICY auto-submit before teardown (reportRef skips once finishing is set),
+      // with WHICH policy fired in extra_details — the two share one `autoSubmitTriggered` code.
+      if (trigger === 'timeout' || trigger === 'tabSwitch')
+        reportRef.current(
+          PROCTOR_AUTO_SUBMIT,
+          trigger === 'timeout' ? PROCTOR_DETAIL.timerExpired : PROCTOR_DETAIL.tabSwitchLimit,
+        );
       finishingRef.current = true;
       setLive(false); // release the realtime channels — the test is finishing
       // Blocking loader for the FINAL submit — the student must wait on this one call (unlike the
@@ -195,6 +223,14 @@ export const AdaptiveExamScreen = (): JSX.Element => {
         (threshold > 0 ? ` / ${threshold}` : ' (unlimited)') +
         ` [${type}]`,
     );
+    // The count that decides the auto-submit exists nowhere else (the API returns no counts).
+    datadog.rum.addAction('proctor_tab_away', {
+      type,
+      count: tabCountRef.current,
+      threshold,
+      test_id: testId,
+      flow: 'adaptive',
+    });
     if (threshold > 0 && tabCountRef.current > threshold) {
       logger.info('[SEB][adaptive] tab-switch limit exceeded → auto-submit');
       void submitRef.current('tabSwitch');
@@ -205,13 +241,26 @@ export const AdaptiveExamScreen = (): JSX.Element => {
   // Submitted-screen log + recordProctorAction (adaptive_test:1), mapped via VIOLATION_PROCTOR.
   const onViolation = useCallback(
     (v: Violation) => {
+      // FULL-FIDELITY record — unthrottled, undeduped, with the SDK's own description/metadata.
+      // The proctor API keeps one event per code per throttle window and the on-device log is
+      // wiped on the Submitted screen, so this is the only complete, durable trace.
+      datadog.rum.addAction('proctor_violation', {
+        type: v.type,
+        severity: v.severity,
+        description: v.description,
+        metadata: safeViolationMeta(v.metadata),
+        test_id: testId,
+        monitored: monitoredRef.current,
+        flow: 'adaptive',
+      });
       if (!monitoredRef.current) return; // open book → detect nothing (kiosk still off; see config)
       // Phone calls are handled via onCallStateChange (ring vs answered) — skip the generic
       // PHONE_CALL_DETECTED violation to avoid double logging.
       if (v.type === 'PHONE_CALL_DETECTED') return;
       if (AWAY_VIOLATIONS.has(v.type)) tabRef.current(v.type);
       else {
-        appendAdpProctorLog(testId, labelForViolation(v.type)); // Submitted-screen log
+        // Poll-driven detections collapse into one counted row; discrete events never do.
+        appendAdpProctorLog(testId, labelForViolation(v.type), isPolledViolation(v.type));
         reportRef.current(VIOLATION_PROCTOR[v.type]); // backend per-event report
       }
     },
@@ -478,6 +527,11 @@ export const AdaptiveExamScreen = (): JSX.Element => {
         isExamEnding,
         // OPEN BOOK → no kiosk/screen-pinning (screenshot-block still applies).
         disableKiosk: !(proctoring?.tabMonitored ?? true),
+        // Unmonitored (open-book / relaxed) → start NO detection monitors (no AI-app/network/
+        // accessibility/voice/call-DND/Bluetooth-system/process/integrity/clipboard watching and
+        // none of their native permission prompts). Same "relaxed" signal as the kiosk; screenshot-
+        // block still applies.
+        disableMonitoring: !(proctoring?.tabMonitored ?? true),
       }}
     >
       <GuidedAccessExamMarker />
